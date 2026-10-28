@@ -11,9 +11,8 @@ use super::{
     focus_desktop::{self, FocusDesktop},
     kill_desktop_session, open_desktop_session,
     ports::{DesktopClient, DesktopRenderer, DesktopSettings},
-    preview_desktop_appearance::{self, PreviewDesktopAppearance},
-    restore_desktop_appearance::{self, RestoreDesktopAppearance},
-    save_desktop_appearance, save_desktop_shaders,
+    preview_desktop_appearance::{self, PreviewDesktopAppearance, PreviewLease},
+    revert_desktop_appearance, save_desktop_appearance,
 };
 
 pub struct ExecuteDesktopAction {
@@ -82,7 +81,7 @@ pub async fn execute(
                 PreviewDesktopAppearance {
                     appearance,
                     owner: PreviewOwner::try_new(owner)?,
-                    now: command.now,
+                    lease: PreviewLease::Renewable { now: command.now },
                 },
                 desktop,
                 renderer,
@@ -91,15 +90,11 @@ pub async fn execute(
             .await?;
         }
         Action::Save { owner } => {
-            save_desktop_appearance::execute(&PreviewOwner::try_new(owner)?, desktop, settings)?;
-        }
-        Action::SaveShaders { owner } => {
-            save_desktop_shaders::execute(&PreviewOwner::try_new(owner)?, desktop, settings)?;
+            save_desktop_appearance::execute(PreviewOwner::try_new(owner)?, desktop, settings)?;
         }
         Action::Revert { owner } => {
-            desktop.require_preview_owner(&PreviewOwner::try_new(owner)?)?;
-            restore_desktop_appearance::execute(
-                RestoreDesktopAppearance::Reload,
+            revert_desktop_appearance::execute(
+                PreviewOwner::try_new(owner)?,
                 desktop,
                 renderer,
                 settings,

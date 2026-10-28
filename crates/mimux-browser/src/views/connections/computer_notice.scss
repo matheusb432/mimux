@@ -1,0 +1,43 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .current-computer {
+    display: inline-flex;
+    min-width: 0;
+    max-width: ui.space(32);
+    height: var(--spacing-touch-target);
+    flex-shrink: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+    align-items: center;
+    gap: ui.space(1.5);
+    border-radius: ui.$round-radius;
+    border-style: solid;
+    border-width: 1px;
+    @include ui.alpha(border-color, var(--faint), 40%);
+    background-color: transparent;
+    padding-inline: ui.space(3);
+    @include ui.type(sm);
+    color: var(--dim);
+
+    &[data-computer-fallback="true"] {
+      @include ui.alpha(border-color, var(--warning), 60%);
+      color: var(--warning);
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring;
+    }
+  }
+
+  .current-computer-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

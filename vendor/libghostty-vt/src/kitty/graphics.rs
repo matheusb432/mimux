@@ -193,7 +193,7 @@ use std::{
 use crate::{
     Terminal,
     alloc::{Allocator, Bytes, Object, Ref},
-    error::{Error, Result, from_optional_result_uninit, from_result},
+    error::{Error, Result, from_optional_result, from_optional_result_uninit, from_result},
     ffi,
     selection::Selection,
 };
@@ -343,6 +343,22 @@ impl Terminal<'_, '_> {
     pub fn set_apc_max_bytes_kitty(&mut self, max: Option<usize>) -> Result<&mut Self> {
         self.set_optional(ffi::TerminalOption::APC_MAX_BYTES_KITTY, max.as_ref())?;
         Ok(self)
+    }
+
+    /// Advance the active screen's playing animations to the frame due at
+    /// `now_ms`, at most one frame each, and return when the next frame is
+    /// due on the same clock, or `None` when nothing plays.
+    ///
+    /// `now_ms` counts milliseconds on a clock the caller chooses, which must
+    /// only move forward and keep its starting point for the terminal's life.
+    /// Call it once per drawn frame; an image that moved to a new frame gets a
+    /// new generation.
+    pub fn kitty_animation_tick(&mut self, now_ms: u64) -> Result<Option<u64>> {
+        let graphics = self.get::<ffi::KittyGraphics>(ffi::TerminalData::KITTY_GRAPHICS)?;
+        let mut next_ms = 0;
+        let result =
+            unsafe { ffi::ghostty_kitty_graphics_animation_tick(graphics, now_ms, &raw mut next_ms) };
+        from_optional_result(result, next_ms)
     }
 }
 
@@ -902,7 +918,10 @@ thread_local! {
 ///
 /// # Thread safety
 ///
-/// This function must only be called on the same thread as the terminal
+/// This function must only be called on the same thread as the terminal.
+/// The decoder is the calling thread's; the C callback that reaches it is
+/// registered once per process, since libghostty keeps it in an
+/// unsynchronized global that another thread may be reading.
 pub fn set_png_decoder(f: Option<Box<dyn DecodePng>>) -> Result<()> {
     unsafe extern "C" fn callback(
         _userdata: *mut std::ffi::c_void,
@@ -946,19 +965,20 @@ pub fn set_png_decoder(f: Option<Box<dyn DecodePng>>) -> Result<()> {
         })
     }
 
-    // Write out the matches here to coerce function items into function
-    // pointers, and trait impls into boxed trait objects. Yes, this is
-    // the simplest way to do so.
-    let ptr: ffi::SysDecodePngFn = match f {
-        None => None,
-        Some(_) => Some(callback),
-    };
-    DECODE_PNG.replace(f);
+    static REGISTER_CALLBACK: std::sync::Once = std::sync::Once::new();
 
-    crate::sys_set(
-        ffi::SysOption::DECODE_PNG,
-        ptr.map_or(std::ptr::null(), |p| p as *const std::ffi::c_void),
-    )
+    DECODE_PNG.replace(f);
+    // A thread without a decoder rejects PNG data through the callback, so
+    // the callback stays registered for every thread.
+    let mut registered = Ok(());
+    REGISTER_CALLBACK.call_once(|| {
+        let ptr: ffi::SysDecodePngFn = Some(callback);
+        registered = crate::sys_set(
+            ffi::SysOption::DECODE_PNG,
+            ptr.map_or(std::ptr::null(), |p| p as *const std::ffi::c_void),
+        );
+    });
+    registered
 }
 
 /// A PNG decoder that can be used by the Kitty graphics protocol

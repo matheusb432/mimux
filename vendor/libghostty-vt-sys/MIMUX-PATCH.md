@@ -19,12 +19,18 @@ guarantee an offline build.
 
 ## Change
 
-- `ghostty-pin.env` pins the Ghostty commit and the SHA-256 of its GitHub source archive. The root
-  `fetch-ghostty-vt` recipe reads it, verifies the archive, checks that the mise-pinned Zig matches
-  the source's `minimum_zig_version`, and runs `zig build --fetch=all` so Zig fetches every package,
-  transitive ones included, and checks each against the hash the verified source declares. The
-  result lands in `${XDG_CACHE_HOME:-~/.cache}/mimux/ghostty-vt/<commit>` as `source/` and the
-  extracted packages in `zig-pkg/`. Every checkout and worktree shares it.
+- `ghostty-pin.env` pins the commit that the Ghostty release tag named in its comment points to,
+  the SHA-256 of its GitHub source archive, and the SHA-256 of `patches/*.patch` concatenated in
+  name order. The root `fetch-ghostty-vt` recipe reads it, verifies the archive, applies the
+  patches, checks that the mise-pinned Zig matches the source's `minimum_zig_version`, and runs
+  `zig build --fetch=all` so Zig fetches every package, transitive ones included, and checks each
+  against the hash the verified source declares. The result lands in
+  `${XDG_CACHE_HOME:-~/.cache}/mimux/ghostty-vt/<commit>` as
+  `source-<first 16 digits of the patch digest>/` and the extracted packages in `zig-pkg/`. Every
+  checkout and worktree shares it, and checkouts on different patch sets keep separate sources.
+- `patches/mouse-shift-capture.patch` adds `GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE` to the C
+  API, which reports the XTSHIFTESCAPE request that Ghostty's own surface reads for
+  `mouse-shift-capture`; `src/bindings.rs` carries its constant.
 - `build.rs` builds the static archive from that cache with `zig build --system <zig-pkg>`, so Zig
   cannot fetch, passes Cargo's `NUM_JOBS` as Zig's `-j`, uses `ReleaseFast` for every profile unless
   `LIBGHOSTTY_VT_SYS_OPTIMIZE` overrides it, and names the recipe when the cache is missing.
@@ -53,8 +59,10 @@ breaks.
 ## Upgrading
 
 Bump this crate and `libghostty-vt` together; see its patch note for the wrapper.
-Record the new Ghostty commit and archive checksum in `ghostty-pin.env`, set the Zig version in the
-root `mise.toml` to the source's `minimum_zig_version` and refresh `mise.lock` with `mise lock`, run
-`just fetch-ghostty-vt`, regenerate the bindings, and diff `include/ghostty/vt/` between the old
+Rebase each patch onto the commit of the new release tag, dropping one whose change upstream now
+carries, and record the tag, its commit, the archive checksum, and the patch digest in
+`ghostty-pin.env`; the recipe prints the digest it expects.
+Then set the Zig version in the root `mise.toml` to the source's `minimum_zig_version` and refresh
+`mise.lock` with `mise lock`, run `just fetch-ghostty-vt`, regenerate the bindings, and diff `include/ghostty/vt/` between the old
 and new commits: the C API is unstable, and a changed option type compiles but breaks at run time.
 Remove the old commit's cache directory once no checkout pins it.

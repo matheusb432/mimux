@@ -5,6 +5,10 @@ use std::rc::Rc;
 use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, read_file_error_message, use_i18n};
+use mimux_models::file_preview::{
+    DocumentFormat, FilePreviewKind, markdown::MARKDOWN_RENDERED_BYTES_MAX,
+    syntax_tokens::SyntaxTokens,
+};
 use mimux_ui_contracts::test_ids;
 use mimux_wire::file_preview;
 use wasm_bindgen::JsCast as _;
@@ -29,10 +33,9 @@ use crate::{
     views::{
         connections::computers::ComputerSelection,
         files::{
-            markdown_html::{MARKDOWN_RENDERED_BYTES_MAX, render_markdown_html},
+            markdown_html::render_markdown_html,
             open_file_preview, read_file,
             read_file::FileContent,
-            syntax_tokens::SyntaxTokens,
             ui::{
                 copy_path::CopyPathButton, markdown_preview::MarkdownPreview,
                 source_preview::SourcePreview,
@@ -41,39 +44,10 @@ use crate::{
     },
 };
 
-/// How the viewer presents a file, chosen from its name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PreviewKind {
-    Image,
-    Audio,
-    /// Offers rendered and source modes.
-    Document(DocumentFormat),
-    Text,
-}
-
 /// Double taps magnify enough to read small text in a screenshot.
 const IMAGE_ZOOM_RANGE: ZoomRange = ZoomRange::new(1.0, 8.0, Some(2.5));
 const IMAGE_ZOOM_PROPERTY: &str = "--files-image-zoom";
 const IMAGE_NATURAL_WIDTH_PROPERTY: &str = "--files-image-natural-width";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DocumentFormat {
-    Html,
-    Markdown,
-}
-
-impl PreviewKind {
-    fn from_path(path: &str) -> Self {
-        let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
-        match extension.as_str() {
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => Self::Image,
-            _ if super::super::audio_playback::audio_content_type(path).is_some() => Self::Audio,
-            "html" | "htm" => Self::Document(DocumentFormat::Html),
-            "md" | "markdown" => Self::Document(DocumentFormat::Markdown),
-            _ => Self::Text,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PreviewMode {
@@ -109,19 +83,20 @@ fn FileViewer(
     on_open_file: Callback<String>,
 ) -> impl IntoView {
     let name = file_name(&path);
-    let kind = PreviewKind::from_path(&path);
+    let kind = FilePreviewKind::from_path(&path);
     let body = match kind {
-        PreviewKind::Image => view! { <ImagePreview path name zoom /> }.into_any(),
-        PreviewKind::Audio => view! { <AudioPreview path name /> }.into_any(),
-        PreviewKind::Document(format) => {
+        FilePreviewKind::Image => view! { <ImagePreview path name zoom /> }.into_any(),
+        FilePreviewKind::Audio => view! { <AudioPreview path name /> }.into_any(),
+        FilePreviewKind::Document(format) => {
             view! { <DocumentPreview path format title=name mode reload zoom on_open_file /> }
                 .into_any()
         }
-        PreviewKind::Text => view! { <TextPreview path /> }.into_any(),
+        FilePreviewKind::Text => view! { <TextPreview path /> }.into_any(),
     };
     // The rendered HTML frame paints its own background into the safe area.
     let fills_safe_area = move || {
-        kind == PreviewKind::Document(DocumentFormat::Html) && mode.get() == PreviewMode::Rendered
+        kind == FilePreviewKind::Document(DocumentFormat::Html)
+            && mode.get() == PreviewMode::Rendered
     };
     view! {
         <div class="files-viewer" data-safe-area=move || (!fills_safe_area()).to_string()>
@@ -223,7 +198,10 @@ fn PreviewControls(
     let document = move || {
         viewing.with(|path| {
             path.as_deref().is_some_and(|path| {
-                matches!(PreviewKind::from_path(path), PreviewKind::Document(_))
+                matches!(
+                    FilePreviewKind::from_path(path),
+                    FilePreviewKind::Document(_)
+                )
             })
         })
     };
@@ -231,7 +209,8 @@ fn PreviewControls(
         mode.get() == PreviewMode::Rendered
             && viewing.with(|path| {
                 path.as_deref().is_some_and(|path| {
-                    PreviewKind::from_path(path) == PreviewKind::Document(DocumentFormat::Html)
+                    FilePreviewKind::from_path(path)
+                        == FilePreviewKind::Document(DocumentFormat::Html)
                 })
             })
     };
@@ -631,37 +610,4 @@ fn request_error_view(locale: Locale, error: &RequestError) -> AnyView {
         />
     }
     .into_any()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preview_kinds_match_extensions_case_insensitively() {
-        for (path, kind) in [
-            ("/x/shot.PNG", PreviewKind::Image),
-            ("/x/pic.jpeg", PreviewKind::Image),
-            ("/x/chime.OGG", PreviewKind::Audio),
-            ("/x/voice.opus", PreviewKind::Audio),
-            ("/x/song.mp3", PreviewKind::Audio),
-            ("/x/report.HTM", PreviewKind::Document(DocumentFormat::Html)),
-            (
-                "/x/report.html",
-                PreviewKind::Document(DocumentFormat::Html),
-            ),
-            (
-                "/x/README.md",
-                PreviewKind::Document(DocumentFormat::Markdown),
-            ),
-            (
-                "/x/notes.Markdown",
-                PreviewKind::Document(DocumentFormat::Markdown),
-            ),
-            ("/x/report.xhtml", PreviewKind::Text),
-            ("/x/Makefile", PreviewKind::Text),
-        ] {
-            assert_eq!(PreviewKind::from_path(path), kind, "{path}");
-        }
-    }
 }

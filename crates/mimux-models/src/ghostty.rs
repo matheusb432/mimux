@@ -6,7 +6,10 @@ use std::{
 use nutype::nutype;
 use thiserror::Error;
 
+use crate::rgb_color::RgbColor;
+
 pub mod config;
+pub mod shader_catalog;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FontFamily(String);
@@ -38,6 +41,26 @@ impl Display for FontFamily {
     }
 }
 
+/// A face style a font advertises, such as `SemiBold` or `Heavy Italic`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FontStyleName(String);
+
+impl FontStyleName {
+    pub fn try_new(value: String) -> Result<Self, AppearanceError> {
+        require_setting_value(&value)?;
+        if value.trim().is_empty() {
+            return Err(AppearanceError::FontStyleEmpty);
+        }
+        Ok(Self(value))
+    }
+}
+
+impl AsRef<str> for FontStyleName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Theme(String);
 
@@ -66,6 +89,20 @@ impl Display for Theme {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_ref())
     }
+}
+
+/// The colors a theme's swatch shows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThemeSwatch {
+    pub background: RgbColor,
+    pub foreground: RgbColor,
+    /// Palette entries 1 through 6, red through cyan, where the theme sets them; the others keep
+    /// the terminal's default palette.
+    pub accents: [Option<RgbColor>; ThemeSwatch::ACCENTS_LEN],
+}
+
+impl ThemeSwatch {
+    pub const ACCENTS_LEN: usize = 6;
 }
 
 #[nutype(
@@ -126,7 +163,10 @@ impl AsRef<Path> for ShaderPath {
     }
 }
 
-#[nutype(validate(greater = 0), derive(Debug, Eq, PartialEq, AsRef))]
+#[nutype(
+    validate(greater = 0),
+    derive(Clone, Copy, Debug, Eq, PartialEq, AsRef)
+)]
 pub struct PreviewOwner(u32);
 
 /// A launcher's XDG activation token or X11 startup id, which lets the desktop raise its window.
@@ -200,6 +240,8 @@ pub enum AppearanceError {
     SettingValue,
     #[error("font cannot be empty")]
     FontEmpty,
+    #[error("font style cannot be empty")]
+    FontStyleEmpty,
     #[error("theme cannot be empty")]
     ThemeEmpty,
     #[error("font size must be 6–48")]

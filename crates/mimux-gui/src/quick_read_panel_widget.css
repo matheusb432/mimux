@@ -1,0 +1,143 @@
+.quick-read-panel {
+  border-left: 1px solid rgba(0, 0, 0, 0.45);
+  background-color: #2e2e32;
+  color: white;
+}
+
+.quick-read-heading {
+  min-height: 40px;
+  padding: 6px 10px 4px 16px;
+}
+
+.quick-read-title {
+  font-size: 1.1em;
+  font-weight: 700;
+}
+
+.quick-read-subtitle,
+.quick-read-directory,
+.quick-read-empty,
+.quick-read-path,
+.quick-read-metadata {
+  color: alpha(white, 0.5);
+}
+
+.quick-read-files {
+  background-color: transparent;
+  padding: 0 6px 6px;
+}
+
+.quick-read-files > row {
+  min-height: 46px;
+  padding: 0 10px;
+  border-radius: 9px;
+}
+
+.quick-read-files > row:selected {
+  background-color: rgba(120, 174, 237, 0.18);
+  color: white;
+}
+
+.quick-read-file-icon {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 7px;
+  background-color: alpha(white, 0.07);
+  color: alpha(white, 0.72);
+}
+
+.quick-read-filename {
+  font-weight: 600;
+}
+
+.quick-read-directory,
+.quick-read-metadata {
+  font-size: 0.86em;
+}
+
+.quick-read-open-hint {
+  opacity: 0;
+  font-size: 0.9em;
+  font-weight: 600;
+}
+
+.quick-read-files > row:selected .quick-read-open-hint {
+  opacity: 1;
+}
+
+.quick-read-empty {
+  padding: 32px 24px;
+}
+
+.quick-read-editor-tabs {
+  min-height: 46px;
+  padding: 0 8px;
+  background-color: rgba(0, 0, 0, 0.18);
+}
+
+.quick-read-editor-tab {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px 8px 0 0;
+  border-top: 2px solid #e8730c;
+  background-color: #2e2e32;
+}
+
+.quick-read-panel button.quick-read-icon-button {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 7px;
+  background-color: transparent;
+  color: alpha(white, 0.72);
+}
+
+.quick-read-panel button.quick-read-icon-button:hover {
+  background-color: alpha(white, 0.1);
+  color: white;
+}
+
+.quick-read-modes {
+  padding: 2px;
+  border-radius: 8px;
+  background-color: alpha(white, 0.07);
+}
+
+.quick-read-source-icon {
+  font-family: monospace;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.quick-read-panel .quick-read-modes button:checked {
+  background-color: rgba(120, 174, 237, 0.26);
+  color: white;
+}
+
+.quick-read-path-bar {
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid alpha(white, 0.08);
+}
+
+.quick-read-path {
+  font-family: monospace;
+  font-size: 0.86em;
+}
+
+.quick-read-panel .file-preview-text,
+.quick-read-panel .file-preview-text text {
+  background-color: #2e2e32;
+  color: #e6e6e9;
+}
+
+.quick-read-panel .file-preview-status,
+.quick-read-panel .file-preview-unsupported {
+  margin: 24px;
+}
+
+.quick-read-panel .file-preview-notice {
+  padding: 10px 14px;
+  color: alpha(white, 0.65);
+}

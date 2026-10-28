@@ -1921,7 +1921,7 @@ pub mod OscCommandData {
     pub const MAX_VALUE: Type = 2147483647;
 }
 unsafe extern "C" {
-    #[doc = " Create a new OSC parser instance.\n\n Creates a new OSC (Operating System Command) parser using the provided\n allocator. The parser must be freed using ghostty_vt_osc_free() when\n no longer needed.\n\n"]
+    #[doc = " Create a new OSC parser instance.\n\n Creates a new OSC (Operating System Command) parser using the provided\n allocator. The parser must be freed using ghostty_osc_free() when\n no longer needed.\n\n"]
     pub fn ghostty_osc_new(allocator: *const Allocator, parser: *mut OscParser) -> Result::Type;
 }
 unsafe extern "C" {
@@ -3699,7 +3699,9 @@ pub mod TerminalData {
     pub const MOUSE_SHAPE: Type = 41;
     #[doc = " How much memory the terminal holds. See GhosttyTerminalMemoryUsage\n for what each field means.\n\n Set the struct's `size` field before the call, for example with\n GHOSTTY_INIT_SIZED(). If `size` is too small, this returns\n GHOSTTY_INVALID_VALUE and leaves the struct unchanged.\n\n This never decompresses scrollback, but it does look at every page, so\n avoid reading it after every write.\n\n Output type: GhosttyTerminalMemoryUsage *"]
     pub const MEMORY_USAGE: Type = 42;
-    #[doc = " How much memory the terminal holds. See GhosttyTerminalMemoryUsage\n for what each field means.\n\n Set the struct's `size` field before the call, for example with\n GHOSTTY_INIT_SIZED(). If `size` is too small, this returns\n GHOSTTY_INVALID_VALUE and leaves the struct unchanged.\n\n This never decompresses scrollback, but it does look at every page, so\n avoid reading it after every write.\n\n Output type: GhosttyTerminalMemoryUsage *"]
+    #[doc = " Whether the application asked through XTSHIFTESCAPE (CSI > Ps s) for\n Shift-modified mouse events: 0 if it has not asked since the last full\n reset, 1 if it asked that Shift override mouse reporting, and 2 if it\n asked to receive Shift as a modifier in mouse reports.\n\n Output type: uint8_t *"]
+    pub const MOUSE_SHIFT_CAPTURE: Type = 43;
+    #[doc = " Whether the application asked through XTSHIFTESCAPE (CSI > Ps s) for\n Shift-modified mouse events: 0 if it has not asked since the last full\n reset, 1 if it asked that Shift override mouse reporting, and 2 if it\n asked to receive Shift as a modifier in mouse reports.\n\n Output type: uint8_t *"]
     pub const MAX_VALUE: Type = 2147483647;
 }
 unsafe extern "C" {

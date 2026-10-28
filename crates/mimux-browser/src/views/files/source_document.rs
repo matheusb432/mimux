@@ -2,7 +2,7 @@
 
 use std::{ops::Range, sync::OnceLock};
 
-use crate::views::files::syntax_tokens::SyntaxTokens;
+use mimux_models::file_preview::syntax_tokens::SyntaxTokens;
 
 /// Shared preview text and syntax tokens validated against its UTF-8 bytes.
 #[derive(Debug)]

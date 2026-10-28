@@ -16,15 +16,7 @@ pub(crate) fn project_tab_text(
     session_name: &str,
     terminal_title: Option<&TerminalTitle>,
 ) -> Option<String> {
-    let name = match tab_title {
-        ProjectTerminalTabTitle::IconSessionName | ProjectTerminalTabTitle::SessionName => {
-            session_name
-        }
-        ProjectTerminalTabTitle::IconProjectName | ProjectTerminalTabTitle::ProjectName => {
-            project_name
-        }
-        ProjectTerminalTabTitle::Icon => return None,
-    };
+    let name = tab_title.name(project_name, session_name)?;
     Some(title_mode.label(name, terminal_title))
 }
 
@@ -37,14 +29,7 @@ pub(crate) fn ProjectTerminalTabTitleContent(
     #[prop(optional, into)] terminal_title: Signal<Option<TerminalTitle>>,
 ) -> impl IntoView {
     let tab_title = Memo::new(move |_| appearance.with(ProjectAppearance::terminal_tab_title));
-    let show_icon = move || {
-        matches!(
-            tab_title.get(),
-            ProjectTerminalTabTitle::IconSessionName
-                | ProjectTerminalTabTitle::IconProjectName
-                | ProjectTerminalTabTitle::Icon
-        )
-    };
+    let show_icon = move || tab_title.get().shows_icon();
     let text = Memo::new(move |_| {
         terminal_title.with(|terminal_title| {
             project_tab_text(

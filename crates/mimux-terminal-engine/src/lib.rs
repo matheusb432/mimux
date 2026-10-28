@@ -26,6 +26,7 @@ mod error;
 mod events;
 mod frame;
 mod geometry;
+mod image;
 mod input;
 mod keycodes;
 mod search;
@@ -42,6 +43,7 @@ pub use frame::{
 pub use geometry::{
     CellPixelSize, GridSize, Padding, ScreenPosition, SurfaceLayout, SurfacePoint, ViewportPosition,
 };
+pub use image::{FrameImages, ImageId, ImageLayer, ImagePixels, ImagePlacement};
 pub use input::{
     FocusChange, Key, KeyAction, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput,
     WheelTarget, codepoint_width, paste_is_safe,

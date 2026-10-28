@@ -5,10 +5,10 @@
 
 use mimux_models::ghostty::{
     FontFamily,
-    config::{FontFamilies, GhosttyConfig},
+    config::{FontFamilies, FontStyleChoice, FontStyles, GhosttyConfig},
 };
 
-use super::{ContentScale, FontGridConfig, FontSizeError};
+use super::{ContentScale, FontGridConfig, FontSizeError, FreetypeLoadFlags, StyleSelection};
 
 impl FontGridConfig {
     /// The grid Ghostty builds for `config` on a surface at `scale`.
@@ -31,7 +31,33 @@ impl FontGridConfig {
         grid.bold.families = family_names(bold);
         grid.italic.families = family_names(italic);
         grid.bold_italic.families = family_names(bold_italic);
+        let FontStyles {
+            regular,
+            bold,
+            italic,
+            bold_italic,
+        } = &config.font_style;
+        grid.regular.selection = style_selection(regular);
+        grid.bold.selection = style_selection(bold);
+        grid.italic.selection = style_selection(italic);
+        grid.bold_italic.selection = style_selection(bold_italic);
+        let flags = config.freetype_load_flags;
+        grid.load_flags = FreetypeLoadFlags {
+            hinting: flags.hinting,
+            force_autohint: flags.force_autohint,
+            monochrome: flags.monochrome,
+            autohint: flags.autohint,
+            light: flags.light,
+        };
         Ok(grid)
+    }
+}
+
+fn style_selection(choice: &FontStyleChoice) -> StyleSelection {
+    match choice {
+        FontStyleChoice::Default => StyleSelection::Default,
+        FontStyleChoice::Disabled => StyleSelection::Disabled,
+        FontStyleChoice::Named(name) => StyleSelection::Named(name.as_ref().to_owned()),
     }
 }
 
@@ -44,7 +70,10 @@ fn family_names(families: &[FontFamily]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::ghostty::config::FontSizePoints;
+    use mimux_models::ghostty::{
+        FontStyleName,
+        config::{self, FontSizePoints},
+    };
 
     use super::*;
     use crate::font::FontSize;
@@ -54,6 +83,39 @@ mod tests {
             .iter()
             .map(|name| FontFamily::try_new((*name).to_owned()).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn styles_and_hinting_follow_their_settings() {
+        let semibold = FontStyleName::try_new("SemiBold".to_owned()).unwrap();
+        let config = GhosttyConfig {
+            font_style: FontStyles {
+                regular: FontStyleChoice::Named(semibold),
+                bold: FontStyleChoice::Disabled,
+                ..FontStyles::default()
+            },
+            freetype_load_flags: config::FreetypeLoadFlags {
+                light: false,
+                ..config::FreetypeLoadFlags::default()
+            },
+            ..GhosttyConfig::default()
+        };
+        let grid =
+            FontGridConfig::from_ghostty_config(&config, ContentScale::new(1.0).unwrap()).unwrap();
+
+        assert_eq!(
+            grid.regular.selection,
+            StyleSelection::Named("SemiBold".to_owned())
+        );
+        assert_eq!(grid.bold.selection, StyleSelection::Disabled);
+        assert_eq!(grid.italic.selection, StyleSelection::Default);
+        assert_eq!(
+            grid.load_flags,
+            FreetypeLoadFlags {
+                light: false,
+                ..FreetypeLoadFlags::default()
+            }
+        );
     }
 
     #[test]

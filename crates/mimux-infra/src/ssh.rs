@@ -8,18 +8,26 @@ use std::{io::Read, path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    RemoteHostClient, TerminalClientError, TerminalIo, TerminalSession,
+    RemoteHostClient, RemoteProjectUploadError, TerminalClientError, TerminalIo, TerminalSession,
 };
 use mimux_models::{
-    ProjectId, RemoteHost, ScratchSessionBase, SessionName,
+    ProjectId, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes, UploadFileName,
+    files::AbsoluteFilePath,
     terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
+use tokio::io::AsyncWriteExt as _;
 
 use crate::{
     multiplexer::driver::MultiplexerDriver as _,
     pty::{ChildSpec, PtyProcess},
     tmux::Tmux,
 };
+
+mod agents;
+mod tmux_activity;
+
+pub use agents::SshAgentsObserver;
+pub use tmux_activity::SshTmuxActivity;
 
 /// Bounds connection setup, so an unreachable host fails fast instead of waiting for TCP.
 const CONNECT_TIMEOUT_SECONDS_LIST: u32 = 5;
@@ -28,6 +36,8 @@ const CONNECT_TIMEOUT_SECONDS_ATTACH: u32 = 10;
 const LIST_DURATION_MAX: Duration = Duration::from_secs(10);
 /// Bounds a whole command of the host's Mimux, which also waits for its server.
 const MIMUX_COMMAND_DURATION_MAX: Duration = Duration::from_secs(20);
+/// Bounds a whole upload, including sending the file, below the five minutes clients allow it.
+const MIMUX_UPLOAD_DURATION_MAX: Duration = Duration::from_secs(240);
 /// Detects a vanished host within about 45 seconds instead of TCP's much longer timeout. A
 /// connection shared through `ControlMaster` uses the options of the client that started it.
 /// Gives an attachment its own connection. When a client sharing a connection is killed abruptly,
@@ -46,8 +56,19 @@ pub const SSH_FAILURE_EXIT_CODE: i32 = 255;
 const SSH_EXIT_WAIT_MAX: Duration = Duration::from_secs(1);
 #[cfg(target_os = "linux")]
 const SSH_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// The exit status Mimux commands report for an invalid invocation, as its argument parser
+/// reports one it cannot parse.
+const MIMUX_INVALID_INVOCATION_EXIT_CODE: i32 = 2;
+/// The exit status Mimux commands report for a conflicting request.
+const MIMUX_CONFLICT_EXIT_CODE: i32 = 4;
+/// The exit status Mimux commands report when their server cannot be reached.
+const MIMUX_UNAVAILABLE_EXIT_CODE: i32 = 5;
 /// The exit status Mimux commands report for a missing session.
 const MIMUX_NOT_FOUND_EXIT_CODE: i32 = 6;
+/// Mimux commands begin their own error messages with this prefix, unlike its argument parser.
+const MIMUX_ERROR_PREFIX: &str = "mimux: ";
+/// The exit status a POSIX shell reports for a command it cannot find.
+const SHELL_COMMAND_NOT_FOUND_EXIT_CODE: i32 = 127;
 const STDERR_BYTES_SHOWN_MAX: usize = 512;
 
 #[derive(Clone, Copy, Debug)]
@@ -183,12 +204,83 @@ impl Ssh {
         }
     }
 
+    /// Writes a file into the current upload destination of the host's project through the
+    /// host's own Mimux, which reads it from its input and reports where it stored it, without
+    /// prompting for credentials.
+    pub async fn upload_project_file(
+        &self,
+        host: &RemoteHost,
+        project: &ProjectId,
+        file_name: &UploadFileName,
+        file_bytes: &UploadFileBytes,
+    ) -> Result<AbsoluteFilePath, RemoteProjectUploadError> {
+        // The attached form keeps a name that starts with `-` from reading as an option.
+        let name = format!("--name={}", file_name.as_str());
+        let mut command = self.mimux_command(
+            host,
+            &["project", "upload", project.as_ref(), "-", &name, "--json"],
+        );
+        command.stdin(Stdio::piped());
+        let upload = async {
+            let mut child = command
+                .spawn()
+                .with_context(|| format!("running {} for {host}", self.executable))?;
+            let mut input = child.stdin.take().context("ssh has no input pipe")?;
+            let write_input = async move {
+                let written = input.write_all(file_bytes.as_slice()).await;
+                drop(input);
+                written
+            };
+            let (written, output) = tokio::join!(write_input, child.wait_with_output());
+            anyhow::Ok((
+                written,
+                output.with_context(|| format!("waiting for ssh to {host}"))?,
+            ))
+        };
+        let (written, output) = tokio::time::timeout(MIMUX_UPLOAD_DURATION_MAX, upload)
+            .await
+            .map_err(|_| {
+                RemoteProjectUploadError::Unavailable(format!(
+                    "{host} did not finish the upload within {MIMUX_UPLOAD_DURATION_MAX:?}"
+                ))
+            })?
+            .map_err(RemoteProjectUploadError::Failed)?;
+        if !output.status.success() {
+            return Err(upload_failure(
+                host,
+                output.status.code(),
+                &shown_stderr(&output.stderr),
+            ));
+        }
+        // A failed send ends the host's input early, so a host that still succeeded stored only
+        // part of the file. One that failed explained why above, and its exit broke the pipe.
+        written
+            .with_context(|| format!("sending the file to {host}"))
+            .map_err(RemoteProjectUploadError::Failed)?;
+        serde_json::from_slice::<UploadedFileJson>(&output.stdout)
+            .context("its output is not an upload report")
+            .and_then(|uploaded| Ok(AbsoluteFilePath::try_new(uploaded.path)?))
+            .with_context(|| format!("the Mimux on {host} stored the file without naming it"))
+            .map_err(RemoteProjectUploadError::Failed)
+    }
+
     /// Runs a command of the host's Mimux without prompting for credentials.
     async fn run_mimux(
         &self,
         host: &RemoteHost,
         arguments: &[&str],
     ) -> anyhow::Result<std::process::Output> {
+        let mut command = self.mimux_command(host, arguments);
+        tokio::time::timeout(MIMUX_COMMAND_DURATION_MAX, command.output())
+            .await
+            .with_context(|| {
+                format!("{host} did not answer within {MIMUX_COMMAND_DURATION_MAX:?}")
+            })?
+            .with_context(|| format!("running {} for {host}", self.executable))
+    }
+
+    /// Prepares a command of the host's Mimux without input, collecting its output.
+    fn mimux_command(&self, host: &RemoteHost, arguments: &[&str]) -> tokio::process::Command {
         let remote_words = std::iter::once("mimux")
             .chain(arguments.iter().copied())
             .collect::<Vec<_>>();
@@ -204,12 +296,7 @@ impl Ssh {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        tokio::time::timeout(MIMUX_COMMAND_DURATION_MAX, command.output())
-            .await
-            .with_context(|| {
-                format!("{host} did not answer within {MIMUX_COMMAND_DURATION_MAX:?}")
-            })?
-            .with_context(|| format!("running {} for {host}", self.executable))
+        command
     }
 
     /// Attaches the calling terminal to a session on the host's default tmux server.
@@ -279,6 +366,12 @@ impl SshRemoteHosts {
             home,
         }
     }
+
+    /// Inspects and observes `host`'s tmux sessions for activity.
+    #[must_use]
+    pub fn tmux_activity(&self, host: RemoteHost) -> SshTmuxActivity {
+        SshTmuxActivity::new(self.ssh, host)
+    }
 }
 
 impl RemoteHostClient for SshRemoteHosts {
@@ -311,6 +404,18 @@ impl RemoteHostClient for SshRemoteHosts {
         session: &SessionName,
     ) -> anyhow::Result<bool> {
         self.ssh.delete_session(host, session).await
+    }
+
+    async fn upload_project_file(
+        &self,
+        host: &RemoteHost,
+        project: &ProjectId,
+        file_name: &UploadFileName,
+        file_bytes: &UploadFileBytes,
+    ) -> Result<AbsoluteFilePath, RemoteProjectUploadError> {
+        self.ssh
+            .upload_project_file(host, project, file_name, file_bytes)
+            .await
     }
 
     fn open(
@@ -408,6 +513,47 @@ fn lost_connection(pid: libc::id_t) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn lost_connection(_pid: u32) -> bool {
     false
+}
+
+/// The part of `mimux project upload --json`'s report that names the stored file.
+#[derive(serde::Deserialize)]
+struct UploadedFileJson {
+    path: String,
+}
+
+/// Classifies why the host's Mimux did not store an upload from its exit status.
+fn upload_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> RemoteProjectUploadError {
+    let explanation = stderr.strip_prefix(MIMUX_ERROR_PREFIX);
+    let refusal = || {
+        format!(
+            "the Mimux on {host} refused the upload: {}",
+            explanation.unwrap_or(stderr)
+        )
+    };
+    match code {
+        Some(SSH_FAILURE_EXIT_CODE) => {
+            RemoteProjectUploadError::Unavailable(format!("cannot reach {host}: {stderr}"))
+        }
+        Some(MIMUX_UNAVAILABLE_EXIT_CODE) => RemoteProjectUploadError::Unavailable(format!(
+            "the Mimux on {host} is unavailable: {}",
+            explanation.unwrap_or(stderr)
+        )),
+        Some(MIMUX_NOT_FOUND_EXIT_CODE) => RemoteProjectUploadError::NotFound(refusal()),
+        Some(MIMUX_CONFLICT_EXIT_CODE) => RemoteProjectUploadError::Refused(refusal()),
+        Some(MIMUX_INVALID_INVOCATION_EXIT_CODE) if explanation.is_some() => {
+            RemoteProjectUploadError::Refused(refusal())
+        }
+        Some(MIMUX_INVALID_INVOCATION_EXIT_CODE) => RemoteProjectUploadError::Unsupported(format!(
+            "the Mimux on {host} predates uploads from standard input; update it there: {}",
+            stderr.lines().next().unwrap_or_default()
+        )),
+        Some(SHELL_COMMAND_NOT_FOUND_EXIT_CODE) => RemoteProjectUploadError::Unsupported(format!(
+            "{host} has no mimux on its non-interactive PATH: {stderr}"
+        )),
+        _ => RemoteProjectUploadError::Failed(anyhow::anyhow!(
+            "uploading to {host} failed: {stderr}"
+        )),
+    }
 }
 
 /// Single-quotes each word for the remote login shell.
@@ -627,6 +773,118 @@ mod tests {
                 .to_string(),
             "cannot reach notebook: Connection refused"
         );
+    }
+
+    async fn upload(
+        ssh: &Ssh,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<AbsoluteFilePath, RemoteProjectUploadError> {
+        ssh.upload_project_file(
+            &host(),
+            &ProjectId::try_new("ALP".to_owned()).unwrap(),
+            &UploadFileName::try_new(name.to_owned()).unwrap(),
+            &UploadFileBytes::try_new(bytes).unwrap(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn uploads_send_the_file_to_the_hosts_mimux_and_return_the_path_it_reports() {
+        let (directory, ssh) = fake_ssh(
+            "cat > \"$(dirname \"$0\")/received\"\n\
+             printf '{\\n  \"path\": \"/srv/alpha/.mimux/uploaded/-draft (1).md\",\\n  \
+             \"size_bytes\": 300000\\n}\\n'",
+        );
+        let bytes = (0..300_000_u32)
+            .map(|index| u8::try_from(index % 251).unwrap())
+            .collect::<Vec<_>>();
+        let path = upload(&ssh, "-draft.md", bytes.clone()).await.unwrap();
+        assert_eq!(
+            path.into_inner(),
+            "/srv/alpha/.mimux/uploaded/-draft (1).md"
+        );
+        assert_eq!(
+            std::fs::read(directory.path().join("received")).unwrap(),
+            bytes
+        );
+        let arguments = arguments(&directory);
+        assert_eq!(
+            arguments[arguments.len() - 2..],
+            [
+                "notebook",
+                "'mimux' 'project' 'upload' 'ALP' '-' '--name=-draft.md' '--json'"
+            ]
+        );
+        assert!(arguments.contains(&"BatchMode=yes".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn upload_failures_keep_the_hosts_explanation_and_category() {
+        type Category = fn(&RemoteProjectUploadError) -> bool;
+        let cases: [(&str, Category, &str); 10] = [
+            (
+                "echo 'Connection refused' >&2; exit 255",
+                |error| matches!(error, RemoteProjectUploadError::Unavailable(_)),
+                "cannot reach notebook: Connection refused",
+            ),
+            (
+                "echo 'mimux: Mimux server is not running on port 7681' >&2; exit 5",
+                |error| matches!(error, RemoteProjectUploadError::Unavailable(_)),
+                "the Mimux on notebook is unavailable: Mimux server is not running on port 7681",
+            ),
+            (
+                "echo 'mimux: project was not found' >&2; exit 6",
+                |error| matches!(error, RemoteProjectUploadError::NotFound(_)),
+                "the Mimux on notebook refused the upload: project was not found",
+            ),
+            (
+                "echo 'mimux: project is paused' >&2; exit 4",
+                |error| matches!(error, RemoteProjectUploadError::Refused(_)),
+                "the Mimux on notebook refused the upload: project is paused",
+            ),
+            (
+                "echo 'mimux: upload destination is not a directory' >&2; exit 2",
+                |error| matches!(error, RemoteProjectUploadError::Refused(_)),
+                "the Mimux on notebook refused the upload: upload destination is not a directory",
+            ),
+            (
+                "printf 'error: the following required arguments were not provided:\\n  \
+                 --to <TO>\\n' >&2; exit 2",
+                |error| matches!(error, RemoteProjectUploadError::Unsupported(_)),
+                "the Mimux on notebook predates uploads from standard input; update it there: \
+                 error: the following required arguments were not provided:",
+            ),
+            (
+                "echo 'sh: 1: mimux: not found' >&2; exit 127",
+                |error| matches!(error, RemoteProjectUploadError::Unsupported(_)),
+                "notebook has no mimux on its non-interactive PATH: sh: 1: mimux: not found",
+            ),
+            (
+                "echo 'mimux: project upload failed' >&2; exit 1",
+                |error| matches!(error, RemoteProjectUploadError::Failed(_)),
+                "uploading to notebook failed: mimux: project upload failed",
+            ),
+            (
+                "cat > /dev/null; echo 'Uploaded: /srv/alpha/notes.txt'",
+                |error| matches!(error, RemoteProjectUploadError::Failed(_)),
+                "the Mimux on notebook stored the file without naming it",
+            ),
+            (
+                "cat > /dev/null; echo '{\"path\": \"notes.txt\"}'",
+                |error| matches!(error, RemoteProjectUploadError::Failed(_)),
+                "the Mimux on notebook stored the file without naming it",
+            ),
+        ];
+        for (body, category, message) in cases {
+            let (_directory, ssh) = fake_ssh(body);
+            // Larger than a pipe's buffer, so hosts that never read it still fail as they explain.
+            let error = upload(&ssh, "notes.txt", vec![b'x'; 1 << 20])
+                .await
+                .unwrap_err();
+            assert!(category(&error), "{body}: {error:?}");
+            assert_eq!(error.to_string(), message, "{body}");
+        }
     }
 
     /// Reads an attachment's output until it ends and returns how it ended.

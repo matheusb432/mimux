@@ -1,7 +1,8 @@
 use mimux_models::{
-    ProjectId, RemoteHost, ScratchSessionBase, SessionName,
-    terminal::dimensions::TerminalDimensions,
+    ProjectId, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes, UploadFileName,
+    files::AbsoluteFilePath, terminal::dimensions::TerminalDimensions,
 };
+use thiserror::Error;
 
 use super::{TerminalClientError, TerminalSession};
 
@@ -38,6 +39,17 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         session: &SessionName,
     ) -> impl Future<Output = anyhow::Result<bool>> + Send;
 
+    /// Writes a file into the current upload destination of the host's project with the same ID
+    /// through the host's own Mimux, which creates the destination and numbers a taken name
+    /// there; returns the file's absolute path on the host.
+    fn upload_project_file(
+        &self,
+        host: &RemoteHost,
+        project: &ProjectId,
+        file_name: &UploadFileName,
+        file_bytes: &UploadFileBytes,
+    ) -> impl Future<Output = Result<AbsoluteFilePath, RemoteProjectUploadError>> + Send;
+
     /// Attaches a terminal to the host's session.
     ///
     /// # Errors
@@ -49,4 +61,23 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         session: &SessionName,
         dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
+}
+
+/// Why another host's Mimux did not store an upload. Each message explains it for the user.
+#[derive(Debug, Error)]
+pub enum RemoteProjectUploadError {
+    /// The host has no project with the ID.
+    #[error("{0}")]
+    NotFound(String),
+    /// The host's project or destination refused the file, such as a paused project.
+    #[error("{0}")]
+    Refused(String),
+    /// The host has no Mimux, or one that predates uploads from standard input.
+    #[error("{0}")]
+    Unsupported(String),
+    /// Neither the host nor its Mimux server answered in time.
+    #[error("{0}")]
+    Unavailable(String),
+    #[error(transparent)]
+    Failed(anyhow::Error),
 }

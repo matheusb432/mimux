@@ -10,6 +10,7 @@
 //! [`crate::opengl::CellRenderer::set_custom_shaders`] runs the translated shaders in order
 //! after the cell passes, each reading the previous one's output.
 
+pub mod cursor_motion;
 mod glslang;
 mod spirv_cross;
 #[cfg(test)]

@@ -1,7 +1,10 @@
-//! The window's native tab inventory: identities, order, titles, the picker, and selection.
+//! The window's native tab inventory: identities, order, titles, the picker, the Settings tab,
+//! and selection.
 //!
 //! A tab batch is validated whole, including the surfaces still retiring, before any tab
-//! changes, so a rejected batch leaves the window as it was.
+//! changes, so a rejected batch leaves the window as it was. The Settings tab is the window's own:
+//! it follows the session tabs in the tab row and stays out of the desktop's inventory, so desktop
+//! batches, reconciliation, and picker dismissal never see it.
 
 use mimux_application::ghostty::ports::{
     NativeSessionTab, NativeTab, NativeTabProject, NativeTabUpdate,
@@ -14,7 +17,8 @@ pub const TABS_MAX: usize = 2 * PROFILE_TERMINAL_TABS_MAX;
 /// Live and retiring terminal surfaces together, so rapid replacement cannot grow without bound.
 pub const SURFACES_MAX: usize = 2 * TABS_MAX;
 const KEY_BYTES_MAX: usize = 512;
-const TITLE_BYTES_MAX: usize = 1024;
+/// Fits a host, a session name, and a program title together.
+const TITLE_BYTES_MAX: usize = 2048;
 /// The picker the window opens on, which the first restored tabs replace.
 const STARTUP_PICKER_KEY: &str = "";
 const PICKER_KEY: &str = "settings";
@@ -72,6 +76,11 @@ impl SessionTab {
     }
 }
 
+/// The Settings tab's title in the tab row.
+pub const SETTINGS_TITLE: &str = "Settings";
+/// What the settings picker covers, which the palette and the window title name.
+pub const SETTINGS_SUMMARY: &str = "Appearance, sessions, and profiles";
+
 /// Why the picker is open.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PickerKind {
@@ -100,6 +109,7 @@ impl PickerTab {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Selection<'a> {
     Session(&'a SessionTab),
+    Settings(NativeTabId),
     Picker(PickerKind),
     Nothing,
 }
@@ -138,16 +148,21 @@ pub struct AppliedUpdate {
 #[derive(Debug, Eq, PartialEq)]
 pub enum ClosedTab {
     Session(SessionTab),
+    Settings,
     Picker,
 }
 
 #[derive(Debug)]
 pub struct WindowTabs {
     sessions: Vec<SessionTab>,
+    /// The window's own Settings tab, after the session tabs.
+    settings: Option<NativeTabId>,
     picker: Option<PickerTab>,
     selected: Option<NativeTabId>,
-    /// The session tab to return to when the picker closes.
-    selected_session_last: Option<NativeTabId>,
+    /// The session or Settings tab to return to when the picker closes.
+    selected_row_last: Option<NativeTabId>,
+    /// The session tab shown when the Settings tab was selected, to return to when it closes.
+    settings_opener: Option<NativeTabId>,
     id_next: u64,
 }
 
@@ -157,16 +172,19 @@ impl WindowTabs {
     pub fn with_startup_picker() -> Self {
         let mut tabs = Self {
             sessions: Vec::new(),
+            settings: None,
             picker: None,
             selected: None,
-            selected_session_last: None,
+            selected_row_last: None,
+            settings_opener: None,
             id_next: 1,
         };
         tabs.add_picker(PickerKind::Startup);
         tabs
     }
 
-    /// Session tabs in their order, then the picker, as the desktop's inventory.
+    /// Session tabs in their order, then the picker, as the desktop's inventory; the Settings tab
+    /// is the window's own.
     #[must_use]
     pub fn inventory(&self) -> Vec<NativeTab> {
         self.sessions
@@ -194,7 +212,7 @@ impl WindowTabs {
         self.sessions.iter().find(|tab| tab.id == id)
     }
 
-    /// Finds a tab the desktop names by its wire id.
+    /// Finds a tab the desktop names by its wire id, which is never the Settings tab's.
     #[must_use]
     pub fn find(&self, id: u64) -> Option<NativeTabId> {
         self.sessions
@@ -204,6 +222,35 @@ impl WindowTabs {
             .find(|candidate| candidate.get() == id)
     }
 
+    /// Finds a tab of the tab row by its wire id, as the row's and status cards' actions name it.
+    #[must_use]
+    pub fn find_in_row(&self, id: u64) -> Option<NativeTabId> {
+        self.row()
+            .into_iter()
+            .find(|candidate| candidate.get() == id)
+    }
+
+    /// The tab row's tabs in order: the session tabs, then the Settings tab.
+    #[must_use]
+    pub fn row(&self) -> Vec<NativeTabId> {
+        self.sessions
+            .iter()
+            .map(|tab| tab.id)
+            .chain(self.settings)
+            .collect()
+    }
+
+    /// Whether the tab row shows `id`: a session tab or the Settings tab.
+    #[must_use]
+    pub fn in_row(&self, id: NativeTabId) -> bool {
+        self.settings == Some(id) || self.session(id).is_some()
+    }
+
+    #[must_use]
+    pub const fn settings(&self) -> Option<NativeTabId> {
+        self.settings
+    }
+
     #[must_use]
     pub fn selection(&self) -> Selection<'_> {
         if let Some(picker) = self.picker
@@ -211,12 +258,29 @@ impl WindowTabs {
         {
             return Selection::Picker(picker.kind);
         }
-        self.selected
-            .and_then(|id| self.session(id))
-            .map_or(Selection::Nothing, Selection::Session)
+        match self.selected {
+            Some(id) if self.settings == Some(id) => Selection::Settings(id),
+            selected => selected
+                .and_then(|id| self.session(id))
+                .map_or(Selection::Nothing, Selection::Session),
+        }
     }
 
-    /// Checks the whole batch, including the surfaces still retiring, before anything changes.
+    /// The selected session or Settings tab; none while the picker is selected.
+    #[must_use]
+    pub fn selected_in_row(&self) -> Option<NativeTabId> {
+        self.selected.filter(|id| self.in_row(*id))
+    }
+
+    /// The tab whose terminal the window shows: the selected session or Settings tab, or the one
+    /// the selected picker opened over.
+    #[must_use]
+    pub fn shown_in_row(&self) -> Option<NativeTabId> {
+        self.selected_in_row().or_else(|| self.behind_picker())
+    }
+
+    /// Checks the whole batch, including the Settings tab and the surfaces still retiring, before
+    /// anything changes.
     pub fn plan_update(
         &self,
         update: &NativeTabUpdate,
@@ -268,7 +332,8 @@ impl WindowTabs {
             .filter(|tab| close.contains(&tab.id))
             .count();
         let remaining = self.sessions.len() - departing + create.len();
-        if remaining > TABS_MAX || remaining + departing + retiring > SURFACES_MAX {
+        let settings = usize::from(self.settings.is_some());
+        if remaining > TABS_MAX || remaining + departing + settings + retiring > SURFACES_MAX {
             return Err(UpdateTabsError::Capacity);
         }
         Ok(TabUpdatePlan {
@@ -284,7 +349,8 @@ impl WindowTabs {
             match self.close(id) {
                 Some(ClosedTab::Session(tab)) => applied.closed.push(tab),
                 Some(ClosedTab::Picker) => applied.picker_closed = true,
-                None => {}
+                // A plan names only the desktop's tabs.
+                Some(ClosedTab::Settings) | None => {}
             }
         }
         for tab in plan.create {
@@ -321,8 +387,22 @@ impl WindowTabs {
         self.select(id);
     }
 
-    /// Removes a tab, selecting its neighbor, or for the picker the session tab selected before
-    /// it, when it was selected.
+    /// Adds the Settings tab after the session tabs without selecting it, counting the surfaces
+    /// still retiring; an open Settings tab stays the only one.
+    pub fn add_settings(&mut self, retiring: usize) -> Result<NativeTabId, UpdateTabsError> {
+        if let Some(id) = self.settings {
+            return Ok(id);
+        }
+        if self.sessions.len() + 1 + retiring > SURFACES_MAX {
+            return Err(UpdateTabsError::Capacity);
+        }
+        let id = self.allocate_id();
+        self.settings = Some(id);
+        Ok(id)
+    }
+
+    /// Removes a tab and, when it was selected, selects its neighbor in the tab row, or for the
+    /// picker and the Settings tab the tab shown before they were.
     pub fn close(&mut self, id: NativeTabId) -> Option<ClosedTab> {
         if let Some(picker) = self.picker
             && picker.id == id
@@ -330,42 +410,51 @@ impl WindowTabs {
             self.picker = None;
             if self.selected == Some(id) {
                 self.selected = self
-                    .selected_session_last
-                    .filter(|last| self.session(*last).is_some())
-                    .or_else(|| self.sessions.first().map(|tab| tab.id));
+                    .selected_row_last
+                    .filter(|last| self.in_row(*last))
+                    .or_else(|| self.row().first().copied());
             }
             return Some(ClosedTab::Picker);
         }
-        let index = self.sessions.iter().position(|tab| tab.id == id)?;
-        let tab = self.sessions.remove(index);
-        if self.selected_session_last == Some(id) {
-            self.selected_session_last = None;
+        let index = self.row().iter().position(|tab| *tab == id)?;
+        let closed = if self.settings == Some(id) {
+            self.settings = None;
+            ClosedTab::Settings
+        } else {
+            // Session tabs lead the row, so the row's index is the session's.
+            ClosedTab::Session(self.sessions.remove(index))
+        };
+        if self.selected_row_last == Some(id) {
+            self.selected_row_last = None;
         }
         if self.selected == Some(id) {
-            self.selected = self
-                .sessions
-                .get(index)
+            let row = self.row();
+            let opener = self
+                .settings_opener
+                .filter(|opener| matches!(closed, ClosedTab::Settings) && row.contains(opener));
+            self.selected = opener
+                .or_else(|| row.get(index).copied())
                 .or_else(|| {
                     index
                         .checked_sub(1)
-                        .and_then(|index| self.sessions.get(index))
+                        .and_then(|index| row.get(index).copied())
                 })
-                .map(|tab| tab.id)
                 .or_else(|| self.picker.map(|picker| picker.id));
         }
-        Some(ClosedTab::Session(tab))
+        Some(closed)
     }
 
-    /// The session tab the selected picker opened over, which stays shown behind it.
+    /// The session or Settings tab the selected picker opened over, which stays shown behind it.
     #[must_use]
-    pub fn behind_picker(&self) -> Option<&SessionTab> {
+    pub fn behind_picker(&self) -> Option<NativeTabId> {
         match self.selection() {
-            Selection::Picker(_) => self.selected_session_last.and_then(|id| self.session(id)),
-            Selection::Session(_) | Selection::Nothing => None,
+            Selection::Picker(_) => self.selected_row_last.filter(|id| self.in_row(*id)),
+            Selection::Session(_) | Selection::Settings(_) | Selection::Nothing => None,
         }
     }
 
-    /// Whether the user may close the picker: only while a session tab can take its place.
+    /// Whether the user may close the picker: only while a session tab can take its place, since
+    /// the desktop keeps a picker while it has no session tab.
     #[must_use]
     pub fn picker_closable(&self) -> bool {
         !self.sessions.is_empty()
@@ -381,15 +470,15 @@ impl WindowTabs {
 
     /// Returns whether the selection changed.
     pub fn select(&mut self, id: NativeTabId) -> bool {
-        let exists =
-            self.session(id).is_some() || self.picker.is_some_and(|picker| picker.id == id);
+        let exists = self.in_row(id) || self.picker.is_some_and(|picker| picker.id == id);
         if !exists || self.selected == Some(id) {
             return false;
         }
-        if let Some(current) = self.selected
-            && self.session(current).is_some()
-        {
-            self.selected_session_last = Some(current);
+        if self.settings == Some(id) {
+            self.settings_opener = self.shown_in_row().filter(|shown| *shown != id);
+        }
+        if let Some(current) = self.selected_in_row() {
+            self.selected_row_last = Some(current);
         }
         self.selected = Some(id);
         true
@@ -470,6 +559,7 @@ mod tests {
     fn selected_key(tabs: &WindowTabs) -> Option<String> {
         match tabs.selection() {
             Selection::Session(tab) => Some(tab.key().to_owned()),
+            Selection::Settings(_) => Some("Settings tab".to_owned()),
             Selection::Picker(_) => Some("picker".to_owned()),
             Selection::Nothing => None,
         }
@@ -551,6 +641,16 @@ mod tests {
                 .unwrap_err(),
             UpdateTabsError::Capacity
         );
+        assert_eq!(
+            tabs.add_settings(SURFACES_MAX - TABS_MAX),
+            Err(UpdateTabsError::Capacity)
+        );
+        tabs.add_settings(SURFACES_MAX - TABS_MAX - 1).unwrap();
+        assert_eq!(
+            tabs.plan_update(&replace, SURFACES_MAX - TABS_MAX - 1)
+                .unwrap_err(),
+            UpdateTabsError::Capacity
+        );
     }
 
     #[test]
@@ -582,8 +682,47 @@ mod tests {
         assert_eq!(tabs.behind_picker(), None);
         tabs.open_picker();
         assert_eq!(selected_key(&tabs).as_deref(), Some("picker"));
-        assert_eq!(tabs.behind_picker().map(SessionTab::key), Some("1:beta"));
+        assert_eq!(tabs.behind_picker(), Some(tabs.sessions()[1].id()));
         tabs.close(tabs.picker().unwrap());
         assert_eq!(selected_key(&tabs).as_deref(), Some("1:beta"));
+    }
+
+    #[test]
+    fn the_settings_tab_follows_the_session_tabs_outside_the_desktop_inventory() {
+        let mut tabs = WindowTabs::with_startup_picker();
+        apply(&mut tabs, &update(&[], &["alpha"], &[]));
+        let settings = tabs.add_settings(0).unwrap();
+        assert_eq!(tabs.add_settings(0), Ok(settings));
+        apply(&mut tabs, &update(&[], &["beta"], &["beta", "alpha"]));
+        let sessions: Vec<_> = tabs.sessions().iter().map(SessionTab::id).collect();
+        assert_eq!(tabs.row(), [sessions[0], sessions[1], settings]);
+        assert_eq!(keys(&tabs), ["1:beta", "1:alpha", ""]);
+        assert_eq!(tabs.find(settings.get()), None);
+        assert_eq!(tabs.find_in_row(settings.get()), Some(settings));
+        let applied = apply(&mut tabs, &update(&[settings.get()], &[], &[]));
+        assert_eq!(applied.closed, Vec::new());
+        assert_eq!(tabs.settings(), Some(settings));
+    }
+
+    #[test]
+    fn the_settings_tab_selects_like_a_session_tab() {
+        let mut tabs = WindowTabs::with_startup_picker();
+        apply(&mut tabs, &update(&[], &["alpha", "beta"], &[]));
+        tabs.close(tabs.picker().unwrap());
+        let settings = tabs.add_settings(0).unwrap();
+        assert_eq!(selected_key(&tabs).as_deref(), Some("1:alpha"));
+        tabs.select(settings);
+        assert_eq!(tabs.selection(), Selection::Settings(settings));
+        tabs.open_picker();
+        assert_eq!(tabs.behind_picker(), Some(settings));
+        assert_eq!(tabs.shown_in_row(), Some(settings));
+        tabs.close(tabs.picker().unwrap());
+        assert_eq!(tabs.selected_in_row(), Some(settings));
+        assert_eq!(tabs.close(settings), Some(ClosedTab::Settings));
+        assert_eq!(selected_key(&tabs).as_deref(), Some("1:alpha"));
+        tabs.select(tabs.sessions()[1].id());
+        let settings = tabs.add_settings(0).unwrap();
+        tabs.close(tabs.sessions()[1].id());
+        assert_eq!(tabs.selection(), Selection::Settings(settings));
     }
 }

@@ -7,12 +7,9 @@ use std::rc::Weak;
 use gtk4::prelude::*;
 use mimux_gui::{
     keybindings::WindowAction,
-    quake::list::{ListOpening, QuakeListCommand},
+    quake::list::QuakeListCommand,
     tab_terminal::{TabTerminal, UserInputSender},
-    window_shell::{
-        WindowShell,
-        tabs::{NativeTabId, Selection, SessionTab},
-    },
+    window_shell::{WindowShell, side_panel::SidePanel, tabs::Selection},
 };
 use mimux_models::ghostty::config::keybind::CloseTabMode;
 
@@ -68,6 +65,10 @@ impl SessionWindow {
                 self.config_reload.reload();
                 true
             }
+            WindowAction::OpenSettings if self.is_quake() => {
+                self.toggle_side_panel(SidePanel::Appearance)
+            }
+            WindowAction::OpenSettings => self.change_tabs(WindowShell::open_settings),
             WindowAction::FontSize(change) => {
                 let changed = self.content.change_font_size(change);
                 self.relayout();
@@ -75,6 +76,7 @@ impl SessionWindow {
             }
             // The terminal surface pastes into the terminal that received the key.
             WindowAction::Paste(_) => false,
+            WindowAction::ToggleAgentsPanel => self.toggle_side_panel(SidePanel::Agents),
             WindowAction::ToggleFullscreen
             | WindowAction::ToggleMaximize
             | WindowAction::CloseWindow => perform_toplevel_action(&self.window, action),
@@ -96,7 +98,7 @@ impl SessionWindow {
     /// the quake opens its own session list for the keyboard instead.
     fn open_palette(&self) -> bool {
         if self.is_quake() {
-            self.quake_command(QuakeListCommand::Open(ListOpening::Keyboard));
+            self.quake_command(QuakeListCommand::Open);
             return true;
         }
         WidgetExt::activate_action(&self.window, TabAction::New.detailed(), None).is_ok()
@@ -140,37 +142,27 @@ impl SessionWindow {
     }
 }
 
-/// The session tab the window shows, behind the palette when it is open.
-fn current_tab(shell: &WindowShell) -> Option<NativeTabId> {
-    match shell.tabs().selection() {
-        Selection::Session(tab) => Some(tab.id()),
-        Selection::Picker(_) => shell.tabs().behind_picker().map(SessionTab::id),
-        Selection::Nothing => None,
-    }
-}
-
-/// Ghostty's `close_tab`; closing this tab while the palette shows closes the palette, as the
-/// tab row's close shortcut always did.
+/// Ghostty's `close_tab` over the tab row, where the Settings tab follows the session tabs;
+/// closing this tab while the palette shows closes the palette, as the tab row's close shortcut
+/// always did.
 fn close_tabs(shell: &mut WindowShell, mode: CloseTabMode) -> bool {
-    let ids: Vec<_> = shell.tabs().sessions().iter().map(SessionTab::id).collect();
+    let ids = shell.tabs().row();
     let closing: Vec<_> = match (mode, shell.tabs().selection()) {
         (CloseTabMode::This, Selection::Session(tab)) => vec![tab.id()],
+        (CloseTabMode::This, Selection::Settings(id)) => vec![id],
         (CloseTabMode::This, Selection::Picker(_)) => {
-            if !shell.tabs().picker_closable() {
-                return false;
-            }
             shell.dismiss_picker();
-            return true;
+            return !shell.palette_shown();
         }
         (CloseTabMode::This, Selection::Nothing) => return false,
         (CloseTabMode::Other, _) => {
-            let Some(current) = current_tab(shell) else {
+            let Some(current) = shell.tabs().shown_in_row() else {
                 return false;
             };
             ids.into_iter().filter(|id| *id != current).collect()
         }
         (CloseTabMode::Right, _) => {
-            let Some(current) = current_tab(shell) else {
+            let Some(current) = shell.tabs().shown_in_row() else {
                 return false;
             };
             ids.into_iter()
@@ -185,11 +177,11 @@ fn close_tabs(shell: &mut WindowShell, mode: CloseTabMode) -> bool {
     !closing.is_empty()
 }
 
-/// Ghostty's `previous_tab` and `next_tab`, which wrap around and perform only when the selected
-/// tab changes, so with one tab the key reaches the program.
+/// Ghostty's `previous_tab` and `next_tab`, which wrap around the tab row and perform only when
+/// the selected tab changes, so with one tab the key reaches the program.
 fn step_tab(shell: &mut WindowShell, step: TabStep) -> bool {
-    let ids: Vec<_> = shell.tabs().sessions().iter().map(SessionTab::id).collect();
-    let current = selected_session(shell);
+    let ids = shell.tabs().row();
+    let current = shell.tabs().selected_in_row();
     match adjacent_tab(&ids, current, step) {
         Some(id) if Some(id) != current => {
             shell.select(id);
@@ -202,9 +194,9 @@ fn step_tab(shell: &mut WindowShell, step: TabStep) -> bool {
 /// Ghostty's `goto_tab`: a one-based position, where positions past the last select the last;
 /// performs only when the selected tab changes.
 fn goto_tab(shell: &mut WindowShell, position: usize) -> bool {
-    let ids: Vec<_> = shell.tabs().sessions().iter().map(SessionTab::id).collect();
+    let ids = shell.tabs().row();
     match tab_at(&ids, position) {
-        Some(id) if selected_session(shell) != Some(id) => {
+        Some(id) if shell.tabs().selected_in_row() != Some(id) => {
             shell.select(id);
             true
         }
@@ -216,13 +208,6 @@ fn goto_tab(shell: &mut WindowShell, position: usize) -> bool {
 fn tab_at<T: Copy>(tabs: &[T], position: usize) -> Option<T> {
     let index = position.checked_sub(1)?;
     tabs.get(index).or_else(|| tabs.last()).copied()
-}
-
-fn selected_session(shell: &WindowShell) -> Option<NativeTabId> {
-    match shell.tabs().selection() {
-        Selection::Session(tab) => Some(tab.id()),
-        Selection::Picker(_) | Selection::Nothing => None,
-    }
 }
 
 #[cfg(test)]

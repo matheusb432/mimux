@@ -16,7 +16,6 @@ use mimux_application::{
             TerminalActivityClient, TerminalOutputEvent, TerminalOutputObserver,
         },
     },
-    profile_terminal_tabs::close_ended_terminal_tabs::{self, CloseEndedTerminalTabs},
     push_notifications::{
         list_push_targets::{self, ListPushTargets},
         send_attention_push::{self, SendAttentionPush},
@@ -24,30 +23,65 @@ use mimux_application::{
     terminal::inspect_terminal_activity::{self, InspectTerminalActivity},
 };
 use mimux_models::{
-    PushTargets, SessionName,
+    PushTargets, RemoteHost, SessionName,
     terminal_activity::{
-        TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalAttentionReason,
-        TerminalAttentionVersion, TerminalPaneForegrounds, TerminalSessionActivities,
-        TerminalSessionActivity, TerminalSessionScan,
+        TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX, TerminalActivitySession,
+        TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
+        TerminalAttentionReason, TerminalAttentionVersion, TerminalPaneForegrounds,
+        TerminalSessionActivities, TerminalSessionActivity, TerminalSessionScan,
     },
 };
 use push_gate::AttentionPushGate;
+pub(crate) use remote_hosts::RemoteActivitySources;
+use remote_hosts::{RemoteActivity, RetryDelay};
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch},
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::state::{CommittedChange, CommittedChanges};
+use crate::{agents::AgentAttention, state::CommittedChange};
 
 mod attention;
 mod push_gate;
+mod remote_hosts;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 const SUBSCRIBERS_MAX: usize = 64;
+/// Bounds the distinct sessions all subscribers follow, on this machine and other hosts.
 const OBSERVERS_MAX: usize = 128;
 const ATTENTION_EVENTS_QUEUE_MAX: usize = 64;
+const AGENT_ATTENTION_QUEUE_MAX: usize = 64;
+/// Bounds the attention raised on one worker that its observer has not applied yet.
+const RAISED_ATTENTION_QUEUE_MAX: usize = 4;
+
+// Snapshots report every subscribed session on another host.
+const _: () = assert!(OBSERVERS_MAX <= TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX);
+
+/// How a session's observer attaches and recovers.
+#[derive(Clone, Copy)]
+struct ObserverPolicy {
+    ready_timeout: Duration,
+    /// Observers of other hosts' sessions retry on their own, since a lost connection does not
+    /// end the session; this machine's observers end, and the next scan restarts them.
+    retry: Option<RetryDelay>,
+}
+
+impl ObserverPolicy {
+    const LOCAL: Self = Self {
+        ready_timeout: Duration::from_secs(1),
+        retry: None,
+    };
+    /// Waits out the `ssh` connection setup, which the adapter bounds to ten seconds.
+    const REMOTE: Self = Self {
+        ready_timeout: Duration::from_secs(15),
+        retry: Some(RetryDelay::new(
+            Duration::from_secs(2),
+            Duration::from_mins(1),
+        )),
+    };
+}
 
 #[derive(Clone)]
 pub(crate) struct TerminalActivityMonitor {
@@ -55,6 +89,9 @@ pub(crate) struct TerminalActivityMonitor {
     interests: watch::Sender<HashMap<u64, TerminalActivitySubscriptions>>,
     next_subscriber: Arc<AtomicU64>,
     admission: Arc<Semaphore>,
+    agent_attention: mpsc::Sender<AgentAttention>,
+    /// Taken by [`Self::run`], which applies agents' attention to their sessions' workers.
+    agent_attention_inbox: Arc<std::sync::Mutex<Option<mpsc::Receiver<AgentAttention>>>>,
 }
 
 pub(crate) struct TerminalActivitySubscription {
@@ -69,26 +106,6 @@ pub(crate) struct AttentionPushDispatch<G> {
     pub(crate) committed_changes: broadcast::Receiver<CommittedChange>,
 }
 
-/// Closes saved tabs whose indexed sessions ended, so tabs cannot outlive their workstreams.
-pub(crate) struct EndedTabCleanup {
-    pub(crate) database: sqlx::SqlitePool,
-    pub(crate) committed_changes: CommittedChanges,
-}
-
-impl EndedTabCleanup {
-    async fn close_ended_tabs(&self, client: &impl TerminalActivityClient) {
-        match close_ended_terminal_tabs::execute(CloseEndedTerminalTabs, &self.database, client)
-            .await
-        {
-            Ok(true) => self
-                .committed_changes
-                .publish(CommittedChange::ProjectTerminalTabs),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "closing ended terminal tabs failed"),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct AttentionEvent {
     session: SessionName,
@@ -98,9 +115,10 @@ struct AttentionEvent {
 /// Where session workers report what their observers saw.
 #[derive(Clone)]
 struct WorkerReports {
-    attention_events: mpsc::Sender<AttentionEvent>,
-    /// Observed panes report their title updates here, so the next publish rescans their titles
-    /// instead of waiting for the periodic scan.
+    /// Pushes cover this machine's sessions only, so other hosts' workers report no events.
+    attention_events: Option<mpsc::Sender<AttentionEvent>>,
+    /// Observed panes report their title updates here, so their host is rescanned soon instead of
+    /// waiting for the periodic scan.
     title_updates: Arc<Notify>,
 }
 
@@ -108,13 +126,13 @@ impl TerminalActivitySubscription {
     pub(crate) fn set_sessions(&self, sessions: TerminalActivitySubscriptions) -> bool {
         let mut accepted = true;
         self.monitor.interests.send_if_modified(|interests| {
-            let names: HashSet<_> = interests
+            let distinct: HashSet<_> = interests
                 .iter()
                 .filter(|(id, _)| **id != self.id)
-                .flat_map(|(_, sessions)| sessions.names())
-                .chain(sessions.names())
+                .flat_map(|(_, sessions)| sessions.sessions())
+                .chain(sessions.sessions())
                 .collect();
-            if names.len() > OBSERVERS_MAX {
+            if distinct.len() > OBSERVERS_MAX {
                 accepted = false;
                 return false;
             }
@@ -141,6 +159,8 @@ struct AttentionWorker {
     task: JoinHandle<()>,
     version: watch::Receiver<Option<TerminalAttentionVersion>>,
     foregrounds: watch::Sender<TerminalPaneForegrounds>,
+    /// Attention the session's agent raised, which advances its version like observed output.
+    raised: mpsc::Sender<TerminalAttentionReason>,
 }
 
 impl AttentionWorker {
@@ -157,12 +177,20 @@ impl AttentionWorker {
 
 impl TerminalActivityMonitor {
     pub(crate) fn new() -> Self {
+        let (agent_attention, inbox) = mpsc::channel(AGENT_ATTENTION_QUEUE_MAX);
         Self {
             updates: watch::channel(TerminalActivitySnapshot::Unavailable).0,
             interests: watch::channel(HashMap::new()).0,
             next_subscriber: Arc::new(AtomicU64::new(0)),
             admission: Arc::new(Semaphore::new(SUBSCRIBERS_MAX)),
+            agent_attention,
+            agent_attention_inbox: Arc::new(std::sync::Mutex::new(Some(inbox))),
         }
+    }
+
+    /// Where agents raise attention on this machine's sessions.
+    pub(crate) fn agent_attention(&self) -> mpsc::Sender<AgentAttention> {
+        self.agent_attention.clone()
     }
 
     pub(crate) fn subscribe(
@@ -186,22 +214,29 @@ impl TerminalActivityMonitor {
         ))
     }
 
+    /// Follows this machine's sessions through `client` and the subscribed sessions on configured
+    /// hosts through `remote`.
     #[expect(
         clippy::too_many_lines,
         reason = "one select loop owns every worker, scan, publish, and push lifetime"
     )]
-    pub(crate) async fn run<G: PushGateway + Clone>(
+    pub(crate) async fn run<G, F, R>(
         self,
         client: impl TerminalActivityClient,
+        remote: RemoteActivitySources<F>,
         mut push: AttentionPushDispatch<G>,
-        ended_tabs: EndedTabCleanup,
         cancellation: CancellationToken,
-    ) {
+    ) where
+        G: PushGateway + Clone,
+        F: Fn(RemoteHost) -> R,
+        R: TerminalActivityClient,
+    {
         let client = Arc::new(client);
+        let mut remote = RemoteActivity::new(remote);
+        let remote_scanned = remote.scanned.clone();
         let mut interests = self.interests.subscribe();
-        let mut workers = HashMap::<SessionName, AttentionWorker>::new();
+        let mut workers = HashMap::<TerminalActivitySession, AttentionWorker>::new();
         let mut available: Option<TerminalSessionScan> = None;
-        let mut previously_live: Option<HashSet<SessionName>> = None;
         let mut inspection_failed = false;
         let mut targets = load_push_targets(&push.database).await;
         let mut gate = AttentionPushGate::default();
@@ -209,10 +244,15 @@ impl TerminalActivityMonitor {
         let (attention_events, mut attention_inbox) =
             mpsc::channel::<AttentionEvent>(ATTENTION_EVENTS_QUEUE_MAX);
         let reports = WorkerReports {
-            attention_events,
+            attention_events: Some(attention_events),
             title_updates: Arc::new(Notify::new()),
         };
         let mut titles_stale = false;
+        let mut agent_attention = self
+            .agent_attention_inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let mut scanning = tokio::time::interval(SCAN_INTERVAL);
         let mut publishing = tokio::time::interval(PUBLISH_INTERVAL);
         scanning.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -223,11 +263,7 @@ impl TerminalActivityMonitor {
                 () = cancellation.cancelled() => break,
                 result = interests.changed() => {
                     if result.is_err() { break; }
-                    let viewed: Vec<_> = interests
-                        .borrow_and_update()
-                        .values()
-                        .filter_map(|sessions| sessions.viewed().map(|name| name.as_session_name().clone()))
-                        .collect();
+                    let viewed = viewed_local_sessions(&interests.borrow_and_update());
                     gate.viewed(&viewed);
                     !interests.borrow().is_empty() && available.is_none()
                 }
@@ -251,11 +287,7 @@ impl TerminalActivityMonitor {
                     !targets.is_empty() && available.is_none()
                 }
                 Some(event) = attention_inbox.recv() => {
-                    let viewed: Vec<_> = interests
-                        .borrow()
-                        .values()
-                        .filter_map(|sessions| sessions.viewed().map(|name| name.as_session_name().clone()))
-                        .collect();
+                    let viewed = viewed_local_sessions(&interests.borrow());
                     if let Some(project) = gate.admit(&event.session, &targets, &viewed) {
                         sends.spawn(deliver_attention_push(
                             push.database.clone(),
@@ -266,6 +298,15 @@ impl TerminalActivityMonitor {
                                 reason: event.reason,
                             },
                         ));
+                    }
+                    continue;
+                }
+                Some(attention) = receive_agent_attention(agent_attention.as_mut()) => {
+                    let worker = TerminalActivitySessionName::try_from(attention.session)
+                        .ok()
+                        .and_then(|name| workers.get(&TerminalActivitySession::local(name)));
+                    if let Some(worker) = worker {
+                        let _ = worker.raised.try_send(attention.reason);
                     }
                     continue;
                 }
@@ -283,22 +324,24 @@ impl TerminalActivityMonitor {
                     titles_stale = true;
                     continue;
                 }
+                () = remote_scanned.notified() => false,
+                () = remote.listings_changed() => false,
                 _ = scanning.tick(), if requested => true,
                 _ = publishing.tick(), if requested => {
                     if std::mem::take(&mut titles_stale) {
                         true
                     } else {
-                        self.publish(available.as_ref(), &workers);
+                        self.publish(available.as_ref(), &workers, &remote);
                         continue;
                     }
                 }
             };
             if interests.borrow().is_empty() && targets.is_empty() {
                 stop_workers(workers.drain().map(|(_, worker)| worker)).await;
+                remote.stop().await;
                 available = None;
-                previously_live = None;
                 gate.clear();
-                self.publish(None, &workers);
+                self.publish(None, &workers, &remote);
                 continue;
             }
             if discover {
@@ -314,78 +357,92 @@ impl TerminalActivityMonitor {
                     .map(|name| name.as_session_name().clone())
                     .collect()
             });
-            let scanned_live = live.as_ref().filter(|_| discover);
-            let sessions_ended = scanned_live
-                .is_some_and(|live| sessions_ended_since(previously_live.as_ref(), live));
-            if let Some(live) = scanned_live {
-                previously_live = Some(live.clone());
-            }
-            if sessions_ended {
-                tokio::select! {
-                    () = cancellation.cancelled() => break,
-                    () = ended_tabs.close_ended_tabs(&*client) => {}
-                }
-            }
-            let pushed = live
-                .iter()
-                .flatten()
-                .filter(|name| targets.project_for_session(name).is_some())
-                .cloned();
-            let desired: HashSet<SessionName> = interests
+            let subscribed: HashSet<TerminalActivitySession> = interests
                 .borrow()
                 .values()
-                .flat_map(|sessions| {
-                    sessions
-                        .names()
-                        .iter()
-                        .map(|name| name.as_session_name().clone())
-                })
-                .chain(pushed)
+                .flat_map(|sessions| sessions.sessions().iter().cloned())
+                .collect();
+            remote
+                .sync_scanners(subscribed.iter().filter_map(TerminalActivitySession::host))
+                .await;
+            let desired: HashSet<TerminalActivitySession> = subscribed
+                .into_iter()
+                .filter(|session| session.host().is_none() || remote.lists(session))
+                .chain(pushed_sessions(available.as_ref(), &targets))
                 .collect();
             let removed: Vec<_> = workers
-                .keys()
-                .filter(|name| {
-                    !desired.contains(*name)
-                        || live.as_ref().is_some_and(|live| !live.contains(*name))
-                        || (discover && workers[*name].task.is_finished())
+                .iter()
+                .filter(|(session, worker)| {
+                    !desired.contains(*session)
+                        || (session.host().is_none()
+                            && (live
+                                .as_ref()
+                                .is_some_and(|live| !live.contains(session.name()))
+                                || (discover && worker.task.is_finished())))
                 })
-                .cloned()
+                .map(|(session, _)| session.clone())
                 .collect();
-            for name in &removed {
-                gate.forget(name);
+            for session in removed.iter().filter(|session| session.host().is_none()) {
+                gate.forget(session.name());
             }
-            stop_workers(removed.into_iter().filter_map(|name| workers.remove(&name))).await;
+            stop_workers(
+                removed
+                    .into_iter()
+                    .filter_map(|session| workers.remove(&session)),
+            )
+            .await;
             sync_workers(
                 &mut workers,
                 &desired,
                 available.as_ref(),
+                &remote,
                 &client,
                 &reports,
             );
-            self.publish(available.as_ref(), &workers);
+            self.publish(available.as_ref(), &workers, &remote);
         }
         sends.shutdown().await;
         stop_workers(workers.into_values()).await;
+        remote.stop().await;
     }
 
-    fn publish(
+    /// Reports every session on this machine and the observed sessions on other hosts, or that
+    /// activity is unavailable while this machine's sessions are unknown.
+    fn publish<F, R>(
         &self,
         available: Option<&TerminalSessionScan>,
-        workers: &HashMap<SessionName, AttentionWorker>,
-    ) {
+        workers: &HashMap<TerminalActivitySession, AttentionWorker>,
+        remote: &RemoteActivity<F, R>,
+    ) where
+        F: Fn(RemoteHost) -> R,
+        R: TerminalActivityClient,
+    {
+        let attention = |session: &TerminalActivitySession| {
+            workers
+                .get(session)
+                .and_then(|worker| *worker.version.borrow())
+        };
         let snapshot = available
             .and_then(|available| {
-                TerminalSessionActivities::try_new(available.session_names().map(|name| {
-                    let session = name.as_session_name();
+                let local = available.session_names().map(|name| {
+                    let session = TerminalActivitySession::local(name.clone());
                     let activity = TerminalSessionActivity {
-                        attention: workers
-                            .get(session)
-                            .and_then(|worker| *worker.version.borrow()),
-                        title: available.title(session).cloned(),
+                        attention: attention(&session),
+                        title: available.title(name.as_session_name()).cloned(),
                     };
-                    (name.clone(), activity)
-                }))
-                .ok()
+                    (session, activity)
+                });
+                let remote = workers
+                    .keys()
+                    .filter(|session| session.host().is_some())
+                    .map(|session| {
+                        let activity = TerminalSessionActivity {
+                            attention: attention(session),
+                            title: remote.title(session),
+                        };
+                        (session.clone(), activity)
+                    });
+                TerminalSessionActivities::try_new(local.chain(remote)).ok()
             })
             .map_or(
                 TerminalActivitySnapshot::Unavailable,
@@ -401,37 +458,107 @@ impl TerminalActivityMonitor {
     }
 }
 
-/// A first scan counts as ending sessions, since they could have ended while nothing scanned.
-fn sessions_ended_since(
-    previously_live: Option<&HashSet<SessionName>>,
-    live: &HashSet<SessionName>,
-) -> bool {
-    previously_live.is_none_or(|previous| previous.iter().any(|name| !live.contains(name)))
+/// The sessions on this machine that subscribers show, which push delivery skips.
+fn viewed_local_sessions(
+    interests: &HashMap<u64, TerminalActivitySubscriptions>,
+) -> Vec<SessionName> {
+    interests
+        .values()
+        .filter_map(TerminalActivitySubscriptions::viewed)
+        .filter(|session| session.host().is_none())
+        .map(|session| session.name().clone())
+        .collect()
 }
 
-fn sync_workers(
-    workers: &mut HashMap<SessionName, AttentionWorker>,
-    desired: &HashSet<SessionName>,
+/// This machine's sessions in projects that push attention, which need observers without
+/// subscribers.
+fn pushed_sessions<'a>(
+    available: Option<&'a TerminalSessionScan>,
+    targets: &'a PushTargets,
+) -> impl Iterator<Item = TerminalActivitySession> + 'a {
+    available
+        .into_iter()
+        .flat_map(TerminalSessionScan::session_names)
+        .filter(|name| {
+            targets
+                .project_for_session(name.as_session_name())
+                .is_some()
+        })
+        .cloned()
+        .map(TerminalActivitySession::local)
+}
+
+/// Starts a worker for each desired session its host's latest scan lists, and passes every
+/// worker its session's current foregrounds.
+fn sync_workers<F, R>(
+    workers: &mut HashMap<TerminalActivitySession, AttentionWorker>,
+    desired: &HashSet<TerminalActivitySession>,
     available: Option<&TerminalSessionScan>,
+    remote: &RemoteActivity<F, R>,
     client: &Arc<impl TerminalActivityClient>,
     reports: &WorkerReports,
-) {
-    for (name, foregrounds) in desired.iter().filter_map(|name| {
-        available
-            .and_then(|available| available.foregrounds(name))
-            .map(|foregrounds| (name, foregrounds))
-    }) {
-        workers
-            .entry(name.clone())
-            .or_insert_with(|| {
-                start_worker(
-                    client.clone(),
-                    name.clone(),
-                    foregrounds.clone(),
-                    reports.clone(),
-                )
-            })
-            .update_foregrounds(foregrounds);
+) where
+    F: Fn(RemoteHost) -> R,
+    R: TerminalActivityClient,
+{
+    for session in desired {
+        match session.host() {
+            None => {
+                let Some(foregrounds) =
+                    available.and_then(|available| available.foregrounds(session.name()))
+                else {
+                    continue;
+                };
+                workers
+                    .entry(session.clone())
+                    .or_insert_with(|| {
+                        start_worker(
+                            client.clone(),
+                            session.clone(),
+                            foregrounds.clone(),
+                            reports.clone(),
+                            ObserverPolicy::LOCAL,
+                        )
+                    })
+                    .update_foregrounds(foregrounds);
+            }
+            Some(host) => {
+                let Some(scanner) = remote.scanner(host) else {
+                    continue;
+                };
+                let Some(foregrounds) = scanner
+                    .latest()
+                    .and_then(|scan| scan.foregrounds(session.name()))
+                else {
+                    continue;
+                };
+                workers
+                    .entry(session.clone())
+                    .or_insert_with(|| {
+                        start_worker(
+                            scanner.client.clone(),
+                            session.clone(),
+                            foregrounds.clone(),
+                            WorkerReports {
+                                attention_events: None,
+                                title_updates: scanner.title_updates.clone(),
+                            },
+                            ObserverPolicy::REMOTE,
+                        )
+                    })
+                    .update_foregrounds(foregrounds);
+            }
+        }
+    }
+}
+
+/// The next attention an agent raised, or never once the run has no inbox.
+async fn receive_agent_attention(
+    inbox: Option<&mut mpsc::Receiver<AgentAttention>>,
+) -> Option<AgentAttention> {
+    match inbox {
+        Some(inbox) => inbox.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -480,59 +607,109 @@ async fn scan_sessions(
 
 fn start_worker(
     client: Arc<impl TerminalActivityClient>,
-    name: SessionName,
+    session: TerminalActivitySession,
     foregrounds: TerminalPaneForegrounds,
     reports: WorkerReports,
+    policy: ObserverPolicy,
 ) -> AttentionWorker {
     let cancellation = CancellationToken::new();
     let cancelled = cancellation.clone();
     let (updates, version) = watch::channel(None);
-    let (foregrounds, foreground_updates) = watch::channel(foregrounds);
+    let (foregrounds, mut foreground_updates) = watch::channel(foregrounds);
+    let (raised, mut raised_reasons) = mpsc::channel(RAISED_ATTENTION_QUEUE_MAX);
     let task = tokio::spawn(async move {
-        let Ok(mut observer) = client.observe_output(&name) else {
-            return;
-        };
-        let ready = tokio::select! {
-            () = cancelled.cancelled() => false,
-            result = tokio::time::timeout(Duration::from_secs(1), observer.next_event()) => {
-                matches!(result, Ok(Ok(TerminalOutputEvent::Ready)))
-            }
-        };
-        if ready {
-            let initial = TerminalAttentionVersion::new(RandomState::new().hash_one(&name), 0);
-            track_attention(
-                &mut observer,
-                foreground_updates,
+        let mut retry = policy.retry;
+        loop {
+            let ready = observe_attention(
+                &*client,
+                &session,
+                policy.ready_timeout,
+                WorkerInputs {
+                    foreground_updates: &mut foreground_updates,
+                    raised: &mut raised_reasons,
+                },
                 &updates,
                 &cancelled,
-                initial,
-                &name,
                 &reports,
             )
             .await;
-            updates.send_replace(None);
+            let Some(retry) = retry.as_mut() else {
+                return;
+            };
+            tokio::select! {
+                () = cancelled.cancelled() => return,
+                () = tokio::time::sleep(retry.after(ready)) => {}
+            }
         }
-        observer.shutdown().await;
     });
     AttentionWorker {
         cancellation,
         task,
         version,
         foregrounds,
+        raised,
     }
+}
+
+/// Follows one observer of the session until it fails or the worker stops, and reports whether
+/// it became ready. Each ready observer starts a new attention generation.
+async fn observe_attention(
+    client: &impl TerminalActivityClient,
+    session: &TerminalActivitySession,
+    ready_timeout: Duration,
+    inputs: WorkerInputs<'_>,
+    updates: &watch::Sender<Option<TerminalAttentionVersion>>,
+    cancelled: &CancellationToken,
+    reports: &WorkerReports,
+) -> bool {
+    let Ok(mut observer) = client.observe_output(session.name()) else {
+        return false;
+    };
+    let ready = tokio::select! {
+        () = cancelled.cancelled() => false,
+        result = tokio::time::timeout(ready_timeout, observer.next_event()) => {
+            matches!(result, Ok(Ok(TerminalOutputEvent::Ready)))
+        }
+    };
+    if ready {
+        let initial = TerminalAttentionVersion::new(RandomState::new().hash_one(session), 0);
+        track_attention(
+            &mut observer,
+            inputs,
+            updates,
+            cancelled,
+            initial,
+            session,
+            reports,
+        )
+        .await;
+        updates.send_replace(None);
+    }
+    observer.shutdown().await;
+    ready
+}
+
+/// What a worker hears besides its observer: its session's foregrounds and its agent's attention.
+struct WorkerInputs<'a> {
+    foreground_updates: &'a mut watch::Receiver<TerminalPaneForegrounds>,
+    raised: &'a mut mpsc::Receiver<TerminalAttentionReason>,
 }
 
 async fn track_attention(
     observer: &mut impl TerminalOutputObserver,
-    mut foreground_updates: watch::Receiver<TerminalPaneForegrounds>,
+    inputs: WorkerInputs<'_>,
     updates: &watch::Sender<Option<TerminalAttentionVersion>>,
     cancelled: &CancellationToken,
     initial: TerminalAttentionVersion,
-    name: &SessionName,
+    session: &TerminalActivitySession,
     reports: &WorkerReports,
 ) {
     let mut current = initial;
     updates.send_replace(Some(current));
+    let WorkerInputs {
+        foreground_updates,
+        raised,
+    } = inputs;
     let mut commands = LongCommandTracker::new(
         &foreground_updates.borrow_and_update(),
         std::time::Instant::now(),
@@ -551,6 +728,7 @@ async fn track_attention(
                 }
                 Ok(TerminalOutputEvent::Ready) | Err(_) => break,
             },
+            Some(reason) = raised.recv() => vec![reason],
             changed = foreground_updates.changed() => {
                 if changed.is_err() { break; }
                 commands.observe(
@@ -565,10 +743,12 @@ async fn track_attention(
             };
             current = next;
             updates.send_replace(Some(current));
-            let _ = reports.attention_events.try_send(AttentionEvent {
-                session: name.clone(),
-                reason,
-            });
+            if let Some(events) = &reports.attention_events {
+                let _ = events.try_send(AttentionEvent {
+                    session: session.name().clone(),
+                    reason,
+                });
+            }
         }
     }
 }

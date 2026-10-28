@@ -3,24 +3,20 @@
 use std::{collections::HashMap, time::Instant};
 
 use mimux_models::{
-    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RemoteHost,
-    RemoteHostListing, RemoteHostSessions, SessionName, TerminalTabTitleMode,
+    HostSession, ProfileId, ProfileTerminalTabs, RemoteHost, RemoteHostListing, RemoteHostSessions,
+    TerminalTabTitleMode,
     ghostty::{Appearance, InheritedAppearance, PreviewOwner},
-    terminal_activity::{
-        TerminalActivitySessionName, TerminalActivitySubscriptions, TerminalTitle,
-    },
+    terminal_activity::{TerminalActivitySubscriptions, TerminalTitle},
     terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::{OfflineHost, RemoteSessionEntry, SavedSettings, State};
 
 pub mod apply_desktop_event;
 pub mod change_desktop_profile;
-pub mod clear_desktop_appearance;
 pub mod close_desktop_session;
 pub mod execute_desktop_action;
 pub mod expire_desktop_preview;
 pub mod focus_desktop;
-pub mod focus_existing_desktop;
 pub mod initialize_desktop;
 pub mod kill_desktop_session;
 pub mod open_available_desktop_session;
@@ -32,9 +28,8 @@ pub mod require_desktop_shader;
 pub mod require_tmux;
 pub mod restore_desktop_appearance;
 pub mod retitle_desktop_tabs;
+pub mod revert_desktop_appearance;
 pub mod save_desktop_appearance;
-pub mod save_desktop_draft;
-pub mod save_desktop_shaders;
 pub mod select_desktop_profile;
 
 pub use apply_desktop_event::DesktopEvent;
@@ -56,7 +51,7 @@ pub struct Desktop {
     preview_deadline: Option<Instant>,
     /// The renderer opens on a picker tab; the first snapshot replaces it with restored tabs.
     restoring_tabs: bool,
-    session_titles: HashMap<SessionName, TerminalTitle>,
+    session_titles: HashMap<HostSession, TerminalTitle>,
 }
 
 struct DesktopTabs {
@@ -138,47 +133,79 @@ impl Desktop {
         }
     }
 
-    /// Names this machine's tabs, so the server observes their output and publishes their title
-    /// and attention updates as they happen. `viewed` names the tab the window shows, which
-    /// clears its attention on every client; a viewed session outside the tabs views none.
+    /// Names the tabs on this machine and other hosts, so the server observes their output and
+    /// publishes their title and attention updates as they happen. `viewed` names the tab the
+    /// window shows, which clears its attention on every client; a viewed session outside the
+    /// tabs views none.
     #[must_use]
     pub fn activity_subscriptions(
         &self,
-        viewed: Option<&SessionName>,
+        viewed: Option<&HostSession>,
     ) -> TerminalActivitySubscriptions {
-        let mut names = Vec::new();
-        for tab in self
-            .current_tabs()
-            .filter(|tab| tab.session.host().is_none())
-        {
-            let Ok(name) = TerminalActivitySessionName::try_from(tab.session.name().clone()) else {
-                continue;
-            };
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        names.truncate(PROFILE_TERMINAL_TABS_MAX);
-        let viewed = viewed.and_then(|viewed| {
-            names
-                .iter()
-                .find(|name| name.as_session_name() == viewed)
-                .cloned()
-        });
-        TerminalActivitySubscriptions::try_new(names, viewed).unwrap_or_default()
+        TerminalActivitySubscriptions::from_sessions(
+            self.current_tabs().map(|tab| &tab.session),
+            viewed,
+        )
     }
 
     pub fn report_error(&mut self, error: &anyhow::Error) {
         self.message = format!("{error:#}");
     }
 
-    /// Remote tabs carry their host, which tab title modes cannot replace.
+    /// Takes the values the renderer's own configuration resolves to after that configuration
+    /// changed.
+    pub fn set_inherited(&mut self, inherited: InheritedAppearance) {
+        self.inherited = inherited;
+    }
+
+    /// The persisted appearance beneath any live preview.
+    #[must_use]
+    pub const fn saved_appearance(&self) -> &Appearance {
+        &self.saved.appearance
+    }
+
+    /// Follows the shared server setting without retitling another controller's tabs.
+    pub fn synchronize_tab_title_mode(&mut self, mode: TerminalTabTitleMode) {
+        self.tab_title_mode = mode;
+    }
+
+    /// Restores the appearance snapshot a native controller read while holding its port's
+    /// settings lock. Profile and terminal state remain owned by this desktop.
+    pub fn synchronize_appearance(
+        &mut self,
+        saved: Appearance,
+        preview: Option<preview_desktop_appearance::PreviewDesktopAppearance>,
+    ) {
+        self.saved.appearance = saved;
+        match preview {
+            Some(preview) if preview.appearance != self.saved.appearance => {
+                self.appearance = preview.appearance;
+                self.previewing = true;
+                self.preview_owner = Some(preview.owner);
+                self.preview_deadline = match preview.lease {
+                    preview_desktop_appearance::PreviewLease::Renewable { now } => {
+                        Some(now + preview_desktop_appearance::PREVIEW_RENEWAL_WINDOW)
+                    }
+                    preview_desktop_appearance::PreviewLease::Held => None,
+                };
+            }
+            Some(_) | None => {
+                self.appearance = self.saved.appearance.clone();
+                self.previewing = false;
+                self.preview_owner = None;
+                self.preview_deadline = None;
+            }
+        }
+    }
+
+    /// Remote tabs keep their host before the title the mode composes; while their host is
+    /// offline they name only their session.
     fn tab_title(&self, session: &HostSession) -> String {
+        let label = self
+            .tab_title_mode
+            .label(session.name().as_ref(), self.session_titles.get(session));
         match session.host() {
-            None => self.tab_title_mode.label(
-                session.name().as_ref(),
-                self.session_titles.get(session.name()),
-            ),
+            None => label,
             Some(host)
                 if self.host(host).is_some_and(|state| {
                     matches!(state.listing, RemoteHostListing::Unreachable { .. })
@@ -186,7 +213,7 @@ impl Desktop {
             {
                 format!("{session} (offline)")
             }
-            Some(_) => session.to_string(),
+            Some(host) => format!("{host}: {label}"),
         }
     }
 
@@ -197,7 +224,8 @@ impl Desktop {
             .find(|entry| &entry.session == session)
             .map(|entry| NativeTabProject {
                 id: entry.project.clone(),
-                color: entry.color,
+                name: entry.project_name.clone(),
+                appearance: entry.appearance.clone(),
             })
     }
 
@@ -298,12 +326,12 @@ impl Desktop {
             .map(|tab| tab.session.clone())
     }
 
-    fn require_preview_owner(&self, owner: &PreviewOwner) -> anyhow::Result<()> {
+    fn require_preview_owner(&self, owner: PreviewOwner) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.preview_owner
                 .as_ref()
-                .is_none_or(|current| current == owner),
-            "another settings picker is previewing; finish there or wait for its preview to expire"
+                .is_none_or(|current| *current == owner),
+            "another window or settings picker is previewing; save or revert there first"
         );
         Ok(())
     }

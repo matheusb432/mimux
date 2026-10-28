@@ -15,11 +15,19 @@ just test
 ```
 
 Focused Cargo commands do not replace these gates.
+Run `just setup` once in a fresh checkout or worktree: it creates the development database that SQL macros compile against and builds the client the server embeds, and the gates stop until it has.
 Use `just --list` and `just --list <module>` to discover recipes in the checkout.
 
 ## Rules
 
 - Never edit the [README](./README.md).
+
+### Git guidance
+
+- Before closing a task developed on another branch, squash its commits into one per major outcome,
+  rebase them onto `main` and fast-forward `main` to them, with no merge commit.
+  Then run `tools/git/fast-forward-other-box-main.sh` to fast-forward the other box's `main`, and
+  remove the task's worktree and delete its branch.
 
 ## Task guides
 

@@ -1,19 +1,21 @@
 //! The card over a terminal surface whose terminal is not attached: connecting, disconnected with
-//! a retry, or stopped with a reopen.
+//! a retry, or stopped with a reopen. The lost-server panel replaces it while the server is lost.
 
 use std::{cell::Cell, rc::Rc};
 
 use gtk4::prelude::*;
 use mimux_gui::{
     tab_terminal::AttachmentState,
-    window_shell::{TabStop, tabs::NativeTabId},
+    window_shell::{TabStop, status_card::StatusCardAction, tabs::NativeTabId},
 };
 
-use crate::tab_actions::TabAction;
+use crate::{motion::Motion, tab_actions::TabAction};
 
 #[derive(Clone)]
 pub(crate) struct SurfaceStatus {
     scrim: gtk4::Box,
+    /// Fades the scrim while the card rises.
+    motion: Motion,
     spinner: gtk4::Spinner,
     title: gtk4::Label,
     detail: gtk4::Label,
@@ -22,13 +24,8 @@ pub(crate) struct SurfaceStatus {
     active: Rc<Cell<bool>>,
     /// Whether its tab is the shown one.
     shown: Rc<Cell<bool>>,
-}
-
-/// What the card offers.
-#[derive(Clone, Copy)]
-enum StatusAction {
-    Retry,
-    Reopen,
+    /// Whether the window lost its server, whose panel then shows instead.
+    server_lost: Rc<Cell<bool>>,
 }
 
 impl SurfaceStatus {
@@ -59,19 +56,19 @@ impl SurfaceStatus {
         card.append(&title);
         card.append(&detail);
         card.append(&action);
-        let scrim = gtk4::Box::builder()
-            .css_classes(["surface-status"])
-            .visible(false)
-            .build();
+        let scrim = gtk4::Box::builder().css_classes(["surface-status"]).build();
         scrim.append(&card);
+        let motion = Motion::rising_within(&scrim, &card);
         Self {
             scrim,
+            motion,
             spinner,
             title,
             detail,
             action,
             active: Rc::default(),
             shown: Rc::default(),
+            server_lost: Rc::default(),
         }
     }
 
@@ -88,7 +85,7 @@ impl SurfaceStatus {
                     "{}. Mimux reconnects automatically.",
                     sentence(&cause.to_string())
                 )),
-                Some(StatusAction::Retry),
+                Some(StatusCardAction::Retry),
             ),
             // A stop arrives from the shell once both workers stopped.
             AttachmentState::Attached | AttachmentState::Ended(_) => self.hide(),
@@ -96,14 +93,18 @@ impl SurfaceStatus {
     }
 
     pub(crate) fn show_stop(&self, stop: &TabStop) {
+        let title = match stop {
+            TabStop::SettingsFailed(_) => "Settings stopped",
+            _ => "Session stopped",
+        };
         self.show(
-            "Session stopped",
+            title,
             Some(&stop_reason(stop)),
-            Some(StatusAction::Reopen),
+            Some(StatusCardAction::Reopen),
         );
     }
 
-    fn show(&self, title: &str, detail: Option<&str>, action: Option<StatusAction>) {
+    fn show(&self, title: &str, detail: Option<&str>, action: Option<StatusCardAction>) {
         let connecting = detail.is_none() && action.is_none();
         self.spinner.set_visible(connecting);
         self.spinner.set_spinning(connecting);
@@ -111,12 +112,12 @@ impl SurfaceStatus {
         self.detail.set_label(detail.unwrap_or_default());
         self.detail.set_visible(detail.is_some());
         match action {
-            Some(StatusAction::Retry) => {
+            Some(StatusCardAction::Retry) => {
                 self.action.set_label("Retry now");
                 self.action
                     .set_action_name(Some(TabAction::Retry.detailed()));
             }
-            Some(StatusAction::Reopen) => {
+            Some(StatusCardAction::Reopen) => {
                 self.action.set_label("Reopen");
                 self.action
                     .set_action_name(Some(TabAction::Reopen.detailed()));
@@ -140,10 +141,17 @@ impl SurfaceStatus {
         self.update_visibility();
     }
 
+    pub(crate) fn set_server_lost(&self, lost: bool) {
+        self.server_lost.set(lost);
+        self.update_visibility();
+    }
+
     fn update_visibility(&self) {
-        let visible = self.active.get() && self.shown.get();
-        if self.scrim.is_visible() != visible {
-            self.scrim.set_visible(visible);
+        let visible = self.active.get() && self.shown.get() && !self.server_lost.get();
+        if visible {
+            self.motion.open();
+        } else {
+            self.motion.close();
         }
     }
 }
@@ -154,6 +162,7 @@ fn stop_reason(stop: &TabStop) -> String {
         TabStop::SessionMissing => "The session is not running.".to_owned(),
         TabStop::AttachFailed => "The server could not attach the session.".to_owned(),
         TabStop::TerminalFailed(message) => format!("The terminal failed: {message}."),
+        TabStop::SettingsFailed(message) => format!("{}.", sentence(message)),
     }
 }
 

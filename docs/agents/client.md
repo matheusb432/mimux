@@ -19,6 +19,10 @@ Keep those modules independent of consuming screens and private state.
 Pass navigation and actions through callbacks; do not import the caller or `app` upward.
 Do not add separate `entities`, `features`, or `widgets` layers.
 
+[Computer selection](../../crates/mimux-browser/src/views/connections/computers.rs) chooses the computer the client calls before the application mounts, through [the launch gate](../../crates/mimux-browser/src/views/connections/computer_launch.rs); [the reachability monitor](../../crates/mimux-browser/src/views/connections/computer_monitor.rs) reloads on another computer after an outage.
+Keep failover decisions in [the pure policy](../../crates/mimux-browser/src/views/connections/computer_failover.rs); [When a computer is off](../connections.md#when-a-computer-is-off) describes the user-facing contract.
+Switching computers reloads the page, because the client, query caches, and stream session belong to one computer.
+
 [The service worker](../../crates/mimux-browser/pwa/sw.js) falls back to the newest shell the server returned, so a failed or slow launch cannot start an older deployment.
 A window started from that fallback reloads once the server returns a different shell.
 Service-worker activation finishes after cache cleanup; it must not await page navigation, whose fetches wait for activation.
@@ -79,6 +83,7 @@ Each opening names every catalog, covering changes made while the page was hidde
 ## Profile and project management
 
 [The picker](../../crates/mimux-browser/src/views/terminal/terminal_picker_view.rs) owns Home's profile switching, profile creation, Manage profile, Projects, Browse files, and Other sessions entries.
+[The agents summary row](../../crates/mimux-browser/src/views/agents/agents_summary_row.rs) leads Home to the Agents screen, which [the agent status specification](../planning/specs/MUX-0290-agent-status.md#phone) describes.
 Manage profile combines layout selection and project membership; appearance and details expand in place.
 Projects opens the catalog for creation, editing, and deletion.
 The Profiles overview route redirects to Home.

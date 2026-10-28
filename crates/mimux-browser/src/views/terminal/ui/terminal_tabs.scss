@@ -205,3 +205,26 @@
     color: #cf405d;
   }
 }
+
+@mixin terminal-home-agents-dot-components {
+  .terminal-home-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+  }
+
+  .terminal-home-agents-dot {
+    position: absolute;
+    top: ui.space(-0.75);
+    right: ui.space(-1);
+    height: ui.space(2);
+    width: ui.space(2);
+    border-radius: ui.$round-radius;
+    background-color: var(--warning);
+    box-shadow: 0 0 0 2px var(--bg);
+
+    &[data-hidden="true"] {
+      display: none;
+    }
+  }
+}

@@ -5,8 +5,9 @@
 //! metrics, and glyph placement. Rasterized glyphs live in grayscale and color
 //! atlases beside the [`sprite`]s the renderer draws itself: decorations, cursors, and
 //! box-drawing, block, braille, and Powerline characters. [`cells`] turns a terminal
-//! screen into per-cell backgrounds and glyph instances, and [`opengl`] draws them with
-//! Ghostty's shaders through `glow`, using the entry points of the caller's context. The
+//! screen into per-cell backgrounds and glyph instances, [`images`] carries its kitty graphics
+//! images, and [`opengl`] draws both with Ghostty's shaders through `glow`, using the entry
+//! points of the caller's context. The
 //! native font libraries are the system shared libraries that GTK already loads, so no
 //! bundled copy exports symbols into the GTK process, and no GL library is linked.
 //!
@@ -18,6 +19,7 @@ pub mod atlas;
 pub mod cells;
 pub mod font;
 pub mod glyph;
+pub mod images;
 pub mod metrics;
 #[cfg(target_os = "linux")]
 pub mod opengl;

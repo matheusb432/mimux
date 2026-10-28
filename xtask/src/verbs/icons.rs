@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
-/// The managed Ghostty desktop registers this copy; its crate is packaged without the browser's.
+/// mimux-gui registers this copy; the wire crate is packaged without the browser's.
 const DESKTOP_ICON: &str = "crates/mimux-wire/src/desktop_entry/icon.svg";
 const ICONS: [(&str, u16); 3] = [
     ("apple-touch-icon.png", 180),

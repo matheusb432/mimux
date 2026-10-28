@@ -34,7 +34,10 @@ use crate::{
         },
     },
     views::{
-        connections::computers::{self, ComputerClientError, ComputerSelection},
+        connections::{
+            computer_launch,
+            computers::{self, ComputerClientError, ComputerSelection},
+        },
         files::files_view_state::{provide_file_listing_generation, provide_files_state},
         profiles::api::query::provide_active_profile,
         projects::api::query::provide_project_catalog,
@@ -71,25 +74,57 @@ pub(crate) fn App() -> impl IntoView {
 
 #[component]
 fn AppShell() -> impl IntoView {
-    let i18n = use_i18n();
-    let (computer, grpc_client) = match mimux_client_from_browser() {
-        Ok(client) => client,
+    let selection = match computer_selection_from_browser() {
+        Ok(selection) => selection,
         Err(error) => {
             log_error("Mimux gRPC client initialization failed", error);
-            return view! {
-                <div id="app" data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()>
-                    <StatusState
-                        message=t_string!(i18n, application.startup_failed)
-                        variant=StatusStateVariant::Error
-                    />
-                </div>
-            }
-            .into_any();
+            return view! { <StartupFailed /> }.into_any();
+        }
+    };
+    view! {
+        <computer_launch::ComputerLaunchGate
+            selection
+            shell=Callback::new(|(selection, reachability)| {
+                view! { <ComputerShell selection reachability /> }.into_any()
+            })
+        />
+    }
+    .into_any()
+}
+
+#[component]
+fn StartupFailed() -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <div id="app" data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()>
+            <StatusState
+                message=t_string!(i18n, application.startup_failed)
+                variant=StatusStateVariant::Error
+            />
+        </div>
+    }
+}
+
+/// Provides the application's client for the computer chosen at launch.
+#[component]
+fn ComputerShell(
+    selection: ComputerSelection,
+    reachability: computer_launch::LaunchReachability,
+) -> impl IntoView {
+    let grpc_client = match computers::client_for(&selection.selected) {
+        Ok(client) => client,
+        Err(error) => {
+            log_error(
+                "Mimux gRPC client initialization failed",
+                MimuxClientInitError::from(error),
+            );
+            return view! { <StartupFailed /> }.into_any();
         }
     };
     QueryClient::new().provide();
-    provide_context(computer);
-    provide_context(grpc_client.clone());
+    provide_context(selection);
+    provide_context(reachability);
+    provide_context(grpc_client);
     crate::shared::foreground::provide_foreground();
     on_cleanup(crate::shared::streaming::shutdown);
     provide_theme();
@@ -108,6 +143,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
     provide_active_profile();
     provide_project_catalog();
     catalog_changes::follow_catalog_changes();
+    crate::views::agents::agents_feed::provide_agents_feed();
     provide_file_listing_generation();
     let system_settings = provide_system_settings(&grpc_client);
     crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
@@ -160,6 +196,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
                 }
             >
                 <crate::views::connections::authentication_gate::ConnectionNotice />
+                <crate::views::connections::computer_notice::ComputerFallbackNotice />
                 <TerminalWorkspace
                     workspace_route
                     terminal_route
@@ -187,14 +224,13 @@ enum MimuxClientInitError {
     Client(#[from] ComputerClientError),
 }
 
-fn mimux_client_from_browser() -> Result<(ComputerSelection, MimuxClient), MimuxClientInitError> {
+fn computer_selection_from_browser() -> Result<ComputerSelection, MimuxClientInitError> {
     let origin = web_sys::window()
         .ok_or(MimuxClientInitError::MissingWindow)?
         .location()
         .origin()
         .map_err(|error| MimuxClientInitError::MissingOrigin(opaque_diagnostic(&error)))?;
-    let selection =
-        ComputerSelection::load(mimux_models::connections::ConnectionOrigin::parse(&origin)?);
-    let client = computers::client_for(&selection.selected)?;
-    Ok((selection, client))
+    Ok(ComputerSelection::load(
+        mimux_models::connections::ConnectionOrigin::parse(&origin)?,
+    ))
 }

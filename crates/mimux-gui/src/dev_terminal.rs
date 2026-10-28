@@ -322,6 +322,8 @@ impl BindingWindow for DevBindings {
                 .upgrade()
                 .is_some_and(|window| perform_toplevel_action(&window, action)),
             WindowAction::OpenPalette
+            | WindowAction::ToggleAgentsPanel
+            | WindowAction::OpenSettings
             | WindowAction::TogglePalette
             | WindowAction::CloseTab(_)
             | WindowAction::PreviousTab

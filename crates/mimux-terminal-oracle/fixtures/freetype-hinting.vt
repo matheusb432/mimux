@@ -1,0 +1,5 @@
+ !"#$%&'()*+,-./0123456789:;<=>?\r\n
+@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_\r\n
+`abcdefghijklmnopqrstuvwxyz{|}~\r\n
+\e[1mThe quick brown fox jumps over the lazy dog.\e[0m\r\n
+\e[3mThe quick brown fox jumps over the lazy dog.\e[0m\e[?25l

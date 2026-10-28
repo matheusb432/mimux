@@ -126,7 +126,7 @@ fn install_service(
             label: service_label(),
             program: server.to_path_buf(),
             args: vec![OsString::from("--port"), OsString::from(port.to_string())],
-            contents: None,
+            contents: Some(unit_contents(server, port, autostart_enabled)),
             username: None,
             working_directory: None,
             environment: None,
@@ -137,6 +137,23 @@ fn install_service(
             action: "registering the Mimux user service",
             source,
         })
+}
+
+/// The unit `service-manager` would write, plus `KillMode=mixed`: stopping signals only the
+/// server, which ends its terminal streams as lost before its attach clients exit, so clients
+/// reattach once it returns instead of reading that their sessions ended. systemd then kills the
+/// clients left in the unit's group; the multiplexer server runs in its own scope and stays.
+fn unit_contents(server: &Path, port: u16, autostart_enabled: bool) -> String {
+    let install = if autostart_enabled {
+        "\n[Install]\nWantedBy=default.target"
+    } else {
+        ""
+    };
+    format!(
+        "[Unit]\nDescription={}\n[Service]\nExecStart={} --port {port}\nKillMode=mixed{install}",
+        service_label().to_script_name(),
+        server.display(),
+    )
 }
 
 fn uninstall_service(manager: &dyn ServiceManager) -> Result<(), Error> {

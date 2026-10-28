@@ -8,7 +8,7 @@ use std::ops::{ControlFlow, Range};
 use num_traits::ToPrimitive as _;
 use unicode_width::UnicodeWidthChar as _;
 
-use crate::views::files::source_document::SourceDocument;
+use crate::views::files::{source_document::SourceDocument, syntax_css::syntax_css_class};
 
 const TAB_COLUMNS: usize = 4;
 const WRAP_COLUMNS_MIN: usize = 8;
@@ -256,7 +256,7 @@ pub(crate) fn row_html(document: &SourceDocument, row: &VisualRow) -> String {
         match class {
             Some(class) => {
                 html.push_str("<span class=\"");
-                html.push_str(class.css_class());
+                html.push_str(syntax_css_class(class));
                 html.push_str("\">");
                 push_text(&mut html, text, &mut column);
                 html.push_str("</span>");
@@ -373,8 +373,9 @@ fn leading_columns(line: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::file_preview::syntax_tokens::SyntaxTokens;
+
     use super::*;
-    use crate::views::files::syntax_tokens::SyntaxTokens;
 
     fn wrapped(line: &str, columns: usize) -> Vec<(String, usize)> {
         let mut rows = Vec::new();
@@ -493,7 +494,7 @@ mod tests {
             token_byte_lengths: vec![10],
             token_classes: vec![i32::from(mimux_wire::pb::SyntaxTokenClass::String)],
         };
-        let tokens = SyntaxTokens::decode(&highlight, text.as_bytes()).unwrap();
+        let tokens = mimux_wire::decode_syntax_highlight(&highlight, text.as_bytes()).unwrap();
         let source = SourceDocument::new(text.to_owned(), tokens);
         let layout = SourceLayout::new(&source, WrapColumns::clamped(8), 10);
 

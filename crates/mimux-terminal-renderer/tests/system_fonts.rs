@@ -154,6 +154,23 @@ fn cell_metrics_match_ghostty_for_packaged_fonts() {
 }
 
 #[test]
+fn monospace_families_list_installed_monospace_fonts_once_in_order() {
+    if !installed(DEJAVU) {
+        return;
+    }
+    let discovery = FontDiscovery::new().unwrap();
+    let families = discovery.monospace_families(usize::MAX).unwrap();
+    assert!(
+        families.iter().any(|family| family == DEJAVU),
+        "{families:?}"
+    );
+    assert!(!families.iter().any(|family| family == DEJAVU_SANS));
+    assert!(families.is_sorted_by(|earlier, later| earlier < later));
+    let first = discovery.monospace_families(1).unwrap();
+    assert_eq!(first, families[..1]);
+}
+
+#[test]
 fn without_families_the_first_embedded_fallback_is_the_primary_at_its_own_size() {
     if !installed(JETBRAINS) {
         return;

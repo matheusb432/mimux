@@ -225,7 +225,7 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | `StartScratchTerminalSession` | Starts a session outside every project in the home directory through the selected multiplexer; no database write. | `terminal scratch BASE` |
 | `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION` |
 | `UploadFile` | Creates a filesystem file without overwriting. | `file upload SOURCE --to DIRECTORY [--name NAME]` |
-| `UploadProjectFile` | Writes to the confirmed project upload destination, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE --to DIRECTORY [--name NAME]` |
+| `UploadProjectFile` | Writes to the project upload destination on this machine or a configured host, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE [--to DIRECTORY] [--name NAME]` |
 | `EnableTailscaleAccess`, `DisableTailscaleAccess` | Changes the external Tailscale Serve mapping; no Mimux database write. | `tailscale enable/disable` |
 | `ListTerminalSessions`, `CheckTerminalSession` | Reads the selected terminal lifecycle. | `terminal list --json`, `terminal check SESSION` |
 | `GetUploadFileConstraints` | Reads upload constraints. | `file constraints` |
@@ -234,7 +234,9 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | Theme, hidden-files visibility, low bandwidth, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
 | Terminal input, resize, activity, quick-read streams | PTY or in-memory stream state; terminal input can have shell-defined effects. | `terminal attach SESSION` on supported native platforms. |
 
-Project uploads require the destination that the caller confirmed; a changed project setting produces a conflict.
+A project upload given `--to` fails with a conflict when the project's destination no longer matches it; without `--to`, it uses the current destination.
+An upload `SOURCE` of `-` reads standard input and requires `--name`.
+The CLI uploads through its own server; the RPC's `host` reaches another host by running this command there, as [the Files guide](agents/files.md#browsing-and-uploads) describes.
 Session creation can partially succeed and reports already-created session names on failure.
 [File commands](../crates/mimux-cli/src/file.rs) bound upload reads, and [terminal commands](../crates/mimux-cli/src/terminal.rs) preserve session-process semantics.
 

@@ -15,7 +15,7 @@ use std::{
 };
 
 use mimux_models::ghostty::{
-    Theme,
+    Theme, ThemeSwatch,
     config::{ColorScheme, FontFamilies, GhosttyConfig},
 };
 
@@ -47,6 +47,9 @@ const THEMES_DIRECTORY_NAME: &str = "themes";
 pub struct GhosttyConfigSources {
     /// Absolute default files in load order; missing files are skipped.
     pub default_files: Vec<PathBuf>,
+    /// Absolute files loaded as Ghostty loads `--config-file` arguments: after the includes the
+    /// default files name, and before the files those include. Missing files are skipped.
+    pub config_files: Vec<PathBuf>,
     /// Directories searched in order for theme names.
     pub theme_directories: Vec<PathBuf>,
     /// The directory `~/` paths expand to; `None` reports them as invalid.
@@ -71,6 +74,7 @@ impl GhosttyConfigSources {
                 .iter()
                 .map(|name| config_directory.join(name))
                 .collect(),
+            config_files: Vec::new(),
             theme_directories: std::iter::once(config_directory)
                 .chain(resources_directory)
                 .map(|directory| directory.join(THEMES_DIRECTORY_NAME))
@@ -280,6 +284,14 @@ where
             ),
         }
     }
+    loader
+        .includes
+        .extend(sources.config_files.iter().map(|file| Include {
+            file: file.clone(),
+            optional: true,
+            depth: 0,
+            origin: None,
+        }));
     loader.load_includes();
     loader.finish()
 }
@@ -310,7 +322,8 @@ struct Include {
     file: PathBuf,
     optional: bool,
     depth: usize,
-    origin: GhosttyConfigLocation,
+    /// `None` for a [configuration file](GhosttyConfigSources::config_files) the caller named.
+    origin: Option<GhosttyConfigLocation>,
 }
 
 impl<F> Loader<'_, F>
@@ -390,7 +403,7 @@ where
                     file,
                     optional: include.optional,
                     depth: depth + 1,
-                    origin,
+                    origin: Some(origin),
                 }),
                 Err(reason) => self.report(
                     Some(origin),
@@ -418,22 +431,22 @@ where
                 origin,
             } = include;
             if !loaded.insert(file.clone()) {
-                self.report(Some(origin), GhosttyConfigProblem::IncludeRepeated { file });
+                self.report(origin, GhosttyConfigProblem::IncludeRepeated { file });
                 continue;
             }
             if depth > INCLUDE_DEPTH_MAX {
-                self.report(Some(origin), GhosttyConfigProblem::IncludeTooDeep { file });
+                self.report(origin, GhosttyConfigProblem::IncludeTooDeep { file });
                 continue;
             }
             if self.files.len() >= CONFIG_FILES_MAX {
-                self.report(Some(origin), GhosttyConfigProblem::FileLimit { file });
+                self.report(origin, GhosttyConfigProblem::FileLimit { file });
                 return;
             }
             match self.read(&file) {
                 Ok(text) => self.add_user_layer(file, &text, depth),
                 Err(error) if optional && error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => self.report(
-                    Some(origin),
+                    origin,
                     GhosttyConfigProblem::FileUnreadable {
                         file,
                         error: error.to_string(),
@@ -598,6 +611,33 @@ fn entry_diagnostic(
     GhosttyConfigDiagnostic {
         location: Some(location),
         problem,
+    }
+}
+
+/// The colors a theme file sets for its swatch, with Ghostty's defaults for the background and
+/// foreground it leaves unset. Lines a theme cannot apply are skipped.
+#[must_use]
+pub fn theme_swatch(text: &str) -> ThemeSwatch {
+    let mut config = GhosttyConfig::default();
+    let base = PathBase {
+        directory: Path::new(""),
+        home: None,
+    };
+    for entry in lines::decode(text).entries {
+        if matches!(entry.key.as_str(), "theme" | "config-file") {
+            continue;
+        }
+        // A swatch shows what applies; the theme's diagnostics belong to loading it.
+        let _ = values::apply(&mut config, &entry.key, entry.value.as_deref(), &base);
+    }
+    ThemeSwatch {
+        background: config.background,
+        foreground: config.foreground,
+        accents: std::array::from_fn(|position| {
+            u8::try_from(position + 1)
+                .ok()
+                .and_then(|index| config.palette.get(index))
+        }),
     }
 }
 

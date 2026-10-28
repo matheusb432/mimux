@@ -12,8 +12,8 @@ use mimux_models::{ProfileId, UploadFileBytes};
 use mimux_wire::{
     FILE_DESCRIPTOR_SET,
     pb::{
-        ErrorDetail, ErrorReason, file_service_server::FileServiceServer,
-        profile_service_server::ProfileServiceServer,
+        ErrorDetail, ErrorReason, agent_service_server::AgentServiceServer,
+        file_service_server::FileServiceServer, profile_service_server::ProfileServiceServer,
         profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
         push_notification_service_server::PushNotificationServiceServer,
@@ -29,6 +29,7 @@ use tower::ServiceBuilder;
 
 use crate::state::AppState;
 
+mod agents;
 pub(crate) mod connections;
 mod files;
 pub(crate) mod profile_terminal_tabs;
@@ -39,6 +40,7 @@ pub(crate) mod system_settings;
 mod terminal_actions;
 mod terminal_sessions;
 
+use agents::AgentApi;
 use files::FileApi;
 use profile_terminal_tabs::ProfileTerminalTabApi;
 use profiles::ProfileApi;
@@ -61,6 +63,9 @@ pub(crate) struct GrpcApi {
 impl GrpcApi {
     /// Builds same-origin native gRPC and gRPC-Web routes for the Axum listener.
     pub(crate) async fn build(state: AppState) -> anyhow::Result<Self> {
+        let agent_server = AgentServiceServer::new(AgentApi::new(state.clone()))
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let file_server = FileServiceServer::new(FileApi::new(state.clone()))
             .max_decoding_message_size(MAX_FILE_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_FILE_MESSAGE_SIZE);
@@ -92,30 +97,7 @@ impl GrpcApi {
                 .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
 
         let (health_reporter, health_server) = tonic_health::server::health_reporter();
-        health_reporter
-            .set_serving::<FileServiceServer<FileApi>>()
-            .await;
-        health_reporter
-            .set_serving::<TerminalActionServiceServer<TerminalActionApi>>()
-            .await;
-        health_reporter
-            .set_serving::<ProfileServiceServer<ProfileApi>>()
-            .await;
-        health_reporter
-            .set_serving::<ProfileTerminalTabServiceServer<ProfileTerminalTabApi>>()
-            .await;
-        health_reporter
-            .set_serving::<ProjectServiceServer<ProjectApi>>()
-            .await;
-        health_reporter
-            .set_serving::<PushNotificationServiceServer<PushNotificationApi>>()
-            .await;
-        health_reporter
-            .set_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
-            .await;
-        health_reporter
-            .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
-            .await;
+        report_serving(&health_reporter).await;
         health_reporter
             .set_service_status("", tonic_health::ServingStatus::Serving)
             .await;
@@ -132,6 +114,7 @@ impl GrpcApi {
 
         let router =
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(file_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(agent_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(command_palette_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(profile_server))
                 .add_service(
@@ -235,6 +218,33 @@ impl GrpcHealth {
             .set_service_status("", tonic_health::ServingStatus::NotServing)
             .await;
     }
+}
+
+/// Reports every application service as serving.
+async fn report_serving(reporter: &HealthReporter) {
+    reporter.set_serving::<AgentServiceServer<AgentApi>>().await;
+    reporter.set_serving::<FileServiceServer<FileApi>>().await;
+    reporter
+        .set_serving::<TerminalActionServiceServer<TerminalActionApi>>()
+        .await;
+    reporter
+        .set_serving::<ProfileServiceServer<ProfileApi>>()
+        .await;
+    reporter
+        .set_serving::<ProfileTerminalTabServiceServer<ProfileTerminalTabApi>>()
+        .await;
+    reporter
+        .set_serving::<ProjectServiceServer<ProjectApi>>()
+        .await;
+    reporter
+        .set_serving::<PushNotificationServiceServer<PushNotificationApi>>()
+        .await;
+    reporter
+        .set_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
+        .await;
+    reporter
+        .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
+        .await;
 }
 
 pub(super) fn error_detail(reason: ErrorReason) -> ErrorDetail {

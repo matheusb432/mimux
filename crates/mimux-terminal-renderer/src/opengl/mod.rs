@@ -6,7 +6,8 @@
 //! backgrounds, and the instanced text pass into an offscreen target with premultiplied
 //! blending, then copies it into the framebuffer the caller bound. With
 //! [custom shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and
-//! the shaders draw into the target in turn. Background and kitty images are not drawn.
+//! the shaders draw into the target in turn. Kitty graphics images draw between those passes by
+//! layer, as Ghostty 1.4.0 draws them; background images are not drawn.
 //!
 //! # Context and lifetime
 //!
@@ -16,9 +17,11 @@
 //! them. The caller keeps the context alive and current until `destroy` ran, which for a
 //! GTK GL area means destroying in its `unrealize` handler while GTK holds the context
 //! current. [`TerminalCells`] and the [`FontGrid`] own no GPU objects; the renderer uploads
-//! whichever tab it draws.
+//! whichever tab it draws. It keeps each tab's image textures while that tab's last drawn frame
+//! places them, until [`CellRenderer::retain_images`] drops the tab.
 
 mod custom_shaders;
+mod images;
 mod shaders;
 
 use bytemuck::{Pod, Zeroable};
@@ -28,7 +31,8 @@ use thiserror::Error;
 use crate::{
     cells::{CellSettings, CellText, TerminalCells},
     font::{AtlasKind, FontGrid, FontGridId},
-    shadertoy::CustomShader,
+    images::ImageLayer,
+    shadertoy::{CustomShader, cursor_motion::CursorMotion},
 };
 
 /// Ghostty requires OpenGL 4.3 for shader storage buffers and explicit bindings.
@@ -171,6 +175,8 @@ pub struct CellRenderer {
     target: Option<Target>,
     uploaded: Option<UploadedCells>,
     custom_shaders: Option<custom_shaders::CustomShaderPasses>,
+    cursor_motion: Option<CursorMotion>,
+    images: images::ImagePass,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -192,9 +198,13 @@ impl CellRenderer {
         }
         let programs = shaders::Programs::new(gl)?;
         let mut objects = PartialObjects::default();
-        let result = Self::create_objects(gl, &mut objects);
+        let result = Self::create_objects(gl, &mut objects).and_then(|renderer_objects| {
+            // SAFETY: the caller made a GL 4.3 core context current.
+            let images = unsafe { images::ImagePass::new(gl) }?;
+            Ok((renderer_objects, images))
+        });
         match result {
-            Ok(renderer_objects) => Ok(Self {
+            Ok((renderer_objects, images)) => Ok(Self {
                 programs,
                 full_screen_vertices: renderer_objects.full_screen_vertices,
                 text_vertices: renderer_objects.text_vertices,
@@ -206,6 +216,8 @@ impl CellRenderer {
                 target: None,
                 uploaded: None,
                 custom_shaders: None,
+                cursor_motion: None,
+                images,
             }),
             Err(error) => {
                 objects.destroy(gl);
@@ -289,6 +301,12 @@ impl CellRenderer {
         Ok(())
     }
 
+    /// Has custom shaders read the cursor `motion` moves in place of the drawn one from the next
+    /// frame on, or the drawn one again with `None`; the caller draws the frames that show it.
+    pub fn set_cursor_motion(&mut self, motion: Option<CursorMotion>) {
+        self.cursor_motion = motion;
+    }
+
     /// Whether a custom shader's output changes from frame to frame on its own, so the caller
     /// should keep drawing frames while it wants the shader animated.
     #[must_use]
@@ -296,6 +314,19 @@ impl CellRenderer {
         self.custom_shaders
             .as_ref()
             .is_some_and(custom_shaders::CustomShaderPasses::is_animated)
+    }
+
+    /// Frees the image textures of every tab whose cells' [identity](TerminalCells::identity)
+    /// `live` no longer names, as when a tab closes.
+    pub fn retain_images(&mut self, gl: &glow::Context, live: impl Fn(u64) -> bool) {
+        // SAFETY: the caller keeps this renderer's context current (see the module docs).
+        unsafe { self.images.retain(gl, live) };
+    }
+
+    /// How many image textures the renderer holds across tabs.
+    #[must_use]
+    pub fn image_texture_count(&self) -> usize {
+        self.images.texture_count()
     }
 
     /// Draws `frame` into the framebuffer bound for drawing when called, covering its
@@ -338,6 +369,7 @@ impl CellRenderer {
             self.grayscale.sync(gl, frame.grid);
             self.color.sync(gl, frame.grid);
             let foreground_count = self.upload_cells(gl, frame.cells);
+            self.images.prepare(gl, frame.cells);
             let globals = globals(frame, linear);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.globals));
             gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::bytes_of(&globals));
@@ -373,8 +405,13 @@ impl CellRenderer {
             if columns > 0 && rows > 0 {
                 gl.enable(glow::BLEND);
                 gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                self.images
+                    .draw(gl, self.programs.image, ImageLayer::BelowBackground);
+                gl.bind_vertex_array(Some(self.full_screen_vertices));
                 gl.use_program(Some(self.programs.cell_background));
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                self.images
+                    .draw(gl, self.programs.image, ImageLayer::BelowText);
 
                 if foreground_count > 0 {
                     gl.use_program(Some(self.programs.cell_text));
@@ -391,10 +428,18 @@ impl CellRenderer {
                     gl.bind_texture(glow::TEXTURE_RECTANGLE, Some(self.color.texture));
                     gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, gl_size(foreground_count));
                 }
+                self.images
+                    .draw(gl, self.programs.image, ImageLayer::AboveText);
             }
 
             if let Some(passes) = self.custom_shaders.as_mut() {
-                passes.draw(gl, frame, target.framebuffer, self.full_screen_vertices);
+                passes.draw(
+                    gl,
+                    frame,
+                    self.cursor_motion.as_mut(),
+                    target.framebuffer,
+                    self.full_screen_vertices,
+                );
             }
 
             // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
@@ -496,6 +541,7 @@ impl CellRenderer {
             if let Some(target) = self.target {
                 target.destroy(gl);
             }
+            self.images.destroy(gl);
         }
         if let Some(passes) = self.custom_shaders {
             passes.destroy(gl);

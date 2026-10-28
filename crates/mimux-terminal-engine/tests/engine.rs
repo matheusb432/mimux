@@ -99,6 +99,7 @@ fn configured_defaults_color_the_frame_until_a_program_overrides_them() {
             palette,
             cursor_shape: CursorShape::BlockHollow,
             cursor_blinking: false,
+            image_storage_bytes_max: 0,
         })
         .unwrap();
 
@@ -144,6 +145,35 @@ fn frame_updates_copy_only_changed_rows_and_accumulate_damage() {
 
     assert_eq!(frame.damaged_rows().collect::<Vec<_>>(), [1, 3]);
     assert_eq!(row_texts(&frame), ["one", "TWO", "three", "four"]);
+}
+
+#[test]
+fn moving_only_the_cursor_updates_the_frame_without_damaging_rows() {
+    let mut engine = engine(20, 2);
+    engine.feed(b"$ echo typo");
+    let mut frame = RenderFrame::default();
+    engine.update_frame(&mut frame).unwrap();
+    frame.clear_damage();
+
+    // A line editor moves left with backspaces or CUB, changing no cell.
+    engine.feed(b"\x08\x08\x1b[D");
+    assert_eq!(
+        engine.update_frame(&mut frame).unwrap(),
+        FrameDamage::Partial
+    );
+    assert_eq!(
+        frame.cursor().position,
+        Some(ViewportPosition { column: 8, row: 0 })
+    );
+    assert_eq!(frame.damaged_rows().count(), 0);
+
+    engine.feed(b"\x1b[?25l");
+    assert_eq!(
+        engine.update_frame(&mut frame).unwrap(),
+        FrameDamage::Partial
+    );
+    assert!(!frame.cursor().visible);
+    assert_eq!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
 }
 
 #[test]
@@ -361,4 +391,32 @@ fn mouse_events_encode_only_when_the_program_tracks_them() {
         ..press
     };
     assert_eq!(engine.encode_mouse(&wheel).unwrap(), b"\x1b[<65;3;2M");
+}
+
+#[test]
+fn output_that_rewrites_the_selected_text_drops_the_selection() {
+    let mut engine = engine(12, 3);
+    engine.feed(b"alpha beta\r\ngamma\r\ndelta\r\n$ ");
+    assert!(
+        engine
+            .select_word(ViewportPosition { column: 1, row: 0 })
+            .unwrap()
+    );
+    assert_eq!(engine.selection_text().unwrap().as_deref(), Some("gamma"));
+    // Scrolling keeps the selected text, so the selection follows it into history.
+    engine.feed(b"\r\nepsilon\r\n$ ");
+    assert_eq!(engine.selection_text().unwrap().as_deref(), Some("gamma"));
+
+    // What `clear` writes: home, erase the screen, then erase the scrollback.
+    engine.feed(b"\x1b[H\x1b[2J\x1b[3J$ ");
+
+    let frame = rendered(&mut engine);
+    assert!(
+        frame
+            .rows()
+            .iter()
+            .all(|row| row.selected_columns().is_none()),
+        "selection drawn after clear"
+    );
+    assert_eq!(engine.selection_text().unwrap(), None);
 }

@@ -13,7 +13,6 @@ use crate::{
     views::{
         projects::api::query::use_list_projects,
         terminal::{
-            available_terminal_sessions::AvailableTerminalSessionsContext,
             terminal_model::project_sessions::project_for_session,
             terminal_state::TerminalSessionsContext,
         },
@@ -85,16 +84,14 @@ pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> 
     let profile = crate::views::profiles::api::query::use_get_active_profile();
     let projects = use_list_projects();
     let sessions = expect_context::<TerminalSessionsContext>();
-    let available = expect_context::<AvailableTerminalSessionsContext>();
     Signal::derive(move || {
         let catalog = layouts.get()?.ok()?;
         let projects = projects.get()?.ok()?;
-        let names = available.session_names()?.ok()?;
         let selected = sessions
             .active_terminal
             .with(|name| {
                 name.as_ref()
-                    .and_then(|name| project_for_session(&projects, &names, name))
+                    .and_then(|name| project_for_session(&projects, name))
                     .map(mimux_models::Project::terminal_layout)
             })
             .unwrap_or_default();

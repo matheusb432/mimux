@@ -8,7 +8,8 @@ use crate::{ports::FileUploadStore, projects::get_project};
 #[derive(Debug)]
 pub struct UploadProjectFile {
     pub project_id: ProjectId,
-    pub directory: UploadDirectoryPath,
+    /// The destination the caller showed for confirmation; absent accepts the current one.
+    pub confirmed_directory: Option<UploadDirectoryPath>,
     pub file_name: UploadFileName,
     pub file_bytes: UploadFileBytes,
 }
@@ -27,6 +28,8 @@ pub enum UploadProjectFileError {
     Unexpected(#[from] anyhow::Error),
 }
 
+/// Writes a file into an active project's current upload destination on this machine, creating
+/// the destination and numbering a taken name.
 #[cqrsy::command]
 pub async fn execute(
     command: UploadProjectFile,
@@ -43,7 +46,9 @@ pub async fn execute(
     if !project.is_active() {
         return Err(UploadProjectFileError::ProjectPaused);
     }
-    if project.upload_directory().resolve(project.path()) != command.directory.as_path() {
+    if let Some(confirmed) = &command.confirmed_directory
+        && project.upload_directory().resolve(project.path()) != confirmed.as_path()
+    {
         return Err(UploadProjectFileError::DestinationChanged);
     }
     let directory = store

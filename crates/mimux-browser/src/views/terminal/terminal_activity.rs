@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use leptos::prelude::*;
 use mimux_models::{
-    HostSession, SessionName,
+    HostSession,
     terminal_activity::{
-        TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
-        TerminalTitle, notices::TerminalActivityNotices,
+        TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalTitle,
+        notices::TerminalActivityNotices,
     },
 };
 use mimux_transport::client::{ConnState, ResumeStrategy};
@@ -23,21 +23,16 @@ use super::{
 pub(in crate::views::terminal) struct TerminalActivityContext {
     snapshot: RwSignal<TerminalActivitySnapshot>,
     notices: RwSignal<TerminalActivityNotices>,
-    /// The viewed session on this machine; other hosts report no activity.
-    viewed: Memo<Option<SessionName>>,
+    viewed: Memo<Option<HostSession>>,
     selected: Memo<Option<HostSession>>,
-    subscriptions: Memo<Option<TerminalActivitySubscriptions>>,
-    titles: Memo<HashMap<SessionName, TerminalTitle>>,
+    subscriptions: Memo<TerminalActivitySubscriptions>,
+    titles: Memo<HashMap<HostSession, TerminalTitle>>,
 }
 
 impl TerminalActivityContext {
-    /// The title the program in a session set, when this machine's multiplexer reports one.
+    /// The title the program in a session set, when its host's multiplexer reports one.
     pub(in crate::views::terminal) fn title(self, session: &HostSession) -> Option<TerminalTitle> {
-        if session.host().is_some() {
-            return None;
-        }
-        self.titles
-            .with(|titles| titles.get(session.name()).cloned())
+        self.titles.with(|titles| titles.get(session).cloned())
     }
 
     pub(in crate::views::terminal) fn selected(self) -> Option<HostSession> {
@@ -45,10 +40,9 @@ impl TerminalActivityContext {
     }
 
     pub(in crate::views::terminal) fn has_pending(self, sessions: &[HostSession]) -> bool {
-        let names = local_names(sessions);
         self.snapshot
             .with(|snapshot| !matches!(snapshot, TerminalActivitySnapshot::Unsupported))
-            && self.notices.with(|notices| notices.has_pending(&names))
+            && self.notices.with(|notices| notices.has_pending(sessions))
     }
 
     fn receive(self, snapshot: TerminalActivitySnapshot) {
@@ -57,26 +51,13 @@ impl TerminalActivityContext {
             let subscriptions = self.subscriptions.get_untracked();
             self.notices.update(|notices| {
                 notices.observe(activities, viewed.as_ref());
-                notices.retain_sessions(
-                    subscriptions
-                        .as_ref()
-                        .map_or(&[], |subscriptions| subscriptions.names()),
-                );
+                notices.retain_sessions(subscriptions.sessions());
             });
         } else if matches!(snapshot, TerminalActivitySnapshot::Unsupported) {
             self.notices.set(TerminalActivityNotices::default());
         }
         self.snapshot.set(snapshot);
     }
-}
-
-/// This machine's sessions, the only ones whose activity the server observes.
-fn local_names(sessions: &[HostSession]) -> Vec<SessionName> {
-    sessions
-        .iter()
-        .filter(|session| session.host().is_none())
-        .map(|session| session.name().clone())
-        .collect()
 }
 
 pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Memo<bool>) {
@@ -89,30 +70,19 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
         sessions.active_terminal.get()
     });
     let viewed = Memo::new(move |_| {
-        selected
-            .get()
-            .filter(|name| {
-                sessions.sessions.with(|sessions| {
-                    sessions
-                        .find(name)
-                        .is_some_and(|session| session.status() == TerminalStatus::Connected)
-                })
+        selected.get().filter(|name| {
+            sessions.sessions.with(|sessions| {
+                sessions
+                    .find(name)
+                    .is_some_and(|session| session.status() == TerminalStatus::Connected)
             })
-            .filter(|session| session.host().is_none())
-            .map(|session| session.name().clone())
+        })
     });
     let subscriptions = Memo::new(move |_| {
-        let names = local_names(&sessions.sessions.with(TerminalSessions::names))
-            .into_iter()
-            .map(TerminalActivitySessionName::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let viewed = viewed
-            .get()
-            .map(TerminalActivitySessionName::try_from)
-            .transpose()
-            .ok()?;
-        TerminalActivitySubscriptions::try_new(names, viewed).ok()
+        TerminalActivitySubscriptions::from_sessions(
+            &sessions.sessions.with(TerminalSessions::names),
+            viewed.get().as_ref(),
+        )
     });
     let snapshot = RwSignal::new(TerminalActivitySnapshot::Unsupported);
     let context = TerminalActivityContext {
@@ -127,23 +97,19 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
     };
     provide_context(context);
     Effect::new(move |_| {
-        if let Some(name) = viewed.get() {
+        if let Some(session) = viewed.get() {
             context
                 .notices
-                .maybe_update(|notices| notices.mark_viewed(&name));
+                .maybe_update(|notices| notices.mark_viewed(&session));
         }
     });
     let connection = RwSignal::<Option<TerminalConnection>, LocalStorage>::new_local(None);
     Effect::new(move |_| {
         let subscriptions = subscriptions.get();
         context.notices.update(|notices| {
-            notices.retain_sessions(
-                subscriptions
-                    .as_ref()
-                    .map_or(&[], |subscriptions| subscriptions.names()),
-            );
+            notices.retain_sessions(subscriptions.sessions());
         });
-        if let (Some(connection), Some(subscriptions)) = (connection.get(), subscriptions) {
+        if let Some(connection) = connection.get() {
             connection.send_encoded_frame(&terminal_activity::encode_client(
                 TerminalActivityClientFrame::Subscribe(subscriptions),
             ));
@@ -178,14 +144,14 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
 /// through a reconnect.
 fn session_titles(
     snapshot: &TerminalActivitySnapshot,
-    previous: Option<&HashMap<SessionName, TerminalTitle>>,
-) -> HashMap<SessionName, TerminalTitle> {
+    previous: Option<&HashMap<HostSession, TerminalTitle>>,
+) -> HashMap<HostSession, TerminalTitle> {
     match snapshot {
         TerminalActivitySnapshot::Known(activities) => activities
             .iter()
-            .filter_map(|(name, activity)| {
+            .filter_map(|(session, activity)| {
                 let title = activity.title.clone()?;
-                Some((name.as_session_name().clone(), title))
+                Some((session.as_host_session().clone(), title))
             })
             .collect(),
         TerminalActivitySnapshot::Unavailable => previous.cloned().unwrap_or_default(),
@@ -195,7 +161,7 @@ fn session_titles(
 
 fn open_activity_connection(
     context: TerminalActivityContext,
-    subscriptions: Memo<Option<TerminalActivitySubscriptions>>,
+    subscriptions: Memo<TerminalActivitySubscriptions>,
 ) -> TerminalConnection {
     let available_sessions =
         expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
@@ -206,11 +172,9 @@ fn open_activity_connection(
         resume_strategy: ResumeStrategy::Reopen,
         reconnect_policy_initial: TerminalReconnectPolicy::Automatic,
         on_open: Box::new(move |connection| {
-            if let Some(subscriptions) = subscriptions.get_untracked() {
-                connection.send_encoded_frame(&terminal_activity::encode_client(
-                    TerminalActivityClientFrame::Subscribe(subscriptions),
-                ));
-            }
+            connection.send_encoded_frame(&terminal_activity::encode_client(
+                TerminalActivityClientFrame::Subscribe(subscriptions.get_untracked()),
+            ));
         }),
         on_resume: Box::new(|connection| {
             connection.send_encoded_frame(&terminal_activity::encode_client(
@@ -259,30 +223,45 @@ fn open_activity_connection(
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::terminal_activity::{TerminalSessionActivities, TerminalSessionActivity};
+    use mimux_models::terminal_activity::{
+        TerminalActivitySession, TerminalSessionActivities, TerminalSessionActivity,
+    };
 
     use super::*;
 
+    fn session(key: &str) -> HostSession {
+        HostSession::from_key(key).unwrap()
+    }
+
     #[test]
     fn titles_follow_known_snapshots_and_survive_brief_unavailability() {
-        let work = TerminalActivitySessionName::try_new("work".to_owned()).unwrap();
-        let idle = TerminalActivitySessionName::try_new("idle".to_owned()).unwrap();
         let title = TerminalTitle::from_text("\u{2733} Fix bug").unwrap();
+        let remote_title = TerminalTitle::from_text("vim notes.md").unwrap();
+        let entry = |key: &str, title: Option<&TerminalTitle>| {
+            (
+                TerminalActivitySession::try_from(session(key)).unwrap(),
+                TerminalSessionActivity {
+                    attention: None,
+                    title: title.cloned(),
+                },
+            )
+        };
         let known = TerminalActivitySnapshot::Known(
             TerminalSessionActivities::try_new([
-                (
-                    work.clone(),
-                    TerminalSessionActivity {
-                        attention: None,
-                        title: Some(title.clone()),
-                    },
-                ),
-                (idle, TerminalSessionActivity::default()),
+                entry("work", Some(&title)),
+                entry("idle", None),
+                entry("notebook:work", Some(&remote_title)),
             ])
             .unwrap(),
         );
         let titles = session_titles(&known, None);
-        assert_eq!(titles, HashMap::from([(work.into_session_name(), title)]));
+        assert_eq!(
+            titles,
+            HashMap::from([
+                (session("work"), title),
+                (session("notebook:work"), remote_title)
+            ])
+        );
         assert_eq!(
             session_titles(&TerminalActivitySnapshot::Unavailable, Some(&titles)),
             titles

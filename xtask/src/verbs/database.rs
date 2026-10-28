@@ -9,8 +9,12 @@ use crate::{process, sqlx_cli};
 
 const DEVELOPMENT_DATABASE: &str = ".run/dev-state/data/mimux/mimux.db";
 
+pub(crate) fn development_database(root: &Path) -> PathBuf {
+    root.join(DEVELOPMENT_DATABASE)
+}
+
 pub fn setup_development(root: &Path) -> Result<()> {
-    let database_path = root.join(DEVELOPMENT_DATABASE);
+    let database_path = development_database(root);
     setup(root, &database_path)?;
     println!(
         "Development database migrations are current: `{}`",

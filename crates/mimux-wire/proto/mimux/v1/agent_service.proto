@@ -1,0 +1,133 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// Claude Code agents in this machine's tmux panes. The MUX-0290 spec describes their states,
+// reports, and answers.
+service AgentService {
+  rpc ReportAgentEvent(ReportAgentEventRequest) returns (ReportAgentEventResponse);
+  rpc AnswerAgent(AnswerAgentRequest) returns (AnswerAgentResponse);
+  rpc GetAgentTask(GetAgentTaskRequest) returns (GetAgentTaskResponse);
+}
+
+// One Claude Code hook or status line run in a pane of this machine's default tmux server. The
+// server ignores a report older than the agent's newest. Reports from another tmux server return
+// FAILED_PRECONDITION.
+message ReportAgentEventRequest {
+  string conversation_id = 1;
+  // The tmux server socket, the first field of `TMUX`.
+  string tmux_socket_path = 2;
+  // The pane number of `TMUX_PANE`, without its `%`.
+  uint32 pane_id = 3;
+  // When the reporting command started, in microseconds since the Unix epoch.
+  int64 observed_at_unix_micros = 4;
+  // The pwf tasks of the agent's session, in order.
+  repeated string task_ids = 5;
+  oneof event {
+    AgentSessionStarted session_started = 10;
+    AgentPromptSubmitted prompt_submitted = 11;
+    AgentToolStarted tool_started = 12;
+    AgentStep permission_requested = 13;
+    AgentQuestionsAsked questions_asked = 14;
+    AgentToolFinished tool_finished = 15;
+    AgentIdle idle = 16;
+    // Claude's message for input it needs.
+    string input_requested = 17;
+    AgentTurnStopped turn_stopped = 18;
+    AgentFailure turn_failed = 19;
+    AgentSessionEnded session_ended = 20;
+    uint32 context_used_percent = 21;
+  }
+}
+
+message ReportAgentEventResponse {}
+
+message AgentSessionStarted {}
+
+message AgentPromptSubmitted {}
+
+message AgentIdle {}
+
+message AgentTurnStopped {}
+
+message AgentSessionEnded {}
+
+// A tool call and a one-line summary such as its command, path, or URL.
+message AgentStep {
+  string tool = 1;
+  optional string summary = 2;
+}
+
+message AgentToolStarted {
+  AgentStep step = 1;
+  optional string tool_use_id = 2;
+}
+
+message AgentQuestion {
+  optional string header = 1;
+  string text = 2;
+  bool multi_select = 3;
+  repeated string options = 4;
+}
+
+message AgentQuestions {
+  repeated AgentQuestion questions = 1;
+}
+
+message AgentQuestionsAsked {
+  AgentQuestions questions = 1;
+  optional string tool_use_id = 2;
+}
+
+message AgentToolFinished {
+  optional string tool_use_id = 1;
+  // The owner interrupted the call, which ends the turn.
+  bool interrupted = 2;
+}
+
+// Claude Code's error kind, such as `rate_limit`, and its last message.
+message AgentFailure {
+  string kind = 1;
+  optional string message = 2;
+}
+
+// Answers a waiting or failed agent with its terminal dialog's input. NOT_FOUND when the agent is
+// not running; FAILED_PRECONDITION when its activity revision moved on or the answer does not fit
+// what it waits on; UNAVAILABLE when its host cannot be reached.
+message AnswerAgentRequest {
+  // A configured SSH host running the agent, absent for this machine.
+  optional string host = 1;
+  string conversation_id = 2;
+  uint64 activity_revision = 3;
+  oneof answer {
+    AgentPermissionAnswer permission = 4;
+    // An option, counted from zero, of the call's only single-select question.
+    uint32 option_index = 5;
+    AgentRetry retry = 6;
+  }
+}
+
+enum AgentPermissionAnswer {
+  AGENT_PERMISSION_ANSWER_UNSPECIFIED = 0;
+  AGENT_PERMISSION_ANSWER_ALLOW_ONCE = 1;
+  AGENT_PERMISSION_ANSWER_DENY = 2;
+}
+
+message AgentRetry {}
+
+message AnswerAgentResponse {}
+
+// One pwf task from this machine's pwf, which shares tasks between boxes. NOT_FOUND when pwf does
+// not know it; UNAVAILABLE when pwf cannot be run.
+message GetAgentTaskRequest {
+  string task_id = 1;
+}
+
+message GetAgentTaskResponse {
+  string title = 1;
+  string status = 2;
+  // The Markdown body, cut at a bound with a closing note.
+  string body = 3;
+  // The task file on this machine.
+  string path = 4;
+}

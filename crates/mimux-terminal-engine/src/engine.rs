@@ -1,11 +1,14 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use libghostty_vt::{
-    RenderState, Terminal, focus, key, mouse, paste,
-    render::{self, CellIterator, RowIteration, RowIterator},
+    RenderState, Terminal, focus, key,
+    kitty::graphics::{RustPngDecoder, set_png_decoder},
+    mouse, paste,
+    render::{self, CellIterator, ImageIterator, RowIteration, RowIterator},
     screen::{CellContentTag, CellWide, Screen},
     style::{self, Palette, PaletteIndex, StyleColor},
     terminal::{
@@ -81,6 +84,9 @@ pub struct TerminalDefaults {
     pub palette: Box<[Option<Rgb>; 256]>,
     pub cursor_shape: CursorShape,
     pub cursor_blinking: bool,
+    /// Bytes of kitty graphics images each screen keeps, as Ghostty's `image-storage-limit`;
+    /// zero refuses images.
+    pub image_storage_bytes_max: u32,
 }
 
 /// One terminal's emulator state; see the [crate documentation](crate) for its threading rules.
@@ -89,6 +95,10 @@ pub struct TerminalEngine {
     render_state: RenderState<'static>,
     row_iterator: RowIterator<'static>,
     cell_iterator: CellIterator<'static>,
+    image_iterator: ImageIterator<'static>,
+    /// The clock kitty graphics animations run on, from the engine's creation.
+    animation_clock: Instant,
+    image_frame_due: Option<Instant>,
     key_encoder: key::Encoder<'static>,
     key_event: key::Event<'static>,
     mouse_encoder: mouse::Encoder<'static>,
@@ -126,11 +136,24 @@ impl TerminalEngine {
         terminal
             .set_mode(Mode::GRAPHEME_CLUSTER, true)
             .during("enable grapheme clustering")?;
+        // Sessions come from the server or another host, so a path a program sends names a file
+        // on another machine: images arrive only inline.
+        terminal
+            .set_kitty_image_from_file_allowed(false)
+            .during("refuse kitty images from files")?
+            .set_kitty_image_temp_file_dir(None)
+            .during("refuse kitty images from temporary files")?
+            .set_kitty_image_from_shared_mem_allowed(false)
+            .during("refuse kitty images from shared memory")?;
+        install_png_decoder()?;
         let mut engine = Self {
             terminal,
             render_state: RenderState::new().during("create the render state")?,
             row_iterator: RowIterator::new().during("create the row iterator")?,
             cell_iterator: CellIterator::new().during("create the cell iterator")?,
+            image_iterator: ImageIterator::new().during("create the image iterator")?,
+            animation_clock: Instant::now(),
+            image_frame_due: None,
             key_encoder: key::Encoder::new().during("create the key encoder")?,
             key_event: key::Event::new().during("create a key event")?,
             mouse_encoder: mouse::Encoder::new().during("create the mouse encoder")?,
@@ -147,8 +170,17 @@ impl TerminalEngine {
     }
 
     /// Parses program output and returns the events it raised, in order.
+    ///
+    /// Output that changes the selected text, as `clear` and a prompt drawn over it do, drops the
+    /// selection, so no highlight stays over cells it no longer describes; a selection whose text
+    /// scrolls into history keeps it and stays, and one that cannot be read stays.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TerminalEvent> {
+        let selected = self.selection_text().ok().flatten();
         self.terminal.vt_write(bytes);
+        if selected.is_some() && self.selection_text().ok().flatten() != selected {
+            // Clearing fails only as reading it would, which keeps the selection as before.
+            let _ = self.clear_selection();
+        }
         self.take_events()
     }
 
@@ -193,7 +225,9 @@ impl TerminalEngine {
             .set_default_cursor_style(Some(cursor_style(defaults.cursor_shape)))
             .during("set the default cursor style")?
             .set_default_cursor_blink(Some(defaults.cursor_blinking))
-            .during("set the default cursor blink")?;
+            .during("set the default cursor blink")?
+            .set_kitty_image_storage_limit(u64::from(defaults.image_storage_bytes_max))
+            .during("limit the kitty image storage")?;
         Ok(())
     }
 
@@ -222,10 +256,16 @@ impl TerminalEngine {
         self.terminal.scroll_viewport(ScrollViewport::Row(row));
     }
 
-    /// Copies the rows that changed since the previous update into `frame`.
+    /// Copies the rows that changed since the previous update into `frame`, with the cursor and
+    /// the images it shows; a cursor or images that changed alone are partial damage without
+    /// damaged rows.
+    ///
+    /// Playing kitty animations advance to the frame due now first, at most one frame each, as
+    /// Ghostty's renderer advances them before each frame; see [`Self::image_frame_due`].
     ///
     /// A frame that has not seen this engine's current size is filled completely.
     pub fn update_frame(&mut self, frame: &mut RenderFrame) -> Result<FrameDamage, EngineError> {
+        self.tick_animations()?;
         let snapshot = self
             .render_state
             .update(&self.terminal)
@@ -237,7 +277,14 @@ impl TerminalEngine {
             frame.reshape(columns, rows);
         }
         let dirty = snapshot.dirty().during("read the render dirty state")?;
-        if dirty == render::Dirty::Clean && !reshaped {
+        // The render state's dirtiness covers cells only, so a cursor that moved over unchanged
+        // cells, as a line editor's arrow keys move it, counts on its own.
+        let cursor = frame_cursor(&snapshot)?;
+        let images_changed =
+            frame
+                .images
+                .update(&snapshot, &self.terminal, &mut self.image_iterator)?;
+        if dirty == render::Dirty::Clean && !reshaped && cursor == frame.cursor && !images_changed {
             return Ok(FrameDamage::Clean);
         }
         let full = reshaped || dirty == render::Dirty::Full;
@@ -249,7 +296,7 @@ impl TerminalEngine {
         frame.foreground = rgb(colors.foreground);
         frame.background = rgb(colors.background);
         *frame.palette = colors.palette.map(rgb);
-        frame.cursor = frame_cursor(&snapshot)?;
+        frame.cursor = cursor;
 
         let mut row_iteration = self
             .row_iterator
@@ -278,6 +325,23 @@ impl TerminalEngine {
         } else {
             FrameDamage::Partial
         })
+    }
+
+    /// When a playing kitty animation shows its next frame, for which the caller updates a frame
+    /// again; `None` while nothing plays.
+    #[must_use]
+    pub const fn image_frame_due(&self) -> Option<Instant> {
+        self.image_frame_due
+    }
+
+    fn tick_animations(&mut self) -> Result<(), EngineError> {
+        let now_ms = u64::try_from(self.animation_clock.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.image_frame_due = self
+            .terminal
+            .kitty_animation_tick(now_ms)
+            .during("advance kitty animations")?
+            .map(|next_ms| self.animation_clock + Duration::from_millis(next_ms));
+        Ok(())
     }
 
     /// Encodes a key for the program under its current keyboard modes, including the kitty
@@ -379,6 +443,15 @@ impl TerminalEngine {
             .during("read mouse tracking")
     }
 
+    /// What the program last asked for through XTSHIFTESCAPE (`CSI > Ps s`): `Some(true)` for
+    /// Shift in its mouse reports, `Some(false)` for Shift to select instead, `None` if it never
+    /// asked since the last full reset.
+    pub fn mouse_shift_capture_requested(&self) -> Result<Option<bool>, EngineError> {
+        self.terminal
+            .mouse_shift_capture()
+            .during("read the requested shift capture")
+    }
+
     /// Where the mouse wheel goes under the current modes.
     pub fn wheel_target(&self) -> Result<WheelTarget, EngineError> {
         if self.mouse_tracking()? {
@@ -456,6 +529,19 @@ impl TerminalEngine {
     fn take_events(&mut self) -> Vec<TerminalEvent> {
         std::mem::take(&mut *self.events.borrow_mut())
     }
+}
+
+/// Gives this thread's terminals the PNG decoder kitty graphics need; libghostty-vt calls the
+/// decoder installed on the thread that feeds the terminal.
+fn install_png_decoder() -> Result<(), EngineError> {
+    thread_local! {
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    if !INSTALLED.get() {
+        set_png_decoder(Some(Box::new(RustPngDecoder::new()))).during("install the PNG decoder")?;
+        INSTALLED.set(true);
+    }
+    Ok(())
 }
 
 fn register_effects(

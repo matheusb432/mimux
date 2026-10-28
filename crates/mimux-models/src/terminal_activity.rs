@@ -9,14 +9,17 @@ use std::{
 
 use thiserror::Error;
 
-use crate::SessionName;
+use crate::{HostSession, RemoteHost, SessionName, text::printable_text};
 
+/// Bounds this machine's sessions in one scan or snapshot.
 pub const TERMINAL_ACTIVITY_SESSIONS_MAX: usize = 1024;
+/// Bounds the sessions on other hosts in one snapshot, which reports only subscribed ones.
+pub const TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX: usize = 128;
+const TERMINAL_ACTIVITY_SESSION_NAME_BYTES_MAX: usize = 256;
 const TERMINAL_COMMAND_NAME_CHARS_MAX: usize = 64;
 const TERMINAL_TITLE_CHARS_MAX: usize = 128;
 const TERMINAL_NOTIFICATION_TITLE_CHARS_MAX: usize = 64;
 const TERMINAL_NOTIFICATION_BODY_CHARS_MAX: usize = 256;
-const TEXT_TRUNCATION_SUFFIX: char = '\u{2026}';
 
 /// A multiplexer identity that fits the terminal activity protocol.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -42,11 +45,16 @@ impl TryFrom<SessionName> for TerminalActivitySessionName {
     type Error = TerminalActivitySessionNameError;
 
     fn try_from(value: SessionName) -> Result<Self, Self::Error> {
-        if value.as_ref().len() > 256 {
-            return Err(TerminalActivitySessionNameError::TooLong);
-        }
+        check_activity_name(&value)?;
         Ok(Self(value))
     }
+}
+
+fn check_activity_name(name: &SessionName) -> Result<(), TerminalActivitySessionNameError> {
+    if name.as_ref().len() > TERMINAL_ACTIVITY_SESSION_NAME_BYTES_MAX {
+        return Err(TerminalActivitySessionNameError::TooLong);
+    }
+    Ok(())
 }
 
 impl Borrow<SessionName> for TerminalActivitySessionName {
@@ -62,6 +70,60 @@ impl AsRef<str> for TerminalActivitySessionName {
 }
 
 impl fmt::Display for TerminalActivitySessionName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// A session whose name fits the terminal activity protocol, on this machine or on the
+/// configured host that runs it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct TerminalActivitySession(HostSession);
+
+impl TerminalActivitySession {
+    #[must_use]
+    pub fn local(name: TerminalActivitySessionName) -> Self {
+        Self(HostSession::local(name.into_session_name()))
+    }
+
+    #[must_use]
+    pub fn remote(host: RemoteHost, name: TerminalActivitySessionName) -> Self {
+        Self(HostSession::remote(host, name.into_session_name()))
+    }
+
+    #[must_use]
+    pub const fn as_host_session(&self) -> &HostSession {
+        &self.0
+    }
+
+    #[must_use]
+    pub const fn host(&self) -> Option<&RemoteHost> {
+        self.0.host()
+    }
+
+    #[must_use]
+    pub const fn name(&self) -> &SessionName {
+        self.0.name()
+    }
+}
+
+impl TryFrom<HostSession> for TerminalActivitySession {
+    type Error = TerminalActivitySessionNameError;
+
+    fn try_from(value: HostSession) -> Result<Self, Self::Error> {
+        check_activity_name(value.name())?;
+        Ok(Self(value))
+    }
+}
+
+impl Borrow<HostSession> for TerminalActivitySession {
+    fn borrow(&self) -> &HostSession {
+        &self.0
+    }
+}
+
+/// Labels a remote session with its host, as [`HostSession`] does.
+impl fmt::Display for TerminalActivitySession {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
@@ -121,6 +183,11 @@ impl TerminalPaneId {
     #[must_use]
     pub const fn new(raw: u32) -> Self {
         Self(raw)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
     }
 }
 
@@ -291,19 +358,28 @@ pub struct TerminalSessionActivity {
     pub title: Option<TerminalTitle>,
 }
 
+/// What clients learn about this machine's sessions and the subscribed sessions on other hosts.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TerminalSessionActivities(HashMap<TerminalActivitySessionName, TerminalSessionActivity>);
+pub struct TerminalSessionActivities(HashMap<TerminalActivitySession, TerminalSessionActivity>);
 
 impl TerminalSessionActivities {
+    /// Holds at most [`TERMINAL_ACTIVITY_SESSIONS_MAX`] sessions on this machine and
+    /// [`TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX`] on other hosts.
     pub fn try_new(
-        entries: impl IntoIterator<Item = (TerminalActivitySessionName, TerminalSessionActivity)>,
+        entries: impl IntoIterator<Item = (TerminalActivitySession, TerminalSessionActivity)>,
     ) -> Result<Self, TerminalSessionActivitiesError> {
         let mut sessions = HashMap::new();
-        for (name, activity) in entries {
-            if sessions.len() == TERMINAL_ACTIVITY_SESSIONS_MAX {
+        let (mut local_count, mut remote_count) = (0_usize, 0_usize);
+        for (session, activity) in entries {
+            let (count, count_max) = match session.host() {
+                None => (&mut local_count, TERMINAL_ACTIVITY_SESSIONS_MAX),
+                Some(_) => (&mut remote_count, TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX),
+            };
+            if *count == count_max {
                 return Err(TerminalSessionActivitiesError::TooManySessions);
             }
-            if sessions.insert(name, activity).is_some() {
+            *count += 1;
+            if sessions.insert(session, activity).is_some() {
                 return Err(TerminalSessionActivitiesError::DuplicateSession);
             }
         }
@@ -312,7 +388,7 @@ impl TerminalSessionActivities {
 
     pub fn iter(
         &self,
-    ) -> impl Iterator<Item = (&TerminalActivitySessionName, &TerminalSessionActivity)> {
+    ) -> impl Iterator<Item = (&TerminalActivitySession, &TerminalSessionActivity)> {
         self.0.iter()
     }
 
@@ -386,74 +462,72 @@ impl fmt::Display for TerminalAttentionReason {
     }
 }
 
-/// Replaces control characters with spaces, collapses whitespace, and truncates the text to
-/// `chars_max` characters, ending a truncated text with an ellipsis.
-fn printable_text(raw: &str, chars_max: usize) -> Option<String> {
-    let mut text = String::new();
-    let mut characters_count = 0;
-    let mut space_pending = false;
-    for character in raw.chars() {
-        if character.is_whitespace() || character.is_control() {
-            space_pending = !text.is_empty();
-            continue;
-        }
-        if text.is_empty() {
-            let bytes_initial = chars_max.saturating_add(TEXT_TRUNCATION_SUFFIX.len_utf8() - 1);
-            text.reserve(raw.len().min(bytes_initial));
-        }
-        for character in space_pending
-            .then_some(' ')
-            .into_iter()
-            .chain(Some(character))
-        {
-            if characters_count == chars_max {
-                text.pop();
-                text.truncate(text.trim_end().len());
-                text.push(TEXT_TRUNCATION_SUFFIX);
-                return Some(text);
-            }
-            text.push(character);
-            characters_count += 1;
-        }
-        space_pending = false;
-    }
-    (!text.is_empty()).then_some(text)
-}
-
+/// The sessions, on this machine or other hosts, that one client follows, and the one it shows.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TerminalActivitySubscriptions {
-    names: Vec<TerminalActivitySessionName>,
-    viewed: Option<TerminalActivitySessionName>,
+    sessions: Vec<TerminalActivitySession>,
+    viewed: Option<TerminalActivitySession>,
 }
 
 impl TerminalActivitySubscriptions {
     pub fn try_new(
-        names: Vec<TerminalActivitySessionName>,
-        viewed: Option<TerminalActivitySessionName>,
+        sessions: Vec<TerminalActivitySession>,
+        viewed: Option<TerminalActivitySession>,
     ) -> Result<Self, TerminalSessionActivitiesError> {
-        if names.len() > crate::PROFILE_TERMINAL_TABS_MAX {
+        if sessions.len() > crate::PROFILE_TERMINAL_TABS_MAX {
             return Err(TerminalSessionActivitiesError::TooManySessions);
         }
-        let mut unique = HashSet::with_capacity(names.len());
-        if names.iter().any(|name| !unique.insert(name)) {
+        let mut unique = HashSet::with_capacity(sessions.len());
+        if sessions.iter().any(|session| !unique.insert(session)) {
             return Err(TerminalSessionActivitiesError::DuplicateSession);
         }
         if viewed
             .as_ref()
-            .is_some_and(|viewed| !names.contains(viewed))
+            .is_some_and(|viewed| !sessions.contains(viewed))
         {
             return Err(TerminalSessionActivitiesError::ViewedNotSubscribed);
         }
-        Ok(Self { names, viewed })
+        Ok(Self { sessions, viewed })
+    }
+
+    /// Takes `sessions` in order, skipping repeats and names the protocol cannot carry, up to the
+    /// subscription limit; a `viewed` session outside them views none.
+    #[must_use]
+    pub fn from_sessions<'a>(
+        sessions: impl IntoIterator<Item = &'a HostSession>,
+        viewed: Option<&HostSession>,
+    ) -> Self {
+        let mut subscribed = Vec::new();
+        for session in sessions {
+            if subscribed.len() == crate::PROFILE_TERMINAL_TABS_MAX {
+                break;
+            }
+            let Ok(session) = TerminalActivitySession::try_from(session.clone()) else {
+                continue;
+            };
+            if !subscribed.contains(&session) {
+                subscribed.push(session);
+            }
+        }
+        let viewed = viewed.and_then(|viewed| {
+            subscribed
+                .iter()
+                .find(|session| session.as_host_session() == viewed)
+                .cloned()
+        });
+        Self {
+            sessions: subscribed,
+            viewed,
+        }
     }
 
     #[must_use]
-    pub fn names(&self) -> &[TerminalActivitySessionName] {
-        &self.names
+    pub fn sessions(&self) -> &[TerminalActivitySession] {
+        &self.sessions
     }
 
     #[must_use]
-    pub const fn viewed(&self) -> Option<&TerminalActivitySessionName> {
+    pub const fn viewed(&self) -> Option<&TerminalActivitySession> {
         self.viewed.as_ref()
     }
 }
@@ -656,12 +730,12 @@ mod tests {
 
     #[test]
     fn duplicate_and_oversized_snapshots_are_rejected() {
-        let name = TerminalActivitySessionName::try_new("work".to_owned()).unwrap();
+        let session = local("work");
         assert!(
             TerminalSessionActivities::try_new([
-                (name.clone(), TerminalSessionActivity::default()),
+                (session.clone(), TerminalSessionActivity::default()),
                 (
-                    name,
+                    session,
                     TerminalSessionActivity {
                         attention: Some(TerminalAttentionVersion::new(1, 0)),
                         title: None,
@@ -670,14 +744,89 @@ mod tests {
             ])
             .is_err()
         );
+        let sessions = |local_count: usize, remote_count: usize| {
+            TerminalSessionActivities::try_new(
+                (0..local_count)
+                    .map(|index| local(&format!("work-{index}")))
+                    .chain(
+                        (0..remote_count).map(|index| remote("notebook", &format!("work-{index}"))),
+                    )
+                    .map(|session| (session, TerminalSessionActivity::default())),
+            )
+        };
+        let (local_max, remote_max) = (
+            TERMINAL_ACTIVITY_SESSIONS_MAX,
+            TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX,
+        );
+        assert!(sessions(local_max, remote_max).is_ok());
+        assert!(sessions(local_max + 1, 0).is_err());
+        assert!(sessions(0, remote_max + 1).is_err());
+    }
+
+    fn local(name: &str) -> TerminalActivitySession {
+        TerminalActivitySession::local(
+            TerminalActivitySessionName::try_new(name.to_owned()).unwrap(),
+        )
+    }
+
+    fn remote(host: &str, name: &str) -> TerminalActivitySession {
+        TerminalActivitySession::remote(
+            RemoteHost::try_new(host.to_owned()).unwrap(),
+            TerminalActivitySessionName::try_new(name.to_owned()).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_session_on_another_host_is_distinct_from_this_machines_namesake() {
+        let (here, there) = (local("work"), remote("notebook", "work"));
+        assert_ne!(here, there);
+        assert_eq!(there.to_string(), "notebook: work");
+        assert_eq!(
+            TerminalActivitySession::try_from(there.as_host_session().clone()).unwrap(),
+            there
+        );
+        let long =
+            SessionName::try_new("x".repeat(TERMINAL_ACTIVITY_SESSION_NAME_BYTES_MAX + 1)).unwrap();
+        assert!(TerminalActivitySession::try_from(HostSession::local(long)).is_err());
         assert!(
-            TerminalSessionActivities::try_new((0..=TERMINAL_ACTIVITY_SESSIONS_MAX).map(|index| {
-                (
-                    TerminalActivitySessionName::try_new(format!("work-{index}")).unwrap(),
-                    TerminalSessionActivity::default(),
-                )
-            }))
-            .is_err()
+            TerminalActivitySubscriptions::try_new(vec![here.clone(), there.clone()], Some(there))
+                .is_ok()
+        );
+        assert!(TerminalActivitySubscriptions::try_new(vec![here.clone(), here], None).is_err());
+    }
+
+    #[test]
+    fn subscriptions_from_tabs_skip_repeats_and_unfit_names_and_view_only_their_own() {
+        let host_session = |session: &TerminalActivitySession| session.as_host_session().clone();
+        let (work, there) = (
+            host_session(&local("work")),
+            host_session(&remote("notebook", "work")),
+        );
+        let long = HostSession::local(
+            SessionName::try_new("x".repeat(TERMINAL_ACTIVITY_SESSION_NAME_BYTES_MAX + 1)).unwrap(),
+        );
+        let subscriptions = TerminalActivitySubscriptions::from_sessions(
+            [&work, &long, &there, &work],
+            Some(&there),
+        );
+        assert_eq!(
+            subscriptions.sessions(),
+            [local("work"), remote("notebook", "work")]
+        );
+        assert_eq!(subscriptions.viewed(), Some(&remote("notebook", "work")));
+        let other = host_session(&remote("studio", "work"));
+        assert_eq!(
+            TerminalActivitySubscriptions::from_sessions([&work], Some(&other)).viewed(),
+            None
+        );
+        let many: Vec<_> = (0..=crate::PROFILE_TERMINAL_TABS_MAX)
+            .map(|index| host_session(&local(&format!("work-{index}"))))
+            .collect();
+        assert_eq!(
+            TerminalActivitySubscriptions::from_sessions(&many, None)
+                .sessions()
+                .len(),
+            crate::PROFILE_TERMINAL_TABS_MAX
         );
     }
 }

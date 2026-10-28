@@ -1,11 +1,15 @@
 //! Computers this installed client can switch between. The server that served the page is always
 //! one of them; other computers join after pairing from this page.
+//!
+//! The computer chosen in Connections is the preferred one. When it does not answer, the app uses
+//! another paired computer for the rest of the browsing session; see [`super::computer_failover`].
 
 use std::{fmt, str::FromStr};
 
 use mimux_client::MimuxClient;
 use mimux_models::connections::{ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER};
 
+use super::computer_failover::ComputerCandidates;
 use crate::shared::{
     browser_storage::{BrowserStorageKey, local_storage},
     error::opaque_diagnostic,
@@ -15,6 +19,10 @@ const SAVED_COMPUTERS_STORAGE_KEY: BrowserStorageKey<SavedComputers> =
     BrowserStorageKey::new("mimux.computers");
 const SELECTED_COMPUTER_STORAGE_KEY: BrowserStorageKey<SelectedComputer> =
     BrowserStorageKey::new("mimux.computer");
+/// Session storage naming the computer used while the preferred one does not answer, so reloads
+/// in the same app session keep it and reopening the app tries the preferred computer again.
+const FALLBACK_COMPUTER_STORAGE_KEY: BrowserStorageKey<SelectedComputer> =
+    BrowserStorageKey::new("mimux.computer.fallback");
 const SAVED_COMPUTERS_MAX: usize = 8;
 
 /// Computers paired from this page besides the page's own server, in the order they were added.
@@ -95,13 +103,17 @@ impl fmt::Display for SelectedComputer {
 pub(crate) struct ComputerSelection {
     /// The server that served this page.
     pub(crate) page: ConnectionOrigin,
+    /// The computer chosen in Connections, or the page's server.
+    pub(crate) preferred: ConnectionOrigin,
+    /// The computer this page calls: the preferred one unless it did not answer.
     pub(crate) selected: ConnectionOrigin,
     pub(super) saved: SavedComputers,
 }
 
 impl ComputerSelection {
-    /// Reads the saved selection, falling back to the page's server. A pairing link always
-    /// targets the page's server, since its code was issued there.
+    /// Reads the saved selection, falling back to the page's server, and starts on this session's
+    /// fallback computer when one is still saved. A pairing link always targets the page's
+    /// server, since its code was issued there.
     pub(crate) fn load(page: ConnectionOrigin) -> Self {
         let storage = local_storage();
         let saved = storage
@@ -112,10 +124,17 @@ impl ComputerSelection {
             .as_ref()
             .and_then(|storage| SELECTED_COMPUTER_STORAGE_KEY.read(storage).ok().flatten())
             .map(|selected| selected.0);
-        let selected = select_computer(&saved, stored, page_has_pairing_link())
-            .unwrap_or_else(|| page.clone());
+        let fallback = session_storage()
+            .and_then(|storage| FALLBACK_COMPUTER_STORAGE_KEY.read(&storage).ok().flatten())
+            .map(|selected| selected.0);
+        let pairing_link = page_has_pairing_link();
+        let preferred =
+            select_computer(&saved, stored, pairing_link).unwrap_or_else(|| page.clone());
+        let selected = select_fallback(&page, &saved, &preferred, fallback, pairing_link)
+            .unwrap_or_else(|| preferred.clone());
         Self {
             page,
+            preferred,
             selected,
             saved,
         }
@@ -125,9 +144,49 @@ impl ComputerSelection {
         self.selected == self.page
     }
 
+    /// The app calls another computer because the preferred one did not answer.
+    pub(crate) fn is_fallback(&self) -> bool {
+        self.selected != self.preferred
+    }
+
+    /// The app knows other computers it could call instead.
+    pub(crate) fn has_alternatives(&self) -> bool {
+        self.saved.iter().next().is_some()
+    }
+
+    /// Whether a launch checks which computer answers before calling one; a pairing link always
+    /// pairs with the page's server.
+    pub(crate) fn chooses_at_launch(&self) -> bool {
+        self.has_alternatives() && !page_has_pairing_link()
+    }
+
     /// Lists the page's server first, then the computers paired from this page.
     pub(super) fn computers(&self) -> impl Iterator<Item = &ConnectionOrigin> {
         std::iter::once(&self.page).chain(self.saved.iter())
+    }
+
+    /// Orders every known computer for a choice that starts from the selected one.
+    pub(super) fn candidates(&self) -> ComputerCandidates {
+        ComputerCandidates::new(&self.selected, &self.preferred, self.computers())
+    }
+
+    /// Calls `origin` for the rest of this page and app session.
+    pub(super) fn use_computer(mut self, origin: &ConnectionOrigin) -> Self {
+        self.selected = origin.clone();
+        if let Some(storage) = session_storage() {
+            let saved = if self.is_fallback() {
+                FALLBACK_COMPUTER_STORAGE_KEY.write(&storage, &SelectedComputer(origin.clone()))
+            } else {
+                FALLBACK_COMPUTER_STORAGE_KEY.remove(&storage)
+            };
+            if let Err(error) = saved {
+                crate::shared::error::log_error(
+                    "saving the session's fallback computer failed",
+                    ComputerChangeError::Storage(opaque_diagnostic(&error)),
+                );
+            }
+        }
+        self
     }
 
     /// Prefixes a server-relative `path` with the selected computer's origin.
@@ -143,6 +202,23 @@ fn select_computer(
     pairing_link: bool,
 ) -> Option<ConnectionOrigin> {
     stored.filter(|origin| !pairing_link && saved.contains(origin))
+}
+
+/// Keeps this session's fallback while it is still a known computer other than the preferred one.
+fn select_fallback(
+    page: &ConnectionOrigin,
+    saved: &SavedComputers,
+    preferred: &ConnectionOrigin,
+    fallback: Option<ConnectionOrigin>,
+    pairing_link: bool,
+) -> Option<ConnectionOrigin> {
+    fallback.filter(|origin| {
+        !pairing_link && origin != preferred && (origin == page || saved.contains(origin))
+    })
+}
+
+fn session_storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|window| window.session_storage().ok().flatten())
 }
 
 fn page_has_pairing_link() -> bool {
@@ -163,7 +239,10 @@ fn read_saved_computers(storage: &web_sys::Storage) -> SavedComputers {
 
 #[derive(Clone, Copy)]
 pub(super) enum ComputerChange<'a> {
+    /// Makes `origin` the preferred computer.
     SwitchTo(&'a ConnectionOrigin),
+    /// Uses `origin` for this app session because the selected computer stopped answering.
+    FallBackTo(&'a ConnectionOrigin),
     Forget(&'a ConnectionOrigin),
 }
 
@@ -186,10 +265,16 @@ pub(super) fn change(
         .local_storage()
         .map_err(|error| ComputerChangeError::Storage(opaque_diagnostic(&error)))?
         .ok_or(ComputerChangeError::StorageUnavailable)?;
-    save_change(&storage, selection, change)
+    let session = window
+        .session_storage()
+        .map_err(|error| ComputerChangeError::Storage(opaque_diagnostic(&error)))?
+        .ok_or(ComputerChangeError::StorageUnavailable)?;
+    save_change(&storage, &session, selection, change)
         .map_err(|error| ComputerChangeError::Storage(opaque_diagnostic(&error)))?;
     match change {
-        ComputerChange::SwitchTo(_) => window.location().set_href("/"),
+        ComputerChange::SwitchTo(_) | ComputerChange::FallBackTo(_) => {
+            window.location().set_href("/")
+        }
         ComputerChange::Forget(_) => window.location().reload(),
     }
     .map_err(|error| ComputerChangeError::Navigation(opaque_diagnostic(&error)))
@@ -197,6 +282,7 @@ pub(super) fn change(
 
 fn save_change(
     storage: &web_sys::Storage,
+    session: &web_sys::Storage,
     selection: &ComputerSelection,
     change: ComputerChange<'_>,
 ) -> Result<(), wasm_bindgen::JsValue> {
@@ -206,17 +292,28 @@ fn save_change(
     match change {
         ComputerChange::SwitchTo(origin) if *origin == selection.page => {
             SELECTED_COMPUTER_STORAGE_KEY.remove(storage)?;
+            FALLBACK_COMPUTER_STORAGE_KEY.remove(session)?;
         }
         ComputerChange::SwitchTo(origin) => {
             saved.insert(origin.clone());
             SAVED_COMPUTERS_STORAGE_KEY.write(storage, &saved)?;
             SELECTED_COMPUTER_STORAGE_KEY.write(storage, &SelectedComputer(origin.clone()))?;
+            FALLBACK_COMPUTER_STORAGE_KEY.remove(session)?;
+        }
+        ComputerChange::FallBackTo(origin) if *origin == selection.preferred => {
+            FALLBACK_COMPUTER_STORAGE_KEY.remove(session)?;
+        }
+        ComputerChange::FallBackTo(origin) => {
+            FALLBACK_COMPUTER_STORAGE_KEY.write(session, &SelectedComputer(origin.clone()))?;
         }
         ComputerChange::Forget(origin) => {
             saved.remove(origin);
             SAVED_COMPUTERS_STORAGE_KEY.write(storage, &saved)?;
-            if selection.selected == *origin {
+            if selection.preferred == *origin {
                 SELECTED_COMPUTER_STORAGE_KEY.remove(storage)?;
+            }
+            if selection.selected == *origin {
+                FALLBACK_COMPUTER_STORAGE_KEY.remove(session)?;
             }
         }
     }
@@ -304,6 +401,32 @@ mod tests {
             select_computer(&saved, Some(origin("https://other.example")), false),
             None
         );
+    }
+
+    #[test]
+    fn a_session_fallback_must_be_another_known_computer() {
+        let page = origin("https://desktop.example");
+        let laptop = origin("https://laptop.example");
+        let saved = SavedComputers(vec![laptop.clone()]);
+        assert_eq!(
+            select_fallback(&page, &saved, &page, Some(laptop.clone()), false),
+            Some(laptop.clone())
+        );
+        assert_eq!(
+            select_fallback(&page, &saved, &laptop, Some(page.clone()), false),
+            Some(page.clone())
+        );
+        for (preferred, fallback, pairing_link) in [
+            (&page, Some(page.clone()), false),
+            (&page, Some(origin("https://forgotten.example")), false),
+            (&page, Some(laptop.clone()), true),
+            (&page, None, false),
+        ] {
+            assert_eq!(
+                select_fallback(&page, &saved, preferred, fallback, pairing_link),
+                None
+            );
+        }
     }
 
     #[test]

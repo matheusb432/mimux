@@ -5,7 +5,6 @@ set positional-arguments
 mod infra 'just/infra.justfile'
 mod cli 'just/cli.justfile'
 mod frontend 'just/frontend.justfile'
-mod ghostty 'just/ghostty.justfile'
 mod gui 'just/gui.justfile'
 mod oracle 'just/oracle.justfile'
 mod server 'just/server.justfile'
@@ -46,7 +45,7 @@ fmt-check *args:
 
 # Run Clippy across the workspace and the browser's wasm32 build with warnings denied.
 [group('quality')]
-lint *args:
+lint *args: _check-setup
     buf lint
     PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p mimux-browser --all-targets --target wasm32-unknown-unknown -- -D warnings
@@ -63,7 +62,7 @@ check *args: fmt-check lint
 
 # Apply machine-applicable fixes and reformat.
 [group('quality')]
-fix *args:
+fix *args: _check-setup
     PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --fix --workspace --all-targets --allow-dirty {{ args }}
     just fmt
 
@@ -72,12 +71,17 @@ fix *args:
 bootstrap *args:
     mise bootstrap --yes {{ args }}
 
-# Fetch dependencies and initialize the disposable development database.
+# Fetch dependencies, initialize the disposable development database, and build the client the server embeds.
 [group('setup')]
 setup *args:
     cargo fetch {{ args }}
     {{ if os() == "linux" { "just fetch-ghostty-vt" } else { "" } }}
     cargo run --quiet -p xtask -- database-setup
+    just build-client
+
+# Stop a gate before it compiles when this checkout lacks what `setup` prepares, as a fresh worktree does.
+_check-setup:
+    @cargo run --quiet -p xtask -- check-setup
 
 # Cache the pinned Ghostty source and Zig packages that build libghostty-vt offline.
 [group('setup')]
@@ -86,11 +90,19 @@ fetch-ghostty-vt:
     #!/usr/bin/env bash
     set -euo pipefail
     source vendor/libghostty-vt-sys/ghostty-pin.env
-    cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/mimux/ghostty-vt"
-    cache="$cache_root/$GHOSTTY_COMMIT"
-    if [[ -f $cache/source/build.zig && -d $cache/zig-pkg ]]; then exit 0; fi
-    mkdir -p "$cache_root"
-    staging=$(mktemp -d "$cache_root/.staging.XXXXXX")
+    patches=(vendor/libghostty-vt-sys/patches/*.patch)
+    patches_sha256=$(cat "${patches[@]}" | sha256sum | cut -d ' ' -f 1)
+    if [[ $patches_sha256 != "$GHOSTTY_PATCHES_SHA256" ]]; then
+      echo "vendor/libghostty-vt-sys/patches changed; set GHOSTTY_PATCHES_SHA256=$patches_sha256 in ghostty-pin.env" >&2
+      exit 1
+    fi
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/mimux/ghostty-vt/$GHOSTTY_COMMIT"
+    # Each patch set keeps its own source beside the shared packages, so checkouts on different
+    # patches build side by side.
+    source_dir="$cache/source-${GHOSTTY_PATCHES_SHA256:0:16}"
+    if [[ -f $source_dir/build.zig && -d $cache/zig-pkg ]]; then exit 0; fi
+    mkdir -p "$cache"
+    staging=$(mktemp -d "$cache/.staging.XXXXXX")
     trap 'rm -rf "$staging"' EXIT
     mkdir "$staging/download" "$staging/source"
     curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
@@ -100,32 +112,36 @@ fetch-ghostty-vt:
     tar --extract --gzip --no-same-owner --strip-components=1 \
       --file "$staging/download/ghostty.tar.gz" --directory "$staging/source"
     rm -r "$staging/download"
-    # Non-interactive shells rarely activate mise, so ask it for the checkout's Zig.
-    zig=${ZIG:-$(mise which zig 2>/dev/null || echo zig)}
-    zig_required=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' "$staging/source/build.zig.zon")
-    zig_found=$("$zig" version 2>/dev/null || echo "no version")
-    # Ghostty accepts only its major.minor, and development builds predate the release API.
-    if [[ ! $zig_found =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ${zig_found%.*} != "${zig_required%.*}" ||
-      ${zig_found##*.} -lt ${zig_required##*.} ]]; then
-      echo "Ghostty $GHOSTTY_COMMIT needs a Zig $zig_required release, but $zig reports $zig_found; run \`mise install\`, or point ZIG at a Zig $zig_required release" >&2
-      exit 1
+    for patch in "${patches[@]}"; do
+      patch --directory "$staging/source" --strip 1 --forward --quiet <"$patch"
+    done
+    if [[ ! -d $cache/zig-pkg ]]; then
+      # Non-interactive shells rarely activate mise, so ask it for the checkout's Zig.
+      zig=${ZIG:-$(mise which zig 2>/dev/null || echo zig)}
+      zig_required=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' "$staging/source/build.zig.zon")
+      zig_found=$("$zig" version 2>/dev/null || echo "no version")
+      # Ghostty accepts only its major.minor, and development builds predate the release API.
+      if [[ ! $zig_found =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ${zig_found%.*} != "${zig_required%.*}" ||
+        ${zig_found##*.} -lt ${zig_required##*.} ]]; then
+        echo "Ghostty $GHOSTTY_COMMIT needs a Zig $zig_required release, but $zig reports $zig_found; run \`mise install\`, or point ZIG at a Zig $zig_required release" >&2
+        exit 1
+      fi
+      # Zig checks every package, transitive ones included, against the hashes the verified source
+      # declares; its throwaway caches stay in the staging directory.
+      (cd "$staging/source" && ZIG_GLOBAL_CACHE_DIR="$staging/zig-global" \
+        "$zig" build --fetch=all --pkg-dir "$staging/zig-pkg" --cache-dir "$staging/zig-local")
+      awk -F'"' '/^  "[^"]+": \{/ { print $2 }' "$staging/source/build.zig.zon.json" |
+        while read -r expected; do
+          if [[ ! -d $staging/zig-pkg/$expected ]]; then
+            echo "Zig did not fetch package $expected into $staging/zig-pkg" >&2
+            exit 1
+          fi
+        done
+      mv "$staging/zig-pkg" "$cache/zig-pkg"
     fi
-    # Zig checks every package, transitive ones included, against the hashes the verified source
-    # declares; its throwaway caches stay in the staging directory.
-    (cd "$staging/source" && ZIG_GLOBAL_CACHE_DIR="$staging/zig-global" \
-      "$zig" build --fetch=all --pkg-dir "$staging/zig-pkg" --cache-dir "$staging/zig-local")
-    rm -rf "$staging/zig-global" "$staging/zig-local"
-    awk -F'"' '/^  "[^"]+": \{/ { print $2 }' "$staging/source/build.zig.zon.json" |
-      while read -r expected; do
-        if [[ ! -d $staging/zig-pkg/$expected ]]; then
-          echo "Zig did not fetch package $expected into $staging/zig-pkg" >&2
-          exit 1
-        fi
-      done
-    rm -rf "$cache"
-    mv "$staging" "$cache"
-    trap - EXIT
-    echo "Cached Ghostty $GHOSTTY_COMMIT for libghostty-vt in $cache"
+    rm -rf "$source_dir"
+    mv "$staging/source" "$source_dir"
+    echo "Cached Ghostty $GHOSTTY_COMMIT with its patches for libghostty-vt in $source_dir"
 
 # Run the release gate, rebuild, and deploy the loopback server.
 [group('release')]
@@ -175,7 +191,7 @@ test_exclusions_windows := if os() == "windows" { "--exclude mimux" } else { "" 
 
 # Run host unit, server, and API tests with Nextest. Extra arguments select a focused Cargo scope.
 [group('quality')]
-test *args:
+test *args: _check-setup
     @if [ "$#" -eq 0 ]; then \
       cargo nextest run --workspace --exclude mimux-browser-benchmarks {{ test_exclusions_windows }}; \
       CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' cargo nextest run -p mimux-browser --example component-preview --features component-preview -E 'test(stories::)'; \
@@ -185,7 +201,7 @@ test *args:
 
 # Run workspace doctests, which Nextest does not execute.
 [group('quality')]
-test-docs:
+test-docs: _check-setup
     @cargo test --doc --workspace --exclude mimux-browser-benchmarks
 
 # Run every host test and doctest.
@@ -196,7 +212,7 @@ test-all *args:
 
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
-coverage *args:
+coverage *args: _check-setup
     @if [ "$#" -eq 0 ]; then \
       cargo llvm-cov nextest --workspace --exclude mimux-browser-benchmarks; \
     else \

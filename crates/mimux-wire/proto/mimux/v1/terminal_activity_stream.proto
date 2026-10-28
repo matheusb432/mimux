@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/host_session.proto";
+
 message TerminalActivityServerFrame {
   reserved 4;
   reserved "heartbeat";
@@ -23,13 +25,22 @@ message TerminalActivityClientFrame {
   }
 }
 
+// This machine's sessions keep their own fields, so servers that predate the remote fields
+// still follow them and ignore the rest.
 message TerminalActivitySubscriptions {
   repeated string session_names = 1;
   optional string viewed_session_name = 2;
+  // Sessions on configured hosts; each names its host.
+  repeated HostSessionName remote_sessions = 3;
+  // The viewed session when it runs on a configured host; at most one viewed field is set.
+  HostSessionName viewed_remote_session = 4;
 }
 
 message TerminalSessionActivities {
+  // This machine's sessions.
   repeated TerminalSessionActivity sessions = 1;
+  // The subscribed sessions on configured hosts, which clients that predate this field ignore.
+  repeated RemoteTerminalSessionActivity remote_sessions = 2;
 }
 
 message TerminalSessionActivity {
@@ -39,6 +50,11 @@ message TerminalSessionActivity {
   TerminalAttentionVersion attention = 3;
   // The title its displayed program set, if any.
   optional string title = 4;
+}
+
+message RemoteTerminalSessionActivity {
+  string host = 1;
+  TerminalSessionActivity activity = 2;
 }
 
 message TerminalAttentionVersion {

@@ -8,17 +8,18 @@ use std::{path::Path, time::Duration};
 
 use mimux_client::MimuxClient;
 use mimux_gui::{
-    desktop::{DesktopOptions, DesktopTask},
+    desktop::{DesktopOptions, DesktopTask, appearance::AppearanceEditor},
     quake::{QuakeOptions, QuakeTask},
     server_access::ServerAccess,
     window_shell::{
         ShellCommand, TerminalLauncher, TerminalNotices, WindowSessions, WindowShell,
+        settings_program::{ProgramSearch, SettingsProgram},
         tabs::{NativeTabId, SessionTab},
     },
 };
 use mimux_models::{
     NewProject, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    connections::ConfiguredServerPort,
+    connections::ConfiguredServerPort, ghostty::InheritedAppearance,
 };
 use mimux_terminal_engine::EngineOptions;
 use mimux_wire::{pb, terminal::TerminalData};
@@ -29,6 +30,19 @@ use super::{ATTACHED_PROGRAM, Server, WAIT_MAX, layout, screen, write_executable
 /// How often a wait rechecks terminal output, which reaches the window without a command.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const COMMAND_CAPACITY: usize = 16;
+
+/// The appearance of a Ghostty configuration that sets none of it.
+pub fn unconfigured_ghostty() -> InheritedAppearance {
+    InheritedAppearance {
+        font: None,
+        font_size_points: 12,
+        theme: None,
+        padding_pixels: 2,
+        opacity_percent: 100,
+        shader_names: Vec::new(),
+        animate: true,
+    }
+}
 
 /// Runs the sessions named in `sessions` beside itself, initially `alpha`, `beta`, and `gamma`;
 /// creating and killing a session edit that list. Attaching runs [`ATTACHED_PROGRAM`], which
@@ -132,6 +146,8 @@ pub struct Fixture {
     pub window: Window,
     /// The desktop or quake task.
     pub desktop: JoinHandle<anyhow::Result<()>>,
+    /// The desktop's appearance editor; the quake has none.
+    pub appearance: Option<AppearanceEditor>,
     pub server: Server,
     pub access: ServerAccess,
     pub client: MimuxClient,
@@ -215,11 +231,18 @@ impl Fixture {
             .await
             .unwrap();
         let configuration = tempfile::tempdir().unwrap();
-        let (window, desktop) =
-            open_window(controller, &server, &access, configuration.path()).await;
+        let (window, desktop, appearance) = open_window(
+            controller,
+            &server,
+            &access,
+            configuration.path(),
+            executables.path(),
+        )
+        .await;
         Self {
             window,
             desktop,
+            appearance,
             server,
             access,
             client,
@@ -237,15 +260,17 @@ impl Fixture {
         self.window.shell.teardown();
         let stopped = self.window.during(&mut self.desktop).await;
         stopped.unwrap().unwrap();
-        let (window, desktop) = open_window(
+        let (window, desktop, appearance) = open_window(
             controller,
             &self.server,
             &self.access,
             self.configuration.path(),
+            self.executables.path(),
         )
         .await;
         self.window = window;
         self.desktop = desktop;
+        self.appearance = appearance;
     }
 
     /// Waits for `Work`'s saved tabs to replace the startup picker and attach.
@@ -307,14 +332,22 @@ impl Fixture {
     }
 }
 
-/// A visible window shell that has not answered its task yet, and the task, which keeps its
-/// settings beside `configuration`.
+/// A visible window shell that has not answered its task yet, the task, which keeps its
+/// settings beside `configuration`, and a desktop's appearance editor. A desktop's Settings tab
+/// runs the `mimux` in `executables`.
 async fn open_window(
     controller: Controller,
     server: &Server,
     access: &ServerAccess,
     configuration: &Path,
-) -> (Window, JoinHandle<anyhow::Result<()>>) {
+    executables: &Path,
+) -> (
+    Window,
+    JoinHandle<anyhow::Result<()>>,
+    Option<AppearanceEditor>,
+) {
+    let port = ConfiguredServerPort::try_new(server.port()).unwrap();
+    let configuration = configuration.join("config.toml");
     let (events, events_receiver) = mpsc::unbounded_channel();
     let (shell, notices) = WindowShell::new(
         TerminalLauncher {
@@ -325,6 +358,13 @@ async fn open_window(
                 scrollback_bytes_max: 1024 * 1024,
             },
             defaults: super::defaults(),
+            settings: (controller == Controller::Desktop).then(|| {
+                SettingsProgram::new(
+                    port,
+                    configuration.clone(),
+                    ProgramSearch::new(Some(&executables.join("mimux-gui")), None),
+                )
+            }),
         },
         events,
         match controller {
@@ -339,19 +379,22 @@ async fn open_window(
         notices,
     };
     window.shell.set_window_visible(true);
-    let port = ConfiguredServerPort::try_new(server.port()).unwrap();
-    let configuration = configuration.join("config.toml");
-    let task = match controller {
+    let (task, appearance) = match controller {
         Controller::Desktop => {
-            let desktop = DesktopTask::start(DesktopOptions {
+            let mut desktop = DesktopTask::start(DesktopOptions {
                 access: access.clone(),
                 port,
                 profile: Some("Work".to_owned()),
                 configuration,
+                inherited: unconfigured_ghostty,
             })
             .await
             .unwrap();
-            tokio::spawn(desktop.run(commands, events_receiver))
+            let appearance = desktop.appearance_editor();
+            (
+                tokio::spawn(desktop.run(commands, events_receiver)),
+                Some(appearance),
+            )
         }
         Controller::Quake => {
             let quake = QuakeTask::start(QuakeOptions {
@@ -361,10 +404,10 @@ async fn open_window(
             })
             .await
             .unwrap();
-            tokio::spawn(quake.run(commands, events_receiver))
+            (tokio::spawn(quake.run(commands, events_receiver)), None)
         }
     };
-    (window, task)
+    (window, task, appearance)
 }
 
 async fn create_profile(client: &MimuxClient, name: &str) -> i64 {

@@ -5,13 +5,14 @@
 //! bindings write, copy, select, scroll, or reset.
 //!
 //! [`InputSettings`] carries the configured `copy-on-select`, `click-repeat-interval`,
-//! `mouse-scroll-multiplier`, and `clipboard-paste-protection`. Ghostty's defaults stand in for
-//! the rest: `mouse-shift-capture` lets Shift select over a program that tracks the mouse, and
-//! typing clears the selection and scrolls to the bottom.
+//! `mouse-scroll-multiplier`, `clipboard-paste-protection`, and `mouse-shift-capture`. Ghostty's
+//! defaults stand in for the rest: typing clears the selection and scrolls to the bottom.
 
 use std::time::{Duration, Instant};
 
-use mimux_models::ghostty::config::{CopyOnSelect, GhosttyConfig, MouseScrollMultiplier};
+use mimux_models::ghostty::config::{
+    CopyOnSelect, GhosttyConfig, MouseScrollMultiplier, MouseShiftCapture,
+};
 use mimux_terminal_engine::{
     ClipboardDestination, ClipboardWrite, EngineError, FocusChange, Key, KeyAction, KeyInput,
     Modifiers, MouseAction, MouseButton, MouseInput, SelectionAutoscroll, SelectionDrag,
@@ -112,6 +113,7 @@ pub struct InputSettings {
     pub scroll_multiplier: MouseScrollMultiplier,
     /// Whether pastes that could run commands wait for confirmation.
     pub paste_protection: bool,
+    pub shift_capture: MouseShiftCapture,
 }
 
 impl InputSettings {
@@ -122,6 +124,7 @@ impl InputSettings {
             click_repeat_interval: config.click_repeat_interval,
             scroll_multiplier: config.mouse_scroll_multiplier,
             paste_protection: config.clipboard_paste_protection,
+            shift_capture: config.mouse_shift_capture,
         }
     }
 }
@@ -455,10 +458,10 @@ impl SurfaceInput {
         {
             self.buttons_held[index] = pressed;
         }
-        let shift = self.modifiers.contains(Modifiers::SHIFT);
+        let shift_selects = self.shift_selects(engine)?;
         if button == MouseButton::Left
             && pressed
-            && shift
+            && shift_selects
             && self.extends_selection(engine, time)?
         {
             return self.motion(engine, position, effects);
@@ -468,7 +471,7 @@ impl SurfaceInput {
             self.autoscroll = SelectionAutoscroll::None;
             self.copy_on_select(engine, effects)?;
         }
-        if engine.mouse_tracking()? && !shift {
+        if engine.mouse_tracking()? && !shift_selects {
             engine.clear_selection()?;
             engine.cancel_selection_gesture();
             let action = if pressed {
@@ -516,6 +519,15 @@ impl SurfaceInput {
             .any(|(tracked, held)| *tracked == button && held)
     }
 
+    /// Whether Shift is held and selects text instead of reaching a program that tracks the mouse.
+    fn shift_selects(&self, engine: &TerminalEngine) -> Result<bool, EngineError> {
+        Ok(self.modifiers.contains(Modifiers::SHIFT)
+            && !self
+                .settings
+                .shift_capture
+                .captures(engine.mouse_shift_capture_requested()?))
+    }
+
     /// Whether a Shift press continues the selection of an earlier click instead of starting a
     /// new one; a press soon after the last could still become a double click.
     fn extends_selection(
@@ -538,7 +550,7 @@ impl SurfaceInput {
     ) -> Result<(), EngineError> {
         let any_held = self.buttons_held.iter().any(|held| *held);
         // Shift selects over a program that tracks the mouse while a button is held.
-        let shift_selects = self.modifiers.contains(Modifiers::SHIFT) && any_held;
+        let shift_selects = any_held && self.shift_selects(engine)?;
         if engine.mouse_tracking()? && !shift_selects {
             let button = TRACKED_BUTTONS
                 .iter()
@@ -885,6 +897,39 @@ mod tests {
     }
 
     #[test]
+    fn shift_clicks_reach_tmux_while_shift_capture_allows_them() {
+        let mut surface = Surface::new(40, 6);
+        surface.engine.feed(TMUX_MOUSE_MODE);
+        surface.input.set_settings(InputSettings {
+            shift_capture: MouseShiftCapture::Enabled,
+            ..InputSettings::default()
+        });
+        let left = MouseButton::Left;
+        // SGR reports add 4 for Shift and 16 for Control to the button.
+        let control_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+        let pressed = surface.pointer(PointerAction::Press(left), (2, 1), control_shift);
+        assert_eq!(pressed.program, b"\x1b[<20;3;2M");
+        let released = surface.pointer(PointerAction::Release(left), (2, 1), control_shift);
+        assert_eq!(released.program, b"\x1b[<20;3;2m");
+
+        // A program that declines Shift through XTSHIFTESCAPE gets selection back, unless the
+        // setting is `always`.
+        surface.engine.feed(b"\x1b[>0s");
+        surface.now += CLICK_REPEAT_INTERVAL * 2;
+        let shift = Modifiers::SHIFT;
+        let declined = surface.pointer(PointerAction::Press(left), (2, 1), shift);
+        assert_eq!(declined.program, b"");
+        surface.pointer(PointerAction::Release(left), (2, 1), shift);
+        surface.input.set_settings(InputSettings {
+            shift_capture: MouseShiftCapture::Always,
+            ..InputSettings::default()
+        });
+        surface.now += CLICK_REPEAT_INTERVAL * 2;
+        let forced = surface.pointer(PointerAction::Press(left), (2, 1), shift);
+        assert_eq!(forced.program, b"\x1b[<4;3;2M");
+    }
+
+    #[test]
     fn clicks_select_text_and_copy_it_to_the_primary_selection() {
         let mut surface = Surface::new(30, 4);
         surface.engine.feed(b"cargo build --release\r\nsecond line");
@@ -1155,6 +1200,7 @@ mod tests {
                 discrete: ScrollMultiplier::clamped(1.0).unwrap(),
             },
             paste_protection: false,
+            ..InputSettings::default()
         });
         let left = MouseButton::Left;
         surface.pointer(PointerAction::Press(left), (7, 0), Modifiers::empty());

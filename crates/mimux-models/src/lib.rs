@@ -1,8 +1,10 @@
 //! Shared entities and value objects without runtime or I/O dependencies.
 
-mod appearance_icons;
+pub mod agents;
+pub mod appearance_icons;
 pub mod cmd_palette;
 pub mod connections;
+pub mod file_preview;
 pub mod files;
 pub mod ghostty;
 pub mod host_path;

@@ -1037,19 +1037,15 @@ impl Picker {
         let role_width = editing
             .roles()
             .iter()
-            .map(|role| role.as_str().len())
+            .map(|role| role.name().len())
             .max()
             .unwrap_or(0);
         let mut targets = Vec::new();
         for ((position, role), row) in editing.roles().iter().enumerate().zip(inner.rows()) {
             let names: Vec<&str> = catalog
-                .shaders()
-                .iter()
-                .enumerate()
-                .filter(|(index, shader)| {
-                    shader.role == *role && editing.selection.contains(*index)
-                })
-                .map(|(_, shader)| shader.name.as_str())
+                .role_shaders(*role)
+                .filter(|index| editing.selection.contains(*index))
+                .map(|index| catalog.shader(index).name.as_str())
                 .collect();
             let focused = *role == editing.role();
             if focused {
@@ -1070,7 +1066,7 @@ impl Picker {
                 Line::from(vec![
                     Span::styled(marker, Style::new().fg(ACCENT)),
                     Span::styled(
-                        format!("{:role_width$}  ", role.as_str()),
+                        format!("{:role_width$}  ", role.name()),
                         Style::new().fg(SHADER_ROLE).bold(),
                     ),
                     names,
@@ -1118,7 +1114,7 @@ impl Picker {
         let catalog = &self.choices.shaders;
         let role = editing.role();
         let mut title = vec![Span::styled(
-            format!(" {} ", role.as_str()),
+            format!(" {} ", role.name()),
             Style::new().fg(ACCENT).bold(),
         )];
         if role.is_exclusive() {
@@ -1146,14 +1142,14 @@ impl Picker {
         );
         let mut targets = Vec::new();
         for ((position, row), line_area) in rows.iter().enumerate().skip(offset).zip(inner.rows()) {
-            let marker = if editing.is_selected(*row, &rows) {
+            let marker = if editing.is_selected(catalog, *row) {
                 Span::styled(selected_marker, Style::new().fg(SHADER_ACTIVE))
             } else {
                 Span::styled(unselected_marker, Style::new().fg(MUTED))
             };
             let name = match row {
                 ShaderRow::None => "none",
-                ShaderRow::Shader(index) => catalog.shaders()[*index].name.as_str(),
+                ShaderRow::Shader(index) => catalog.shader(*index).name.as_str(),
             };
             let line = Line::from(vec![marker, Span::raw(" "), Span::raw(name)]);
             let line = if position == highlighted {
@@ -1174,8 +1170,8 @@ impl Picker {
         };
         let catalog = &self.choices.shaders;
         let description = match editing.highlighted(catalog) {
-            ShaderRow::None => format!("Turns the {} role off.", editing.role().as_str()),
-            ShaderRow::Shader(index) => catalog.shaders()[index].description.clone(),
+            ShaderRow::None => format!("Turns the {} role off.", editing.role().name()),
+            ShaderRow::Shader(index) => catalog.shader(index).description.clone(),
         };
         frame.render_widget(
             Paragraph::new(description)
@@ -1203,7 +1199,7 @@ impl Picker {
         ])
         .areas(inner);
         frame.render_widget(
-            Line::styled("The Ghostty desktop is not running.", Style::new().bold()).centered(),
+            Line::styled("mimux-gui is not running.", Style::new().bold()).centered(),
             title,
         );
         let (label, style) = if self.starting_desktop {
@@ -1386,6 +1382,7 @@ impl Picker {
                 pair(PickerCommand::Up, PickerCommand::Down, "Move"),
                 pair(PickerCommand::Left, PickerCommand::Right, "Role"),
                 chip(PickerCommand::Toggle, "Select"),
+                chip(PickerCommand::Save, "Save"),
                 chip(PickerCommand::Activate, "Done"),
                 chip(PickerCommand::Cancel, "Back"),
             ],
@@ -1677,7 +1674,7 @@ fn keycap(keys: &str) -> Span<'static> {
     )
 }
 
-/// Parses a catalog `#rrggbb` color; companions that predate colors send none.
+/// Parses a catalog `#rrggbb` color; an empty or malformed one draws none.
 fn terminal_color(color: &str) -> Option<Color> {
     let [red, green, blue] = RgbColor::try_new(color).ok()?.components();
     Some(Color::Rgb(red, green, blue))

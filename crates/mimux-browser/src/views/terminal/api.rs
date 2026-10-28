@@ -10,13 +10,9 @@ pub(crate) fn use_session_project(
 ) -> leptos::prelude::Memo<Option<mimux_models::Project>> {
     use leptos::prelude::*;
     let projects = crate::views::projects::api::query::use_list_projects();
-    let available =
-        expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
     Memo::new(move |_| {
         let name = name.get()?;
         let projects = projects.get()?.ok()?;
-        let names = available.session_names_or_empty();
-        super::terminal_model::project_sessions::project_for_session(&projects, &names, &name)
-            .cloned()
+        super::terminal_model::project_sessions::project_for_session(&projects, &name).cloned()
     })
 }

@@ -1,6 +1,7 @@
 //! The session palette, without a toolkit: it searches the selected profile's sessions, projects,
-//! and hosts and names what Enter does on each row; it also switches profiles and edits a
-//! profile's projects.
+//! and hosts and names what Enter does on each row; it also switches profiles, edits a profile's
+//! projects, picks files to upload for the tab behind it, opens the window's Settings tab, and
+//! toggles its Appearance panel.
 //!
 //! The window shell shows the palette while its picker is selected, builds a [`PaletteContext`]
 //! from its catalog and tabs, and applies the [`PaletteEffect`] each command returns: switching or
@@ -14,13 +15,13 @@ mod session_rows;
 use std::collections::HashMap;
 
 use mimux_models::{
-    HostSession, PROFILE_PROJECTS_MAX, Profile, ProfileId, Project, ProjectColor, ProjectId,
-    RemoteHost, profiles::ProfileProjectsDraftError, terminal_catalog::TerminalCatalog,
+    HostSession, PROFILE_PROJECTS_MAX, Profile, ProfileId, Project, ProjectColor, ProjectIcon,
+    ProjectId, RemoteHost, profiles::ProfileProjectsDraftError, terminal_catalog::TerminalCatalog,
 };
 
 use self::{
     profile_pages::{ProjectsEditor, ProjectsPage, profile_name, profile_rows},
-    session_rows::{kill_confirmation, session_rows},
+    session_rows::{appearance_row, kill_confirmation, session_rows, settings_row, upload_row},
 };
 use super::tabs::NativeTabId;
 
@@ -136,6 +137,39 @@ pub(super) enum PaletteEffect {
     Refresh,
     /// Hides the palette, returning to the tab behind it.
     Hide,
+    /// Opens the Settings tab, or selects it when it is open.
+    OpenSettings,
+    /// Shows the Appearance panel, or hides it while it shows.
+    ToggleAppearance,
+    /// Picks files to upload for the tab behind the palette.
+    PickUploads,
+}
+
+/// Whether the window has a Settings tab to offer, and whether it is open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SettingsOffer {
+    /// The window has no Settings tab, as the quake.
+    Unavailable,
+    Closed,
+    Open,
+}
+
+/// Whether the window's Appearance panel shows, which the Appearance row toggles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AppearanceOffer {
+    Closed,
+    Open,
+}
+
+/// Whether the tab behind the palette takes files, which the Upload files row picks.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum UploadOffer {
+    /// No session tab shows behind the palette.
+    Unavailable,
+    /// Says where the files go.
+    Available(String),
+    /// Says why the tab takes no files.
+    Refused(String),
 }
 
 /// The catalog and tabs the palette reads.
@@ -146,8 +180,11 @@ pub(super) struct PaletteContext<'a> {
     /// it first; otherwise every project's sessions open alike.
     pub profile_bound: bool,
     pub tabs: Vec<TabContext<'a>>,
-    /// Whether hiding the palette leaves a session tab to show.
+    /// Whether hiding the palette leaves a session or Settings tab to show.
     pub hideable: bool,
+    pub settings: SettingsOffer,
+    pub appearance: AppearanceOffer,
+    pub upload: UploadOffer,
 }
 
 pub(super) struct TabContext<'a> {
@@ -191,6 +228,8 @@ pub enum HostChip {
 pub enum PaletteSection {
     Sessions,
     StartNew,
+    /// The window's own commands, such as uploading files or opening Settings.
+    Commands,
     Profiles,
     Members,
     Available,
@@ -202,6 +241,7 @@ impl PaletteSection {
         match self {
             Self::Sessions => "Sessions",
             Self::StartNew => "Start new",
+            Self::Commands => "Commands",
             Self::Profiles => "Profiles",
             Self::Members => "In this profile",
             Self::Available => "Other active projects",
@@ -209,14 +249,19 @@ impl PaletteSection {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RowIcon {
-    /// The session has a tab.
-    Tab,
-    Running,
-    New,
+    /// A project's icon in the project's color.
+    Project {
+        icon: ProjectIcon,
+        color: ProjectColor,
+    },
+    /// A profile member missing from the project list.
+    MissingProject,
     Profile,
-    Project,
+    Upload,
+    Settings,
+    Appearance,
 }
 
 /// Identifies a row across updates, so the selection follows it.
@@ -225,6 +270,9 @@ pub enum RowKey {
     Session(HostSession),
     Profile(ProfileId),
     Project(ProjectId),
+    Upload,
+    Settings,
+    Appearance,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -240,6 +288,11 @@ enum RowAction {
     /// Returns to the current profile's sessions.
     CurrentProfile,
     ToggleProject(ProjectId),
+    OpenSettings,
+    ToggleAppearance,
+    PickUploads,
+    /// The tab behind the palette takes no files, for this reason.
+    UploadRefused(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -252,7 +305,6 @@ pub struct PaletteRow {
     pub program: Option<String>,
     pub detail: Highlighted,
     pub host: Option<HostChip>,
-    pub color: Option<ProjectColor>,
     /// What Enter does, such as `Attach`.
     pub verb: String,
     /// Outside the profile, or a project the profile does not hold.
@@ -424,7 +476,12 @@ impl Palette {
             PaletteCommand::MoveProject { toward_start } => self.move_project(toward_start),
             PaletteCommand::SaveProjects => return self.save_projects(),
             PaletteCommand::Dismiss => return self.dismiss(context),
-            PaletteCommand::Refresh => return Some(PaletteEffect::Refresh),
+            PaletteCommand::Refresh => {
+                self.notice = Some(Notice::Hint(
+                    "Asked every host for its sessions; rows change as they answer.".to_owned(),
+                ));
+                return Some(PaletteEffect::Refresh);
+            }
         }
         None
     }
@@ -578,7 +635,20 @@ impl Palette {
                     rows: Vec::new(),
                     closest: None,
                 },
-                |catalog| session_rows(catalog, context, &self.query, &self.chosen_offer_hosts),
+                |catalog| {
+                    let mut rows =
+                        session_rows(catalog, context, &self.query, &self.chosen_offer_hosts);
+                    let commands = [
+                        upload_row(&context.upload, &self.query, &rows.rows),
+                        settings_row(context.settings, &self.query, &rows.rows),
+                        appearance_row(context.appearance, &self.query, &rows.rows),
+                    ];
+                    for row in commands.into_iter().flatten() {
+                        rows.closest = rows.closest.or(Some(rows.rows.len()));
+                        rows.rows.push(row);
+                    }
+                    rows
+                },
             ),
             Page::Profiles => PageRows {
                 rows: profile_rows(context, &self.filter),
@@ -595,7 +665,7 @@ impl Palette {
         }
     }
 
-    /// The selected row's index: the remembered row, else the closest match.
+    /// The selected row's index: the remembered row, else the profile in use, else the first.
     fn selected_index(&self, rows: &[PaletteRow]) -> Option<usize> {
         if rows.is_empty() {
             return None;
@@ -603,6 +673,10 @@ impl Palette {
         self.selected
             .as_ref()
             .and_then(|key| rows.iter().position(|row| &row.key == key))
+            .or_else(|| {
+                rows.iter()
+                    .position(|row| row.action == RowAction::CurrentProfile)
+            })
             .or(Some(0))
     }
 
@@ -684,6 +758,13 @@ impl Palette {
             }
             RowAction::ToggleProject(project_id) => {
                 self.toggle_project(&project_id);
+                None
+            }
+            RowAction::OpenSettings => Some(PaletteEffect::OpenSettings),
+            RowAction::ToggleAppearance => Some(PaletteEffect::ToggleAppearance),
+            RowAction::PickUploads => Some(PaletteEffect::PickUploads),
+            RowAction::UploadRefused(reason) => {
+                self.notice = Some(Notice::Failure(reason));
                 None
             }
         }

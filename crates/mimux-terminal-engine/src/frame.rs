@@ -2,7 +2,7 @@ use std::ops::RangeInclusive;
 
 use bitflags::bitflags;
 
-use crate::geometry::ViewportPosition;
+use crate::{geometry::ViewportPosition, image::FrameImages};
 
 /// An owned copy of the viewport for a renderer, refreshed in place by
 /// [`TerminalEngine::update_frame`](crate::TerminalEngine::update_frame).
@@ -19,6 +19,7 @@ pub struct RenderFrame {
     pub(crate) foreground: Rgb,
     pub(crate) background: Rgb,
     pub(crate) palette: Box<[Rgb; 256]>,
+    pub(crate) images: FrameImages,
 }
 
 impl Default for RenderFrame {
@@ -32,6 +33,7 @@ impl Default for RenderFrame {
             foreground: Rgb::default(),
             background: Rgb::default(),
             palette: Box::new([Rgb::default(); 256]),
+            images: FrameImages::default(),
         }
     }
 }
@@ -69,6 +71,12 @@ impl RenderFrame {
     #[must_use]
     pub fn palette(&self) -> &[Rgb; 256] {
         &self.palette
+    }
+
+    /// The kitty graphics images the viewport shows.
+    #[must_use]
+    pub fn images(&self) -> &FrameImages {
+        &self.images
     }
 
     /// Whether the whole viewport must be redrawn, such as after a resize or palette change.

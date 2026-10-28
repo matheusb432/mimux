@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use mimux_gui::tab_terminal::{AttachmentState, TabTerminalEnd, TabTerminalEvent};
-use mimux_models::{HostSession, RemoteHost, SessionName};
+use mimux_gui::tab_terminal::{AttachmentState, TabTerminal, TabTerminalEnd, TabTerminalEvent};
+use mimux_models::{HostSession, RecentFilePath, RecentFiles, RemoteHost, SessionName};
 use mimux_wire::terminal::{TerminalData, TerminalRejection, TerminalVisibility};
 use support::{
     ATTACHED_PROGRAM, BACKGROUND_DEFAULT, Server, layout, screen, start_tab, wait_for_attachment,
@@ -39,7 +39,8 @@ esac
 }
 
 /// Lists `alpha` on `notebook` and attaches to [`ATTACHED_PROGRAM`], unless an `offline` file
-/// beside it makes every connection fail as an unreachable host does.
+/// beside it makes every connection fail as an unreachable host does. Activity scans find no
+/// panes and activity observers fail, so neither counts as an attachment.
 fn remote_ssh(directory: &Path) {
     write_executable(directory, "tmux", "#!/bin/sh\nexit 0\n");
     write_executable(
@@ -51,6 +52,8 @@ for argument in "$@"; do remote="$argument"; done
 test -f "$(dirname "$0")/offline" && {{ printf 'ssh: host unreachable\n' >&2; exit 255; }}
 case "$remote" in
   *"'list-sessions'"*) printf 'alpha\n' ;;
+  *"'list-panes'"*) ;;
+  *"'-C' 'attach-session'"*) exit 255 ;;
   *"'attach-session'"*)
     ATTACHED=REMOTE_ATTACHED
     {ATTACHED_PROGRAM} ;;
@@ -217,6 +220,62 @@ async fn a_server_restart_keeps_the_tab_and_reattaches_it() {
     wait_for_screen(&tab, "ECHO after restart").await;
     // A fresh multiplexer attachment starts from a blank screen.
     assert!(!screen(&tab).contains("before restart"), "{}", screen(&tab));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_tab_follows_the_recent_files_each_attachment_lists() {
+    let (executables, mut server) = local_server();
+    let files = tempfile::tempdir().unwrap();
+    let note = files.path().join("invented-note.md");
+    std::fs::write(&note, "# Invented note\n").unwrap();
+    let (tab, _events) = start_tab(
+        &server,
+        HostSession::local(session("itest")),
+        TerminalVisibility::Shown,
+    )
+    .await;
+    wait_for_screen(&tab, "ATTACHED").await;
+    assert!(tab.recent_files().borrow().is_empty());
+
+    tab.send_input(input(&format!("{}\n", note.display())))
+        .unwrap();
+    wait_for_recent_files(&tab, |files| {
+        files
+            .iter()
+            .map(RecentFilePath::as_path)
+            .eq([note.as_path()])
+    })
+    .await;
+
+    server.restart(executables.path());
+    wait_for_attachment(&tab, |state| {
+        matches!(state, AttachmentState::Disconnected { .. })
+    })
+    .await;
+    assert_eq!(
+        tab.recent_files().borrow().len(),
+        1,
+        "a lost attachment keeps the last list"
+    );
+    wait_for_attachment(&tab, |state| matches!(state, AttachmentState::Attached)).await;
+    // The restarted server lost the session's history, so its first snapshot empties the list.
+    wait_for_recent_files(&tab, RecentFiles::is_empty).await;
+}
+
+/// Waits until the tab's recent files satisfy `accept`.
+async fn wait_for_recent_files(tab: &TabTerminal, accept: impl Fn(&RecentFiles) -> bool) {
+    let mut recent_files = tab.recent_files();
+    let reached = tokio::time::timeout(
+        support::WAIT_MAX,
+        recent_files.wait_for(|files| accept(files)),
+    )
+    .await
+    .is_ok_and(|reached| reached.is_ok());
+    assert!(
+        reached,
+        "the recent files stayed {:?}",
+        *recent_files.borrow()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

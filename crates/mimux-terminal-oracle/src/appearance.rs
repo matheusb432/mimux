@@ -21,7 +21,7 @@ pub const DPI: u16 = 96;
 
 /// Changes whenever the capture procedure changes what a reference image holds, so cached
 /// references from an older procedure stop matching.
-const CAPTURE_REVISION: &str = "ghostty-capture-2";
+const CAPTURE_REVISION: &str = "ghostty-capture-3";
 
 /// One fixture's shared configuration file, decoded the way Mimux reads it.
 #[derive(Clone, Debug)]

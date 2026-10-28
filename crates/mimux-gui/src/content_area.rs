@@ -1,5 +1,6 @@
 //! The content area: the window's one terminal surface, which draws the shown tab, each tab's
-//! status card over it, and the empty page.
+//! status card over it, the empty page, and the panel that replaces the cards while the server is
+//! lost.
 //!
 //! One GL area serves every tab, so the window holds a single GL context however many tabs it has
 //! shown. A tab's card and cells are released once the shell stops listing the tab, which is
@@ -19,6 +20,7 @@ use tokio::sync::watch;
 
 use crate::{
     empty_page::EmptyPage,
+    lost_server_panel::{LostServerHandler, LostServerPanel, StartState},
     surface_layout::SurfacePixels,
     surface_status::SurfaceStatus,
     terminal_config::TerminalConfig,
@@ -34,11 +36,16 @@ pub(crate) struct ContentArea {
     overlay: gtk4::Overlay,
     surface: TerminalSurface<NativeTabId>,
     empty: EmptyPage,
+    lost_server: Rc<LostServerPanel>,
     tabs: RefCell<HashMap<NativeTabId, TabStatus>>,
 }
 
 impl ContentArea {
-    pub(crate) fn new(terminal: TerminalConfig, on_resize: ResizeHandler) -> Self {
+    pub(crate) fn new(
+        terminal: TerminalConfig,
+        on_resize: ResizeHandler,
+        lost_server: LostServerHandler,
+    ) -> Self {
         let surface = TerminalSurface::new(terminal);
         surface.widget().connect_resize(move |area, width, height| {
             if let Some(pixels) =
@@ -54,10 +61,13 @@ impl ContentArea {
             .vexpand(true)
             .build();
         overlay.add_overlay(empty.widget());
+        let lost_server = LostServerPanel::new(lost_server);
+        overlay.add_overlay(lost_server.widget());
         Self {
             overlay,
             surface,
             empty,
+            lost_server,
             tabs: RefCell::default(),
         }
     }
@@ -86,10 +96,17 @@ impl ContentArea {
             }
         }
         for (id, tab) in tabs.iter() {
-            tab.status.set_shown(view.page == Page::Session(*id));
+            tab.status.set_shown(view.page == Page::Terminal(*id));
+            tab.status.set_server_lost(view.server_lost());
         }
         self.surface.show(view.terminal.as_ref());
         self.empty.widget().set_visible(view.page == Page::Empty);
+        self.lost_server.show(view.lost_server.as_ref());
+    }
+
+    /// Shows how the lost-server panel's Start server request stands.
+    pub(crate) fn show_server_start(&self, state: &StartState) {
+        self.lost_server.show_start(state);
     }
 
     /// The terminal surface's allocated size; `None` before its first allocation.
@@ -136,8 +153,19 @@ impl ContentArea {
     }
 
     /// Gives the keyboard to the shown terminal, as after a palette over it closes.
+    /// Moves the cursor custom shaders read while `moving`; see
+    /// [`TerminalSurface::set_cursor_motion`].
+    pub(crate) fn set_cursor_motion(&self, moving: bool) {
+        self.surface.set_cursor_motion(moving);
+    }
+
     pub(crate) fn focus_terminal(&self) {
         self.surface.widget().grab_focus();
+    }
+
+    /// Whether the terminal surface holds the window's keyboard.
+    pub(crate) fn terminal_focused(&self) -> bool {
+        self.surface.widget().has_focus()
     }
 
     fn add(&self, view: &SurfaceView) -> TabStatus {

@@ -2,13 +2,13 @@
 
 const ESCAPE_ICON: icondata::Icon = &{
     let mut icon = *icondata::LuCircle;
-    icon.data = r#"<path d="M9 4a8 8 0 1 1-5 5"/><path d="M3 9V3h6M3 3l9 9"/>"#;
+    icon.data = mimux_models::appearance_icons::KEYBOARD_ESCAPE_SVG;
     icon
 };
 
 const TAB_ICON: icondata::Icon = &{
     let mut icon = *icondata::LuArrowRightToLine;
-    icon.data = r#"<path d="M4 12h16m-6-6 6 6-6 6M20 4v16"/>"#;
+    icon.data = mimux_models::appearance_icons::KEYBOARD_TAB_SVG;
     icon
 };
 

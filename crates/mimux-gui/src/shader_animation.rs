@@ -1,12 +1,13 @@
 //! Keeps the terminal area drawing a frame on every tick of its GTK frame clock while an
 //! animated custom shader runs, as Ghostty 1.3.1's renderer thread runs its draw timer
-//! (`syncDrawTimer` in `src/renderer/Thread.zig`). Without one the area draws only when
-//! something changes.
+//! (`syncDrawTimer` in `src/renderer/Thread.zig`), and at each hop of a shader preview's
+//! synthetic cursor. Without either the area draws only when something changes.
 
 use std::cell::RefCell;
 
 use gtk4::{glib, prelude::*};
 use mimux_models::ghostty::config::CustomShaderAnimation;
+use mimux_terminal_renderer::shadertoy::cursor_motion::CursorMotion;
 
 pub(crate) struct ShaderAnimation {
     area: glib::WeakRef<gtk4::GLArea>,
@@ -48,6 +49,53 @@ impl Drop for ShaderAnimation {
     fn drop(&mut self) {
         if let Some(tick) = self.tick.take() {
             tick.remove();
+        }
+    }
+}
+
+/// Draws the terminal area each time a shader preview's synthetic cursor hops, so the hops show
+/// even while no animation draws every frame.
+pub(crate) struct CursorHopFrames {
+    area: glib::WeakRef<gtk4::GLArea>,
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+impl CursorHopFrames {
+    pub(crate) fn new(area: &gtk4::GLArea) -> Self {
+        Self {
+            area: area.downgrade(),
+            timer: RefCell::new(None),
+        }
+    }
+
+    /// Starts drawing every [`CursorMotion::HOP_INTERVAL`] from now, the moment a motion
+    /// started, or stops.
+    pub(crate) fn set_hopping(&self, hopping: bool) {
+        if hopping == self.timer.borrow().is_some() {
+            return;
+        }
+        if !hopping {
+            if let Some(timer) = self.timer.take() {
+                timer.remove();
+            }
+            return;
+        }
+        let area = self.area.clone();
+        let timer = glib::timeout_add_local(CursorMotion::HOP_INTERVAL, move || {
+            // Dropping the frames removes the timer first.
+            if let Some(area) = area.upgrade() {
+                area.queue_render();
+            }
+            glib::ControlFlow::Continue
+        });
+        self.timer.replace(Some(timer));
+    }
+}
+
+impl Drop for CursorHopFrames {
+    fn drop(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
         }
     }
 }

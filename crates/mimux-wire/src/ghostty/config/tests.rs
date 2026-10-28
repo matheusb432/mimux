@@ -48,6 +48,7 @@ impl Files {
 fn sources(color_scheme: ColorScheme) -> GhosttyConfigSources {
     GhosttyConfigSources {
         default_files: vec![ROOT.into(), "/config/ghostty/config.ghostty".into()],
+        config_files: Vec::new(),
         theme_directories: vec![USER_THEMES.into(), BUNDLED_THEMES.into()],
         home_directory: Some("/home/user".into()),
         color_scheme,
@@ -165,6 +166,49 @@ fn includes_load_after_the_including_file_relative_to_it() {
     assert_eq!(
         loaded.absent_files,
         paths(&["/config/ghostty/config.ghostty", "/config/ghostty/missing"])
+    );
+    assert_eq!(loaded.diagnostics, []);
+}
+
+#[test]
+fn config_files_load_after_the_default_files_includes_and_before_theirs() {
+    const CHOICES: &str = "/state/mimux/choices";
+    let files = Files::default()
+        .with(ROOT, "config-file = ?shaders\nfont-size = 10")
+        .with(
+            "/config/ghostty/shaders",
+            "custom-shader = /shaders/glow.glsl\nconfig-file = late\n",
+        )
+        .with("/config/ghostty/late", "font-size = 14")
+        .with(
+            CHOICES,
+            "font-size = 12\ncustom-shader =\ncustom-shader = /shaders/trail.glsl",
+        );
+    let loaded = files.load_with(&GhosttyConfigSources {
+        config_files: paths(&[CHOICES, "/state/mimux/missing"]),
+        ..sources(ColorScheme::Light)
+    });
+
+    // The choices replace the shader list the user's include set, and the file that include
+    // names loads after them, as with Ghostty's `--config-file`.
+    assert_eq!(
+        shader_paths(&loaded.config),
+        [Path::new("/shaders/trail.glsl")]
+    );
+    assert_eq!(loaded.config.font_size.points(), 14.0);
+    assert_eq!(
+        loaded.files,
+        paths(&[
+            ROOT,
+            "/config/ghostty/shaders",
+            CHOICES,
+            "/config/ghostty/late"
+        ])
+    );
+    assert!(
+        loaded
+            .absent_files
+            .contains(&PathBuf::from("/state/mimux/missing"))
     );
     assert_eq!(loaded.diagnostics, []);
 }
@@ -598,4 +642,25 @@ fn generated_configurations_never_panic_and_locate_every_entry_diagnostic() {
             }
         }
     }
+}
+
+#[test]
+fn theme_swatches_take_the_themes_colors_and_defaults_for_the_rest() {
+    let swatch = theme_swatch(
+        "# Invented Dusk\npalette = 1=#c0392b\npalette = 4 = #2c3e50\nbackground = 101820\n\
+         theme = Other\nconfig-file = elsewhere\nfont-size = nonsense\n",
+    );
+    assert_eq!(swatch.background, RgbColor::from_rgb(0x10, 0x18, 0x20));
+    assert_eq!(swatch.foreground, GhosttyConfig::default().foreground);
+    assert_eq!(
+        swatch.accents,
+        [
+            Some(RgbColor::from_rgb(0xc0, 0x39, 0x2b)),
+            None,
+            None,
+            Some(RgbColor::from_rgb(0x2c, 0x3e, 0x50)),
+            None,
+            None,
+        ]
+    );
 }

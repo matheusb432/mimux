@@ -1,4 +1,5 @@
 pub mod build;
+pub(crate) mod check_setup;
 pub mod check_structure;
 pub(crate) mod client;
 pub mod database;

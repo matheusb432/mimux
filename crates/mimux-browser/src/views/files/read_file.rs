@@ -3,11 +3,12 @@ use std::{borrow::Cow, rc::Rc, sync::Arc, time::Duration};
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
-use mimux_wire::pb::ReadFileRequest;
+use mimux_models::file_preview::{is_text_content_type, syntax_tokens::SyntaxTokens};
+use mimux_wire::{decode_syntax_highlight, pb::ReadFileRequest};
 
 use crate::{
     shared::{error::log_error, grpc::RequestError},
-    views::files::{source_document::SourceDocument, syntax_tokens::SyntaxTokens},
+    views::files::source_document::SourceDocument,
 };
 
 #[derive(Debug)]
@@ -24,7 +25,7 @@ enum FileData {
 
 impl FileContent {
     fn new(content_type: String, bytes: Vec<u8>, syntax_tokens: Option<SyntaxTokens>) -> Self {
-        let data = if is_text_content(&content_type) {
+        let data = if is_text_content_type(&content_type) {
             match String::from_utf8(bytes) {
                 Ok(text) => FileData::Text(Arc::new(SourceDocument::new(
                     text,
@@ -61,7 +62,7 @@ impl FileContent {
         match &self.data {
             FileData::Text(text) => Some(Cow::Borrowed(text.as_str())),
             FileData::Bytes(bytes) => {
-                is_text_content(&self.content_type).then(|| String::from_utf8_lossy(bytes))
+                is_text_content_type(&self.content_type).then(|| String::from_utf8_lossy(bytes))
             }
         }
     }
@@ -115,7 +116,7 @@ async fn read_file(path: String) -> Result<Rc<FileContent>, RequestError> {
         .into_inner();
     // Highlighting is optional, so a malformed highlight still previews as plain text.
     let syntax_tokens = response.syntax_highlight.and_then(|highlight| {
-        SyntaxTokens::decode(&highlight, &response.data)
+        decode_syntax_highlight(&highlight, &response.data)
             .inspect_err(|error| log_error("decoding file preview syntax tokens failed", *error))
             .ok()
     });
@@ -126,40 +127,14 @@ async fn read_file(path: String) -> Result<Rc<FileContent>, RequestError> {
     )))
 }
 
-fn is_text_content(content_type: &str) -> bool {
-    let essence = content_type.split(';').next().unwrap_or("").trim();
-    essence.starts_with("text/")
-        || essence.ends_with("+json")
-        || essence.ends_with("+xml")
-        || matches!(
-            essence,
-            "application/json"
-                | "application/xml"
-                | "application/javascript"
-                | "application/toml"
-                | "application/x-sh"
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn text_content_covers_text_json_xml_and_charset_params() {
-        assert!(is_text_content("text/plain; charset=utf-8"));
-        assert!(is_text_content("text/markdown"));
-        assert!(is_text_content("application/json"));
-        assert!(is_text_content("image/svg+xml"));
-        assert!(!is_text_content("application/octet-stream"));
-        assert!(!is_text_content("image/png"));
-        assert!(!is_text_content("application/pdf"));
-    }
-
-    #[test]
     fn text_previews_keep_the_original_utf8_bytes() {
         let bytes = "fn café() {}\r\n".as_bytes().to_vec();
-        let tokens = SyntaxTokens::decode(
+        let tokens = decode_syntax_highlight(
             &mimux_wire::pb::SyntaxHighlight {
                 token_byte_gaps: vec![0],
                 token_byte_lengths: vec![2],
@@ -185,7 +160,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(
                 0..2,
-                Some(crate::views::files::syntax_tokens::SyntaxTokenClass::Keyword)
+                Some(mimux_models::file_preview::syntax_tokens::SyntaxTokenClass::Keyword)
             )],
         );
     }

@@ -1,5 +1,6 @@
 //! Shared HTTP, gRPC, WebTransport, and local desktop contracts.
 
+pub mod agents;
 pub mod desktop_entry;
 pub mod file_preview;
 pub mod ghostty;
@@ -30,9 +31,11 @@ pub const WIRE_CONTRACT: &str = include!(concat!(env!("OUT_DIR"), "/wire_contrac
 
 #[cfg(feature = "grpc")]
 pub use grpc::{
-    DecodeModelError, decode_command_palette_graph, decode_file_icon_theme, decode_host_session,
-    decode_profile_file_filter, decode_project_move_direction, decode_project_terminal_tab_title,
-    decode_project_update_warnings, decode_terminal_control_opacity_behavior,
-    decode_terminal_keybar_configuration, decode_terminal_shell_lifecycle,
-    decode_terminal_tab_title_mode, encode_project_update_warnings,
+    DecodeModelError, DecodeSyntaxHighlightError, decode_command_palette_graph,
+    decode_file_icon_theme, decode_host_session, decode_profile_file_filter,
+    decode_project_move_direction, decode_project_terminal_tab_title,
+    decode_project_update_warnings, decode_syntax_highlight,
+    decode_terminal_control_opacity_behavior, decode_terminal_keybar_configuration,
+    decode_terminal_shell_lifecycle, decode_terminal_tab_title_mode,
+    encode_project_update_warnings,
 };

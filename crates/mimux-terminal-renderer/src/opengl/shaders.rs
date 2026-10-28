@@ -1,7 +1,8 @@
-//! Ghostty's cell shaders, compiled into the three programs a frame uses.
+//! Ghostty's cell and image shaders, compiled into the four programs a frame uses.
 //!
-//! The GLSL sources are copied from Ghostty 1.3.1 (see `LICENSE-GHOSTTY`); `common.glsl` is
-//! prepended where Ghostty's build expands `#include "common.glsl"`.
+//! The cell sources are copied from Ghostty 1.3.1 and the image sources from Ghostty 1.4.0 (see
+//! `LICENSE-GHOSTTY`); `common.glsl` is prepended where Ghostty's build expands
+//! `#include "common.glsl"`.
 
 use glow::HasContext as _;
 
@@ -13,6 +14,8 @@ const BACKGROUND_COLOR_FRAGMENT: &str = include_str!("shaders/bg_color.f.glsl");
 const CELL_BACKGROUND_FRAGMENT: &str = include_str!("shaders/cell_bg.f.glsl");
 const CELL_TEXT_VERTEX: &str = include_str!("shaders/cell_text.v.glsl");
 const CELL_TEXT_FRAGMENT: &str = include_str!("shaders/cell_text.f.glsl");
+const IMAGE_VERTEX: &str = include_str!("shaders/image.v.glsl");
+const IMAGE_FRAGMENT: &str = include_str!("shaders/image.f.glsl");
 
 /// One shader stage's source.
 struct Stage {
@@ -39,11 +42,12 @@ const FULL_SCREEN: Stage = Stage {
     body: FULL_SCREEN_VERTEX,
 };
 
-/// The surface color, the cell backgrounds, and the text programs.
+/// The surface color, the cell backgrounds, the text, and the kitty images programs.
 pub(super) struct Programs {
     pub(super) background_color: glow::Program,
     pub(super) cell_background: glow::Program,
     pub(super) cell_text: glow::Program,
+    pub(super) image: glow::Program,
 }
 
 impl Programs {
@@ -93,14 +97,38 @@ impl Programs {
                 body: CELL_TEXT_FRAGMENT,
             },
         );
-        match cell_text {
-            Ok(cell_text) => Ok(Self {
+        let cell_text = match cell_text {
+            Ok(program) => program,
+            Err(error) => {
+                delete_programs(gl, &[background_color, cell_background]);
+                return Err(error);
+            }
+        };
+        let image = link(
+            gl,
+            "image",
+            &Stage {
+                name: "image.v.glsl",
+                kind: glow::VERTEX_SHADER,
+                includes_common: true,
+                body: IMAGE_VERTEX,
+            },
+            &Stage {
+                name: "image.f.glsl",
+                kind: glow::FRAGMENT_SHADER,
+                includes_common: true,
+                body: IMAGE_FRAGMENT,
+            },
+        );
+        match image {
+            Ok(image) => Ok(Self {
                 background_color,
                 cell_background,
                 cell_text,
+                image,
             }),
             Err(error) => {
-                delete_programs(gl, &[background_color, cell_background]);
+                delete_programs(gl, &[background_color, cell_background, cell_text]);
                 Err(error)
             }
         }
@@ -109,7 +137,12 @@ impl Programs {
     pub(super) fn destroy(&self, gl: &glow::Context) {
         delete_programs(
             gl,
-            &[self.background_color, self.cell_background, self.cell_text],
+            &[
+                self.background_color,
+                self.cell_background,
+                self.cell_text,
+                self.image,
+            ],
         );
     }
 }

@@ -10,6 +10,7 @@ use super::{
     Highlighted, PaletteContext, PaletteRow, PaletteSection, ProfileProjects,
     ProfileProjectsUpdate, RowAction, RowIcon, RowKey,
 };
+use crate::window_shell::profile_selector::count_label;
 
 pub(super) struct ProjectsPage {
     pub profile_id: ProfileId,
@@ -106,7 +107,12 @@ impl ProjectsEditor {
                     } else {
                         PaletteSection::Available
                     },
-                    icon: RowIcon::Project,
+                    icon: choice.project.map_or(RowIcon::MissingProject, |project| {
+                        RowIcon::Project {
+                            icon: project.appearance().icon().clone(),
+                            color: project.appearance().color(),
+                        }
+                    }),
                     title: Highlighted::plain(choice.project.map_or_else(
                         || choice.project_id.to_string(),
                         |project| project.display_name().to_string(),
@@ -117,7 +123,6 @@ impl ProjectsEditor {
                         |project| format!("{} · {}", choice.project_id, project.path()),
                     )),
                     host: None,
-                    color: choice.project.map(|project| project.appearance().color()),
                     verb: if member { "Remove" } else { "Add" }.to_owned(),
                     dimmed: !member,
                     tab: None,
@@ -143,7 +148,6 @@ pub(super) fn profile_rows(context: &PaletteContext<'_>, filter: &str) -> Vec<Pa
         .filter(|profile| profile.name().as_str().to_lowercase().contains(&filter))
         .map(|profile| {
             let current = Some(profile.id()) == context.profile_id;
-            let count = profile.projects().len();
             PaletteRow {
                 key: RowKey::Profile(profile.id()),
                 section: PaletteSection::Profiles,
@@ -151,12 +155,11 @@ pub(super) fn profile_rows(context: &PaletteContext<'_>, filter: &str) -> Vec<Pa
                 title: Highlighted::plain(profile.name().to_string()),
                 program: None,
                 detail: Highlighted::plain(format!(
-                    "{count} project{}{}",
-                    if count == 1 { "" } else { "s" },
+                    "{}{}",
+                    count_label(profile.projects().len(), "project"),
                     if current { ", in use" } else { "" }
                 )),
                 host: None,
-                color: None,
                 verb: if current { "In use" } else { "Use profile" }.to_owned(),
                 dimmed: false,
                 tab: None,

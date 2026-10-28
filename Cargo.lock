@@ -3915,9 +3915,9 @@ dependencies = [
 
 [[package]]
 name = "indoc"
-version = "2.0.7"
+version = "2.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79cf5c93f93228cf8efb3ba362535fb11199ac548a09ce117c9b1adc3030d706"
+checksum = "a37b2691796cffeb8a8cd305ac66e65841559f147f4e63231d0eafa4db5384d1"
 dependencies = [
  "rustversion",
 ]
@@ -4172,11 +4172,11 @@ dependencies = [
 
 [[package]]
 name = "kasuari"
-version = "0.4.12"
+version = "0.4.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bde5057d6143cc94e861d90f591b9303d6716c6b9602309150bd068853c10899"
+checksum = "72f14c90e40a6133f4805b83542a7ed7364f56070b447f56e7f4e90297122209"
 dependencies = [
- "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
  "portable-atomic",
  "thiserror 2.0.19",
 ]
@@ -4726,6 +4726,7 @@ dependencies = [
  "bitflags 2.13.0",
  "int-enum",
  "libghostty-vt-sys",
+ "png",
 ]
 
 [[package]]
@@ -5121,7 +5122,6 @@ dependencies = [
  "mimux-wire",
  "num-traits",
  "nutype",
- "percent-encoding",
  "prost",
  "prost-types",
  "pulldown-cmark",
@@ -5168,12 +5168,9 @@ dependencies = [
  "clap",
  "clap-cargo",
  "crossterm",
- "directories",
  "futures-util",
  "listeners",
- "mimux-application",
  "mimux-client",
- "mimux-infra",
  "mimux-models",
  "mimux-native-service",
  "mimux-wire",
@@ -5226,20 +5223,24 @@ name = "mimux-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bitflags 2.13.0",
  "bytes",
  "clap",
  "directories",
  "futures-util",
  "glow",
  "gtk4",
+ "icondata",
  "libadwaita",
  "libloading 0.9.0",
  "mimux-application",
  "mimux-client",
  "mimux-models",
+ "mimux-native-service",
  "mimux-terminal-engine",
  "mimux-terminal-renderer",
  "mimux-wire",
+ "pulldown-cmark",
  "rustix 1.1.4",
  "serde_json",
  "tempfile",
@@ -5265,6 +5266,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -5296,8 +5298,6 @@ dependencies = [
  "mimux-migrator",
  "mimux-models",
  "mimux-native-service",
- "mimux-wire",
- "num-traits",
  "portable-pty",
  "reqwest",
  "rustix 1.1.4",
@@ -5313,7 +5313,6 @@ dependencies = [
  "toml_edit 0.25.13+spec-1.1.0",
  "tracing",
  "web-push-native",
- "zbus",
 ]
 
 [[package]]
@@ -5331,6 +5330,7 @@ version = "0.1.0"
 dependencies = [
  "fuzzy-matcher",
  "nutype",
+ "percent-encoding",
  "thiserror 2.0.19",
  "url",
 ]
@@ -5749,9 +5749,9 @@ dependencies = [
 
 [[package]]
 name = "num_threads"
-version = "0.1.7"
+version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c7398b9c8b70908f6371f47ed36737907c87c52af34c268fed0bf0ceb92ead9"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
 dependencies = [
  "libc",
 ]
@@ -8722,6 +8722,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
@@ -10419,9 +10420,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_names"
-version = "4.3.4"
+version = "4.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8bf88b4a3ff53e883001e0e0115b297a9d53c31b9c1edd2bfdd853e3428624e"
+checksum = "812a12be4ead7a59e18ea8f047d08add0066b73bc62fc1467066a2472ae088dd"
 dependencies = [
  "serde",
  "winnow 1.0.3",
@@ -10608,9 +10609,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.0"
+version = "5.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1d34c27cc6cdd1f458427519dd6b8612f7b7e3f7b9a0b2355d041dda9869147"
+checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
 dependencies = [
  "endi",
  "enumflags2",
@@ -10623,9 +10624,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_derive"
-version = "5.15.0"
+version = "5.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "864155e69b4352db0c7f374917bf45d1e0c8d17659c8b3dbf9795f3673f8c497"
+checksum = "ef2672456ba1cb54b5eaec136e63135b3c7495fb938e53b28a62e633496d486d"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

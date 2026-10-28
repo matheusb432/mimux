@@ -7,16 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mimux_application::{
-    ports::RemoteHostClient as _,
-    profile_terminal_tabs::close_ended_remote_terminal_tabs::{self, CloseEndedRemoteTerminalTabs},
-};
+use mimux_application::ports::RemoteHostClient as _;
 use mimux_infra::ssh::SshRemoteHosts;
 use mimux_models::{RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName};
 use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
-
-use crate::state::{CommittedChange, CommittedChanges};
 
 /// Keeps listings, and with them a shared SSH connection, fresh between requests.
 const LISTING_INTERVAL: Duration = Duration::from_secs(15);
@@ -60,7 +55,7 @@ impl RemoteHosts {
         &self.configured
     }
 
-    /// Serializes session effects with listing, saved-tab cleanup, and snapshot publication.
+    /// Serializes session effects with listing and snapshot publication.
     /// Unknown hosts stay unlocked so the application can report its ordinary validation error.
     pub(crate) async fn lock_host_operation(
         &self,
@@ -139,37 +134,26 @@ impl RemoteHosts {
         });
     }
 
-    /// Lists each host until cancelled, closing saved tabs of the numbered sessions a listing no
-    /// longer shows.
-    pub(crate) async fn run(
-        self,
-        database: sqlx::SqlitePool,
-        committed_changes: CommittedChanges,
-        cancellation: CancellationToken,
-    ) {
+    /// Lists each host until cancelled.
+    pub(crate) async fn run(self, cancellation: CancellationToken) {
         let watchers = self
             .configured
             .iter()
-            .map(|host| self.watch_host(host.clone(), &database, &committed_changes));
+            .map(|host| self.watch_host(host.clone()));
         tokio::select! {
             _ = futures_util::future::join_all(watchers) => {}
             () = cancellation.cancelled() => {}
         }
     }
 
-    async fn watch_host(
-        &self,
-        host: RemoteHost,
-        database: &sqlx::SqlitePool,
-        committed_changes: &CommittedChanges,
-    ) {
+    async fn watch_host(&self, host: RemoteHost) {
         let mut requests = self.requests.subscribe();
         let mut delay = LISTING_INTERVAL;
         loop {
             let (started, running) = {
                 let _host_operation = self.lock_host_operation(&host).await;
                 let started = Instant::now();
-                let listing = self.list_host(&host, database, committed_changes).await;
+                let listing = self.list_host(&host).await;
                 let running = matches!(listing, RemoteHostListing::Running(_));
                 self.store_listing(&host, listing);
                 (started, running)
@@ -191,17 +175,12 @@ impl RemoteHosts {
         }
     }
 
-    async fn list_host(
-        &self,
-        host: &RemoteHost,
-        database: &sqlx::SqlitePool,
-        committed_changes: &CommittedChanges,
-    ) -> RemoteHostListing {
-        let sessions = match self.client.list_sessions(host).await {
-            Ok(sessions) => sessions,
+    async fn list_host(&self, host: &RemoteHost) -> RemoteHostListing {
+        match self.client.list_sessions(host).await {
+            Ok(sessions) => RemoteHostListing::Running(sessions),
             Err(error) => {
                 tracing::debug!(%host, error = format!("{error:#}"), "listing remote tmux sessions failed");
-                return RemoteHostListing::Unreachable {
+                RemoteHostListing::Unreachable {
                     reason: format!("{error:#}"),
                     last_known_sessions: self
                         .listings
@@ -210,27 +189,9 @@ impl RemoteHosts {
                         .find(|state| &state.host == host)
                         .map(|state| state.listing.sessions_last_known().to_vec())
                         .unwrap_or_default(),
-                };
+                }
             }
-        };
-        let closed = close_ended_remote_terminal_tabs::execute(
-            CloseEndedRemoteTerminalTabs {
-                host: host.clone(),
-                running: &sessions,
-            },
-            database,
-        )
-        .await;
-        match closed {
-            Ok(true) => committed_changes.publish(CommittedChange::ProjectTerminalTabs),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(
-                %host,
-                error = format!("{error:#}"),
-                "closing ended remote terminal tabs failed"
-            ),
         }
-        RemoteHostListing::Running(sessions)
     }
 
     fn store_listing(&self, host: &RemoteHost, listing: RemoteHostListing) {

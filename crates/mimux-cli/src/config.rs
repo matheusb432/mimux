@@ -14,8 +14,6 @@ pub struct UserConfig {
     path: PathBuf,
     document: DocumentMut,
     server_port: Option<ConfiguredServerPort>,
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
-    ghostty_binary: Option<PathBuf>,
 }
 
 impl UserConfig {
@@ -27,14 +25,9 @@ impl UserConfig {
         self.server_port
     }
 
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
-    pub(crate) fn ghostty_binary(&self) -> Option<&Path> {
-        self.ghostty_binary.as_deref()
-    }
-
     /// Reads `ghostty.settings.keys` on demand so a malformed picker keymap cannot block other
-    /// desktop commands.
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
+    /// commands.
+    #[cfg(target_os = "linux")]
     pub(crate) fn ghostty_settings_keys(&self) -> Result<Option<&dyn toml_edit::TableLike>, Error> {
         const KEYS_PATH: [&str; 3] = ["ghostty", "settings", "keys"];
         let mut item = self.document.as_item();
@@ -52,50 +45,6 @@ impl UserConfig {
             item = child;
         }
         Ok(item.as_table_like())
-    }
-
-    /// Reads `ghostty.shader_catalog` on demand so a malformed path only affects the picker.
-    /// A relative path resolves beside the configuration file.
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
-    pub(crate) fn ghostty_shader_catalog(&self) -> Result<Option<PathBuf>, Error> {
-        let Some(catalog) = self
-            .document
-            .get("ghostty")
-            .and_then(|ghostty| ghostty.get("shader_catalog"))
-        else {
-            return Ok(None);
-        };
-        let catalog = catalog
-            .as_str()
-            .filter(|catalog| !catalog.is_empty())
-            .ok_or_else(|| {
-                Error::InvalidInvocation(format!(
-                    "`ghostty.shader_catalog` in `{}` must be a non-empty path string",
-                    self.path.display()
-                ))
-            })?;
-        Ok(Some(
-            self.path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(catalog),
-        ))
-    }
-
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
-    pub(crate) fn save_ghostty_binary(&mut self, binary: PathBuf) -> Result<(), Error> {
-        let text = binary.to_str().ok_or_else(|| {
-            Error::InvalidInvocation("ghostty.binary must be a UTF-8 path".to_owned())
-        })?;
-        let mut current = Self::load_from(self.path.clone())?;
-        if current.document.get("ghostty").is_none() {
-            current.document["ghostty"] = Item::Table(toml_edit::Table::new());
-        }
-        current.document["ghostty"]["binary"] = value(text);
-        persist(&current.path, &current.document.to_string())?;
-        current.ghostty_binary = Some(binary);
-        *self = current;
-        Ok(())
     }
 
     pub fn save_server_port(&mut self, port: ConfiguredServerPort) -> Result<(), Error> {
@@ -119,44 +68,16 @@ impl UserConfig {
     fn load_from(path: PathBuf) -> Result<Self, Error> {
         let document = local_server::read_configuration(&path)?;
         let server_port = local_server::configured_port(&document, &path)?;
-        #[cfg(all(feature = "ghostty", target_os = "linux"))]
-        let ghostty_binary = read_ghostty_binary(&document, &path)?;
         Ok(Self {
             path,
             document,
             server_port,
-            #[cfg(all(feature = "ghostty", target_os = "linux"))]
-            ghostty_binary,
         })
     }
 }
 
 pub fn database_path() -> Result<PathBuf, Error> {
     Ok(local_server::database_path()?)
-}
-
-#[cfg(all(feature = "ghostty", target_os = "linux"))]
-fn read_ghostty_binary(document: &DocumentMut, path: &Path) -> Result<Option<PathBuf>, Error> {
-    let invalid = || {
-        Error::InvalidInvocation(format!(
-            "`ghostty.binary` in `{}` must be a non-empty path string",
-            path.display()
-        ))
-    };
-    let Some(ghostty) = document.get("ghostty") else {
-        return Ok(None);
-    };
-    let ghostty = ghostty.as_table_like().ok_or_else(invalid)?;
-    let Some(binary) = ghostty.get("binary") else {
-        return Ok(None);
-    };
-    let binary = binary
-        .as_str()
-        .filter(|binary| !binary.is_empty())
-        .ok_or_else(invalid)?;
-    Ok(Some(
-        path.parent().unwrap_or_else(|| Path::new(".")).join(binary),
-    ))
 }
 
 fn persist(path: &Path, contents: &str) -> Result<(), Error> {
@@ -208,7 +129,7 @@ mod tests {
         let path = directory.path().join("config.toml");
         fs::write(
             &path,
-            "title = \"keep\"\n\n[server]\nport = 7000\n\n[ghostty]\n# Dedicated renderer\nbinary = 'renderer/bin/ghostty'\n",
+            "title = \"keep\"\n\n[server]\nport = 7000\n\n[remote]\n# Laptop\nhosts = ['notebook']\n",
         )
         .unwrap();
         let mut configuration = UserConfig::load_from(path.clone()).unwrap();
@@ -223,7 +144,7 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(path).unwrap(),
-            "title = \"keep\"\n\n[server]\nport = 7681\n\n[ghostty]\n# Dedicated renderer\nbinary = 'renderer/bin/ghostty'\n"
+            "title = \"keep\"\n\n[server]\nport = 7681\n\n[remote]\n# Laptop\nhosts = ['notebook']\n"
         );
     }
 
@@ -252,25 +173,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
-    fn saves_the_renderer_path_while_preserving_server_settings_and_comments() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("config.toml");
-        fs::write(&path, "# personal settings\nghostty = { binary = 'old', extra = 'keep' }\n[server]\nport = 9123\n").unwrap();
-        let mut configuration = UserConfig::load_from(path.clone()).unwrap();
-        fs::write(&path, "# edited during setup\nghostty = { binary = 'old', extra = 'keep' }\n[server]\nport = 9234\n").unwrap();
-        let binary = root.path().join("renderer/bin/ghostty");
-        configuration.save_ghostty_binary(binary.clone()).unwrap();
-        let loaded = UserConfig::load_from(path.clone()).unwrap();
-        assert_eq!(loaded.ghostty_binary(), Some(binary.as_path()));
-        assert_eq!(loaded.server_port().unwrap().get(), 9234);
-        let contents = fs::read_to_string(path).unwrap();
-        assert!(contents.starts_with("# edited during setup\n"));
-        assert!(contents.contains("extra = 'keep'"));
-    }
-
-    #[test]
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     fn reads_picker_keys_only_from_nested_tables() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("config.toml");
@@ -280,7 +183,7 @@ mod tests {
         };
 
         assert!(
-            load("[ghostty]\nbinary = 'renderer'\n")
+            load("[ghostty]\nshader_catalog = 'shaders.toml'\n")
                 .ghostty_settings_keys()
                 .unwrap()
                 .is_none()

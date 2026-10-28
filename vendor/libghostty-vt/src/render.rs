@@ -422,6 +422,25 @@ pub struct CellIteration<'alloc, 's> {
     _phan: PhantomData<&'s RowIteration<'alloc, 's>>,
 }
 
+/// Opaque handle to a render state image iterator.
+///
+/// The image iterator must be [updated](ImageIterator::update) from a
+/// [snapshot](Snapshot) to list the image placements the last update
+/// positioned, including virtual (Unicode placeholder) placements and
+/// placements relative to another.
+#[derive(Debug)]
+pub struct ImageIterator<'alloc>(Object<'alloc, ffi::RenderStateImageIteratorImpl>);
+
+/// An active iteration over the image placements in the render state.
+///
+/// The order of placements is not the order to draw them in; sort them by
+/// [layer](ImageIteration::layer) and then by [z-index](ImageIteration::z).
+#[derive(Debug)]
+pub struct ImageIteration<'alloc, 's> {
+    iter: &'s mut ImageIterator<'alloc>,
+    _phan: PhantomData<&'s Snapshot<'alloc, 's>>,
+}
+
 //--------------------------
 // Impl blocks
 //--------------------------
@@ -603,6 +622,12 @@ impl Snapshot<'_, '_> {
     /// to the bottom.
     pub fn overscan(&self) -> Result<Overscan> {
         self.get(ffi::RenderStateData::OVERSCAN)
+    }
+
+    /// A value that changes whenever an update changes the placements an
+    /// [`ImageIterator`] lists; compare it only for equality.
+    pub fn image_placements_generation(&self) -> Result<u64> {
+        self.get(ffi::RenderStateData::IMAGE_PLACEMENTS_GENERATION)
     }
 
     /// Get the cursor color that may have been explicitly set by the terminal state.
@@ -1016,6 +1041,150 @@ impl Drop for CellIterator<'_> {
     }
 }
 
+impl<'alloc> ImageIterator<'alloc> {
+    /// Create a new image iterator instance.
+    pub fn new() -> Result<Self> {
+        // SAFETY: A NULL allocator is always valid
+        unsafe { Self::new_inner(std::ptr::null()) }
+    }
+
+    unsafe fn new_inner(alloc: *const ffi::Allocator) -> Result<Self> {
+        let mut raw: ffi::RenderStateImageIterator = std::ptr::null_mut();
+        let result = unsafe { ffi::ghostty_render_state_image_iterator_new(alloc, &raw mut raw) };
+        from_result(result)?;
+        Ok(Self(Object::new(raw)?))
+    }
+
+    /// Update the image iterator for a snapshot of the render state,
+    /// returning a new image iteration that borrows the snapshot.
+    pub fn update<'s>(
+        &'s mut self,
+        snapshot: &'s Snapshot<'alloc, '_>,
+    ) -> Result<ImageIteration<'alloc, 's>> {
+        let result = unsafe {
+            ffi::ghostty_render_state_get(
+                snapshot.0.0.as_raw(),
+                ffi::RenderStateData::IMAGE_ITERATOR,
+                std::ptr::from_mut(&mut self.0.ptr).cast(),
+            )
+        };
+        from_result(result)?;
+        Ok(ImageIteration {
+            iter: self,
+            _phan: PhantomData,
+        })
+    }
+}
+
+impl Drop for ImageIterator<'_> {
+    fn drop(&mut self) {
+        unsafe { ffi::ghostty_render_state_image_iterator_free(self.0.as_raw()) }
+    }
+}
+
+impl ImageIteration<'_, '_> {
+    /// Move to the next image placement, returning it when there is one.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "lending `next` cannot implement trait"
+    )]
+    pub fn next(&mut self) -> Option<&Self> {
+        unsafe { ffi::ghostty_render_state_image_iterator_next(self.iter.0.as_raw()) }
+            .then_some(self)
+    }
+
+    fn get<T>(&self, tag: ffi::RenderStateImageData::Type) -> Result<T> {
+        let mut value = MaybeUninit::<T>::zeroed();
+        let result = unsafe {
+            ffi::ghostty_render_state_image_get(
+                self.iter.0.as_raw(),
+                tag,
+                value.as_mut_ptr().cast(),
+            )
+        };
+        from_result(result)?;
+        // SAFETY: Value should be initialized after successful call.
+        Ok(unsafe { value.assume_init() })
+    }
+
+    /// The protocol the image came from.
+    pub fn protocol(&self) -> Result<ImageProtocol> {
+        self.get::<ffi::ImageProtocol::Type>(ffi::RenderStateImageData::PROTOCOL)
+            .and_then(|v| v.try_into().map_err(|_| Error::InvalidValue))
+    }
+
+    /// The ID of the image to draw, unique within its protocol.
+    pub fn image_id(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::IMAGE_ID)
+    }
+
+    /// The generation of the image's pixels, which changes whenever they do.
+    pub fn image_generation(&self) -> Result<u64> {
+        self.get(ffi::RenderStateImageData::IMAGE_GENERATION)
+    }
+
+    /// The layer to draw the image in.
+    pub fn layer(&self) -> Result<ImageLayer> {
+        self.get::<ffi::RenderStateImageLayer::Type>(ffi::RenderStateImageData::LAYER)
+            .and_then(|v| v.try_into().map_err(|_| Error::InvalidValue))
+    }
+
+    /// The z-index that orders images within a layer, lowest first.
+    pub fn z(&self) -> Result<i32> {
+        self.get(ffi::RenderStateImageData::Z)
+    }
+
+    /// The column of the top-left cell; negative left of the viewport.
+    pub fn viewport_col(&self) -> Result<i32> {
+        self.get(ffi::RenderStateImageData::VIEWPORT_COL)
+    }
+
+    /// The row of the top-left cell; negative above the viewport.
+    pub fn viewport_row(&self) -> Result<i32> {
+        self.get(ffi::RenderStateImageData::VIEWPORT_ROW)
+    }
+
+    /// How far the image starts from the top-left cell's left edge, in pixels.
+    pub fn cell_offset_x(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::CELL_OFFSET_X)
+    }
+
+    /// How far the image starts from the top-left cell's top edge, in pixels.
+    pub fn cell_offset_y(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::CELL_OFFSET_Y)
+    }
+
+    /// The width to draw the image at, in pixels.
+    pub fn pixel_width(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::PIXEL_WIDTH)
+    }
+
+    /// The height to draw the image at, in pixels.
+    pub fn pixel_height(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::PIXEL_HEIGHT)
+    }
+
+    /// The left edge of the part of the image to draw, in image pixels.
+    pub fn source_x(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::SOURCE_X)
+    }
+
+    /// The top edge of the part of the image to draw, in image pixels.
+    pub fn source_y(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::SOURCE_Y)
+    }
+
+    /// The width of the part of the image to draw, in image pixels.
+    pub fn source_width(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::SOURCE_WIDTH)
+    }
+
+    /// The height of the part of the image to draw, in image pixels.
+    pub fn source_height(&self) -> Result<u32> {
+        self.get(ffi::RenderStateImageData::SOURCE_HEIGHT)
+    }
+}
+
 impl CellIteration<'_, '_> {
     /// Move a cell iteration to the next cell.
     ///
@@ -1273,6 +1442,27 @@ pub enum Dirty {
     Partial = ffi::RenderStateDirty::PARTIAL,
     /// Global state changed; renderer should redraw everything.
     Full = ffi::RenderStateDirty::FULL,
+}
+
+/// The image protocol a placement came from.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, int_enum::IntEnum)]
+#[non_exhaustive]
+pub enum ImageProtocol {
+    /// The Kitty graphics protocol.
+    Kitty = ffi::ImageProtocol::KITTY,
+}
+
+/// Where an image is drawn relative to the terminal's text.
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, int_enum::IntEnum)]
+pub enum ImageLayer {
+    /// Below the cell background colors.
+    BelowBackground = ffi::RenderStateImageLayer::BELOW_BACKGROUND,
+    /// Above the cell background colors and below the text.
+    BelowText = ffi::RenderStateImageLayer::BELOW_TEXT,
+    /// Above the text.
+    AboveText = ffi::RenderStateImageLayer::ABOVE_TEXT,
 }
 
 /// Visual style of the cursor.

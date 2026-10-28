@@ -4,6 +4,16 @@ use anyhow::{Context as _, Result};
 
 use crate::task::{self, Step};
 
+/// Where the server embeds the built client from.
+const EMBEDDED_CLIENT_DIRECTORY: &str = "crates/mimux-server/browser-dist";
+
+/// Whether the server has a built client to embed, which its tests serve.
+pub(crate) fn is_built(root: &Path) -> bool {
+    root.join(EMBEDDED_CLIENT_DIRECTORY)
+        .join("index.html")
+        .is_file()
+}
+
 pub(crate) fn build(root: &Path, arguments: &[String]) -> Result<()> {
     let staged = root.join(".artifacts/client-dist");
     let mut args = vec![
@@ -22,7 +32,7 @@ pub(crate) fn build(root: &Path, arguments: &[String]) -> Result<()> {
         },
         root,
     )?;
-    promote(&staged, &root.join("crates/mimux-server/browser-dist"))
+    promote(&staged, &root.join(EMBEDDED_CLIENT_DIRECTORY))
         .context("promoting the built client")?;
     restore_gitkeep(root)
 }
@@ -82,7 +92,7 @@ pub(crate) fn serve_step(release: bool, port: u16) -> Step {
 }
 
 pub(crate) fn restore_gitkeep(root: &Path) -> Result<()> {
-    let path = root.join("crates/mimux-server/browser-dist/.gitkeep");
+    let path = root.join(EMBEDDED_CLIENT_DIRECTORY).join(".gitkeep");
     match fs::File::create_new(path) {
         Ok(_) => Ok(()),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),

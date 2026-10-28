@@ -1,8 +1,6 @@
 # Terminal client architecture
 
-The server exposes terminal choices and session operations independently of Ghostty, the browser, and the settings picker.
-The planned [mimux-gui terminal](planning/specs/MUX-0268-mimux-gui.md) replaces the native renderer and picker while reusing these contracts.
-The checkout still uses the patched Ghostty bundle described in [Ghostty desktop](ghostty.md).
+The server exposes terminal choices and session operations independently of the browser and [mimux-gui](gui.md), the native Linux terminal.
 
 ## Ownership
 
@@ -23,7 +21,6 @@ flowchart LR
 [The architecture guide](agents/architecture.md) owns crate dependency rules.
 `mimux-client` supplies native gRPC and optional native streaming; a renderer does not need the browser crate or its DOM contract.
 [The desktop ports](../crates/mimux-application/src/ghostty/ports.rs) distinguish remote capabilities from native renderer commands and local appearance settings.
-The existing companion implements those boundaries through [RPC forwarding](../crates/mimux-cli/src/rpc/desktop_client.rs), [D-Bus renderer control](../crates/mimux-infra/src/ghostty/renderer.rs), and [settings files](../crates/mimux-infra/src/ghostty/settings.rs).
 mimux-gui implements them in-process with [its own adapters](../crates/mimux-gui/src/desktop) and a channel to [the window shell](../crates/mimux-gui/src/window_shell.rs).
 
 ## Server contracts
@@ -44,7 +41,7 @@ Catalog reads sample persistence and process observations independently; they do
 Mutations recheck ownership at their application boundary.
 The catalog preserves configured-host order and last-known remote rows during an outage; its `live` field reflects the last successful listing, while the host's listing state distinguishes current reachability.
 Only a successful listing proves a remote session has ended.
-The server serializes each host's listing, saved-tab cleanup, and snapshot publication with session mutations, so a listing taken before creation cannot later erase that creation.
+The server serializes each host's listing and snapshot publication with session mutations, so a listing taken before creation cannot later erase that creation.
 The ensure operation returns an error when it cannot confirm or create a remote session, and publishes its confirmed remote observation on success.
 Direct-shell sessions follow their existing stream lifecycle; `EnsureTerminalSession` requires a multiplexer for local named sessions.
 
@@ -59,15 +56,12 @@ Native identities survive profile changes for retained sessions; generation chec
 Local focus, the selected profile, stopped surfaces, window lifetime, picker drafts, font metrics, and GPU resources belong to the native client.
 Moving those into the server would couple independent clients' presentation state.
 
-The [GTK control facade](../crates/mimux-infra/src/ghostty/setup/control.zig) isolates the current patch from protocol decoding, tab operations, worker retirement, and platform activation.
-[The control guide](ghostty-control.md#renderer-boundary) maps these modules and their verification.
 A renderer replacement must preserve bounded batch validation before mutation and worker lifetime ownership; closing a native page cannot free a surface while workers still reference it.
-The D-Bus transport, shell-hosted picker, generated Ghostty configuration, and patched upstream widgets are replaceable adapters.
-Appearance value validation remains in [pure models](../crates/mimux-models/src/ghostty.rs); configuration import, shader-file checks, reloads, and saved preview recovery remain explicit local effects.
+mimux-gui's window shell, tab terminals, and generated appearance configuration are replaceable adapters.
+Appearance value validation remains in [pure models](../crates/mimux-models/src/ghostty.rs); shader-file checks, reloads, and saved preview recovery remain explicit local effects.
 
-The current [native attachment](../crates/mimux-cli/src/terminal/attach.rs) forwards local terminal bytes through the server.
-Its [remote attachment helper](../crates/mimux-cli/src/ghostty/remote_attach.rs) still runs interactive SSH, preserving its terminal-mode restoration, connection-loss retry, and detach behavior.
-The server supports remote `HostSession` targets through [open_remote_terminal](../crates/mimux-application/src/terminal/open_remote_terminal.rs), and the [`mimux-gui` tab terminal](../crates/mimux-gui/src/tab_terminal.rs) attaches local and remote sessions through it without an SSH helper.
+[`mimux terminal attach`](../crates/mimux-cli/src/terminal/attach.rs) forwards a local session's bytes through the server to an existing terminal.
+The server supports remote `HostSession` targets through [open_remote_terminal](../crates/mimux-application/src/terminal/open_remote_terminal.rs), and the [`mimux-gui` tab terminal](../crates/mimux-gui/src/tab_terminal.rs) attaches local and remote sessions through it.
 A child exit and a transport disconnect keep their distinct effects: the server ends a lost host's stream without `Ended`, so the tab reattaches with bounded backoff, while a detach or session end finishes the tab with a reason the window shell maps to saved-tab effects.
 The tab terminal accepts an authenticated `mimux-client` from the composition root, which owns credential discovery.
 
@@ -75,14 +69,14 @@ The tab terminal accepts an authenticated `mimux-client` from the composition ro
 
 | Later terminal feature | Reusable capability and remaining client boundary |
 | -- | -- |
-| Quick-read | [Pure VT parsing and bounded batching](../crates/mimux-wire/src/terminal/quick_read.rs) feed [server filesystem checks and session history](../crates/mimux-application/src/terminal/quick_read.rs), which publish `TerminalRecentFiles`. The client renders a native file-opening surface; the current native byte forwarder ignores this frame. |
-| Quick-upload | [FileService](../crates/mimux-wire/proto/mimux/v1/file_service.proto) owns constraints and project uploads; [streamed upload](../crates/mimux-client/src/streamed_upload.rs) supplies the client transport. Native file selection and insertion into the terminal remain client effects. |
+| Quick-read | [Pure VT parsing and bounded batching](../crates/mimux-wire/src/terminal/quick_read.rs) feed [server filesystem checks and session history](../crates/mimux-application/src/terminal/quick_read.rs), which publish `TerminalRecentFiles`. mimux-gui's [tab terminals](../crates/mimux-gui/src/tab_terminal.rs) publish each snapshot, and its [file previews](../crates/mimux-gui/src/file_preview.rs) and [preview view](../crates/mimux-gui/src/file_preview_view.rs) open them; the trigger, list, and viewer chrome remain. |
+| Quick-upload | [FileService](../crates/mimux-wire/proto/mimux/v1/file_service.proto) owns constraints and project uploads, including into a configured host's project and, without a confirmed destination, into the project's current one; [streamed upload](../crates/mimux-client/src/streamed_upload.rs) supplies the browser transport. Native file selection and insertion into the terminal remain client effects. |
 | Session management | Catalog, ensure, deletion, persisted-tab RPCs, and snapshot streams are independent of the picker UI. |
 | Shared actions and attention | [VT input encoding](../crates/mimux-wire/src/terminal/input.rs) and [attention notices](../crates/mimux-models/src/terminal_activity/notices.rs) are pure and reusable. Physical keyboard handling and terminal modes remain renderer responsibilities: mimux-gui translates [GTK input](../crates/mimux-gui/src/terminal_input.rs) into [terminal input](../crates/mimux-gui/src/tab_terminal/user_input.rs) that the engine encodes under the program's modes. |
 | File and directory actions | The file service and [quick-read policy](../crates/mimux-application/src/terminal/quick_read/get_terminal_quick_read_policy.rs) own host filesystem facts and allowed paths. Native hit testing, action presentation, and scratchpad routing need explicit behavior before implementation. |
 | Icons and agent integrations | Existing project metadata and activity frames provide inputs. Native icon rendering, agent hook ingestion, and tmux scratchpad operations require their own contracts; the renderer should consume their results through application capabilities. |
 
-The [client-boundary audit](reports/MUX-0268-terminal-client-boundaries.md) explains why browser layout, touch input, picker search, and workspace tab projection remain local to the browser; the Ghostty picker and the mimux-gui palette share [session search](../crates/mimux-models/src/terminal_catalog/search.rs).
+The [client-boundary audit](reports/MUX-0268-terminal-client-boundaries.md) explains why browser layout, touch input, picker search, and workspace tab projection remain local to the browser; the mimux-gui palette ranks sessions with [session search](../crates/mimux-models/src/terminal_catalog/search.rs).
 Adopting catalog rows in the browser requires resolving its documented presentation differences; sharing the session grammar does not require identical tab layouts.
 
 ## Verification boundaries
@@ -90,5 +84,5 @@ Adopting catalog rows in the browser requires resolving its documented presentat
 Run the required [repository gates](../AGENTS.md#verification).
 [Catalog tests](../crates/mimux-server/tests/terminal_endpoints/catalog.rs), [terminal endpoint tests](../crates/mimux-server/tests/terminal_endpoints.rs), and [remote-host tests](../crates/mimux-server/tests/remote_hosts.rs) exercise real server listeners with isolated state and executable fixtures.
 Pure projection and encoding tests live beside their model and wire owners.
-Renderer verification uses the pinned Zig compiler, a packaged setup launched outside the checkout, and the [native control tests](../crates/mimux-infra/tests/ghostty_control.rs) on private displays and buses under the [resource isolation requirements](agents/verification.md#native-platforms).
-These checks establish the current adapters' contracts; they do not validate a future fork or a physical phone.
+[GUI integration tests](../crates/mimux-gui-tests/tests) drive mimux-gui's desktop task and window shell against a real server, and its launch, input, and oracle checks run on private displays and buses under the [resource isolation requirements](agents/verification.md#native-platforms).
+These checks establish the current adapters' contracts; they do not validate a physical phone.

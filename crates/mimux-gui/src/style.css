@@ -5,6 +5,19 @@
   border-bottom: 1px solid rgba(0, 0, 0, 0.45);
 }
 
+/* The quake's tab row runs along the window's bottom edge, its border facing the terminal. */
+.tab-row.bottom {
+  padding-bottom: 4px;
+  border-bottom: none;
+  border-top: 1px solid rgba(0, 0, 0, 0.45);
+}
+
+.tab-row-notice {
+  margin: 0 6px;
+  font-size: 0.9em;
+  color: #ffb3b3;
+}
+
 .tab {
   min-height: 35px;
   padding: 0 6px 0 10px;
@@ -44,21 +57,74 @@
   box-shadow: 0 0 0 3px rgba(255, 181, 71, 0.18);
 }
 
-.host-badge {
-  min-height: 19px;
-  padding: 0 7px 0 5px;
-  border-radius: 10px;
+/* Host markers, after the MUX-0303 Monogram pick: a configured host's tint follows its place in
+   the configuration (window_shell/host_monogram.rs); this machine and unlisted hosts stay gray. */
+
+.host-name {
   font-size: 0.85em;
-  font-weight: 600;
-  color: #cfe2ff;
-  background-color: rgba(120, 174, 237, 0.16);
-  box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.35);
+  font-weight: 500;
+  color: alpha(white, 0.72);
 }
 
-.host-badge.offline {
+.host-monogram {
+  min-width: 17px;
+  min-height: 17px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-size: 0.78em;
+  font-weight: 700;
+  color: alpha(white, 0.72);
+  background-color: alpha(white, 0.08);
+}
+
+.host-monogram.tint-0 {
+  color: #7ab4f5;
+  background-color: alpha(#7ab4f5, 0.22);
+}
+
+.host-monogram.tint-1 {
+  color: #c49bff;
+  background-color: alpha(#c49bff, 0.22);
+}
+
+.host-monogram.tint-2 {
+  color: #5fd0b5;
+  background-color: alpha(#5fd0b5, 0.22);
+}
+
+.host-monogram.tint-3 {
+  color: #a8d46f;
+  background-color: alpha(#a8d46f, 0.22);
+}
+
+.host-monogram.tint-4 {
+  color: #f291c2;
+  background-color: alpha(#f291c2, 0.22);
+}
+
+.host-monogram.tint-5 {
+  color: #e8d06d;
+  background-color: alpha(#e8d06d, 0.22);
+}
+
+.host-marker.local .host-name,
+.host-marker.local .host-monogram {
   color: alpha(white, 0.5);
-  background-color: alpha(white, 0.05);
-  box-shadow: inset 0 0 0 1px alpha(white, 0.14);
+}
+
+.host-marker.local .host-monogram {
+  background-color: alpha(white, 0.08);
+}
+
+.host-marker.offline .host-name,
+.host-marker.offline .host-monogram {
+  color: alpha(white, 0.32);
+}
+
+.host-marker.offline .host-monogram {
+  background-color: transparent;
+  border: 1px dashed alpha(white, 0.3);
 }
 
 .tab-close {
@@ -238,6 +304,8 @@
   min-width: 16px;
   min-height: 16px;
   padding: 0;
+  color: alpha(white, 0.72);
+  -gtk-icon-size: 12px;
 }
 
 .palette-keep {
@@ -268,37 +336,7 @@
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
 }
 
-.host-badge.local {
-  color: alpha(white, 0.5);
-  background-color: alpha(white, 0.05);
-  box-shadow: none;
-}
-
-/* The quake window's corner chip and session list, after the MUX-0269 floating chip pick. */
-
-.quake-chip {
-  min-height: 28px;
-  padding: 0 10px;
-  border-radius: 14px;
-  font-size: 0.9em;
-  color: alpha(white, 0.72);
-  background-color: rgba(40, 40, 45, 0.94);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 6px 18px rgba(0, 0, 0, 0.45);
-}
-
-.quake-crumb-session {
-  font-weight: 600;
-  color: white;
-}
-
-.quake-crumb-separator,
-.quake-position {
-  color: alpha(white, 0.5);
-}
-
-.quake-problem {
-  color: #ffb3b3;
-}
+/* The quake window's session list, above its tab row's new-tab button. */
 
 .quake-list {
   border-radius: 12px;
@@ -375,4 +413,864 @@
   border-top: 1px solid alpha(white, 0.08);
   font-size: 0.85em;
   color: alpha(white, 0.5);
+}
+
+/* The header's title, after libadwaita's window title, with the amber dot of the MUX-0303
+   status panel pick before a lost server's subtitle. */
+
+.header-title {
+  margin-top: -6px;
+  margin-bottom: -6px;
+  min-height: 12px;
+}
+
+.header-title .title {
+  padding: 0 12px;
+  font-weight: bold;
+}
+
+.header-subtitle {
+  padding: 0 12px;
+}
+
+.header-subtitle .subtitle {
+  padding: 0;
+  font-size: smaller;
+  opacity: 0.55;
+}
+
+.header-alert-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 50%;
+  background-color: #ffb547;
+  box-shadow: 0 0 0 3px rgba(255, 181, 71, 0.18);
+}
+
+/* The header's profile selector, after the MUX-0303 detailed list pick. */
+
+popover.profile-selector > contents {
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background-image: none;
+  background-color: #38383d;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.profile-selector-group {
+  padding: 12px 18px 4px 18px;
+  font-size: 0.85em;
+  font-weight: 700;
+  color: alpha(white, 0.5);
+}
+
+.profile-selector-rows {
+  padding: 2px 6px 6px 6px;
+  background: none;
+}
+
+row.profile-selector-row {
+  min-height: 54px;
+  padding: 0 12px;
+  border-radius: 9px;
+  outline: none;
+  background: none;
+  box-shadow: none;
+}
+
+row.profile-selector-row.edit {
+  min-height: 46px;
+}
+
+row.profile-selector-row:hover {
+  background-color: alpha(white, 0.06);
+}
+
+row.profile-selector-row:selected {
+  background-color: rgba(120, 174, 237, 0.18);
+}
+
+.profile-selector-check {
+  min-width: 16px;
+  color: #cfe2ff;
+}
+
+.profile-selector-name {
+  font-weight: 600;
+}
+
+.profile-selector-colors {
+  margin-left: 4px;
+}
+
+.profile-selector-detail {
+  color: alpha(white, 0.5);
+  font-size: 0.86em;
+}
+
+.profile-selector-verb {
+  color: alpha(white, 0.5);
+  font-size: 0.9em;
+}
+
+.profile-selector-verb .profile-selector-enter {
+  opacity: 0;
+}
+
+row.profile-selector-row:selected .profile-selector-verb {
+  color: white;
+  font-weight: 600;
+}
+
+row.profile-selector-row:selected .profile-selector-verb .profile-selector-enter {
+  opacity: 1;
+}
+
+.profile-selector-edit {
+  color: alpha(white, 0.72);
+}
+
+.profile-selector-edit-icon {
+  color: alpha(white, 0.5);
+}
+
+.profile-selector-separator {
+  min-height: 1px;
+  margin: 4px 6px;
+  background-color: alpha(white, 0.08);
+}
+
+.profile-selector-footer {
+  margin-top: 2px;
+  padding: 11px 18px;
+  border-top: 1px solid alpha(white, 0.08);
+  font-size: 0.85em;
+  color: alpha(white, 0.5);
+}
+
+/* The panel over the content area while the server is lost, after the MUX-0303 status panel
+   pick. */
+
+.lost-server {
+  background-color: rgba(8, 9, 12, 0.55);
+}
+
+.lost-server-panel {
+  padding: 18px 20px 16px 20px;
+  border-radius: 12px;
+  background-color: #38383d;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.lost-server-icon {
+  border-radius: 9px;
+  background-color: rgba(255, 181, 71, 0.14);
+  color: #ffb547;
+}
+
+.lost-server-title {
+  font-size: 118%;
+  font-weight: 700;
+  color: white;
+}
+
+.lost-server-countdown {
+  color: alpha(white, 0.5);
+  font-size: 0.9em;
+}
+
+.lost-server-explanation {
+  color: alpha(white, 0.72);
+  line-height: 1.4;
+}
+
+button.lost-server-button {
+  min-height: 30px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 15px;
+  font-weight: 600;
+  color: white;
+  background-image: none;
+  background-color: alpha(white, 0.1);
+  box-shadow: none;
+  text-shadow: none;
+}
+
+button.lost-server-button:hover {
+  background-color: alpha(white, 0.14);
+}
+
+button.lost-server-button.retry {
+  color: #cfe2ff;
+  background-color: rgba(120, 174, 237, 0.24);
+}
+
+button.lost-server-button.retry:hover {
+  background-color: rgba(120, 174, 237, 0.32);
+}
+
+button.lost-server-button:disabled {
+  opacity: 0.6;
+}
+
+button.lost-server-disclosure {
+  min-height: 0;
+  padding: 2px 4px;
+  border: none;
+  font-size: 0.9em;
+  font-weight: normal;
+  color: alpha(white, 0.5);
+  background: none;
+  box-shadow: none;
+}
+
+button.lost-server-disclosure:hover {
+  color: alpha(white, 0.72);
+}
+
+.lost-server-notice {
+  font-size: 0.93em;
+  color: alpha(white, 0.5);
+}
+
+.lost-server-notice.failure {
+  color: #ffb3b3;
+}
+
+.lost-server-details {
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-family: monospace;
+  font-size: 12.5px;
+  color: alpha(white, 0.72);
+  background-color: rgba(0, 0, 0, 0.22);
+}
+
+/* Upload feedback, after the MUX-0287 Drop card, tab-row status pick: a card in the palette's
+   look over the dimmed terminal while files hover, and the status before the new-tab button. */
+
+.upload-drop {
+  background-color: rgba(8, 9, 12, 0.55);
+}
+
+.upload-drop-card {
+  padding: 8px;
+  border-radius: 12px;
+  background-color: #38383d;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.upload-drop-well {
+  padding: 16px 18px 12px 18px;
+  border: 2px dashed rgba(120, 174, 237, 0.45);
+  border-radius: 9px;
+}
+
+.upload-drop-well.refused {
+  border-color: rgba(255, 107, 107, 0.45);
+}
+
+.upload-drop-icon {
+  border-radius: 14px;
+  background-color: rgba(120, 174, 237, 0.16);
+  color: #cfe2ff;
+}
+
+.upload-drop-well.refused .upload-drop-icon {
+  background-color: rgba(255, 107, 107, 0.14);
+  color: #ffb3b3;
+}
+
+.upload-drop-title {
+  font-size: 118%;
+  font-weight: 700;
+  color: white;
+}
+
+.upload-drop-place {
+  color: alpha(white, 0.72);
+}
+
+.upload-drop-project,
+.upload-drop-place .host-name {
+  font-weight: 700;
+  font-size: 1em;
+  color: alpha(white, 0.72);
+}
+
+.upload-drop-folder {
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-family: monospace;
+  font-size: 13px;
+  color: alpha(white, 0.72);
+  background-color: rgba(0, 0, 0, 0.25);
+}
+
+.upload-drop-note {
+  font-size: 0.9em;
+  color: alpha(white, 0.5);
+}
+
+.upload-drop-note.reason {
+  font-size: 1em;
+  color: alpha(white, 0.72);
+}
+
+.upload-status {
+  min-height: 30px;
+  margin: 0 4px 0 6px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 0.93em;
+  color: alpha(white, 0.72);
+  background-color: alpha(white, 0.06);
+}
+
+.upload-status.succeeded {
+  color: #8ff0a4;
+  background-color: rgba(143, 240, 164, 0.08);
+}
+
+.upload-status.failed {
+  color: #ffb3b3;
+  background-color: rgba(255, 107, 107, 0.1);
+}
+
+.upload-status-percent {
+  font-feature-settings: "tnum";
+}
+
+.header-count {
+  min-width: 10px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background-color: alpha(white, 0.12);
+  color: alpha(white, 0.8);
+  font-size: 0.85em;
+  font-weight: 700;
+}
+
+.header-count.attention {
+  background-color: #ffb547;
+  color: #1e1e1e;
+}
+
+/* The Agents panel, after the MUX-0268 agents panel pick. */
+
+.agents-panel {
+  border-left: 1px solid rgba(0, 0, 0, 0.45);
+  background-color: #2e2e32;
+}
+
+.agents-heading {
+  padding: 14px 16px 4px 16px;
+}
+
+.agents-title {
+  font-size: 1.1em;
+  font-weight: 700;
+}
+
+.agents-places,
+.agents-section-count,
+.agents-empty,
+.agents-unreachable,
+.agent-meta,
+.agent-who,
+.agent-task-status {
+  color: alpha(white, 0.5);
+}
+
+.agents-notice,
+.agent-notice {
+  color: #ff8a8a;
+}
+
+.agents-notice {
+  margin: 4px 16px;
+}
+
+.agents-rows {
+  padding-bottom: 12px;
+}
+
+.agents-section {
+  padding: 12px 16px 6px 16px;
+  font-size: 0.9em;
+  font-weight: 700;
+  color: alpha(white, 0.75);
+}
+
+.agents-empty,
+.agents-unreachable {
+  margin: 12px 16px;
+}
+
+.agent-card {
+  margin: 0 10px 8px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: alpha(white, 0.05);
+}
+
+.agent-card.waiting {
+  background-color: rgba(255, 181, 71, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.35);
+}
+
+.agent-card.errored {
+  background-color: rgba(255, 107, 107, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.3);
+}
+
+.agent-headline,
+.agent-task-title {
+  font-weight: 700;
+}
+
+.agent-meta {
+  font-size: 0.9em;
+  font-feature-settings: "tnum";
+}
+
+button.agent-task {
+  min-height: 0;
+  padding: 0;
+  font-weight: 600;
+}
+
+.agent-session {
+  font-weight: 600;
+  color: alpha(white, 0.8);
+}
+
+.agent-detail {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background-color: rgba(0, 0, 0, 0.25);
+}
+
+.agent-detail.command,
+.agent-step,
+.agent-task-body {
+  font-family: monospace;
+}
+
+.agent-detail.command,
+.agent-task-body {
+  font-size: 0.92em;
+}
+
+.agent-row {
+  margin: 0 10px 4px 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+}
+
+.agent-row:hover {
+  background-color: alpha(white, 0.06);
+}
+
+.agent-step {
+  font-size: 0.88em;
+  color: alpha(white, 0.5);
+}
+
+.agent-state-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 50%;
+  background-color: alpha(white, 0.4);
+}
+
+.agent-state-dot.working {
+  background-color: #78aeed;
+}
+
+.agent-state-dot.waiting {
+  background-color: #ffb547;
+}
+
+.agent-state-dot.errored {
+  background-color: #ff6b6b;
+}
+
+.agent-state-dot.done {
+  background-color: #8ff0a4;
+}
+
+.agent-task-popover {
+  padding: 12px;
+}
+
+/* The Appearance panel in the side panel slot, after the MUX-0287 grouped list pick. */
+
+.appearance-panel {
+  border-left: 1px solid rgba(0, 0, 0, 0.45);
+  background-color: #2e2e32;
+}
+
+.side-panel-heading {
+  min-height: 36px;
+  padding: 10px 10px 4px 16px;
+}
+
+.side-panel-title {
+  font-size: 1.1em;
+  font-weight: 700;
+}
+
+.side-panel-subtitle {
+  color: alpha(white, 0.5);
+}
+
+button.side-panel-close {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  color: alpha(white, 0.72);
+}
+
+.appearance-notice {
+  margin: 4px 16px;
+  color: alpha(white, 0.5);
+}
+
+.appearance-notice.failure {
+  color: #ff8a8a;
+}
+
+.appearance-groups {
+  padding: 2px 12px 12px 12px;
+}
+
+.appearance-group-title {
+  padding: 12px 4px 6px 4px;
+  font-size: 0.85em;
+  font-weight: 700;
+  color: alpha(white, 0.5);
+}
+
+.appearance-group-note {
+  font-weight: 400;
+}
+
+.appearance-group {
+  border-radius: 12px;
+  background-color: alpha(white, 0.055);
+}
+
+.appearance-group > :not(:first-child) {
+  border-top: 1px solid rgba(0, 0, 0, 0.28);
+}
+
+.appearance-row {
+  min-height: 44px;
+  padding: 6px 12px 6px 0;
+}
+
+.appearance-row.expandable:hover {
+  background-color: alpha(white, 0.03);
+}
+
+.appearance-row.keyboard,
+.appearance-shader.keyboard,
+button.appearance-add-shader.keyboard {
+  box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.55);
+}
+
+.appearance-unsaved-bar {
+  min-width: 3px;
+  margin: 4px 11px 4px 0;
+  border-radius: 0 2px 2px 0;
+}
+
+.appearance-row.unsaved .appearance-unsaved-bar {
+  background-color: #ffb547;
+}
+
+.appearance-label {
+  font-weight: 500;
+}
+
+.appearance-value {
+  color: alpha(white, 0.72);
+}
+
+.appearance-chevron {
+  color: alpha(white, 0.5);
+  -gtk-icon-size: 12px;
+}
+
+button.appearance-custom {
+  min-height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 10px;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: #cfe2ff;
+  background-image: none;
+  background-color: rgba(120, 174, 237, 0.13);
+  box-shadow: none;
+  -gtk-icon-size: 11px;
+}
+
+button.appearance-custom:hover {
+  background-color: rgba(120, 174, 237, 0.22);
+}
+
+.appearance-stepper {
+  border-radius: 8px;
+  background-color: alpha(white, 0.08);
+}
+
+button.appearance-step {
+  min-width: 30px;
+  min-height: 32px;
+  padding: 0;
+  color: alpha(white, 0.72);
+  -gtk-icon-size: 12px;
+}
+
+.appearance-stepper-shown {
+  min-width: 44px;
+}
+
+.appearance-stepper-value {
+  font-weight: 600;
+  font-feature-settings: "tnum";
+}
+
+.appearance-stepper-unit {
+  font-size: 0.86em;
+  color: alpha(white, 0.5);
+}
+
+scale.appearance-slider {
+  margin: 0 8px 0 24px;
+}
+
+scale.appearance-slider trough {
+  min-height: 4px;
+  border-radius: 2px;
+  background-color: alpha(white, 0.14);
+}
+
+scale.appearance-slider highlight {
+  border-radius: 2px;
+  background-color: #78aeed;
+}
+
+scale.appearance-slider slider {
+  min-width: 18px;
+  min-height: 18px;
+  margin: -7px;
+  border-radius: 50%;
+  background-color: #f0f0f2;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+dropdown.appearance-dropdown > button {
+  min-height: 32px;
+  font-weight: 400;
+  padding: 0 8px 0 10px;
+  border: none;
+  border-radius: 8px;
+  background-image: none;
+  background-color: alpha(white, 0.08);
+  box-shadow: none;
+}
+
+.appearance-segmented {
+  padding: 3px;
+  border-radius: 9px;
+  background-color: alpha(white, 0.07);
+}
+
+.appearance-segmented > button {
+  min-height: 26px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 7px;
+  color: alpha(white, 0.72);
+  background-image: none;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.appearance-segmented > button:checked {
+  color: white;
+  font-weight: 600;
+  background-color: rgba(120, 174, 237, 0.26);
+}
+
+.appearance-sub {
+  padding: 6px 10px 10px 10px;
+  background-color: rgba(0, 0, 0, 0.12);
+}
+
+entry.appearance-search {
+  margin: 4px 2px 6px 2px;
+  min-height: 34px;
+  border-radius: 8px;
+  background-color: rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 0 0 1px alpha(white, 0.08);
+}
+
+entry.appearance-search:focus-within {
+  box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.55);
+  outline: none;
+}
+
+list.appearance-choices {
+  background: none;
+}
+
+row.appearance-choice {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: alpha(white, 0.72);
+  outline: none;
+}
+
+row.appearance-choice:hover {
+  background-color: alpha(white, 0.06);
+}
+
+row.appearance-choice.chosen,
+row.appearance-choice.highlighted {
+  color: white;
+  background-color: rgba(120, 174, 237, 0.18);
+}
+
+.appearance-choice-ghostty {
+  font-size: 0.86em;
+  color: alpha(white, 0.5);
+}
+
+.appearance-choice-tick {
+  color: #cfe2ff;
+}
+
+.appearance-choices-status {
+  margin: 6px 10px 2px 10px;
+  font-size: 0.86em;
+  color: alpha(white, 0.5);
+}
+
+.theme-swatch-sample {
+  font-family: monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.appearance-shaders {
+  padding: 2px 10px 4px 10px;
+}
+
+.appearance-shader {
+  min-height: 40px;
+  padding: 0 0 0 4px;
+  border-radius: 8px;
+}
+
+.appearance-shader-role {
+  font-size: 0.8em;
+  font-weight: 600;
+  color: alpha(white, 0.5);
+}
+
+.appearance-shader-name {
+  font-family: monospace;
+  font-size: 0.9em;
+}
+
+button.appearance-remove {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: alpha(white, 0.5);
+  -gtk-icon-size: 12px;
+}
+
+.appearance-unsaved-dot {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: 50%;
+  background-color: #ffb547;
+}
+
+button.appearance-add-shader {
+  min-height: 36px;
+  padding: 0 6px;
+  font-size: 0.93em;
+  font-weight: 600;
+  color: #cfe2ff;
+  -gtk-icon-size: 12px;
+}
+
+.appearance-catalog {
+  margin-bottom: 4px;
+}
+
+row.appearance-catalog-heading {
+  padding: 10px 10px 2px 10px;
+}
+
+.appearance-catalog-role {
+  font-size: 0.85em;
+  font-weight: 700;
+  color: alpha(white, 0.72);
+}
+
+.appearance-catalog-rule,
+.appearance-catalog-description {
+  font-size: 0.85em;
+  color: alpha(white, 0.5);
+}
+
+row.appearance-catalog-shader {
+  padding: 6px 10px;
+}
+
+.appearance-footer {
+  padding: 10px 12px 12px 16px;
+  border-top: 1px solid alpha(white, 0.08);
+}
+
+button.appearance-action {
+  min-height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 8px;
+  font-weight: 600;
+  color: white;
+  background-image: none;
+  background-color: alpha(white, 0.1);
+  box-shadow: none;
+}
+
+button.appearance-action:hover {
+  background-color: alpha(white, 0.14);
+}
+
+button.appearance-action.primary {
+  color: #cfe2ff;
+  background-color: rgba(120, 174, 237, 0.3);
+}
+
+button.appearance-action.primary:hover {
+  background-color: rgba(120, 174, 237, 0.38);
+}
+
+button.appearance-action:disabled {
+  opacity: 0.5;
 }

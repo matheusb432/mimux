@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    ProfileFileFilter, ProfileName, ProjectMuxSessionName, ProjectPath, ProjectStatus, RemoteHost,
-    RemoteHostListing, profiles::appearance::ProfileAppearance,
+    ProfileFileFilter, ProfileName, ProjectColor, ProjectMuxSessionName, ProjectPath,
+    ProjectStatus, RemoteHost, RemoteHostListing, profiles::appearance::ProfileAppearance,
 };
 
 struct Sources {
@@ -58,6 +58,13 @@ fn remote_tab(host: &str, name: &str) -> ProfileTerminalTab {
     ProfileTerminalTab::new(
         ProjectId::try_new("ALP".to_owned()).unwrap(),
         HostSession::remote(RemoteHost::try_new(host.to_owned()).unwrap(), session(name)),
+    )
+}
+
+fn local_tab(name: &str) -> ProfileTerminalTab {
+    ProfileTerminalTab::new(
+        ProjectId::try_new("ALP".to_owned()).unwrap(),
+        HostSession::local(session(name)),
     )
 }
 
@@ -119,6 +126,27 @@ fn catalog_lists_members_before_active_projects_outside_the_profile() {
     assert_eq!(
         rows.iter().map(|entry| entry.live).collect::<Vec<_>>(),
         [true, false, true, true, false, false]
+    );
+}
+
+#[test]
+fn stopped_sessions_saved_as_tabs_are_listed_and_hold_their_indexes() {
+    let mut sources = Sources::new();
+    sources.live.push(session("alpha-2"));
+    let saved = [local_tab("alpha-4"), local_tab("alpha-1")];
+    let rows = sources.catalog(&[], &saved).sessions;
+    assert_eq!(
+        rows.iter()
+            .filter(|entry| entry.project.as_ref() == "ALP")
+            .map(|entry| (entry.session.to_string(), entry.live))
+            .collect::<Vec<_>>(),
+        [
+            ("alpha".to_owned(), true),
+            ("alpha-1".to_owned(), false),
+            ("alpha-2".to_owned(), true),
+            ("alpha-3".to_owned(), false),
+            ("alpha-4".to_owned(), false),
+        ]
     );
 }
 

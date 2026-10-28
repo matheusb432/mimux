@@ -39,8 +39,11 @@ pub(super) fn ComputerSwitcher() -> impl IntoView {
             .cloned()
             .map(|origin| {
                 let current = origin == loaded.selected;
+                let preferred = origin == loaded.preferred;
+                let replaces = (current && loaded.is_fallback())
+                    .then(|| computers::computer_name(&loaded.preferred).to_owned());
                 let saved = origin != loaded.page;
-                view! { <ComputerRow selection origin current saved error /> }
+                view! { <ComputerRow selection origin current preferred replaces saved error /> }
             })
             .collect_view()
     });
@@ -86,6 +89,10 @@ fn ComputerRow(
     selection: StoredValue<ComputerSelection>,
     origin: ConnectionOrigin,
     current: bool,
+    /// Chosen in Connections; the app returns to it when it starts and the computer answers.
+    preferred: bool,
+    /// The preferred computer this one stands in for while that one does not answer.
+    replaces: Option<String>,
     /// Paired from this page rather than the page's own server, so it can be removed.
     saved: bool,
     error: RwSignal<Option<String>>,
@@ -119,15 +126,29 @@ fn ComputerRow(
                 <p class="connection-heading">{name.clone()}</p>
                 {current
                     .then(|| {
+                        let status = match &replaces {
+                            Some(preferred) => {
+                                t_string!(
+                                    i18n, connections.fallback_computer, computer = preferred.as_str()
+                                )
+                            }
+                            None => t_string!(i18n, connections.current_computer).to_owned(),
+                        };
                         view! {
-                            <p class="connection-description">
-                                {t_string!(i18n, connections.current_computer)}
-                            </p>
+                            <p class="connection-description">{status}</p>
                             <Show when=move || session.different_version.get()>
                                 <p class="connection-error">
                                     {t_string!(i18n, connections.different_version)}
                                 </p>
                             </Show>
+                        }
+                    })}
+                {(preferred && !current)
+                    .then(|| {
+                        view! {
+                            <p class="connection-description">
+                                {t_string!(i18n, connections.preferred_computer)}
+                            </p>
                         }
                     })}
                 <p class="connection-description">{address}</p>
@@ -138,6 +159,15 @@ fn ComputerRow(
                         view! {
                             <Button variant=ButtonVariant::Secondary on_click=switch>
                                 {t_string!(i18n, connections.switch_computer)}
+                            </Button>
+                        }
+                    })}
+                {replaces
+                    .is_some()
+                    .then(|| {
+                        view! {
+                            <Button variant=ButtonVariant::Secondary on_click=switch>
+                                {t_string!(i18n, connections.keep_computer)}
                             </Button>
                         }
                     })} {saved.then(|| view! { <RemoveComputer selection origin name error /> })}
@@ -380,7 +410,7 @@ fn AddComputerForm(
     }
 }
 
-fn report_computer_change_error(locale: Locale, error: ComputerChangeError) -> String {
+pub(super) fn report_computer_change_error(locale: Locale, error: ComputerChangeError) -> String {
     let message = match &error {
         ComputerChangeError::StorageUnavailable | ComputerChangeError::Storage(_) => {
             td_string!(locale, connections.computer_save_failed)

@@ -7,7 +7,7 @@ pub async fn execute(_query: (), client: &impl DesktopClient) -> anyhow::Result<
     anyhow::ensure!(
         client.terminal_lifecycle().await?
             == TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux),
-        "the managed desktop requires the server's tmux terminal lifecycle"
+        "the desktop requires the server's tmux terminal lifecycle"
     );
     Ok(())
 }

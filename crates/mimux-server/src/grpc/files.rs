@@ -1,21 +1,25 @@
-use mimux_application::files::{
-    self,
-    get_profile_file_scope::{
-        self, GetProfileFileScope, GetProfileFileScopeError, ProfileFileRoot, ProfileFileScope,
+use mimux_application::{
+    files::{
+        self,
+        get_profile_file_scope::{
+            self, GetProfileFileScope, GetProfileFileScopeError, ProfileFileRoot, ProfileFileScope,
+        },
+        get_upload_file_constraints::{self, GetUploadFileConstraints},
+        list_directory::{
+            self, AbsoluteDirectoryPath, DirectoryEntry, DirectoryListing, DirectoryPage,
+            DirectoryTarget, ListDirectory, ListDirectoryError,
+        },
+        read_file::{self, ReadFile},
+        search_files::{self, SearchFiles, SearchFilesError, SearchFilesScope},
+        upload_file::{self, UploadFile},
+        upload_project_file::{self, UploadProjectFile, UploadProjectFileError},
+        upload_remote_project_file::{self, UploadRemoteProjectFile, UploadRemoteProjectFileError},
     },
-    get_upload_file_constraints::{self, GetUploadFileConstraints},
-    list_directory::{
-        self, AbsoluteDirectoryPath, DirectoryEntry, DirectoryListing, DirectoryPage,
-        DirectoryTarget, ListDirectory, ListDirectoryError,
-    },
-    read_file::{self, ReadFile},
-    search_files::{self, SearchFiles, SearchFilesError, SearchFilesScope},
-    upload_file::{self, UploadFile},
-    upload_project_file::{self, UploadProjectFile, UploadProjectFileError},
+    ports::RemoteProjectUploadError,
 };
 use mimux_ast_parser::{SyntaxToken, SyntaxTokenClass};
 use mimux_models::{
-    FileSearchQuery, ProjectId, UploadDirectoryPath, UploadFileBytes, UploadFileName,
+    FileSearchQuery, ProjectId, RemoteHost, UploadDirectoryPath, UploadFileBytes, UploadFileName,
     UploadFileNameError, host_path,
 };
 use mimux_wire::pb::{
@@ -261,13 +265,43 @@ impl FileService for FileApi {
             .try_acquire()
             .ok_or_else(busy_status)?;
         let request = request.into_inner();
+        let project_id =
+            ProjectId::try_new(request.project_id).map_err(|_| invalid_argument("project_id"))?;
+        let confirmed_directory = request
+            .directory_path
+            .map(|path| UploadDirectoryPath::try_new(path.into()))
+            .transpose()
+            .map_err(|_| invalid_argument("directory_path"))?;
+        let file_name = UploadFileName::try_new(request.file_name).map_err(file_name_status)?;
+        let file_bytes = UploadFileBytes::try_new(request.data).map_err(upload_bytes_status)?;
+        if let Some(host) = request.host {
+            let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            // Only this machine's destinations are shown for confirmation.
+            if confirmed_directory.is_some() {
+                return Err(invalid_argument("directory_path"));
+            }
+            let _permit = permit;
+            let path = upload_remote_project_file::execute(
+                UploadRemoteProjectFile {
+                    host,
+                    project_id,
+                    file_name,
+                    file_bytes,
+                },
+                self.state.remote_hosts.configured(),
+                &self.state.remote_hosts.client,
+            )
+            .await
+            .map_err(upload_remote_project_file_status)?;
+            return Ok(Response::new(UploadProjectFileResponse {
+                path: path.into_inner(),
+            }));
+        }
         let command = UploadProjectFile {
-            project_id: ProjectId::try_new(request.project_id)
-                .map_err(|_| invalid_argument("project_id"))?,
-            directory: UploadDirectoryPath::try_new(request.directory_path.into())
-                .map_err(|_| invalid_argument("directory_path"))?,
-            file_name: UploadFileName::try_new(request.file_name).map_err(file_name_status)?,
-            file_bytes: UploadFileBytes::try_new(request.data).map_err(upload_bytes_status)?,
+            project_id,
+            confirmed_directory,
+            file_name,
+            file_bytes,
         };
         let database = self.state.db.clone();
         let file_system = self.state.file_system;
@@ -769,5 +803,30 @@ fn upload_project_file_status(error: UploadProjectFileError) -> Status {
             "project upload failed",
             error_detail(ErrorReason::Unexpected),
         ),
+    }
+}
+
+fn upload_remote_project_file_status(error: UploadRemoteProjectFileError) -> Status {
+    match error {
+        UploadRemoteProjectFileError::UnknownHost(_) => invalid_argument("host"),
+        UploadRemoteProjectFileError::Remote(RemoteProjectUploadError::NotFound(reason)) => {
+            Status::not_found(reason)
+        }
+        UploadRemoteProjectFileError::Remote(
+            RemoteProjectUploadError::Refused(reason)
+            | RemoteProjectUploadError::Unsupported(reason),
+        ) => Status::failed_precondition(reason),
+        UploadRemoteProjectFileError::Remote(RemoteProjectUploadError::Unavailable(reason)) => {
+            Status::unavailable(reason)
+        }
+        UploadRemoteProjectFileError::Remote(RemoteProjectUploadError::Failed(error)) => {
+            logged_status(
+                "project upload on a remote host failed",
+                &format!("{error:#}"),
+                Code::Internal,
+                "project upload failed",
+                error_detail(ErrorReason::Unexpected),
+            )
+        }
     }
 }

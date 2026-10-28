@@ -15,7 +15,11 @@ struct Fixture {
     tabs: Vec<(NativeTabId, HostSession, bool)>,
     palette: Palette,
     hideable: bool,
+    profile_id: ProfileId,
     profile_bound: bool,
+    settings: SettingsOffer,
+    appearance: AppearanceOffer,
+    upload: UploadOffer,
 }
 
 fn session(name: &str) -> SessionName {
@@ -103,14 +107,18 @@ impl Fixture {
             tabs: Vec::new(),
             palette: Palette::default(),
             hideable: true,
+            profile_id: ProfileId::try_new(1).unwrap(),
             profile_bound: true,
+            settings: SettingsOffer::Closed,
+            appearance: AppearanceOffer::Closed,
+            upload: UploadOffer::Unavailable,
         }
     }
 
     fn context(&self) -> PaletteContext<'_> {
         PaletteContext {
             catalog: Some(&self.catalog),
-            profile_id: Some(ProfileId::try_new(1).unwrap()),
+            profile_id: Some(self.profile_id),
             profile_bound: self.profile_bound,
             tabs: self
                 .tabs
@@ -123,6 +131,9 @@ impl Fixture {
                 })
                 .collect(),
             hideable: self.hideable,
+            settings: self.settings,
+            appearance: self.appearance,
+            upload: self.upload.clone(),
         }
     }
 
@@ -131,7 +142,7 @@ impl Fixture {
         let tabs = self.tabs.clone();
         let context = PaletteContext {
             catalog: Some(&catalog),
-            profile_id: Some(ProfileId::try_new(1).unwrap()),
+            profile_id: Some(self.profile_id),
             profile_bound: self.profile_bound,
             tabs: tabs
                 .iter()
@@ -143,6 +154,9 @@ impl Fixture {
                 })
                 .collect(),
             hideable: self.hideable,
+            settings: self.settings,
+            appearance: self.appearance,
+            upload: self.upload.clone(),
         };
         self.palette.command(command, &context)
     }
@@ -158,8 +172,16 @@ impl Fixture {
         self.palette.view(&self.context())
     }
 
-    /// Each row as `section: title (host) -> verb`.
+    /// Each row but the window's commands as `section: title (host) -> verb`.
     fn rows(&self) -> Vec<String> {
+        self.labeled_rows()
+            .into_iter()
+            .filter(|row| !row.starts_with("Commands:"))
+            .collect()
+    }
+
+    /// Each row as `section: title (host) -> verb`.
+    fn labeled_rows(&self) -> Vec<String> {
         self.view()
             .rows
             .iter()
@@ -243,6 +265,126 @@ fn rows_split_existing_sessions_from_new_ones_and_name_their_host_and_enter_acti
     assert_eq!(view.rows.iter().filter(|row| row.dimmed).count(), 3);
     assert_eq!(view.rows[0].tab, Some(tab(7)));
     assert_eq!(view.rows[0].detail.text, "Open tab · alpha project");
+}
+
+#[test]
+fn the_settings_row_follows_the_sessions_and_opens_the_settings_tab() {
+    let mut fixture = Fixture::new();
+    let rows = fixture.labeled_rows();
+    assert_eq!(
+        rows[rows.len() - 2..],
+        [
+            "Commands: Settings -> Open settings",
+            "Commands: Appearance -> Show appearance",
+        ]
+    );
+    assert_eq!(fixture.selected().as_deref(), Some("alpha"));
+
+    fixture.search("sett");
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: Settings -> Open settings"]
+    );
+    let view = fixture.view();
+    assert_eq!(view.rows[0].title.positions, [0, 1, 2, 3]);
+    assert_eq!(
+        view.rows[0].detail.text,
+        "Appearance, sessions, and profiles"
+    );
+    assert_eq!(fixture.selected().as_deref(), Some("Settings"));
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::OpenSettings)
+    );
+
+    fixture.settings = SettingsOffer::Open;
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: Settings -> Switch to tab"]
+    );
+    fixture.search("zzz");
+    assert_eq!(fixture.labeled_rows(), Vec::<String>::new());
+    fixture.search("");
+    fixture.settings = SettingsOffer::Unavailable;
+    assert!(
+        fixture
+            .labeled_rows()
+            .iter()
+            .all(|row| !row.starts_with("Commands: Settings"))
+    );
+}
+
+#[test]
+fn the_appearance_row_toggles_the_appearance_panel() {
+    let mut fixture = Fixture::new();
+    fixture.search("appear");
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: Appearance -> Show appearance"]
+    );
+    assert_eq!(fixture.view().rows[0].title.positions, [0, 1, 2, 3, 4, 5]);
+    assert_eq!(fixture.selected().as_deref(), Some("Appearance"));
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::ToggleAppearance)
+    );
+
+    fixture.appearance = AppearanceOffer::Open;
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: Appearance -> Hide appearance"]
+    );
+}
+
+#[test]
+fn the_upload_row_precedes_settings_and_picks_files_or_says_why_it_cannot() {
+    let mut fixture = Fixture::new();
+    fixture.upload = UploadOffer::Available("Pastes their paths into notes".to_owned());
+    let rows = fixture.labeled_rows();
+    assert_eq!(
+        rows[rows.len() - 3..],
+        [
+            "Commands: Upload files… -> Choose files",
+            "Commands: Settings -> Open settings",
+            "Commands: Appearance -> Show appearance",
+        ]
+    );
+
+    fixture.search("upl");
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: Upload files… -> Choose files"]
+    );
+    let view = fixture.view();
+    assert_eq!(view.rows[0].title.positions, [0, 1, 2]);
+    assert_eq!(view.rows[0].detail.text, "Pastes their paths into notes");
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::PickUploads)
+    );
+
+    fixture.search("files…");
+    assert_eq!(
+        fixture.view().rows[0].title.positions,
+        [7, 8, 9, 10, 11, 12]
+    );
+
+    let reason = "notes is stopped. Reopen it, then drop the files again.";
+    fixture.upload = UploadOffer::Refused(reason.to_owned());
+    fixture.search("upload");
+    assert_eq!(
+        fixture.labeled_rows(),
+        ["Commands: Upload files… -> Unavailable"]
+    );
+    assert!(fixture.view().rows[0].dimmed);
+    assert_eq!(fixture.command(PaletteCommand::Activate), None);
+    assert_eq!(
+        fixture.view().notice,
+        Some(Notice::Failure(reason.to_owned()))
+    );
+
+    fixture.upload = UploadOffer::Unavailable;
+    assert_eq!(fixture.labeled_rows(), Vec::<String>::new());
 }
 
 #[test]
@@ -489,6 +631,24 @@ fn profiles_switch_and_open_their_project_editor() {
         PaletteRequestKind::LoadProfileProjects(ProfileId::try_new(1).unwrap())
     );
     assert_eq!(fixture.view().empty.as_deref(), Some("Loading projects…"));
+}
+
+#[test]
+fn refreshing_says_the_hosts_were_asked() {
+    let mut fixture = Fixture::new();
+    assert_eq!(
+        fixture.command(PaletteCommand::Refresh),
+        Some(PaletteEffect::Refresh)
+    );
+    assert!(matches!(fixture.view().notice, Some(Notice::Hint(_))));
+}
+
+#[test]
+fn the_profiles_page_opens_on_the_profile_in_use() {
+    let mut fixture = Fixture::new();
+    fixture.profile_id = ProfileId::try_new(2).unwrap();
+    fixture.command(PaletteCommand::NextPage);
+    assert_eq!(fixture.selected().as_deref(), Some("Phone"));
 }
 
 #[test]

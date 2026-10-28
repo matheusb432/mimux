@@ -1,5 +1,5 @@
 //! The Sessions page's rows: the catalog's sessions ranked against the search, each naming its
-//! host and what Enter does.
+//! host and what Enter does, then the Upload files, Settings, and Appearance rows.
 
 use std::collections::HashMap;
 
@@ -12,9 +12,15 @@ use mimux_models::{
 };
 
 use super::{
-    Highlighted, HostChip, KillConfirmation, PageRows, PaletteContext, PaletteRow, PaletteSection,
-    RowAction, RowIcon, RowKey, TabContext,
+    AppearanceOffer, Highlighted, HostChip, KillConfirmation, PageRows, PaletteContext, PaletteRow,
+    PaletteSection, RowAction, RowIcon, RowKey, SettingsOffer, TabContext, UploadOffer,
 };
+use crate::window_shell::tabs::{SETTINGS_SUMMARY, SETTINGS_TITLE};
+
+/// The Appearance row's title, which a search for appearance finds.
+const APPEARANCE_TITLE: &str = "Appearance";
+/// What the Appearance panel the Appearance row shows edits.
+const APPEARANCE_SUMMARY: &str = "Font, theme, shaders, and tab titles beside the terminal";
 
 /// Existing sessions, then sessions Enter would start, each in search order.
 pub(super) fn session_rows(
@@ -50,6 +56,128 @@ pub(super) fn session_rows(
     }
 }
 
+/// The Upload files row's title.
+const UPLOAD_TITLE: &str = "Upload files…";
+
+/// The row that picks files to upload for the tab behind the palette, which follows `sessions`
+/// as the Settings row does.
+pub(super) fn upload_row(
+    offer: &UploadOffer,
+    query: &str,
+    sessions: &[PaletteRow],
+) -> Option<PaletteRow> {
+    let (detail, verb, action) = match offer {
+        UploadOffer::Unavailable => return None,
+        UploadOffer::Available(detail) => (detail, "Choose files", RowAction::PickUploads),
+        UploadOffer::Refused(reason) => (
+            reason,
+            "Unavailable",
+            RowAction::UploadRefused(reason.clone()),
+        ),
+    };
+    Some(PaletteRow {
+        key: RowKey::Upload,
+        section: PaletteSection::Commands,
+        icon: RowIcon::Upload,
+        title: command_title(UPLOAD_TITLE, query, sessions)?,
+        program: None,
+        detail: Highlighted::plain(detail.clone()),
+        host: None,
+        verb: verb.to_owned(),
+        dimmed: matches!(offer, UploadOffer::Refused(_)),
+        tab: None,
+        action,
+        project: None,
+        killable: false,
+        offer_hosts: Vec::new(),
+    })
+}
+
+/// The row that opens the Settings tab. It follows `sessions` while the search is empty, so an
+/// empty page still explains why it lists nothing, and once the search matches its title.
+pub(super) fn settings_row(
+    offer: SettingsOffer,
+    query: &str,
+    sessions: &[PaletteRow],
+) -> Option<PaletteRow> {
+    let verb = match offer {
+        SettingsOffer::Unavailable => return None,
+        SettingsOffer::Closed => "Open settings",
+        SettingsOffer::Open => "Switch to tab",
+    };
+    Some(command_row(
+        RowKey::Settings,
+        RowIcon::Settings,
+        command_title(SETTINGS_TITLE, query, sessions)?,
+        SETTINGS_SUMMARY,
+        verb,
+        RowAction::OpenSettings,
+    ))
+}
+
+/// The row that shows or hides the Appearance panel, which follows `sessions` as the Settings row
+/// does.
+pub(super) fn appearance_row(
+    offer: AppearanceOffer,
+    query: &str,
+    sessions: &[PaletteRow],
+) -> Option<PaletteRow> {
+    let verb = match offer {
+        AppearanceOffer::Closed => "Show appearance",
+        AppearanceOffer::Open => "Hide appearance",
+    };
+    Some(command_row(
+        RowKey::Appearance,
+        RowIcon::Appearance,
+        command_title(APPEARANCE_TITLE, query, sessions)?,
+        APPEARANCE_SUMMARY,
+        verb,
+        RowAction::ToggleAppearance,
+    ))
+}
+
+fn command_row(
+    key: RowKey,
+    icon: RowIcon,
+    title: Highlighted,
+    detail: &str,
+    verb: &str,
+    action: RowAction,
+) -> PaletteRow {
+    PaletteRow {
+        key,
+        section: PaletteSection::Commands,
+        icon,
+        title,
+        program: None,
+        detail: Highlighted::plain(detail.to_owned()),
+        host: None,
+        verb: verb.to_owned(),
+        dimmed: false,
+        tab: None,
+        action,
+        project: None,
+        killable: false,
+        offer_hosts: Vec::new(),
+    }
+}
+
+/// A command row's title while it shows: after `sessions` while the search is empty, and once
+/// the search appears in the title, with the matched characters marked.
+fn command_title(title: &str, query: &str, sessions: &[PaletteRow]) -> Option<Highlighted> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (!sessions.is_empty()).then(|| Highlighted::plain(title.to_owned()));
+    }
+    let lowercase = title.to_lowercase();
+    let start_bytes = lowercase.find(&query)?;
+    let start = lowercase[..start_bytes].chars().count();
+    Some(Highlighted {
+        text: title.to_owned(),
+        positions: (start..start + query.chars().count()).collect(),
+    })
+}
+
 /// How a session row stands, from its tab, its multiplexer, and its host.
 struct SessionState<'a> {
     tab: Option<&'a TabContext<'a>>,
@@ -79,20 +207,20 @@ fn session_row(
     };
     let starts_new = state.tab.is_none() && (entry.host_offer || state.starts);
     let project_name = entry.project_name.as_ref();
-    let (icon, title_prefix, detail) = if starts_new {
+    let (title_prefix, detail) = if starts_new {
         let detail = match session.host() {
             Some(host) if entry.host_offer => format!("New session on {host} in "),
             _ => "New session in ".to_owned(),
         };
-        (RowIcon::New, "New ", detail)
+        ("New ", detail)
     } else {
-        let (icon, detail) = match (state.tab, state.offline) {
-            (Some(tab), _) if tab.stopped => (RowIcon::Tab, "Stopped tab · "),
-            (Some(_), _) => (RowIcon::Tab, "Open tab · "),
-            (None, Some(_)) => (RowIcon::Running, "Last seen running · "),
-            (None, None) => (RowIcon::Running, "Running, not open · "),
+        let detail = match (state.tab, state.offline) {
+            (Some(tab), _) if tab.stopped => "Stopped tab · ",
+            (Some(_), _) => "Open tab · ",
+            (None, Some(_)) => "Last seen running · ",
+            (None, None) => "Running, not open · ",
         };
-        (icon, "", detail.to_owned())
+        ("", detail.to_owned())
     };
     let detail_offset = detail.chars().count();
     let mut detail = Highlighted {
@@ -110,7 +238,10 @@ fn session_row(
         } else {
             PaletteSection::Sessions
         },
-        icon,
+        icon: RowIcon::Project {
+            icon: entry.appearance.icon().clone(),
+            color: entry.appearance.color(),
+        },
         title: Highlighted {
             text: format!("{title_prefix}{}", session.name()),
             positions: shift(&matched.session_positions, title_offset),
@@ -128,7 +259,6 @@ fn session_row(
                 cycles: matched.offer_rows.len() > 1,
             },
         }),
-        color: Some(entry.color),
         verb: verb(entry, &state),
         dimmed: !state.in_profile,
         action: action(entry, &state),

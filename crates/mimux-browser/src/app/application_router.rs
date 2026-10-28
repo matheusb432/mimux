@@ -22,6 +22,7 @@ use super::{
 use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
     views::{
+        agents::agents_view::AgentsView,
         profiles::profile_settings_view::{ProfileSettingsView, profile_detail::ProfileDetailView},
         projects::project_settings_view::{
             ProjectSettingsView, project_create_view::ProjectCreateView,
@@ -54,6 +55,7 @@ use crate::{
 pub(super) enum AppRoute {
     TerminalPicker,
     OtherSessions,
+    Agents,
     TerminalSession,
     Files,
     ApplicationSettings,
@@ -81,6 +83,7 @@ impl AppRoute {
         match self {
             Self::TerminalPicker => "/",
             Self::OtherSessions => "/sessions",
+            Self::Agents => "/agents",
             Self::TerminalSession => "/terminal",
             Self::Files => "/files",
             Self::ApplicationSettings => "/settings",
@@ -159,6 +162,7 @@ pub(super) fn AppRoutes() -> impl IntoView {
             <ParentRoute path=StaticSegment(AppRoute::TerminalPicker) view=AppLayout>
                 <Route path=() view=TerminalPickerView />
                 <Route path=StaticSegment(AppRoute::OtherSessions) view=OtherSessionsView />
+                <Route path=StaticSegment(AppRoute::Agents) view=AgentsView />
                 <Route path=StaticSegment(AppRoute::Files) view=FilesRouteView />
                 <Route
                     path=(

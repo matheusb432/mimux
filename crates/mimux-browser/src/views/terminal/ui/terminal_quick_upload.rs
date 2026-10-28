@@ -1,12 +1,10 @@
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::UploadDirectoryPath;
+use mimux_models::{UploadDirectoryPath, terminal::shell_escaped_path};
 
 use super::super::{
-    profile_terminal_tabs::ProfileTerminalTabsContext,
-    terminal_model::terminal_pasted_path::shell_escaped_path,
-    terminal_state::TerminalSessionsContext,
+    profile_terminal_tabs::ProfileTerminalTabsContext, terminal_state::TerminalSessionsContext,
 };
 use crate::{
     shared::{clipboard, toast::toast_context::ToastContext},

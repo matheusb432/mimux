@@ -1,8 +1,5 @@
-use mimux_models::connections::ConfiguredServerPort;
-#[cfg(target_os = "linux")]
-pub(crate) mod desktop_client;
-
 use mimux_client::MimuxClient;
+use mimux_models::connections::ConfiguredServerPort;
 
 use crate::error::Error;
 

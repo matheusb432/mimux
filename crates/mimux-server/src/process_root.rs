@@ -254,6 +254,8 @@ async fn serve(
         crate::remote_hosts::configured_hosts(arguments.hermetic),
         mimux_infra::ssh::SshRemoteHosts::new(home),
     );
+    let agents_tmux = state.terminal_activity_client.clone();
+    let state = state.with_agents(agents_tmux, mimux_infra::pwf::PwfTasks::default());
     let address = SocketAddr::new(arguments.interface, port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -356,26 +358,31 @@ async fn serve_application(
     grpc_health: crate::grpc::GrpcHealth,
 ) -> anyhow::Result<()> {
     let activity_cancellation = tokio_util::sync::CancellationToken::new();
-    let remote_hosts_worker = tokio::spawn(state.remote_hosts.clone().run(
-        state.database.clone(),
-        state.committed_changes.clone(),
-        activity_cancellation.clone(),
-    ));
+    let remote_activity = crate::terminal_activity::RemoteActivitySources {
+        listings: state.remote_hosts.subscribe(),
+        clients: {
+            let remote_hosts = state.remote_hosts.client.clone();
+            move |host| remote_hosts.tmux_activity(host)
+        },
+    };
+    let remote_hosts_worker = tokio::spawn(
+        state
+            .remote_hosts
+            .clone()
+            .run(activity_cancellation.clone()),
+    );
+    let agents_worker = tokio::spawn(state.agents.clone().run(activity_cancellation.clone()));
     let activity_worker = match (state.terminal_activity, state.terminal_activity_client) {
         (Some(monitor), Some(client)) => {
             let push = crate::terminal_activity::AttentionPushDispatch {
-                database: state.database.clone(),
+                database: state.database,
                 gateway: state.push,
                 committed_changes: state.committed_changes.subscribe(),
             };
-            let ended_tabs = crate::terminal_activity::EndedTabCleanup {
-                database: state.database,
-                committed_changes: state.committed_changes,
-            };
             Some(tokio::spawn(monitor.run(
                 client,
+                remote_activity,
                 push,
-                ended_tabs,
                 activity_cancellation.clone(),
             )))
         }
@@ -396,6 +403,7 @@ async fn serve_application(
     remote_hosts_worker
         .await
         .context("joining remote host listings")?;
+    agents_worker.await.context("joining agent monitor")?;
     result
 }
 

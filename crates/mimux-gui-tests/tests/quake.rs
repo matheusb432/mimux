@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 //! Drives the quake task and a window shell that keeps its own sessions against a real server, as
-//! the quake window's chip and list do; see [`Fixture`] for the profiles, projects, and sessions.
+//! the quake window's tab row and list do; see [`Fixture`] for the profiles, projects, and
+//! sessions.
 
 use mimux_gui::{
     quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListEffect},
@@ -43,7 +44,6 @@ fn activate_row(shell: &mut WindowShell, list: &mut QuakeList, title: &str) {
     list_command(shell, list, QuakeListCommand::Toggle);
     let index = list
         .view(&QuakeContext::from_shell(shell))
-        .list
         .unwrap()
         .rows
         .iter()
@@ -75,13 +75,15 @@ async fn an_empty_quake_starts_a_scratch_session_and_leaves_profile_tabs_alone()
         "{}",
         fixture.tmux_calls()
     );
-    let chip = QuakeList::default()
-        .view(&QuakeContext::from_shell(shell))
-        .chip
-        .unwrap();
+    let row: Vec<_> = shell
+        .tab_row()
+        .into_iter()
+        .map(|entry| (entry.label.primary, entry.selected))
+        .collect();
+    assert_eq!(row, [("quake".to_owned(), true)]);
     assert_eq!(
-        (chip.session.as_str(), chip.position, chip.count),
-        ("quake", 1, 1)
+        QuakeList::default().view(&QuakeContext::from_shell(shell)),
+        None
     );
     assert_eq!(work_saved(&mut fixture).await, ["beta", "alpha"]);
 }
@@ -172,9 +174,8 @@ async fn an_ended_session_leaves_the_quake_whose_list_then_stays_open() {
             quake_keys(shell).is_empty() && shell.retired()
         })
         .await;
-    let view = QuakeList::default().view(&QuakeContext::from_shell(&fixture.window.shell));
-    assert_eq!(view.chip, None);
-    assert!(view.list.unwrap().pinned);
+    let list = QuakeList::default().view(&QuakeContext::from_shell(&fixture.window.shell));
+    assert!(list.unwrap().pinned);
 
     // The stub keeps `quake` running after its attachment ended, so the new session takes the
     // next name.

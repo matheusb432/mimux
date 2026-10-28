@@ -1,12 +1,15 @@
 //! What a window's task follows on the server, over one streaming connection: the selected
-//! profile's saved tabs when it follows them, the activity of this machine's sessions it shows,
-//! the tab title setting, and remote host listings.
+//! profile's saved tabs when it follows them, the activity of the sessions it shows on every host,
+//! the tab title setting, remote host listings, and every agent when it shows them.
 //!
 //! A profile change reopens only the saved-tab stream. Any failure ends the connection; the
-//! desktop learns it is disconnected, and a new connection opens after a bounded backoff and
-//! starts every stream with a fresh snapshot.
+//! desktop learns it is disconnected, the server's [`ServerLink`] reports the loss and when the
+//! next attempt starts, and a new connection opens after a bounded backoff, or at once when the
+//! window asks, and starts every stream with a fresh snapshot.
+//!
+//! [`ServerLink`]: crate::server_link::ServerLink
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use bytes::Bytes;
@@ -15,6 +18,7 @@ use mimux_application::ghostty::{DesktopEvent, DesktopSubscription, require_tmux
 use mimux_client::streaming::{ClientStream, StreamConnection};
 use mimux_models::{
     ProfileTerminalTabs, RemoteHostSessions,
+    agents::AgentsSnapshot,
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
 };
 use mimux_wire::{
@@ -30,10 +34,13 @@ const RECONNECT_DELAY_MIN: Duration = Duration::from_millis(500);
 const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(5);
 /// Bounds one subscription frame; a server that stops reading for this long counts as lost.
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+/// The desktop's message while it is disconnected; the server link carries the cause.
+const RECONNECTING_MESSAGE: &str = "Reconnecting…";
 
 pub(crate) enum ServerUpdate {
     Desktop(DesktopEvent),
     Activity(TerminalActivitySnapshot),
+    Agents(AgentsSnapshot),
 }
 
 /// What the task asks to follow; a change reaches the open connection's streams. Without a
@@ -41,6 +48,8 @@ pub(crate) enum ServerUpdate {
 pub(crate) struct Interests {
     pub subscription: Option<watch::Receiver<DesktopSubscription>>,
     pub activity: watch::Receiver<TerminalActivitySubscriptions>,
+    /// Whether the window shows agents, as the session window's Agents panel does.
+    pub agents: bool,
 }
 
 /// Follows the server until the task drops the receiver of `updates`.
@@ -49,6 +58,8 @@ pub(crate) async fn follow_server_updates(
     mut interests: Interests,
     updates: mpsc::Sender<ServerUpdate>,
 ) {
+    let link = access.link().clone();
+    let mut retry_requests = link.retry_requests();
     let mut delay = RECONNECT_DELAY_MIN;
     loop {
         let connected = tokio::select! {
@@ -57,6 +68,7 @@ pub(crate) async fn follow_server_updates(
         };
         let result = match connected {
             Ok(connection) => {
+                link.reached();
                 let result =
                     follow_streams(&connection, &mut interests, &updates, &mut delay).await;
                 connection.close().await;
@@ -71,9 +83,13 @@ pub(crate) async fn follow_server_updates(
             .subscription
             .as_ref()
             .map_or(0, |subscription| subscription.borrow().generation);
+        // Retries asked for before the window learns of this loss went into the failed attempt.
+        retry_requests.borrow_and_update();
+        let retry_at = Instant::now() + delay;
+        link.lost(format!("{error:#}"), retry_at);
         let disconnected = DesktopEvent::Disconnected {
             generation,
-            message: format!("Reconnecting: {error:#}"),
+            message: RECONNECTING_MESSAGE.to_owned(),
         };
         if updates
             .send(ServerUpdate::Desktop(disconnected))
@@ -84,9 +100,14 @@ pub(crate) async fn follow_server_updates(
         }
         tokio::select! {
             () = updates.closed() => return,
-            () = tokio::time::sleep(delay) => {}
+            () = tokio::time::sleep_until(retry_at.into()) => {
+                delay = (delay * 2).min(RECONNECT_DELAY_MAX);
+            }
+            Ok(()) = retry_requests.changed() => {
+                delay = RECONNECT_DELAY_MIN;
+                link.lost(format!("{error:#}"), Instant::now());
+            }
         }
-        delay = (delay * 2).min(RECONNECT_DELAY_MAX);
     }
 }
 
@@ -125,6 +146,7 @@ async fn follow_streams(
         Some(selected) => Some(open_profile_tabs(connection, selected).await?),
         None => None,
     };
+    let mut agents = open_agents(connection, interests.agents).await?;
     loop {
         let update = tokio::select! {
             () = updates.closed() => return Ok(()),
@@ -169,6 +191,14 @@ async fn follow_streams(
                     mimux_wire::decode_terminal_tab_title_mode(settings.terminal_tab_title_mode)?,
                 ))
             }
+            Some(message) = agents_message(agents.as_mut()) => {
+                // A server without agents closes the stream; the other streams still follow it.
+                let Some(snapshot) = message? else {
+                    agents = None;
+                    continue;
+                };
+                ServerUpdate::Agents(AgentsSnapshot::try_from(snapshot)?)
+            }
             message = remote_hosts.message::<pb::WatchRemoteHostsResponse>() => {
                 let hosts = message?
                     .context("the remote host stream closed")?
@@ -212,6 +242,33 @@ async fn profile_tabs_message(
     }
 }
 
+/// Opens the agent stream when the window shows agents.
+async fn open_agents(
+    connection: &StreamConnection,
+    wanted: bool,
+) -> anyhow::Result<Option<ClientStream>> {
+    if !wanted {
+        return Ok(None);
+    }
+    let request = pb::stream_open::Request::Agents(pb::WatchAgentsRequest { local_only: false });
+    Ok(Some(connection.open(request).await?))
+}
+
+/// Reads the next agent snapshot; never resolves without an agent stream.
+async fn agents_message(
+    agents: Option<&mut ClientStream>,
+) -> Option<anyhow::Result<Option<pb::WatchAgentsResponse>>> {
+    match agents {
+        Some(agents) => Some(
+            agents
+                .message::<pb::WatchAgentsResponse>()
+                .await
+                .map_err(anyhow::Error::from),
+        ),
+        None => std::future::pending().await,
+    }
+}
+
 async fn open_profile_tabs(
     connection: &StreamConnection,
     subscription: DesktopSubscription,
@@ -238,4 +295,78 @@ async fn send_frame(stream: &mut ClientStream, frame: Bytes) -> anyhow::Result<(
         .await
         .context("the server stopped reading subscription changes")??;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use mimux_models::connections::ConnectionCredential;
+
+    use super::*;
+    use crate::server_link::ServerReach;
+
+    /// Bounds each wait for the follower, whose first retries come within a few seconds.
+    const WAIT_MAX: Duration = Duration::from_secs(10);
+
+    /// A loopback port nothing listens on, so every connection is refused at once.
+    fn refused_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap()
+            .port()
+    }
+
+    /// The cause and retry time of the next loss the link reports.
+    async fn next_loss(reach: &mut watch::Receiver<ServerReach>) -> Option<(String, Instant)> {
+        tokio::time::timeout(WAIT_MAX, reach.changed())
+            .await
+            .ok()?
+            .ok()?;
+        match reach.borrow_and_update().clone() {
+            ServerReach::Lost { cause, retry_at } => Some((cause, retry_at)),
+            ServerReach::Reached => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_server_reports_each_next_attempt_and_retries_at_once_on_request() {
+        let access =
+            ServerAccess::loopback(refused_port(), &ConnectionCredential::from_bytes([7; 32]))
+                .unwrap();
+        let link = access.link().clone();
+        let mut reach = link.reach();
+        let (_activity, activity) = watch::channel(TerminalActivitySubscriptions::default());
+        let (updates, mut received) = mpsc::channel(16);
+        let follower = tokio::spawn(follow_server_updates(
+            access,
+            Interests {
+                subscription: None,
+                activity,
+                agents: false,
+            },
+            updates,
+        ));
+
+        let (cause, first_retry) = next_loss(&mut reach).await.unwrap();
+        assert!(cause.contains("transport error"), "{cause}");
+        assert!(first_retry.saturating_duration_since(Instant::now()) <= RECONNECT_DELAY_MIN);
+        assert!(matches!(
+            received.recv().await,
+            Some(ServerUpdate::Desktop(DesktopEvent::Disconnected { message, .. }))
+                if message == RECONNECTING_MESSAGE
+        ));
+
+        // The second attempt waits twice as long; a request cuts that wait short.
+        let (_, second_retry) = next_loss(&mut reach).await.unwrap();
+        link.retry_now();
+        let (_, third_retry) = next_loss(&mut reach).await.unwrap();
+        assert!(third_retry < second_retry);
+
+        drop(received);
+        tokio::time::timeout(WAIT_MAX, follower)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

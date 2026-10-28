@@ -1,6 +1,6 @@
 //! Which attachment ends keep a tab terminal reattaching, and how long it waits between attempts.
 
-use std::time::Duration;
+use std::{process::ExitStatus, time::Duration};
 
 use mimux_models::HostSession;
 use mimux_wire::terminal::TerminalRejection;
@@ -30,13 +30,15 @@ pub(super) enum AttachmentEnd<Cause> {
     TerminalStopped,
 }
 
-/// Why a tab terminal stops reattaching.
+/// Why a tab terminal stops reattaching, or a local program's terminal stops.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Finish {
     SessionEnded,
     Rejected(TerminalRejection),
     Closed,
     TerminalStopped,
+    /// The local program exited with a failure status or a signal ended it.
+    ProgramFailed(ExitStatus),
 }
 
 #[derive(Debug, Eq, PartialEq)]

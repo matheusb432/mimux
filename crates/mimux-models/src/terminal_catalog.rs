@@ -1,8 +1,8 @@
 //! Renderer-independent terminal choices projected from server-owned state.
 
 use crate::{
-    HostSession, Profile, ProfileId, ProfileTerminalTab, Project, ProjectColor, ProjectId,
-    ProjectName, ProjectSessionIndex, RemoteHostSessions, SessionName,
+    HostSession, Profile, ProfileId, ProfileTerminalTab, Project, ProjectAppearance, ProjectId,
+    ProjectName, ProjectSessionIndex, RemoteHost, RemoteHostSessions, SessionName,
 };
 
 pub mod search;
@@ -21,7 +21,7 @@ pub struct TerminalCatalogSession {
     pub project: ProjectId,
     pub project_name: ProjectName,
     pub session: HostSession,
-    pub color: ProjectColor,
+    pub appearance: ProjectAppearance,
     /// Present in the host's last successful listing, which may precede an outage.
     pub live: bool,
     pub in_profile: bool,
@@ -29,8 +29,9 @@ pub struct TerminalCatalogSession {
 }
 
 impl TerminalCatalog {
-    /// Keeps profile project order, then active projects outside it. Each project shows local
-    /// sessions, remote sessions and saved tabs, then each remote host's creation offer.
+    /// Keeps profile project order, then active projects outside it. Each project shows its
+    /// sessions and saved tabs on this machine, then on each remote host, then each remote host's
+    /// creation offer.
     #[must_use]
     pub fn from_sources(
         profile_id: ProfileId,
@@ -100,12 +101,12 @@ fn project_rows(
         project: project.id().clone(),
         project_name: project.display_name().clone(),
         session,
-        color: project.appearance().color(),
+        appearance: project.appearance().clone(),
         live,
         in_profile,
         host_offer,
     };
-    let mut rows = project_session_rows(project, canonical_names, live)
+    let mut rows = project_session_rows(project, canonical_names, live, saved_tabs)
         .into_iter()
         .map(|name| {
             let live = live.contains(&name);
@@ -114,7 +115,13 @@ fn project_rows(
         .collect::<Vec<_>>();
     let mut offers = Vec::with_capacity(remote_hosts.len());
     for host in remote_hosts {
-        let names = remote_session_rows(project, canonical_names, host, saved_tabs);
+        let names = shown_sessions(
+            project,
+            canonical_names,
+            Some(&host.host),
+            host.listing.sessions_last_known(),
+            saved_tabs,
+        );
         if let Some(offer) = remote_session_offer(project, canonical_names, &names) {
             offers.push(row(
                 HostSession::remote(host.host.clone(), offer),
@@ -135,39 +142,44 @@ fn project_rows(
     rows
 }
 
-/// Lists the canonical session followed, in index order, by the running indexed sessions and
-/// the lowest free index, which the picker can start.
+/// Lists the canonical session followed, in index order, by the project's other sessions running
+/// or saved as tabs on this machine and the lowest index neither uses, which the picker can start.
 fn project_session_rows(
     project: &Project,
     canonical_names: &[SessionName],
     live: &[SessionName],
-) -> Vec<SessionName> {
-    let base = project.mux_session_name();
-    let mut indexed = owned_sessions(project, canonical_names, live)
-        .filter(|(index, _)| !index.is_canonical())
-        .collect::<Vec<_>>();
-    if let Some(free) = base.first_free_session_index(live.iter().chain(canonical_names)) {
-        indexed.push((free, base.session_name(free)));
-    }
-    indexed.sort_by_key(|(index, _)| *index);
-    std::iter::once(SessionName::from(base.clone()))
-        .chain(indexed.into_iter().map(|(_, session)| session))
-        .collect()
-}
-
-/// Lists, in index order, the project's sessions running on the host and its remote tabs there.
-fn remote_session_rows(
-    project: &Project,
-    canonical_names: &[SessionName],
-    host: &RemoteHostSessions,
     saved_tabs: &[ProfileTerminalTab],
 ) -> Vec<SessionName> {
     let base = project.mux_session_name();
-    let mut rows = owned_sessions(project, canonical_names, host.listing.sessions_last_known())
+    let canonical = SessionName::from(base.clone());
+    let mut rows = shown_sessions(project, canonical_names, None, live, saved_tabs);
+    rows.retain(|session| *session != canonical);
+    if let Some(free) = base.first_free_session_index(rows.iter().chain(canonical_names)) {
+        let position = rows.partition_point(|session| {
+            base.session_index(session)
+                .is_some_and(|index| index < free)
+        });
+        rows.insert(position, base.session_name(free));
+    }
+    rows.insert(0, canonical);
+    rows
+}
+
+/// The project's sessions in `running` and its saved tabs on `host`, or on this machine without
+/// one, in index order, followed by tabs outside the project's session grammar.
+fn shown_sessions(
+    project: &Project,
+    canonical_names: &[SessionName],
+    host: Option<&RemoteHost>,
+    running: &[SessionName],
+    saved_tabs: &[ProfileTerminalTab],
+) -> Vec<SessionName> {
+    let base = project.mux_session_name();
+    let mut rows = owned_sessions(project, canonical_names, running)
         .map(|(index, session)| (Some(index), session))
         .collect::<Vec<_>>();
     for tab in saved_tabs {
-        if tab.session().host() == Some(&host.host)
+        if tab.session().host() == host
             && tab.project_id() == project.id()
             && !rows
                 .iter()

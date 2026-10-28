@@ -1,0 +1,220 @@
+use mimux_models::{
+    RemoteHost,
+    agents::{
+        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentConversationId, AgentInputTarget,
+    },
+};
+use thiserror::Error;
+
+use crate::ports::{AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient};
+
+#[derive(Debug)]
+pub struct AnswerAgent {
+    /// A configured host running the agent, absent for this machine.
+    pub host: Option<RemoteHost>,
+    pub conversation: AgentConversationId,
+    pub revision: AgentActivityRevision,
+    pub answer: AgentAnswer,
+}
+
+#[derive(Debug, Error)]
+pub enum AnswerAgentError {
+    #[error("{0} is not a configured remote host")]
+    UnknownHost(RemoteHost),
+    #[error("the agent is not running")]
+    NotFound,
+    #[error("{0}")]
+    Refused(String),
+    #[error("{0}")]
+    Unreachable(String),
+    #[error("typing the answer failed")]
+    Failed(#[source] anyhow::Error),
+}
+
+/// This machine's agents, as far as answering them needs.
+pub trait AgentAnswerLedger: Send + Sync + 'static {
+    /// The input that gives `answer` to the agent, if it still shows the activity `revision`
+    /// names and the answer fits it.
+    fn answer_input(
+        &self,
+        conversation: &AgentConversationId,
+        revision: AgentActivityRevision,
+        answer: AgentAnswer,
+    ) -> Result<AgentInputTarget, AgentAnswerError>;
+
+    /// Records an answer the agent's terminal took, unless the agent moved on meanwhile.
+    fn record_answer(
+        &self,
+        conversation: &AgentConversationId,
+        revision: AgentActivityRevision,
+        answer: AgentAnswer,
+    );
+}
+
+/// Answers an agent on this machine by typing into its terminal, or on another host through
+/// that host's Mimux. The caller admits one answer at a time, so two answers cannot both take
+/// one revision.
+#[cqrsy::command]
+pub async fn execute(
+    command: AnswerAgent,
+    configured_hosts: &[RemoteHost],
+    ledger: &impl AgentAnswerLedger,
+    input: &impl AgentInputClient,
+    remote: &impl RemoteAgentClient,
+) -> Result<(), AnswerAgentError> {
+    let AnswerAgent {
+        host,
+        conversation,
+        revision,
+        answer,
+    } = command;
+    if let Some(host) = host {
+        if !configured_hosts.contains(&host) {
+            return Err(AnswerAgentError::UnknownHost(host));
+        }
+        return remote
+            .answer_agent(&host, &conversation, revision, answer)
+            .await
+            .map_err(|error| match error {
+                RemoteAgentAnswerError::NotFound(_) => AnswerAgentError::NotFound,
+                RemoteAgentAnswerError::Conflict(reason) => AnswerAgentError::Refused(reason),
+                RemoteAgentAnswerError::Unreachable(reason) => {
+                    AnswerAgentError::Unreachable(reason)
+                }
+                RemoteAgentAnswerError::Failed(error) => AnswerAgentError::Failed(error),
+            });
+    }
+    let target = ledger
+        .answer_input(&conversation, revision, answer)
+        .map_err(|error| match error {
+            AgentAnswerError::UnknownAgent => AnswerAgentError::NotFound,
+            AgentAnswerError::Stale | AgentAnswerError::Mismatched => {
+                AnswerAgentError::Refused(error.to_string())
+            }
+        })?;
+    input
+        .send_agent_input(target.pane, target.input)
+        .await
+        .map_err(AnswerAgentError::Failed)?;
+    ledger.record_answer(&conversation, revision, answer);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use mimux_models::{agents::AgentInput, terminal_activity::TerminalPaneId};
+
+    use super::*;
+    use crate::agents::answer_agent;
+
+    #[derive(Default)]
+    struct Fakes {
+        typed: Mutex<Vec<AgentInput>>,
+        recorded: Mutex<Vec<AgentActivityRevision>>,
+        relayed: Mutex<Vec<RemoteHost>>,
+        refusal: Option<AgentAnswerError>,
+    }
+
+    impl AgentAnswerLedger for Fakes {
+        fn answer_input(
+            &self,
+            _conversation: &AgentConversationId,
+            _revision: AgentActivityRevision,
+            _answer: AgentAnswer,
+        ) -> Result<AgentInputTarget, AgentAnswerError> {
+            match self.refusal {
+                Some(error) => Err(error),
+                None => Ok(AgentInputTarget {
+                    pane: TerminalPaneId::new(3),
+                    input: AgentInput::Digit(1),
+                }),
+            }
+        }
+
+        fn record_answer(
+            &self,
+            _conversation: &AgentConversationId,
+            revision: AgentActivityRevision,
+            _answer: AgentAnswer,
+        ) {
+            self.recorded.lock().unwrap().push(revision);
+        }
+    }
+
+    impl AgentInputClient for Fakes {
+        fn send_agent_input(
+            &self,
+            _pane: TerminalPaneId,
+            input: AgentInput,
+        ) -> impl Future<Output = anyhow::Result<()>> + Send {
+            self.typed.lock().unwrap().push(input);
+            std::future::ready(Ok(()))
+        }
+    }
+
+    impl RemoteAgentClient for Fakes {
+        fn answer_agent(
+            &self,
+            host: &RemoteHost,
+            _conversation: &AgentConversationId,
+            _revision: AgentActivityRevision,
+            _answer: AgentAnswer,
+        ) -> impl Future<Output = Result<(), RemoteAgentAnswerError>> + Send {
+            self.relayed.lock().unwrap().push(host.clone());
+            std::future::ready(Ok(()))
+        }
+    }
+
+    fn command(host: Option<&str>) -> AnswerAgent {
+        AnswerAgent {
+            host: host.map(|host| RemoteHost::try_new(host.to_owned()).unwrap()),
+            conversation: AgentConversationId::try_new("conversation".to_owned()).unwrap(),
+            revision: AgentActivityRevision::new(4),
+            answer: AgentAnswer::AllowOnce,
+        }
+    }
+
+    async fn answer(fakes: &Fakes, host: Option<&str>) -> Result<(), AnswerAgentError> {
+        let configured = [RemoteHost::try_new("gus".to_owned()).unwrap()];
+        answer_agent::execute(command(host), &configured, fakes, fakes, fakes).await
+    }
+
+    #[tokio::test]
+    async fn local_answers_type_their_input_and_record_the_revision() {
+        let fakes = Fakes::default();
+        answer(&fakes, None).await.unwrap();
+        assert_eq!(*fakes.typed.lock().unwrap(), [AgentInput::Digit(1)]);
+        assert_eq!(
+            *fakes.recorded.lock().unwrap(),
+            [AgentActivityRevision::new(4)]
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_answers_type_nothing() {
+        let fakes = Fakes {
+            refusal: Some(AgentAnswerError::Stale),
+            ..Fakes::default()
+        };
+        assert!(matches!(
+            answer(&fakes, None).await,
+            Err(AnswerAgentError::Refused(_))
+        ));
+        assert_eq!(*fakes.typed.lock().unwrap(), []);
+        assert_eq!(*fakes.recorded.lock().unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn other_hosts_answer_through_their_mimux_when_configured() {
+        let fakes = Fakes::default();
+        answer(&fakes, Some("gus")).await.unwrap();
+        assert_eq!(fakes.relayed.lock().unwrap().len(), 1);
+        assert!(matches!(
+            answer(&fakes, Some("elsewhere")).await,
+            Err(AnswerAgentError::UnknownHost(_))
+        ));
+        assert_eq!(*fakes.typed.lock().unwrap(), []);
+    }
+}

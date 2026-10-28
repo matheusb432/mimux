@@ -105,6 +105,8 @@ impl TerminalThread {
                 frame_pending = !self.publish_frame(engine)?;
             }
             let autoscroll_deadline = autoscroll_at.unwrap_or_else(far_future);
+            // A playing kitty animation's next frame needs a frame update to advance.
+            let image_frame_due = engine.image_frame_due().map(tokio::time::Instant::from_std);
             tokio::select! {
                 biased;
                 // Input first: a flood of output must not delay typing.
@@ -170,6 +172,10 @@ impl TerminalThread {
                     autoscroll_at = surface
                         .autoscrolling()
                         .then(|| autoscroll_deadline + SELECTION_AUTOSCROLL_INTERVAL);
+                    frame_pending = true;
+                }
+                () = tokio::time::sleep_until(image_frame_due.unwrap_or_else(far_future)),
+                    if image_frame_due.is_some() => {
                     frame_pending = true;
                 }
                 () = tokio::time::sleep(FRAME_RETRY_INTERVAL), if frame_pending => {}

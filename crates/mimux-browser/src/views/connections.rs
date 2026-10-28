@@ -6,6 +6,11 @@ use mimux_wire::pb::{self, ErrorDetail, ErrorReason};
 use crate::shared::grpc::{RequestError, report_request_error};
 
 pub(crate) mod authentication_gate;
+mod computer_choice;
+mod computer_failover;
+pub(crate) mod computer_launch;
+mod computer_monitor;
+pub(crate) mod computer_notice;
 mod computer_switcher;
 pub(crate) mod computers;
 mod connections_tour;

@@ -5,16 +5,14 @@
 
 use std::{collections::HashMap, mem, ops::Range};
 
-use mimux_models::host_path;
-use percent_encoding::percent_decode_str;
+use mimux_models::file_preview::{
+    markdown::{HeadingSlugs, MarkdownImageSource, MarkdownLink, footnote_anchor},
+    syntax_tokens::SyntaxTokens,
+};
 use pulldown_cmark::{CowStr, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd, html};
 use url::Url;
 
-use crate::views::files::syntax_tokens::SyntaxTokens;
-
-/// Larger files preview only as source, because their rendered DOM would be
-/// too heavy for a phone.
-pub(crate) const MARKDOWN_RENDERED_BYTES_MAX: usize = 512 * 1024;
+use crate::views::files::syntax_css::syntax_css_class;
 
 /// Names a heading or footnote that an in-document link can scroll to.
 pub(crate) const MARKDOWN_ANCHOR_ATTRIBUTE: &str = "data-markdown-anchor";
@@ -123,10 +121,17 @@ impl<'a> MarkdownRenderer<'a> {
                 dest_url,
                 title,
                 ..
-            }) => match LinkDestination::parse(link_type, &dest_url, self.document_path) {
-                Some(destination) => self.emit(Event::Html(destination.open_tag(&title).into())),
-                None => self.inert_link_open = true,
-            },
+            }) => {
+                let link = if link_type == LinkType::Email {
+                    MarkdownLink::email(&dest_url)
+                } else {
+                    MarkdownLink::parse(&dest_url, self.document_path)
+                };
+                match link {
+                    Some(link) => self.emit(Event::Html(link_open_tag(&link, &title).into())),
+                    None => self.inert_link_open = true,
+                }
+            }
             Event::End(TagEnd::Link) => {
                 if !mem::take(&mut self.inert_link_open) {
                     self.emit(event);
@@ -168,7 +173,7 @@ impl<'a> MarkdownRenderer<'a> {
             }
             Event::FootnoteReference(name) => {
                 let number = self.footnote_number(name.clone());
-                let link = LinkDestination::Anchor(footnote_anchor(&name)).open_tag("");
+                let link = link_open_tag(&MarkdownLink::Anchor(footnote_anchor(&name)), "");
                 self.emit(Event::Html(
                     format!("<sup class=\"markdown-footnote-reference\">{link}{number}</a></sup>")
                         .into(),
@@ -191,10 +196,10 @@ impl<'a> MarkdownRenderer<'a> {
     }
 
     fn image_source(&mut self, destination: &str) -> Option<ImageSource> {
-        if let Some(url) = absolute_url(destination, &IMAGE_SCHEMES) {
-            return Some(ImageSource::Web(url));
-        }
-        let path = resolve_relative_file(self.document_path, destination)?;
+        let path = match MarkdownImageSource::parse(destination, self.document_path)? {
+            MarkdownImageSource::Web(url) => return Some(ImageSource::Web(url)),
+            MarkdownImageSource::File(path) => path,
+        };
         if let Some(index) = self.images.iter().position(|existing| existing == &path) {
             return Some(ImageSource::File(index));
         }
@@ -290,82 +295,24 @@ impl<'a> ImageCapture<'a> {
     }
 }
 
-/// A link destination the preview can follow.
-#[derive(Debug, PartialEq, Eq)]
-enum LinkDestination {
-    /// Opens in a new browser tab.
-    Web(Url),
-    /// Scrolls to a heading or footnote in the same document.
-    Anchor(String),
-    File(String),
-}
-
-impl LinkDestination {
-    /// Returns `None` for destinations the preview cannot follow, such as
-    /// script URLs and root-relative browser URLs.
-    fn parse(link_type: LinkType, destination: &str, document_path: &str) -> Option<Self> {
-        if link_type == LinkType::Email {
-            return Url::parse(&format!("mailto:{destination}"))
-                .ok()
-                .map(Self::Web);
-        }
-        match destination.strip_prefix('#') {
-            Some("") => None,
-            Some(fragment) => Some(Self::Anchor(fragment.to_owned())),
-            None => absolute_url(destination, &LINK_SCHEMES)
-                .map(Self::Web)
-                .or_else(|| resolve_relative_file(document_path, destination).map(Self::File)),
+/// Opens the anchor element for `link`: web links open a new browser tab, and the pane follows
+/// the others itself.
+fn link_open_tag(link: &MarkdownLink, title: &str) -> String {
+    let title = optional_title_attribute(title);
+    match link {
+        MarkdownLink::Web(url) => format!(
+            "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"{title}>",
+            escaped(url.as_str())
+        ),
+        MarkdownLink::File(path) => format!(
+            "<a href=\"#\" {MARKDOWN_FILE_ATTRIBUTE}=\"{}\"{title}>",
+            escaped(path)
+        ),
+        MarkdownLink::Anchor(anchor) => {
+            let anchor = escaped(anchor);
+            format!("<a href=\"#{anchor}\" {MARKDOWN_TARGET_ATTRIBUTE}=\"{anchor}\"{title}>")
         }
     }
-
-    fn open_tag(&self, title: &str) -> String {
-        let title = optional_title_attribute(title);
-        match self {
-            Self::Web(url) => format!(
-                "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\"{title}>",
-                escaped(url.as_str())
-            ),
-            Self::File(path) => format!(
-                "<a href=\"#\" {MARKDOWN_FILE_ATTRIBUTE}=\"{}\"{title}>",
-                escaped(path)
-            ),
-            Self::Anchor(anchor) => {
-                let anchor = escaped(anchor);
-                format!("<a href=\"#{anchor}\" {MARKDOWN_TARGET_ATTRIBUTE}=\"{anchor}\"{title}>")
-            }
-        }
-    }
-}
-
-/// URL queries and fragments are not part of a filesystem name. Decode only
-/// the reference: the document path is already a literal filesystem path.
-fn resolve_relative_file(document_path: &str, destination: &str) -> Option<String> {
-    let path = destination.split(['?', '#']).next()?;
-    if path.is_empty() || path.split('/').next()?.contains(':') {
-        return None;
-    }
-    let path = percent_decode_str(path).decode_utf8().ok()?;
-    if path.starts_with('/') || path.contains(['\\', '\0']) {
-        return None;
-    }
-    let root = host_path::root(document_path)?;
-    let (directory, _) = document_path[root.len()..]
-        .rsplit_once('/')
-        .unwrap_or_default();
-    let mut segments: Vec<_> = directory
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect();
-    for segment in path.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                segments.pop();
-            }
-            _ => segments.push(segment),
-        }
-    }
-    Some(format!("{root}{}", segments.join("/")))
 }
 
 fn optional_title_attribute(title: &str) -> String {
@@ -374,21 +321,6 @@ fn optional_title_attribute(title: &str) -> String {
     } else {
         format!(" title=\"{}\"", escaped(title))
     }
-}
-
-fn footnote_anchor(name: &str) -> String {
-    format!("footnote-{name}")
-}
-
-const LINK_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
-const IMAGE_SCHEMES: [&str; 2] = ["http", "https"];
-
-/// Accepts only absolute URLs, since relative ones would resolve against the
-/// app rather than the file.
-fn absolute_url(destination: &str, schemes: &[&str]) -> Option<Url> {
-    Url::parse(destination)
-        .ok()
-        .filter(|url| schemes.contains(&url.scheme()))
 }
 
 /// Highlights code text when it is the exact source slice the tokens
@@ -404,7 +336,7 @@ fn code_html(source: &str, tokens: &SyntaxTokens, text: &str, byte_range: Range<
         match class {
             Some(class) => {
                 html.push_str("<span class=\"");
-                html.push_str(class.css_class());
+                html.push_str(syntax_css_class(class));
                 html.push_str("\">");
                 push_escaped(&mut html, &source[segment]);
                 html.push_str("</span>");
@@ -434,40 +366,6 @@ fn push_escaped(html: &mut String, text: &str) {
     }
 }
 
-/// Assigns GitHub-compatible heading anchors, numbering repeats.
-#[derive(Default)]
-struct HeadingSlugs {
-    occurrences: HashMap<String, usize>,
-}
-
-impl HeadingSlugs {
-    fn claim(&mut self, heading_text: &str) -> String {
-        let base = heading_slug(heading_text);
-        let mut slug = base.clone();
-        while self.occurrences.contains_key(&slug) {
-            let count = self.occurrences.entry(base.clone()).or_default();
-            *count += 1;
-            slug = format!("{base}-{count}");
-        }
-        self.occurrences.insert(slug.clone(), 0);
-        slug
-    }
-}
-
-/// Lowercases, keeps letters, digits, `-`, and `_`, and turns spaces into `-`.
-fn heading_slug(heading_text: &str) -> String {
-    heading_text
-        .to_lowercase()
-        .chars()
-        .filter_map(|character| match character {
-            ' ' => Some('-'),
-            '-' | '_' => Some(character),
-            _ if character.is_alphanumeric() => Some(character),
-            _ => None,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use mimux_wire::pb;
@@ -485,7 +383,7 @@ mod tests {
             token_byte_lengths: tokens.iter().map(|token| token.1).collect(),
             token_classes: tokens.iter().map(|token| i32::from(token.2)).collect(),
         };
-        let tokens = SyntaxTokens::decode(&highlight, source.as_bytes()).unwrap();
+        let tokens = mimux_wire::decode_syntax_highlight(&highlight, source.as_bytes()).unwrap();
         render_markdown_html(source, &tokens, "/docs/index.md").html
     }
 
@@ -497,58 +395,6 @@ mod tests {
         );
 
         assert_eq!(html, "<p>Press Ctrl</p>\n");
-    }
-
-    #[test]
-    fn local_references_resolve_url_paths_against_literal_document_directories() {
-        for (reference, expected) in [
-            ("./shot.png", "/docs/100% ready/shot.png"),
-            ("../guide.md#setup", "/docs/guide.md"),
-            (
-                "sub/../guide.md?download=1#setup",
-                "/docs/100% ready/guide.md",
-            ),
-            ("a%20b%23c%3Fd%25+é.png", "/docs/100% ready/a b#c?d%+é.png"),
-            ("../../../guide.md", "/guide.md"),
-        ] {
-            assert_eq!(
-                resolve_relative_file("/docs/100% ready/index.md", reference).as_deref(),
-                Some(expected),
-                "{reference}"
-            );
-        }
-        for (reference, expected) in [
-            ("shot.png", "C:/docs/shot.png"),
-            ("../../../guide.md", "C:/guide.md"),
-        ] {
-            assert_eq!(
-                resolve_relative_file("C:/docs/index.md", reference).as_deref(),
-                Some(expected),
-                "{reference}"
-            );
-        }
-        for reference in [
-            "",
-            "#heading",
-            "?query",
-            "/root.png",
-            "//host/a",
-            "https://x.dev/a",
-            "javascript:alert(1)",
-            "data:image/png;base64,AA==",
-            "file:///a",
-            "blob:abc",
-            "\\host\\a",
-            "%2Froot.png",
-            "a%00.png",
-            "%FF.png",
-        ] {
-            assert_eq!(
-                resolve_relative_file("/docs/index.md", reference),
-                None,
-                "{reference}"
-            );
-        }
     }
 
     #[test]

@@ -22,6 +22,11 @@ pub enum RemoteHostsConfigError {
     Syntax { path: PathBuf, detail: String },
     #[error("`remote.hosts` in `{}` {detail}", path.display())]
     Invalid { path: PathBuf, detail: String },
+    #[error(
+        "`ghostty.hosts` in `{}` moved to `remote.hosts`; move the list under a `[remote]` table",
+        path.display()
+    )]
+    MovedGhosttyHosts { path: PathBuf },
     #[error("the platform user configuration directory is unavailable; set MIMUX_CONFIG")]
     NoConfigDirectory,
 }
@@ -36,7 +41,9 @@ pub fn config_path(override_path: Option<OsString>) -> Result<PathBuf, RemoteHos
         .ok_or(RemoteHostsConfigError::NoConfigDirectory)
 }
 
-/// Reads the configured hosts in configuration order; a missing file or list names none.
+/// Reads the configured hosts in configuration order; a missing file or list names none. The
+/// list's former `ghostty.hosts` location is rejected rather than ignored, so hosts configured
+/// there cannot silently disappear.
 pub fn read(path: &Path) -> Result<Vec<RemoteHost>, RemoteHostsConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -54,6 +61,15 @@ pub fn read(path: &Path) -> Result<Vec<RemoteHost>, RemoteHostsConfigError> {
                 path: path.to_owned(),
                 detail: error.to_string(),
             })?;
+    if document
+        .get("ghostty")
+        .and_then(|ghostty| ghostty.get("hosts"))
+        .is_some()
+    {
+        return Err(RemoteHostsConfigError::MovedGhosttyHosts {
+            path: path.to_owned(),
+        });
+    }
     parse(&document).map_err(|detail| RemoteHostsConfigError::Invalid {
         path: path.to_owned(),
         detail,
@@ -106,6 +122,29 @@ mod tests {
         ] {
             assert!(hosts(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn hosts_left_in_their_former_ghostty_table_are_rejected_with_their_new_location() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        for text in [
+            "[ghostty]\nhosts = [\"notebook\"]\n",
+            "[ghostty]\nhosts = [\"notebook\"]\n\n[remote]\nhosts = [\"notebook\"]\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let error = read(&path).unwrap_err();
+            assert!(
+                matches!(error, RemoteHostsConfigError::MovedGhosttyHosts { .. }),
+                "{text}"
+            );
+            assert!(
+                error.to_string().contains("moved to `remote.hosts`"),
+                "{error}"
+            );
+        }
+        std::fs::write(&path, "[ghostty]\nbinary = \"ghostty\"\n").unwrap();
+        assert_eq!(read(&path).unwrap(), []);
     }
 
     #[test]

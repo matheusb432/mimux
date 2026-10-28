@@ -18,6 +18,17 @@ const INSPECTION_PANES_MAX: usize = 8192;
 // tmux titles an untitled pane with the host name, which names no program. The title comes last
 // because it may contain tabs.
 const INSPECTION_FORMAT: &str = "#{pane_id}\t#{session_name}\t#{&&:#{window_active},#{pane_active}}\t#{pane_current_command}\t#{?#{==:#{pane_title},#{host}},,#{pane_title}}";
+/// The tmux client arguments that list every pane for inspection. The caller runs them with
+/// `LC_ALL=C` and reads them with [`parse_output`].
+pub(crate) const INSPECTION_ARGUMENTS: [&str; 6] =
+    ["-N", "-u", "list-panes", "-a", "-F", INSPECTION_FORMAT];
+
+/// What a finished inspection command printed and how it exited.
+pub(crate) struct InspectionOutput {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) status: std::process::ExitStatus,
+}
 
 impl TerminalActivityClient for Tmux {
     type Observer = super::output::TmuxOutputObserver;
@@ -27,10 +38,11 @@ impl TerminalActivityClient for Tmux {
         name: &SessionName,
     ) -> Result<Self::Observer, TerminalActivityInspectionError> {
         // Dropping the caller's nested `TMUX` keeps the observer on the server it inspects.
-        super::output::TmuxOutputObserver::open(
-            tokio::process::Command::from(self.command(None)),
-            name,
-        )
+        let mut command = tokio::process::Command::from(self.command(None));
+        command
+            .args(super::output::observer_arguments(name))
+            .env("LC_ALL", "C");
+        super::output::TmuxOutputObserver::spawn(command)
     }
 
     async fn inspect_panes(
@@ -38,54 +50,68 @@ impl TerminalActivityClient for Tmux {
     ) -> Result<Vec<TerminalPaneInspection>, TerminalActivityInspectionError> {
         // Dropping the caller's nested `TMUX` keeps this on the socket the no-server rule probes.
         let mut command = tokio::process::Command::from(self.command(None));
-        command
-            .args(["-N", "-u", "list-panes", "-a", "-F", INSPECTION_FORMAT])
-            .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let log = ChildProcessLog::for_tokio_command(&command, ChildProcessVerbosity::Debug);
-        let mut child = command
-            .spawn()
-            .inspect_err(|error| log.spawn_failed(error))
-            .map_err(TerminalActivityInspectionError::Process)?;
-        let pid = child.id();
-        log.spawned(pid);
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
-        let result = tokio::time::timeout(INSPECTION_TIMEOUT, async {
-            tokio::try_join!(read_bounded(stdout), read_bounded(stderr), child.wait())
-        })
-        .await
-        .map_err(|_| TerminalActivityInspectionError::Timeout)
-        .and_then(|result| result.map_err(TerminalActivityInspectionError::Process));
-        let (stdout, _stderr, status) = match result {
-            Ok(output) => output,
-            Err(error) => {
-                log.signaled(pid, "SIGKILL");
-                let _ = child.start_kill();
-                if let Ok(Ok(status)) =
-                    tokio::time::timeout(Duration::from_millis(250), child.wait()).await
-                {
-                    log.exited(pid, &ChildExit::from(status));
-                }
-                return Err(error);
-            }
-        };
-        log.exited(pid, &ChildExit::from(status));
-        if status.success() {
-            parse_output(&stdout)
-        } else if self.exit_means_no_server(status) {
+        command.args(INSPECTION_ARGUMENTS).env("LC_ALL", "C");
+        let output = run_inspection(command, INSPECTION_TIMEOUT).await?;
+        if output.status.success() {
+            parse_output(&output.stdout)
+        } else if self.exit_means_no_server(output.status) {
             Ok(Vec::new())
         } else {
             Err(TerminalActivityInspectionError::CommandFailed)
+        }
+    }
+}
+
+/// Runs `command` to completion within `duration_max`, bounding its output and killing it when
+/// it overruns.
+pub(crate) async fn run_inspection(
+    mut command: tokio::process::Command,
+    duration_max: Duration,
+) -> Result<InspectionOutput, TerminalActivityInspectionError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let log = ChildProcessLog::for_tokio_command(&command, ChildProcessVerbosity::Debug);
+    let mut child = command
+        .spawn()
+        .inspect_err(|error| log.spawn_failed(error))
+        .map_err(TerminalActivityInspectionError::Process)?;
+    let pid = child.id();
+    log.spawned(pid);
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
+    let result = tokio::time::timeout(duration_max, async {
+        tokio::try_join!(read_bounded(stdout), read_bounded(stderr), child.wait())
+    })
+    .await
+    .map_err(|_| TerminalActivityInspectionError::Timeout)
+    .and_then(|result| result.map_err(TerminalActivityInspectionError::Process));
+    match result {
+        Ok((stdout, stderr, status)) => {
+            log.exited(pid, &ChildExit::from(status));
+            Ok(InspectionOutput {
+                stdout,
+                stderr,
+                status,
+            })
+        }
+        Err(error) => {
+            log.signaled(pid, "SIGKILL");
+            let _ = child.start_kill();
+            if let Ok(Ok(status)) =
+                tokio::time::timeout(Duration::from_millis(250), child.wait()).await
+            {
+                log.exited(pid, &ChildExit::from(status));
+            }
+            Err(error)
         }
     }
 }
@@ -104,7 +130,7 @@ async fn read_bounded(reader: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>
     Ok(output)
 }
 
-fn parse_output(
+pub(crate) fn parse_output(
     output: &[u8],
 ) -> Result<Vec<TerminalPaneInspection>, TerminalActivityInspectionError> {
     let output =

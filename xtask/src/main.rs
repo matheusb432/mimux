@@ -20,6 +20,7 @@ fn run(cli: cli::Cli) -> Result<()> {
     let root = repo_root()?;
     match cli.command {
         cli::Command::Build(args) => verbs::build::exec(&root, args.release),
+        cli::Command::CheckSetup => verbs::check_setup::exec(&root),
         cli::Command::CheckStructure => verbs::check_structure::exec(&root),
         cli::Command::CheckSharedLibraries => verbs::shared_libraries::exec(&root),
         cli::Command::Schema { check } => verbs::schema::exec(&root, check),

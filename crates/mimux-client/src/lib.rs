@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use mimux_wire::pb::{
     ErrorDetail, ErrorReason, GetActiveProfileRequest, Profile,
-    connection_service_client::ConnectionServiceClient, file_service_client::FileServiceClient,
-    profile_service_client::ProfileServiceClient,
+    agent_service_client::AgentServiceClient, connection_service_client::ConnectionServiceClient,
+    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
     push_notification_service_client::PushNotificationServiceClient,
@@ -160,6 +160,7 @@ pub type ClientTransport = tonic_web_wasm_client::Client;
 ))]
 #[derive(Clone)]
 pub struct MimuxClient {
+    agents: AgentServiceClient<ClientTransport>,
     connections: ConnectionServiceClient<ClientTransport>,
     files: FileServiceClient<ClientTransport>,
     terminal_actions: TerminalActionServiceClient<ClientTransport>,
@@ -241,6 +242,9 @@ impl MimuxClient {
 impl MimuxClient {
     fn new(transport: ClientTransport, endpoint: String) -> Self {
         Self {
+            agents: AgentServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             connections: ConnectionServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE),
@@ -270,6 +274,11 @@ impl MimuxClient {
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             endpoint,
         }
+    }
+
+    #[must_use]
+    pub fn agents(&self) -> AgentServiceClient<ClientTransport> {
+        self.agents.clone()
     }
 
     #[must_use]

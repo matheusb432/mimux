@@ -17,26 +17,30 @@ path = "src/main.rs"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = { workspace = true }
+bitflags = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
 directories = { workspace = true }
 futures-util = { version = "0.3", features = ["sink"] }
 glow = { workspace = true }
 gtk4 = { version = "0.11.5", features = ["v4_14"] }
+icondata = { workspace = true }
 libadwaita = { version = "0.9.2", features = ["v1_5"] }
 libloading = "0.9.0"
 mimux-application = { workspace = true }
 mimux-client = { workspace = true, features = ["local-server", "native-streaming"] }
 mimux-models = { workspace = true }
+mimux-native-service = { workspace = true }
 mimux-terminal-engine = { workspace = true }
 mimux-terminal-renderer = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
+pulldown-cmark = { workspace = true }
 rustix = { workspace = true, features = ["process", "pty", "stdio", "termios"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 tonic = { workspace = true }
 tracing = { workspace = true }
 

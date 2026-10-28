@@ -3,7 +3,6 @@ use std::time::Duration;
 use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
-use mimux_application::ghostty::require_tmux;
 use mimux_client::{request, streaming::StreamConnection};
 use mimux_models::{SessionName, connections::ConfiguredServerPort};
 use mimux_wire::{
@@ -17,7 +16,7 @@ use mimux_wire::{
 use tokio::signal::unix::{SignalKind, signal};
 
 use super::tty::Tty;
-use crate::{error::Error, output::Outcome, rpc::desktop_client::RpcDesktopClient};
+use crate::{error::Error, output::Outcome};
 
 const DETACH: u8 = 0x1d;
 
@@ -30,7 +29,6 @@ enum AttachmentEnd {
 pub(super) async fn run(
     port: ConfiguredServerPort,
     session: SessionName,
-    managed: bool,
 ) -> Result<Outcome, Error> {
     let terminal = Tty::open().map_err(|error| Error::InvalidInvocation(format!("{error:#}")))?;
     let mut hangup = signal(SignalKind::hangup()).map_err(|error| unavailable(&error))?;
@@ -38,14 +36,19 @@ pub(super) async fn run(
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|error| unavailable(&error))?;
     let mut transport = None;
     let result = tokio::select! {
-        result = attach_loop(port, &session, &terminal, managed, &mut transport) => result,
-        _ = hangup.recv() => Ok(()),
-        _ = terminate.recv() => Ok(()),
-        _ = interrupt.recv() => Ok(()),
+        result = attach(port, &session, &terminal, &mut transport) => result,
+        _ = hangup.recv() => Ok(AttachmentEnd::Detached),
+        _ = terminate.recv() => Ok(AttachmentEnd::Detached),
+        _ = interrupt.recv() => Ok(AttachmentEnd::Detached),
     };
     close_transport(&mut transport).await;
-    result.map_err(|error| Error::Unavailable(format!("{error:#}")))?;
-    Ok(Outcome::success(""))
+    match result.map_err(|error| Error::Unavailable(format!("{error:#}")))? {
+        AttachmentEnd::Detached | AttachmentEnd::Ended => Ok(Outcome::success("")),
+        AttachmentEnd::Rejected(rejection) => Err(Error::Unavailable(format!(
+            "terminal rejected: {}",
+            describe(&rejection)
+        ))),
+    }
 }
 
 async fn close_transport(transport: &mut Option<StreamConnection>) {
@@ -62,91 +65,6 @@ fn unavailable(error: &std::io::Error) -> Error {
     ))
 }
 
-async fn attach_loop(
-    port: ConfiguredServerPort,
-    session: &SessionName,
-    terminal: &Tty,
-    managed: bool,
-    transport: &mut Option<StreamConnection>,
-) -> anyhow::Result<()> {
-    let mut delay = Duration::from_millis(500);
-    let mut create_missing = false;
-    loop {
-        let result = attach(port, session, terminal, managed, transport).await;
-        close_transport(transport).await;
-        let prompt = match result {
-            Ok(AttachmentEnd::Detached) => return Ok(()),
-            Ok(AttachmentEnd::Ended) if !managed => return Ok(()),
-            Ok(AttachmentEnd::Ended) => {
-                "Session ended. Enter reopens it; Ctrl+] detaches.".to_owned()
-            }
-            Ok(AttachmentEnd::Rejected(rejection)) if !managed => {
-                anyhow::bail!("terminal rejected: {}", describe(&rejection))
-            }
-            Ok(AttachmentEnd::Rejected(TerminalRejection::SessionNotFound { .. }))
-                if create_missing =>
-            {
-                create_missing = false;
-                match create_session(port, session).await {
-                    Ok(()) => continue,
-                    Err(error) => format!(
-                        "Creating {session} failed: {error:#}\r\nEnter retries; Ctrl+] detaches."
-                    ),
-                }
-            }
-            Ok(AttachmentEnd::Rejected(TerminalRejection::SessionNotFound { .. })) => {
-                format!("Session {session} does not exist. Enter creates it; Ctrl+] detaches.")
-            }
-            Ok(AttachmentEnd::Rejected(rejection)) => format!(
-                "Terminal rejected: {}.\r\nEnter retries; Ctrl+] detaches.",
-                describe(&rejection)
-            ),
-            Err(error) if !managed => return Err(error),
-            Err(error) => {
-                terminal
-                    .write(
-                        format!(
-                            "\r\nDisconnected: {error:#}\r\nReconnecting; Ctrl+] detaches.\r\n"
-                        )
-                        .as_bytes(),
-                    )
-                    .await?;
-                let retry = tokio::time::sleep(delay);
-                tokio::pin!(retry);
-                let mut discarded = [0; 1024];
-                loop {
-                    tokio::select! {
-                        () = &mut retry => break,
-                        length = terminal.read(&mut discarded) => {
-                            let length = length?;
-                            if length == 0 || discarded[..length].contains(&DETACH) {
-                                return Ok(());
-                            }
-                        }
-                    }
-                }
-                delay = (delay * 2).min(Duration::from_secs(5));
-                continue;
-            }
-        };
-        terminal
-            .write(format!("\r\n{prompt}\r\n").as_bytes())
-            .await?;
-        delay = Duration::from_millis(500);
-        let mut input = [0; 1024];
-        loop {
-            let length = terminal.read(&mut input).await?;
-            if length == 0 || input[..length].contains(&DETACH) {
-                return Ok(());
-            }
-            if input[..length].contains(&b'\r') || input[..length].contains(&b'\n') {
-                break;
-            }
-        }
-        create_missing = true;
-    }
-}
-
 fn describe(rejection: &TerminalRejection) -> String {
     match rejection {
         TerminalRejection::SessionNotFound { session_name } => {
@@ -157,29 +75,13 @@ fn describe(rejection: &TerminalRejection) -> String {
     }
 }
 
-async fn create_session(port: ConfiguredServerPort, session: &SessionName) -> anyhow::Result<()> {
-    let client = crate::rpc::connect(port).await?;
-    client
-        .terminal_sessions()
-        .ensure_terminal_session(request(pb::EnsureTerminalSessionRequest {
-            session_name: session.to_string(),
-            host: None,
-        }))
-        .await?;
-    Ok(())
-}
-
 async fn attach(
     port: ConfiguredServerPort,
     session: &SessionName,
     terminal: &Tty,
-    managed: bool,
     transport: &mut Option<StreamConnection>,
 ) -> anyhow::Result<AttachmentEnd> {
     let client = crate::rpc::connect(port).await?;
-    if managed {
-        require_tmux::execute((), &RpcDesktopClient::new(port, client.clone())).await?;
-    }
     let bootstrap = client
         .connections()
         .open_stream_connection(request(pb::OpenStreamConnectionRequest {}))

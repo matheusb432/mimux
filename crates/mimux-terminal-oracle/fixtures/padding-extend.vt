@@ -1,0 +1,3 @@
+\e[41m\e[K top row extends up\e[0m\r\n
+plain rows keep the default background\r\n
+\e[7;1H\e[44m \e[0m left and right edges extend \e[42m\e[K\e[0m\e[?25l

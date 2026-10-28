@@ -1,9 +1,11 @@
 //! The session window's tab actions, which its buttons, tab gestures, the palette, and
-//! keybindings activate; Ghostty's keybindings bind the keys, so no action has fixed shortcuts.
+//! keybindings activate; Ghostty's keybindings bind the keys, so no action has fixed shortcuts
+//! besides Enter on a status card.
 //!
 //! Actions that name a tab take its wire id as a `u64` target.
 
 use gtk4::glib;
+use mimux_gui::window_shell::status_card::StatusCardAction;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TabAction {
@@ -65,6 +67,15 @@ impl TabAction {
             Self::New | Self::EditProjects | Self::CloseSelected | Self::Previous | Self::Next => {
                 None
             }
+        }
+    }
+}
+
+impl From<StatusCardAction> for TabAction {
+    fn from(action: StatusCardAction) -> Self {
+        match action {
+            StatusCardAction::Retry => Self::Retry,
+            StatusCardAction::Reopen => Self::Reopen,
         }
     }
 }

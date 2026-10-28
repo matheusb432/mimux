@@ -297,6 +297,20 @@ fn actions_map_to_the_window_the_terminal_or_the_keyboard() {
         BindingEffect::Window(WindowAction::CloseWindow)
     );
     assert_eq!(
+        effect(&KeybindAction::Other(OtherKeybindAction {
+            name: "toggle_tab_overview",
+            parameter: None
+        })),
+        BindingEffect::Window(WindowAction::ToggleAgentsPanel)
+    );
+    assert_eq!(
+        effect(&KeybindAction::Other(OtherKeybindAction {
+            name: "open_config",
+            parameter: None
+        })),
+        BindingEffect::Window(WindowAction::OpenSettings)
+    );
+    assert_eq!(
         effect(&KeybindAction::ClearScreen),
         BindingEffect::Unsupported("clear_screen")
     );

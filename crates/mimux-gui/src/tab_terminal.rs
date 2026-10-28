@@ -2,12 +2,13 @@
 //!
 //! [`TabTerminal::start`] spawns two workers. The stream task runs on the caller's Tokio runtime:
 //! it attaches to the session through [`TerminalStreamConnector`], forwards output to the
-//! engine, and sends input, terminal replies, resizes, and visibility back. The terminal thread
+//! engine, publishes the session's recent files, and sends input, terminal replies, resizes, and
+//! visibility back. The terminal thread
 //! owns the engine: it turns [`UserInput`] into program input, selections, and scrolling, and
 //! publishes frames, program state, and events. Every handle method returns immediately, so the
 //! GTK main thread never waits on either worker.
 //! [`TabTerminal::start_program`] replaces the stream with a local program on a pseudo-terminal,
-//! for development windows that run without a server.
+//! for development windows that run without a server and for the Settings tab's picker.
 //!
 //! A transport loss keeps the tab terminal and reattaches after a bounded backoff; a session end,
 //! a rejection, or [`TabTerminal::close`] ends it with a [`TabTerminalEnd`]. The engine is dropped
@@ -23,11 +24,12 @@ mod terminal_thread;
 mod user_input;
 
 use std::{
+    process::ExitStatus,
     sync::{Arc, Mutex},
     time::Instant,
 };
 
-use mimux_models::HostSession;
+use mimux_models::{HostSession, RecentFiles};
 use mimux_terminal_engine::{
     ClipboardDestination, ClipboardWrite, EngineOptions, RenderFrame, SurfaceLayout,
     TerminalDefaults,
@@ -117,7 +119,7 @@ pub enum AttachmentState {
 #[derive(Clone, Debug)]
 pub enum TabTerminalEnd {
     /// The server announced that the session exited or its client detached, or the local program
-    /// exited.
+    /// exited successfully.
     SessionEnded,
     /// The server refused to attach the session, such as when it no longer exists.
     Rejected(TerminalRejection),
@@ -125,6 +127,9 @@ pub enum TabTerminalEnd {
     Closed,
     /// The terminal thread failed, so its stream was closed.
     TerminalFailed(Arc<TerminalThreadError>),
+    /// The local program exited with a failure status or a signal ended it, after its last output
+    /// reached the engine.
+    ProgramFailed(ExitStatus),
 }
 
 /// State the program in the terminal reported.
@@ -230,6 +235,7 @@ pub struct TabTerminal {
     close: CancellationToken,
     attachment: watch::Receiver<AttachmentState>,
     program: watch::Receiver<ProgramState>,
+    recent_files: watch::Receiver<RecentFiles>,
     frame: FrameSlot,
     frame_updates: watch::Receiver<()>,
 }
@@ -265,7 +271,7 @@ impl TabTerminal {
     }
 
     /// Starts `command` on a local pseudo-terminal in place of a server stream, with the program
-    /// pump on `runtime`; the tab terminal ends once the program exits.
+    /// pump on `runtime`; the tab terminal ends once the program exits and its last output drained.
     pub fn start_program(
         runtime: &tokio::runtime::Handle,
         command: &ProgramCommand,
@@ -314,6 +320,7 @@ impl TabTerminal {
         let (retry, retry_receiver) = watch::channel(());
         let (attachment, attachment_receiver) = watch::channel(AttachmentState::Connecting);
         let (program, program_receiver) = watch::channel(ProgramState::default());
+        let (recent_files, recent_files_receiver) = watch::channel(RecentFiles::default());
         let (frame_updates, frame_updates_receiver) = watch::channel(());
         let frame = Arc::new(Mutex::new(RenderFrame::default()));
         let (thread_exit, thread_exit_receiver) = oneshot::channel();
@@ -342,6 +349,7 @@ impl TabTerminal {
             retry: retry_receiver,
             close: close.clone(),
             attachment,
+            recent_files,
         };
         runtime.spawn(supervise(source, channels, thread_exit_receiver));
         Ok((
@@ -354,6 +362,7 @@ impl TabTerminal {
                 close,
                 attachment: attachment_receiver,
                 program: program_receiver,
+                recent_files: recent_files_receiver,
                 frame: FrameSlot(frame),
                 frame_updates: frame_updates_receiver,
             },
@@ -410,6 +419,14 @@ impl TabTerminal {
     #[must_use]
     pub fn program(&self) -> watch::Receiver<ProgramState> {
         self.program.clone()
+    }
+
+    /// The files the session's output named, newest first, as the server's latest snapshot lists
+    /// them. Each attachment's snapshot replaces the list, and a lost attachment keeps the last
+    /// one; it stays empty for sessions on other hosts and for local programs, which have none.
+    #[must_use]
+    pub fn recent_files(&self) -> watch::Receiver<RecentFiles> {
+        self.recent_files.clone()
     }
 
     #[must_use]
@@ -496,6 +513,7 @@ async fn supervise(
             Finish::TerminalStopped => {
                 TabTerminalEnd::TerminalFailed(Arc::new(TerminalThreadError::Stopped))
             }
+            Finish::ProgramFailed(status) => TabTerminalEnd::ProgramFailed(status),
         },
     };
     attachment.send_replace(AttachmentState::Ended(end));

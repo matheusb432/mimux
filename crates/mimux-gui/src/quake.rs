@@ -29,9 +29,7 @@ use mimux_models::{
     HostSession, ProfileId, RemoteHost, RemoteHostListing, RemoteHostSessions, ScratchSessionBase,
     SessionName,
     connections::ConfiguredServerPort,
-    terminal_activity::{
-        TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
-    },
+    terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
     terminal_catalog::TerminalCatalog,
 };
 use tokio::sync::{mpsc, watch};
@@ -46,6 +44,7 @@ use crate::{
         renderer::ShellRenderer,
         server_updates::{Interests, ServerUpdate, follow_server_updates},
         settings::DesktopSettingsFile,
+        uploads,
     },
     server_access::ServerAccess,
     window_shell::{
@@ -148,8 +147,9 @@ impl QuakeTask {
         commands: mpsc::Sender<ShellCommand>,
         mut events: mpsc::UnboundedReceiver<ShellEvent>,
     ) -> anyhow::Result<()> {
+        let upload_commands = commands.clone();
         let renderer = ShellRenderer::new(commands);
-        let mut viewed: Option<SessionName> = None;
+        let mut viewed: Option<HostSession> = None;
         let (activity, activity_interest) = watch::channel(self.activity_subscriptions(None));
         let (updates_sender, mut updates) = mpsc::channel(UPDATE_CAPACITY);
         let mut follower = tokio::spawn(follow_server_updates(
@@ -157,6 +157,7 @@ impl QuakeTask {
             Interests {
                 subscription: None,
                 activity: activity_interest,
+                agents: false,
             },
             updates_sender,
         ));
@@ -196,9 +197,10 @@ impl QuakeTask {
                 event = events.recv() => Input::Window(event),
                 Some(update) = updates.recv() => Input::Server(update),
             };
-            // A new request replaces the previous one's failure.
+            // A new request replaces the previous one's failure; uploads report in their own
+            // status.
             if self.connected
-                && matches!(&input, Input::Window(Some(event)) if !matches!(event, ShellEvent::Viewed(_)))
+                && matches!(&input, Input::Window(Some(event)) if !matches!(event, ShellEvent::Viewed(_) | ShellEvent::Upload(_)))
             {
                 self.message.clear();
             }
@@ -221,8 +223,14 @@ impl QuakeTask {
                 Input::Window(Some(ShellEvent::SelectProfile(profile))) => {
                     self.select_profile(profile).await
                 }
+                // The quake shows no profile selector or Agents panel.
+                Input::Window(Some(ShellEvent::SummarizeProfiles | ShellEvent::Agent(_))) => Ok(()),
                 Input::Window(Some(ShellEvent::Palette(request))) => {
                     reply = Some(self.answer_palette(request, &renderer).await);
+                    Ok(())
+                }
+                Input::Window(Some(ShellEvent::Upload(request))) => {
+                    uploads::answer(&self.access, request, &upload_commands);
                     Ok(())
                 }
                 Input::Server(update) => self.follow(update, &renderer).await,
@@ -451,6 +459,8 @@ impl QuakeTask {
                     renderer.notify(ShellCommand::Activity(activities)).await;
                 }
             }
+            // The quake follows no agents.
+            ServerUpdate::Agents(_) => {}
         }
         Ok(())
     }
@@ -503,7 +513,8 @@ impl QuakeTask {
             .find(|entry| &entry.session == session)
             .map(|entry| NativeTabProject {
                 id: entry.project.clone(),
-                color: entry.color,
+                name: entry.project_name.clone(),
+                appearance: entry.appearance.clone(),
             })
     }
 
@@ -531,27 +542,12 @@ impl QuakeTask {
         }
     }
 
-    /// Names this machine's quake sessions, so the server reports their attention.
+    /// Names the quake's sessions on every host, so the server reports their attention.
     fn activity_subscriptions(
         &self,
-        viewed: Option<&SessionName>,
+        viewed: Option<&HostSession>,
     ) -> TerminalActivitySubscriptions {
-        let names: Vec<_> = self
-            .sessions
-            .as_slice()
-            .iter()
-            .filter(|session| session.host().is_none())
-            .filter_map(|session| {
-                TerminalActivitySessionName::try_from(session.name().clone()).ok()
-            })
-            .collect();
-        let viewed = viewed.and_then(|viewed| {
-            names
-                .iter()
-                .find(|name| name.as_session_name() == viewed)
-                .cloned()
-        });
-        TerminalActivitySubscriptions::try_new(names, viewed).unwrap_or_default()
+        TerminalActivitySubscriptions::from_sessions(self.sessions.as_slice(), viewed)
     }
 
     /// Sessions named after the quake's base that run on this machine or, by their latest

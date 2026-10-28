@@ -104,9 +104,7 @@ impl WorkspaceRoutes {
             let projects = projects.as_ref()?.as_ref().ok()?;
             let project =
                 crate::views::terminal::terminal_model::project_sessions::project_for_session(
-                    projects,
-                    std::slice::from_ref(name),
-                    name,
+                    projects, name,
                 )?;
             WorkspaceRoute::for_session(project, name)
         })?;
@@ -144,9 +142,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
         let name = HostSession::from_key(&query.with(|query| query.get(TERMINAL_QUERY))?)?;
         let project =
             crate::views::terminal::terminal_model::project_sessions::project_for_session(
-                &projects,
-                std::slice::from_ref(&name),
-                &name,
+                &projects, &name,
             )?;
         let mut route = WorkspaceRoute::for_session(project, &name)?;
         route.section = query

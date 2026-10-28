@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use mimux_models::{
-    ProfileTerminalTabs, RemoteHostSessions, SessionName, TerminalTabTitleMode,
+    HostSession, ProfileTerminalTabs, RemoteHostSessions, TerminalTabTitleMode,
     terminal_activity::{TerminalActivitySnapshot, TerminalTitle},
 };
 
@@ -27,7 +27,7 @@ pub enum DesktopEvent {
         reason: NativeTabCloseReason,
     },
     NewTab,
-    SessionTitles(HashMap<SessionName, TerminalTitle>),
+    SessionTitles(HashMap<HostSession, TerminalTitle>),
     TabTitleMode(TerminalTabTitleMode),
     /// The server's configured hosts and their latest observations.
     RemoteHosts(Vec<RemoteHostSessions>),
@@ -40,9 +40,9 @@ impl DesktopEvent {
         let titles = match snapshot {
             TerminalActivitySnapshot::Known(sessions) => sessions
                 .iter()
-                .filter_map(|(name, activity)| {
+                .filter_map(|(session, activity)| {
                     let title = activity.title.clone()?;
-                    Some((name.as_session_name().clone(), title))
+                    Some((session.as_host_session().clone(), title))
                 })
                 .collect(),
             TerminalActivitySnapshot::Unavailable | TerminalActivitySnapshot::Unsupported => {
@@ -219,8 +219,8 @@ mod tests {
         HostSession, ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId,
         RemoteHostListing, RemoteHostSessions, TerminalTabTitleMode,
         terminal_activity::{
-            TerminalActivitySessionName, TerminalActivitySnapshot, TerminalSessionActivities,
-            TerminalSessionActivity, TerminalTitle,
+            TerminalActivitySession, TerminalActivitySessionName, TerminalActivitySnapshot,
+            TerminalSessionActivities, TerminalSessionActivity, TerminalTitle,
         },
     };
 
@@ -273,7 +273,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn activity_subscriptions_name_only_this_machines_tabs() -> anyhow::Result<()> {
+    async fn activity_subscriptions_name_the_tabs_on_every_host() -> anyhow::Result<()> {
         let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
         fixture.apply(listing("notebook", &["alpha"])).await?;
         fixture
@@ -281,18 +281,86 @@ mod tests {
             .await?;
         open(&mut fixture, remote("notebook", "alpha")).await?;
         let subscriptions = fixture.desktop.activity_subscriptions(None);
-        let names: Vec<_> = subscriptions.names().iter().map(AsRef::as_ref).collect();
-        assert_eq!(names, ["alpha", "alpha-1"]);
+        let sessions: Vec<_> = subscriptions
+            .sessions()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(sessions, ["alpha", "alpha-1", "notebook: alpha"]);
         assert_eq!(subscriptions.viewed(), None);
-        let viewing = |name: &str| {
+        let viewing = |session: HostSession| {
             fixture
                 .desktop
-                .activity_subscriptions(Some(&session(name)))
+                .activity_subscriptions(Some(&session))
                 .viewed()
-                .map(|viewed| viewed.as_ref().to_owned())
+                .map(ToString::to_string)
         };
-        assert_eq!(viewing("alpha-1"), Some("alpha-1".to_owned()));
-        assert_eq!(viewing("beta"), None);
+        assert_eq!(
+            viewing(HostSession::local(session("alpha-1"))),
+            Some("alpha-1".to_owned())
+        );
+        assert_eq!(
+            viewing(remote("notebook", "alpha")),
+            Some("notebook: alpha".to_owned())
+        );
+        assert_eq!(viewing(HostSession::local(session("beta"))), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_tabs_follow_their_program_titles_after_their_host() -> anyhow::Result<()> {
+        let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
+        fixture.apply(listing("notebook", &["alpha"])).await?;
+        fixture.apply(snapshot(1, id(1))).await?;
+        open(&mut fixture, remote("notebook", "alpha")).await?;
+        let titled = |session: HostSession, title: &str| {
+            TerminalActivitySnapshot::Known(
+                TerminalSessionActivities::try_new([(
+                    TerminalActivitySession::try_from(session).unwrap(),
+                    TerminalSessionActivity {
+                        attention: None,
+                        title: TerminalTitle::from_text(title),
+                    },
+                )])
+                .unwrap(),
+            )
+        };
+        fixture
+            .apply(DesktopEvent::session_titles(&titled(
+                remote("notebook", "alpha"),
+                "vim notes",
+            )))
+            .await?;
+        assert_eq!(fixture.renderer.titles(), ["alpha", "notebook: alpha"]);
+        fixture
+            .apply(DesktopEvent::TabTitleMode(
+                TerminalTabTitleMode::NameAndTerminal,
+            ))
+            .await?;
+        assert_eq!(
+            fixture.renderer.titles(),
+            ["alpha", "notebook: alpha | vim notes"]
+        );
+        fixture
+            .apply(DesktopEvent::TabTitleMode(TerminalTabTitleMode::Terminal))
+            .await?;
+        assert_eq!(fixture.renderer.titles(), ["alpha", "notebook: vim notes"]);
+
+        // This machine's namesake titles only its own tab.
+        fixture
+            .apply(DesktopEvent::session_titles(&titled(
+                HostSession::local(session("alpha")),
+                "htop",
+            )))
+            .await?;
+        assert_eq!(fixture.renderer.titles(), ["htop", "notebook: alpha"]);
+        fixture
+            .remote_listing("notebook", Err("cannot reach notebook".to_owned()))
+            .await?;
+        assert_eq!(
+            fixture.renderer.titles(),
+            ["htop", "notebook: alpha (offline)"]
+        );
         Ok(())
     }
 
@@ -556,7 +624,7 @@ mod tests {
         fixture
             .apply(DesktopEvent::SessionTitles(
                 [(
-                    session("alpha"),
+                    HostSession::local(session("alpha")),
                     TerminalTitle::from_text("Retained").unwrap(),
                 )]
                 .into(),
@@ -854,7 +922,9 @@ mod tests {
         };
         apply(snapshot(1, id(1))).await?;
         let titled = TerminalActivitySnapshot::Known(TerminalSessionActivities::try_new([(
-            TerminalActivitySessionName::try_new("alpha".to_owned())?,
+            TerminalActivitySession::local(TerminalActivitySessionName::try_new(
+                "alpha".to_owned(),
+            )?),
             TerminalSessionActivity {
                 attention: None,
                 title: TerminalTitle::from_text("\u{2733} Fix bug"),

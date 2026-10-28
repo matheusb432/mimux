@@ -1,9 +1,11 @@
 //! The Ghostty configuration the window's terminals apply, read off the GTK thread at startup and
-//! whenever one of its files changes, and the padding it implies at each content scale.
+//! whenever one of its files changes, and the padding it implies at each content scale. The
+//! user's files load first and the appearance choices last; the values those files alone resolve
+//! to are what the Appearance panel and the settings picker show as Ghostty's own.
 
 use std::{
-    env,
     fs::File,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
     io::{self, Read as _},
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -11,9 +13,13 @@ use std::{
 
 use mimux_gui::{
     custom_shaders::{CustomShaderLoad, load_custom_shaders, read_shader_file},
+    ghostty_sources::{COLOR_SCHEME, user_sources},
     keybindings::{KeybindingReport, Keybindings},
 };
-use mimux_models::ghostty::config::{ColorScheme, GhosttyConfig};
+use mimux_models::ghostty::{
+    InheritedAppearance, Theme,
+    config::{CustomShaderAnimation, GhosttyConfig, ThemeSelection},
+};
 use mimux_terminal_engine::{CellPixelSize, Padding};
 use mimux_terminal_renderer::{
     font::{
@@ -28,16 +34,12 @@ use mimux_wire::ghostty::config::{
 
 use crate::surface_layout::SurfaceMetrics;
 
-/// The window forces libadwaita's dark style, so `light:…,dark:…` themes use their dark half.
-const COLOR_SCHEME: ColorScheme = ColorScheme::Dark;
 /// Configuration and theme files larger than this are reported as unreadable.
 const CONFIG_FILE_BYTES_MAX: u64 = 1024 * 1024;
-/// `PATH` entries searched for Ghostty's executable.
-const PATH_ENTRIES_MAX: usize = 256;
-/// Ghostty finds its resources beside the terminfo entries it installs under `share`.
-const RESOURCES_SENTINELS: [&str; 2] = ["terminfo/g/ghostty", "terminfo/x/xterm-ghostty"];
 /// The character whose face names the terminal font in the log.
 const FONT_SAMPLE: char = 'M';
+/// Shader names the Appearance panel learns at most.
+const INHERITED_SHADER_NAMES_MAX: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MeasureCellError {
@@ -68,6 +70,7 @@ pub(crate) struct TerminalConfig {
 /// A loaded configuration and what loading it found, for the window's log.
 pub(crate) struct TerminalConfigLoad {
     pub(crate) config: TerminalConfig,
+    inputs: ConfigInputs,
     files: Vec<PathBuf>,
     /// Files whose creation would change the configuration.
     absent_files: Vec<PathBuf>,
@@ -76,6 +79,11 @@ pub(crate) struct TerminalConfigLoad {
     font: MeasuredCell,
     shaders: CustomShaderLoad,
 }
+
+/// A digest of what a load read from each configuration and shader file, and of the files it found
+/// missing, so a reload can tell whether its files changed since an earlier load.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ConfigInputs(u64);
 
 /// A font grid's cell and the face that renders text in it.
 pub(crate) struct MeasuredCell {
@@ -88,8 +96,9 @@ pub(crate) struct MeasuredCell {
 /// Where a window's Ghostty configuration comes from, so it loads the same way again.
 #[derive(Clone, Debug)]
 pub(crate) enum ConfigSource {
-    /// The user's Ghostty configuration and themes.
-    User,
+    /// The user's Ghostty configuration and themes, then the appearance choices in `appearance`;
+    /// a missing file holds no choices.
+    User { appearance: PathBuf },
     /// Only this file and its includes, without themes; a missing file leaves Ghostty's defaults.
     File(PathBuf),
 }
@@ -99,7 +108,7 @@ impl ConfigSource {
     /// fonts, so call it off the GTK thread.
     pub(crate) fn load(&self, scale: ContentScale) -> Result<TerminalConfigLoad, MeasureCellError> {
         let sources = match self {
-            Self::User => user_sources(),
+            Self::User { appearance } => with_appearance_choices(user_sources(), appearance),
             Self::File(file) => GhosttyConfigSources {
                 default_files: vec![file.clone()],
                 color_scheme: COLOR_SCHEME,
@@ -114,10 +123,15 @@ fn load_config(
     sources: &GhosttyConfigSources,
     scale: ContentScale,
 ) -> Result<TerminalConfigLoad, MeasureCellError> {
-    let loaded = load(sources, read_config_file);
+    let mut inputs = DefaultHasher::new();
+    let loaded = load(sources, |path| {
+        digested(&mut inputs, path, read_config_file(path))
+    });
     let grid_config = FontGridConfig::from_ghostty_config(&loaded.config, scale)?;
     let font = MeasuredCell::from_grid(&mut FontGrid::new(&grid_config)?)?;
-    let mut shaders = load_custom_shaders(&loaded.config.custom_shaders, read_shader_file);
+    let mut shaders = load_custom_shaders(&loaded.config.custom_shaders, |path| {
+        digested(&mut inputs, path, read_shader_file(path))
+    });
     let (keybindings, keybinding_report) = Keybindings::from_directives(&loaded.config.keybinds);
     Ok(TerminalConfigLoad {
         config: TerminalConfig {
@@ -127,6 +141,7 @@ fn load_config(
             initial_cell: font.cell,
             initial_scale: scale,
         },
+        inputs: ConfigInputs(inputs.finish()),
         files: loaded.files,
         absent_files: loaded.absent_files,
         diagnostics: loaded.diagnostics,
@@ -136,7 +151,25 @@ fn load_config(
     })
 }
 
+/// Adds what reading `path` gave to `inputs` and passes it on.
+fn digested<T: AsRef<[u8]>>(
+    inputs: &mut DefaultHasher,
+    path: &Path,
+    read: io::Result<T>,
+) -> io::Result<T> {
+    path.hash(inputs);
+    match &read {
+        Ok(contents) => contents.as_ref().hash(inputs),
+        Err(error) => error.kind().hash(inputs),
+    }
+    read
+}
+
 impl TerminalConfigLoad {
+    pub(crate) const fn inputs(&self) -> ConfigInputs {
+        self.inputs
+    }
+
     /// Every file whose change changes the configuration: the files read, the files looked for
     /// but missing, and the custom shaders.
     pub(crate) fn watched_files(&self) -> Vec<PathBuf> {
@@ -290,47 +323,60 @@ impl MeasuredCell {
     }
 }
 
-/// Ghostty's sources for this user: `$XDG_CONFIG_HOME/ghostty` and the themes of the Ghostty
-/// installation on `PATH`. Without a home directory only Ghostty's defaults apply.
-fn user_sources() -> GhosttyConfigSources {
-    let Some(directories) = directories::BaseDirs::new() else {
-        eprintln!("ghostty configuration: the home directory is unknown");
-        return GhosttyConfigSources {
-            color_scheme: COLOR_SCHEME,
-            ..GhosttyConfigSources::default()
-        };
-    };
-    GhosttyConfigSources::in_config_directory(
-        &directories.config_dir().join("ghostty"),
-        ghostty_resources_directory().as_deref(),
-        Some(directories.home_dir().to_owned()),
-        COLOR_SCHEME,
-    )
+/// What the user's Ghostty configuration resolves the appearance values to without the appearance
+/// choices, which the Appearance panel and the settings picker show as Ghostty's under each
+/// `custom ↺`. It reads files, so call it off the GTK thread.
+pub(crate) fn inherited_appearance() -> InheritedAppearance {
+    inherited_from(&load(&user_sources(), read_config_file).config)
 }
 
-/// Ghostty's resources directory as a release build of it finds it: `GHOSTTY_RESOURCES_DIR`, or
-/// the resources beside the installation of the `ghostty` executable on `PATH`.
-fn ghostty_resources_directory() -> Option<PathBuf> {
-    if let Some(directory) = env::var_os("GHOSTTY_RESOURCES_DIR").filter(|path| !path.is_empty()) {
-        return Some(directory.into());
-    }
-    let executable = env::split_paths(&env::var_os("PATH")?)
-        .take(PATH_ENTRIES_MAX)
-        .map(|directory| directory.join("ghostty"))
-        .find(|candidate| candidate.is_file())?;
-    resources_beside(&executable.canonicalize().ok()?)
-}
-
-/// The `share/ghostty` of the nearest directory above `executable` whose `share` holds Ghostty's
-/// terminfo entries.
-fn resources_beside(executable: &Path) -> Option<PathBuf> {
-    executable.ancestors().skip(1).find_map(|directory| {
-        let share = directory.join("share");
-        RESOURCES_SENTINELS
+/// The values the panel shows as Ghostty's: the first regular font family, the theme as its
+/// setting writes it, and the left padding.
+fn inherited_from(config: &GhosttyConfig) -> InheritedAppearance {
+    InheritedAppearance {
+        font: config.font_family.regular.first().cloned(),
+        font_size_points: rounded(f64::from(config.font_size.points())),
+        theme: config.theme.as_ref().and_then(theme_setting),
+        padding_pixels: u16::try_from(config.window_padding_x.start_points).unwrap_or(u16::MAX),
+        opacity_percent: rounded(config.background_opacity.value() * 100.0),
+        shader_names: config
+            .custom_shaders
             .iter()
-            .any(|sentinel| share.join(sentinel).exists())
-            .then(|| share.join("ghostty"))
-    })
+            .filter_map(|shader| shader.path.as_ref().file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .take(INHERITED_SHADER_NAMES_MAX)
+            .collect(),
+        animate: config.custom_shader_animation != CustomShaderAnimation::Disabled,
+    }
+}
+
+/// One theme, or a theme for each color scheme as `light:…,dark:…`.
+fn theme_setting(selection: &ThemeSelection) -> Option<Theme> {
+    if selection.follows_scheme() {
+        Theme::try_new(format!("light:{},dark:{}", selection.light, selection.dark)).ok()
+    } else {
+        Some(selection.dark.clone())
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "font sizes and opacity percentages are small and positive, and `as` saturates"
+)]
+fn rounded(value: f64) -> u16 {
+    value.round() as u16
+}
+
+/// Loads the appearance choices as Ghostty loads a `--config-file`: after the user's files and the
+/// files they include, so the choices override both, and before files those includes include,
+/// which can override the choices.
+fn with_appearance_choices(
+    mut sources: GhosttyConfigSources,
+    appearance: &Path,
+) -> GhosttyConfigSources {
+    sources.config_files.push(appearance.to_owned());
+    sources
 }
 
 /// The distinct Ghostty keys the window does not apply, in the order they first appear.
@@ -364,7 +410,8 @@ fn read_config_file(path: &Path) -> io::Result<String> {
 mod tests {
     use std::fs;
 
-    use mimux_models::ghostty::config::CursorStyle;
+    use mimux_models::ghostty::{self, Appearance, FontFamily, ShaderStack, config::CursorStyle};
+    use mimux_wire::ghostty::appearance_config_text;
 
     use super::*;
 
@@ -450,6 +497,120 @@ mod tests {
     }
 
     #[test]
+    fn the_inputs_change_only_with_what_the_files_hold() {
+        let directories = directories();
+        let sources = sources(&directories);
+        let inputs = || {
+            load_config(&sources, ContentScale::UNSCALED)
+                .unwrap()
+                .inputs()
+        };
+        let config = directories.config.join("config");
+        let ripple = directories.config.join("ripple.glsl");
+
+        let missing = inputs();
+        assert_eq!(inputs(), missing);
+        fs::write(&config, "font-size = 13\ncustom-shader = ripple.glsl\n").unwrap();
+        let written = inputs();
+        assert_ne!(written, missing);
+        fs::write(&config, "font-size = 13\ncustom-shader = ripple.glsl\n").unwrap();
+        assert_eq!(inputs(), written);
+        fs::write(
+            &ripple,
+            "void mainImage(out vec4 c, in vec2 p) { c = vec4(0.0); }\n",
+        )
+        .unwrap();
+        let shaded = inputs();
+        assert_ne!(shaded, written);
+        fs::write(
+            &ripple,
+            "void mainImage(out vec4 c, in vec2 p) { c = vec4(1.0); }\n",
+        )
+        .unwrap();
+        assert_ne!(inputs(), shaded);
+    }
+
+    #[test]
+    fn the_appearance_choices_load_after_the_user_files_and_a_missing_file_holds_none() {
+        let directories = directories();
+        fs::write(
+            directories.config.join("config"),
+            "font-size = 13\nwindow-padding-x = 5\ncustom-shader = shaders/ripple.glsl\n",
+        )
+        .unwrap();
+        let appearance = directories
+            .config
+            .with_file_name("mimux/gui/7681/appearance.ghostty");
+        let sources = with_appearance_choices(sources(&directories), &appearance);
+
+        let unchosen = load(&sources, read_config_file);
+        assert_eq!(unchosen.config.font_size.points(), 13.0);
+        assert_eq!(unchosen.diagnostics, []);
+        assert!(unchosen.absent_files.contains(&appearance));
+
+        fs::create_dir_all(appearance.parent().unwrap()).unwrap();
+        let choices = Appearance {
+            font_size: Some(ghostty::FontSize::try_new(18).unwrap()),
+            shaders: Some(ShaderStack::default()),
+            ..Appearance::default()
+        };
+        fs::write(&appearance, appearance_config_text(&choices)).unwrap();
+        let chosen = load(&sources, read_config_file);
+        assert_eq!(chosen.config.font_size.points(), 18.0);
+        assert_eq!(chosen.config.custom_shaders, []);
+        assert_eq!(chosen.config.window_padding_x.start_points, 5);
+        assert_eq!(chosen.files.last(), Some(&appearance));
+    }
+
+    #[test]
+    fn the_inherited_appearance_is_what_the_user_files_resolve_to() {
+        let directories = directories();
+        fs::write(
+            directories.config.join("config"),
+            "font-family = Invented Mono\nfont-family = Invented Symbols\nfont-size = 13.6\ntheme = light:Paper,dark:Night\nwindow-padding-x = 5,9\nbackground-opacity = 0.85\ncustom-shader = shaders/ripple.glsl\ncustom-shader = ?/opt/invented/glow.glsl\ncustom-shader-animation = always\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            inherited_from(&load(&sources(&directories), read_config_file).config),
+            InheritedAppearance {
+                font: Some(FontFamily::try_new("Invented Mono".to_owned()).unwrap()),
+                font_size_points: 14,
+                theme: Some(Theme::try_new("light:Paper,dark:Night".to_owned()).unwrap()),
+                padding_pixels: 5,
+                opacity_percent: 85,
+                shader_names: vec!["ripple.glsl".to_owned(), "glow.glsl".to_owned()],
+                animate: true,
+            }
+        );
+
+        fs::write(
+            directories.config.join("config"),
+            "theme = Night\ncustom-shader-animation = false\n",
+        )
+        .unwrap();
+        let single_theme = inherited_from(&load(&sources(&directories), read_config_file).config);
+        assert_eq!(
+            single_theme.theme,
+            Some(Theme::try_new("Night".to_owned()).unwrap())
+        );
+        assert!(!single_theme.animate);
+
+        assert_eq!(
+            inherited_from(&GhosttyConfig::default()),
+            InheritedAppearance {
+                font: None,
+                font_size_points: 12,
+                theme: None,
+                padding_pixels: 2,
+                opacity_percent: 100,
+                shader_names: Vec::new(),
+                animate: true,
+            }
+        );
+    }
+
+    #[test]
     fn oversized_files_are_unreadable() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config");
@@ -466,23 +627,6 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::NotFound
-        );
-    }
-
-    #[test]
-    fn resources_sit_beside_the_nearest_terminfo_above_the_executable() {
-        let root = tempfile::tempdir().unwrap();
-        let executable = root.path().join("opt/ghostty/bin/ghostty");
-        fs::create_dir_all(executable.parent().unwrap()).unwrap();
-        assert_eq!(resources_beside(&executable), None);
-        let sentinel = root
-            .path()
-            .join("opt/ghostty/share/terminfo/x/xterm-ghostty");
-        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
-        fs::write(&sentinel, "").unwrap();
-        assert_eq!(
-            resources_beside(&executable),
-            Some(root.path().join("opt/ghostty/share/ghostty"))
         );
     }
 

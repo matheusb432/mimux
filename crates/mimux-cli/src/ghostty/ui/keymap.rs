@@ -237,6 +237,7 @@ impl PickerCommand {
                     | Self::Last
                     | Self::Activate
                     | Self::Toggle
+                    | Self::Save
             ),
             Screen::ConfirmKill => matches!(self, Self::Cancel | Self::Confirm),
             Screen::Disconnected => matches!(

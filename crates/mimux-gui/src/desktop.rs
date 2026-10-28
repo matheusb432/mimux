@@ -1,37 +1,54 @@
 //! The desktop task: follows the selected profile's saved tabs and drives the window through
-//! [`ShellCommand`]s in-process, where the Ghostty desktop used D-Bus.
+//! [`ShellCommand`]s in-process.
 //!
 //! [`DesktopTask::start`] connects and selects the profile before the window opens, so startup
-//! failures print like other launch errors. [`DesktopTask::run`] then answers [`ShellEvent`]s and
-//! server updates on the caller's Tokio runtime until the window closes. A failed request leaves
-//! its message in the window's [`DesktopStatus`] and the desktop carries on.
+//! failures print like other launch errors. [`DesktopTask::run`] then answers [`ShellEvent`]s,
+//! server updates, settings pickers' [`requests`], and the window's [`appearance`] editor on the
+//! caller's Tokio runtime until the window closes. A failed picker request leaves its message in
+//! the window's [`DesktopStatus`] and the desktop carries on.
 
+mod agents;
+pub mod appearance;
 pub(crate) mod client;
 pub(crate) mod renderer;
+pub mod requests;
 pub(crate) mod server_updates;
 pub(crate) mod settings;
+pub(crate) mod uploads;
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context as _;
 use mimux_application::ghostty::{
-    Desktop, DesktopEvent, apply_desktop_event, change_desktop_profile,
+    Desktop, DesktopEvent, DesktopSubscription, apply_desktop_event, change_desktop_profile,
     execute_desktop_action::{self, ExecuteDesktopAction},
     initialize_desktop::{self, InitializeDesktop},
     kill_desktop_session, open_available_desktop_session, open_desktop_session,
     select_desktop_profile::{self, SelectDesktopProfile},
 };
 use mimux_models::{
-    ProfileId, RemoteHost, SessionName, connections::ConfiguredServerPort,
-    ghostty::InheritedAppearance, terminal_activity::TerminalActivitySnapshot,
+    HostSession, Profile, ProfileId, RemoteHost,
+    connections::ConfiguredServerPort,
+    ghostty::{InheritedAppearance, PreviewOwner},
+    terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
     terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::{Action, State};
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 
 use self::{
+    appearance::{
+        AppearanceEditor, AppearanceRequest, AppearanceRequestKind, AppearanceRequests, shared,
+    },
     client::RpcDesktopClient,
     renderer::ShellRenderer,
+    requests::{DesktopRequest, DesktopRequests},
     server_updates::{Interests, ServerUpdate, follow_server_updates},
     settings::DesktopSettingsFile,
 };
@@ -39,6 +56,7 @@ use crate::{
     server_access::ServerAccess,
     window_shell::{
         DesktopStatus, ProfileChoice, ShellCommand, ShellEvent,
+        agents::{AgentOutcome, AgentReply, AgentRequest, AgentRequestKind},
         palette::{PaletteOutcome, PaletteReply, PaletteRequest, PaletteRequestKind},
     },
 };
@@ -47,6 +65,8 @@ use crate::{
 const UPDATE_CAPACITY: usize = 16;
 /// How long a stopping desktop lets its streams close before abandoning them.
 const UPDATES_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often the desktop looks for an abandoned picker preview to expire.
+const PREVIEW_EXPIRY_INTERVAL: Duration = Duration::from_millis(200);
 
 /// What the desktop needs from the composition root.
 pub struct DesktopOptions {
@@ -57,6 +77,9 @@ pub struct DesktopOptions {
     pub profile: Option<String>,
     /// Mimux's configuration file; the desktop keeps its settings beside it under `gui/<port>/`.
     pub configuration: PathBuf,
+    /// Reads the appearance the user's Ghostty configuration resolves to without the appearance
+    /// choices. It reads files, so the desktop calls it off the runtime's workers.
+    pub inherited: fn() -> InheritedAppearance,
 }
 
 /// An initialized desktop, ready to drive its window.
@@ -65,25 +88,48 @@ pub struct DesktopTask {
     client: RpcDesktopClient,
     settings: DesktopSettingsFile,
     desktop: Desktop,
+    read_inherited: fn() -> InheritedAppearance,
+    requests: Option<DesktopRequests>,
+    /// The owner of the appearance editor's previews: this process.
+    editor_owner: PreviewOwner,
+    appearance: Option<AppearanceRequests>,
 }
 
 impl DesktopTask {
     /// Connects, checks the terminal lifecycle, selects the profile, and reads its catalog.
     pub async fn start(options: DesktopOptions) -> anyhow::Result<Self> {
+        Self::start_with_settings(options, false).await
+    }
+
+    /// Initializes the quake's appearance editor without remembering a main-window profile.
+    pub async fn start_appearance(options: DesktopOptions) -> anyhow::Result<Self> {
+        Self::start_with_settings(options, true).await
+    }
+
+    async fn start_with_settings(
+        options: DesktopOptions,
+        keep_profile: bool,
+    ) -> anyhow::Result<Self> {
         let DesktopOptions {
             access,
             port,
             profile,
             configuration,
+            inherited: read_inherited,
         } = options;
         let client = RpcDesktopClient::connect(access.clone())
             .await
             .with_context(|| format!("connecting to the Mimux server on port {port}"))?;
-        let settings = DesktopSettingsFile::new(&configuration, port);
+        let mut settings = DesktopSettingsFile::new(&configuration, port);
+        if keep_profile {
+            settings.keep_profile();
+        }
+        let editor_owner = PreviewOwner::try_new(std::process::id())
+            .context("the process id cannot own appearance previews")?;
         let desktop = initialize_desktop::execute(
             InitializeDesktop {
                 requested_profile: profile,
-                inherited: inherited_appearance(),
+                inherited: read_inherited_appearance(read_inherited).await?,
             },
             &client,
             &settings,
@@ -94,7 +140,28 @@ impl DesktopTask {
             client,
             settings,
             desktop,
+            read_inherited,
+            requests: None,
+            editor_owner,
+            appearance: None,
         })
+    }
+
+    /// Answers settings pickers' `requests`, which the window's settings bus queues, while running.
+    pub fn answer_requests(&mut self, requests: DesktopRequests) {
+        self.requests = Some(requests);
+    }
+
+    /// The window's appearance editor, which previews as this process. The desktop answers one
+    /// editor at a time, so a new one replaces the last.
+    pub fn appearance_editor(&mut self) -> AppearanceEditor {
+        let (editor, requests) = appearance::channel(
+            self.editor_owner,
+            &self.desktop.state(),
+            self.desktop.saved_appearance(),
+        );
+        self.appearance = Some(requests);
+        editor
     }
 
     /// Runs until the window reports [`ShellEvent::WindowClosing`] or drops its event sender,
@@ -102,49 +169,35 @@ impl DesktopTask {
     pub async fn run(
         mut self,
         commands: mpsc::Sender<ShellCommand>,
-        mut events: mpsc::UnboundedReceiver<ShellEvent>,
+        events: mpsc::UnboundedReceiver<ShellEvent>,
     ) -> anyhow::Result<()> {
+        let summaries_commands = commands.clone();
         let renderer = ShellRenderer::new(commands);
-        let mut viewed: Option<SessionName> = None;
+        let mut viewed: Option<HostSession> = None;
+        let mut summarizing: Option<JoinHandle<()>> = None;
         let (subscription, subscription_interest) = watch::channel(self.desktop.subscription());
         let (activity, activity_interest) =
             watch::channel(self.desktop.activity_subscriptions(None));
-        let (updates_sender, mut updates) = mpsc::channel(UPDATE_CAPACITY);
-        let mut follower = tokio::spawn(follow_server_updates(
-            self.access.clone(),
-            Interests {
-                subscription: Some(subscription_interest),
-                activity: activity_interest,
-            },
+        let (updates_sender, updates) = mpsc::channel(UPDATE_CAPACITY);
+        let follower = follow(
+            &self.access,
+            subscription_interest,
+            activity_interest,
             updates_sender,
-        ));
-        let mut published: Option<DesktopStatus> = None;
-        let mut catalog_published: Option<TerminalCatalog> = None;
+        );
+        let mut published = Published::default();
         let mut reply: Option<PaletteReply> = None;
+        let mut sources = InputSources {
+            events,
+            updates,
+            preview_expiry: tokio::time::interval(PREVIEW_EXPIRY_INTERVAL),
+        };
         loop {
-            let status = desktop_status(&self.desktop.state());
-            if published.as_ref() != Some(&status)
-                && renderer.notify(ShellCommand::Status(status.clone())).await
-            {
-                published = Some(status);
-            }
-            let catalog = self.desktop.catalog();
-            if catalog_published.as_ref() != Some(catalog)
-                && renderer
-                    .notify(ShellCommand::Catalog(catalog.clone()))
-                    .await
-            {
-                catalog_published = Some(catalog.clone());
-            }
-            // After the catalog, so the palette lists what its request changed.
-            if let Some(reply) = reply.take() {
-                renderer.notify(ShellCommand::Palette(reply)).await;
-            }
-            let input = tokio::select! {
-                event = events.recv() => Input::Window(event),
-                Some(update) = updates.recv() => Input::Server(update),
-            };
-            let result = match input {
+            let shared =
+                shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await;
+            self.report(shared);
+            self.publish(&mut published, reply.take(), &renderer).await;
+            let result = match self.next_input(&mut sources).await {
                 Input::Window(None | Some(ShellEvent::WindowClosing)) => break,
                 Input::Window(Some(ShellEvent::Viewed(session))) => {
                     viewed = session;
@@ -170,12 +223,29 @@ impl DesktopTask {
                     self.select_profile(profile).await
                 }
                 // The session window's palette starts sessions in projects only.
-                Input::Window(Some(ShellEvent::StartScratch(_))) => Ok(()),
+                Input::Window(Some(ShellEvent::StartScratch(_))) | Input::PreviewExpiry => Ok(()),
+                Input::Window(Some(ShellEvent::SummarizeProfiles)) => {
+                    self.summarize_profiles(&mut summarizing, &summaries_commands);
+                    Ok(())
+                }
                 Input::Window(Some(ShellEvent::Palette(request))) => {
                     reply = Some(self.answer_palette(request, &renderer).await);
                     Ok(())
                 }
+                Input::Window(Some(ShellEvent::Upload(request))) => {
+                    uploads::answer(&self.access, request, &summaries_commands);
+                    Ok(())
+                }
+                Input::Window(Some(ShellEvent::Agent(request))) => {
+                    self.answer_agent_panel(request, &renderer, &summaries_commands)
+                        .await
+                }
                 Input::Server(update) => self.follow(update, &renderer).await,
+                Input::Request(request) => {
+                    self.answer_request(request, &renderer).await;
+                    Ok(())
+                }
+                Input::Editor(request) => self.answer_editor(request, &renderer).await,
             };
             self.report(result);
             replace_if_changed(&subscription, self.desktop.subscription());
@@ -184,14 +254,117 @@ impl DesktopTask {
                 self.desktop.activity_subscriptions(viewed.as_ref()),
             );
         }
-        drop(updates);
-        if tokio::time::timeout(UPDATES_STOP_TIMEOUT, &mut follower)
-            .await
-            .is_err()
-        {
-            follower.abort();
+        drop(sources);
+        self.end_preview(&renderer).await;
+        if let Some(summarizing) = summarizing {
+            summarizing.abort();
         }
+        stop_following(follower).await;
         Ok(())
+    }
+
+    /// Answers the quake's editor without following or changing the main window's saved tabs.
+    pub async fn run_appearance(
+        mut self,
+        commands: mpsc::Sender<ShellCommand>,
+        stop: tokio_util::sync::CancellationToken,
+    ) -> anyhow::Result<()> {
+        let renderer = ShellRenderer::new(commands);
+        let (_activity, activity_interest) =
+            watch::channel(TerminalActivitySubscriptions::default());
+        let (updates_sender, mut updates) = mpsc::channel(UPDATE_CAPACITY);
+        let follower = tokio::spawn(follow_server_updates(
+            self.access.clone(),
+            Interests {
+                subscription: None,
+                activity: activity_interest,
+                agents: false,
+            },
+            updates_sender,
+        ));
+        let mut tick = tokio::time::interval(PREVIEW_EXPIRY_INTERVAL);
+        loop {
+            shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await?;
+            if let Some(appearance) = &self.appearance {
+                appearance.publish(&self.desktop.state(), self.desktop.saved_appearance());
+            }
+            tokio::select! {
+                () = stop.cancelled() => break,
+                request = next_editor_request(&mut self.appearance) => { self.answer_editor(request, &renderer).await?; }
+                Some(ServerUpdate::Desktop(DesktopEvent::TabTitleMode(mode))) = updates.recv() => {
+                    self.desktop.synchronize_tab_title_mode(mode);
+                }
+                _ = tick.tick() => (),
+            }
+        }
+        self.end_preview(&renderer).await;
+        drop(updates);
+        stop_following(follower).await;
+        Ok(())
+    }
+
+    async fn next_input(&mut self, sources: &mut InputSources) -> Input {
+        tokio::select! {
+            event = sources.events.recv() => Input::Window(event),
+            Some(update) = sources.updates.recv() => Input::Server(update),
+            Some(request) = next_request(&mut self.requests) => Input::Request(request),
+            request = next_editor_request(&mut self.appearance) => Input::Editor(request),
+            _ = sources.preview_expiry.tick() => Input::PreviewExpiry,
+        }
+    }
+
+    /// Tells the window about a changed status or catalog and then delivers the palette's
+    /// `reply`, and tells settings pickers and the appearance editor about a changed state.
+    async fn publish(
+        &self,
+        published: &mut Published,
+        reply: Option<PaletteReply>,
+        renderer: &ShellRenderer,
+    ) {
+        let state = self.desktop.state();
+        let status = desktop_status(&state);
+        if published.status.as_ref() != Some(&status)
+            && renderer.notify(ShellCommand::Status(status.clone())).await
+        {
+            published.status = Some(status);
+        }
+        let catalog = self.desktop.catalog();
+        if published.catalog.as_ref() != Some(catalog)
+            && renderer
+                .notify(ShellCommand::Catalog(catalog.clone()))
+                .await
+        {
+            published.catalog = Some(catalog.clone());
+        }
+        // After the catalog, so the palette lists what its request changed.
+        if let Some(reply) = reply {
+            renderer.notify(ShellCommand::Palette(reply)).await;
+        }
+        if published.state.as_ref() != Some(&state) {
+            self.requests
+                .iter()
+                .for_each(DesktopRequests::notify_state_changed);
+            if let Some(appearance) = &self.appearance {
+                appearance.publish(&state, self.desktop.saved_appearance());
+            }
+            published.state = Some(state);
+        }
+    }
+
+    /// A preview ends with the window, so the quake and the next launch load the saved choices.
+    async fn end_preview(&mut self, _renderer: &ShellRenderer) {
+        if let Err(error) = shared::execute(
+            &mut self.desktop,
+            &self.settings,
+            shared::Change::ReleaseProcess,
+        )
+        .await
+        {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "the saved appearance was not restored"
+            );
+        }
     }
 
     async fn apply(&mut self, event: DesktopEvent, renderer: &ShellRenderer) -> anyhow::Result<()> {
@@ -201,6 +374,168 @@ impl DesktopTask {
             &mut self.client,
             renderer,
             &self.settings,
+        )
+        .await
+    }
+
+    /// Answers a settings picker with the desktop's state, or with the failure, which the status
+    /// also shows. The inherited appearance is read again first, so the picker follows edits of
+    /// the Ghostty configuration.
+    async fn answer_request(&mut self, request: DesktopRequest, renderer: &ShellRenderer) {
+        // The last appearance read stays when reading panicked.
+        if let Ok(inherited) = read_inherited_appearance(self.read_inherited).await {
+            self.desktop.set_inherited(inherited);
+        }
+        let result = match request.action {
+            Action::Preview { appearance, owner } => match PreviewOwner::try_new(owner) {
+                Ok(owner) => {
+                    shared::execute(
+                        &mut self.desktop,
+                        &self.settings,
+                        shared::Change::Preview {
+                            appearance,
+                            owner,
+                            held: false,
+                        },
+                    )
+                    .await
+                }
+                Err(error) => Err(error.into()),
+            },
+            Action::Save { owner } => match PreviewOwner::try_new(owner) {
+                Ok(owner) => {
+                    shared::execute(
+                        &mut self.desktop,
+                        &self.settings,
+                        shared::Change::Save {
+                            appearance: None,
+                            owner,
+                        },
+                    )
+                    .await
+                }
+                Err(error) => Err(error.into()),
+            },
+            Action::Revert { owner } => match PreviewOwner::try_new(owner) {
+                Ok(owner) => {
+                    shared::execute(
+                        &mut self.desktop,
+                        &self.settings,
+                        shared::Change::Revert(owner),
+                    )
+                    .await
+                }
+                Err(error) => Err(error.into()),
+            },
+            action => {
+                let synchronized =
+                    shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await;
+                match synchronized {
+                    Err(error) => Err(error),
+                    Ok(()) => {
+                        execute_desktop_action::execute(
+                            ExecuteDesktopAction {
+                                action,
+                                now: Instant::now(),
+                            },
+                            &mut self.desktop,
+                            &mut self.client,
+                            renderer,
+                            &self.settings,
+                        )
+                        .await
+                    }
+                }
+            }
+        };
+        let answer = match result {
+            Ok(()) => Ok(self.desktop.state()),
+            Err(error) => {
+                self.desktop.report_error(&error);
+                Err(format!("{error:#}"))
+            }
+        };
+        let _ = request.reply.send(answer);
+    }
+
+    /// Answers the appearance editor, or reverts its preview once it is gone.
+    async fn answer_editor(
+        &mut self,
+        request: Option<AppearanceRequest>,
+        renderer: &ShellRenderer,
+    ) -> anyhow::Result<()> {
+        match request {
+            Some(request) => {
+                self.answer_appearance_editor(request, renderer).await;
+                Ok(())
+            }
+            None => self.release_appearance_editor(renderer).await,
+        }
+    }
+
+    /// Answers the appearance editor; its failures go back to it instead of the status, as the
+    /// palette's do. The inherited appearance is read again first, as for settings pickers.
+    async fn answer_appearance_editor(
+        &mut self,
+        request: AppearanceRequest,
+        _renderer: &ShellRenderer,
+    ) {
+        if let Ok(inherited) = read_inherited_appearance(self.read_inherited).await {
+            self.desktop.set_inherited(inherited);
+        }
+        let owner = self.editor_owner;
+        let result = match request.kind {
+            AppearanceRequestKind::Refresh => {
+                shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
+            }
+            AppearanceRequestKind::Preview(appearance) => {
+                shared::execute(
+                    &mut self.desktop,
+                    &self.settings,
+                    shared::Change::Preview {
+                        appearance,
+                        owner,
+                        held: true,
+                    },
+                )
+                .await
+            }
+            AppearanceRequestKind::Save(appearance) => {
+                shared::execute(
+                    &mut self.desktop,
+                    &self.settings,
+                    shared::Change::Save {
+                        appearance: Some(appearance),
+                        owner,
+                    },
+                )
+                .await
+            }
+            AppearanceRequestKind::Revert => {
+                shared::execute(
+                    &mut self.desktop,
+                    &self.settings,
+                    shared::Change::Revert(owner),
+                )
+                .await
+            }
+            AppearanceRequestKind::TabTitle(mode) => self.client.set_tab_title_mode(mode).await,
+        };
+        let _ = request
+            .reply
+            .send(result.map_err(|error| format!("{error:#}")));
+    }
+
+    /// Stops answering a dropped appearance editor and reverts the preview it held.
+    async fn release_appearance_editor(&mut self, _renderer: &ShellRenderer) -> anyhow::Result<()> {
+        self.appearance = None;
+        if self.desktop.state().preview_owner != Some(*self.editor_owner.as_ref()) {
+            return Ok(());
+        }
+        shared::execute(
+            &mut self.desktop,
+            &self.settings,
+            shared::Change::Revert(self.editor_owner),
         )
         .await
     }
@@ -220,7 +555,96 @@ impl DesktopTask {
                 }
                 self.apply(titles, renderer).await
             }
+            ServerUpdate::Agents(snapshot) => {
+                renderer.notify(ShellCommand::Agents(snapshot)).await;
+                Ok(())
+            }
         }
+    }
+
+    /// Opens an agent's session as the palette opens a session outside the profile, here and
+    /// now; answers and task reads run in the background, since an answer may wait on another
+    /// host.
+    async fn answer_agent_panel(
+        &mut self,
+        request: AgentRequest,
+        renderer: &ShellRenderer,
+        commands: &mpsc::Sender<ShellCommand>,
+    ) -> anyhow::Result<()> {
+        match request.kind {
+            AgentRequestKind::Open(session) => {
+                let result = open_available_desktop_session::execute(
+                    session,
+                    &mut self.desktop,
+                    &self.client,
+                    renderer,
+                )
+                .await;
+                let outcome = match result {
+                    Ok(()) => AgentOutcome::Done,
+                    Err(error) => AgentOutcome::Failed(format!("{error:#}")),
+                };
+                renderer
+                    .notify(ShellCommand::Agent(AgentReply {
+                        id: request.id,
+                        outcome,
+                    }))
+                    .await;
+            }
+            AgentRequestKind::Answer(answer) => {
+                tokio::spawn(agents::answer(
+                    self.access.clone(),
+                    request.id,
+                    answer,
+                    commands.clone(),
+                ));
+            }
+            AgentRequestKind::Task(task) => {
+                tokio::spawn(agents::task(
+                    self.access.clone(),
+                    request.id,
+                    task,
+                    commands.clone(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what the profile selector lists beyond the catalog in the background, so the
+    /// desktop keeps answering meanwhile, unless an earlier reading still runs.
+    fn summarize_profiles(
+        &self,
+        running: &mut Option<JoinHandle<()>>,
+        commands: &mpsc::Sender<ShellCommand>,
+    ) {
+        if running.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let access = self.access.clone();
+        let profile_ids: Vec<ProfileId> = self
+            .desktop
+            .catalog()
+            .profiles
+            .iter()
+            .map(Profile::id)
+            .collect();
+        let commands = commands.clone();
+        *running = Some(tokio::spawn(async move {
+            match client::profile_summaries(&access, &profile_ids).await {
+                Ok(summaries) => {
+                    let _ = commands
+                        .send(ShellCommand::ProfileSummaries(summaries))
+                        .await;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = format!("{error:#}"),
+                        "the profiles were not summarized"
+                    );
+                }
+            }
+        }));
     }
 
     async fn select_profile(&mut self, profile: String) -> anyhow::Result<()> {
@@ -268,12 +692,12 @@ impl DesktopTask {
                 .map(PaletteOutcome::ProfileProjects),
             PaletteRequestKind::SaveProfileProjects(update) => {
                 match self.client.update_profile_projects(&update).await {
-                    // The sessions follow the new members, as after the Ghostty picker's save.
+                    // The sessions follow the new members.
                     Ok(()) => done(
                         execute_desktop_action::execute(
                             ExecuteDesktopAction {
                                 action: Action::Refresh,
-                                now: std::time::Instant::now(),
+                                now: Instant::now(),
                             },
                             &mut self.desktop,
                             &mut self.client,
@@ -300,25 +724,83 @@ impl DesktopTask {
     }
 }
 
-/// What the desktop waits on: the window's events, `None` once it dropped their sender, and the
-/// server's updates.
+/// What the window, settings pickers, and the appearance editor last learned of the desktop.
+#[derive(Default)]
+struct Published {
+    status: Option<DesktopStatus>,
+    catalog: Option<TerminalCatalog>,
+    state: Option<State>,
+}
+
+/// What the desktop waits on: the window's events, `None` once it dropped their sender, the
+/// server's updates, settings pickers' requests, the appearance editor's requests, `None` once
+/// it is dropped, and the preview expiry's ticks.
 enum Input {
     Window(Option<ShellEvent>),
     Server(ServerUpdate),
+    Request(DesktopRequest),
+    Editor(Option<AppearanceRequest>),
+    PreviewExpiry,
 }
 
-/// An unconfigured Ghostty's appearance. The window has no appearance settings yet, so nothing
-/// reads what the desktop inherits.
-fn inherited_appearance() -> InheritedAppearance {
-    InheritedAppearance {
-        font: None,
-        font_size_points: 12,
-        theme: None,
-        padding_pixels: 2,
-        opacity_percent: 100,
-        shader_names: Vec::new(),
-        animate: true,
+/// The window's events, the server's updates, and the preview expiry's ticks.
+struct InputSources {
+    events: mpsc::UnboundedReceiver<ShellEvent>,
+    updates: mpsc::Receiver<ServerUpdate>,
+    preview_expiry: tokio::time::Interval,
+}
+
+/// Follows the selected profile's saved tabs, the activity of the sessions the window shows,
+/// and every agent, for the Agents panel.
+fn follow(
+    access: &ServerAccess,
+    subscription: watch::Receiver<DesktopSubscription>,
+    activity: watch::Receiver<TerminalActivitySubscriptions>,
+    updates: mpsc::Sender<ServerUpdate>,
+) -> JoinHandle<()> {
+    let interests = Interests {
+        subscription: Some(subscription),
+        activity,
+        agents: true,
+    };
+    tokio::spawn(follow_server_updates(access.clone(), interests, updates))
+}
+
+/// Lets the streams close once the desktop stopped listening, abandoning them after
+/// [`UPDATES_STOP_TIMEOUT`].
+async fn stop_following(mut follower: JoinHandle<()>) {
+    if tokio::time::timeout(UPDATES_STOP_TIMEOUT, &mut follower)
+        .await
+        .is_err()
+    {
+        follower.abort();
     }
+}
+
+/// The next settings picker's request; never, when the window serves none.
+async fn next_request(requests: &mut Option<DesktopRequests>) -> Option<DesktopRequest> {
+    match requests {
+        Some(requests) => requests.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The appearance editor's next request, `None` once it is gone; never, without an editor.
+async fn next_editor_request(
+    appearance: &mut Option<AppearanceRequests>,
+) -> Option<AppearanceRequest> {
+    match appearance {
+        Some(appearance) => appearance.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn read_inherited_appearance(
+    read: fn() -> InheritedAppearance,
+) -> anyhow::Result<InheritedAppearance> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .context("reading the appearance of the Ghostty configuration")
 }
 
 fn replace_if_changed<T: PartialEq>(sender: &watch::Sender<T>, next: T) {
@@ -382,7 +864,15 @@ mod tests {
             connected: true,
             message: "Synced".to_owned(),
             appearance: Appearance::default(),
-            inherited: inherited_appearance(),
+            inherited: InheritedAppearance {
+                font: None,
+                font_size_points: 12,
+                theme: None,
+                padding_pixels: 2,
+                opacity_percent: 100,
+                shader_names: Vec::new(),
+                animate: true,
+            },
             previewing: false,
             preview_owner: None,
             tab_title_mode: TerminalTabTitleMode::default(),

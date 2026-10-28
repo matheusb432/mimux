@@ -61,6 +61,8 @@ impl StreamedUpload<UploadFileResponse> {
 }
 
 impl StreamedUpload<UploadProjectFileResponse> {
+    /// Uploads into this machine's project once its destination is still `directory_path`, the
+    /// one the user confirmed.
     pub fn upload_project_file(
         project_id: String,
         directory_path: String,
@@ -69,9 +71,10 @@ impl StreamedUpload<UploadProjectFileResponse> {
     ) -> Result<Self, StreamedUploadTooLarge> {
         let fields = UploadProjectFileRequest {
             project_id,
-            directory_path,
+            directory_path: Some(directory_path),
             file_name,
             data: Vec::new(),
+            host: None,
         };
         Self::new(
             "UploadProjectFile",
@@ -310,9 +313,10 @@ mod tests {
             request,
             UploadProjectFileRequest {
                 project_id: "MUX".to_owned(),
-                directory_path: "/work/mux/.mimux/uploads".to_owned(),
+                directory_path: Some("/work/mux/.mimux/uploads".to_owned()),
                 file_name: "a.ogg".to_owned(),
                 data,
+                host: None,
             }
         );
     }

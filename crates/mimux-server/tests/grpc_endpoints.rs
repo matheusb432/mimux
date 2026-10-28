@@ -1792,9 +1792,10 @@ async fn project_uploads_create_ignored_directories_and_number_collisions() {
     assert!(!root.join(".mimux").exists());
     let upload = UploadProjectFileRequest {
         project_id: "UP".into(),
-        directory_path: destination.to_string_lossy().into_owned(),
+        directory_path: Some(destination.to_string_lossy().into_owned()),
         file_name: "note.md".into(),
         data: b"original".to_vec(),
+        host: None,
     };
     let first = files
         .upload_project_file(upload.clone())
@@ -1916,13 +1917,15 @@ async fn project_upload_settings_round_trip_and_reject_an_outdated_confirmation(
     let mut files = FileServiceClient::new(channel);
     let mut upload = UploadProjectFileRequest {
         project_id: "UP".into(),
-        directory_path: home
-            .path()
-            .join(".mimux/uploaded")
-            .to_string_lossy()
-            .into_owned(),
+        directory_path: Some(
+            home.path()
+                .join(".mimux/uploaded")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         file_name: "note.md".into(),
         data: b"outside".to_vec(),
+        host: None,
     };
     let error = files.upload_project_file(upload.clone()).await.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
@@ -1931,14 +1934,26 @@ async fn project_upload_settings_round_trip_and_reject_an_outdated_confirmation(
         ErrorReason::UploadDestinationChanged as i32
     );
     assert!(!destination.exists());
-    upload.directory_path = destination.to_string_lossy().into_owned();
+    upload.directory_path = Some(destination.to_string_lossy().into_owned());
     let uploaded = files
-        .upload_project_file(upload)
+        .upload_project_file(upload.clone())
         .await
         .unwrap()
         .into_inner();
     assert_eq!(Path::new(&uploaded.path), destination.join("note.md"));
     assert!(!destination.join(".gitignore").exists());
+    // Omitting the confirmation accepts the current destination.
+    upload.directory_path = None;
+    upload.file_name = "sketch.md".into();
+    let unconfirmed = files
+        .upload_project_file(upload.clone())
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(Path::new(&unconfirmed.path), destination.join("sketch.md"));
+    upload.host = Some("notebook".into());
+    let unknown_host = files.upload_project_file(upload).await.unwrap_err();
+    assert_eq!(unknown_host.code(), Code::InvalidArgument);
     let listing = files
         .list_directory(ListDirectoryRequest {
             target: Some(list_directory_request::Target::ProjectUploads(

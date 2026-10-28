@@ -69,7 +69,8 @@ impl FileService for RecordingFiles {
         request: Request<UploadProjectFileRequest>,
     ) -> Result<Response<UploadProjectFileResponse>, Status> {
         let request = request.into_inner();
-        let path = format!("{}/{}", request.directory_path, request.file_name);
+        let directory_path = request.directory_path.as_deref().unwrap_or_default();
+        let path = format!("{directory_path}/{}", request.file_name);
         self.project_uploads.lock().unwrap().push(request);
         Ok(Response::new(UploadProjectFileResponse { path }))
     }
@@ -178,9 +179,10 @@ async fn streamed_uploads_round_trip_through_tonic_web() {
         *files.project_uploads.lock().unwrap(),
         [UploadProjectFileRequest {
             project_id: "MUX".to_owned(),
-            directory_path: "/work/.mimux/uploads".to_owned(),
+            directory_path: Some("/work/.mimux/uploads".to_owned()),
             file_name: "clip.ogg".to_owned(),
             data,
+            host: None,
         }]
     );
 }

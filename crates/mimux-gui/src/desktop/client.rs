@@ -1,18 +1,29 @@
 //! The desktop's remote capabilities, forwarded to the server over gRPC.
 
+use std::time::Duration;
+
 use anyhow::Context as _;
 use mimux_application::ghostty::ports::DesktopClient;
-use mimux_client::{MimuxClient, request};
+use mimux_client::{MimuxClient, request, streaming::StreamConnection};
 use mimux_models::{
     HostSession, Profile, ProfileId, Project, ProjectId, RemoteHost, ScratchSessionBase,
-    SessionName, TerminalShellLifecycle, terminal_catalog::TerminalCatalog,
+    SessionName, TerminalShellLifecycle, TerminalTabTitleMode, terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::pb;
 
 use crate::{
     server_access::ServerAccess,
-    window_shell::palette::{ProfileProjects, ProfileProjectsUpdate},
+    window_shell::{
+        palette::{ProfileProjects, ProfileProjectsUpdate},
+        profile_selector::ProfileSummaries,
+    },
 };
+
+/// Bounds connecting and listing projects for the profile selector, and separately reading every
+/// profile's saved tabs, so the stream connection always closes.
+const PROFILE_SUMMARIES_DURATION_MAX: Duration = Duration::from_secs(10);
+/// Bounds the profiles whose saved tabs one summary reads.
+const SUMMARIZED_PROFILES_MAX: usize = 64;
 
 pub struct RpcDesktopClient {
     access: ServerAccess,
@@ -202,6 +213,19 @@ impl RpcDesktopClient {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Sets what session tabs show for every client; the server's settings stream then reports
+    /// the new mode.
+    pub async fn set_tab_title_mode(&self, mode: TerminalTabTitleMode) -> anyhow::Result<()> {
+        self.client
+            .system_settings()
+            .set_terminal_tab_title_mode(request(pb::SetTerminalTabTitleModeRequest {
+                terminal_tab_title_mode: i32::from(pb::TerminalTabTitleMode::from(mode)),
+            }))
+            .await
+            .map_err(rpc_error)?;
+        Ok(())
+    }
+
     /// Reads a profile's membership with every project, for the membership editor.
     pub async fn profile_projects(&self, profile_id: ProfileId) -> anyhow::Result<ProfileProjects> {
         let mut profiles = self.client.profiles();
@@ -256,9 +280,89 @@ impl RpcDesktopClient {
             .profiles()
             .update_profile(request(request_value))
             .await
-            .map_err(rpc_error)?;
+            .map_err(|status| {
+                let error = mimux_client::RpcError::from(status);
+                if error.reason() == Some(pb::ErrorReason::ProjectOrderConflict) {
+                    anyhow::anyhow!(
+                        "another client changed them first. Your changes stay; save again to \
+                         replace theirs"
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
         Ok(())
     }
+}
+
+/// Reads every project's color and the saved tab count of each profile in `profile_ids`, for the
+/// profile selector.
+pub async fn profile_summaries(
+    access: &ServerAccess,
+    profile_ids: &[ProfileId],
+) -> anyhow::Result<ProfileSummaries> {
+    let started = async {
+        let client = access.connect().await?;
+        let projects = client
+            .projects()
+            .list_projects(request(pb::ListProjectsRequest {}))
+            .await
+            .map_err(rpc_error)?
+            .into_inner()
+            .projects;
+        let connection = access.open_stream_connection(&client).await?;
+        anyhow::Ok((projects, connection))
+    };
+    let (projects, connection) = tokio::time::timeout(PROFILE_SUMMARIES_DURATION_MAX, started)
+        .await
+        .context("the server did not list projects in time")??;
+    let profile_ids: Vec<ProfileId> = profile_ids
+        .iter()
+        .copied()
+        .take(SUMMARIZED_PROFILES_MAX)
+        .collect();
+    let counts = tokio::time::timeout(
+        PROFILE_SUMMARIES_DURATION_MAX,
+        futures_util::future::try_join_all(
+            profile_ids
+                .iter()
+                .map(|profile_id| saved_tab_count(&connection, *profile_id)),
+        ),
+    )
+    .await;
+    connection.close().await;
+    let counts = counts.context("the server did not send saved tabs in time")??;
+    let project_colors = projects
+        .into_iter()
+        .map(|project| {
+            let project = Project::try_from(project)?;
+            anyhow::Ok((project.id().clone(), project.appearance().color()))
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(ProfileSummaries {
+        project_colors,
+        tab_counts: profile_ids.into_iter().zip(counts).collect(),
+    })
+}
+
+async fn saved_tab_count(
+    connection: &StreamConnection,
+    profile_id: ProfileId,
+) -> anyhow::Result<usize> {
+    let mut stream = connection
+        .open(pb::stream_open::Request::ProfileTabs(
+            pb::WatchProfileTerminalTabsRequest {
+                profile_id: *profile_id.as_ref(),
+            },
+        ))
+        .await?;
+    let tabs = stream
+        .message::<pb::WatchProfileTerminalTabsResponse>()
+        .await?
+        .context("the saved tab stream closed")?
+        .tabs
+        .context("server omitted profile tabs")?;
+    Ok(tabs.tabs.len())
 }
 
 fn rpc_error(status: tonic::Status) -> anyhow::Error {

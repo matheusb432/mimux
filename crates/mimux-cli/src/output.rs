@@ -26,21 +26,6 @@ impl ExitCode {
             Self::NotFound => 6,
         }
     }
-
-    /// Recovers the code another `mimux` process exited with; unknown values are unexpected.
-    pub fn from_value(value: i32) -> Self {
-        [
-            Self::Success,
-            Self::InvalidInvocation,
-            Self::Inactive,
-            Self::Conflict,
-            Self::Unavailable,
-            Self::NotFound,
-        ]
-        .into_iter()
-        .find(|code| code.value() == value)
-        .unwrap_or(Self::Unexpected)
-    }
 }
 
 pub struct Outcome {

@@ -49,11 +49,10 @@ url = { workspace = true }
 unicode-width = { version = "0.2.2", default-features = false }
 num-traits = { workspace = true }
 leptos_icons = "0.7.1"
-icondata = { version = "0.7.0", default-features = false, features = ["lucide"] }
+icondata = { workspace = true }
 futures-channel = "0.3"
 prost.workspace = true
-pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
-percent-encoding = "2.3.2"
+pulldown-cmark = { workspace = true, features = ["html"] }
 
 [dependencies.web-sys]
 workspace = true

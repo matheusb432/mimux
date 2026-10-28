@@ -1,5 +1,6 @@
 //! External capabilities used by application feature slices.
 
+pub mod agent_client;
 pub mod app_db;
 pub mod autostart_manager;
 pub mod file_system;
@@ -10,6 +11,9 @@ pub mod remote_host_client;
 pub mod terminal_activity_client;
 pub mod terminal_client;
 
+pub use agent_client::{
+    AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient, TaskTracker, TrackedTask,
+};
 pub use autostart_manager::{AutostartManager, AutostartManagerError};
 pub use file_system::{
     BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
@@ -18,7 +22,7 @@ pub use file_system::{
 pub use file_upload_store::{FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind};
 pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
-pub use remote_host_client::RemoteHostClient;
+pub use remote_host_client::{RemoteHostClient, RemoteProjectUploadError};
 pub use terminal_client::{
     TerminalClient, TerminalClientError, TerminalInput, TerminalIo, TerminalSession,
     TerminalTarget, TerminalVisibilityControl, TerminalWorkingDirectory,

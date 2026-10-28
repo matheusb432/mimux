@@ -8,8 +8,8 @@ use mimux_models::{
     rgb_color::RgbColor,
 };
 use mimux_terminal_engine::{
-    CellColor, CellStyle, CellWidth, CursorShape, FrameCursor, RenderFrame, Rgb, StyleFlags,
-    TerminalDefaults, UnderlineStyle,
+    CellColor, CellStyle, CellWidth, CursorShape, FrameCursor, FrameImages, ImageLayer,
+    RenderFrame, Rgb, StyleFlags, TerminalDefaults, UnderlineStyle,
 };
 use mimux_terminal_renderer::{
     cells::{
@@ -17,6 +17,7 @@ use mimux_terminal_renderer::{
         SgrAttributes, SgrStyle, TerminalCells,
     },
     font::FontGrid,
+    images::{self, TerminalImages},
     shape,
 };
 
@@ -30,8 +31,8 @@ pub struct CursorView {
 }
 
 /// Rebuilds the rows of `frame` damaged since its damage was last cleared, or every row when
-/// the renderer needs it. The caller clears the frame's damage afterwards, in the same lock
-/// that guarded this read.
+/// the renderer needs it, and takes the images it shows. The caller clears the frame's damage
+/// afterwards, in the same lock that guarded this read.
 pub fn rebuild_cells(
     cells: &mut TerminalCells,
     builder: &mut CellBuilder,
@@ -39,6 +40,7 @@ pub fn rebuild_cells(
     frame: &RenderFrame,
     view: CursorView,
 ) -> RebuildSummary {
+    cells.set_images(terminal_images(frame.images()));
     let colors = screen_colors(frame);
     let screen = ScreenState {
         columns: frame.columns(),
@@ -89,7 +91,45 @@ pub fn terminal_defaults(config: &GhosttyConfig) -> TerminalDefaults {
         },
         // Ghostty blinks unless the configuration says otherwise.
         cursor_blinking: config.cursor_style_blink.unwrap_or(true),
+        image_storage_bytes_max: config.image_storage_limit.bytes(),
     }
+}
+
+/// The frame's placements and the pixels they draw, sharing the frame's pixels.
+fn terminal_images(frame: &FrameImages) -> TerminalImages {
+    let placements: Vec<_> = frame
+        .placements()
+        .iter()
+        .map(|placement| images::ImagePlacement {
+            image: placement.image.get(),
+            layer: match placement.layer {
+                ImageLayer::BelowBackground => images::ImageLayer::BelowBackground,
+                ImageLayer::BelowText => images::ImageLayer::BelowText,
+                ImageLayer::AboveText => images::ImageLayer::AboveText,
+            },
+            cell: [placement.column, placement.row],
+            cell_offset: placement.cell_offset,
+            size: placement.size,
+            source: placement.source,
+        })
+        .collect();
+    let pixels = frame
+        .placements()
+        .iter()
+        .filter_map(|placement| {
+            let pixels = frame.pixels(placement.image)?;
+            Some((
+                placement.image.get(),
+                images::ImagePixels {
+                    generation: pixels.generation(),
+                    width: pixels.width(),
+                    height: pixels.height(),
+                    rgba: std::sync::Arc::clone(pixels.rgba()),
+                },
+            ))
+        })
+        .collect();
+    TerminalImages { placements, pixels }
 }
 
 fn screen_colors(frame: &RenderFrame) -> ScreenColors {

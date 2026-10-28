@@ -4,7 +4,7 @@ use super::{Desktop, ports::DesktopSettings, require_desktop_shader};
 
 #[cqrsy::command]
 pub fn execute(
-    owner: &PreviewOwner,
+    owner: PreviewOwner,
     desktop: &mut Desktop,
     settings: &impl DesktopSettings,
 ) -> anyhow::Result<()> {

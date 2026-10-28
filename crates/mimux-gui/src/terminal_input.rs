@@ -28,7 +28,8 @@ use mimux_gui::{
         WindowAction, effect,
     },
     tab_terminal::{
-        BindingInput, PointerAction, PointerInput, ScrollInput, UserInput, UserInputSender,
+        BindingInput, PointerAction, PointerInput, ScrollInput, SendInputError, UserInput,
+        UserInputSender,
     },
 };
 use mimux_models::ghostty::config::keybind::KeybindFlag;
@@ -74,8 +75,10 @@ pub(crate) fn perform_toplevel_action(
         | WindowAction::LastTab
         | WindowAction::GotoTab(_)
         | WindowAction::ReloadConfig
+        | WindowAction::OpenSettings
         | WindowAction::FontSize(_)
-        | WindowAction::Paste(_) => return false,
+        | WindowAction::Paste(_)
+        | WindowAction::ToggleAgentsPanel => return false,
     }
     true
 }
@@ -661,8 +664,10 @@ fn handler<T>(
     }
 }
 
+/// A stopped tab's terminal takes no input, which its status card already shows, so only dropped
+/// input is logged.
 fn send(target: &UserInputSender, input: UserInput) {
-    if let Err(error) = target.send(input) {
+    if let Err(error @ SendInputError::Full) = target.send(input) {
         eprintln!("input did not reach the terminal: {error}");
     }
 }

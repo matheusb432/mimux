@@ -10,7 +10,7 @@ use std::{
 
 use thiserror::Error;
 
-use super::{FontFamily, ShaderPath, Theme};
+use super::{FontFamily, FontStyleName, ShaderPath, Theme};
 use crate::rgb_color::RgbColor;
 
 pub mod keybind;
@@ -22,9 +22,11 @@ use keybind::KeybindDirective;
 #[derive(Clone, Debug, PartialEq)]
 pub struct GhosttyConfig {
     pub font_family: FontFamilies,
+    pub font_style: FontStyles,
     /// OpenType features applied to every font, in configuration order.
     pub font_features: Vec<FontFeature>,
     pub font_size: FontSizePoints,
+    pub freetype_load_flags: FreetypeLoadFlags,
     /// The theme files whose settings apply beneath this configuration.
     pub theme: Option<ThemeSelection>,
     pub palette: PaletteOverrides,
@@ -42,6 +44,7 @@ pub struct GhosttyConfig {
     pub window_padding_x: WindowPadding,
     pub window_padding_y: WindowPadding,
     pub window_padding_balance: bool,
+    pub window_padding_color: WindowPaddingColor,
     pub cursor_style: CursorStyle,
     /// `None` blinks and honors DEC mode 12; a value ignores that mode.
     pub cursor_style_blink: Option<bool>,
@@ -56,14 +59,18 @@ pub struct GhosttyConfig {
     /// The longest gap between the clicks of a double or triple click.
     pub click_repeat_interval: Duration,
     pub mouse_scroll_multiplier: MouseScrollMultiplier,
+    pub mouse_shift_capture: MouseShiftCapture,
+    pub image_storage_limit: ImageStorageLimit,
 }
 
 impl Default for GhosttyConfig {
     fn default() -> Self {
         Self {
             font_family: FontFamilies::default(),
+            font_style: FontStyles::default(),
             font_features: Vec::new(),
             font_size: FontSizePoints::default(),
+            freetype_load_flags: FreetypeLoadFlags::default(),
             theme: None,
             palette: PaletteOverrides::default(),
             background: RgbColor::from_rgb(0x28, 0x2c, 0x34),
@@ -76,6 +83,7 @@ impl Default for GhosttyConfig {
             window_padding_x: WindowPadding::default(),
             window_padding_y: WindowPadding::default(),
             window_padding_balance: false,
+            window_padding_color: WindowPaddingColor::Background,
             cursor_style: CursorStyle::Block,
             cursor_style_blink: None,
             custom_shaders: Vec::new(),
@@ -85,6 +93,8 @@ impl Default for GhosttyConfig {
             clipboard_paste_protection: true,
             click_repeat_interval: CLICK_REPEAT_INTERVAL_DEFAULT,
             mouse_scroll_multiplier: MouseScrollMultiplier::default(),
+            mouse_shift_capture: MouseShiftCapture::Disabled,
+            image_storage_limit: ImageStorageLimit::default(),
         }
     }
 }
@@ -99,6 +109,54 @@ pub struct FontFamilies {
     pub bold: Vec<FontFamily>,
     pub italic: Vec<FontFamily>,
     pub bold_italic: Vec<FontFamily>,
+}
+
+/// How each terminal font style picks its faces, Ghostty's `font-style*`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FontStyles {
+    pub regular: FontStyleChoice,
+    pub bold: FontStyleChoice,
+    pub italic: FontStyleChoice,
+    pub bold_italic: FontStyleChoice,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum FontStyleChoice {
+    /// The face font discovery finds for the style's weight and slant.
+    #[default]
+    Default,
+    /// Ghostty's `false`: text in this style uses the regular faces; ignored for regular text.
+    Disabled,
+    /// The configured families' faces advertising this style.
+    Named(FontStyleName),
+}
+
+/// `FreeType` hinting and antialiasing switches, Ghostty's `freetype-load-flags`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct FreetypeLoadFlags {
+    pub hinting: bool,
+    /// Always uses the auto-hinter instead of the font's own hinter.
+    pub force_autohint: bool,
+    /// One-bit glyphs without antialiasing.
+    pub monochrome: bool,
+    /// Allows the auto-hinter.
+    pub autohint: bool,
+    /// Light hinting, which keeps glyph shapes closer to their outlines.
+    pub light: bool,
+}
+
+impl Default for FreetypeLoadFlags {
+    /// Ghostty 1.3.1's defaults.
+    fn default() -> Self {
+        Self {
+            hinting: true,
+            force_autohint: false,
+            monochrome: false,
+            autohint: true,
+            light: true,
+        }
+    }
 }
 
 /// An OpenType feature setting such as `-calt` or `cv01=2`.
@@ -158,6 +216,30 @@ impl FontSizePoints {
 impl Default for FontSizePoints {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+/// Bytes of kitty graphics images each terminal screen keeps, as Ghostty's
+/// `image-storage-limit`; zero refuses images.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageStorageLimit(u32);
+
+impl Default for ImageStorageLimit {
+    /// Ghostty's 320 MB.
+    fn default() -> Self {
+        Self(320_000_000)
+    }
+}
+
+impl ImageStorageLimit {
+    #[must_use]
+    pub const fn from_bytes(bytes: u32) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn bytes(self) -> u32 {
+        self.0
     }
 }
 
@@ -304,6 +386,44 @@ pub enum CopyOnSelect {
     Clipboard,
 }
 
+/// What fills the padding around the grid, Ghostty's `window-padding-color`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum WindowPaddingColor {
+    /// The default background.
+    Background,
+    /// The nearest edge cell's background, except on rows where Ghostty judges it looks wrong.
+    Extend,
+    /// The nearest edge cell's background.
+    ExtendAlways,
+}
+
+/// Whether Shift-modified clicks reach a program that tracks the mouse instead of selecting text.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MouseShiftCapture {
+    /// Ghostty's `false`: Shift selects unless the program asks for Shift through XTSHIFTESCAPE.
+    Disabled,
+    /// Ghostty's `true`: the program gets Shift unless it declines it through XTSHIFTESCAPE.
+    Enabled,
+    /// Shift always selects, whatever the program asks.
+    Never,
+    /// The program always gets Shift, whatever it asks.
+    Always,
+}
+
+impl MouseShiftCapture {
+    /// Whether a Shift-modified mouse event goes to the program, given what it last asked for
+    /// through XTSHIFTESCAPE, as Ghostty 1.3.1's `Surface.mouseShiftCapture` decides.
+    #[must_use]
+    pub fn captures(self, requested: Option<bool>) -> bool {
+        match self {
+            Self::Never => false,
+            Self::Always => true,
+            Self::Disabled => requested.unwrap_or(false),
+            Self::Enabled => requested.unwrap_or(true),
+        }
+    }
+}
+
 /// How far scrolling moves per wheel step or touchpad pixel, per kind of device.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MouseScrollMultiplier {
@@ -359,6 +479,21 @@ pub enum GhosttyConfigValueError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_capture_follows_the_program_only_where_ghostty_lets_it() {
+        use MouseShiftCapture::{Always, Disabled, Enabled, Never};
+        for (setting, unasked, declined, asked) in [
+            (Disabled, false, false, true),
+            (Enabled, true, false, true),
+            (Never, false, false, false),
+            (Always, true, true, true),
+        ] {
+            assert_eq!(setting.captures(None), unasked, "{setting:?}");
+            assert_eq!(setting.captures(Some(false)), declined, "{setting:?}");
+            assert_eq!(setting.captures(Some(true)), asked, "{setting:?}");
+        }
+    }
 
     #[test]
     fn numeric_values_reject_values_ghostty_cannot_render() {

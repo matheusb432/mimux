@@ -25,9 +25,7 @@ pub async fn run(port: ConfiguredServerPort, command: ProjectCommand) -> Result<
         ProjectCommand::Add(arguments) => add::run(&client, *arguments).await,
         ProjectCommand::Edit(arguments) => edit::run(&client, *arguments).await,
         ProjectCommand::Appearance(arguments) => edit::appearance(&client, arguments).await,
-        ProjectCommand::Upload(arguments) => {
-            crate::file::upload(&client, Some(arguments.project_id), arguments.upload).await
-        }
+        ProjectCommand::Upload(arguments) => crate::file::upload_project(&client, arguments).await,
         ProjectCommand::Delete { project_id, json } => {
             client
                 .projects()

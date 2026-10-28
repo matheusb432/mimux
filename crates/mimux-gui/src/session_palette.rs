@@ -3,8 +3,8 @@
 //! the rows grouped by section, an inline kill confirmation, and the keys of the selected row.
 //!
 //! The widget draws a [`PaletteView`] and forwards keys and clicks as [`PaletteCommand`]s; the
-//! window shell owns every decision. Rows are rebuilt only when the rows or the confirmation
-//! change, and a selection change restyles them.
+//! window shell owns every decision. Program titles update in place; other row or confirmation
+//! changes rebuild the rows, and a selection change restyles them.
 
 use std::{
     cell::{Cell, RefCell},
@@ -12,15 +12,19 @@ use std::{
 };
 
 use gtk4::{glib, prelude::*};
-use mimux_gui::window_shell::palette::{
-    FooterHint, Highlighted, HostChip, KillConfirmation, Notice, PaletteCommand, PaletteRow,
-    PaletteSection, PaletteView, RowIcon,
+use mimux_gui::window_shell::{
+    host_monogram::HostMonograms,
+    palette::{
+        FooterHint, Highlighted, HostChip, KillConfirmation, Notice, PaletteCommand, PaletteRow,
+        PaletteSection, PaletteView, RowIcon,
+    },
 };
-use mimux_models::rgb_color::RgbColor;
 
 use crate::{
+    motion::Motion,
     palette_keys,
-    widget_parts::{color_dot, keycap, set_class},
+    project_icon::project_icon,
+    widget_parts::{HostMarker, MarkedMachine, keycap, set_class},
 };
 
 /// Receives what the user does in the palette.
@@ -34,17 +38,21 @@ const ROWS_HEIGHT_MAX: i32 = 460;
 const ROWS_SHOWN_MAX: usize = 200;
 const ICON_PX: i32 = 16;
 const ICON_TILE_PX: i32 = 30;
-const HOST_ICON_PX: i32 = 12;
+/// Space between a host offer's arrows and its host marker.
+const HOST_ARROW_SPACING_PX: i32 = 3;
 /// The mockup's accent, which marks the characters a search matched.
 const MATCH_COLOR: &str = "#78aeed";
 
 pub(crate) struct SessionPalette {
     layer: gtk4::Box,
+    /// Fades the scrim while the card rises.
+    motion: Motion,
     card: gtk4::Box,
     search: gtk4::Text,
     spinner: gtk4::Spinner,
     scope: gtk4::Label,
     notice: gtk4::Label,
+    notice_motion: Motion,
     viewport: gtk4::Viewport,
     rows: gtk4::Box,
     empty: gtk4::Label,
@@ -52,9 +60,25 @@ pub(crate) struct SessionPalette {
     handler: PaletteHandler,
     local_host: String,
     shown: RefCell<Option<PaletteView>>,
-    row_widgets: RefCell<Vec<gtk4::Box>>,
+    /// The monograms the shown rows' host markers draw.
+    monograms: RefCell<HostMonograms>,
+    row_widgets: RefCell<Vec<SessionPaletteRow>>,
+    confirmation: RefCell<Option<ShownConfirmation>>,
     /// Set while the palette writes the search field, so that write is not a command.
     writing_text: Rc<Cell<bool>>,
+}
+
+struct SessionPaletteRow {
+    widget: gtk4::Box,
+    program: Option<gtk4::Label>,
+}
+
+/// The kill confirmation the rows show, kept across rebuilds so it rises in once and fades out
+/// once it leaves.
+struct ShownConfirmation {
+    kill: KillConfirmation,
+    widget: gtk4::Box,
+    motion: Motion,
 }
 
 impl SessionPalette {
@@ -81,8 +105,8 @@ impl SessionPalette {
             .xalign(0.0)
             .wrap(true)
             .css_classes(["palette-notice"])
-            .visible(false)
             .build();
+        let notice_motion = Motion::rising(&notice);
         let rows = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["palette-rows"])
@@ -132,16 +156,18 @@ impl SessionPalette {
             .css_classes(["palette-layer"])
             .hexpand(true)
             .vexpand(true)
-            .visible(false)
             .build();
         layer.append(&clamp);
+        let motion = Motion::rising_within(&layer, &clamp);
         let palette = Rc::new(Self {
             layer,
+            motion,
             card,
             search,
             spinner,
             scope,
             notice,
+            notice_motion,
             viewport,
             rows,
             empty,
@@ -149,7 +175,9 @@ impl SessionPalette {
             handler,
             local_host: glib::host_name().to_string(),
             shown: RefCell::new(None),
+            monograms: RefCell::default(),
             row_widgets: RefCell::new(Vec::new()),
+            confirmation: RefCell::new(None),
             writing_text: Rc::default(),
         });
         palette.connect();
@@ -160,23 +188,42 @@ impl SessionPalette {
         &self.layer
     }
 
+    pub(crate) fn focus(&self) {
+        self.search.grab_focus();
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.shown.borrow().is_some()
+    }
+
     /// Shows `view`, dimming the content behind it when a terminal shows there; `None` hides
     /// the palette. Returns whether the palette just closed, so the caller can give the keyboard
     /// back to the terminal.
-    pub(crate) fn show(self: &Rc<Self>, view: Option<&PaletteView>, terminal_behind: bool) -> bool {
+    pub(crate) fn show(
+        self: &Rc<Self>,
+        view: Option<&PaletteView>,
+        terminal_behind: bool,
+        monograms: &HostMonograms,
+    ) -> bool {
         let Some(view) = view else {
             let closing = self.shown.replace(None).is_some();
             if closing {
-                self.layer.set_visible(false);
+                self.motion.close();
+                // The rows rebuild when the palette opens again, without the confirmation.
+                self.confirmation.replace(None);
             }
             return closing;
         };
         set_class(&self.layer, "dimming", terminal_behind);
-        let opening = !self.layer.is_visible();
-        if self.shown.borrow().as_ref() == Some(view) && !opening {
+        let opening = !self.motion.is_open();
+        let monograms_changed = *self.monograms.borrow() != *monograms;
+        if self.shown.borrow().as_ref() == Some(view) && !opening && !monograms_changed {
             return false;
         }
-        self.layer.set_visible(true);
+        if monograms_changed {
+            self.monograms.replace(monograms.clone());
+        }
+        self.motion.open();
         if self.search.text() != view.text {
             self.writing_text.set(true);
             self.search.set_text(&view.text);
@@ -188,13 +235,24 @@ impl SessionPalette {
         self.spinner.set_visible(view.pending);
         self.spinner.set_spinning(view.pending);
         self.show_notice(view.notice.as_ref());
-        let rebuild = self
-            .shown
-            .borrow()
-            .as_ref()
-            .is_none_or(|shown| shown.rows != view.rows || shown.kill != view.kill);
+        let rebuild = monograms_changed
+            || self.shown.borrow().as_ref().is_none_or(|shown| {
+                shown.kill != view.kill
+                    || shown.rows.len() != view.rows.len()
+                    || shown.rows.iter().zip(&view.rows).any(|(previous, row)| {
+                        let mut previous = previous.clone();
+                        previous.program.clone_from(&row.program);
+                        previous != *row
+                    })
+            });
         if rebuild {
             self.rebuild_rows(view);
+        }
+        for (widget, row) in self.row_widgets.borrow().iter().zip(&view.rows) {
+            if let Some(program) = &widget.program {
+                program.set_label(row.program.as_deref().unwrap_or_default());
+                program.set_visible(row.program.is_some());
+            }
         }
         self.show_selection(view.selected);
         self.show_footer(&view.footer);
@@ -269,7 +327,7 @@ impl SessionPalette {
             for command in commands {
                 (palette.handler)(command);
             }
-            if palette.layer.is_visible() {
+            if palette.motion.is_open() {
                 palette.search.grab_focus();
             }
         });
@@ -277,7 +335,7 @@ impl SessionPalette {
 
     fn show_notice(&self, notice: Option<&Notice>) {
         let Some(notice) = notice else {
-            self.notice.set_visible(false);
+            self.notice_motion.close();
             return;
         };
         let (text, class) = match notice {
@@ -289,13 +347,14 @@ impl SessionPalette {
             set_class(&self.notice, candidate, candidate == class);
         }
         self.notice.set_label(text);
-        self.notice.set_visible(true);
+        self.notice_motion.open();
     }
 
     fn rebuild_rows(self: &Rc<Self>, view: &PaletteView) {
         while let Some(child) = self.rows.first_child() {
             self.rows.remove(&child);
         }
+        let mut leaving = self.confirmation.take();
         let mut widgets = Vec::with_capacity(view.rows.len().min(ROWS_SHOWN_MAX));
         let mut section: Option<PaletteSection> = None;
         for (index, row) in view.rows.iter().take(ROWS_SHOWN_MAX).enumerate() {
@@ -309,12 +368,34 @@ impl SessionPalette {
                         .build(),
                 );
             }
-            let widget = match view.kill.as_ref().filter(|kill| kill.row == index) {
-                Some(kill) => self.kill_row(kill),
+            let kill = view.kill.as_ref().filter(|kill| kill.row == index);
+            let widget = match kill {
+                Some(kill) => SessionPaletteRow {
+                    widget: self.confirmation_row(kill, &mut leaving),
+                    program: None,
+                },
                 None => self.row(index, row),
             };
-            self.rows.append(&widget);
+            // A confirmation that left fades out over the row returning in its place, or after the
+            // rows once a search filtered its own away.
+            match leaving.take_if(|shown| shown.kill.row == index && kill.is_none()) {
+                Some(shown) => {
+                    let place = gtk4::Overlay::builder().child(&widget.widget).build();
+                    place.add_overlay(&shown.widget);
+                    place.set_measure_overlay(&shown.widget, true);
+                    self.rows.append(&place);
+                    shown.motion.close();
+                }
+                None => self.rows.append(&widget.widget),
+            }
             widgets.push(widget);
+        }
+        if let Some(shown) = leaving {
+            self.rows.append(&shown.widget);
+            shown.motion.close();
+        }
+        if let Some(shown) = self.confirmation.borrow().as_ref() {
+            shown.motion.open();
         }
         if let Some(hidden) = view
             .rows
@@ -335,10 +416,10 @@ impl SessionPalette {
     fn show_selection(&self, selected: Option<usize>) {
         let widgets = self.row_widgets.borrow();
         for (index, widget) in widgets.iter().enumerate() {
-            set_class(widget, "selected", Some(index) == selected);
+            set_class(&widget.widget, "selected", Some(index) == selected);
         }
         if let Some(widget) = selected.and_then(|index| widgets.get(index)) {
-            self.viewport.scroll_to(widget, None);
+            self.viewport.scroll_to(&widget.widget, None);
         }
     }
 
@@ -357,16 +438,17 @@ impl SessionPalette {
         }
     }
 
-    fn row(self: &Rc<Self>, index: usize, row: &PaletteRow) -> gtk4::Box {
+    fn row(self: &Rc<Self>, index: usize, row: &PaletteRow) -> SessionPaletteRow {
         let widget = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(12)
             .css_classes(["palette-row"])
             .build();
         set_class(&widget, "dimmed", row.dimmed);
-        set_class(&widget, "offer", row.icon == RowIcon::New);
+        set_class(&widget, "offer", row.section == PaletteSection::StartNew);
         widget.append(&row_icon(row));
-        widget.append(&Self::row_text(row));
+        let (text, program) = Self::row_text(row);
+        widget.append(&text);
         if let Some(chip) = &row.host {
             widget.append(&self.host_chip(index, chip));
         }
@@ -414,7 +496,10 @@ impl SessionPalette {
                     ));
                 }
             }
-            PaletteSection::Sessions | PaletteSection::StartNew | PaletteSection::Available => {}
+            PaletteSection::Sessions
+            | PaletteSection::StartNew
+            | PaletteSection::Commands
+            | PaletteSection::Available => {}
         }
         let click = gtk4::GestureClick::new();
         click.connect_released(glib::clone!(
@@ -429,10 +514,13 @@ impl SessionPalette {
             }
         ));
         widget.add_controller(click);
-        widget
+        SessionPaletteRow {
+            widget,
+            program: Some(program),
+        }
     }
 
-    fn row_text(row: &PaletteRow) -> gtk4::Box {
+    fn row_text(row: &PaletteRow) -> (gtk4::Box, gtk4::Label) {
         let title = gtk4::Label::builder()
             .use_markup(true)
             .label(highlight_markup(&row.title))
@@ -444,18 +532,13 @@ impl SessionPalette {
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
             .build();
-        if let Some(color) = row.color {
-            first.append(&color_dot(RgbColor::from(color)));
-        }
         first.append(&title);
-        if let Some(program) = &row.program {
-            first.append(
-                &gtk4::Label::builder()
-                    .label(program)
-                    .css_classes(["palette-program"])
-                    .build(),
-            );
-        }
+        let program = gtk4::Label::builder()
+            .label(row.program.as_deref().unwrap_or_default())
+            .visible(row.program.is_some())
+            .css_classes(["palette-program"])
+            .build();
+        first.append(&program);
         let detail = gtk4::Label::builder()
             .use_markup(true)
             .label(highlight_markup(&row.detail))
@@ -469,57 +552,42 @@ impl SessionPalette {
             .build();
         text.append(&first);
         text.append(&detail);
-        text
+        (text, program)
     }
 
+    /// The row's host marker, between arrows when the row's offer can move to another host.
     fn host_chip(self: &Rc<Self>, index: usize, chip: &HostChip) -> gtk4::Box {
-        let badge = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(4)
-            .valign(gtk4::Align::Center)
-            .css_classes(["host-badge"])
-            .build();
-        let icon = gtk4::Image::builder().pixel_size(HOST_ICON_PX).build();
-        match chip {
-            HostChip::Local => {
-                badge.add_css_class("local");
-                icon.set_icon_name(Some("computer-symbolic"));
-                badge.append(&icon);
-                badge.append(&gtk4::Label::new(Some(&self.local_host)));
-                badge.set_tooltip_text(Some("Runs on this machine"));
-            }
-            HostChip::Remote {
-                host,
-                offline,
-                cycles,
-            } => {
-                set_class(&badge, "offline", *offline);
-                icon.set_icon_name(Some(if *offline {
-                    "network-offline-symbolic"
-                } else {
-                    "computer-symbolic"
-                }));
-                if *cycles {
-                    badge.append(&self.chip_arrow(index, false));
-                }
-                badge.append(&icon);
-                badge.append(
-                    &gtk4::Label::builder()
-                        .use_markup(true)
-                        .label(highlight_markup(host))
-                        .build(),
-                );
-                if *cycles {
-                    badge.append(&self.chip_arrow(index, true));
-                }
-                badge.set_tooltip_text(Some(&if *offline {
-                    format!("{} is offline", host.text)
-                } else {
-                    format!("Runs on {}", host.text)
-                }));
-            }
+        let marker = HostMarker::named();
+        let monograms = self.monograms.borrow();
+        let HostChip::Remote {
+            host,
+            offline,
+            cycles,
+        } = chip
+        else {
+            marker.show(MarkedMachine::Local(&self.local_host), &monograms);
+            return marker.widget().clone();
+        };
+        marker.show(
+            MarkedMachine::Remote {
+                host: &host.text,
+                offline: *offline,
+            },
+            &monograms,
+        );
+        marker.set_name_markup(&highlight_markup(host));
+        if !cycles {
+            return marker.widget().clone();
         }
-        badge
+        let offer = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(HOST_ARROW_SPACING_PX)
+            .valign(gtk4::Align::Center)
+            .build();
+        offer.append(&self.chip_arrow(index, false));
+        offer.append(marker.widget());
+        offer.append(&self.chip_arrow(index, true));
+        offer
     }
 
     fn chip_arrow(self: &Rc<Self>, index: usize, forward: bool) -> gtk4::Button {
@@ -543,13 +611,35 @@ impl SessionPalette {
         button
     }
 
+    /// The row confirming `kill`: the one `leaving` holds while it confirms the same kill, else a
+    /// new one, which rises in once the rows show it.
+    fn confirmation_row(
+        self: &Rc<Self>,
+        kill: &KillConfirmation,
+        leaving: &mut Option<ShownConfirmation>,
+    ) -> gtk4::Box {
+        let shown = leaving
+            .take_if(|shown| shown.kill == *kill)
+            .unwrap_or_else(|| {
+                let widget = self.kill_row(kill);
+                ShownConfirmation {
+                    kill: kill.clone(),
+                    motion: Motion::rising(&widget),
+                    widget,
+                }
+            });
+        let widget = shown.widget.clone();
+        self.confirmation.replace(Some(shown));
+        widget
+    }
+
     fn kill_row(self: &Rc<Self>, kill: &KillConfirmation) -> gtk4::Box {
         let widget = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(12)
             .css_classes(["palette-row", "kill"])
             .build();
-        let icon = row_icon_named("user-trash-symbolic");
+        let icon = row_icon_tile(&named_icon("user-trash-symbolic"));
         widget.append(&icon);
         let text = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -617,33 +707,39 @@ impl SessionPalette {
 }
 
 fn row_icon(row: &PaletteRow) -> gtk4::Box {
-    let tile = row_icon_named(match row.icon {
-        RowIcon::Tab => "utilities-terminal-symbolic",
-        RowIcon::Running => "insert-link-symbolic",
-        RowIcon::New => "list-add-symbolic",
-        RowIcon::Profile => "folder-symbolic",
-        RowIcon::Project => "folder-open-symbolic",
+    let tile = row_icon_tile(&match &row.icon {
+        RowIcon::Project { icon, color } => project_icon(icon, *color, ICON_PX),
+        RowIcon::MissingProject => named_icon("dialog-question-symbolic"),
+        RowIcon::Profile => named_icon("folder-symbolic"),
+        RowIcon::Upload => named_icon("document-send-symbolic"),
+        RowIcon::Settings => named_icon("emblem-system-symbolic"),
+        RowIcon::Appearance => named_icon("applications-graphics-symbolic"),
     });
-    set_class(&tile, "new", row.icon == RowIcon::New);
+    set_class(&tile, "new", row.section == PaletteSection::StartNew);
     tile
 }
 
-fn row_icon_named(name: &str) -> gtk4::Box {
+fn named_icon(name: &str) -> gtk4::Image {
+    gtk4::Image::builder()
+        .icon_name(name)
+        .pixel_size(ICON_PX)
+        .build()
+}
+
+fn row_icon_tile(icon: &gtk4::Image) -> gtk4::Box {
     let tile = gtk4::Box::builder()
         .width_request(ICON_TILE_PX)
         .height_request(ICON_TILE_PX)
+        .hexpand(false)
         .halign(gtk4::Align::Start)
         .valign(gtk4::Align::Center)
         .css_classes(["palette-icon"])
         .build();
-    tile.append(
-        &gtk4::Image::builder()
-            .icon_name(name)
-            .pixel_size(ICON_PX)
-            .halign(gtk4::Align::Center)
-            .valign(gtk4::Align::Center)
-            .build(),
-    );
+    // The box gives a child only its natural width unless it expands, so centering needs both.
+    icon.set_hexpand(true);
+    icon.set_halign(gtk4::Align::Center);
+    icon.set_valign(gtk4::Align::Center);
+    tile.append(icon);
     tile
 }
 

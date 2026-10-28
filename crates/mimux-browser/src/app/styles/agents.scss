@@ -1,0 +1,8 @@
+@use "../../views/agents/agents_view" as agents-view;
+@use "../../views/agents/agents_summary_row" as agents-summary-row;
+
+@layer components {
+  @include agents-view.agents-view-components;
+
+  @include agents-summary-row.agents-summary-row-components;
+}

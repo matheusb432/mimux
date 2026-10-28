@@ -3,10 +3,8 @@
 use std::{future::Future, pin::Pin};
 
 use anyhow::Context as _;
-use mimux_application::ghostty::save_desktop_draft::{self, SaveDesktopDraft, SaveScope};
 use mimux_client::{MimuxClient, request};
-use mimux_infra::ghostty::controller::{Controller, DesktopRequestError};
-use mimux_models::{ProfileId, TerminalTabTitleMode, ghostty::ShaderStack};
+use mimux_models::{ProfileId, TerminalTabTitleMode};
 use mimux_wire::pb;
 
 use super::{
@@ -14,7 +12,7 @@ use super::{
 };
 use crate::{
     error::Error,
-    ghostty::desktop::{self, Action, State},
+    ghostty::desktop::{self, Action, DesktopRequestError, State},
 };
 
 type RequestCompletion = Box<dyn FnOnce(&mut Picker) -> anyhow::Result<bool>>;
@@ -88,69 +86,6 @@ impl Picker {
             }
             Err(DesktopRequestError::Failed(error)) => Err(error),
         }
-    }
-
-    pub(super) fn select_shader(&mut self) -> anyhow::Result<()> {
-        if !self.ready_for_request() {
-            return Ok(());
-        }
-        let (Some(editor), Some(desktop)) = (&self.shader_editor, &self.desktop) else {
-            return Ok(());
-        };
-        let mut selected = editor.clone();
-        if !selected.select_highlighted(&self.choices.shaders) {
-            self.notice = Some(Notice::Hint(format!(
-                "A stack holds at most {} shaders.",
-                ShaderStack::LENGTH_MAX
-            )));
-            return Ok(());
-        }
-        let stack = selected.selection.stack(&self.choices.shaders)?;
-        let previous_selection = editor.selection.clone();
-        let previous_shaders = desktop.draft.shaders.clone();
-        let mut appearance = desktop.draft.clone();
-        appearance.shaders = Some(stack.clone());
-        let port = self.port;
-        if let Some(editor) = &mut self.shader_editor {
-            editor.selection = selected.selection.clone();
-        }
-        if let Some(desktop) = &mut self.desktop {
-            desktop.draft.shaders = Some(stack.clone());
-        }
-        self.schedule_preview();
-        self.queue_request(
-            RequestKind::Mutation,
-            async move {
-                save_desktop_draft::execute(
-                    SaveDesktopDraft {
-                        appearance,
-                        owner: std::process::id(),
-                        scope: SaveScope::Shaders,
-                    },
-                    &Controller::new(port.get()),
-                )
-                .await
-            },
-            move |picker, result| {
-                if result.is_err()
-                    && let Some(editor) = &mut picker.shader_editor
-                    && editor.selection == selected.selection
-                {
-                    editor.selection = previous_selection;
-                }
-                if result.is_err()
-                    && let Some(desktop) = &mut picker.desktop
-                    && desktop.draft.shaders.as_ref() == Some(&stack)
-                {
-                    desktop.draft.shaders = previous_shaders;
-                }
-                picker.schedule_preview();
-                picker.update(result?);
-                picker.notice = Some(Notice::Success("Shader selection applied.".to_owned()));
-                Ok(())
-            },
-        );
-        Ok(())
     }
 
     pub(super) fn open_profile_projects(&mut self) -> anyhow::Result<()> {
@@ -397,19 +332,17 @@ impl Picker {
             return;
         };
         let revision = self.appearance_revision;
-        let command = SaveDesktopDraft {
-            appearance: desktop.draft.clone(),
-            owner: std::process::id(),
-            scope: SaveScope::Appearance,
-        };
+        let appearance = desktop.draft.clone();
         let port = self.port;
         self.queue_request(
             RequestKind::Mutation,
-            async move { save_desktop_draft::execute(command, &Controller::new(port.get())).await },
+            desktop::save_draft(port.get(), appearance, std::process::id()),
             move |picker, result| {
                 picker.update(result?);
-                if picker.shader_editor.is_none()
-                    && picker.appearance_revision == revision
+                if picker.shader_editor.is_some() {
+                    // Saving showed the draft; the highlighted shader previews again.
+                    picker.schedule_preview();
+                } else if picker.appearance_revision == revision
                     && let Some(desktop) = &mut picker.desktop
                 {
                     desktop.preview_due = None;

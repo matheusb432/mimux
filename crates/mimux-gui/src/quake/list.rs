@@ -1,14 +1,12 @@
-//! The quake window's corner chip and session list, without a toolkit, after the MUX-0269 floating
-//! chip and breadcrumb picks.
+//! The quake window's session list, without a toolkit.
 //!
-//! The chip names the shown session's project, session, and machine, and its position among the
-//! quake's sessions. The list holds those sessions grouped by machine, the running scratch
-//! sessions the quake does not show, a new session on each machine, and the session picker.
-//! Hovering the chip opens the list without taking the keyboard from the terminal; a key opens it
-//! for the keyboard. While the quake holds no session, the list stays open.
+//! The list holds the quake's sessions grouped by machine, the running scratch sessions the quake
+//! does not show, a new session on each machine, and the session picker. It takes the keyboard
+//! while it shows, and while the quake holds no session it stays open.
 
 use mimux_models::{
-    HostSession, ProjectColor, RemoteHost, RemoteHostListing, terminal_catalog::TerminalCatalog,
+    HostSession, ProjectColor, ProjectIcon, RemoteHost, RemoteHostListing,
+    terminal_catalog::TerminalCatalog,
 };
 
 use crate::window_shell::{WindowShell, palette::FooterHint, tabs::NativeTabId};
@@ -27,16 +25,13 @@ pub enum Machine {
     },
 }
 
-/// What the chip and the list read from the window shell.
+/// What the list reads from the window shell.
 pub struct QuakeContext<'a> {
     /// The quake's session tabs in order.
     pub tabs: Vec<QuakeTab<'a>>,
     pub catalog: Option<&'a TerminalCatalog>,
     /// Running scratch sessions on every machine, including those the quake shows.
     pub scratch_sessions: &'a [HostSession],
-    pub connected: bool,
-    /// Why the quake's last request failed, or why it is reconnecting.
-    pub message: &'a str,
 }
 
 pub struct QuakeTab<'a> {
@@ -64,13 +59,10 @@ impl<'a> QuakeContext<'a> {
                 stopped: entry.stopped,
             })
             .collect();
-        let status = shell.status();
         Self {
             tabs,
             catalog: shell.catalog(),
             scratch_sessions: shell.scratch_sessions(),
-            connected: status.connected,
-            message: &status.message,
         }
     }
 
@@ -96,46 +88,23 @@ impl<'a> QuakeContext<'a> {
     }
 
     /// The project that owns `session`, by the catalog.
-    fn project(&self, session: &HostSession) -> Option<ChipProject> {
+    fn project(&self, session: &HostSession) -> Option<SessionProject> {
         self.catalog?
             .sessions
             .iter()
             .find(|entry| &entry.session == session)
-            .map(|entry| ChipProject {
+            .map(|entry| SessionProject {
                 name: entry.project_name.to_string(),
-                color: entry.color,
+                icon: entry.appearance.icon().clone(),
+                color: entry.appearance.color(),
             })
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ChipProject {
-    pub name: String,
-    pub color: ProjectColor,
-}
-
-/// The corner chip: a breadcrumb of the shown session's project, session, and machine, and its
-/// position. Agent state joins it once sessions report it (MUX-0292).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QuakeChip {
-    pub project: Option<ChipProject>,
-    pub session: String,
-    pub machine: Machine,
-    /// The shown session's place among the quake's sessions, from 1.
-    pub position: usize,
-    pub count: usize,
-    /// Another of the quake's sessions asks for attention.
-    pub attention_elsewhere: bool,
-    /// Why the quake cannot serve the shown session as usual, such as a lost server connection.
-    pub problem: Option<String>,
-}
-
-/// How the list was opened, which decides whether it takes the keyboard and whether the pointer
-/// leaving closes it.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum ListOpening {
-    Hover,
-    Keyboard,
+struct SessionProject {
+    name: String,
+    icon: ProjectIcon,
+    color: ProjectColor,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -147,8 +116,14 @@ pub enum QuakeSection {
     New,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QuakeRowIcon {
+    /// A session's project icon in the project's color.
+    Project {
+        icon: ProjectIcon,
+        color: ProjectColor,
+    },
+    /// A session the catalog places in no project.
     Session,
     Running,
     New,
@@ -180,7 +155,6 @@ pub struct QuakeRow {
     pub title: String,
     pub detail: String,
     pub machine: Option<Machine>,
-    pub color: Option<ProjectColor>,
     pub attention: bool,
     /// The window shows this session.
     pub current: bool,
@@ -197,8 +171,6 @@ pub struct QuakeRow {
 pub struct QuakeListView {
     pub rows: Vec<QuakeRow>,
     pub selected: Option<usize>,
-    /// The list takes the keyboard: a key opened it, or the quake holds no session.
-    pub keyboard: bool,
     /// The quake holds no session, so the list cannot close.
     pub pinned: bool,
     pub notice: Option<String>,
@@ -212,22 +184,11 @@ impl QuakeListView {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct QuakeView {
-    /// Absent while the quake holds no session.
-    pub chip: Option<QuakeChip>,
-    /// Absent while the list is closed.
-    pub list: Option<QuakeListView>,
-}
-
-/// What the user does in the chip and the list; the toolkit maps the pointer and keys to these.
+/// What the user does in the list; the toolkit maps the pointer and keys to these.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QuakeListCommand {
-    Open(ListOpening),
-    /// Opens the list for the keyboard, including one the pointer opened, or closes it.
+    Open,
     Toggle,
-    /// The pointer left the list, which closes a list the pointer opened.
-    PointerLeft,
     Close,
     Up,
     Down,
@@ -255,40 +216,27 @@ pub enum QuakeListEffect {
 
 #[derive(Debug, Default)]
 pub struct QuakeList {
-    opening: Option<ListOpening>,
+    open: bool,
     selected: Option<QuakeRowKey>,
     notice: Option<String>,
 }
 
 impl QuakeList {
+    /// The list, absent while it is closed.
     #[must_use]
-    pub fn view(&self, context: &QuakeContext<'_>) -> QuakeView {
+    pub fn view(&self, context: &QuakeContext<'_>) -> Option<QuakeListView> {
         let pinned = context.tabs.is_empty();
-        let list = (pinned || self.opening.is_some()).then(|| {
+        (pinned || self.open).then(|| {
             let rows = rows(context);
             let selected = self.selected_index(&rows, context);
-            let keyboard = pinned || self.opening == Some(ListOpening::Keyboard);
             QuakeListView {
-                footer: footer(selected.and_then(|index| rows.get(index)), keyboard, pinned),
+                footer: footer(selected.and_then(|index| rows.get(index)), pinned),
                 selected,
                 rows,
-                keyboard,
                 pinned,
-                notice: self
-                    .notice
-                    .clone()
-                    .or_else(|| (!context.message.is_empty()).then(|| context.message.to_owned())),
+                notice: self.notice.clone(),
             }
-        });
-        QuakeView {
-            chip: chip(context),
-            list,
-        }
-    }
-
-    #[must_use]
-    pub fn is_open(&self) -> bool {
-        self.opening.is_some()
+        })
     }
 
     pub fn command(
@@ -298,15 +246,8 @@ impl QuakeList {
     ) -> Option<QuakeListEffect> {
         let pinned = context.tabs.is_empty();
         match command {
-            QuakeListCommand::Open(opening) => self.open(opening, context),
-            QuakeListCommand::Toggle if self.opening == Some(ListOpening::Keyboard) && !pinned => {
-                self.close();
-            }
-            QuakeListCommand::Toggle => self.open(ListOpening::Keyboard, context),
-            QuakeListCommand::PointerLeft if self.opening == Some(ListOpening::Hover) => {
-                self.close();
-            }
-            QuakeListCommand::PointerLeft => {}
+            QuakeListCommand::Toggle if self.open && !pinned => self.close(),
+            QuakeListCommand::Open | QuakeListCommand::Toggle => self.open(context),
             QuakeListCommand::Close => self.close(),
             QuakeListCommand::Up => self.step(context, false),
             QuakeListCommand::Down => self.step(context, true),
@@ -335,9 +276,9 @@ impl QuakeList {
         None
     }
 
-    /// Opens on the shown session; keys take over a list the pointer opened.
-    fn open(&mut self, opening: ListOpening, context: &QuakeContext<'_>) {
-        if self.opening.is_none() {
+    /// Opens on the shown session.
+    fn open(&mut self, context: &QuakeContext<'_>) {
+        if !self.open {
             self.notice = None;
             self.selected = context
                 .tabs
@@ -345,7 +286,7 @@ impl QuakeList {
                 .find(|tab| tab.selected)
                 .map(|tab| QuakeRowKey::Session(tab.session.clone()));
         }
-        self.opening = self.opening.max(Some(opening));
+        self.open = true;
     }
 
     fn close(&mut self) {
@@ -402,33 +343,6 @@ impl QuakeList {
     }
 }
 
-fn chip(context: &QuakeContext<'_>) -> Option<QuakeChip> {
-    let (index, shown) = context
-        .tabs
-        .iter()
-        .enumerate()
-        .find(|(_, tab)| tab.selected)?;
-    let problem = if !context.connected {
-        Some(context.message.to_owned())
-    } else if shown.stopped {
-        Some("Stopped".to_owned())
-    } else {
-        (!context.message.is_empty()).then(|| context.message.to_owned())
-    };
-    Some(QuakeChip {
-        project: context.project(shown.session),
-        session: shown.session.name().to_string(),
-        machine: context.machine(shown.session),
-        position: index + 1,
-        count: context.tabs.len(),
-        attention_elsewhere: context
-            .tabs
-            .iter()
-            .any(|tab| tab.attention && !tab.selected),
-        problem,
-    })
-}
-
 /// The quake's sessions by machine, then running scratch sessions it does not show, then a new
 /// session on this machine and each configured host, then the session picker.
 fn rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
@@ -442,7 +356,6 @@ fn rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
         title: "Attach a running session".to_owned(),
         detail: "Opens the session picker".to_owned(),
         machine: None,
-        color: None,
         attention: false,
         current: false,
         shortcut: None,
@@ -464,7 +377,12 @@ fn session_rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
             QuakeRow {
                 key: QuakeRowKey::Session(tab.session.clone()),
                 section: QuakeSection::Sessions(machine.clone()),
-                icon: QuakeRowIcon::Session,
+                icon: project.as_ref().map_or(QuakeRowIcon::Session, |project| {
+                    QuakeRowIcon::Project {
+                        icon: project.icon.clone(),
+                        color: project.color,
+                    }
+                }),
                 title: tab.session.name().to_string(),
                 detail: if tab.stopped {
                     "Stopped".to_owned()
@@ -475,7 +393,6 @@ fn session_rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
                     )
                 },
                 machine: Some(machine),
-                color: project.map(|project| project.color),
                 attention: tab.attention,
                 current: tab.selected,
                 shortcut: (index < SHORTCUTS_MAX).then_some(index + 1),
@@ -499,7 +416,6 @@ fn running_rows<'a>(context: &'a QuakeContext<'_>) -> impl Iterator<Item = Quake
             title: session.name().to_string(),
             detail: "Running".to_owned(),
             machine: Some(context.machine(session)),
-            color: None,
             attention: false,
             current: false,
             shortcut: None,
@@ -549,7 +465,6 @@ fn new_session_rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
                         offline: reason.is_some(),
                     },
                 }),
-                color: None,
                 attention: false,
                 current: false,
                 shortcut: None,
@@ -561,16 +476,12 @@ fn new_session_rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
         .collect()
 }
 
-/// The keys that apply to the selected row; none while the list leaves the keyboard to the
-/// terminal.
-fn footer(selected: Option<&QuakeRow>, keyboard: bool, pinned: bool) -> Vec<FooterHint> {
+/// The keys that apply to the selected row.
+fn footer(selected: Option<&QuakeRow>, pinned: bool) -> Vec<FooterHint> {
     let hint = |keys, label: &str| FooterHint {
         keys,
         label: label.to_owned(),
     };
-    if !keyboard {
-        return Vec::new();
-    }
     let mut hints = Vec::new();
     if let Some(row) = selected {
         hints.push(hint("Enter", &row.verb.to_lowercase()));
@@ -690,8 +601,6 @@ mod tests {
                     .collect(),
                 catalog: Some(&self.catalog),
                 scratch_sessions: &self.scratch,
-                connected: true,
-                message: "",
             }
         }
 
@@ -713,20 +622,17 @@ mod tests {
                     .collect(),
                 catalog: Some(&catalog),
                 scratch_sessions: &scratch,
-                connected: true,
-                message: "",
             };
             self.list.command(command, &context)
         }
 
-        fn view(&self) -> QuakeView {
+        fn view(&self) -> Option<QuakeListView> {
             self.list.view(&self.context())
         }
 
         /// Each row as `title (machine) -> verb`.
         fn rows(&self) -> Vec<String> {
             self.view()
-                .list
                 .unwrap()
                 .rows
                 .iter()
@@ -754,43 +660,10 @@ mod tests {
     }
 
     #[test]
-    fn the_chip_reads_project_session_machine_and_position() {
-        let mut fixture = Fixture::new();
-        fixture.selected = 1;
-        fixture.attention = vec![2];
-        let chip = fixture.view().chip.unwrap();
-        assert_eq!(
-            chip.project.map(|project| project.name),
-            Some("Atlas".to_owned())
-        );
-        assert_eq!(chip.session, "atlas");
-        assert_eq!(chip.machine, Machine::Local);
-        assert_eq!((chip.position, chip.count), (2, 3));
-        assert!(chip.attention_elsewhere);
-        assert_eq!(chip.problem, None);
-
-        fixture.selected = 2;
-        fixture.attention.clear();
-        let chip = fixture.view().chip.unwrap();
-        assert_eq!(chip.project, None);
-        assert_eq!(
-            chip.machine,
-            Machine::Remote {
-                host: host("laptop"),
-                offline: false
-            }
-        );
-        assert!(!chip.attention_elsewhere);
-    }
-
-    #[test]
     fn the_list_groups_sessions_by_machine_then_offers_running_new_and_the_picker() {
         let mut fixture = Fixture::new();
-        assert_eq!(fixture.view().list, None);
-        assert_eq!(
-            fixture.command(QuakeListCommand::Open(ListOpening::Hover)),
-            None
-        );
+        assert_eq!(fixture.view(), None);
+        assert_eq!(fixture.command(QuakeListCommand::Open), None);
         assert_eq!(
             fixture.rows(),
             [
@@ -804,8 +677,7 @@ mod tests {
                 "Attach a running session -> Open",
             ]
         );
-        let list = fixture.view().list.unwrap();
-        assert!(!list.keyboard);
+        let list = fixture.view().unwrap();
         assert_eq!(list.selected, Some(0));
         assert_eq!(list.rows[1].shortcut, Some(2));
         assert_eq!(list.rows[1].detail, "Atlas");
@@ -813,20 +685,18 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_leaving_closes_only_a_list_it_opened() {
+    fn toggling_opens_the_list_on_the_shown_session_and_closes_it() {
         let mut fixture = Fixture::new();
-        fixture.command(QuakeListCommand::Open(ListOpening::Hover));
-        fixture.command(QuakeListCommand::PointerLeft);
-        assert_eq!(fixture.view().list, None);
-
-        fixture.command(QuakeListCommand::Open(ListOpening::Hover));
+        fixture.selected = 1;
         fixture.command(QuakeListCommand::Toggle);
-        let list = fixture.view().list.unwrap();
-        assert!(list.keyboard, "keys take over a hovered list");
-        fixture.command(QuakeListCommand::PointerLeft);
-        assert!(fixture.view().list.is_some());
+        assert_eq!(
+            fixture.view().unwrap().selected_row().unwrap().title,
+            "atlas"
+        );
+        fixture.command(QuakeListCommand::Open);
+        assert!(fixture.view().is_some(), "opening an open list keeps it");
         fixture.command(QuakeListCommand::Toggle);
-        assert_eq!(fixture.view().list, None);
+        assert_eq!(fixture.view(), None);
     }
 
     #[test]
@@ -836,7 +706,6 @@ mod tests {
             fixture.command(QuakeListCommand::Toggle);
             let index = fixture
                 .view()
-                .list
                 .unwrap()
                 .rows
                 .iter()
@@ -849,7 +718,7 @@ mod tests {
             activate(&mut fixture, "atlas", None),
             Some(QuakeListEffect::SelectTab(NativeTabId::for_tests(2)))
         );
-        assert_eq!(fixture.view().list, None);
+        assert_eq!(fixture.view(), None);
         assert_eq!(
             activate(&mut fixture, "quake-1", None),
             Some(QuakeListEffect::Attach(local("quake-1")))
@@ -872,7 +741,7 @@ mod tests {
         });
         assert_eq!(activate(&mut fixture, "New session", rig), None);
         assert_eq!(
-            fixture.view().list.unwrap().notice.as_deref(),
+            fixture.view().unwrap().notice.as_deref(),
             Some("rig is offline: connection refused")
         );
     }
@@ -886,7 +755,7 @@ mod tests {
             fixture.command(QuakeListCommand::CloseSession),
             Some(QuakeListEffect::CloseTab(NativeTabId::for_tests(2)))
         );
-        assert!(fixture.view().list.is_some(), "closing keeps the list open");
+        assert!(fixture.view().is_some(), "closing keeps the list open");
         assert_eq!(
             fixture.command(QuakeListCommand::Jump(2)),
             Some(QuakeListEffect::SelectTab(NativeTabId::for_tests(3)))
@@ -895,16 +764,15 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_quake_pins_its_list_open_for_the_keyboard() {
+    fn an_empty_quake_pins_its_list_open() {
         let mut fixture = Fixture::new();
         fixture.sessions.clear();
-        let view = fixture.view();
-        assert_eq!(view.chip, None);
-        let list = view.list.unwrap();
-        assert!(list.pinned && list.keyboard);
+        let list = fixture.view().unwrap();
+        assert!(list.pinned);
         assert_eq!(list.selected_row().unwrap().title, "quake");
         assert_eq!(list.selected_row().unwrap().verb, "Attach");
         fixture.command(QuakeListCommand::Close);
-        assert!(fixture.view().list.is_some());
+        fixture.command(QuakeListCommand::Toggle);
+        assert!(fixture.view().is_some());
     }
 }

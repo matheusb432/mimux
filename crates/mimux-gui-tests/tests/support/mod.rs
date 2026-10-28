@@ -32,6 +32,7 @@ use mimux_gui::{
 use mimux_models::{
     HostSession,
     connections::{ConnectionCredential, ConnectionOrigin},
+    ghostty::config::ImageStorageLimit,
 };
 use mimux_terminal_engine::{
     CellPixelSize, CursorShape, EngineOptions, GridSize, Padding, Rgb, SurfaceLayout,
@@ -94,6 +95,19 @@ impl Server {
 
     pub const fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The default tmux server socket the server inspects, where agents report from.
+    pub fn tmux_socket(&self) -> String {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = std::fs::canonicalize(self.root.path().join("tmux-tmpdir")).unwrap();
+        let user = std::fs::metadata(self.root.path()).unwrap().uid();
+        directory
+            .join(format!("tmux-{user}"))
+            .join("default")
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn access(&self) -> ServerAccess {
@@ -262,6 +276,7 @@ pub fn defaults() -> TerminalDefaults {
         palette: Box::new([None; 256]),
         cursor_shape: CursorShape::Block,
         cursor_blinking: true,
+        image_storage_bytes_max: ImageStorageLimit::default().bytes(),
     }
 }
 

@@ -34,25 +34,30 @@ pub struct TmuxOutputObserver {
     deferred_event: Option<TerminalOutputEvent>,
 }
 
+/// The tmux client arguments that attach to `name` in read-only control mode without sizing its
+/// windows. The caller runs them with `LC_ALL=C`.
+pub(crate) fn observer_arguments(name: &SessionName) -> Vec<String> {
+    [
+        "-N",
+        "-u",
+        "-C",
+        "attach-session",
+        "-r",
+        "-f",
+        "ignore-size,pause-after=1",
+        "-t",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([super::exact_target(name)])
+    .collect()
+}
+
 impl TmuxOutputObserver {
-    /// Attaches `command`, a bare tmux client invocation, to `name` in read-only control mode.
-    pub(super) fn open(
-        mut command: Command,
-        name: &SessionName,
-    ) -> Result<Self, TerminalActivityInspectionError> {
+    /// Spawns `command`, which runs a tmux client with [`observer_arguments`] directly or through
+    /// another program such as `ssh`.
+    pub(crate) fn spawn(mut command: Command) -> Result<Self, TerminalActivityInspectionError> {
         command
-            .args([
-                "-N",
-                "-u",
-                "-C",
-                "attach-session",
-                "-r",
-                "-f",
-                "ignore-size,pause-after=1",
-                "-t",
-                &super::exact_target(name),
-            ])
-            .env("LC_ALL", "C")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -441,11 +446,7 @@ printf '%%extended-output %%2 0 : done \\134o/\\033\\134\n%%output %%1 bad\\9\n'
 exec cat
 ",
         );
-        let mut observer = TmuxOutputObserver::open(
-            Command::new(executable),
-            &SessionName::try_new("work".to_owned()).unwrap(),
-        )
-        .unwrap();
+        let mut observer = TmuxOutputObserver::spawn(Command::new(executable)).unwrap();
         for expected in [
             TerminalOutputEvent::Ready,
             TerminalOutputEvent::TitleSet,
@@ -475,11 +476,7 @@ printf 'mimux-output-observer-ready\n%%end 1 1 0\n%%pause %%1\n'
 exec cat
 ",
         );
-        let mut observer = TmuxOutputObserver::open(
-            Command::new(executable),
-            &SessionName::try_new("work".to_owned()).unwrap(),
-        )
-        .unwrap();
+        let mut observer = TmuxOutputObserver::spawn(Command::new(executable)).unwrap();
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
             TerminalOutputEvent::Ready

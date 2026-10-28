@@ -15,6 +15,8 @@ use toml_edit::DocumentMut;
 
 use crate::MimuxClient;
 
+pub mod shader_catalog;
+
 #[derive(Debug, Error)]
 pub enum LocalServerError {
     #[error("MIMUX_CONFIG must name a configuration file")]

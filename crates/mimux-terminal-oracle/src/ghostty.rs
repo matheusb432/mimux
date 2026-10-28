@@ -5,6 +5,8 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, ensure};
@@ -20,6 +22,9 @@ use crate::{
 
 /// The Ghostty release the oracle reproduces.
 pub const GHOSTTY_VERSION: &str = "1.3.1";
+
+const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const STREAM_WRITE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// A Ghostty executable whose version the oracle checked.
 #[derive(Clone, Debug)]
@@ -91,18 +96,29 @@ pub fn capture_fixture(
     let stream_path = work.join("fixture.vt");
     let script_path = work.join("show");
     let config_path = work.join("ghostty.conf");
+    let written_path = work.join("written");
     fs::write(&appearance_path, &appearance.text)?;
     fs::write(&stream_path, &fixture.stream)?;
     for shader in &fixture.shaders {
         fs::write(work.join(&shader.file_name), &shader.source)?;
     }
-    // Output post-processing would turn the stream's bytes into others, so it is off; the
-    // sleep keeps the surface open, and Ghostty's exit hangs it up.
+    // Output post-processing would turn the stream's bytes into others, so it is off. Ghostty
+    // can start the command before its window reaches the configured size, and a stream written
+    // into a smaller grid reflows when the window grows, so the script waits for the fixture's
+    // grid. The sleep keeps the surface open, and Ghostty's exit hangs up the script.
     write_script(
         &script_path,
         &format!(
-            "#!/bin/sh\nstty -opost\ncat '{}'\nexec sleep 300\n",
-            stream_path.display()
+            "#!/bin/sh\n\
+             stty -opost\n\
+             until [ \"$(stty size)\" = '{rows} {columns}' ]; do sleep 0.05; done\n\
+             cat '{stream}'\n\
+             : > '{written}'\n\
+             exec sleep 300\n",
+            rows = fixture.grid.rows(),
+            columns = fixture.grid.columns(),
+            stream = stream_path.display(),
+            written = written_path.display(),
         ),
     )?;
     fs::write(
@@ -112,6 +128,7 @@ pub fn capture_fixture(
     let log_path = work.join("ghostty.log");
     let window = binary.launch(display, &config_path, &log_path)?;
     window.resize(appearance.surface_size())?;
+    wait_for_stream(&written_path, fixture.grid)?;
     let image = match fixture.selection {
         Some(selection) => select(&window, appearance, selection)?,
         None => window.capture_settled()?,
@@ -131,6 +148,22 @@ pub fn capture_fixture(
         surface.1
     );
     Ok(image)
+}
+
+/// Waits for the show script to mark the stream written, which it does once Ghostty's terminal
+/// has the fixture's grid.
+fn wait_for_stream(written: &Path, grid: GridSize) -> Result<()> {
+    let deadline = Instant::now() + STREAM_WRITE_TIMEOUT;
+    while !written.exists() {
+        ensure!(
+            Instant::now() < deadline,
+            "Ghostty's terminal did not reach the fixture's {}x{} grid within {STREAM_WRITE_TIMEOUT:?}",
+            grid.columns(),
+            grid.rows()
+        );
+        thread::sleep(STREAM_WRITE_POLL_INTERVAL);
+    }
+    Ok(())
 }
 
 /// Prints what Ghostty logged about the fixture's shaders, since a shader Ghostty rejects leaves

@@ -1,64 +1,66 @@
-use std::time::Duration;
+//! The picker's end of the settings bus that mimux-gui's session window serves: `Execute` sends a
+//! JSON [`Action`] and answers the desktop's JSON [`State`], and `StateChanged` tells the picker
+//! to ask again.
 
-pub(super) use controller::name;
-use mimux_infra::ghostty::controller::{self, DesktopRequestError, PATH};
-use mimux_models::connections::ConfiguredServerPort;
+use mimux_models::{connections::ConfiguredServerPort, ghostty::Appearance};
+use mimux_wire::ghostty::desktop_bus::{INTERFACE, PATH, name};
 pub(super) use mimux_wire::ghostty::{Action, State};
-use tokio::sync::{mpsc, oneshot};
 
-pub(super) struct Request {
-    pub action: Action,
-    pub reply: oneshot::Sender<Result<State, String>>,
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DesktopRequestError {
+    #[error("mimux-gui is not running")]
+    NotRunning,
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
 }
 
-struct Desktop {
-    sender: mpsc::Sender<Request>,
-}
-
-#[zbus::interface(name = "io.github.mimux.Desktop1")]
-impl Desktop {
-    #[zbus(signal)]
-    async fn state_changed(emitter: &zbus::object_server::SignalEmitter<'_>) -> zbus::Result<()>;
-
-    async fn execute(&self, input: &str) -> zbus::fdo::Result<String> {
-        if input.len() > 16_384 {
-            return Err(zbus::fdo::Error::InvalidArgs(
-                "request too large".to_owned(),
-            ));
-        }
-        let action = serde_json::from_str(input)
-            .map_err(|error| zbus::fdo::Error::InvalidArgs(error.to_string()))?;
-        let (reply, response) = oneshot::channel();
-        self.sender
-            .try_send(Request { action, reply })
-            .map_err(|_| zbus::fdo::Error::LimitsExceeded("desktop is busy".to_owned()))?;
-        let state = tokio::time::timeout(Duration::from_secs(30), response)
-            .await
-            .map_err(|_| zbus::fdo::Error::Timeout("desktop request timed out".to_owned()))?
-            .map_err(|_| zbus::fdo::Error::Failed("desktop stopped".to_owned()))?
-            .map_err(zbus::fdo::Error::Failed)?;
-        serde_json::to_string(&state).map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
-    }
-}
-
-pub(super) async fn notify_changed(bus: &zbus::Connection) -> zbus::Result<()> {
-    Desktop::state_changed(&zbus::object_server::SignalEmitter::new(bus, PATH)?).await
-}
-
+/// The desktop's endpoint, for its `StateChanged` signal.
 pub(super) async fn proxy(bus: &zbus::Connection, port: u16) -> zbus::Result<zbus::Proxy<'_>> {
-    zbus::Proxy::new(bus, name(port), PATH, "io.github.mimux.Desktop1").await
+    zbus::Proxy::new(bus, name(port), PATH, INTERFACE).await
 }
 
-pub(super) async fn serve(
-    bus: &zbus::Connection,
-    sender: mpsc::Sender<Request>,
-) -> zbus::Result<()> {
-    bus.object_server().at(PATH, Desktop { sender }).await?;
-    Ok(())
+pub(super) async fn send(port: u16, action: Action) -> Result<State, DesktopRequestError> {
+    request(port, action).await.map_err(|error| {
+        if error
+            .downcast_ref::<zbus::Error>()
+            .is_some_and(names_unowned_destination)
+        {
+            DesktopRequestError::NotRunning
+        } else {
+            DesktopRequestError::Failed(error)
+        }
+    })
 }
-
-pub(super) use controller::send;
 
 pub(super) async fn state(port: ConfiguredServerPort) -> Result<State, DesktopRequestError> {
     send(port.get(), Action::State).await
+}
+
+/// Previews the whole draft under the picker's preview and saves it.
+pub(super) async fn save_draft(
+    port: u16,
+    appearance: Appearance,
+    owner: u32,
+) -> Result<State, DesktopRequestError> {
+    send(port, Action::Preview { appearance, owner }).await?;
+    send(port, Action::Save { owner }).await
+}
+
+async fn request(port: u16, action: Action) -> anyhow::Result<State> {
+    let bus = zbus::Connection::session().await?;
+    let proxy = proxy(&bus, port).await?;
+    let output: String = proxy
+        .call("Execute", &(serde_json::to_string(&action)?,))
+        .await?;
+    Ok(serde_json::from_str(&output)?)
+}
+
+fn names_unowned_destination(error: &zbus::Error) -> bool {
+    let zbus::Error::MethodError(name, _, _) = error else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"
+    )
 }

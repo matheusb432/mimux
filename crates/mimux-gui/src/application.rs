@@ -7,6 +7,7 @@ use mimux_terminal_renderer::font::ContentScale;
 
 use crate::{
     backend::{Backend, WindowLink},
+    desktop_bus,
     instance::QUIT_ACTION,
     launch_log,
     launcher_entry::LauncherEntry,
@@ -79,7 +80,7 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
         .then(|| launcher_entry(WindowRole::Quake, &launch))
         .transpose()?;
     let backend = Backend::new()?;
-    let desktop = backend.start_desktop(
+    let mut desktop = backend.start_desktop(
         launch.role,
         launch.port,
         launch.profile,
@@ -109,6 +110,11 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
         launch.port
     );
     desktop.log_terminal_config();
+    // Only the session window's desktop keeps the appearance choices the settings picker edits.
+    let desktop_bus = match launch.role {
+        WindowRole::Main => desktop_bus::serve(&application, launch.port, &mut desktop),
+        WindowRole::Quake => None,
+    };
 
     state.link.replace(Some(backend.link_window(desktop)));
     // The terminal background is dark, so the window chrome is too.
@@ -117,6 +123,7 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
     // Dropping the shell closes any terminal a deadline left running before the runtime stops.
     state.link.take();
     state.window.take();
+    drop(desktop_bus);
     backend.shut_down();
     if let Err(error) = entry.refresh() {
         eprintln!(

@@ -159,14 +159,38 @@ impl Fixture {
         self.api_command(port, &[&["project"], arguments].concat())
     }
 
-    fn api_command(&self, port: u16, arguments: &[&str]) -> TestResult<Output> {
-        Ok(self
-            .command(Path::new(env!("CARGO_BIN_EXE_mimux")))?
+    fn api(&self, port: u16, arguments: &[&str]) -> TestResult<Command> {
+        let mut command = self.command(Path::new(env!("CARGO_BIN_EXE_mimux")))?;
+        command
             .env("MIMUX_DATABASE_PATH", self.database_path())
             .env("NO_COLOR", "1")
             .args(["--port", &port.to_string()])
-            .args(arguments)
-            .output()?)
+            .args(arguments);
+        Ok(command)
+    }
+
+    fn api_command(&self, port: u16, arguments: &[&str]) -> TestResult<Output> {
+        Ok(self.api(port, arguments)?.output()?)
+    }
+
+    fn api_command_with_input(
+        &self,
+        port: u16,
+        arguments: &[&str],
+        input: &[u8],
+    ) -> TestResult<Output> {
+        use std::io::Write as _;
+
+        let mut child = self
+            .api(port, arguments)?
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().ok_or("mimux has no input pipe")?;
+        stdin.write_all(input)?;
+        drop(stdin);
+        Ok(child.wait_with_output()?)
     }
 
     fn api_json(&self, port: u16, arguments: &[&str]) -> TestResult<serde_json::Value> {
@@ -231,28 +255,9 @@ impl Fixture {
 }
 
 #[test]
-fn ghostty_command_availability_follows_the_install_feature() -> TestResult {
+fn terminal_attach_help_needs_no_configuration_or_service() -> TestResult {
     let fixture = Fixture::new()?;
     let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
-    let output = fixture.run(mimux, &["--help"])?;
-    assert!(output.status.success(), "{}", stderr(&output));
-    let help = String::from_utf8(output.stdout)?;
-    assert_eq!(
-        help.contains("ghostty"),
-        cfg!(feature = "ghostty"),
-        "{help}"
-    );
-
-    let output = fixture.run(mimux, &["ghostty", "--help"])?;
-    if cfg!(feature = "ghostty") {
-        assert!(output.status.success(), "{}", stderr(&output));
-        assert_eq!(output.stderr, b"");
-    } else {
-        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-        assert_eq!(output.stdout, b"");
-        assert!(stderr(&output).contains("unrecognized subcommand 'ghostty'"));
-    }
-
     let output = fixture.run(mimux, &["terminal", "attach", "--help"])?;
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(!fixture.config.exists());
@@ -1164,6 +1169,38 @@ fn upload_and_session_api_commands_preserve_filesystem_and_process_semantics() -
     assert!(check["live"].is_boolean());
     fixture.api_failure(port, &["terminal", "delete", "missing"], 6)?;
     assert!(!fixture.systemctl_log.exists());
+    Ok(())
+}
+
+#[test]
+fn project_uploads_read_standard_input_into_the_current_destination() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let directory = fixture.directory.path().join("project");
+    fs::create_dir_all(&directory)?;
+    let payload = json!({"id": "MUX", "display_name": "Mimux", "directory": directory, "mux_session_name": "mimux"}).to_string();
+    fixture.api_success(port, &["project", "add", &payload])?;
+    let uploaded = fixture.api_command_with_input(
+        port,
+        &[
+            "project",
+            "upload",
+            "MUX",
+            "-",
+            "--name=-piped.md",
+            "--json",
+        ],
+        b"piped upload\n",
+    )?;
+    assert!(uploaded.status.success(), "{}", stderr(&uploaded));
+    assert_eq!(uploaded.stderr, b"");
+    let uploaded: serde_json::Value = serde_json::from_slice(&uploaded.stdout)?;
+    let path = directory.join(".mimux/uploaded/-piped.md");
+    assert_eq!(uploaded, json!({"path": path, "size_bytes": 13}));
+    assert_eq!(fs::read_to_string(path)?, "piped upload\n");
     Ok(())
 }
 

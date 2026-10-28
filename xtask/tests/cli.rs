@@ -240,3 +240,30 @@ fn build_release_preserves_identical_assets_and_promotes_changed_output() {
             .is_file()
     );
 }
+
+#[test]
+fn check_setup_names_what_a_fresh_checkout_lacks_until_setup_prepared_it() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let check_setup = || {
+        Command::cargo_bin("xtask")
+            .unwrap()
+            .arg("check-setup")
+            .env("XTASK_ROOT_OVERRIDE", dir.path())
+            .assert()
+    };
+    check_setup().failure().stderr(predicates::str::contains(
+        "this checkout lacks the development database and the built client; run `just setup`",
+    ));
+
+    let database = dir.path().join(".run/dev-state/data/mimux/mimux.db");
+    std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+    std::fs::write(&database, "").unwrap();
+    check_setup()
+        .failure()
+        .stderr(predicates::str::contains("lacks the built client;"));
+
+    let client = dir.path().join("crates/mimux-server/browser-dist");
+    std::fs::create_dir_all(&client).unwrap();
+    std::fs::write(client.join("index.html"), "").unwrap();
+    check_setup().success();
+}

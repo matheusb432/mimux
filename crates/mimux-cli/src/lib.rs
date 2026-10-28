@@ -4,6 +4,7 @@ use std::io::Write as _;
 
 use clap::Parser as _;
 
+mod agents;
 mod app;
 mod cli;
 mod config;
@@ -11,7 +12,7 @@ mod connections;
 mod data;
 mod error;
 mod file;
-#[cfg(feature = "ghostty")]
+#[cfg(target_os = "linux")]
 mod ghostty;
 mod json;
 mod lifecycle;

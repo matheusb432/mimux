@@ -945,6 +945,17 @@ impl<'alloc: 'cb, 'cb> Terminal<'alloc, 'cb> {
     pub fn is_mouse_tracking(&self) -> Result<bool> {
         self.get(Data::MOUSE_TRACKING)
     }
+    /// What the application last asked for through XTSHIFTESCAPE (`CSI > Ps s`) since the last
+    /// full reset: `Some(true)` to receive Shift as a modifier in mouse reports, `Some(false)` to
+    /// let Shift override mouse reporting, or `None` if it never asked.
+    pub fn mouse_shift_capture(&self) -> Result<Option<bool>> {
+        let capture: u8 = self.get(Data::MOUSE_SHIFT_CAPTURE)?;
+        Ok(match capture {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        })
+    }
     /// Whether VT processing encountered a non-gracefully handled error that
     /// may have prevented a terminal-owned semantic update.
     ///

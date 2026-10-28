@@ -8,8 +8,9 @@ version and the patch replaces it. `LICENSE` is the crate's MIT license.
 
 ## Problem
 
-Ghostty `main` requires Zig 0.17, and the published 0.2.2 release binds an older Ghostty whose C API
-has since changed. Upstream master tracks a newer Ghostty but not yet one that builds with Zig 0.17.
+The latest published release, 0.2.2, binds a Ghostty older than the
+[pinned](../libghostty-vt-sys/ghostty-pin.env) release, built with an older Zig, whose C API has
+since changed.
 
 ## Change
 
@@ -18,6 +19,16 @@ has since changed. Upstream master tracks a newer Ghostty but not yet one that b
   offline.
 - `Terminal::vt_write_until_ground` in `src/terminal.rs` calls `ghostty_terminal_vt_write_until`
   with the ground boundary, because the pinned Ghostty removed `ghostty_terminal_vt_write_until_ground`.
+- `Terminal::mouse_shift_capture` in `src/terminal.rs` reads the XTSHIFTESCAPE request through
+  the C API data that the sibling crate's Ghostty patch adds.
+- `ImageIterator`, `ImageIteration`, `ImageProtocol`, `ImageLayer`, and
+  `Snapshot::image_placements_generation` in `src/render.rs` bind the render state's image list,
+  which positions every kitty placement, including Unicode placeholder and relative ones.
+- `Terminal::kitty_animation_tick` in `src/kitty/graphics.rs` binds
+  `ghostty_kitty_graphics_animation_tick`, which advances playing kitty animations.
+- `set_png_decoder` in `src/kitty/graphics.rs` registers its C callback once per process instead
+  of on every call, because libghostty keeps the callback in an unsynchronized global that a
+  terminal on another thread may be reading; each thread's decoder stays thread-local.
 - `src/` is otherwise upstream's, and upstream's `tests/` are omitted.
 
 ## Upgrading

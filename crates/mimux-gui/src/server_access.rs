@@ -1,12 +1,12 @@
-//! How the window reaches its server: one authenticated gRPC client and the streaming
-//! connections it bootstraps.
+//! How the window reaches its server: one authenticated gRPC client, the streaming
+//! connections it bootstraps, and the [`ServerLink`] that reports whether the server answers.
 
 use mimux_client::{MimuxClient, RpcError, request, streaming::StreamConnection};
 use mimux_models::connections::{ConnectionCredential, ConnectionOrigin};
 use mimux_wire::pb;
 use tonic::metadata::{Ascii, MetadataValue};
 
-use crate::tab_terminal::TerminalStreamConnector;
+use crate::{server_link::ServerLink, tab_terminal::TerminalStreamConnector};
 
 /// The loopback server a window belongs to and the host credential it presents.
 #[derive(Clone)]
@@ -14,6 +14,7 @@ pub struct ServerAccess {
     endpoint: String,
     origin: ConnectionOrigin,
     authorization: MetadataValue<Ascii>,
+    link: ServerLink,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -44,7 +45,14 @@ impl ServerAccess {
                 .parse()
                 .map_err(|_| ServerAccessError::Credential)?,
             endpoint,
+            link: ServerLink::default(),
         })
+    }
+
+    /// Shared by every clone, so the window learns what the task following the server finds.
+    #[must_use]
+    pub const fn link(&self) -> &ServerLink {
+        &self.link
     }
 
     /// Connects a gRPC client; its channel reconnects on its own after transport failures.

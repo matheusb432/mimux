@@ -1,6 +1,8 @@
 //! The configuration that decides cell colors, cursor drawing, and blending.
 
-use mimux_models::ghostty::config::{BackgroundOpacity, GhosttyConfig, TerminalColor};
+use mimux_models::ghostty::config::{
+    BackgroundOpacity, GhosttyConfig, TerminalColor, WindowPaddingColor,
+};
 
 /// How the renderer blends translucent glyphs and backgrounds (Ghostty's `alpha-blending`).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -84,7 +86,11 @@ impl CellSettings {
             faint_alpha: FAINT_ALPHA_DEFAULT,
             cursor_alpha: u8::MAX,
             minimum_contrast: 1.0,
-            padding_color: PaddingColor::Background,
+            padding_color: match config.window_padding_color {
+                WindowPaddingColor::Background => PaddingColor::Background,
+                WindowPaddingColor::Extend => PaddingColor::Extend,
+                WindowPaddingColor::ExtendAlways => PaddingColor::ExtendAlways,
+            },
             alpha_blending: AlphaBlending::LinearCorrected,
         }
     }

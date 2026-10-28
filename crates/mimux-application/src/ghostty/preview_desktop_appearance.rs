@@ -8,10 +8,24 @@ use super::{
     require_desktop_shader,
 };
 
+/// How long a preview an external picker abandons lasts.
+pub(super) const PREVIEW_RENEWAL_WINDOW: Duration = Duration::from_secs(15);
+
 pub struct PreviewDesktopAppearance {
     pub appearance: Appearance,
     pub owner: PreviewOwner,
-    pub now: Instant,
+    pub lease: PreviewLease,
+}
+
+/// How long a preview lasts without its owner saving or reverting it.
+#[derive(Clone, Copy, Debug)]
+pub enum PreviewLease {
+    /// Until 15 seconds after `now` unless the owner previews again. Pickers in other processes
+    /// renew their previews, so an interrupted picker's preview expires.
+    Renewable { now: Instant },
+    /// Until the owner saves or reverts it, or the desktop stops, for an owner that lives and
+    /// ends with the desktop's process.
+    Held,
 }
 
 #[cqrsy::command]
@@ -21,16 +35,17 @@ pub async fn execute(
     renderer: &impl DesktopRenderer,
     settings: &impl DesktopSettings,
 ) -> anyhow::Result<()> {
-    desktop.require_preview_owner(&command.owner)?;
+    desktop.require_preview_owner(command.owner)?;
     require_desktop_shader::execute(&command.appearance, settings)?;
     settings.write_config(&command.appearance)?;
     renderer.reload().await?;
     desktop.appearance = command.appearance;
     desktop.previewing = desktop.appearance != desktop.saved.appearance;
     desktop.preview_owner = desktop.previewing.then_some(command.owner);
-    desktop.preview_deadline = desktop
-        .previewing
-        .then(|| command.now + Duration::from_secs(15));
+    desktop.preview_deadline = match command.lease {
+        PreviewLease::Renewable { now } if desktop.previewing => Some(now + PREVIEW_RENEWAL_WINDOW),
+        PreviewLease::Renewable { .. } | PreviewLease::Held => None,
+    };
     Ok(())
 }
 
@@ -43,7 +58,7 @@ mod tests {
 
     use mimux_models::ghostty::{Appearance, FontSize, PreviewOwner, ShaderPath, ShaderStack};
 
-    use super::PreviewDesktopAppearance;
+    use super::{PreviewDesktopAppearance, PreviewLease};
     use crate::ghostty::{
         change_desktop_profile, expire_desktop_preview,
         ports::DesktopSettings,
@@ -58,7 +73,7 @@ mod tests {
                 ..Appearance::default()
             },
             owner: PreviewOwner::try_new(owner).unwrap(),
-            now,
+            lease: PreviewLease::Renewable { now },
         }
     }
 
@@ -141,7 +156,7 @@ mod tests {
         );
         assert!(fixture.desktop.state().previewing);
         save_desktop_appearance::execute(
-            &PreviewOwner::try_new(7)?,
+            PreviewOwner::try_new(7)?,
             &mut fixture.desktop,
             &fixture.settings,
         )?;
@@ -168,7 +183,7 @@ mod tests {
         fixture.settings.reject_save.store(true, Ordering::Relaxed);
         assert!(
             save_desktop_appearance::execute(
-                &PreviewOwner::try_new(7)?,
+                PreviewOwner::try_new(7)?,
                 &mut fixture.desktop,
                 &fixture.settings
             )
@@ -207,7 +222,9 @@ mod tests {
                             ..Appearance::default()
                         },
                         owner: PreviewOwner::try_new(7)?,
-                        now: Instant::now()
+                        lease: PreviewLease::Renewable {
+                            now: Instant::now()
+                        }
                     },
                     &mut fixture.desktop,
                     &fixture.renderer,
@@ -238,7 +255,9 @@ mod tests {
                     ..Appearance::default()
                 },
                 owner: PreviewOwner::try_new(7)?,
-                now: Instant::now(),
+                lease: PreviewLease::Renewable {
+                    now: Instant::now(),
+                },
             },
             &mut fixture.desktop,
             &fixture.renderer,
@@ -249,7 +268,7 @@ mod tests {
             *fixture.settings.shader_size.lock().unwrap() = size;
             assert!(
                 save_desktop_appearance::execute(
-                    &PreviewOwner::try_new(7)?,
+                    PreviewOwner::try_new(7)?,
                     &mut fixture.desktop,
                     &fixture.settings,
                 )

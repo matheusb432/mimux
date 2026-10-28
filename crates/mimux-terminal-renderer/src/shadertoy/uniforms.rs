@@ -113,6 +113,10 @@ pub(crate) struct ShaderUniformState {
     last_frame_at: Option<Instant>,
     focused: bool,
     focus_changed: bool,
+    /// The screen's foreground, straight, which a cursor standing in for a hidden one takes.
+    foreground: [u8; 4],
+    /// Whether the screen shows its cursor, which a preview's motion overrides.
+    screen_cursor_visible: bool,
 }
 
 impl Default for ShaderUniformState {
@@ -134,11 +138,17 @@ impl ShaderUniformState {
             last_frame_at: None,
             focused: true,
             focus_changed: false,
+            foreground: [u8::MAX; 4],
+            screen_cursor_visible: false,
         }
     }
 
     pub(crate) fn uniforms(&self) -> &ShadertoyUniforms {
         &self.uniforms
+    }
+
+    pub(crate) fn foreground(&self) -> [u8; 4] {
+        self.foreground
     }
 
     /// Follows a changed screen, as Ghostty does whenever its terminal state is dirty.
@@ -149,6 +159,8 @@ impl ShaderUniformState {
         }
         uniforms.background_color = opaque(screen.colors.background);
         uniforms.foreground_color = opaque(screen.colors.foreground);
+        let [red, green, blue] = screen.colors.foreground.components();
+        self.foreground = [red, green, blue, u8::MAX];
         if let Some(color) = screen.cursor_color {
             uniforms.cursor_color = opaque(color);
         }
@@ -162,9 +174,15 @@ impl ShaderUniformState {
         if let Some(TerminalColor::Rgb(color)) = settings.selection_foreground {
             uniforms.selection_foreground_color = opaque(color);
         }
+        self.screen_cursor_visible = screen.cursor_visible;
         uniforms.cursor_visible = i32::from(screen.cursor_visible);
         uniforms.previous_cursor_style = uniforms.current_cursor_style;
         uniforms.current_cursor_style = cursor_style(screen.cursor_shape);
+    }
+
+    /// Shows the cursor to shaders while a preview moves it, and the screen's visibility otherwise.
+    pub(crate) fn set_cursor_moving(&mut self, moving: bool) {
+        self.uniforms.cursor_visible = i32::from(moving || self.screen_cursor_visible);
     }
 
     /// Records the surface gaining or losing focus; the next frame stamps a gain.

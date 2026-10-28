@@ -219,14 +219,14 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             "application may depend only on models, wire, or backend libraries"
         }
         (Role::Infra, _) => {
-            "infra may depend only on application, models, wire, backend libraries, migration, or native-service adapters"
+            "infra may depend only on application, models, backend libraries, migration, or native-service adapters"
         }
         (Role::Migrator, _) => "migration library may not depend on workspace crates",
         (Role::Server, _) => {
             "server may depend only on models, wire, application, infra, or backend libraries"
         }
         (Role::Cli, _) => {
-            "installed CLI may compose application and infrastructure with native service, models, wire, and the reusable gRPC client"
+            "installed CLI may depend only on native service, models, wire, and the reusable gRPC client"
         }
         (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
@@ -237,7 +237,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             "client may depend only on models, wire, transport, or frontend libraries"
         }
         (Role::NativeClient, _) => {
-            "native client may depend only on models, wire, application, transport, the reusable gRPC client, the terminal engine, or the terminal renderer"
+            "native client may depend only on models, wire, application, transport, the reusable gRPC client, the terminal engine, the terminal renderer, or native-service adapters"
         }
         (Role::TerminalEngine, _) => "the terminal engine may depend only on models",
         (Role::Renderer, _) => "terminal renderer may depend only on models",
@@ -260,7 +260,6 @@ fn allowed(source: Role, target: Role) -> bool {
         Role::Infra => matches!(
             target,
             Role::Models
-                | Role::Wire
                 | Role::Application
                 | Role::BackendLibrary
                 | Role::NativeService
@@ -282,12 +281,7 @@ fn allowed(source: Role, target: Role) -> bool {
         ),
         Role::Cli => matches!(
             target,
-            Role::Application
-                | Role::Infra
-                | Role::NativeService
-                | Role::RpcClient
-                | Role::Models
-                | Role::Wire
+            Role::NativeService | Role::RpcClient | Role::Models | Role::Wire
         ),
         Role::NativeClient => matches!(
             target,
@@ -298,6 +292,7 @@ fn allowed(source: Role, target: Role) -> bool {
                 | Role::RpcClient
                 | Role::TerminalEngine
                 | Role::Renderer
+                | Role::NativeService
         ),
         Role::Automation => target == Role::Automation,
         Role::TestHarness => true,
@@ -406,13 +401,13 @@ mod tests {
     }
 
     #[test]
-    fn installed_cli_composes_application_and_adapters_but_not_ui_libraries() {
+    fn installed_cli_uses_the_grpc_client_without_application_adapters_or_ui_libraries() {
         let rpc_client = classify("mimux-client").unwrap();
         let ui_library = classify("mimux-ui-contracts").unwrap();
         assert!(forbidden_rule(Role::Cli, rpc_client).is_none());
-        assert!(forbidden_rule(Role::Cli, Role::Application).is_none());
-        assert!(forbidden_rule(Role::Cli, Role::Infra).is_none());
-        assert!(forbidden_rule(Role::Cli, ui_library).is_some());
+        for target in [Role::Application, Role::Infra, ui_library] {
+            assert!(forbidden_rule(Role::Cli, target).is_some());
+        }
     }
 
     #[test]
@@ -423,6 +418,7 @@ mod tests {
             Role::RpcClient,
             Role::Transport,
             Role::TerminalEngine,
+            Role::NativeService,
         ] {
             assert!(forbidden_rule(native_client, target).is_none());
         }
@@ -445,9 +441,8 @@ mod tests {
     }
 
     #[test]
-    fn infrastructure_uses_wire_contracts_without_process_roots_or_rpc_clients() {
-        assert!(forbidden_rule(Role::Infra, Role::Wire).is_none());
-        for target in [Role::Cli, Role::Server, Role::RpcClient] {
+    fn infrastructure_avoids_wire_contracts_process_roots_and_rpc_clients() {
+        for target in [Role::Wire, Role::Cli, Role::Server, Role::RpcClient] {
             assert!(forbidden_rule(Role::Infra, target).is_some());
         }
     }

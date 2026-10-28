@@ -1,0 +1,4 @@
+regular Bold: AaBbGgWw 0123 {}[]\r\n
+\e[1mbold, disabled: AaBbGgWw 0123\e[22m\r\n
+\e[3mitalic Bold Oblique: AaBbGgWw\e[23m\r\n
+\e[1;3mbold italic: AaBbGgWw 0123\e[0m\e[?25l

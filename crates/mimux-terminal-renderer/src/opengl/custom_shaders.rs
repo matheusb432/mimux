@@ -16,6 +16,7 @@ use glow::HasContext as _;
 use super::{BINDING_GLOBALS, CellFrame, CellRendererError, gl_enum, gl_length, gl_size, shaders};
 use crate::shadertoy::{
     CustomShader,
+    cursor_motion::CursorMotion,
     uniforms::{ShaderSurface, ShaderUniformState, ShadertoyUniforms},
 };
 
@@ -154,8 +155,9 @@ impl CustomShaderPasses {
         }
     }
 
-    /// Updates the uniforms for `frame` and runs every shader over the cells drawn into the
-    /// back texture, the last one into `target`, with `full_screen_vertices` bound.
+    /// Updates the uniforms for `frame`, with the cursor `cursor_motion` moves in place of the
+    /// drawn one, and runs every shader over the cells drawn into the back texture, the last one
+    /// into `target`, with `full_screen_vertices` bound.
     ///
     /// # Safety
     ///
@@ -165,10 +167,11 @@ impl CustomShaderPasses {
         &mut self,
         gl: &glow::Context,
         frame: &CellFrame<'_>,
+        cursor_motion: Option<&mut CursorMotion>,
         target: glow::Framebuffer,
         full_screen_vertices: glow::VertexArray,
     ) {
-        self.update_uniforms(frame);
+        self.update_uniforms(frame, cursor_motion);
         let Some(mut chain) = self.chain else {
             return;
         };
@@ -216,17 +219,35 @@ impl CustomShaderPasses {
         self.chain = Some(chain);
     }
 
-    fn update_uniforms(&mut self, frame: &CellFrame<'_>) {
+    fn update_uniforms(&mut self, frame: &CellFrame<'_>, cursor_motion: Option<&mut CursorMotion>) {
         if let Some((screen, key)) = frame.cells.shader_screen()
             && self.screen_applied != Some(key)
         {
             self.state.update_from_screen(screen, frame.settings);
             self.screen_applied = Some(key);
         }
-        self.state.set_focused(frame.cells.focused());
+        // The editor previewing with motion holds the keyboard, so shaders that rest while
+        // unfocused would show nothing.
+        self.state
+            .set_focused(frame.cells.focused() || cursor_motion.is_some());
+        self.state.set_cursor_moving(cursor_motion.is_some());
         let metrics = frame.grid.metrics();
+        let now = Instant::now();
+        let drawn = frame.cells.cursor_glyph();
+        let cursor = match cursor_motion {
+            Some(motion) => {
+                let grid_size = frame.cells.grid_size();
+                let stand_in = CursorMotion::hidden_cursor_stand_in(
+                    grid_size,
+                    [metrics.cell_width, metrics.cell_height],
+                    self.state.foreground(),
+                );
+                Some(motion.cursor_at(now, drawn, stand_in, grid_size))
+            }
+            None => drawn,
+        };
         self.state.update_for_frame(
-            Instant::now(),
+            now,
             ShaderSurface {
                 width: frame.surface.width,
                 height: frame.surface.height,
@@ -235,7 +256,7 @@ impl CustomShaderPasses {
                 padding_left: frame.surface.padding.left,
                 padding_top: frame.surface.padding.top,
             },
-            frame.cells.cursor_glyph(),
+            cursor,
         );
     }
 

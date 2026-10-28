@@ -1,5 +1,7 @@
+pub(crate) mod agents;
 mod connections;
 mod remote_hosts;
+mod syntax_highlight;
 mod terminal_catalog;
 mod terminal_controls;
 
@@ -30,6 +32,7 @@ use mimux_models::{
         TerminalLayoutId, TerminalLayoutTitle,
     },
 };
+pub use syntax_highlight::{DecodeSyntaxHighlightError, decode_syntax_highlight};
 pub use terminal_controls::decode_terminal_control_opacity_behavior;
 use thiserror::Error;
 

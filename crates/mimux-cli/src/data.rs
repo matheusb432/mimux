@@ -17,9 +17,9 @@ use crate::{
 
 const SNAPSHOT_CONFIG_FILE_NAME: &str = "config.toml";
 
-/// Keys naming this machine's installation or its SSH aliases for other machines, which each
-/// machine keeps across handoffs.
-const MACHINE_LOCAL_CONFIG_KEYS: [(&str, &str); 2] = [("ghostty", "binary"), ("remote", "hosts")];
+/// Keys naming this machine's SSH aliases for other machines, which each machine keeps across
+/// handoffs.
+const MACHINE_LOCAL_CONFIG_KEYS: [(&str, &str); 1] = [("remote", "hosts")];
 
 pub fn dispatch(command: DataCommand) -> Result<Outcome, Error> {
     match command {
@@ -203,17 +203,15 @@ mod tests {
     }
 
     #[test]
-    fn exported_configuration_omits_the_ghostty_executable_and_hosts_only() {
+    fn exported_configuration_omits_the_hosts_only() {
         let mut exported = document(
-            "[server]\nport = 7700\n\n[ghostty]\nbinary = \"/opt/ghostty/bin/ghostty\"\n\
-             shader_catalog = \"shaders.toml\"\n\n[ghostty.settings.keys]\nsave = \"f2\"\n\n\
-             [remote]\nhosts = [\"notebook\"]\n",
+            "[server]\nport = 7700\n\n[ghostty]\nshader_catalog = \"shaders.toml\"\n\n\
+             [ghostty.settings.keys]\nsave = \"f2\"\n\n[remote]\nhosts = [\"notebook\"]\n",
         );
 
         remove_machine_local_config(&mut exported);
 
         assert_eq!(exported["server"]["port"].as_integer(), Some(7700));
-        assert!(exported["ghostty"].get("binary").is_none());
         assert!(exported["remote"].get("hosts").is_none());
         assert_eq!(
             exported["ghostty"]["shader_catalog"].as_str(),
@@ -226,18 +224,12 @@ mod tests {
     }
 
     #[test]
-    fn imported_configuration_keeps_this_machines_ghostty_executable_and_hosts() {
-        let imported_text = "[ghostty]\nbinary = \"/elsewhere/ghostty\"\n\
-                             shader_catalog = \"a.toml\"\n\n[remote]\nhosts = [\"desk\"]\n";
+    fn imported_configuration_keeps_this_machines_hosts() {
+        let imported_text =
+            "[ghostty]\nshader_catalog = \"a.toml\"\n\n[remote]\nhosts = [\"desk\"]\n";
         let mut imported = document(imported_text);
-        let local = document(
-            "[ghostty]\nbinary = \"/here/ghostty\"\n\n[remote]\nhosts = [\"notebook\", \"rig\"]\n",
-        );
+        let local = document("[remote]\nhosts = [\"notebook\", \"rig\"]\n");
         keep_machine_local_config(&mut imported, Some(&local));
-        assert_eq!(
-            imported["ghostty"]["binary"].as_str(),
-            Some("/here/ghostty")
-        );
         assert_eq!(
             imported["remote"]["hosts"].to_string().trim(),
             "[\"notebook\", \"rig\"]"
@@ -249,18 +241,17 @@ mod tests {
 
         let mut imported = document(imported_text);
         keep_machine_local_config(&mut imported, Some(&document("[server]\nport = 7700\n")));
-        assert!(imported["ghostty"].get("binary").is_none());
         assert!(imported["remote"].get("hosts").is_none());
 
         let mut imported = document("[server]\nport = 7700\n");
         keep_machine_local_config(&mut imported, Some(&local));
         assert_eq!(
-            imported["ghostty"]["binary"].as_str(),
-            Some("/here/ghostty")
+            imported["remote"]["hosts"].to_string().trim(),
+            "[\"notebook\", \"rig\"]"
         );
 
         let mut imported = document(imported_text);
         keep_machine_local_config(&mut imported, None);
-        assert!(imported["ghostty"].get("binary").is_none());
+        assert!(imported["remote"].get("hosts").is_none());
     }
 }

@@ -442,11 +442,17 @@ pub enum WindowAction {
     /// A one-based position; past the last tab selects the last.
     GotoTab(usize),
     ReloadConfig,
+    /// Ghostty's `open_config`: the window's Settings tab, which runs the settings picker; the
+    /// quake, which has no Settings tab, toggles its Appearance panel instead.
+    OpenSettings,
     FontSize(FontSizeChange),
     Paste(ClipboardDestination),
     ToggleFullscreen,
     ToggleMaximize,
     CloseWindow,
+    /// Ghostty's `toggle_tab_overview`: the session window's Agents panel, which overviews the
+    /// sessions agents run in.
+    ToggleAgentsPanel,
 }
 
 /// A font size binding, applied to the window's terminals.
@@ -549,6 +555,8 @@ fn other_effect(action: &OtherKeybindAction) -> BindingEffect {
         "reset" => BindingEffect::Terminal(BindingAction::Reset),
         "toggle_fullscreen" => BindingEffect::Window(WindowAction::ToggleFullscreen),
         "toggle_maximize" => BindingEffect::Window(WindowAction::ToggleMaximize),
+        "open_config" => BindingEffect::Window(WindowAction::OpenSettings),
+        "toggle_tab_overview" => BindingEffect::Window(WindowAction::ToggleAgentsPanel),
         // mimux-gui has one window, so quitting closes it.
         "close_window" | "quit" => BindingEffect::Window(WindowAction::CloseWindow),
         name => BindingEffect::Unsupported(name),

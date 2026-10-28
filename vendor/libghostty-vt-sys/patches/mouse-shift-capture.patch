@@ -1,0 +1,45 @@
+--- a/include/ghostty/vt/terminal.h
++++ b/include/ghostty/vt/terminal.h
+@@ -3210,6 +3210,16 @@
+    * Output type: GhosttyTerminalMemoryUsage *
+    */
+   GHOSTTY_TERMINAL_DATA_MEMORY_USAGE = 42,
++
++  /**
++   * Whether the application asked through XTSHIFTESCAPE (CSI > Ps s) for
++   * Shift-modified mouse events: 0 if it has not asked since the last full
++   * reset, 1 if it asked that Shift override mouse reporting, and 2 if it
++   * asked to receive Shift as a modifier in mouse reports.
++   *
++   * Output type: uint8_t *
++   */
++  GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE = 43,
+   GHOSTTY_TERMINAL_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
+ } GhosttyTerminalData;
+ 
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -1966,6 +1966,7 @@
+     clipboard_write_max_bytes = 40,
+     mouse_shape = 41,
+     memory_usage = 42,
++    mouse_shift_capture = 43,
+ 
+     /// Output type expected for querying the data of the given kind.
+     pub fn OutType(comptime self: TerminalData) type {
+@@ -2011,6 +2012,7 @@
+             .selection => selection_c.CSelection,
+             .mode => ModeConfig,
+             .memory_usage => TerminalMemoryUsage,
++            .mouse_shift_capture => u8,
+         };
+     }
+ };
+@@ -2084,6 +2086,7 @@
+             t.modes.get(.mouse_event_button) or
+             t.modes.get(.mouse_event_any),
+         .mouse_shape => out.* = t.mouse_shape,
++        .mouse_shift_capture => out.* = @intFromEnum(t.flags.mouse_shift_capture),
+         .title => {
+             const title = t.getTitle() orelse "";
+             out.* = .{ .ptr = title.ptr, .len = title.len };

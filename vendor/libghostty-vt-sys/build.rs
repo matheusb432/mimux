@@ -29,9 +29,14 @@ fn main() {
         println!("cargo:rerun-if-env-changed={variable}");
     }
 
-    let commit = pinned_commit();
+    let commit = pinned("GHOSTTY_COMMIT");
     let cache = ghostty_cache_directory(commit);
-    let source = cache.join("source");
+    // The fetch recipe keeps each patch set's source apart, named by its digest's first 16 digits.
+    let patches_digest = pinned("GHOSTTY_PATCHES_SHA256");
+    let source = cache.join(format!(
+        "source-{}",
+        patches_digest.get(..16).unwrap_or(patches_digest)
+    ));
     let packages = cache.join("zig-pkg");
     if !source.join("build.zig").is_file() || !packages.is_dir() {
         panic!(
@@ -65,12 +70,12 @@ fn main() {
     println!("cargo:include={}", include_directory.display());
 }
 
-fn pinned_commit() -> &'static str {
+fn pinned(key: &str) -> &'static str {
     PIN.lines()
-        .find_map(|line| line.strip_prefix("GHOSTTY_COMMIT="))
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
         .map(str::trim)
-        .filter(|commit| !commit.is_empty())
-        .expect("ghostty-pin.env must define GHOSTTY_COMMIT")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| panic!("ghostty-pin.env must define {key}"))
 }
 
 /// Mirrors the `fetch-ghostty-vt` recipe so every checkout and worktree shares one fetch.

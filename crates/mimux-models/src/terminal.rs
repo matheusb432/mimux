@@ -1,11 +1,13 @@
 //! Terminal value objects.
 
 pub mod dimensions;
+mod pasted_path;
 mod remote_host;
 mod scratch_session;
 mod session_name;
 mod visibility;
 
+pub use pasted_path::shell_escaped_path;
 pub use remote_host::{
     HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions,
 };

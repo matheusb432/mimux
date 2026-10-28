@@ -1,3 +1,10 @@
+/// The catalog's `KeyboardEscape` icon on Lucide's 24-pixel grid, which no Lucide icon draws.
+pub const KEYBOARD_ESCAPE_SVG: &str =
+    r#"<path d="M9 4a8 8 0 1 1-5 5"/><path d="M3 9V3h6M3 3l9 9"/>"#;
+
+/// The catalog's `KeyboardTab` icon on Lucide's 24-pixel grid, which no Lucide icon draws.
+pub const KEYBOARD_TAB_SVG: &str = r#"<path d="M4 12h16m-6-6 6 6-6 6M20 4v16"/>"#;
+
 /// Supplies the shared appearance catalog to consumers without depending on an icon renderer.
 #[macro_export]
 macro_rules! appearance_icon_catalog {

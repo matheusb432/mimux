@@ -42,6 +42,7 @@ use crate::{
         },
     },
     views::{
+        agents::agents_feed::AgentsContext,
         profiles::api::query::use_get_active_profile,
         projects::{
             active_projects, api::query::use_list_projects,
@@ -94,6 +95,7 @@ pub(in crate::views::terminal) fn TerminalTabs(
         visible_terminal_tabs.with(|tabs| tabs.iter().find(|tab| tab.contains(&active)).cloned())
     });
     let controls = expect_context::<WorkspaceDrawer>().0;
+    let agents = expect_context::<AgentsContext>();
     Effect::new(move |_| {
         terminal.active_terminal.track();
         controls.close();
@@ -113,7 +115,14 @@ pub(in crate::views::terminal) fn TerminalTabs(
                         test_id=test_ids::TERMINAL_PICKER_NAVIGATION.value()
                         on_click=Callback::new(move |()| app_navigation.terminal.picker())
                     >
-                        <LucideIcon icon=icondata::LuHouse size=18 />
+                        <span class="terminal-home-icon">
+                            <LucideIcon icon=icondata::LuHouse size=18 />
+                            <span
+                                class="terminal-home-agents-dot"
+                                aria-hidden="true"
+                                data-hidden=move || (!agents.needs_owner()).to_string()
+                            ></span>
+                        </span>
                     </TabRailAction>
                 }
             })

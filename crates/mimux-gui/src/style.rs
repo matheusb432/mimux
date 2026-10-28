@@ -6,7 +6,12 @@ use mimux_models::{
     rgb_color::RgbColor,
 };
 
-const STYLESHEET: &str = include_str!("style.css");
+use crate::motion;
+
+const STYLESHEET: &str = concat!(
+    include_str!("style.css"),
+    include_str!("quick_read_panel_widget.css"),
+);
 /// The style class that gives a GTK window its opaque background.
 const WINDOW_BACKGROUND_CLASS: &str = "background";
 
@@ -38,13 +43,16 @@ impl TerminalBackground {
 /// Adds the stylesheet to `display`; [`set_background`] changes its background later. The empty
 /// page takes the terminal background, so the content area keeps its color whether a terminal or
 /// the page shows.
+///
+/// The stylesheet outranks the user's `gtk.css`, where a full theme such as Sweet can land with
+/// rules like `* { padding: 0; }` that would otherwise strip the window's own spacing.
 pub(crate) fn load(display: &gdk::Display, background: TerminalBackground) -> gtk4::CssProvider {
     let provider = gtk4::CssProvider::new();
     set_background(&provider, background);
     gtk4::style_context_add_provider_for_display(
         display,
         &provider,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
     );
     provider
 }
@@ -52,7 +60,8 @@ pub(crate) fn load(display: &gdk::Display, background: TerminalBackground) -> gt
 /// Restyles the stylesheet `load` added for a reloaded `background`.
 pub(crate) fn set_background(provider: &gtk4::CssProvider, background: TerminalBackground) {
     provider.load_from_string(&format!(
-        "{STYLESHEET}\n.empty-page {{ background-color: {}; }}\n",
+        "{STYLESHEET}\n{}\n.empty-page {{ background-color: {}; }}\n",
+        motion::stylesheet(),
         background.css()
     ));
 }

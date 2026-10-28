@@ -19,6 +19,29 @@ impl ProjectTerminalTabTitle {
             Self::Icon => "icon",
         }
     }
+
+    #[must_use]
+    pub const fn shows_icon(self) -> bool {
+        matches!(
+            self,
+            Self::IconSessionName | Self::IconProjectName | Self::Icon
+        )
+    }
+
+    #[must_use]
+    pub const fn shows_name(self) -> bool {
+        !matches!(self, Self::Icon)
+    }
+
+    /// The name a project's tab shows, or `None` for an icon-only tab.
+    #[must_use]
+    pub const fn name<'a>(self, project_name: &'a str, session_name: &'a str) -> Option<&'a str> {
+        match self {
+            Self::IconSessionName | Self::SessionName => Some(session_name),
+            Self::IconProjectName | Self::ProjectName => Some(project_name),
+            Self::Icon => None,
+        }
+    }
 }
 
 impl TryFrom<&str> for ProjectTerminalTabTitle {

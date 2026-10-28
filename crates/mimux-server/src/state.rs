@@ -15,7 +15,9 @@ use mimux_infra::{
 use mimux_models::{ProfileId, RemoteHost, TerminalShellLifecycle};
 use tokio::sync::broadcast;
 
-use crate::{file_operations::FileOperationAdmission, remote_hosts::RemoteHosts};
+use crate::{
+    agents::AgentMonitor, file_operations::FileOperationAdmission, remote_hosts::RemoteHosts,
+};
 
 pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
 
@@ -114,6 +116,7 @@ pub struct AppState {
     pub(crate) active_terminal_shell_lifecycle: TerminalShellLifecycle,
     pub(crate) stream: StreamState,
     pub(crate) remote_hosts: RemoteHosts,
+    pub(crate) agents: AgentMonitor,
 }
 
 impl AppState {
@@ -146,6 +149,13 @@ impl AppState {
             active_terminal_shell_lifecycle,
             stream,
             remote_hosts: RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
+            agents: AgentMonitor::new(
+                None,
+                Vec::new(),
+                mimux_infra::ssh::SshRemoteHosts::default(),
+                mimux_infra::pwf::PwfTasks::default(),
+                None,
+            ),
         }
     }
 
@@ -157,6 +167,22 @@ impl AppState {
         client: mimux_infra::ssh::SshRemoteHosts,
     ) -> Self {
         self.remote_hosts = RemoteHosts::new(hosts, client);
+        self
+    }
+
+    /// Follows the agents in `tmux`'s panes and the configured hosts' agents, raising attention
+    /// through the terminal activity monitor. Call after [`Self::with_remote_hosts`].
+    #[must_use]
+    pub fn with_agents(mut self, tmux: Option<Tmux>, pwf: mimux_infra::pwf::PwfTasks) -> Self {
+        self.agents = AgentMonitor::new(
+            tmux,
+            self.remote_hosts.configured().to_vec(),
+            self.remote_hosts.client.clone(),
+            pwf,
+            self.terminal_activity
+                .as_ref()
+                .map(crate::terminal_activity::TerminalActivityMonitor::agent_attention),
+        );
         self
     }
 }

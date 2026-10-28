@@ -59,9 +59,6 @@ enum TerminalCommand {
     Attach {
         #[arg(value_parser = parse_session_name)]
         session: SessionName,
-        /// Keep the surface open after errors or terminal exit for the managed desktop.
-        #[arg(long, hide = true)]
-        managed: bool,
     },
 }
 
@@ -163,14 +160,14 @@ pub(crate) async fn run(
                 .map_err(|status| rpc::error(&status))?;
             Outcome::mutation("Deleted terminal session", session.to_string(), json)
         }
-        TerminalCommand::Attach { session, managed } => {
+        TerminalCommand::Attach { session } => {
             #[cfg(target_os = "linux")]
             {
-                attach::run(port, session, managed).await
+                attach::run(port, session).await
             }
             #[cfg(not(target_os = "linux"))]
             {
-                let _ = (port, session, managed);
+                let _ = (port, session);
                 Err(Error::Unavailable(
                     "native terminal attachment currently requires Linux".into(),
                 ))

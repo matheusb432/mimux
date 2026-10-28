@@ -37,82 +37,59 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "settings",
         "push",
         "file",
+        "ghostty",
     ] {
         assert!(help.contains(command), "missing command {command}: {help}");
     }
     assert!(!help.contains("doctor"));
-    assert_eq!(
-        help.contains("ghostty"),
-        cfg!(feature = "ghostty"),
-        "{help}"
-    );
     Ok(())
 }
 
 #[test]
-#[cfg(feature = "ghostty")]
-fn ghostty_help_scopes_launch_options_to_open() -> TestResult {
+fn ghostty_offers_only_the_settings_picker() -> TestResult {
     let fixture = CliFixture::new()?;
     let output = fixture.run(&["ghostty", "--help"])?;
     assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stdout(&output).contains("open"));
-    assert!(!stdout(&output).contains("companion"));
-    assert!(!stdout(&output).contains("remote-attach"));
-    let output = fixture.run(&["ghostty", "open", "--help"])?;
-    assert!(output.status.success(), "{}", stderr(&output));
-    for expected in ["--profile", "--binary", "--port", "MIMUX_GHOSTTY_BINARY"] {
-        assert!(stdout(&output).contains(expected), "{}", stdout(&output));
-    }
-    let output = fixture.run(&["ghostty", "stop", "--help"])?;
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert!(stdout(&output).contains("--port"));
-    assert!(stdout(&output).contains("preserving saved tabs"));
-    assert_eq!(output.stderr, Vec::<u8>::new());
-    for arguments in [
-        &["ghostty"][..],
-        &["ghostty", "--profile", "work", "open"],
-        &["ghostty", "stop", "--profile", "work"],
+    let help = stdout(&output);
+    assert!(help.contains("settings"), "{help}");
+    for retired in [
+        "open",
+        "setup",
+        "stop",
+        "status",
+        "companion",
+        "remote-attach",
     ] {
-        let output = fixture.run(arguments)?;
-        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
-        assert_eq!(output.stdout, Vec::<u8>::new(), "{arguments:?}");
+        assert!(!help.contains(retired), "{retired}: {help}");
+    }
+    let output = fixture.run(&["ghostty", "settings", "--help"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    for expected in ["--section", "ghostty.settings.keys"] {
+        assert!(stdout(&output).contains(expected), "{}", stdout(&output));
     }
     assert_eq!(fixture.command_log(), "");
     Ok(())
 }
 
-#[cfg(feature = "ghostty")]
-fn ghostty_command(
-    fixture: &CliFixture,
-    root: &std::path::Path,
-) -> TestResult<std::process::Command> {
-    fs::create_dir_all(root.join("config"))?;
-    let mut command = fixture.command()?;
-    command
-        .current_dir(root)
-        .env("MIMUX_CONFIG", root.join("config/config.toml"))
-        .env("MIMUX_DATABASE_PATH", root.join("state.db"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CACHE_HOME", root.join("cache"))
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            format!("unix:path={}/no-bus", root.display()),
-        )
-        .env_remove("MIMUX_GHOSTTY_BINARY");
-    Ok(command)
-}
-
 #[test]
-#[cfg(feature = "ghostty")]
 fn ghostty_settings_rejects_redirected_streams_before_terminal_effects() -> TestResult {
     let fixture = CliFixture::new()?;
     let root = tempfile::tempdir()?;
+    fs::create_dir_all(root.path().join("config"))?;
     fixture.write_executable(
         "fc-list",
         "#!/bin/sh\nprintf 'fc-list\\n' >> \"$MIMUX_TEST_LOG\"\nprintf 'monospace\\n'\n",
     )?;
-    let output = ghostty_command(&fixture, root.path())?
+    let output = fixture
+        .command()?
+        .current_dir(root.path())
+        .env("MIMUX_CONFIG", root.path().join("config/config.toml"))
+        .env("MIMUX_DATABASE_PATH", root.path().join("state.db"))
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}/no-bus", root.path().display()),
+        )
         .args(["ghostty", "settings"])
         .stdin(std::process::Stdio::null())
         .output()?;
@@ -122,235 +99,6 @@ fn ghostty_settings_rejects_redirected_streams_before_terminal_effects() -> Test
     assert_eq!(output.stdout, b"");
     assert!(!output.stderr.contains(&0x1b));
     assert_eq!(fixture.command_log(), "");
-    assert!(!root.path().join("state.db").exists());
-    assert!(!root.path().join("config/ghostty").exists());
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "ghostty")]
-fn ghostty_binary_precedence_and_missing_binary_guidance_work_outside_the_repository() -> TestResult
-{
-    let fixture = CliFixture::new()?;
-    let root = tempfile::tempdir()?;
-    for (flag, environment, configured, expected) in [
-        (
-            Some("flag-ghostty"),
-            Some("environment-ghostty"),
-            true,
-            std::path::PathBuf::from("flag-ghostty"),
-        ),
-        (
-            None,
-            Some("environment-ghostty"),
-            true,
-            std::path::PathBuf::from("environment-ghostty"),
-        ),
-        (
-            None,
-            None,
-            true,
-            root.path().join("config/renderer/bin/ghostty"),
-        ),
-        (
-            None,
-            None,
-            false,
-            root.path().join("data/mimux/ghostty/bin/ghostty"),
-        ),
-    ] {
-        let mut command = ghostty_command(&fixture, root.path())?;
-        let config = root.path().join("config/config.toml");
-        fs::write(
-            &config,
-            if configured {
-                "[ghostty]\nbinary = 'renderer/bin/ghostty'\n"
-            } else {
-                ""
-            },
-        )?;
-        command.args(["ghostty", "open"]);
-        if let Some(flag) = flag {
-            command.args(["--binary", flag]);
-        }
-        if let Some(environment) = environment {
-            command.env("MIMUX_GHOSTTY_BINARY", environment);
-        }
-        let output = command.output()?;
-        let diagnostic = stderr(&output);
-        assert_eq!(output.status.code(), Some(5), "{diagnostic}");
-        assert_eq!(output.stdout, b"");
-        assert!(
-            diagnostic.contains(&format!("missing at `{}`", expected.display())),
-            "{diagnostic}"
-        );
-        assert!(diagnostic.contains("mimux ghostty setup"), "{diagnostic}");
-        assert!(diagnostic.contains("ghostty.binary"), "{diagnostic}");
-        assert!(
-            diagnostic.contains(&config.display().to_string()),
-            "{diagnostic}"
-        );
-        assert!(!diagnostic.contains("just "), "{diagnostic}");
-        assert!(!root.path().join("state.db").exists());
-        assert!(!root.path().join("config/ghostty").exists());
-    }
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "ghostty")]
-fn ghostty_setup_rejects_conflicting_or_missing_imports_before_installing() -> TestResult {
-    let fixture = CliFixture::new()?;
-    let root = tempfile::tempdir()?;
-    for arguments in [
-        &["--no-import", "--reimport"][..],
-        &["--no-import", "--import-from", "ghostty-config"],
-        &["--import-from", "missing"],
-        &["--reimport"],
-    ] {
-        let output = ghostty_command(&fixture, root.path())?
-            .args([
-                "ghostty",
-                "setup",
-                "--directory",
-                "bundle",
-                "--cache-dir",
-                "cache",
-            ])
-            .args(arguments)
-            .output()?;
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "{arguments:?}: {}",
-            stderr(&output)
-        );
-        assert_eq!(output.stdout, b"");
-        for created in ["bundle", "cache", "config/ghostty", "config/config.toml"] {
-            assert!(
-                !root.path().join(created).exists(),
-                "{arguments:?}: {created}"
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "ghostty")]
-fn ghostty_rejects_invalid_path_configuration_before_desktop_effects() -> TestResult {
-    let fixture = CliFixture::new()?;
-    let root = tempfile::tempdir()?;
-    for contents in [
-        "ghostty = 'invalid'",
-        "[ghostty]\nbinary = 42",
-        "[ghostty]\nbinary = ''",
-    ] {
-        let mut command = ghostty_command(&fixture, root.path())?;
-        let config = root.path().join("config/config.toml");
-        fs::write(&config, contents)?;
-        let output = command.args(["ghostty", "open"]).output()?;
-        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-        assert!(stderr(&output).contains("ghostty.binary"));
-        assert_eq!(output.stdout, b"");
-        assert_eq!(fs::read_to_string(config)?, contents);
-        assert!(!root.path().join("state.db").exists());
-    }
-    fs::write(root.path().join("config/config.toml"), "")?;
-    let output = ghostty_command(&fixture, root.path())?
-        .env("MIMUX_GHOSTTY_BINARY", "")
-        .args(["ghostty", "open"])
-        .output()?;
-    assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("MIMUX_GHOSTTY_BINARY must name"));
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "ghostty")]
-fn ghostty_remote_attach_reattaches_until_tmux_exits_successfully() -> TestResult {
-    let fixture = CliFixture::new()?;
-    let root = tempfile::tempdir()?;
-    let calls = root.path().join("ssh-calls");
-    fixture.write_executable(
-        "ssh",
-        &format!(
-            "#!/bin/sh\nprintf '%s|' \"$@\" >> '{calls}'\necho >> '{calls}'\n\
-             attempt=$(wc -l < '{calls}')\n\
-             case $attempt in 1) exit 255 ;; 2) echo \"can't find session\" >&2; exit 1 ;; esac\n",
-            calls = calls.display()
-        ),
-    )?;
-    let mut child = ghostty_command(&fixture, root.path())?
-        .args(["ghostty", "remote-attach", "notebook", "alpha-2"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()?;
-    // Each line skips one retry delay.
-    std::io::Write::write_all(&mut child.stdin.take().ok_or("stdin")?, b"\n\n")?;
-    let output = child.wait_with_output()?;
-    assert!(output.status.success(), "{}", stderr(&output));
-    let attempt = "-t|-o|ControlPath=none|-o|ConnectTimeout=10|-o|ServerAliveInterval=15|-o|ServerAliveCountMax=3|--|\
-                   notebook|'tmux' 'attach-session' '-t' '=alpha-2'|";
-    assert_eq!(
-        fs::read_to_string(&calls)?,
-        format!("{attempt}\n").repeat(3)
-    );
-    let shown = stdout(&output);
-    assert!(shown.contains("Disconnected from notebook."), "{shown}");
-    assert!(
-        shown.contains("tmux on notebook could not attach alpha-2 (exit status: 1)."),
-        "{shown}"
-    );
-
-    let output = ghostty_command(&fixture, root.path())?
-        .args([
-            "ghostty",
-            "remote-attach",
-            "--",
-            "-oProxyCommand=sh",
-            "alpha",
-        ])
-        .output()?;
-    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-    assert_eq!(fs::read_to_string(&calls)?.lines().count(), 3);
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "ghostty")]
-fn ghostty_setup_help_and_failure_preserve_configuration_without_a_running_server() -> TestResult {
-    let fixture = CliFixture::new()?;
-    let root = tempfile::tempdir()?;
-    let output = ghostty_command(&fixture, root.path())?
-        .args(["ghostty", "setup", "--help"])
-        .output()?;
-    assert!(output.status.success(), "{}", stderr(&output));
-    for expected in ["--directory", "--cache-dir", "Docker", "config.toml"] {
-        assert!(stdout(&output).contains(expected), "{}", stdout(&output));
-    }
-    assert_eq!(output.stderr, b"");
-    assert!(!root.path().join("config/config.toml").exists());
-    let config = root.path().join("config/config.toml");
-    let contents =
-        "# Keep these settings\n[server]\nport = 9123\n[ghostty]\nbinary = '/previous/ghostty'\n";
-    fs::write(&config, contents)?;
-    fixture.write_executable(
-        "docker",
-        "#!/bin/sh\nprintf 'Docker unavailable\\n' >&2\nexit 1\n",
-    )?;
-    let output = ghostty_command(&fixture, root.path())?
-        .args(["ghostty", "setup"])
-        .output()?;
-    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
-    assert!(
-        stderr(&output).contains("checking Docker"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(output.stdout, b"");
-    assert_eq!(fs::read_to_string(config)?, contents);
     assert!(!root.path().join("state.db").exists());
     Ok(())
 }
@@ -491,6 +239,8 @@ fn other_resource_mutations_reject_invalid_inputs_before_effects() -> TestResult
         &["push", "unregister", "bad"],
         &["devices", "pair", r#"{"credential":"bad","label":"CLI"}"#],
         &["file", "upload", "note.md", "--to", "relative"],
+        &["project", "upload", "MUX", "-"],
+        &["project", "upload", "MUX", "note.md", "--to", "relative"],
     ])
 }
 

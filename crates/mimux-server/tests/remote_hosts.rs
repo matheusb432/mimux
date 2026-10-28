@@ -21,20 +21,34 @@ use mimux_wire::{
         TerminalTarget, TerminalVisibility, decode_terminal_server_frame, encode_terminal_hello,
     },
 };
+#[cfg(target_os = "linux")]
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
 use prost::Message as _;
 use support::Channel;
 
 mod support;
 
 /// Lists the sessions in `sessions` beside it, records sessions created or deleted through the
-/// host's Mimux there, and echoes input after reporting an attachment's remote command.
+/// host's Mimux there, stores uploads its Mimux receives in `uploaded` beside it, and echoes
+/// input after reporting an attachment's remote command. Activity scans find no panes and
+/// activity observers fail, so neither counts as an attachment.
 const FAKE_SSH: &str = r#"#!/bin/sh
 state="$(dirname "$0")/sessions"
 for argument in "$@"; do remote="$argument"; done
 case "$remote" in
+  *"'mimux' 'project' 'upload'"*)
+    eval "set -- $remote"
+    [ "$5 $7" = "- --json" ] || exit 64
+    cat > "$(dirname "$0")/uploaded"
+    printf '{\n  "path": "/srv/%s/.mimux/uploaded/%s",\n  "size_bytes": 0\n}\n' "$4" "${6#--name=}" ;;
   *"'list-sessions'"*)
     if test -f "$state.offline"; then printf 'host unreachable\n' >&2; exit 255; fi
     cat "$state" ;;
+  *"'list-panes'"*) ;;
+  *"'-C' 'attach-session'"*) exit 255 ;;
   *"'mimux' 'project' 'sessions'"*) eval "set -- $remote"; printf '%s\n' "$5" >> "$state" ;;
   *"'mimux' 'terminal' 'scratch'"*)
     eval "set -- $remote"
@@ -186,6 +200,32 @@ impl RemoteFixture {
             })
             .await
             .map(|_| ())
+    }
+
+    /// Attaches the host's `session` and reads until the fake ssh reports the attachment.
+    async fn attach(&self, session: &str) -> support::streaming::ClientStream {
+        let mut terminal = support::open_stream(
+            self.server.port(),
+            pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+                target: TerminalTarget::Named(remote(session)),
+                dimensions: TerminalDimensions::try_new(100, 30).unwrap(),
+                bandwidth_mode: TerminalBandwidthMode::Standard,
+                visibility: TerminalVisibility::Hidden,
+            })),
+        )
+        .await;
+        let target = format!("'={session}'");
+        let mut output = String::new();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !output.contains(&target) {
+                let frame = decode_terminal_server_frame(terminal.next().await.unwrap().unwrap());
+                output.push_str(&frame_output(frame.unwrap()));
+            }
+        })
+        .await
+        .unwrap();
+        assert!(output.contains("REMOTE_ATTACHED"), "{output}");
+        terminal
     }
 
     async fn watch_tabs(&self) -> support::streaming::ClientStream {
@@ -391,7 +431,10 @@ async fn profile_tabs_hold_sessions_created_and_listed_on_configured_hosts() {
 
     std::fs::write(&fixture.sessions, "alpha-1\n").unwrap();
     fixture.wait_for_listing(&["alpha-1"]).await;
-    assert_eq!(next_tabs(&mut tabs).await, ["alpha", "notebook: alpha-1"]);
+    assert_eq!(
+        next_tabs(&mut fixture.watch_tabs().await).await,
+        ["alpha", "notebook: alpha-1", "notebook: alpha-3"]
+    );
     let check = |session: &str| CheckTerminalSessionRequest {
         session_name: session.to_owned(),
         host: Some("notebook".to_owned()),
@@ -423,7 +466,7 @@ async fn profile_tabs_hold_sessions_created_and_listed_on_configured_hosts() {
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(&fixture.sessions).unwrap(), "");
-    assert_eq!(next_tabs(&mut tabs).await, ["alpha"]);
+    assert_eq!(next_tabs(&mut tabs).await, ["alpha", "notebook: alpha-3"]);
     assert_eq!(
         fixture.listed_sessions().await.unwrap(),
         Vec::<String>::new()
@@ -433,6 +476,50 @@ async fn profile_tabs_hold_sessions_created_and_listed_on_configured_hosts() {
         .await
         .unwrap_err();
     assert_eq!(missing.code(), tonic::Code::NotFound);
+}
+
+#[tokio::test]
+async fn a_session_started_after_the_hosts_last_listing_attaches() {
+    let fixture = remote_fixture(&["alpha-3"]).await;
+    fixture.wait_for_listing(&["alpha-3"]).await;
+    std::fs::write(&fixture.sessions, "alpha-3\nalpha-4\n").unwrap();
+
+    fixture.attach("alpha-4").await;
+    assert_eq!(
+        fixture.listed_sessions().await.unwrap(),
+        ["alpha-3", "alpha-4"]
+    );
+}
+
+/// The service stops with `KillMode=mixed`, so only the server gets SIGTERM; its attachments
+/// must then read as lost, which clients retry, not as ended sessions.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_stopped_alone_drops_its_attachments_without_ending_their_sessions() {
+    let fixture = remote_fixture(&["alpha-3"]).await;
+    fixture.wait_for_listing(&["alpha-3"]).await;
+    let mut terminal = fixture.attach("alpha-3").await;
+
+    kill(
+        Pid::from_raw(i32::try_from(fixture.server.pid()).unwrap()),
+        Signal::SIGTERM,
+    )
+    .unwrap();
+    let frames = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut frames = Vec::new();
+        while let Some(Ok(message)) = terminal.next().await {
+            frames.push(decode_terminal_server_frame(message));
+        }
+        frames
+    })
+    .await
+    .unwrap();
+    assert!(
+        !frames
+            .iter()
+            .any(|frame| matches!(frame, Ok(TerminalServerFrame::Ended))),
+        "{frames:?}"
+    );
 }
 
 #[tokio::test]
@@ -534,6 +621,74 @@ async fn scratch_sessions_start_through_the_hosts_mimux_and_publish_its_listing(
         .await
         .unwrap_err();
     assert_eq!(unavailable.code(), tonic::Code::Unavailable);
+}
+
+#[tokio::test]
+async fn project_uploads_reach_a_configured_hosts_mimux_and_return_its_path() {
+    use mimux_wire::pb::{UploadProjectFileRequest, file_service_client::FileServiceClient};
+
+    let fixture = remote_fixture(&[]).await;
+    let mut files = FileServiceClient::new(fixture.channel.clone());
+    let upload = |host: &str| UploadProjectFileRequest {
+        project_id: "ALP".to_owned(),
+        directory_path: None,
+        file_name: "diagram.png".to_owned(),
+        data: b"invented image bytes".to_vec(),
+        host: Some(host.to_owned()),
+    };
+    let uploaded = files
+        .upload_project_file(upload("notebook"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(uploaded.path, "/srv/ALP/.mimux/uploaded/diagram.png");
+    let ssh = fixture.sessions.with_file_name("ssh");
+    assert_eq!(
+        std::fs::read(ssh.with_file_name("uploaded")).unwrap(),
+        b"invented image bytes"
+    );
+
+    let unknown = files.upload_project_file(upload("rig")).await.unwrap_err();
+    assert_eq!(unknown.code(), tonic::Code::InvalidArgument);
+    let confirmed = files
+        .upload_project_file(UploadProjectFileRequest {
+            directory_path: Some("/srv/ALP/.mimux/uploaded".to_owned()),
+            ..upload("notebook")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(confirmed.code(), tonic::Code::InvalidArgument);
+
+    for (body, code, message) in [
+        (
+            "printf 'error: unrecognized subcommand %s\\n' \"'upload'\" >&2\nexit 2",
+            tonic::Code::FailedPrecondition,
+            "the Mimux on notebook predates uploads from standard input; update it there: \
+             error: unrecognized subcommand 'upload'",
+        ),
+        (
+            "echo 'mimux: project is paused' >&2\nexit 4",
+            tonic::Code::FailedPrecondition,
+            "the Mimux on notebook refused the upload: project is paused",
+        ),
+        (
+            "echo 'mimux: project was not found' >&2\nexit 6",
+            tonic::Code::NotFound,
+            "the Mimux on notebook refused the upload: project was not found",
+        ),
+        (
+            "echo 'Connection refused' >&2\nexit 255",
+            tonic::Code::Unavailable,
+            "cannot reach notebook: Connection refused",
+        ),
+    ] {
+        std::fs::write(&ssh, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let error = files
+            .upload_project_file(upload("notebook"))
+            .await
+            .unwrap_err();
+        assert_eq!((error.code(), error.message()), (code, message), "{body}");
+    }
 }
 
 #[tokio::test]

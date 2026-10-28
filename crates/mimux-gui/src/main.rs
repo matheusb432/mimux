@@ -1,6 +1,10 @@
 //! Native Linux terminal application for Mimux.
 
 #[cfg(target_os = "linux")]
+mod agents_panel;
+#[cfg(target_os = "linux")]
+mod appearance_panel_widget;
+#[cfg(target_os = "linux")]
 mod application;
 #[cfg(target_os = "linux")]
 mod backend;
@@ -9,9 +13,17 @@ mod config_reload;
 #[cfg(target_os = "linux")]
 mod content_area;
 #[cfg(target_os = "linux")]
+mod desktop_bus;
+#[cfg(target_os = "linux")]
 mod dev_terminal;
 #[cfg(target_os = "linux")]
 mod empty_page;
+#[cfg(target_os = "linux")]
+mod file_actions;
+#[cfg(target_os = "linux")]
+mod file_preview_view;
+#[cfg(target_os = "linux")]
+mod gdk_environment;
 #[cfg(target_os = "linux")]
 mod instance;
 #[cfg(target_os = "linux")]
@@ -21,19 +33,33 @@ mod launch_log;
 #[cfg(target_os = "linux")]
 mod launcher_entry;
 #[cfg(target_os = "linux")]
+mod lost_server_panel;
+#[cfg(target_os = "linux")]
+mod motion;
+#[cfg(target_os = "linux")]
 mod palette_keys;
+#[cfg(target_os = "linux")]
+mod profile_selector;
+#[cfg(target_os = "linux")]
+mod project_icon;
 #[cfg(target_os = "linux")]
 mod quake_keys;
 #[cfg(target_os = "linux")]
 mod quake_overlay;
 #[cfg(target_os = "linux")]
+mod quick_read_panel_widget;
+#[cfg(target_os = "linux")]
 mod server_check;
+#[cfg(target_os = "linux")]
+mod server_start;
 #[cfg(target_os = "linux")]
 mod session_palette;
 #[cfg(target_os = "linux")]
 mod session_window;
 #[cfg(target_os = "linux")]
 mod shader_animation;
+#[cfg(target_os = "linux")]
+mod side_panel_view;
 #[cfg(target_os = "linux")]
 mod style;
 #[cfg(target_os = "linux")]
@@ -55,6 +81,8 @@ mod terminal_input;
 #[cfg(target_os = "linux")]
 mod terminal_surface;
 #[cfg(target_os = "linux")]
+mod upload_feedback;
+#[cfg(target_os = "linux")]
 mod widget_parts;
 #[cfg(target_os = "linux")]
 mod window_header;
@@ -65,6 +93,7 @@ mod window_view;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
+    gdk_environment::disable_gles();
     match run() {
         Ok(code) => code,
         Err(error) => {

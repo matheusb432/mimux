@@ -1,11 +1,12 @@
 use std::path::Path;
 
 use mimux_models::{
-    HostSession, Profile, ProfileId, ProjectColor, ProjectId, TerminalShellLifecycle,
+    HostSession, Profile, ProfileId, ProjectAppearance, ProjectId, ProjectName,
+    TerminalShellLifecycle,
     ghostty::{ActivationToken, Appearance},
     terminal_catalog::TerminalCatalog,
 };
-use mimux_wire::ghostty::{Action, SavedSettings, State};
+use mimux_wire::ghostty::SavedSettings;
 
 /// Remote capabilities; implementations translate values and forward RPCs.
 pub trait DesktopClient: Send + Sync + 'static {
@@ -65,11 +66,12 @@ pub struct NativeSessionTab {
     pub project: Option<NativeTabProject>,
 }
 
-/// The project a session tab belongs to, so renderers can group and color its tabs.
+/// The project a session tab belongs to, so renderers can group, color, mark, and title its tabs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeTabProject {
     pub id: ProjectId,
-    pub color: ProjectColor,
+    pub name: ProjectName,
+    pub appearance: ProjectAppearance,
 }
 
 /// Why a native tab closed, which decides what happens to its saved tab. Window teardown reports
@@ -82,19 +84,6 @@ pub enum NativeTabCloseReason {
     Controller,
     /// The terminal detached or its session ended: the saved tab stays, stopped, until reopened.
     Detached,
-}
-
-impl NativeTabCloseReason {
-    /// Reads a Ghostty renderer's reason; any reason besides `user` and `controller`, such as a
-    /// process exit, detaches.
-    #[must_use]
-    pub fn from_ghostty(reason: &str) -> Self {
-        match reason {
-            "user" => Self::User,
-            "controller" => Self::Controller,
-            _ => Self::Detached,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -131,26 +120,4 @@ pub trait DesktopSettings: Send + Sync + 'static {
     fn save(&self, settings: &SavedSettings) -> anyhow::Result<()>;
     fn write_config(&self, appearance: &Appearance) -> anyhow::Result<()>;
     fn shader_file_size(&self, path: &Path) -> anyhow::Result<Option<u64>>;
-}
-
-/// The companion's local request boundary, consumed by the settings picker.
-pub trait DesktopController: Send + Sync + 'static {
-    fn execute(&self, action: Action) -> impl Future<Output = anyhow::Result<State>> + Send;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::NativeTabCloseReason;
-
-    #[test]
-    fn ghostty_reasons_other_than_user_and_controller_detach() {
-        for (reason, expected) in [
-            ("user", NativeTabCloseReason::User),
-            ("controller", NativeTabCloseReason::Controller),
-            ("process", NativeTabCloseReason::Detached),
-            ("", NativeTabCloseReason::Detached),
-        ] {
-            assert_eq!(NativeTabCloseReason::from_ghostty(reason), expected);
-        }
-    }
 }

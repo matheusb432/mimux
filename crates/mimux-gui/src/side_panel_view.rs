@@ -1,0 +1,208 @@
+//! The right-side panel slot beside the terminal stage: one divider whose width every panel
+//! shares, and at most one panel showing, as the shell's [`SidePanelSlot`] decides. With no
+//! panel the slot hides and the terminal takes its width.
+//!
+//! The slot's width changes once as it opens and once as it closes, never during [motion], since
+//! each change resizes the terminal and its multiplexer window: a panel opening the empty slot
+//! slides in from the right as it fades in, the last one closing slides back out before the slot
+//! collapses, and a panel replacing another crossfades with it in place.
+//!
+//! A panel joins the slot with [`SidePanelView::add`]; the window then shows it by opening its
+//! [`SidePanel`] in the shell.
+//!
+//! [`SidePanelSlot`]: mimux_gui::window_shell::side_panel::SidePanelSlot
+//! [motion]: crate::motion
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use gtk4::prelude::*;
+use mimux_gui::window_shell::side_panel::SidePanel;
+
+use crate::motion::Motion;
+
+/// The slot's width when a panel first opens.
+const SLOT_WIDTH_DEFAULT_PX: i32 = 400;
+
+/// A panel the slot shows.
+pub(crate) trait SlotPanel {
+    /// The panel's root, which the slot shows and hides.
+    fn widget(&self) -> gtk4::Widget;
+
+    /// Runs once the slot shows the panel.
+    fn opened(&self) {}
+
+    /// Runs as the slot starts hiding the panel, which keeps showing while it leaves.
+    fn closing(&self) {}
+
+    /// Runs once the slot hid the panel, as another replaced it or the slot closed.
+    fn closed(&self) {}
+}
+
+/// How the slot changed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct SlotChange {
+    pub(crate) closed: Option<SidePanel>,
+    pub(crate) opened: Option<SidePanel>,
+}
+
+pub(crate) struct SidePanelView {
+    panes: gtk4::Paned,
+    /// Stacks the panels, so one closing fades over the one replacing it.
+    column: gtk4::Overlay,
+    panels: RefCell<Vec<SlotEntry>>,
+    shown: Rc<Cell<Option<SidePanel>>>,
+    /// The window's width before it is allocated, which places the divider of a panel open at
+    /// launch.
+    window_width_default_px: i32,
+}
+
+#[derive(Clone)]
+struct SlotEntry {
+    panel: SidePanel,
+    content: Rc<dyn SlotPanel>,
+    motion: Motion,
+    /// Set while the panel closes: its [`SlotPanel::closed`] waits until the motion hid it, so
+    /// the panel keeps what it showed while it leaves.
+    closing: Rc<Cell<bool>>,
+}
+
+impl SlotEntry {
+    /// Shows the panel; one reopened while it closed first finishes that close.
+    fn open(&self, travels: bool) {
+        if self.closing.replace(false) {
+            self.content.closed();
+        }
+        self.motion.set_travels(travels);
+        self.motion.open();
+    }
+
+    fn close(&self, travels: bool) {
+        self.content.closing();
+        self.closing.set(true);
+        self.motion.set_travels(travels);
+        self.motion.close();
+    }
+}
+
+impl SidePanelView {
+    /// The slot beside `stage`, which keeps at least `terminal_width_min_px`.
+    pub(crate) fn new(
+        stage: &impl IsA<gtk4::Widget>,
+        terminal_width_min_px: i32,
+        window_width_default_px: i32,
+    ) -> Self {
+        stage.set_width_request(terminal_width_min_px);
+        let column = gtk4::Overlay::builder().visible(false).build();
+        let panes = gtk4::Paned::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .start_child(stage)
+            .end_child(&column)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .wide_handle(true)
+            .build();
+        Self {
+            panes,
+            column,
+            panels: RefCell::default(),
+            shown: Rc::default(),
+            window_width_default_px,
+        }
+    }
+
+    pub(crate) const fn widget(&self) -> &gtk4::Paned {
+        &self.panes
+    }
+
+    /// Whether the shown panel holds the keyboard, so it can handle dismissal first.
+    pub(crate) fn has_focus(&self) -> bool {
+        self.shown.get().is_some()
+            && self
+                .column
+                .root()
+                .and_then(|root| root.focus())
+                .is_some_and(|focus| {
+                    &focus == self.column.upcast_ref::<gtk4::Widget>()
+                        || focus.is_ancestor(&self.column)
+                })
+    }
+
+    /// Adds `content` as the slot's `panel`, hidden until the slot shows it.
+    pub(crate) fn add(&self, panel: SidePanel, content: Rc<dyn SlotPanel>) {
+        let widget = content.widget();
+        widget.set_vexpand(true);
+        self.column.add_overlay(&widget);
+        self.column.set_measure_overlay(&widget, true);
+        let motion = Motion::sliding(&widget);
+        let closing: Rc<Cell<bool>> = Rc::default();
+        // A closed panel hears so once hidden, and the slot collapses once the last panel finished
+        // closing, unless one opened meanwhile.
+        let hidden = Rc::downgrade(&content);
+        let hiding = Rc::clone(&closing);
+        let shown = Rc::clone(&self.shown);
+        let column = self.column.downgrade();
+        widget.connect_visible_notify(move |widget| {
+            if !widget.is_visible()
+                && hiding.replace(false)
+                && let Some(content) = hidden.upgrade()
+            {
+                content.closed();
+            }
+            let Some(column) = column.upgrade() else {
+                return;
+            };
+            let panel_shows = std::iter::successors(column.first_child(), WidgetExt::next_sibling)
+                .any(|child| child.is_visible());
+            if shown.get().is_none() && !panel_shows {
+                column.set_visible(false);
+            }
+        });
+        self.panels.borrow_mut().push(SlotEntry {
+            panel,
+            content,
+            motion,
+            closing,
+        });
+    }
+
+    /// Shows `panel` alone, or hides the slot; `None` when the slot already showed it.
+    pub(crate) fn show(&self, panel: Option<SidePanel>) -> Option<SlotChange> {
+        let closed = self.shown.replace(panel);
+        if closed == panel {
+            return None;
+        }
+        let entries: Vec<_> = self.panels.borrow().clone();
+        if panel.is_some() {
+            self.column.set_visible(true);
+        }
+        let travels = closed.is_none() || panel.is_none();
+        let mut opened = None;
+        for entry in &entries {
+            if Some(entry.panel) == panel {
+                entry.open(travels);
+                opened = Some(Rc::clone(&entry.content));
+            } else if Some(entry.panel) == closed {
+                entry.close(travels);
+            }
+        }
+        if panel.is_some() && !self.panes.is_position_set() {
+            let width = match self.panes.width() {
+                0 => self.window_width_default_px,
+                width => width,
+            };
+            self.panes.set_position(width - SLOT_WIDTH_DEFAULT_PX);
+        }
+        if let Some(content) = opened {
+            content.opened();
+        }
+        Some(SlotChange {
+            closed,
+            opened: panel,
+        })
+    }
+}

@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod activity;
+mod agents;
 mod catalog_changes;
 mod remote_hosts;
 mod terminal;
@@ -284,6 +285,9 @@ async fn dispatch(
         }
         Some(pb::stream_open::Request::RemoteHosts(_)) => {
             forward_updates(socket, Ok(remote_hosts::watch(&state))).await;
+        }
+        Some(pb::stream_open::Request::Agents(request)) => {
+            forward_updates(socket, Ok(agents::watch(&state, request.local_only))).await;
         }
         Some(pb::stream_open::Request::Pairing(request)) => {
             forward_updates(

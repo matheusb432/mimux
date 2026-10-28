@@ -18,6 +18,9 @@ pub enum Command {
         #[arg(last = true)]
         arguments: Vec<String>,
     },
+    /// Fail with the fix when this checkout lacks what `just setup` prepares.
+    #[command(hide = true)]
+    CheckSetup,
     /// Enforce workspace crate roles and dependency direction.
     CheckStructure,
     /// Check the shared library package set natively and for wasm.

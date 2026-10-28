@@ -5,7 +5,8 @@
 //! realizes and freed when it unrealizes, with the context current, as [`CellRenderer`] requires.
 //! The window's [`TerminalFont`] builds every tab's cells; each tab keeps only CPU-side
 //! [`TerminalCells`], rebuilt from its frame's damaged rows before each draw and released once the
-//! shell stops listing the tab, which is after its workers stopped.
+//! shell stops listing the tab, which is after its workers stopped; the next render frees the
+//! released tab's image textures.
 //!
 //! The area renders when the shown tab's terminal publishes a frame, at most once per drawn
 //! frame, and when it resizes, the shown tab changes, focus changes, the cursor blinks, or an
@@ -44,12 +45,12 @@ use mimux_terminal_renderer::{
     cells::{Preedit, TerminalCells},
     font::ContentScale,
     opengl::{CellFrame, CellRenderer, CellRendererError, SurfaceGeometry, SurfacePadding},
-    shadertoy::CustomShader,
+    shadertoy::{CustomShader, cursor_motion::CursorMotion},
 };
 use tokio::sync::{Notify, watch};
 
 use crate::{
-    shader_animation::{ShaderAnimation, animation_allowed},
+    shader_animation::{CursorHopFrames, ShaderAnimation, animation_allowed},
     surface_layout::{SurfacePixels, surface_layout},
     terminal_config::{MeasureCellError, TerminalConfig},
     terminal_font::TerminalFont,
@@ -84,6 +85,7 @@ pub(crate) struct TerminalSurface<Id> {
     /// Wakes the shown tab's frame watcher once a render consumed its update.
     rendered: Rc<Notify>,
     frame_watcher: RefCell<Option<FrameWatcher>>,
+    cursor_hops: CursorHopFrames,
 }
 
 impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
@@ -113,6 +115,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             font,
             font_size_adjusted: false,
             shaders_changed: false,
+            cursor_motion: None,
             tabs: HashMap::new(),
             shown: None,
             gpu: None,
@@ -157,6 +160,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         focus.connect_enter(focus_handler(&cursor, &input, true));
         focus.connect_leave(focus_handler(&cursor, &input, false));
         area.add_controller(focus);
+        let cursor_hops = CursorHopFrames::new(&area);
         Self {
             area,
             state,
@@ -164,6 +168,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             input,
             rendered,
             frame_watcher: RefCell::new(None),
+            cursor_hops,
         }
     }
 
@@ -264,6 +269,26 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         true
     }
 
+    /// Moves the cursor custom shaders read near the shown terminal's cursor while `moving`, so
+    /// a previewed cursor or trail shader has motion to draw, and draws the frames that show
+    /// it, animating as if the terminal had focus. The terminal's own cursor, its input, and
+    /// its program stay as they are; stopping returns the shaders to the drawn cursor.
+    pub(crate) fn set_cursor_motion(&self, moving: bool) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.cursor_motion.is_some() == moving {
+                return;
+            }
+            let motion = moving.then(|| CursorMotion::new(Instant::now()));
+            state.cursor_motion = motion;
+            if let Some(gpu) = state.gpu.as_mut() {
+                gpu.renderer.set_cursor_motion(motion);
+            }
+        }
+        self.cursor_hops.set_hopping(moving);
+        self.area.queue_render();
+    }
+
     /// Draws every tab with a reloaded configuration from now on; the caller lays the shown
     /// terminal out again. A font that does not load keeps the previous one.
     pub(crate) fn apply_config(&self, config: TerminalConfig) {
@@ -296,6 +321,8 @@ struct SurfaceState<Id> {
     font_size_adjusted: bool,
     /// Whether the configuration's custom shaders changed since the GPU loaded them.
     shaders_changed: bool,
+    /// Moves the cursor custom shaders read while a shader preview asks for motion.
+    cursor_motion: Option<CursorMotion>,
     tabs: HashMap<Id, TerminalCells>,
     shown: Option<ShownFrame<Id>>,
     /// Present while the area is realized with a usable context.
@@ -319,6 +346,11 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
         let Some(gpu) = self.gpu.as_mut() else {
             return false;
         };
+        // Tabs the shell stopped listing lost their cells; their image textures go with them.
+        let tabs = &self.tabs;
+        gpu.renderer.retain_images(&gpu.gl, |identity| {
+            tabs.values().any(|cells| cells.identity() == identity)
+        });
         if std::mem::take(&mut self.shaders_changed) {
             gpu.set_custom_shaders(&self.config.custom_shaders);
         }
@@ -348,14 +380,18 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
         blinking
     }
 
-    /// Whether an animated custom shader should keep the shown tab drawing.
+    /// Whether an animated custom shader should keep the shown tab drawing; a cursor motion
+    /// counts as focus, since the preview asking for it holds the window's focus.
     fn shader_animates(&self, focused: bool) -> bool {
         self.shown.is_some()
             && self
                 .gpu
                 .as_ref()
                 .is_some_and(|gpu| gpu.renderer.has_animated_shaders())
-            && animation_allowed(self.config.ghostty.custom_shader_animation, focused)
+            && animation_allowed(
+                self.config.ghostty.custom_shader_animation,
+                focused || self.cursor_motion.is_some(),
+            )
     }
 }
 
@@ -594,20 +630,25 @@ impl Gpu {
 fn realize<Id>(area: &gtk4::GLArea, state: &RefCell<SurfaceState<Id>>) {
     area.make_current();
     // GTK stores context creation failures on the area and draws them in place of the surface.
-    if area.error().is_some() {
+    if let Some(error) = area.error() {
+        eprintln!("the terminal has no OpenGL context, so it draws nothing: {error}");
         return;
     }
     match Gpu::new() {
         Ok(mut gpu) => {
             let mut state = state.borrow_mut();
             gpu.set_custom_shaders(&state.config.custom_shaders);
+            gpu.renderer.set_cursor_motion(state.cursor_motion);
             state.shaders_changed = false;
             state.gpu = Some(gpu);
         }
-        Err(error) => area.set_error(Some(&glib::Error::new(
-            gdk::GLError::NotAvailable,
-            &error.to_string(),
-        ))),
+        Err(error) => {
+            eprintln!("the terminal renderer did not start, so it draws nothing: {error}");
+            area.set_error(Some(&glib::Error::new(
+                gdk::GLError::NotAvailable,
+                &error.to_string(),
+            )));
+        }
     }
 }
 

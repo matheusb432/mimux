@@ -15,7 +15,7 @@ pub(crate) mod sort_order_storage;
 mod source_document;
 mod source_layout;
 mod source_preferences;
-mod syntax_tokens;
+mod syntax_css;
 pub(crate) mod ui;
 pub(crate) mod upload_file;
 

@@ -1,6 +1,5 @@
 use std::{collections::HashMap, future::Future, io, path::Path, pin::Pin, time::Duration};
 
-use anyhow::Context as _;
 use crossterm::{
     event::{
         DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyCode, KeyEvent,
@@ -9,12 +8,14 @@ use crossterm::{
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use futures_util::StreamExt as _;
-use mimux_client::MimuxClient;
-use mimux_infra::ghostty::settings;
+use mimux_client::{MimuxClient, local_server::shader_catalog};
 use mimux_models::{
     PROFILE_PROJECTS_MAX, ProfileProjectsDraftError,
     connections::ConfiguredServerPort,
-    ghostty::{Appearance, FontFamily, FontSize, Opacity, Padding, Theme},
+    ghostty::{
+        Appearance, FontFamily, FontSize, Opacity, Padding, ShaderStack, Theme,
+        shader_catalog::ShaderCatalog,
+    },
     terminal_catalog::search::{self, SessionMatch},
 };
 use mimux_wire::ghostty::{OfflineHost, RemoteSessionEntry, SessionEntry};
@@ -26,7 +27,7 @@ use self::{
     keymap::{KeyChord, PickerCommand, Screen},
     profile_projects::ProfileProjectsEditor,
     requests::{PendingRequest, RequestKind},
-    shaders::{ShaderCatalog, ShaderEditor},
+    shaders::ShaderEditor,
 };
 use super::desktop::{self, Action, State};
 use crate::{config::UserConfig, error::Error};
@@ -43,7 +44,9 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(200);
 const PREVIEW_RENEWAL_INTERVAL: Duration = Duration::from_secs(5);
 const QUERY_LENGTH_MAX: usize = 64;
-const SHADER_CATALOG_BYTES_MAX: u64 = 1024 * 1024;
+const FONT_LIST_TIMEOUT: Duration = Duration::from_secs(3);
+/// Font families the picker offers at most, besides `monospace`.
+const FONT_FAMILIES_MAX: usize = 2048;
 const THEMES: &[&str] = &[
     "Catppuccin Mocha",
     "Catppuccin Macchiato",
@@ -177,46 +180,42 @@ enum Target {
     Command(PickerCommand),
 }
 
+/// The font families fontconfig lists, with `monospace`, sorted.
+async fn font_families() -> Vec<String> {
+    let mut command = tokio::process::Command::new("fc-list");
+    command.args([":", "family"]).kill_on_drop(true);
+    let mut fonts = vec!["monospace".to_owned()];
+    if let Ok(Ok(output)) = tokio::time::timeout(FONT_LIST_TIMEOUT, command.output()).await
+        && output.status.success()
+    {
+        fonts.extend(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.split(',').next())
+                .filter(|font| !font.is_empty())
+                .take(FONT_FAMILIES_MAX)
+                .map(str::to_owned),
+        );
+    }
+    fonts.sort();
+    fonts.dedup();
+    fonts
+}
+
 struct Choices {
     fonts: Vec<FontFamily>,
     themes: Vec<Theme>,
     shaders: ShaderCatalog,
 }
 
-fn read_shader_catalog(
-    catalog: &Path,
-    files: &[std::path::PathBuf],
-) -> anyhow::Result<ShaderCatalog> {
-    let context = || format!("reading the shader catalog `{}`", catalog.display());
-    let size = std::fs::metadata(catalog).with_context(context)?.len();
-    anyhow::ensure!(
-        size <= SHADER_CATALOG_BYTES_MAX,
-        "the shader catalog `{}` is larger than 1 MiB",
-        catalog.display()
-    );
-    let text = std::fs::read_to_string(catalog).with_context(context)?;
-    ShaderCatalog::parse(&text, files).with_context(context)
-}
-
 impl Choices {
     /// Falls back to listing every shader file as an overlay when the catalog cannot be read,
     /// returning the reason.
-    async fn load(shader_catalog: anyhow::Result<Option<&Path>>) -> (Self, Option<String>) {
-        let files = settings::shaders();
-        let (shaders, catalog_failure) = match shader_catalog.and_then(|catalog| {
-            catalog
-                .map(|catalog| read_shader_catalog(catalog, &files))
-                .transpose()
-        }) {
-            Ok(Some(catalog)) => (catalog, None),
-            Ok(None) => (ShaderCatalog::from_files(&files), None),
-            Err(error) => (
-                ShaderCatalog::from_files(&files),
-                Some(format!("{error:#}")),
-            ),
-        };
+    async fn load(configuration: &Path) -> (Self, Option<String>) {
+        let shaders = shader_catalog::load_shader_catalog(configuration);
+        let catalog_failure = shaders.failure.map(|failure| format!("{failure:#}"));
         let choices = Self {
-            fonts: settings::font_families()
+            fonts: font_families()
                 .await
                 .into_iter()
                 .filter_map(|font| FontFamily::try_new(font).ok())
@@ -225,7 +224,7 @@ impl Choices {
                 .iter()
                 .filter_map(|theme| Theme::try_new((*theme).to_owned()).ok())
                 .collect(),
-            shaders,
+            shaders: shaders.catalog,
         };
         (choices, catalog_failure)
     }
@@ -340,21 +339,19 @@ pub(super) async fn run(
     port: ConfiguredServerPort,
     keymap: Keymap,
     configuration: &UserConfig,
+    section: super::PickerSection,
 ) -> anyhow::Result<()> {
-    let shader_catalog = configuration.ghostty_shader_catalog();
-    let (choices, catalog_failure) = Choices::load(
-        shader_catalog
-            .as_ref()
-            .map(Option::as_deref)
-            .map_err(|error| anyhow::anyhow!("{error}")),
-    )
-    .await;
+    let (choices, catalog_failure) = Choices::load(configuration.path()).await;
     let mut picker = Picker {
         port,
         keymap,
         choices,
         desktop: None,
-        section: Section::Sessions,
+        section: match section {
+            super::PickerSection::Sessions => Section::Sessions,
+            super::PickerSection::Profiles => Section::Profiles,
+            super::PickerSection::Appearance => Section::Appearance,
+        },
         focus: Focus::Content,
         query: String::new(),
         session_matches: Vec::new(),
@@ -502,10 +499,8 @@ fn input_redraws(event: &Event) -> bool {
     }
 }
 
-/// Exits on hangup or termination even while a desktop request is in flight. Opening a session
-/// closes the picker's tab, Ghostty waits for this process to exit before finishing that close,
-/// and the desktop answers the open only after the close; waiting for the answer would deadlock.
-/// An interrupted preview expires on its own.
+/// Exits on hangup or termination even while a desktop request is in flight, as when mimux-gui
+/// closes its Settings tab. An interrupted preview expires on its own.
 fn exit_on_hangup() -> io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut hangup = signal(SignalKind::hangup())?;
@@ -561,7 +556,7 @@ impl Picker {
             Some(PickerCommand::Cancel) if self.dismiss() => {}
             Some(PickerCommand::Quit | PickerCommand::Cancel) => return true,
             Some(PickerCommand::OpenDesktop) if startup.is_none() && self.desktop.is_none() => {
-                *startup = self.start_desktop(configuration);
+                *startup = Some(self.start_desktop(configuration));
             }
             Some(command) => self.run(command),
         }
@@ -900,21 +895,12 @@ impl Picker {
         }
     }
 
-    fn start_desktop(&mut self, configuration: &UserConfig) -> Option<DesktopStartup> {
-        let binary = match super::binary::resolve(None, configuration) {
-            Ok(binary) => binary,
-            Err(error) => {
-                self.notice = Some(Notice::Failure(error.to_string()));
-                return None;
-            }
-        };
+    fn start_desktop(&mut self, configuration: &UserConfig) -> DesktopStartup {
         let config = configuration.path().to_owned();
         let port = self.port;
         self.notice = None;
         self.starting_desktop = true;
-        Some(Box::pin(async move {
-            super::open::start_for_picker(port, &binary, &config).await
-        }))
+        Box::pin(async move { super::gui::start(port, &config).await })
     }
 
     fn finish_startup(&mut self, result: Result<(), Error>) {
@@ -990,8 +976,24 @@ impl Picker {
             PickerCommand::Right => editor.move_role(catalog, true),
             PickerCommand::First => editor.move_to_row(catalog, 0),
             PickerCommand::Last => editor.move_to_row(catalog, usize::MAX),
-            PickerCommand::Toggle => return self.select_shader(),
+            PickerCommand::Toggle => {
+                if !editor.select_highlighted(catalog) {
+                    self.notice = Some(Notice::Hint(format!(
+                        "A stack holds at most {} shaders.",
+                        ShaderStack::LENGTH_MAX
+                    )));
+                    return Ok(());
+                }
+                let stack = editor.selection.stack(catalog)?;
+                if let Some(desktop) = &mut self.desktop {
+                    desktop.draft.shaders = Some(stack);
+                }
+            }
             PickerCommand::Activate => self.shader_editor = None,
+            PickerCommand::Save => {
+                self.save();
+                return Ok(());
+            }
             _ => return Ok(()),
         }
         self.schedule_preview();
@@ -1395,8 +1397,7 @@ mod tests {
             choices: Choices {
                 fonts: Vec::new(),
                 themes: Vec::new(),
-                shaders: ShaderCatalog::parse(shaders::tests::CATALOG, &shaders::tests::files())
-                    .unwrap(),
+                shaders: shaders::tests::catalog(),
             },
             desktop: None,
             section: Section::Sessions,
@@ -1915,10 +1916,6 @@ mod tests {
         assert_eq!(picker.screen(), Screen::Shaders);
 
         assert_eq!(
-            press(&mut picker, KeyCode::Char('s'), KeyModifiers::CONTROL),
-            None
-        );
-        assert_eq!(
             press(&mut picker, KeyCode::Char('r'), KeyModifiers::NONE),
             None
         );
@@ -1946,5 +1943,38 @@ mod tests {
             shader_names(&picker.desktop.as_ref().unwrap().draft),
             Some(vec!["tail".to_owned()])
         );
+    }
+
+    #[tokio::test]
+    async fn selecting_a_shader_changes_the_draft_until_ctrl_s_saves_it_with_the_rest() {
+        let mut picker = picker();
+        let font_size = Some(FontSize::try_new(18).unwrap());
+        picker.desktop.as_mut().unwrap().draft.font_size = font_size.clone();
+        picker.section = Section::Appearance;
+        let shader_row = Field::ALL
+            .iter()
+            .position(|field| *field == Field::Shader)
+            .unwrap();
+        picker.select_row(shader_row);
+        picker.execute(PickerCommand::Activate).unwrap();
+        for command in [PickerCommand::Down, PickerCommand::Toggle] {
+            picker.execute(command).unwrap();
+        }
+        assert!(picker.pending.is_none());
+        let draft = &picker.desktop.as_ref().unwrap().draft;
+        assert_eq!(shader_names(draft), Some(vec!["tail".to_owned()]));
+        assert_eq!(draft.font_size, font_size);
+        assert_eq!(picker.screen(), Screen::Shaders);
+
+        let save = press(&mut picker, KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(save, PickerCommand::Save);
+        picker.execute(save).unwrap();
+        assert!(
+            picker
+                .pending
+                .as_ref()
+                .is_some_and(|request| request.kind == RequestKind::Mutation)
+        );
+        assert_eq!(picker.screen(), Screen::Shaders);
     }
 }

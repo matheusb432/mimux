@@ -7,6 +7,7 @@ pub mod read_file_preview;
 pub mod search_files;
 pub mod upload_file;
 pub mod upload_project_file;
+pub mod upload_remote_project_file;
 
 mod profile_file_scope;
 

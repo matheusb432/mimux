@@ -1,13 +1,19 @@
 //! What the session window draws, read from the [`WindowShell`] in one borrow, so widget updates
 //! never hold the shell while GTK emits signals that change it.
 
+use gtk4::glib;
 use mimux_gui::{
     tab_terminal::{AttachmentState, TabTerminal},
     window_shell::{
-        DesktopStatus, ProfileChoice, TabStop, WindowShell,
+        DesktopStatus, TabStop, WindowShell,
+        host_monogram::HostMonograms,
+        lost_server::{LostServerView, SERVER_UNREACHABLE},
         palette::PaletteView,
+        profile_selector::ProfileSelectorRow,
         row::{HostBadge, TabLabel, TabRowEntry},
-        tabs::{NativeTabId, Selection, SessionTab},
+        side_panel::SidePanel,
+        tabs::{NativeTabId, SETTINGS_SUMMARY},
+        uploads::{DropCardView, UploadStatusView},
     },
 };
 use mimux_models::ProfileId;
@@ -21,8 +27,9 @@ pub(crate) const WINDOW_TITLE: &str = "Mimux";
 /// The content area's page.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Page {
-    Session(NativeTabId),
-    /// The terminal background, under the palette while no session tab is behind it.
+    /// A session or Settings tab's terminal.
+    Terminal(NativeTabId),
+    /// The terminal background, under the palette while no tab is behind it.
     Empty,
 }
 
@@ -37,16 +44,26 @@ pub(crate) struct WindowView {
     pub(crate) tabs: Vec<TabRowEntry>,
     pub(crate) surfaces: Vec<SurfaceView>,
     pub(crate) page: Page,
-    /// Absent without a shown session, while the window closes, or when its terminal never
+    /// Absent without a shown tab, while the window closes, or when its terminal never
     /// started.
     pub(crate) terminal: Option<ShownTerminal<NativeTabId>>,
     pub(crate) title: String,
+    /// [`SERVER_UNREACHABLE`] while the server is lost.
     pub(crate) subtitle: String,
-    pub(crate) profiles: Vec<ProfileChoice>,
+    pub(crate) profile_selector: Vec<ProfileSelectorRow>,
     pub(crate) profile_id: Option<ProfileId>,
     pub(crate) profile_name: Option<String>,
+    /// Shown over the page, hiding the tabs' status cards, while the server is lost.
+    pub(crate) lost_server: Option<LostServerView>,
     /// Shown over the page, which dims while a terminal shows behind it.
     pub(crate) palette: Option<PaletteView>,
+    /// Shown over the terminal while files hover over it.
+    pub(crate) drop_card: Option<DropCardView>,
+    /// Shown at the tab row's end while a batch uploads and once it finished.
+    pub(crate) upload_status: Option<UploadStatusView>,
+    pub(crate) host_monograms: HostMonograms,
+    /// The panel the right-side slot shows.
+    pub(crate) side_panel: Option<SidePanel>,
 }
 
 impl WindowView {
@@ -62,17 +79,12 @@ impl WindowView {
                 attachment: shell.terminal(id).map(TabTerminal::attachment),
             })
             .collect();
-        let shown = match shell.tabs().selection() {
-            Selection::Session(tab) => Some(tab),
-            Selection::Picker(_) => shell.tabs().behind_picker(),
-            Selection::Nothing => None,
-        };
-        let page = match shown.map(SessionTab::id) {
-            Some(id) if surfaces.iter().any(|surface| surface.id == id) => Page::Session(id),
+        let page = match shell.tabs().shown_in_row() {
+            Some(id) if surfaces.iter().any(|surface| surface.id == id) => Page::Terminal(id),
             Some(_) | None => Page::Empty,
         };
         let terminal = match page {
-            Page::Session(id) => shell.terminal(id).map(|terminal| ShownTerminal {
+            Page::Terminal(id) => shell.terminal(id).map(|terminal| ShownTerminal {
                 id,
                 frame: terminal.frame(),
                 frame_updates: terminal.frame_updates(),
@@ -80,13 +92,25 @@ impl WindowView {
             }),
             Page::Empty => None,
         };
+        let lost_server = shell.lost_server(&glib::host_name());
+        let settings = shell.tabs().settings();
         let (title, subtitle) = match tabs.iter().find(|entry| entry.selected) {
             Some(entry) => (
                 entry.label.primary.clone(),
-                connection_problem(status)
-                    .unwrap_or_else(|| session_subtitle(&entry.label, entry.host.as_ref())),
+                connection_problem(status).unwrap_or_else(|| {
+                    if Some(entry.id) == settings {
+                        SETTINGS_SUMMARY.to_owned()
+                    } else {
+                        session_subtitle(&entry.label, entry.host.as_ref())
+                    }
+                }),
             ),
             None => (WINDOW_TITLE.to_owned(), status.message.clone()),
+        };
+        let subtitle = if lost_server.is_some() {
+            SERVER_UNREACHABLE.to_owned()
+        } else {
+            subtitle
         };
         Self {
             tabs,
@@ -95,12 +119,35 @@ impl WindowView {
             terminal,
             title,
             subtitle,
-            profiles: status.profiles.clone(),
+            profile_selector: shell.profile_selector(),
             profile_id: status.profile_id,
             profile_name: status.profile_name().map(str::to_owned),
             palette: shell.palette_view(),
+            drop_card: shell.drop_card(),
+            upload_status: shell.upload_status().cloned(),
+            lost_server,
+            host_monograms: host_monograms(shell),
+            side_panel: shell.side_panel(),
         }
     }
+
+    pub(crate) const fn server_lost(&self) -> bool {
+        self.lost_server.is_some()
+    }
+}
+
+fn host_monograms(shell: &WindowShell) -> HostMonograms {
+    let remote = shell
+        .catalog()
+        .map(|catalog| {
+            catalog
+                .remote_hosts
+                .iter()
+                .map(|sessions| sessions.host.to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    HostMonograms::new(gtk4::glib::host_name().to_string(), remote)
 }
 
 /// The desktop's message while it is disconnected, which matters more than the shown session.

@@ -22,11 +22,15 @@ pub fn run(cli: Cli) -> Outcome {
 
 async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
-        #[cfg(feature = "ghostty")]
+        Command::Agents(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::agents::run(configured_port(cli.port, &configuration)?, arguments).await
+        }
+        #[cfg(target_os = "linux")]
         Command::Ghostty(arguments) => {
-            let mut configuration = UserConfig::load()?;
+            let configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
-            crate::ghostty::run(port, arguments, &mut configuration).await
+            crate::ghostty::run(port, arguments, &configuration).await
         }
         Command::Terminal(arguments) => {
             let configuration = UserConfig::load()?;
@@ -100,22 +104,21 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
                 AutostartCommand::Disable => crate::lifecycle::set_autostart(port, false).await,
             }
         }
-        Command::Tailscale(args) => {
-            let configuration = UserConfig::load()?;
-            let port = configured_port(cli.port, &configuration)?;
-            let runner = CommandRunner::new(TAILSCALE_CLI_DURATION_MAX);
-            match args.command {
-                TailscaleCommand::Enable(args) => {
-                    crate::tailscale::enable(port, args.json, &runner)
-                }
-                TailscaleCommand::Status(args) => {
-                    crate::tailscale::status(port, args.json, &runner)
-                }
-                TailscaleCommand::Disable(args) => {
-                    crate::tailscale::disable(port, args.json, &runner)
-                }
-            }
-        }
+        Command::Tailscale(args) => tailscale(cli.port, args.command),
+    }
+}
+
+fn tailscale(
+    port: Option<ConfiguredServerPort>,
+    command: TailscaleCommand,
+) -> Result<Outcome, Error> {
+    let configuration = UserConfig::load()?;
+    let port = configured_port(port, &configuration)?;
+    let runner = CommandRunner::new(TAILSCALE_CLI_DURATION_MAX);
+    match command {
+        TailscaleCommand::Enable(args) => crate::tailscale::enable(port, args.json, &runner),
+        TailscaleCommand::Status(args) => crate::tailscale::status(port, args.json, &runner),
+        TailscaleCommand::Disable(args) => crate::tailscale::disable(port, args.json, &runner),
     }
 }
 

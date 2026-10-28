@@ -9,7 +9,7 @@ use mimux_client::{
     MimuxClient, RpcError, request,
     streaming::{ClientStream, StreamConnection, StreamError},
 };
-use mimux_models::{HostSession, connections::ConnectionOrigin};
+use mimux_models::{HostSession, RecentFiles, connections::ConnectionOrigin};
 use mimux_wire::{
     pb,
     terminal::{
@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     AttachmentState,
     reattachment::{AttachmentEnd, Finish, NextStep, Reattachment},
+    replace_if_changed,
     terminal_thread::EngineInput,
 };
 
@@ -108,6 +109,7 @@ pub(super) struct StreamChannels {
     pub(super) retry: watch::Receiver<()>,
     pub(super) close: CancellationToken,
     pub(super) attachment: watch::Sender<AttachmentState>,
+    pub(super) recent_files: watch::Sender<RecentFiles>,
 }
 
 type Attempt = AttachmentEnd<AttachError>;
@@ -216,6 +218,9 @@ impl StreamChannels {
                 frame = stream.next(), if attached.pending.is_none() => {
                     match receive(frame) {
                         Ok(Received::Output(data)) => attached.pending = Some(EngineInput::Output(data)),
+                        Ok(Received::RecentFiles(files)) => {
+                            self.recent_files.send_if_modified(|current| replace_if_changed(current, files));
+                        }
                         Ok(Received::Ignored) => {}
                         Ok(Received::Ended) => return AttachmentEnd::SessionEnded,
                         Ok(Received::Rejected(rejection)) => return AttachmentEnd::Rejected(rejection),
@@ -339,6 +344,8 @@ async fn open_attachment(
 
 enum Received {
     Output(TerminalData),
+    /// The session's whole recent-file list, replacing the previous one.
+    RecentFiles(RecentFiles),
     Ignored,
     Ended,
     Rejected(TerminalRejection),
@@ -348,13 +355,14 @@ fn receive(frame: Option<std::io::Result<Bytes>>) -> Result<Received, AttachErro
     let frame = frame.ok_or(AttachError::Closed)??;
     Ok(match decode_terminal_server_frame(frame)? {
         TerminalServerFrame::Output(data) => Received::Output(data),
+        TerminalServerFrame::RecentFiles(files) => Received::RecentFiles(files),
         TerminalServerFrame::Ended => Received::Ended,
         TerminalServerFrame::Rejected { error } => Received::Rejected(error),
         TerminalServerFrame::Hello { .. } => return Err(AttachError::RepeatedHandshake),
-        // Quick-read belongs to a later native surface; resume probes and bandwidth changes are
-        // browser recovery features this client does not request.
-        TerminalServerFrame::RecentFiles(_)
-        | TerminalServerFrame::ResumeProbeAck(_)
-        | TerminalServerFrame::BandwidthMode(_) => Received::Ignored,
+        // Resume probes and bandwidth changes are browser recovery features this client does not
+        // request.
+        TerminalServerFrame::ResumeProbeAck(_) | TerminalServerFrame::BandwidthMode(_) => {
+            Received::Ignored
+        }
     })
 }

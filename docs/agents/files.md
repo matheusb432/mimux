@@ -10,12 +10,16 @@ Use this map for browsing, search, previews, and uploads, then follow the releva
 | Directory URLs and Back/Forward | [Route adapter](../../crates/mimux-browser/src/app/files_route_view.rs) and [route values](../../crates/mimux-browser/src/views/files/files_route.rs) |
 | Profile scope, query identity, pages, and invalidation | [View state](../../crates/mimux-browser/src/views/files/files_view_state.rs), [directory pages](../../crates/mimux-browser/src/views/files/directory_pages.rs), and [queries](../../crates/mimux-browser/src/views/files/api.rs) |
 | Rows, breadcrumbs, and preview presentation | [File browser](../../crates/mimux-browser/src/views/files/ui/file_browser.rs) and [viewer](../../crates/mimux-browser/src/views/files/ui/file_viewer.rs) |
+| Preview kinds, text content types, token ranges, and Markdown links every client shares | [Preview rules](../../crates/mimux-models/src/file_preview.rs) and [token decoding](../../crates/mimux-wire/src/grpc/syntax_highlight.rs) |
 | Browser sort preference and controls | [Sort policy](../../crates/mimux-browser/src/views/files/sort_order.rs), [preference](../../crates/mimux-browser/src/views/files/sort_order_storage.rs), and [sort dialog](../../crates/mimux-browser/src/views/files/ui/file_sort_dialog.rs) |
 | Listing order, cursors, and entry classification | [List directory](../../crates/mimux-application/src/files/list_directory.rs) and [Files vocabulary](../../crates/mimux-application/src/files.rs) |
 | Search traversal, ranking, and partial results | [Search operation](../../crates/mimux-application/src/files/search_files.rs) and [search model](../../crates/mimux-models/src/files.rs) |
 | Read and ordinary-upload constraints | [Read](../../crates/mimux-application/src/files/read_file.rs), [upload](../../crates/mimux-application/src/files/upload_file.rs), and [validated values](../../crates/mimux-models/src/files.rs) |
 | Project destinations and collision handling | [Upload directory](../../crates/mimux-models/src/project/upload_directory.rs), [project upload](../../crates/mimux-application/src/files/upload_project_file.rs), and [storage](../../crates/mimux-infra/src/fs/project_upload.rs) |
+| Uploads into another host's project | [Remote project upload](../../crates/mimux-application/src/files/upload_remote_project_file.rs), [its port](../../crates/mimux-application/src/ports/remote_host_client.rs), and [the SSH forwarder](../../crates/mimux-infra/src/ssh.rs) |
 | Upload selection and confirmation | [Upload flow](../../crates/mimux-browser/src/views/files/upload_file.rs) and [terminal entry point](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_upload.rs) |
+| Native drops and picks | [Drop decisions and feedback](../../crates/mimux-gui/src/window_shell/uploads.rs) and [their uploads](../../crates/mimux-gui/src/desktop/uploads.rs) |
+| Pasted path escaping | [Shell-escaped paths](../../crates/mimux-models/src/terminal/pasted_path.rs), shared by the browser and mimux-gui |
 | Browser upload transport and progress | [Streamed upload](../../crates/mimux-client/src/streamed_upload.rs) and [its tonic-web contract test](../../crates/mimux-client/tests/streamed_upload.rs) |
 | Protocol, admission, and filesystem effects | [gRPC adapter](../../crates/mimux-server/src/grpc/files.rs), [admission](../../crates/mimux-server/src/file_operations.rs), and [filesystem adapters](../../crates/mimux-infra/src/fs.rs) |
 
@@ -43,8 +47,13 @@ Search does not descend into symlink directories and reports incomplete results 
 Reads bound metadata size and bytes read.
 [Absolute paths](../../crates/mimux-models/src/files.rs) enter read requests and working-directory ports as checked values; directory requests retain their owned UTF-8 path buffer.
 Uploads use validated paths, names, and bytes and require atomic creation without overwriting a file.
-Project uploads carry the project ID and confirmed destination; the application resolves the current setting and rejects a changed destination.
+Project uploads carry the project ID and, when the client showed the destination for confirmation, that destination; the application resolves the current setting and rejects a changed one.
+Callers that show no destination, such as native clients, omit it and upload into the current destination.
 They create the destination on first upload and number duplicate filenames; opening an absent destination is read-only.
+An upload naming a configured host runs `mimux project upload <project> - --name=<name> --json` there over SSH with the bytes on its input, so that host's Mimux resolves its own project and destination; it takes no confirmation.
+The forwarder reads the stored path from that JSON report and recognizes a host whose Mimux predates the command by exit status 2 without the `mimux: ` error prefix, so keep the command's arguments, report, and error prefix compatible.
+The browser's uploads, including the terminal's quick upload, stay on this machine.
+Files dropped on mimux-gui's terminals upload into the session's own machine, as [its guide](../gui.md#uploading-files) describes.
 Uploads under `.mimux` preserve existing `.gitignore` text and ensure its final rule is `*`.
 The project uploads route bypasses Git filtering within that destination.
 The browser sends the selected file behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the confirmation dialog shows send progress.
@@ -90,7 +99,7 @@ Missing files or grants produce readable errors.
 Restore original file creates a fresh preview; new-window navigation retains Return to Mimux and Restore original controls.
 The [service worker](../../crates/mimux-browser/pwa/sw.js) forwards API navigation, destinations, and errors without substituting the offline shell.
 
-[Markdown rendering](../../crates/mimux-browser/src/views/files/markdown_html.rs) and [the pane](../../crates/mimux-browser/src/views/files/ui/markdown_preview.rs) drop raw HTML and leave unsupported schemes, root-relative URLs, and network-path references inert.
+[Markdown rendering](../../crates/mimux-browser/src/views/files/markdown_html.rs), [shared link rules](../../crates/mimux-models/src/file_preview/markdown.rs), and [the pane](../../crates/mimux-browser/src/views/files/ui/markdown_preview.rs) drop raw HTML and leave unsupported schemes, root-relative URLs, and network-path references inert.
 Web links open externally; document anchors scroll without changing the app URL.
 Relative files and images resolve against the displayed file's directory, including `..` and encoded filenames; queries and fragments do not participate in reads.
 Image loading is bounded; repeated paths share object URLs, revoked when the document changes or closes.
@@ -108,11 +117,17 @@ Persist text size and wrapping per browser, preserving the first visible logical
 Unwrapped lines scroll horizontally; exceptionally long lines wrap with a notice.
 Cap visual-row bytes in both modes, including whitespace and zero-width text.
 
-[Highlighting](../../crates/mimux-ast-parser/src/language.rs), [capture mapping](../../crates/mimux-ast-parser/src/highlight.rs), and [token decoding](../../crates/mimux-browser/src/views/files/syntax_tokens.rs) own supported languages and ranges.
+[Highlighting](../../crates/mimux-ast-parser/src/language.rs), [capture mapping](../../crates/mimux-ast-parser/src/highlight.rs), [token decoding](../../crates/mimux-wire/src/grpc/syntax_highlight.rs), and [token ranges](../../crates/mimux-models/src/file_preview/syntax_tokens.rs) own supported languages and ranges.
 Unsupported, oversized, or malformed highlighting falls back to plain text.
+
+## Native previews
+
+[mimux-gui's reader](../../crates/mimux-gui/src/file_preview.rs) reads a file with `ReadFile` on the window's runtime and applies the shared [preview rules](../../crates/mimux-models/src/file_preview.rs): HTML shows as highlighted source, audio and other content without a text type has no preview, and text past its shown bound shows its beginning.
+[Markdown runs](../../crates/mimux-gui/src/file_preview/markdown.rs) convert documents within the shared rendering bound into styled text with link targets and anchors, following the browser's raw-HTML and link rules.
+[The preview view](../../crates/mimux-gui/src/file_preview_view.rs) draws them without chrome; it scrolls to anchors itself and reports web and file links to its owner.
 
 ## Verification
 
 Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test directory_listing` for directory behavior.
-[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs) and preview tests verify process contracts.
+[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs) and preview tests verify process contracts; [remote host tests](../../crates/mimux-server/tests/remote_hosts.rs) verify forwarded uploads against a stubbed `ssh`, and [GUI file preview tests](../../crates/mimux-gui-tests/tests/file_preview.rs) read invented files through a real server into native previews.
 Use [Verification](verification.md) for browser checks and [Terminal](terminal.md#activity-and-quick-read) for terminal-detected files.

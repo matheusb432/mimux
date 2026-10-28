@@ -2,6 +2,7 @@ use leptos::{html, prelude::*};
 use leptos_i18n::t_string;
 use leptos_router::hooks::use_location;
 use mimux_i18n::use_i18n;
+use mimux_models::file_preview::audio_content_type;
 use mimux_wire::file_preview::FilePreviewRequest;
 use wasm_bindgen_futures::JsFuture;
 
@@ -19,20 +20,6 @@ use crate::{
 #[derive(Debug, thiserror::Error)]
 #[error("the browser rejected audio playback")]
 struct AudioPlaybackError(#[source] anyhow::Error);
-
-pub(super) fn audio_content_type(path: &str) -> Option<&'static str> {
-    match path.rsplit('.').next()?.to_ascii_lowercase().as_str() {
-        "mp3" => Some("audio/mpeg"),
-        "m4a" => Some("audio/mp4"),
-        "aac" => Some("audio/aac"),
-        "wav" => Some("audio/wav"),
-        "flac" => Some("audio/flac"),
-        "ogg" | "oga" => Some("audio/ogg"),
-        "opus" => Some("audio/ogg; codecs=opus"),
-        "weba" => Some("audio/webm"),
-        _ => None,
-    }
-}
 
 #[derive(Clone, Copy)]
 struct AudioPlayback {

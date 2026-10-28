@@ -267,4 +267,54 @@ mod tests {
         assert_eq!(fixture.desktop.state().stopped, Vec::<String>::new());
         Ok(())
     }
+
+    #[tokio::test]
+    async fn reopening_a_numbered_tab_whose_session_ended_starts_that_session() -> anyhow::Result<()>
+    {
+        let mut fixture = fixture().await?;
+        let ended = HostSession::local(session("alpha-3"));
+        fixture
+            .client
+            .saved_tabs
+            .lock()
+            .unwrap()
+            .push(ended.clone());
+        fixture
+            .apply(DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(
+                    id(1),
+                    vec![mimux_models::ProfileTerminalTab::new(
+                        mimux_models::ProjectId::try_new("ALP".to_owned())?,
+                        ended.clone(),
+                    )],
+                )?,
+            })
+            .await?;
+        fixture
+            .apply(DesktopEvent::Closed {
+                key: "1:alpha-3".to_owned(),
+                reason: NativeTabCloseReason::Detached,
+            })
+            .await?;
+
+        open_desktop_session::execute(
+            ended,
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert!(
+            fixture
+                .client
+                .live
+                .lock()
+                .unwrap()
+                .contains(&session("alpha-3"))
+        );
+        assert_eq!(fixture.renderer.keys(), ["1:alpha-3"]);
+        assert_eq!(fixture.desktop.state().stopped, Vec::<String>::new());
+        Ok(())
+    }
 }

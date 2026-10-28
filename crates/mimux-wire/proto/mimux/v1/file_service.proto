@@ -176,14 +176,26 @@ message UploadFileRequest {
   bytes data = 3;
 }
 
+// Writes a file into an active project's current upload destination, on this machine or,
+// through its own Mimux, on a configured SSH host whose project has the same ID. The destination
+// is created on first upload, and a taken file name is numbered instead of overwritten. An
+// unknown host, or a confirmed destination with a host, returns INVALID_ARGUMENT; a missing
+// project returns NOT_FOUND; a paused project, or a host whose Mimux cannot receive uploads,
+// returns FAILED_PRECONDITION; an unreachable host returns UNAVAILABLE.
 message UploadProjectFileRequest {
   string project_id = 1;
-  string directory_path = 2;
+  // The destination the caller showed for confirmation. A project whose current destination
+  // differs returns FAILED_PRECONDITION with UPLOAD_DESTINATION_CHANGED. Absent uploads into the
+  // current destination.
+  optional string directory_path = 2;
   string file_name = 3;
   bytes data = 4;
+  // A configured SSH host, absent for this machine.
+  optional string host = 5;
 }
 
 message UploadProjectFileResponse {
+  // The file's absolute path on the machine that stores it.
   string path = 1;
 }
 

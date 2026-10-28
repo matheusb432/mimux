@@ -16,10 +16,6 @@ path = "src/bin/mimux.rs"
 name = "mimux-server"
 path = "src/bin/mimux-server.rs"
 
-[features]
-default = ["ghostty"]
-ghostty = ["mimux-cli/ghostty"]
-
 [dependencies]
 anyhow = { workspace = true }
 mimux-cli = { workspace = true }

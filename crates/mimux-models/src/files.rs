@@ -20,6 +20,11 @@ impl AbsoluteFilePath {
     }
 
     #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
     pub fn as_path(&self) -> &Path {
         Path::new(&self.0)
     }

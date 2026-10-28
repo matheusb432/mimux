@@ -1,0 +1,45 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin agents-summary-row-components {
+  .agents-summary {
+    margin-bottom: ui.space(2);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .agents-summary-icon {
+    display: grid;
+    height: ui.space(9);
+    width: ui.space(9);
+    flex: none;
+    place-items: center;
+    border-radius: var(--radius-lg);
+    background-color: var(--surface2);
+    color: var(--dim);
+
+    &[data-needs-owner="true"] {
+      @include ui.alpha(background-color, var(--warning), 16%);
+      color: var(--warning);
+    }
+  }
+
+  .agents-summary-text {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: ui.space(0.5);
+  }
+
+  .agents-summary-title {
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .agents-summary-counts {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(caption);
+    color: var(--faint);
+  }
+}

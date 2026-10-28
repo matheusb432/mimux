@@ -21,8 +21,9 @@ use crate::{
     },
 };
 
-mod activity;
-mod output;
+pub(crate) mod activity;
+mod agent_input;
+pub(crate) mod output;
 mod server_socket;
 
 /// Drives the `tmux` executable.
@@ -79,6 +80,13 @@ impl Tmux {
     fn exit_means_no_server(&self, status: ExitStatus) -> bool {
         status.code() == Some(1) && self.server_socket.is_unanswered()
     }
+}
+
+/// The socket of the tmux server this machine's sessions run on.
+#[cfg(unix)]
+#[must_use]
+pub fn default_server_socket_path() -> std::path::PathBuf {
+    server_socket::default_path()
 }
 
 fn exact_target(name: &SessionName) -> String {

@@ -13,7 +13,6 @@ grpc = [
     "dep:bytes",
     "dep:prost",
     "dep:prost-types",
-    "dep:thiserror",
     "dep:tonic",
     "dep:tonic-prost",
     "dep:tonic-prost-build",
@@ -26,9 +25,10 @@ miniz_oxide = { version = "0.8.9", optional = true }
 bytes = { workspace = true, optional = true }
 mimux-models = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
+thiserror = { workspace = true }
 tonic = { workspace = true, optional = true }
 tonic-prost = { workspace = true, optional = true }
 url = { workspace = true }
@@ -44,5 +44,3 @@ workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 
-[dev-dependencies]
-serde_json.workspace = true

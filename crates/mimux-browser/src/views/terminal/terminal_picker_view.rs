@@ -44,6 +44,7 @@ use crate::{
         },
     },
     views::{
+        agents::agents_summary_row::AgentsSummaryRow,
         profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
         projects::{
             active_projects,
@@ -122,6 +123,11 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                     <GuidedTourButton tour=home_tour::HOME_TOUR anchor=home_tour::GUIDE_ANCHOR />
                 </div>
                 <div class="terminal-picker-actions">
+                    <crate::views::connections::computer_notice::CurrentComputerButton on_open=Callback::new(move |
+                        ()|
+                    {
+                        navigation.settings.connections();
+                    }) />
                     <ManageProjectsAction />
                     <HeaderIconButton
                         aria_label=t_string!(i18n, common.settings)
@@ -132,6 +138,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 </div>
             </AppBar>
             <ScreenBody presentation=ScreenBodyPresentation::Picker>
+                <AgentsSummaryRow on_open=Callback::new(move |()| navigation.terminal.agents()) />
                 <Show when=loading>
                     <StatusState
                         message=t_string!(i18n, terminal.loading_sessions)
@@ -418,10 +425,8 @@ fn OtherSessionsNoticeBadge(
     let i18n = use_i18n();
     let terminal = expect_context::<TerminalSessionsContext>();
     let activity = expect_context::<TerminalActivityContext>();
-    let available = expect_context::<AvailableTerminalSessionsContext>();
     let notices = Memo::new(move |_| {
-        let (Some(Ok(projects)), Some(Ok(available))) = (projects.get(), available.session_names())
-        else {
+        let Some(Ok(projects)) = projects.get() else {
             return OtherSessionNotices::default();
         };
         let selected = activity.selected();
@@ -431,7 +436,7 @@ fn OtherSessionsNoticeBadge(
                 .iter()
                 .filter(|session| {
                     selected.as_ref() != Some(&session.name)
-                        && project_for_session(&projects, &available, &session.name).is_none()
+                        && project_for_session(&projects, &session.name).is_none()
                 })
                 .fold(OtherSessionNotices::default(), |notices, session| {
                     let failed = session.status() == TerminalStatus::Failed;
@@ -468,13 +473,12 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
     let sessions = expect_context::<TerminalSessionsContext>();
     let names = Memo::new(move |_| {
         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
-        let available = available.session_names_or_empty();
-        let mut names = available.clone();
+        let mut names = available.session_names_or_empty();
         names.extend(sessions.sessions.with(TerminalSessions::names));
         names.retain(|name| name.host().is_none());
         names.sort_by(|a, b| a.name().as_ref().cmp(b.name().as_ref()));
         names.dedup();
-        names.retain(|name| project_for_session(&projects, &available, name).is_none());
+        names.retain(|name| project_for_session(&projects, name).is_none());
         names
     });
     let loading = move || projects.get().is_none() || available.session_names().is_none();

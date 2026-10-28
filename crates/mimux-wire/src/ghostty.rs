@@ -1,4 +1,4 @@
-//! JSON contracts for the local Ghostty desktop and its saved settings.
+//! JSON contracts for the native desktop's state, actions, settings bus, and saved settings.
 
 use mimux_models::{
     TerminalTabTitleMode,
@@ -7,8 +7,11 @@ use mimux_models::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use self::appearance::appearance_config_text;
+
 mod appearance;
 pub mod config;
+pub mod desktop_bus;
 mod inherited;
 mod tab_title_mode;
 
@@ -46,7 +49,7 @@ impl From<&TerminalCatalog> for Catalog {
                     project_name: entry.project_name.to_string(),
                     host: entry.session.host().map(ToString::to_string),
                     session: entry.session.name().to_string(),
-                    color: entry.color.to_string(),
+                    color: entry.appearance.color().to_string(),
                     live: entry.live,
                     in_profile: entry.in_profile,
                     host_offer: entry.host_offer,
@@ -185,9 +188,6 @@ pub enum Action {
         owner: u32,
     },
     Save {
-        owner: u32,
-    },
-    SaveShaders {
         owner: u32,
     },
     Revert {

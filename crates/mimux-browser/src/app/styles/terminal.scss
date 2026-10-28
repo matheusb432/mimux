@@ -25,6 +25,8 @@
 
   @include ui-terminal-tabs.terminal-tab-status-components;
 
+  @include ui-terminal-tabs.terminal-home-agents-dot-components;
+
   @include terminal-picker-view.terminal-notice-badge-components;
 
   @include terminal-session-renderer-host.terminal-renderer-host-components;

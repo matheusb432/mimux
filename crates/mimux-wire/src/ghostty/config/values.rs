@@ -4,11 +4,12 @@
 use std::time::Duration;
 
 use mimux_models::ghostty::{
-    FontFamily, ShaderPath, Theme,
+    FontFamily, FontStyleName, ShaderPath, Theme,
     config::{
         BackgroundOpacity, CLICK_REPEAT_INTERVAL_DEFAULT, CopyOnSelect, CursorStyle, CustomShader,
-        CustomShaderAnimation, FontSizePoints, GhosttyConfig, MouseScrollMultiplier,
-        ScrollMultiplier, ThemeSelection, WindowPadding,
+        CustomShaderAnimation, FontSizePoints, FontStyleChoice, FreetypeLoadFlags, GhosttyConfig,
+        ImageStorageLimit, MouseScrollMultiplier, MouseShiftCapture, ScrollMultiplier,
+        ThemeSelection, WindowPadding, WindowPaddingColor,
     },
 };
 
@@ -25,6 +26,11 @@ pub(super) const SUPPORTED_KEYS: &[&str] = &[
     "font-family-bold",
     "font-family-italic",
     "font-family-bold-italic",
+    "font-style",
+    "font-style-bold",
+    "font-style-italic",
+    "font-style-bold-italic",
+    "freetype-load-flags",
     "font-feature",
     "font-size",
     "theme",
@@ -39,6 +45,7 @@ pub(super) const SUPPORTED_KEYS: &[&str] = &[
     "window-padding-x",
     "window-padding-y",
     "window-padding-balance",
+    "window-padding-color",
     "cursor-style",
     "cursor-style-blink",
     "custom-shader",
@@ -48,6 +55,8 @@ pub(super) const SUPPORTED_KEYS: &[&str] = &[
     "clipboard-paste-protection",
     "click-repeat-interval",
     "mouse-scroll-multiplier",
+    "mouse-shift-capture",
+    "image-storage-limit",
     "config-file",
 ];
 
@@ -100,6 +109,11 @@ fn reset(config: &mut GhosttyConfig, key: &str) -> Result<(), EntryError> {
         "font-family-bold" => config.font_family.bold.clear(),
         "font-family-italic" => config.font_family.italic.clear(),
         "font-family-bold-italic" => config.font_family.bold_italic.clear(),
+        "font-style" => config.font_style.regular = FontStyleChoice::Default,
+        "font-style-bold" => config.font_style.bold = FontStyleChoice::Default,
+        "font-style-italic" => config.font_style.italic = FontStyleChoice::Default,
+        "font-style-bold-italic" => config.font_style.bold_italic = FontStyleChoice::Default,
+        "freetype-load-flags" => config.freetype_load_flags = defaults.freetype_load_flags,
         "font-feature" => config.font_features.clear(),
         "font-size" => config.font_size = defaults.font_size,
         "theme" => config.theme = defaults.theme,
@@ -116,6 +130,7 @@ fn reset(config: &mut GhosttyConfig, key: &str) -> Result<(), EntryError> {
         "window-padding-balance" => {
             config.window_padding_balance = defaults.window_padding_balance;
         }
+        "window-padding-color" => config.window_padding_color = defaults.window_padding_color,
         "cursor-style" => config.cursor_style = defaults.cursor_style,
         "cursor-style-blink" => config.cursor_style_blink = defaults.cursor_style_blink,
         "custom-shader" => config.custom_shaders.clear(),
@@ -131,6 +146,8 @@ fn reset(config: &mut GhosttyConfig, key: &str) -> Result<(), EntryError> {
         "mouse-scroll-multiplier" => {
             config.mouse_scroll_multiplier = defaults.mouse_scroll_multiplier;
         }
+        "mouse-shift-capture" => config.mouse_shift_capture = defaults.mouse_shift_capture,
+        "image-storage-limit" => config.image_storage_limit = defaults.image_storage_limit,
         "config-file" => {}
         _ => return Err(EntryError::UnknownKey),
     }
@@ -148,6 +165,11 @@ fn apply_value(
         "font-family-bold" => config.font_family.bold.push(font_family(value)?),
         "font-family-italic" => config.font_family.italic.push(font_family(value)?),
         "font-family-bold-italic" => config.font_family.bold_italic.push(font_family(value)?),
+        "font-style" => config.font_style.regular = font_style(value)?,
+        "font-style-bold" => config.font_style.bold = font_style(value)?,
+        "font-style-italic" => config.font_style.italic = font_style(value)?,
+        "font-style-bold-italic" => config.font_style.bold_italic = font_style(value)?,
+        "freetype-load-flags" => config.freetype_load_flags = freetype_load_flags(value)?,
         "font-feature" => {
             let mut rejected = None;
             for feature in font_feature::decode_list(value) {
@@ -188,6 +210,16 @@ fn apply_value(
         "window-padding-x" => config.window_padding_x = padding(value)?,
         "window-padding-y" => config.window_padding_y = padding(value)?,
         "window-padding-balance" => config.window_padding_balance = boolean(value)?,
+        "window-padding-color" => {
+            config.window_padding_color = choice(
+                value,
+                &[
+                    ("background", WindowPaddingColor::Background),
+                    ("extend", WindowPaddingColor::Extend),
+                    ("extend-always", WindowPaddingColor::ExtendAlways),
+                ],
+            )?;
+        }
         "cursor-style" => {
             config.cursor_style = choice(
                 value,
@@ -220,6 +252,15 @@ fn apply_value(
             )?;
         }
         "keybind" => config.keybinds.push(keybind::decode(value)?),
+        "config-file" => {}
+        _ => return apply_input_value(config, key, value),
+    }
+    Ok(())
+}
+
+/// The pointer, selection, and clipboard settings.
+fn apply_input_value(config: &mut GhosttyConfig, key: &str, value: &str) -> Result<(), String> {
+    match key {
         "copy-on-select" => {
             config.copy_on_select = choice(
                 value,
@@ -236,7 +277,22 @@ fn apply_value(
             config.mouse_scroll_multiplier =
                 scroll_multiplier(value, config.mouse_scroll_multiplier)?;
         }
-        "config-file" => {}
+        "mouse-shift-capture" => {
+            config.mouse_shift_capture = choice(
+                value,
+                &[
+                    ("false", MouseShiftCapture::Disabled),
+                    ("true", MouseShiftCapture::Enabled),
+                    ("never", MouseShiftCapture::Never),
+                    ("always", MouseShiftCapture::Always),
+                ],
+            )?;
+        }
+        "image-storage-limit" => {
+            config.image_storage_limit = ImageStorageLimit::from_bytes(
+                parse_integer(value, Radix::Prefixed).ok_or("expected a whole number of bytes")?,
+            );
+        }
         _ => return Err(format!("`{key}` is not supported")),
     }
     Ok(())
@@ -288,6 +344,47 @@ fn scroll_multiplier(
 
 fn font_family(value: &str) -> Result<FontFamily, String> {
     FontFamily::try_new(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn font_style(value: &str) -> Result<FontStyleChoice, String> {
+    Ok(match value {
+        "default" => FontStyleChoice::Default,
+        "false" => FontStyleChoice::Disabled,
+        _ => FontStyleChoice::Named(
+            FontStyleName::try_new(value.to_owned()).map_err(|error| error.to_string())?,
+        ),
+    })
+}
+
+/// Ghostty's flag syntax: a boolean sets every flag; otherwise each comma-separated flag name,
+/// negated by a `no-` prefix, applies over Ghostty's defaults.
+fn freetype_load_flags(value: &str) -> Result<FreetypeLoadFlags, String> {
+    if let Ok(all) = boolean(value) {
+        return Ok(FreetypeLoadFlags {
+            hinting: all,
+            force_autohint: all,
+            monochrome: all,
+            autohint: all,
+            light: all,
+        });
+    }
+    let mut flags = FreetypeLoadFlags::default();
+    for part in value.split(',') {
+        let part = part.trim_matches([' ', '\t']);
+        let (name, enabled) = part
+            .strip_prefix("no-")
+            .map_or((part, true), |name| (name, false));
+        let flag = match name {
+            "hinting" => &mut flags.hinting,
+            "force-autohint" => &mut flags.force_autohint,
+            "monochrome" => &mut flags.monochrome,
+            "autohint" => &mut flags.autohint,
+            "light" => &mut flags.light,
+            _ => return Err(format!("`{name}` is not a FreeType load flag")),
+        };
+        *flag = enabled;
+    }
+    Ok(flags)
 }
 
 fn number<T: std::str::FromStr>(value: &str) -> Result<T, String> {
@@ -447,6 +544,61 @@ mod tests {
     }
 
     #[test]
+    fn font_styles_and_freetype_load_flags_follow_ghostty_syntax() -> Result<(), String> {
+        let config = applied(&[
+            ("font-style", Some("SemiBold")),
+            ("font-style-bold", Some("false")),
+            ("font-style-italic", Some("Light Italic")),
+            ("font-style-italic", Some("default")),
+            ("font-style-bold-italic", Some("Heavy")),
+            ("font-style-bold-italic", Some("")),
+            (
+                "freetype-load-flags",
+                Some("hinting,no-force-autohint,no-monochrome,autohint,no-light"),
+            ),
+        ])?;
+        let semibold = FontStyleName::try_new("SemiBold".to_owned()).map_err(|e| e.to_string())?;
+        assert_eq!(config.font_style.regular, FontStyleChoice::Named(semibold));
+        assert_eq!(config.font_style.bold, FontStyleChoice::Disabled);
+        assert_eq!(config.font_style.italic, FontStyleChoice::Default);
+        assert_eq!(config.font_style.bold_italic, FontStyleChoice::Default);
+        let defaults = FreetypeLoadFlags::default();
+        assert_eq!(
+            config.freetype_load_flags,
+            FreetypeLoadFlags {
+                light: false,
+                ..defaults
+            }
+        );
+        // Each value starts over from Ghostty's defaults, and a boolean sets every flag.
+        let repeated = applied(&[
+            ("freetype-load-flags", Some("no-light")),
+            ("freetype-load-flags", Some(" monochrome ")),
+        ])?;
+        assert_eq!(
+            repeated.freetype_load_flags,
+            FreetypeLoadFlags {
+                monochrome: true,
+                ..defaults
+            }
+        );
+        let none = applied(&[("freetype-load-flags", Some("false"))])?;
+        assert_eq!(
+            none.freetype_load_flags,
+            FreetypeLoadFlags {
+                hinting: false,
+                force_autohint: false,
+                monochrome: false,
+                autohint: false,
+                light: false,
+            }
+        );
+        assert!(rejects("freetype-load-flags", "hinting,sharp"));
+        assert!(rejects("font-style", " "));
+        Ok(())
+    }
+
+    #[test]
     fn repeatable_keys_accumulate_and_reset_on_empty_values() -> Result<(), String> {
         let config = applied(&[
             ("font-family", Some("Old Mono")),
@@ -516,6 +668,9 @@ mod tests {
             ("click-repeat-interval", Some("250")),
             ("mouse-scroll-multiplier", Some("2")),
             ("mouse-scroll-multiplier", Some("precision: 0.5")),
+            ("mouse-shift-capture", Some("always")),
+            ("image-storage-limit", Some("0x1000")),
+            ("window-padding-color", Some("extend-always")),
         ])?;
         assert_eq!(config.font_size.points(), 13.5);
         assert_eq!(config.background, GhosttyConfig::default().background);
@@ -557,6 +712,12 @@ mod tests {
         assert_eq!(config.click_repeat_interval, Duration::from_millis(250));
         assert_eq!(config.mouse_scroll_multiplier.precision.value(), 0.5);
         assert_eq!(config.mouse_scroll_multiplier.discrete.value(), 2.0);
+        assert_eq!(config.mouse_shift_capture, MouseShiftCapture::Always);
+        assert_eq!(config.image_storage_limit.bytes(), 4096);
+        assert_eq!(
+            config.window_padding_color,
+            WindowPaddingColor::ExtendAlways
+        );
 
         let reset = applied(&[
             ("font-size", Some("20")),
@@ -654,6 +815,8 @@ mod tests {
             ("mouse-scroll-multiplier", "wheel:3"),
             ("mouse-scroll-multiplier", "precision:x"),
             ("mouse-scroll-multiplier", "NaN"),
+            ("mouse-shift-capture", "yes"),
+            ("window-padding-color", "extend_always"),
             ("keybind", "ctrl+a=no_such_action"),
             ("font-family", "bad\u{7}font"),
         ] {

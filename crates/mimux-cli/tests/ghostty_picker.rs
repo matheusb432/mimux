@@ -1,4 +1,4 @@
-#![cfg(all(target_os = "linux", feature = "ghostty"))]
+#![cfg(target_os = "linux")]
 
 //! Exercises the picker in a PTY against a deliberately delayed desktop on a private bus.
 
@@ -10,12 +10,14 @@ use std::{
 };
 
 use anyhow::Context as _;
-use mimux_infra::ghostty::controller::{PATH, name};
 use mimux_models::{
     TerminalTabTitleMode,
     ghostty::{Appearance, InheritedAppearance},
 };
-use mimux_wire::ghostty::{Action, Catalog, SessionEntry, State};
+use mimux_wire::ghostty::{
+    Action, Catalog, SessionEntry, State,
+    desktop_bus::{PATH, name},
+};
 use nix::{
     fcntl::{FcntlArg, OFlag, fcntl},
     pty::{Winsize, openpty},
@@ -71,7 +73,7 @@ struct Picker {
 }
 
 impl Picker {
-    fn start(address: &str) -> anyhow::Result<Self> {
+    fn start(address: &str, arguments: &[&str]) -> anyhow::Result<Self> {
         let directory = tempfile::tempdir()?;
         let pty = openpty(
             Some(&Winsize {
@@ -85,6 +87,7 @@ impl Picker {
         let slave = File::from(pty.slave);
         let process = Command::new(env!("CARGO_BIN_EXE_mimux"))
             .args(["ghostty", "settings"])
+            .args(arguments)
             .env("DBUS_SESSION_BUS_ADDRESS", address)
             .env("MIMUX_PORT", PORT.to_string())
             .env("MIMUX_CONFIG", directory.path().join("config.toml"))
@@ -242,7 +245,7 @@ async fn delayed_desktop_keeps_input_and_resize_live_and_serializes_changes() ->
         .await?;
 
     // Even the very first state request must not delay drawing or quitting.
-    let mut startup = Picker::start(address.trim())?;
+    let mut startup = Picker::start(address.trim(), &[])?;
     let initial = next(&mut calls).await.context("initial state")?;
     anyhow::ensure!(matches!(initial.action, Action::State));
     startup.see("Desktop").await?;
@@ -250,7 +253,7 @@ async fn delayed_desktop_keeps_input_and_resize_live_and_serializes_changes() ->
     startup.exited().await?;
     drop(initial);
 
-    let mut picker = Picker::start(address.trim())?;
+    let mut picker = Picker::start(address.trim(), &[])?;
     let initial = next(&mut calls).await.context("initial state")?;
     initial
         .reply
@@ -288,5 +291,16 @@ async fn delayed_desktop_keeps_input_and_resize_live_and_serializes_changes() ->
         .map_err(|_| anyhow::anyhow!("picker abandoned the mutation response"))?;
     picker.exited().await?;
     drop(delayed_read);
+
+    // A desktop's settings tab opens the picker on its Appearance section.
+    let mut appearance = Picker::start(address.trim(), &["--section", "appearance"])?;
+    let initial = next(&mut calls).await.context("initial state")?;
+    initial
+        .reply
+        .send(state())
+        .map_err(|_| anyhow::anyhow!("picker lost initial response"))?;
+    appearance.see("Font size").await?;
+    appearance.type_keys(b"\x03")?;
+    appearance.exited().await?;
     Ok(())
 }

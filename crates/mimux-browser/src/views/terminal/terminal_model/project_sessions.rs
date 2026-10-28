@@ -153,14 +153,12 @@ pub(in crate::views::terminal) fn remote_session_offers(
         .collect()
 }
 
-/// Resolves the managed project that owns a selectable session in the current projection.
+/// Resolves the managed project whose session grammar owns a session, whether or not it runs.
 pub(crate) fn project_for_session<'a>(
     projects: &'a [Project],
-    available: &[HostSession],
     session: &HostSession,
 ) -> Option<&'a Project> {
     find_project_session_owner(projects, session.name(), Project::mux_session_name)
-        .filter(|(_, index)| index.is_canonical() || available.contains(session))
         .map(|(project, _)| project)
 }
 
@@ -213,7 +211,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            project_for_session(&projects, &available, &session_name("mux-1"))
+            project_for_session(&projects, &session_name("mux-1"))
                 .unwrap()
                 .id()
                 .as_ref(),
@@ -308,28 +306,20 @@ mod tests {
     }
 
     #[test]
-    fn only_indexed_sessions_require_availability_when_resolving_a_project() {
+    fn sessions_resolve_to_the_project_whose_grammar_owns_them() {
         let projects = [project("MUX", "mux"), project("MXO", "mux-1")];
-        for (name, available, expected) in [
-            ("mux", false, Some("MUX")),
-            ("mux-1", false, Some("MXO")),
-            ("mux-1", true, Some("MXO")),
-            ("mux-2", false, None),
-            ("mux-2", true, Some("MUX")),
-            ("mux-1-1", true, Some("MXO")),
-            ("mux-37", true, Some("MUX")),
-            ("mux-03", true, None),
-            ("unmanaged", true, None),
+        for (name, expected) in [
+            ("mux", Some("MUX")),
+            ("mux-1", Some("MXO")),
+            ("mux-2", Some("MUX")),
+            ("mux-1-1", Some("MXO")),
+            ("mux-37", Some("MUX")),
+            ("mux-03", None),
+            ("unmanaged", None),
         ] {
             let name = session_name(name);
-            let available = if available {
-                vec![name.clone()]
-            } else {
-                Vec::new()
-            };
             assert_eq!(
-                project_for_session(&projects, &available, &name)
-                    .map(|project| project.id().as_ref()),
+                project_for_session(&projects, &name).map(|project| project.id().as_ref()),
                 expected,
                 "session {name}",
             );

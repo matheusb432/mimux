@@ -1,5 +1,5 @@
 use mimux_models::{
-    HostSession, Profile, ProjectColor, ProjectId, ProjectName, RemoteHostSessions,
+    HostSession, Profile, ProjectAppearance, ProjectId, ProjectName, RemoteHostSessions,
     terminal_catalog::{TerminalCatalog, TerminalCatalogSession},
 };
 
@@ -46,7 +46,7 @@ impl From<TerminalCatalogSession> for pb::TerminalCatalogSession {
             project_id: session.project.to_string(),
             project_name: session.project_name.to_string(),
             session: Some(pb::HostSessionName::from(&session.session)),
-            color: session.color.to_string(),
+            appearance: Some(pb::ProjectAppearance::from(&session.appearance)),
             live: session.live,
             in_profile: session.in_profile,
             host_offer: session.host_offer,
@@ -68,8 +68,11 @@ impl TryFrom<pb::TerminalCatalogSession> for TerminalCatalogSession {
                     .session
                     .ok_or(DecodeModelError::MissingField("session"))?,
             )?,
-            color: ProjectColor::try_from(session.color)
-                .map_err(|_| DecodeModelError::InvalidField("color"))?,
+            appearance: ProjectAppearance::try_from(
+                session
+                    .appearance
+                    .ok_or(DecodeModelError::MissingField("appearance"))?,
+            )?,
             live: session.live,
             in_profile: session.in_profile,
             host_offer: session.host_offer,
@@ -91,7 +94,7 @@ mod tests {
                 RemoteHost::try_new("notebook".to_owned()).unwrap(),
                 SessionName::try_new("mimux-2".to_owned()).unwrap(),
             ),
-            color: ProjectColor::default(),
+            appearance: ProjectAppearance::default(),
             live: false,
             in_profile: true,
             host_offer: true,
@@ -113,6 +116,13 @@ mod tests {
             }),
             Err(DecodeModelError::MissingField("session"))
         );
+        assert_eq!(
+            TerminalCatalogSession::try_from(pb::TerminalCatalogSession {
+                appearance: None,
+                ..encoded.clone()
+            }),
+            Err(DecodeModelError::MissingField("appearance"))
+        );
         for invalid in [
             pb::TerminalCatalogSession {
                 project_id: String::new(),
@@ -123,7 +133,10 @@ mod tests {
                 ..encoded.clone()
             },
             pb::TerminalCatalogSession {
-                color: "orange".to_owned(),
+                appearance: Some(pb::ProjectAppearance {
+                    icon: "Not An Icon".to_owned(),
+                    ..pb::ProjectAppearance::from(&ProjectAppearance::default())
+                }),
                 ..encoded.clone()
             },
             pb::TerminalCatalogSession {

@@ -1,6 +1,6 @@
 # mimux-gui
 
-`mimux-gui` is the native Linux terminal that replaces the [Ghostty desktop](ghostty.md); the [specification](planning/specs/MUX-0268-mimux-gui.md) describes its scope.
+`mimux-gui` is Mimux's native Linux terminal; the [specification](planning/specs/MUX-0268-mimux-gui.md) describes its scope.
 On Linux, `just update` installs it beside the CLI.
 
 ## Launch
@@ -15,6 +15,9 @@ Launching requires a running local server, as `mimux up` starts it, using the tm
 The window connects with the host credential beside the server's database, as CLI commands do.
 When the credential is missing, no server answers on the port, the server rejects the credential, the server does not use tmux, it has no profile, or `--profile` names no profile, the launch prints the reason and exits with a failure status before opening a window.
 [Local server discovery](../crates/mimux-client/src/local_server.rs) owns the configuration, database, and port selection shared with the CLI.
+
+Before GTK starts, the window keeps GDK from choosing OpenGL ES, which the terminal's OpenGL context cannot share, as Ghostty does; [GDK's environment](../crates/mimux-gui/src/gdk_environment.rs) owns the variable it extends.
+A terminal without an OpenGL context or a working renderer shows the error in its place, and the [log](#logs-settings-and-launcher-entries) records it.
 
 `--port` selects another local server, with the CLI's precedence: the flag, `MIMUX_PORT`, `server.port` in Mimux's configuration, then the default.
 Each port has one window.
@@ -32,13 +35,19 @@ The window shows the selected profile's saved tabs, the same tabs the phone and 
 It opens on the session palette and shows the first saved tab once the tabs are restored; with no saved tab, the palette stays.
 
 The window remembers its profile; its first launch uses the server's active profile.
-The header's profile menu switches profiles, as `--profile` does, and its Edit projects item opens the palette's project editor.
+The header's profile selector, after the MUX-0303 detailed list pick in the [specification](planning/specs/MUX-0268-mimux-gui.md#design), lists each profile with its projects' colors and its project and open tab counts, and marks the profile in use with a check and In use.
+Up and Down choose a profile, Enter or a click uses it, as `--profile` does, and Esc closes the selector; Edit projects… opens the palette's project editor.
+The selector counts the open tabs of the other profiles each time it opens, so their counts appear a moment later; [its rows](../crates/mimux-gui/src/window_shell/profile_selector.rs) own what it lists.
+The terminal keeps the keyboard after the profile selector closes and after a tab's close button.
 Sessions in both profiles keep their tabs and terminals; only sessions entering or leaving the profile open or close tabs.
 
 Each tab names its session and, depending on the shared tab title setting, the title of the program it shows; the PWA's System settings and `mimux settings terminal-tab-title` change that setting.
+A project's tabs follow the tab title in its PWA appearance settings, as the PWA's tabs do: the project's icon in its color before the session's or the project's name, either name alone, or the icon alone.
 Neighboring tabs of one project share an underline in the project's color.
-A tab on another host carries a badge with the host's name, dimmed while the host does not answer.
+A tab on another host ends with the host's monogram: a small rounded square holding its initial, or two letters when another configured host or this machine shares the initial, tinted by the host's place in the configuration, as [host monograms](../crates/mimux-gui/src/window_shell/host_monogram.rs) decide; it turns into a dashed gray outline while the host does not answer, and the tab's tooltip names the host.
 A dot marks a tab whose program rang the bell or asked for attention since it was last shown.
+Tabs share the row's width equally; a narrow tab first drops its program title, then its host monogram, and only then fades out the end of its name, while its attention dot, its project icon, and, on the shown tab, the close button keep their room, as [the tab fit](../crates/mimux-gui/src/tab_row/tab_fit.rs) decides.
+Only the shown tab has a close button, and the row scrolls once tabs would get less room than the shown tab's close button and attention dot need.
 Click a tab, or press a tab [keybinding](#keybindings), such as Ctrl+Page Up and Ctrl+Page Down or Alt+1 through Alt+9, to switch tabs.
 The shown tab draws its terminal as Ghostty 1.3.1 draws a surface: a blinking cursor blinks while the window is active, and an inactive window shows the cursor hollow.
 
@@ -46,17 +55,17 @@ The shown tab draws its terminal as Ghostty 1.3.1 draws a surface: a blinking cu
 
 The new-tab buttons and the `new_tab` and `toggle_command_palette` [keybindings](#keybindings), Ctrl+Shift+T and Ctrl+Shift+P by default, open the palette over the shown terminal, which dims behind it and keeps its size.
 The palette takes the keyboard while it shows; the terminal takes it back once the palette closes.
-Type part of a session's, project's, or host's name; an exact session name is selected first, then prefixes, other matches in the name, project names, host names, and scattered letters, as in the [Ghostty picker](ghostty.md#profiles-sessions-and-settings), whose [search ranking](../crates/mimux-models/src/terminal_catalog/search.rs) the palette shares.
-Sessions lists sessions with a tab or a running multiplexer session; Start new lists sessions Enter would start, such as a project's lowest free numbered session.
-Each row names its host, this machine by its host name, and what Enter does: Switch to tab, Reattach a stopped tab, Attach a running session, Start session, or Start on another host.
-Each project offers a session on one configured host; Left and Right, or the chip's arrows, move the offer between hosts, and the window remembers the choice for the project.
+Type part of a session's, project's, or host's name; an exact session name is selected first, then prefixes, other matches in the name, project names, host names, and scattered letters, as [the search ranking](../crates/mimux-models/src/terminal_catalog/search.rs) orders them.
+Sessions lists sessions with a tab or a running multiplexer session; Start new lists sessions Enter would start, such as a project's lowest numbered session that neither runs nor has a tab.
+Each row shows its project's icon in the project's color, as the PWA's picker does, with a question mark for an icon the catalog lacks; then its host's monogram and name, this machine's in gray under its host name, and what Enter does: Switch to tab, Reattach a stopped tab, Attach a running session, Start session, or Start on another host.
+Each project offers a session on one configured host; Left and Right, or the arrows around its host, move the offer between hosts, and the window remembers the choice for the project.
 An offer on a host that stopped answering reads Offline, and Enter shows the SSH error instead of starting it.
 Active projects outside the profile follow its members, dimmed and marked outside this profile; Enter adds the project to the profile and opens the session.
 Ctrl+Delete or Ctrl+K asks inline before killing a running session, on this machine or through its host's Mimux; Enter or Kill session confirms and Esc keeps it.
 Delete, or the row's close button, closes the session's tab and keeps the session.
 Esc closes the confirmation, then clears the search, then closes the palette, which stays while no session tab can take its place.
 A click runs a row's Enter action, and a click outside the palette acts as Esc.
-F5 asks the server for fresh host listings.
+F5 asks the server for fresh host listings and says so; rows change as hosts answer.
 Changes run one at a time; searching and moving stay available meanwhile.
 
 Tab switches to Profiles, where Enter uses the highlighted profile and returns to its sessions.
@@ -66,14 +75,18 @@ A save fails when another client changed the members since the editor read them;
 Esc clears the filter, then leaves the editor and discards unsaved changes.
 [The palette keys](../crates/mimux-gui/src/palette_keys.rs) are fixed, since Ghostty has no keybinding actions for them; window keybindings, such as switching tabs, still act while the palette shows.
 
+Upload files…, beside Settings and Appearance, hides the palette and asks for files in a dialog for the tab behind it, which receives them as [dropped files](#uploading-files) do; its row says where they go, or why that tab takes none.
+Settings opens the session window's [Settings tab](#settings), and Appearance shows or hides the [Appearance panel](#appearance-panel).
+
 ## Input
 
-The shown tab takes the keyboard, the mouse, and the clipboard as a Ghostty 1.3.1 surface does, with the configured `copy-on-select`, `click-repeat-interval`, `mouse-scroll-multiplier`, and `clipboard-paste-protection` and Ghostty's defaults for the input settings the window does not read; [terminal input](../crates/mimux-gui/src/tab_terminal/user_input.rs) lists them.
+The shown tab takes the keyboard, the mouse, and the clipboard as a Ghostty 1.3.1 surface does, with the configured `copy-on-select`, `click-repeat-interval`, `mouse-scroll-multiplier`, `clipboard-paste-protection`, and `mouse-shift-capture` and Ghostty's defaults for the input settings the window does not read; [terminal input](../crates/mimux-gui/src/tab_terminal/user_input.rs) lists them.
 Keys reach the program in the encoding it asked for: legacy sequences, xterm's modifyOtherKeys form for keys such as Shift+Enter, or the kitty keyboard protocol.
 Every key passes through the GTK input method first, so dead keys, compose sequences, Ctrl+Shift+U code points, and input method editors work; text being composed shows underlined at the cursor in place of the cursor.
-Typing clears the selection and returns the view to the bottom.
+Typing clears the selection and returns the view to the bottom, and output that rewrites the selected text, as `clear` does, drops the selection.
 
-When the program tracks the mouse, as tmux with `mouse on` does, clicks, drags, and the wheel go to the program; holding Shift selects text over it instead.
+When the program tracks the mouse, as tmux with `mouse on` does, clicks, drags, and the wheel go to the program; holding Shift selects text over it instead, unless `mouse-shift-capture` sends Shift-modified clicks to the program.
+As in Ghostty, `false` and `true` choose for programs that do not ask through XTSHIFTESCAPE, and `never` and `always` ignore what they ask.
 Otherwise a drag selects cells, a double click selects a word, a triple click selects a line, or the command's output with Ctrl or Super held, and holding Ctrl or Super with Alt drags a rectangle.
 Dragging past the top or bottom edge scrolls the selection along.
 A finished selection is copied as `copy-on-select` asks, to the primary selection by default, which a middle click pastes, and Shift+click extends it.
@@ -96,12 +109,64 @@ A key no binding claims reaches the program, so tmux receives every key Ghostty 
 - `copy_to_clipboard` copies the selection as plain text in every format and performs only with a selection, so the default Ctrl+Shift+C, or a `performable:ctrl+c` binding, sends its key otherwise; `paste_from_clipboard` and `paste_from_selection` paste when the clipboard holds text.
 - `increase_font_size`, `decrease_font_size`, `reset_font_size`, and `set_font_size` resize the font of every tab in the window.
 - `reload_config`, Ctrl+Shift+Comma by default, reloads the [configuration](#configuration).
+- `open_config`, Ctrl+Comma by default, opens the [Settings tab](#settings), or selects it when open; the quake window, which has none, toggles its [Appearance panel](#appearance-panel) instead.
 - `text:`, `csi:`, and `esc:` write their bytes through the [shared input encoder](../crates/mimux-wire/src/terminal/input.rs); `select_all`, `scroll_to_top`, `scroll_to_bottom`, `scroll_page_up`, `scroll_page_down`, `scroll_page_lines`, `reset`, and `ignore` act on the shown terminal.
 - The key table actions and `end_key_sequence` work as in Ghostty, with one key sequence and key table stack per window: a reload clears both, and switching tabs ends a sequence, sending its keys to the tab they were typed in.
 - `toggle_fullscreen` and `toggle_maximize` change the window, and `close_window` and `quit` close it.
+- `toggle_tab_overview`, which Ghostty binds to no key by default, opens and closes the [Agents panel](#agents-panel); the quake window ignores it.
 
 Other Ghostty actions, such as splits, search, and the inspector, do nothing, and unlike Ghostty a binding made only of them leaves its key to the program as if unbound, so those keys reach tmux.
 The log lists the configured ones once on a single line, and notes that `global:` bindings act only while the window has focus.
+
+Plain Enter over a [stopped or disconnected tab's card](#closing-tabs-and-the-window) runs the card's action before the input method and keybindings see it.
+
+## Recent files
+
+The header's files button, left of Agents, counts files mentioned in the shown session's output and opens Recent files in the shared right-side panel slot, after the editor picks in the [specification](planning/specs/MUX-0268-mimux-gui.md#design).
+The list shows the session's files newest first, with their names and folders; Up and Down choose one and Enter or a click opens it.
+It follows the shown tab's snapshot as output adds files and keeps the last snapshot while that terminal reconnects.
+Only sessions on this machine supply recent files, and the quake offers no quick-read.
+
+Opening a file replaces the list with a read-only viewer: highlighted text, rendered Markdown or its source, and images, with Open in app and Copy path.
+The editor-style tab names the file; the row below shows its path, kind, and byte length.
+Markdown's web links open externally, document anchors scroll within the preview, and relative file links open in the same viewer, following the [shared link rules](agents/files.md#html-and-markdown-previews).
+Unavailable files show their read error, and files without a preview still offer their application and path.
+Back or Esc returns to the list; Esc in the list or its close button closes the panel and returns the keyboard to the terminal.
+Changing tabs returns the panel to that tab's list; selecting another file or closing the panel cancels the previous read.
+
+## Uploading files
+
+Drop files from another application on the shown terminal, in the session window or the quake window, or choose them with the palette's Upload files…; the session the tab shows decides where they go:
+
+- A session in a project uploads them one at a time into the project's current upload folder on the session's own machine, through that host's Mimux for a session on another host, as [the Files guide](agents/files.md#browsing-and-uploads) describes, then pastes their stored paths into that tab.
+- A session on this machine outside every project receives the files' own paths at once, without uploading.
+- A session on another host outside every project refuses them, since that host has no folder for them.
+
+Paths are pasted shell-escaped and separated by spaces, without a line break, as [any paste](#input), so a path with a line break asks for confirmation first; the terminal that receives them takes the keyboard back when it shows, unless the palette, the quake's session list, or another control holds it.
+They reach the tab the files landed on even when another tab shows by the time the upload finishes; a failed file is left out and named in the status.
+Only an attached terminal takes them, since a reconnecting one drops input: when the tab closed, stopped, or is reconnecting by then, the status names why and its tooltip lists the stored paths.
+Folders, files beyond the upload limit, a stopped tab, too many files at once, and a second upload while one runs are refused, and so are files whose own paths a reconnecting terminal would receive.
+
+While files hover over the terminal, after the Upload feedback pick in the [specification](planning/specs/MUX-0268-mimux-gui.md#design), the terminal dims under a card in the palette's look that counts the files and names the project, its machine, and on this machine the folder they land in; on another host it names only the project and host, since that host resolves its own copy of the project's upload setting; a refused drop turns the card red with the reason.
+An upload's progress and then its result show at the tab row's end, before the new-tab button, where the quake also names failed requests, and fade after a few seconds; the tooltip lists each failure.
+[Uploads](../crates/mimux-gui/src/window_shell/uploads.rs) own the decisions and texts, and [the desktop's uploads](../crates/mimux-gui/src/desktop/uploads.rs) read the destination and send the files.
+
+## Agents panel
+
+The header's Agents button, at its right end, opens a panel beside the terminal, after the agents panel pick in the [specification](planning/specs/MUX-0268-mimux-gui.md#design), listing every Claude Code agent the server reports on this machine and on each configured host; [the agent status specification](planning/specs/MUX-0290-agent-status.md) describes how agents report.
+The button counts the agents that need you, and the `toggle_tab_overview` [keybinding](#keybindings) also opens and closes the panel.
+The window remembers whether the panel is open; the quake window has none.
+Drag the divider at the panel's left edge to resize it. Closing the panel restores the terminal's full width; reopening keeps the panel's width, and resizing the window gives the terminal the extra room.
+
+Agents that need you come first, as cards: one waiting on a permission shows the pending call with Allow once and Deny, one asking a single-select question offers its options, and a failed turn shows Claude's error with Retry turn; other questions and requests read Open to answer.
+Working agents follow, longest running first, with their latest step, then done agents, most recent first.
+Every card and row names its session and machine, how long its turn has run or how long it has waited, its context use, and its first linked pwf task.
+An answer names the state it answers, so a card whose agent moved on reports that instead of typing into the dialog; an answer's failure shows on its card for a few seconds.
+Clicking a row, or a card's Open, shows the session's tab and gives it the keyboard, opening the session as the palette does when the tab is missing or stopped and adding its project to the profile when needed; a session outside every project says it cannot open there.
+A question's options stack, so long options wrap within the panel.
+Clicking a task shows its status and body from this machine's pwf, and Open file opens the task file in its default application.
+A host whose agents cannot be observed is listed with the reason.
+[The panel model](../crates/mimux-gui/src/window_shell/agents.rs) owns the grouping, answers, and labels, and [the panel](../crates/mimux-gui/src/agents_panel.rs) draws it.
 
 ## Closing tabs and the window
 
@@ -109,9 +174,26 @@ Closing a tab, with its close button, a middle click, or the `close_tab` keybind
 While the window is reconnecting to the server, the saved tab stays and its tab returns once the window reconnects.
 When a tab's session exits or detaches, the tab stays, shows why it stopped, and offers Reopen, which attaches the session again or starts it in its project when it is missing; its saved tab stays.
 A tab whose connection drops shows that it is disconnected and reattaches on its own; Retry now reattaches at once.
+While the terminal under such a card has the keyboard, Enter runs Reopen or Retry now instead of reaching the terminal; holding Enter runs it once and types nothing until released, Enter with Ctrl, Shift, Alt, or Super keeps its keybindings, and a card that shows the tab connecting offers nothing to run.
+
+When the window loses its server, the header reads Server unreachable beside an amber dot, and a panel over the terminal, after the MUX-0303 status panel pick, replaces the tabs' cards: it counts down to the next attempt, names the machines whose sessions keep running, and shows the error behind Details.
+The window tries again after a growing delay, which [the server follower](../crates/mimux-gui/src/desktop/server_updates.rs) bounds, and reattaches every tab once the server answers.
+Retry now tries at once; Start server starts the registered Mimux service, as `mimux up` does, then tries at once, or says why it could not, such as a service `mimux setup` never registered.
+A host that stops answering while the server does is not a lost server: its tabs show their own cards.
+The [quake window](#quake-window) shows the same panel.
 
 Closing the window, `mimux-gui stop`, or losing the server keeps every saved tab and session.
 The window closes once its terminals have detached, or after a few seconds.
+
+## Motion
+
+The session palette, the quake's session list, the profile selector, an agent task's popover, and the cards over the terminal, such as a tab's stopped or disconnected card, the drop card, the lost-server panel, the upload status, and the palette's notices and kill confirmation, fade in while rising into place and fade out while sinking back, closing quicker than they open; the scrim behind a card fades with it.
+A kill confirmation fades out over the row that returns in its place.
+Popovers close at once, since GTK and the compositor dismiss a popup, as on a click outside it, by removing its surface.
+A side panel opening the empty slot slides in from the right while it fades in, and the last one closing slides back out before the terminal takes its room back, so the terminal and its session's window resize once each way; a panel replacing another crossfades with it.
+The keyboard moves as soon as a surface opens or starts to close, a closing surface takes no clicks, and reopening one while it closes turns it back.
+GNOME's reduce animations setting, which GTK reads as `gtk-enable-animations`, shows and hides every surface at once.
+[Motion](../crates/mimux-gui/src/motion.rs) owns the timings and the styles that draw them.
 
 ## Quake window
 
@@ -125,19 +207,18 @@ At launch it restores those still running and, when none is left, starts a scrat
 Its sessions are grouped by machine: this machine's first, then each configured host's in configuration order.
 A session leaves the quake when the user closes it or its terminal stops, whether its program exited or its client detached; a session that still runs can be attached again.
 
-The terminal runs to the window's edges, without a title bar, frame, or shadow.
-A chip in the top right corner names the shown session's project, session, and machine as a breadcrumb, then its position among the quake's sessions, such as `1 of 3`; an amber dot marks another session that asks for attention, and the chip names a lost server connection or a failed request.
-The agent pill the picks place in the chip stays hidden until sessions report agent state ([MUX-0292](planning/plans/MUX-0268.plan.md#after-01)).
+The terminal runs to the window's top and side edges, without a title bar, frame, or shadow, above a tab row along the bottom edge, after the bottom tabs pick in the [specification](planning/specs/MUX-0268-mimux-gui.md#design).
+The row is the session window's [tab row](#sessions-and-profiles) holding the quake's sessions in order: tabs show project icons, name their sessions and program titles, share project underlines, end with a remote host's monogram, and mark attention with a dot; a click shows a tab, and the shown tab's close button or a middle click closes it in the quake and keeps it running.
+A failed request or a lost server connection is named before the row's new-tab button.
 
-Hovering the chip opens the session list in its place, and moving the pointer away closes it, while the terminal keeps the keyboard.
-The `new_tab` [keybinding](#keybindings), Ctrl+Shift+T by default, opens the list for the keyboard, and `toggle_command_palette`, Ctrl+Shift+P, opens or closes it.
-The list holds the quake's sessions by machine, numbered for the digit keys; the `quake` sessions running on any machine that the quake does not show, which Enter attaches; a new session on this machine and on each configured host, where a host that does not answer shows why; and Attach a running session, which opens the [session palette](#session-palette) over the quake.
+The new-tab button and `toggle_command_palette` [keybinding](#keybindings), Ctrl+Shift+P by default, open and close the session list over the terminal's bottom right corner, and `new_tab`, Ctrl+Shift+T, opens it; the list takes the keyboard while it shows, and clicking a tab closes it.
+The list holds the quake's sessions by machine, with their projects' icons and numbered for the digit keys; the `quake` sessions running on any machine that the quake does not show, which Enter attaches; a new session on this machine and on each configured host, where a host that does not answer shows why; and Attach a running session, which opens the [session palette](#session-palette) over the quake.
 That palette lists every active project's sessions alike, and opening one adds it to the quake without saving a profile tab or changing the profile; its Profiles page chooses which profile's projects come first, starting from the one the session window remembers.
 In the list, Up and Down or `k` and `j` move, Enter runs the row, 1 through 9 show a session, Delete closes the selected session and keeps it running, and Esc closes the list; window keybindings such as `goto_tab`, `next_tab`, and `close_tab` act on the quake's sessions.
 While the quake holds no session, the list stays open.
 [The quake task](../crates/mimux-gui/src/quake.rs), [its list](../crates/mimux-gui/src/quake/list.rs), and [its keys](../crates/mimux-gui/src/quake_keys.rs) own these rules.
 
-The extension's shortcut hides a quake that has focus, and the application cannot see that key, so pressing the shortcut again while holding its modifier hides the quake instead of opening the session list as the pick describes; hover the chip or use the keybindings above.
+The extension's shortcut hides a quake that has focus, and the application cannot see that key, so pressing the shortcut again while holding its modifier hides the quake instead of opening the session list; use the new-tab button or the keybindings above.
 
 ### Pointing quake-terminal at the quake
 
@@ -151,7 +232,7 @@ Do this on each box after `just update` installed a `mimux-gui` with the quake r
      set org.gnome.shell.extensions.quake-terminal terminal-id 'io.github.mimux.Gui.Quake.p<port>.desktop'
    ```
 
-3. Keep the right-edge placement, `horizontal-alignment` 2 with `horizontal-size` and `vertical-size` as before, and leave `launch-args-map` without an entry for the quake's id, since its entry already starts the quake.
+3. Keep the right-edge placement, `horizontal-alignment` 1, which the extension calls Right, with `horizontal-size` and `vertical-size` as before, and leave `launch-args-map` without an entry for the quake's id, since its entry already starts the quake.
 4. Close a quake window the extension still tracks, such as a system Ghostty quake, so its next toggle launches the new entry.
 
 ## Configuration
@@ -164,16 +245,115 @@ The log warns, with file and line, about keys Ghostty 1.3.1 does not know, inval
 
 The window reloads the configuration once its files stop changing for a moment, and on the `reload_config` keybinding.
 It watches every file it read or looked for, including missing default files, optional includes, theme files, and custom shaders, so creating or editing any of them reloads.
-A reload applies fonts, colors, the palette, padding, the cursor, background opacity, custom shaders, keybindings, and input settings to every tab and to tabs opened later, as Ghostty's reload does: programs keep colors they set themselves, a font size a keybinding chose stays, and a key sequence or key table in progress ends.
+A reload applies fonts, colors, the palette, padding, the cursor, background opacity, custom shaders, keybindings, input settings, and the image storage limit to every tab and to tabs opened later, as Ghostty's reload does: programs keep colors they set themselves, a font size a keybinding chose stays, and a key sequence or key table in progress ends.
 A reload whose font does not load keeps the previous configuration.
 [Configuration reloading](../crates/mimux-gui/src/config_reload.rs) owns the watching.
 
 Fonts and padding follow Ghostty 1.3.1's GTK scaling: the display's scale factor times the desktop's text scaling sets the resolution, so each surface measures its font at its own scale.
 Without `font-family`, an installed JetBrains Mono, the face Ghostty builds in, renders text, and fontconfig's monospace family stands in when it is missing.
+As in Ghostty, `font-style` and its `-bold`, `-italic`, and `-bold-italic` forms pick a named style of the configured families, or with `false` draw that style in the regular faces, and `freetype-load-flags` sets FreeType's hinting.
 Nerd Font icons and emoji come from the Symbols Nerd Font, Noto Color Emoji, and Noto Emoji fonts built into the window, as in Ghostty, so they need no installed fonts; [their provenance](../crates/mimux-terminal-renderer/fonts/PROVENANCE) records sources and licenses.
 Box-drawing, block, braille, Powerline, and legacy computing characters, underlines, and cursors are drawn to fit the cell rather than taken from a font, as Ghostty draws them.
 Every tab starts with the configured colors, palette, and cursor; programs may override them, and resetting the terminal restores them.
+Programs show images through the kitty graphics protocol, as `kitten icat` and yazi do, including Unicode placeholder images that scroll with tmux's grid, and animated images play.
+Images arrive only inline: a session runs on the server or another host, so the window refuses file, temporary-file, and shared-memory transmissions, whose paths name files on that machine.
+Each image draws beneath the cell backgrounds, between them and the text, or above the text by its z-index, as in Ghostty 1.4.0, whose layout the pinned engine computes.
+`image-storage-limit` caps the image bytes each screen keeps, and a tab holds GPU textures only for the images its last drawn frame showed, until it closes.
 With `background-opacity` below 1, the window drops its own background, as Ghostty's windows do, so a compositor shows the desktop through the terminal and the empty page.
+
+### Settings
+
+The session window's Settings tab runs the [settings picker](#settings-picker), `mimux ghostty settings --section appearance`, on a pseudo-terminal, with the window's port and Mimux configuration.
+Ctrl+Comma, Ghostty's `open_config` binding, or the palette's Settings command opens it after the session tabs, or selects it when open; it is never saved, and the desktop's tab changes leave it alone.
+Quitting the picker closes the tab, and closing the tab ends the picker; a picker that fails to start or exits with an error leaves the tab stopped, with its output and Reopen.
+[The settings program](../crates/mimux-gui/src/window_shell/settings_program.rs) finds `mimux` beside `mimux-gui`, then on `PATH`.
+
+### Settings picker
+
+`mimux ghostty settings` opens the picker in any terminal; `--section profiles` or `--section appearance` opens it on that section.
+It reaches the session window through [the settings bus](../crates/mimux-gui/src/desktop_bus.rs), which the window serves on the session bus unless another process already owns its name, and changes server-owned resources, such as profile membership, through the server as the PWA does.
+When mimux-gui is not running, the picker offers to open it and connects once the window answers, including a window started elsewhere; [the launcher](../crates/mimux-cli/src/ghostty/gui.rs) finds `mimux-gui` beside `mimux`, then on `PATH`.
+Search, navigation, and resizing remain available while a request is pending.
+Changes run one at a time; quitting waits for a change already being applied.
+
+The picker opens on Sessions with its search focused.
+Each project lists its main session, its numbered sessions that run or have a tab, such as `mimux-4`, and the lowest number neither uses, which Enter starts.
+Type part of a session's name, or of its project's name, and press Enter to open the highlighted result; an exact name always ranks first, as the [shared search](../crates/mimux-models/src/terminal_catalog/search.rs) ranks it for the palette too.
+The highlighted row shows what Enter does: switch to an open tab, attach a running session, or start one that is not running.
+Active projects outside the window's profile follow its members, dimmed and marked `outside profile`; Enter adds their project to the profile and opens the chosen session.
+Ctrl+K kills the highlighted running session after a confirmation; Delete closes its tab and keeps the session.
+Esc closes the confirmation, then clears the search, then quits.
+
+In Sessions, typed characters and Backspace edit the search, so only keys with Ctrl or Alt, arrows, and other named keys run commands there.
+Moving up from the first row selects the tab row, where Left and Right switch between Sessions, Profiles, and Appearance and Down returns to the section.
+Tab and Shift+Tab switch sections anywhere; in Profiles and Appearance, 1, 2, and 3 do too.
+Footer actions respond to clicks, a click on the selected row performs its Enter action, the row's ✕ closes a tab, and the mouse wheel moves the selection.
+
+In Profiles, Space activates the highlighted profile and returns to its sessions.
+Enter, P, Right, or a click on `projects ›` opens the highlighted profile's projects: its members in order, then the active projects outside it, filtered by name, ID, or path.
+Enter or the row's + and ✕ adds or removes the highlighted project, and Shift+Up and Shift+Down reorder it.
+Ctrl+S saves the membership for every client, as the PWA's project manager does, and the window's sessions follow.
+Esc clears the filter, then closes the editor and discards unsaved changes.
+A save fails when another client changed the profile's projects after the editor read them; saving again replaces that change.
+
+Appearance holds font, size, theme, padding, opacity, a shader stack, shader animation, and the tab title.
+Each value comes from the Ghostty configuration until you change it.
+Arrow keys or the row's ◀ and ▶ preview changes after a short debounce; Backspace or a click on `custom ↺` returns a value to the Ghostty configuration.
+Ctrl+S saves; R reverts.
+Closing the picker reverts unsaved changes, and an interrupted picker's preview expires.
+Tab title applies immediately and has no draft: it is the server's shared tab title setting.
+
+Enter or an arrow on Shaders opens the stack editor.
+Left and Right move between roles, Up and Down browse the role's shaders, and Space selects one.
+Trail, landscape, typing, and cursor roles hold one shader each and preview the highlighted shader live; overlays compose and apply once selected.
+A cursor preview moves the terminal cursor so cursor shaders have motion to draw.
+The selected stack joins the appearance draft and previews with it; Enter and Esc return to Appearance and keep the selected stack.
+
+The `[ghostty.settings.keys]` table in Mimux's `config.toml` rebinds picker keys.
+Each entry names a picker command and replaces its default keys with one key or a list, such as `save = ["ctrl+s", "f2"]`; an empty list unbinds the command.
+[The keymap](../crates/mimux-cli/src/ghostty/ui/keymap.rs) owns command names, default keys, and key syntax.
+The picker refuses to start when one key reaches two commands on the same screen.
+Ctrl+C always quits.
+
+### Appearance panel
+
+The palette's Appearance command shows or hides the Appearance panel beside the live terminal in the main or quake window; in the quake window, Ctrl+Comma toggles it too.
+The main window shares one right-side panel slot with Agents; opening another panel replaces the shown one and keeps the divider's width.
+Closing the slot restores the terminal's full width.
+
+[The grouped editor](../crates/mimux-gui/src/appearance_panel_widget.rs) has Text, Colors, Window, Effects, and Tabs groups.
+Font and Theme expand into searchable full lists, themes carry color swatches, and the shader stack lists shaders in execution order with their catalog role and a remove action.
+Add shader offers the shared catalog; choosing an exclusive role replaces that role's shader.
+A `custom ↺` chip returns a field to the user's Ghostty value, and an amber bar marks an unsaved row.
+
+Font, size, theme, padding, opacity, shader stack, and animation form one draft, previewed after a short debounce.
+Save or Ctrl+S keeps all draft values; Revert drops them.
+Esc collapses an expanded list, then closes the panel.
+Closing or replacing the panel reverts its draft and returns the keyboard to the terminal or the open session palette.
+Expanding Font or Theme focuses its search once; later preview and choice-list updates preserve focus the user moved elsewhere.
+Tab reaches the native controls, which keep their ordinary keys; Ctrl+S and Esc remain panel shortcuts.
+Errors appear in the panel.
+Tab title mode applies immediately through the server's shared setting.
+
+### Saved appearance
+
+Saved choices stay in `desktop.json` beside the window's log under `gui/<port>/`, with the current saved or previewed choices generated into `appearance.ghostty`.
+The window loads it after the user's Ghostty configuration, so a choice replaces even a list such as `custom-shader`; the user's Ghostty files remain untouched.
+Inherited values come from that configuration without the overlay.
+
+[Shared appearance transactions](../crates/mimux-gui/src/desktop/appearance/shared.rs) serialize the main window, the quake, and the settings bus through the port's lock.
+Each transaction reads the latest saved values and preview owner; profile saves preserve appearance and appearance saves preserve the selected profile.
+The quake edits these values even when the main window is absent.
+Peer windows follow the same preview, and startup preserves a live peer's preview.
+One editor previews at a time: a panel or picker waits until the other saves or reverts.
+A window closing reverts previews it owns, and a preview whose process ended, detected by its process identity, no longer applies; a picker's preview also expires once the picker stops renewing it.
+
+[The appearance editor](../crates/mimux-gui/src/desktop/appearance.rs) runs these transactions in-process, and [the desktop task](../crates/mimux-gui/src/desktop.rs) runs them for the settings bus. [The panel's choice lists](../crates/mimux-gui/src/appearance_choices.rs) include the configuration's theme directories with swatches, monospace fontconfig families, and the shader catalog the picker offers too.
+
+Shader files come from Ghostty's shader directory, `$XDG_CONFIG_HOME/ghostty/shaders`, which the window only reads.
+Set `ghostty.shader_catalog` in Mimux's `config.toml` to a catalog that assigns each file a role and description; a relative path resolves beside the configuration file.
+Without a catalog, every shader is an overlay.
+[The catalog reader](../crates/mimux-client/src/local_server/shader_catalog.rs) owns the format, the shader directory scan, and their bounds, and [the catalog model](../crates/mimux-models/src/ghostty/shader_catalog.rs) owns roles and selection rules.
 
 ### Custom shaders
 
@@ -183,26 +363,24 @@ When a file is missing without a `?` prefix, unreadable, or rejected by the comp
 A shader that reads `iTime`, `iTimeDelta`, or `iFrame` animates: the window draws a frame on every tick of its display's frame clock while `custom-shader-animation` allows it, which `true` does while the terminal has focus and `always` does at all times.
 Other shaders, and every shader under `false`, draw only when the terminal changes.
 As in Ghostty 1.3.1, `iSelectionForegroundColor` holds the selection background and `iSelectionBackgroundColor` the selection foreground.
+While a shader preview asks the window for cursor motion, the cursor uniforms (`iCurrentCursor`, `iPreviousCursor`, their colors, and `iTimeCursorChange`) follow a cursor that hops between cells near the drawn one at a steady interval, typing a few cells and then jumping, so cursor and trail shaders have motion to draw; the window draws each hop and animates as if focused, and the session's cursor, input, and program stay untouched.
+Ending the motion returns the uniforms to the drawn cursor.
+[Cursor motion](../crates/mimux-terminal-renderer/src/shadertoy/cursor_motion.rs) owns the hops.
 [Shader loading](../crates/mimux-gui/src/custom_shaders.rs) and [the renderer's translation](../crates/mimux-terminal-renderer/src/shadertoy.rs) own these rules.
 
 ## Logs, settings, and launcher entries
 
 After startup, the window writes its output, including GTK diagnostics, to `gui/<port>/main.log` beside the Mimux configuration, and the quake window to `gui/<port>/quake.log`.
-The window remembers its profile in `gui/<port>/desktop.json` there, and the quake its sessions and profile in `gui/<port>/quake.json`.
+The window remembers its profile in `gui/<port>/desktop.json` there, whether its Agents panel is open in `gui/<port>/window.json`, and the quake its sessions and profile in `gui/<port>/quake.json`.
 Each launch keeps the previous launch's log as `main.log.1` or `quake.log.1`.
 
 The first launch registers the window with the application launcher under `$XDG_DATA_HOME/applications`, using the window's application id as the entry name, so GNOME Shell shows the Mimux logo and tracks the window as one pinnable app.
 The session window also registers the quake's entry, which stays out of application menus, so the quake extension can launch the quake before it ever ran.
 The entry runs the launching executable with the same Mimux configuration and port.
 A changed entry is rewritten only after the window closes: GNOME Shell keeps an open window bound to the entry it loaded, and a rewrite would separate the window from its pinned launcher.
-[Window roles](../crates/mimux-gui/src/window_role.rs) own the application ids, entry names, and log names; [entry encoding](../crates/mimux-wire/src/desktop_entry.rs) is shared with the Ghostty desktop.
+[Window roles](../crates/mimux-gui/src/window_role.rs) own the application ids, entry names, and log names; [entry encoding](../crates/mimux-wire/src/desktop_entry.rs) owns the entry format.
 
 ## Verification
 
-`just gui launch` checks launching, startup errors, logging of an invented Ghostty configuration, raising with an activation token, status and stop, log rotation, launcher entries, the startup palette, the tab row restored from saved tabs that the CLI seeds, the shown tab's text in the configured colors, an invented custom shader animating the surface, the palette opened with Ctrl+Shift+T over the dimmed terminal and switching tabs from a typed search, tab keybindings, an edit of the configuration reloading its background and keybindings, and then the quake window beside the session window: its entry, application id, scratch sessions, edge-to-edge terminal with the corner chip, the session list opening on hover and on Ctrl+Shift+T and starting another session, status and stop, and the profile's saved tabs left as they were, against an isolated server on a private X display; see [native verification](agents/verification.md#native-platforms).
-Stub `tmux` and `ssh` executables stand in for the seeded sessions and the ones the quake starts, so no multiplexer server starts outside the check's scope.
-The extension's placement and toggling need GNOME Shell, which the recipe does not start; [the quake integration tests](../crates/mimux-gui-tests/tests/quake.rs) drive its sessions against a real server.
-The recipe covers X11; checking Wayland raising needs a private headless compositor, such as `mutter --headless`, which it does not start.
-
-`just gui input` drives a `dev-terminal` window with synthetic X11 keyboard and pointer input on a private display, against an invented recorder program that echoes nothing and an invented tmux configuration with mouse mode and root-table keys; [its recipe](../just/gui.justfile) lists the keys, compositions, pointer reports, selections, pastes, focus changes, keybindings, configuration reloads, and keys passing through to tmux it checks.
-Wayland input, including input methods through `text-input-v3`, needs a private headless compositor, which neither recipe starts.
+[The GUI integration tests](../crates/mimux-gui-tests/tests) drive the desktop task and a headless window shell against a real server whose multiplexer is a stub executable: [the quake integration tests](../crates/mimux-gui-tests/tests/quake.rs) drive its sessions, [the agents integration tests](../crates/mimux-gui-tests/tests/agents.rs) the Agents panel's cards, answers, and tab opening, and [the uploads integration tests](../crates/mimux-gui-tests/tests/uploads.rs) drops and picks into projects and pasted paths.
+The quake extension's placement and toggling need GNOME Shell, which no test starts.

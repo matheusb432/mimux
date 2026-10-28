@@ -1,9 +1,12 @@
-//! Follows the Ghostty configuration's files and loads the configuration again when one changes
-//! or a `reload_config` binding asks, so a window applies edits without restarting.
+//! Follows the Ghostty configuration's files and loads the configuration again when one changes,
+//! or at once when a `reload_config` binding or the desktop's appearance preview asks, so a window
+//! applies edits without restarting.
 //!
 //! GIO monitors every file loading read or looked for, including absent default files, optional
 //! includes, theme candidates, and custom shaders; changes within a short interval load once,
-//! off the GTK thread. A configuration whose font fails to load keeps the previous one.
+//! off the GTK thread. A change that leaves every file as the last applied load read it, such as
+//! one a requested reload already loaded, applies nothing. A configuration whose font fails to
+//! load keeps the previous one.
 
 use std::{
     cell::{Cell, RefCell},
@@ -16,11 +19,19 @@ use gtk4::{gio, glib, prelude::*};
 
 use crate::{
     application,
-    terminal_config::{ConfigSource, TerminalConfigLoad},
+    terminal_config::{ConfigInputs, ConfigSource, TerminalConfigLoad},
 };
 
 /// Editors write a file in several steps; changes this close together load once.
 const CHANGE_SETTLE_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Why the configuration loads again; a request outranks a change.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum ReloadCause {
+    FilesChanged,
+    /// A binding or the desktop asked, so the configuration applies even when nothing changed.
+    Requested,
+}
 
 pub(crate) struct ConfigReload {
     source: ConfigSource,
@@ -29,7 +40,9 @@ pub(crate) struct ConfigReload {
     settle_timer: RefCell<Option<glib::SourceId>>,
     loading: Cell<bool>,
     /// A reload asked for while one loads, which runs once it finishes.
-    reload_pending: Cell<bool>,
+    reload_pending: Cell<Option<ReloadCause>>,
+    /// What the last reload that applied read.
+    applied: Cell<Option<ConfigInputs>>,
 }
 
 impl ConfigReload {
@@ -46,16 +59,25 @@ impl ConfigReload {
             monitors: RefCell::new(Vec::new()),
             settle_timer: RefCell::new(None),
             loading: Cell::new(false),
-            reload_pending: Cell::new(false),
+            reload_pending: Cell::new(None),
+            applied: Cell::new(None),
         });
         reload.watch(files);
         reload
     }
 
-    /// Loads the configuration again now.
+    /// Loads and applies the configuration again now, which covers changes still settling.
     pub(crate) fn reload(self: &Rc<Self>) {
+        self.load(ReloadCause::Requested);
+    }
+
+    fn load(self: &Rc<Self>, cause: ReloadCause) {
+        if let Some(timer) = self.settle_timer.take() {
+            timer.remove();
+        }
         if self.loading.replace(true) {
-            self.reload_pending.set(true);
+            self.reload_pending
+                .set(self.reload_pending.get().max(Some(cause)));
             return;
         }
         let source = self.source.clone();
@@ -68,21 +90,29 @@ impl ConfigReload {
             };
             reload.loading.set(false);
             match loaded {
-                Ok(Ok(load)) => {
-                    eprintln!("ghostty configuration: reloaded");
-                    load.log();
-                    reload.watch(&load.watched_files());
-                    (reload.apply)(load);
-                }
+                Ok(Ok(load)) => reload.apply_load(load, cause),
                 Ok(Err(error)) => eprintln!(
                     "ghostty configuration: warning: the reloaded font did not load, so the previous configuration stays: {error}"
                 ),
                 Err(_) => eprintln!("ghostty configuration: warning: reloading panicked"),
             }
-            if reload.reload_pending.take() {
-                reload.reload();
+            if let Some(cause) = reload.reload_pending.take() {
+                reload.load(cause);
             }
         });
+    }
+
+    /// Watches what `load` read and applies it, unless files changed without changing what the
+    /// last applied load read.
+    fn apply_load(self: &Rc<Self>, load: TerminalConfigLoad, cause: ReloadCause) {
+        self.watch(&load.watched_files());
+        if cause == ReloadCause::FilesChanged && self.applied.get() == Some(load.inputs()) {
+            return;
+        }
+        eprintln!("ghostty configuration: reloaded");
+        load.log();
+        self.applied.set(Some(load.inputs()));
+        (self.apply)(load);
     }
 
     /// Replaces the monitors with ones on `files`.
@@ -129,7 +159,7 @@ fn changed(reload: &Weak<ConfigReload>) {
     let timer = glib::timeout_add_local_once(CHANGE_SETTLE_INTERVAL, move || {
         if let Some(reload) = weak.upgrade() {
             reload.settle_timer.take();
-            reload.reload();
+            reload.load(ReloadCause::FilesChanged);
         }
     });
     reload.settle_timer.replace(Some(timer));

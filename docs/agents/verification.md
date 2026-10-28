@@ -3,6 +3,7 @@
 [The root instructions](../../AGENTS.md#verification) own the required finishing gates.
 [Justfile](../../justfile) and its [modules](../../just) own recipes; discover them with `just --list` and `just --list <module>`.
 Focused commands select feedback while working and do not replace the root gates.
+Other checkouts and worktrees on the machine run the same gates at once, so stop a run you started through its own process or job, never by matching a command line, as `pkill -f` does.
 
 ## Application and server changes
 
@@ -34,20 +35,16 @@ Run desktop interaction checks in isolated, headless instances with disposable s
 Contain the entire fixture process tree in a separate systemd unit or container with explicit memory and process limits, and bound build/test concurrency on shared hosts.
 Verify the resource boundary before starting the workload; private displays, session buses, and temporary directories do not provide it.
 Teardown must remove every process in that group, including daemonized helpers.
+A private display's software OpenGL does not reproduce the context GDK chooses on hardware drivers, so check that terminals draw in a real session after changing OpenGL setup.
 Focusing, minimizing, sending input to, restarting, or changing the user's running application requires explicit permission.
 Xvfb checks cover X11; reproduce Wayland window lifecycle failures with a private headless Wayland compositor.
 
-Use [Ghostty verification](../ghostty.md#verification) for native desktop runtime checks.
-`just gui launch` runs `mimux-gui` against an isolated server under these rules and checks the [launch contract](../gui.md#launch), launcher entries, log rotation, the window restoring seeded saved tabs, the shown tab drawing its text on X11, an invented custom shader animating it, the session palette over it taking keys, tab keybindings, a configuration edit reloading, and the [quake window](../gui.md#quake-window) beside it; [its recipe](../../just/gui.justfile) owns the display, bus, and scope limits.
-`just gui input` checks [terminal input](../gui.md#input) and [keybindings](../gui.md#keybindings) on X11 under the same rules by driving the `dev-terminal` window with XTEST; change it with keyboard, input method, pointer, selection, clipboard, keybinding, or configuration reload behavior.
 `just oracle references` captures Ghostty 1.3.1 screenshots of the [oracle fixtures](../../crates/mimux-terminal-oracle/fixtures/manifest.toml) under these rules, and `just oracle compare` renders the same fixtures through Mimux's offscreen renderer and reports per-fixture pixel differences with diff images.
 [The oracle recipe](../../just/oracle.justfile) owns the display, bus, scope limits, and software GL both sides draw with; [the oracle crate](../../crates/mimux-terminal-oracle/src/lib.rs) owns the capture procedure, tolerances, and artifact paths.
 Renderer changes finish with `just oracle compare`; inspect a new or changed reference image before trusting it.
 Shader fixtures list invented `.glsl` files beside the manifest; `just oracle references` prints what Ghostty logged about them, since Ghostty draws a fixture whose shader it rejects without any shader.
 [Renderer font tests](../../crates/mimux-terminal-renderer/tests/system_fonts.rs) use the host's fontconfig configuration and packaged fonts, skipping with a message when a font is missing; their Ghostty reference values record how they were measured.
 [Sprite tests](../../crates/mimux-terminal-renderer/src/sprite/tests.rs) compare every sprite with [Ghostty's reference images](../../crates/mimux-terminal-renderer/testdata/ghostty-sprites/PROVENANCE) at four cell sizes and own the edge tolerance of the anti-aliased path sprites.
-When changing renderer setup or packaging, verify the packaged build assets and invoke `mimux ghostty setup` from outside the checkout with isolated configuration, data, and cache paths.
-Launch native runtime checks through the configuration produced by setup.
 
 Linux gates do not compile macOS or Windows conditional code.
 The manually dispatched [macOS](../../.github/workflows/macos.yml) and [Windows](../../.github/workflows/windows.yml) workflows build installed binaries, exercise native lifecycle, and run host tests and Clippy.

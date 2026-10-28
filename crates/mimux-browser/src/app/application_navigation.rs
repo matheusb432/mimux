@@ -159,6 +159,7 @@ impl SettingsNavigation {
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalNavigation {
     other_sessions: Callback<()>,
+    agents: Callback<()>,
     cancel_pending: Callback<()>,
     picker: Callback<()>,
     settings: Callback<()>,
@@ -168,6 +169,10 @@ pub(crate) struct TerminalNavigation {
 impl TerminalNavigation {
     pub(crate) fn other_sessions(self) {
         self.other_sessions.run(());
+    }
+
+    pub(crate) fn agents(self) {
+        self.agents.run(());
     }
     pub(crate) fn cancel_pending(self) {
         self.cancel_pending.run(());
@@ -509,10 +514,8 @@ where
     let settings_location = location.clone();
     let terminal_location = location.clone();
     TerminalNavigation {
-        other_sessions: Callback::new({
-            let navigate = navigate.clone();
-            move |()| navigate_to(&navigate, AppRoute::OtherSessions, None)
-        }),
+        other_sessions: route_navigation(&navigate, AppRoute::OtherSessions),
+        agents: route_navigation(&navigate, AppRoute::Agents),
         cancel_pending: Callback::new(move |()| healthcheck_request.set(None)),
         picker: Callback::new({
             let navigate = navigate.clone();
@@ -566,6 +569,14 @@ where
             }
         }),
     }
+}
+
+fn route_navigation<N>(navigate: &N, route: AppRoute) -> Callback<()>
+where
+    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+{
+    let navigate = navigate.clone();
+    Callback::new(move |()| navigate_to(&navigate, route, None))
 }
 
 fn current_url(location: &Location) -> String {

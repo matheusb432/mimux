@@ -34,6 +34,7 @@ pub use settings::{AlphaBlending, CellSettings, PaddingColor};
 
 use crate::{
     font::{AtlasKind, FontGrid, FontGridId},
+    images::TerminalImages,
     shadertoy::uniforms::{CursorGlyph, ShaderScreen},
     shape::Shaper,
 };
@@ -198,6 +199,7 @@ pub struct TerminalCells {
     /// Counts the rebuilds that found the screen changed, Ghostty's dirty terminal state.
     shader_screen_revision: u64,
     focused: bool,
+    images: TerminalImages,
 }
 
 impl Default for TerminalCells {
@@ -230,7 +232,13 @@ impl TerminalCells {
             shader_screen: None,
             shader_screen_revision: 0,
             focused: false,
+            images: TerminalImages::default(),
         }
+    }
+
+    /// Draws `images` from the next frame on.
+    pub fn set_images(&mut self, images: TerminalImages) {
+        self.images = images;
     }
 
     /// Sets the text an input method is composing, drawn at the cursor from the next rebuild on
@@ -312,6 +320,16 @@ impl TerminalCells {
             rows_rebuilt,
             full: full_passes > 0,
         }
+    }
+
+    pub(crate) fn images(&self) -> &TerminalImages {
+        &self.images
+    }
+
+    /// Unique to these cells, so the renderer can keep each terminal's uploaded images apart.
+    #[must_use]
+    pub fn identity(&self) -> u64 {
+        self.identity
     }
 
     /// Changes whenever a rebuild ran, so an uploaded copy can tell it is current.

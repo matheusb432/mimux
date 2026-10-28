@@ -6,11 +6,10 @@ mod child_process_log;
 pub mod connections;
 pub mod db;
 pub mod fs;
-#[cfg(all(feature = "ghostty", target_os = "linux"))]
-pub mod ghostty;
 pub mod hermetic;
 pub mod multiplexer;
 pub mod pty;
+pub mod pwf;
 pub mod remote_hosts;
 pub mod shell;
 pub mod snapshot;

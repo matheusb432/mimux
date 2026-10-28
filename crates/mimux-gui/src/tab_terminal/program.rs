@@ -1,15 +1,16 @@
 //! The program source: a local program on a pseudo-terminal in place of a server stream, for
-//! development windows that run without a server.
+//! development windows that run without a server and for the Settings tab's picker.
 //!
 //! The program leads its own session on the terminal. Its output reaches the engine thread and
 //! the engine's replies reach the program as the stream task forwards them; closing the tab
-//! terminal hangs the session up and kills what outlives a grace period.
+//! terminal hangs the session up and kills what outlives a grace period. Once the program exits,
+//! its last output still reaches the engine before the tab terminal ends with its exit status.
 
 use std::{
     ffi::OsString,
     fmt, io,
     os::fd::{BorrowedFd, OwnedFd},
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     time::Duration,
 };
 
@@ -21,7 +22,7 @@ use rustix::{
     pty::OpenptFlags,
     termios::Winsize,
 };
-use tokio::{io::unix::AsyncFd, process::Child};
+use tokio::{io::unix::AsyncFd, process::Child, time::Instant};
 
 use super::{
     AttachmentState, reattachment::Finish, stream::StreamChannels, terminal_thread::EngineInput,
@@ -32,20 +33,35 @@ use super::{
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a hung-up session has to exit before it is killed.
 const HANGUP_GRACE: Duration = Duration::from_secs(1);
+/// Bounds how long an exited program's terminal drains, since processes it left behind may hold
+/// the terminal open.
+const EXIT_DRAIN_DURATION_MAX: Duration = Duration::from_millis(500);
 /// The engine emulates xterm's sequences.
 const TERM: &str = "xterm-256color";
 
-/// A program and its arguments.
+/// A program, its arguments, and the variables it adds to the window's environment.
 #[derive(Clone, Debug)]
 pub struct ProgramCommand {
     program: OsString,
     arguments: Vec<OsString>,
+    environment: Vec<(OsString, OsString)>,
 }
 
 impl ProgramCommand {
     #[must_use]
     pub fn new(program: OsString, arguments: Vec<OsString>) -> Self {
-        Self { program, arguments }
+        Self {
+            program,
+            arguments,
+            environment: Vec::new(),
+        }
+    }
+
+    /// Sets `name` to `value` in the program's environment.
+    #[must_use]
+    pub fn with_variable(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.environment.push((name.into(), value.into()));
+        self
     }
 }
 
@@ -80,6 +96,12 @@ impl Program {
         let mut process = tokio::process::Command::new(&command.program);
         process
             .args(&command.arguments)
+            .envs(
+                command
+                    .environment
+                    .iter()
+                    .map(|(name, value)| (name, value)),
+            )
             .env("TERM", TERM)
             .stdin(Stdio::from(peer.try_clone()?))
             .stdout(Stdio::from(peer.try_clone()?))
@@ -110,8 +132,8 @@ impl Program {
     }
 }
 
-/// Pumps bytes between the program and the engine thread until the program exits, the owner
-/// closes the tab terminal, or the terminal thread stops.
+/// Pumps bytes between the program and the engine thread until the program exited and its
+/// terminal drained, the owner closes the tab terminal, or the terminal thread stops.
 pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Finish {
     let Program {
         mut child,
@@ -122,27 +144,39 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
     let mut buffer = vec![0; TERMINAL_DATA_BYTES_MAX].into_boxed_slice();
     let mut pending: Option<EngineInput> = None;
     let mut dimensions_open = true;
+    // The reaped leader's end, and until when its terminal drains. Its group is no longer
+    // signalled, since the leader's id may name another group by then.
+    let mut exited: Option<(Finish, Instant)> = None;
     loop {
+        let drain_until = exited.as_ref().map(|(_, until)| *until);
         let input = tokio::select! {
             biased;
             () = channels.close.cancelled() => {
-                hang_up(group, &mut child).await;
+                if exited.is_none() {
+                    hang_up(group, &mut child).await;
+                }
                 return Finish::Closed;
             }
             () = channels.output.closed() => {
-                hang_up(group, &mut child).await;
+                if exited.is_none() {
+                    hang_up(group, &mut child).await;
+                }
                 return Finish::TerminalStopped;
             }
-            status = child.wait() => {
-                match status {
-                    Ok(status) => tracing::info!(%status, "the program exited"),
-                    Err(error) => tracing::warn!(%error, "waiting for the program failed"),
-                }
-                return Finish::SessionEnded;
+            status = child.wait(), if exited.is_none() => {
+                exited = Some((exit_finish(status), Instant::now() + EXIT_DRAIN_DURATION_MAX));
+                continue;
+            }
+            () = tokio::time::sleep_until(drain_until.unwrap_or_else(Instant::now)),
+                if drain_until.is_some() =>
+            {
+                return exited.map_or(Finish::SessionEnded, |(finish, _)| finish);
             }
             permit = channels.output.reserve(), if pending.is_some() => {
                 let (Ok(permit), Some(input)) = (permit, pending.take()) else {
-                    hang_up(group, &mut child).await;
+                    if exited.is_none() {
+                        hang_up(group, &mut child).await;
+                    }
                     return Finish::TerminalStopped;
                 };
                 permit.send(input);
@@ -151,14 +185,10 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
             read = terminal.read(&mut buffer), if pending.is_none() => {
                 match read {
                     Ok(Some(data)) => pending = Some(EngineInput::Output(data)),
-                    Ok(None) => {
-                        hang_up(group, &mut child).await;
-                        return Finish::SessionEnded;
-                    }
+                    Ok(None) => return terminal_closed(exited, group, &mut child).await,
                     Err(error) => {
                         tracing::warn!(%error, "reading the program's terminal failed");
-                        hang_up(group, &mut child).await;
-                        return Finish::SessionEnded;
+                        return terminal_closed(exited, group, &mut child).await;
                     }
                 }
                 continue;
@@ -178,6 +208,41 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(%error, "writing to the program's terminal failed"),
             Err(_) => tracing::warn!("dropped input the program did not read in time"),
+        }
+    }
+}
+
+/// The end once no process holds the program's terminal open: the leader's exit status, hanging
+/// its session up first unless it was already reaped.
+async fn terminal_closed(
+    exited: Option<(Finish, Instant)>,
+    group: Pid,
+    child: &mut Child,
+) -> Finish {
+    if let Some((finish, _)) = exited {
+        return finish;
+    }
+    hang_up(group, child).await;
+    match child.try_wait() {
+        Ok(Some(status)) => exit_finish(Ok(status)),
+        Ok(None) | Err(_) => Finish::SessionEnded,
+    }
+}
+
+/// A successful exit ends the session; any other ends it as failed.
+fn exit_finish(status: io::Result<ExitStatus>) -> Finish {
+    match status {
+        Ok(status) => {
+            tracing::info!(%status, "the program exited");
+            if status.success() {
+                Finish::SessionEnded
+            } else {
+                Finish::ProgramFailed(status)
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "waiting for the program failed");
+            Finish::SessionEnded
         }
     }
 }
@@ -417,6 +482,22 @@ mod tests {
 
         assert_eq!(started.wait_for_file("input").as_bytes(), expected);
         assert!(matches!(started.finish(), TabTerminalEnd::SessionEnded));
+    }
+
+    #[test]
+    fn a_failing_program_reports_its_status_after_its_last_output() {
+        let started = start("printf 'last words'\nexit 3\n");
+        let end = started.finish();
+        assert!(
+            matches!(end, TabTerminalEnd::ProgramFailed(status) if status.code() == Some(3)),
+            "{end:?}"
+        );
+        assert!(started.terminal.frame().with_frame(|frame| {
+            frame
+                .rows()
+                .iter()
+                .any(|row| row.text().contains("last words"))
+        }));
     }
 
     #[test]

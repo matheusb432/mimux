@@ -2,6 +2,7 @@
 //! boundaries. Database stores encapsulate project persistence; unmigrated slices
 //! retain checked SQL. The process root composes concrete capabilities.
 
+pub mod agents;
 pub mod connections;
 mod database;
 pub mod files;

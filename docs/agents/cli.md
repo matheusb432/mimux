@@ -1,13 +1,10 @@
 # CLI work
 
-The [Ghostty desktop guide](../ghostty.md) covers the Linux managed renderer,
-profile selection, terminal attachment, appearance, and native verification.
-The CLI's [companion](../../crates/mimux-cli/src/ghostty/supervisor.rs) composes the
-desktop under the [application boundary](architecture.md#cross-boundary-contracts).
 [Native streaming](../../crates/mimux-client/src/streaming.rs) owns the reusable
 authenticated WebTransport client.
-Terminal attachment drains transport closure before its runtime exits, including
-signal cancellation, so closing tabs promptly releases server attachments.
+[Terminal attachment](../../crates/mimux-cli/src/terminal/attach.rs) drains transport closure
+before its runtime exits, including signal cancellation, so detaching promptly releases the
+server attachment.
 
 Use [Clap definitions](../../crates/mimux-cli/src/cli.rs) for checkout syntax and `mimux <command> --help` for the installed binary.
 The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource command and documents payloads, concurrency, and other state boundaries.
@@ -29,13 +26,11 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 | Resource output and RPC error classification | [Output](../../crates/mimux-cli/src/output.rs) and [RPC adapter](../../crates/mimux-cli/src/rpc.rs) |
 | Profile membership, appearance, layouts, and saved tabs | [Profile commands](../../crates/mimux-cli/src/profile.rs) |
 | Terminal actions, layouts, keybars, menus, and controls | [Terminal commands](../../crates/mimux-cli/src/terminal.rs) |
-| Managed desktop launch, requests, and native event wiring | [Launcher](../../crates/mimux-cli/src/ghostty/open.rs), [companion](../../crates/mimux-cli/src/ghostty/supervisor.rs), [RPC forwarders](../../crates/mimux-cli/src/rpc/desktop_client.rs), and [desktop interactors](../../crates/mimux-application/src/ghostty.rs) |
-| Remote host observations and remote tab attachment | [Server listings](../../crates/mimux-server/src/remote_hosts.rs), [observation stream](../../crates/mimux-server/src/webtransport/remote_hosts.rs), and [remote attachment](../../crates/mimux-cli/src/ghostty/remote_attach.rs) |
-| Desktop settings picker layout, mouse targets, and key bindings | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
-| Ghostty installation and executable selection | [Setup command](../../crates/mimux-cli/src/ghostty/setup.rs), [resolver](../../crates/mimux-cli/src/ghostty/binary.rs), and [build adapter](../../crates/mimux-infra/src/ghostty/setup.rs) |
+| Settings picker layout, mouse targets, key bindings, and requests | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), [request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs), [settings bus client](../../crates/mimux-cli/src/ghostty/desktop.rs), [mimux-gui launcher](../../crates/mimux-cli/src/ghostty/gui.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
 | Persisted system settings and push subscriptions | [Settings](../../crates/mimux-cli/src/settings.rs) and [Push](../../crates/mimux-cli/src/push.rs) |
 | Ordinary and project uploads | [File commands](../../crates/mimux-cli/src/file.rs) |
 | Portable snapshots and handoff | [CLI sequencing](../../crates/mimux-cli/src/data.rs) and [server data operations](../../crates/mimux-server/src/data.rs) |
+| Agent reports, the agent stream for observing hosts, and answers | [Agent commands](../../crates/mimux-cli/src/agents.rs); [Agent status](terminal.md#agent-status) owns the contract |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
 
 ## Implementation boundaries
@@ -44,19 +39,15 @@ The CLI owns local configuration and command sequencing.
 Use `mimux-native-service` for service lifecycle and `mimux-client` for authenticated resource RPCs.
 The `mimux` distribution crate supplies the installed binaries; Cargo owns binary installation and replacement.
 On Linux, the [root update recipe](../../justfile) also installs `mimux-gui` from its own crate.
-The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features; the [Ghostty guide](../ghostty.md#installation-feature) documents desktop selection.
+The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features.
 Parse the complete invocation before effects.
-Gather command configuration and transport inputs in the shell; keep desktop workflows at the application boundary described above.
+Gather command configuration and transport inputs in the shell.
 Resource API commands use RPCs without starting the service or reading rows directly.
 One-shot stream reads close and drain their connection before the CLI runtime exits, including failed reads.
-The desktop picker reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
-It asks the companion over D-Bus only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes.
+The [settings picker](../gui.md#settings-picker) reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
+It asks mimux-gui's session window over [the settings bus](../../crates/mimux-wire/src/ghostty/desktop_bus.rs) only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes.
 The picker requires terminal input and output; redirected invocations fail before loading catalogs or enabling terminal modes.
-The companion consumes server-owned remote host observations; the server owns host configuration,
-SSH discovery, retry backoff, and refresh scheduling. Desktop refresh and new-tab actions request
-fresh observations through `RefreshRemoteHosts`; the shared stream delivers changed snapshots.
-Renderer attachment, native tab identity, focus, and appearance previews stay local.
-The [picker request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs) keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
+Its request scheduler keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
 Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
 Connection management and portable-data commands delegate to the sibling `mimux-server` executable; device pairing exchanges call the authenticated RPC directly.
 
@@ -67,13 +58,11 @@ Commands consuming configuration validate TOML before acting.
 `up` and `down` operate on the registered service so broken configuration cannot prevent shutdown.
 Keep port precedence as flag, environment, configuration, then default; the installed CLI does not load dotenv files.
 Path overrides and default locations belong to the configuration source.
-Ghostty setup must work from an installed package without a checkout or running server.
-Keep its build assets inside the package, install complete versioned bundles, and save `ghostty.binary` only after installation succeeds.
-The [desktop guide](../ghostty.md#executable-configuration) owns executable configuration and precedence.
 
 Setup validates the matching sibling `mimux-server` and prerequisites before stopping an existing service.
 Validate tmux or zellij only when the database selects that lifecycle; missing settings use shell.
 Setup registers the service without starting it and preserves persisted autostart; autostart is opt-in.
+On Linux, [the unit](../../crates/mimux-native-service/src/platform/linux.rs) stops only the server, so its terminal streams end as lost before the attachments it started exit, and clients reattach once it returns; a unit registered earlier takes this on the next setup.
 [`just ship`](../../xtask/src/verbs/ship.rs) deploys copies of the release executables and registers the service from them, so later builds cannot change what a restart runs.
 Autostart changes serialize against settings, update native registration, and commit the database value; persistence failure attempts restoration of native state.
 Startup migrations are transactional, without binary or application-data rollback machinery.
@@ -96,7 +85,7 @@ Connection commands invoke the validated sibling `mimux-server connections` comm
 `connect` skips setup and lifecycle calls when the server is healthy.
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
-Exclude host credentials, machine/device identity, the active profile, `ghostty.binary`, `remote.hosts`, and saved tabs on other hosts from snapshots and retain the target's values on import; desktop selections under `ghostty/<port>/` stay outside snapshots.
+Exclude host credentials, machine/device identity, the active profile, `remote.hosts`, and saved tabs on other hosts from snapshots and retain the target's values on import; mimux-gui's window state under `gui/<port>/` stays outside snapshots.
 Stage and forward-migrate imports before stopping the service; reject newer or diverging histories before mutation.
 Use the ordinary stop/start paths for the swap and restart only when previously active.
 

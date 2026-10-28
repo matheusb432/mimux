@@ -115,6 +115,70 @@ impl FontDiscovery {
             variations: descriptor.variations.clone(),
         })
     }
+
+    /// The first family name of each monospace font, as `fc-list :spacing=mono family` lists
+    /// them, sorted without repeats and cut to `families_max`.
+    pub fn monospace_families(&self, families_max: usize) -> Result<Vec<String>, DiscoveryError> {
+        // SAFETY: FcPatternCreate returns an owned pattern or null.
+        let raw = NonNull::new(unsafe { fontconfig_sys::FcPatternCreate() })
+            .ok_or(DiscoveryError::Query)?;
+        let pattern = OwnedPattern { raw };
+        pattern.add_integer(constants::FC_SPACING, constants::FC_MONO)?;
+        // SAFETY: the object set is created, filled, read by FcFontList, and destroyed here; the
+        // pattern and configuration are live; the listed set is owned and destroyed below.
+        let set = unsafe {
+            let objects = fontconfig_sys::FcObjectSetCreate();
+            if objects.is_null() {
+                return Err(DiscoveryError::Query);
+            }
+            let set = if fontconfig_sys::FcObjectSetAdd(objects, constants::FC_FAMILY.as_ptr()) == 0
+            {
+                ptr::null_mut()
+            } else {
+                fontconfig_sys::FcFontList(self.config.as_ptr(), pattern.raw.as_ptr(), objects)
+            };
+            fontconfig_sys::FcObjectSetDestroy(objects);
+            set
+        };
+        let set = NonNull::new(set).ok_or(DiscoveryError::Query)?;
+        // SAFETY: the set is live; `fonts` holds `nfont` patterns.
+        let fonts = unsafe {
+            let listed = set.as_ref();
+            if listed.fonts.is_null() {
+                &[]
+            } else {
+                std::slice::from_raw_parts(listed.fonts, usize::try_from(listed.nfont).unwrap_or(0))
+            }
+        };
+        let mut families: Vec<String> = fonts
+            .iter()
+            .filter_map(|font| {
+                let mut value: *mut fontconfig_sys::FcChar8 = ptr::null_mut();
+                // SAFETY: the pattern belongs to the live set, which owns the string.
+                let result = unsafe {
+                    fontconfig_sys::FcPatternGetString(
+                        *font,
+                        constants::FC_FAMILY.as_ptr(),
+                        0,
+                        &raw mut value,
+                    )
+                };
+                (result == fontconfig_sys::FcResultMatch && !value.is_null()).then(|| {
+                    // SAFETY: fontconfig strings are NUL-terminated and live with the set.
+                    unsafe { CStr::from_ptr(value.cast::<c_char>()) }
+                        .to_string_lossy()
+                        .into_owned()
+                })
+            })
+            .filter(|family| !family.is_empty())
+            .collect();
+        // SAFETY: the set came from FcFontList and is owned here; no string from it remains.
+        unsafe { fontconfig_sys::FcFontSetDestroy(set.as_ptr()) };
+        families.sort();
+        families.dedup();
+        families.truncate(families_max);
+        Ok(families)
+    }
 }
 
 struct OwnedPattern {

@@ -221,7 +221,9 @@ async fn handle_remote_terminal_socket(
     bandwidth_mode: TerminalBandwidthMode,
 ) -> anyhow::Result<()> {
     let label = format!("{host}:{session_name}");
-    let opened = match open_remote_terminal::execute(
+    // Held through publication, so this observation cannot replace a newer create or delete's.
+    let host_operation = state.remote_hosts.lock_host_operation(&host).await;
+    let opened = open_remote_terminal::execute(
         OpenRemoteTerminal {
             host,
             session_name,
@@ -231,8 +233,15 @@ async fn handle_remote_terminal_socket(
         &state.remote_hosts.client,
     )
     .await
-    {
-        Ok(opened) => opened,
+    .map(|opened| {
+        if let Some(observation) = opened.observation {
+            state.remote_hosts.record_observation(observation);
+        }
+        opened.session
+    });
+    drop(host_operation);
+    let session = match opened {
+        Ok(session) => session,
         Err(OpenRemoteTerminalError::SessionNotFound(session)) => {
             return reject(
                 socket,
@@ -253,7 +262,7 @@ async fn handle_remote_terminal_socket(
     };
     accept_terminal_socket(
         socket,
-        opened.session,
+        session,
         label,
         TerminalStreamPolicy {
             reconnect: TerminalReconnectPolicy::Automatic,

@@ -15,19 +15,28 @@ pub struct TabLabel {
 
 impl TabLabel {
     /// Splits a title that [`TerminalTabTitleMode::label`] composed, so the tab can set the
-    /// program title apart from the session name. A remote tab's host appears in its badge.
+    /// program title apart from the session name. A remote tab's title leads with its host, and
+    /// names only its session while the host is offline; its badge shows both instead.
     ///
     /// [`TerminalTabTitleMode::label`]: mimux_models::TerminalTabTitleMode::label
     #[must_use]
     pub fn new(session: &HostSession, title: &str) -> Self {
         let name = session.name().as_ref();
-        if session.host().is_some() || title == name {
+        let label = session
+            .host()
+            .and_then(|host| title.strip_prefix(host.as_ref())?.strip_prefix(": "))
+            .unwrap_or(title);
+        let offline = session.host().is_some()
+            && label
+                .strip_suffix(" (offline)")
+                .is_some_and(|label| label == name);
+        if offline || label == name {
             return Self {
                 primary: name.to_owned(),
                 program: None,
             };
         }
-        match title
+        match label
             .strip_prefix(name)
             .and_then(|rest| rest.strip_prefix(" | "))
         {
@@ -36,9 +45,30 @@ impl TabLabel {
                 program: Some(program.to_owned()),
             },
             None => Self {
-                primary: title.to_owned(),
+                primary: label.to_owned(),
                 program: None,
             },
+        }
+    }
+
+    /// Names the project in place of the session when the project's tab title asks for it; an
+    /// icon-only tab keeps the session's name for its tooltip and the window title.
+    #[must_use]
+    pub fn for_project(self, session: &HostSession, project: Option<&NativeTabProject>) -> Self {
+        let Some(project) = project else {
+            return self;
+        };
+        let session_name = session.name().as_ref();
+        match project
+            .appearance
+            .terminal_tab_title()
+            .name(project.name.as_ref(), session_name)
+        {
+            Some(name) if self.primary == session_name => Self {
+                primary: name.to_owned(),
+                ..self
+            },
+            Some(_) | None => self,
         }
     }
 }
@@ -93,7 +123,10 @@ pub fn project_runs(projects: &[Option<&NativeTabProject>]) -> Vec<ProjectRun> {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{ProjectColor, ProjectId, SessionName};
+    use mimux_models::{
+        ProjectAppearance, ProjectId, ProjectName, SessionName,
+        project::terminal_tab_title::ProjectTerminalTabTitle,
+    };
 
     use super::*;
 
@@ -115,13 +148,66 @@ mod tests {
         );
         assert_eq!(label(&alpha, "claude"), ("claude".to_owned(), None));
         assert_eq!(label(&alpha, "alphabet"), ("alphabet".to_owned(), None));
+    }
+
+    #[test]
+    fn remote_labels_drop_their_host_and_keep_program_titles_per_mode() {
         let remote = HostSession::remote(
             RemoteHost::try_new("notebook".to_owned()).unwrap(),
             SessionName::try_new("alpha-2".to_owned()).unwrap(),
         );
+        let label = |title: &str| {
+            let label = TabLabel::new(&remote, title);
+            (label.primary, label.program)
+        };
+        let named = ("alpha-2".to_owned(), None);
+        assert_eq!(label("notebook: alpha-2"), named);
         assert_eq!(
-            label(&remote, "notebook: alpha-2 (offline)"),
-            ("alpha-2".to_owned(), None)
+            label("notebook: alpha-2 | vim notes.md"),
+            ("alpha-2".to_owned(), Some("vim notes.md".to_owned()))
+        );
+        assert_eq!(
+            label("notebook: vim notes.md"),
+            ("vim notes.md".to_owned(), None)
+        );
+        assert_eq!(label("notebook: alpha-2 (offline)"), named);
+        // A window keeping its own sessions titles them by name alone.
+        assert_eq!(label("alpha-2"), named);
+        assert_eq!(
+            label("notebook: a title (offline)"),
+            ("a title (offline)".to_owned(), None)
+        );
+    }
+
+    #[test]
+    fn labels_name_what_the_project_tab_title_asks_for() {
+        let alpha = local("alpha-2");
+        let project = |tab_title| NativeTabProject {
+            id: ProjectId::try_new("ALP".to_owned()).unwrap(),
+            name: ProjectName::try_new("Alpha".to_owned()).unwrap(),
+            appearance: ProjectAppearance::default().with_terminal_tab_title(tab_title),
+        };
+        let label = |title: &str, tab_title| {
+            let label = TabLabel::new(&alpha, title).for_project(&alpha, Some(&project(tab_title)));
+            (label.primary, label.program)
+        };
+        let claude = Some("claude".to_owned());
+        assert_eq!(
+            label("alpha-2 | claude", ProjectTerminalTabTitle::IconSessionName),
+            ("alpha-2".to_owned(), claude.clone())
+        );
+        assert_eq!(
+            label("alpha-2 | claude", ProjectTerminalTabTitle::ProjectName),
+            ("Alpha".to_owned(), claude.clone())
+        );
+        assert_eq!(
+            label("alpha-2 | claude", ProjectTerminalTabTitle::Icon),
+            ("alpha-2".to_owned(), claude)
+        );
+        // The program's own title, shown alone, stays whatever the project's name.
+        assert_eq!(
+            label("claude", ProjectTerminalTabTitle::IconProjectName),
+            ("claude".to_owned(), None)
         );
     }
 
@@ -129,7 +215,8 @@ mod tests {
     fn neighboring_tabs_of_one_project_share_a_run() {
         let project = |id: &str| NativeTabProject {
             id: ProjectId::try_new(id.to_owned()).unwrap(),
-            color: ProjectColor::from_rgb(1, 2, 3),
+            name: ProjectName::try_new(id.to_owned()).unwrap(),
+            appearance: ProjectAppearance::default(),
         };
         let (alpha, beta) = (project("ALP"), project("BET"));
         let runs = project_runs(&[

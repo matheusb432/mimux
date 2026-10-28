@@ -16,8 +16,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Open, stop, or configure the managed Ghostty desktop.
-    #[cfg(feature = "ghostty")]
+    /// Report, stream, and answer Claude Code agents.
+    Agents(crate::agents::Arguments),
+    /// Open the settings picker that drives mimux-gui.
+    #[cfg(target_os = "linux")]
     Ghostty(crate::ghostty::GhosttyArgs),
     /// Manage terminal sessions, actions, layouts, and controls.
     Terminal(crate::terminal::TerminalArgs),
@@ -192,7 +194,7 @@ pub enum ProjectCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Upload a file to the project's confirmed upload destination.
+    /// Upload a file to the project's upload destination and print where it went.
     Upload(crate::file::ProjectUploadArguments),
     /// List all projects, including paused projects, in project-ID order.
     List {

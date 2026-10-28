@@ -411,9 +411,13 @@ pub fn fixture_frame(fixture: &Fixture, appearance: &Appearance) -> Result<Rende
 
 #[cfg(test)]
 mod tests {
-    use std::num::{NonZeroU16, NonZeroU32};
+    use std::{
+        num::{NonZeroU16, NonZeroU32},
+        sync::Arc,
+    };
 
     use mimux_terminal_engine::{CellPixelSize, GridSize, Padding, Rgb};
+    use mimux_terminal_renderer::images::{ImagePixels, TerminalImages};
 
     use super::*;
 
@@ -570,6 +574,114 @@ mod tests {
             right[0].abs_diff(background.green) <= 1 && right[1..] == [0, 0, 255],
             "{right:?}"
         );
+    }
+
+    /// One opaque red pixel in kitty's 24-bit RGB format.
+    const RED_RGB: &str = "/wAA";
+
+    /// Places a red pixel stretched over cell (`column`, 0) at `z` without moving the cursor.
+    fn red_cell(column: u32, image: u32, z: i32) -> String {
+        format!(
+            "\x1b[1;{}H\x1b_Ga=T,i={image},f=24,s=1,v=1,c=1,r=1,z={z},C=1,q=2;{RED_RGB}\x1b\\",
+            column + 1
+        )
+    }
+
+    #[test]
+    fn kitty_images_draw_in_their_layers() {
+        let blue = "\x1b[1;2H\x1b[44m  \x1b[0m";
+        let stream = format!(
+            "{blue}{}{}{}\x1b[2;1H",
+            red_cell(0, 1, 0),
+            red_cell(1, 2, -1),
+            red_cell(2, 3, i32::MIN / 2 - 1),
+        );
+        let Some(rendered) = render(stream.as_bytes(), &[]) else {
+            return;
+        };
+        let red = Rgb {
+            red: 255,
+            green: 0,
+            blue: 0,
+        };
+        // Above the default background, above a cell background, and beneath one.
+        assert_near(rendered.cell_center(0, 0), red);
+        assert_near(rendered.cell_center(1, 0), red);
+        assert_near(rendered.cell_center(2, 0), rendered.frame.palette()[4]);
+        assert_near(rendered.cell_center(3, 0), rendered.frame.background());
+    }
+
+    #[test]
+    fn image_textures_last_while_their_tab_places_them() {
+        let headless = match HeadlessGl::new() {
+            Err(OffscreenRenderError::ContextUnavailable(reason)) => {
+                eprintln!("skipping: {reason}");
+                return;
+            }
+            headless => headless.unwrap(),
+        };
+        let gl = headless.gl();
+        let config = GhosttyConfig::default();
+        let grid = FontGrid::new(&font_grid_config(&config).unwrap()).unwrap();
+        let builder = CellBuilder::new(
+            CellSettings::from_ghostty_config(&config),
+            Shaper::new(&font_features(&config)),
+        );
+        let images = |ids: &[u32]| TerminalImages {
+            placements: Vec::new(),
+            pixels: ids
+                .iter()
+                .map(|&id| {
+                    (
+                        id,
+                        ImagePixels {
+                            generation: u64::from(id),
+                            width: 1,
+                            height: 1,
+                            rgba: Arc::from([255, 0, 0, 255].as_slice()),
+                        },
+                    )
+                })
+                .collect(),
+        };
+        let mut renderer = CellRenderer::new(gl).unwrap();
+        let target = OffscreenTarget::new(gl, 8, 8).unwrap();
+        target.bind(gl);
+        let draw = |renderer: &mut CellRenderer, cells: &TerminalCells| {
+            let surface = SurfaceGeometry {
+                width: 8,
+                height: 8,
+                padding: SurfacePadding::default(),
+            };
+            renderer
+                .draw(
+                    gl,
+                    &CellFrame {
+                        cells,
+                        grid: &grid,
+                        settings: builder.settings(),
+                        surface,
+                    },
+                )
+                .unwrap();
+        };
+        let (mut first, mut second) = (TerminalCells::new(), TerminalCells::new());
+        first.set_images(images(&[1, 2]));
+        second.set_images(images(&[1]));
+        draw(&mut renderer, &first);
+        draw(&mut renderer, &second);
+        assert_eq!(renderer.image_texture_count(), 3);
+
+        // A hidden tab keeps its textures; a frame that stops placing an image frees it.
+        first.set_images(images(&[2]));
+        draw(&mut renderer, &first);
+        assert_eq!(renderer.image_texture_count(), 2);
+
+        let open = first.identity();
+        renderer.retain_images(gl, |identity| identity == open);
+        assert_eq!(renderer.image_texture_count(), 1);
+        target.destroy(gl);
+        renderer.destroy(gl);
     }
 
     #[test]

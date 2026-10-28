@@ -1,0 +1,73 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/agent_service.proto";
+
+message WatchAgentsRequest {
+  // Streams only this machine's agents, as `mimux agents watch` does for the hosts observing it.
+  bool local_only = 1;
+}
+
+// The server's latest complete snapshot. The first response is immediate; later responses
+// replace it when an agent or a host observation changes.
+message WatchAgentsResponse {
+  // This machine's agents.
+  repeated Agent agents = 1;
+  // Each configured host in configuration order; empty for `local_only`.
+  repeated RemoteHostAgents remote_hosts = 2;
+}
+
+message RemoteHostAgents {
+  string host = 1;
+  // Absent until the host's first observation finishes. An unreachable host's agents are unknown.
+  oneof observation {
+    AgentList observed = 2;
+    string unreachable = 3;
+  }
+}
+
+message AgentList {
+  repeated Agent agents = 1;
+}
+
+message Agent {
+  string conversation_id = 1;
+  string session_name = 2;
+  uint32 pane_id = 3;
+  // Advances with each activity change; answers name the revision they answer.
+  uint64 activity_revision = 4;
+  oneof activity {
+    AgentWorking working = 5;
+    AgentPending waiting = 6;
+    AgentDone done = 7;
+    AgentFailure errored = 8;
+  }
+  // The latest tool call, while a turn runs or waits.
+  optional AgentStep step = 9;
+  // On the agent machine's clock, in microseconds since the Unix epoch.
+  optional int64 turn_started_at_unix_micros = 10;
+  int64 activity_changed_at_unix_micros = 11;
+  optional uint32 context_used_percent = 12;
+  repeated AgentTask tasks = 13;
+}
+
+message AgentWorking {}
+
+message AgentDone {}
+
+message AgentPending {
+  oneof request {
+    AgentStep permission = 1;
+    AgentQuestions questions = 2;
+    // Claude's message for input it needs.
+    string input = 3;
+  }
+}
+
+// A linked pwf task; its title and status are both present when the agent's machine resolved it.
+message AgentTask {
+  string id = 1;
+  optional string title = 2;
+  optional string status = 3;
+}

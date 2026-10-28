@@ -55,7 +55,7 @@ impl TmuxServerSocket {
 /// Mirrors tmux's socket lookup: the first resolvable entry of `$TMUX_TMPDIR:/tmp/`, then the
 /// per-user directory and the `default` label.
 #[cfg(unix)]
-fn default_path() -> std::path::PathBuf {
+pub(super) fn default_path() -> std::path::PathBuf {
     let directory = std::env::var_os("TMUX_TMPDIR")
         .filter(|directory| !directory.is_empty())
         .and_then(|directory| std::fs::canonicalize(directory).ok())

@@ -10,7 +10,9 @@ use mimux_models::connections::{
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::{self, ErrorReason};
 
-use super::{computers::ComputerSelection, pair_device};
+use super::{
+    computer_monitor::follow_computer_reachability, computers::ComputerSelection, pair_device,
+};
 use crate::shared::{
     browser_storage::{BrowserStorageKey, local_storage},
     grpc::RequestError,
@@ -243,7 +245,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         ready.set(true);
     });
     let pair = pairing_callback(client, entry, pending, error, refresh);
-    provide_context(ConnectionSession {
+    let session = ConnectionSession {
         state,
         device_id,
         different_version: Signal::derive(move || {
@@ -259,7 +261,9 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         pending,
         error,
         pair,
-    });
+    };
+    provide_context(session);
+    provide_context(follow_computer_reachability(session));
     view! {
         <Show when=move || ready.get() fallback=AuthenticationPending>
             {children()}
@@ -391,6 +395,12 @@ pub(crate) fn ConnectionNotice() -> impl IntoView {
             leptos_router::NavigateOptions::default(),
         );
     });
+    let selection = expect_context::<ComputerSelection>();
+    let unanswering_computer = StoredValue::new(
+        selection
+            .has_alternatives()
+            .then(|| super::computers::computer_name(&selection.selected).to_owned()),
+    );
     let different_version = move || {
         location.pathname.get() != "/settings/connections"
             && session.state.get() == AuthenticationState::Paired
@@ -417,9 +427,17 @@ pub(crate) fn ConnectionNotice() -> impl IntoView {
                 <span>
                     {move || {
                         if session.state.get() == AuthenticationState::Unpaired {
-                            t_string!(i18n, connections.pair_notice)
+                            t_string!(i18n, connections.pair_notice).to_owned()
                         } else {
-                            t_string!(i18n, connections.disconnected)
+                            unanswering_computer
+                                .with_value(|computer| match computer {
+                                    Some(computer) => {
+                                        t_string!(
+                                            i18n, connections.computer_not_answering, computer = computer.as_str()
+                                        )
+                                    }
+                                    None => t_string!(i18n, connections.disconnected).to_owned(),
+                                })
                         }
                     }}
                 </span>
