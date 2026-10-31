@@ -2,7 +2,7 @@ use std::{convert::Infallible, fmt, marker::PhantomData, str::FromStr};
 
 use codee::string::FromToStringCodec;
 use leptos::prelude::*;
-use leptos_use::storage::{UseStorageOptions, use_local_storage, use_local_storage_with_options};
+use leptos_use_storage::{UseStorageOptions, use_local_storage, use_local_storage_with_options};
 use wasm_bindgen::JsValue;
 
 pub(crate) fn local_storage() -> Option<web_sys::Storage> {

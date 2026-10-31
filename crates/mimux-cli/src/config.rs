@@ -80,7 +80,7 @@ pub fn database_path() -> Result<PathBuf, Error> {
     Ok(local_server::database_path()?)
 }
 
-fn persist(path: &Path, contents: &str) -> Result<(), Error> {
+pub(crate) fn persist(path: &Path, contents: &str) -> Result<(), Error> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

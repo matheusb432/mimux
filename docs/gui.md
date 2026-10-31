@@ -7,6 +7,7 @@ On Linux, `just update` installs it beside the CLI.
 
 ```sh
 mimux-gui
+mimux-gui open SESSION [--host HOST]
 mimux-gui status
 mimux-gui stop
 ```
@@ -23,6 +24,10 @@ A terminal without an OpenGL context or a working renderer shows the error in it
 Each port has one window.
 Launching again raises the existing window instead of opening another, forwarding the launcher's activation token, so the shell lets the window take focus.
 `--profile NAME` also accepts a profile id; launching again with it switches the running window.
+
+`mimux-gui open SESSION` shows the session named `SESSION` on this machine, or with `--host HOST` on that configured host, in the port's session window, as clicking an [Agents panel](#agents-panel) row does, including how it reports a session it cannot open.
+It raises a running window as launching again does; without one, it starts the window as `mimux-gui` does, which shows the session once it has restored its saved tabs, and keeps running as that window.
+It takes no `--profile`, and the [quake window](#quake-window) takes no session from it; [the launch](../crates/mimux-gui/src/application.rs) forwards the session to the running window.
 
 `mimux-gui status` reports whether the port's window runs and its process id.
 `mimux-gui stop` asks the window to close, waits until it exits, and succeeds when none runs.
@@ -45,9 +50,16 @@ Each tab names its session and, depending on the shared tab title setting, the t
 A project's tabs follow the tab title in its PWA appearance settings, as the PWA's tabs do: the project's icon in its color before the session's or the project's name, either name alone, or the icon alone.
 Neighboring tabs of one project share an underline in the project's color.
 A tab on another host ends with the host's monogram: a small rounded square holding its initial, or two letters when another configured host or this machine shares the initial, tinted by the host's place in the configuration, as [host monograms](../crates/mimux-gui/src/window_shell/host_monogram.rs) decide; it turns into a dashed gray outline while the host does not answer, and the tab's tooltip names the host.
-A dot marks a tab whose program rang the bell or asked for attention since it was last shown.
-Tabs share the row's width equally; a narrow tab first drops its program title, then its host monogram, and only then fades out the end of its name, while its attention dot, its project icon, and, on the shown tab, the close button keep their room, as [the tab fit](../crates/mimux-gui/src/tab_row/tab_fit.rs) decides.
-Only the shown tab has a close button, and the row scrolls once tabs would get less room than the shown tab's close button and attention dot need.
+A tab carries one mark, after the Tinted tabs pick in [round 1 of the MUX-0325 mockups](ui-mockups/mux-0325/round-1/round-1.json), for whatever in its session most needs you:
+
+- An amber spark, with the whole tab tinted and ringed in amber, while a Claude Code agent there waits on you; it stays while you look at the tab, until the agent is answered.
+- A red spark, with a red tint and ring, while an agent's turn there failed, until it is retried or moves on.
+- A green check once an agent there finished its turn while nobody looked at the session.
+- The dot, for a session without agents whose program rang the bell or asked for attention since it was last shown.
+
+Working agents mark nothing; the tab's tooltip names an agent's mark, and [the shared rule](../crates/mimux-models/src/agents/session_mark.rs) picks it.
+Tabs share the row's width equally; a narrow tab first drops its program title, then its host monogram, and only then fades out the end of its name, while its mark, its project icon, and, on the shown tab, the close button keep their room, as [the tab fit](../crates/mimux-gui/src/tab_row/tab_fit.rs) decides.
+Only the shown tab has a close button, and the row scrolls once tabs would get less room than the shown tab's close button and mark need.
 Click a tab, or press a tab [keybinding](#keybindings), such as Ctrl+Page Up and Ctrl+Page Down or Alt+1 through Alt+9, to switch tabs.
 The shown tab draws its terminal as Ghostty 1.3.1 draws a surface: a blinking cursor blinks while the window is active, and an inactive window shows the cursor hollow.
 
@@ -55,6 +67,7 @@ The shown tab draws its terminal as Ghostty 1.3.1 draws a surface: a blinking cu
 
 The new-tab buttons and the `new_tab` and `toggle_command_palette` [keybindings](#keybindings), Ctrl+Shift+T and Ctrl+Shift+P by default, open the palette over the shown terminal, which dims behind it and keeps its size.
 The palette takes the keyboard while it shows; the terminal takes it back once the palette closes.
+It keeps one size while the search narrows its rows, a notice shows, or nothing matches: long names end in an ellipsis, and only a window too short for it shrinks it, its rows then scrolling.
 Type part of a session's, project's, or host's name; an exact session name is selected first, then prefixes, other matches in the name, project names, host names, and scattered letters, as [the search ranking](../crates/mimux-models/src/terminal_catalog/search.rs) orders them.
 Sessions lists sessions with a tab or a running multiplexer session; Start new lists sessions Enter would start, such as a project's lowest numbered session that neither runs nor has a tab.
 Each row shows its project's icon in the project's color, as the PWA's picker does, with a question mark for an icon the catalog lacks; then its host's monogram and name, this machine's in gray under its host name, and what Enter does: Switch to tab, Reattach a stopped tab, Attach a running session, Start session, or Start on another host.
@@ -120,19 +133,20 @@ The log lists the configured ones once on a single line, and notes that `global:
 
 Plain Enter over a [stopped or disconnected tab's card](#closing-tabs-and-the-window) runs the card's action before the input method and keybindings see it.
 
-## Recent files
+## Paths in the terminal
 
-The header's files button, left of Agents, counts files mentioned in the shown session's output and opens Recent files in the shared right-side panel slot, after the editor picks in the [specification](planning/specs/MUX-0268-mimux-gui.md#design).
-The list shows the session's files newest first, with their names and folders; Up and Down choose one and Enter or a click opens it.
-It follows the shown tab's snapshot as output adds files and keeps the last snapshot while that terminal reconnects.
-Only sessions on this machine supply recent files, and the quake offers no quick-read.
+Hold Ctrl over a path in the shown session's output and, once the session's machine confirms it, a soft blue box marks its cells and the pointer turns into a hand, after the Cell highlight pick in [round 1 of the MUX-0294 mockups](ui-mockups/mux-0294/round-1/round-1.json).
+The session's machine resolves the path as [terminal path resolution](agents/terminal.md#activity-and-quick-read) describes, so relative paths follow the directory of the tmux pane under the pointer, sessions on configured hosts resolve on that host, and only files the project's quick-read setting allows are marked; folders are marked unless the project turns quick-read off.
+Ctrl+click on a marked path opens it and never reaches the terminal; every other Ctrl+click still does.
+The quake window marks no paths.
 
-Opening a file replaces the list with a read-only viewer: highlighted text, rendered Markdown or its source, and images, with Open in app and Copy path.
-The editor-style tab names the file; the row below shows its path, kind, and byte length.
+A path opens on a card over the dimmed terminal, after the Centered card pick: a file in the read-only viewer, and a folder as a tree, after the Tree pick, listing its subfolders and the files quick-read allows, folders first.
+Clicking a subfolder opens it beneath itself, and clicking a file opens it in the viewer, whose back button and Esc return to the tree.
+The viewer shows highlighted text, rendered Markdown or its source, and images; its editor-style tab names the file, and the row below shows its path, kind, and byte length.
 Markdown's web links open externally, document anchors scroll within the preview, and relative file links open in the same viewer, following the [shared link rules](agents/files.md#html-and-markdown-previews).
-Unavailable files show their read error, and files without a preview still offer their application and path.
-Back or Esc returns to the list; Esc in the list or its close button closes the panel and returns the keyboard to the terminal.
-Changing tabs returns the panel to that tab's list; selecting another file or closing the panel cancels the previous read.
+Copy path copies the shown file's or folder's path; Open in app opens it in its default application, for sessions on this machine only.
+Unavailable files show their read error, and files without a preview still offer their path.
+Esc or the close button closes the card from the tree or from a file opened directly, as does a click outside it; the keyboard returns to the terminal, and showing another tab closes the card.
 
 ## Uploading files
 
@@ -153,20 +167,61 @@ An upload's progress and then its result show at the tab row's end, before the n
 
 ## Agents panel
 
-The header's Agents button, at its right end, opens a panel beside the terminal, after the agents panel pick in the [specification](planning/specs/MUX-0268-mimux-gui.md#design), listing every Claude Code agent the server reports on this machine and on each configured host; [the agent status specification](planning/specs/MUX-0290-agent-status.md) describes how agents report.
-The button counts the agents that need you, and the `toggle_tab_overview` [keybinding](#keybindings) also opens and closes the panel.
-The window remembers whether the panel is open; the quake window has none.
-Drag the divider at the panel's left edge to resize it. Closing the panel restores the terminal's full width; reopening keeps the panel's width, and resizing the window gives the terminal the extra room.
+The header stays across the window's full width above the tab row, after [round 1 of the MUX-0330 mockups](ui-mockups/mux-0330/round-1/round-1.json): its Agents button at the left end, then the profile selector and new tab.
+Its middle stays empty, since each tab names its session, unless the window lost its server or connection.
+The Agents button opens the Agents sidebar along the window's left edge below the header and tab row, listing every Claude Code and Codex agent the server reports on this machine and on each configured host; [the agent status specification](planning/specs/MUX-0290-agent-status.md) describes how agents report.
+The button counts the agents that need you, and the `toggle_tab_overview` [keybinding](#keybindings) also opens and closes the sidebar.
+The window remembers whether the sidebar is open; the quake window has none.
+Drag the divider at the sidebar's right edge to resize it. Closing the sidebar gives the terminal its width back; reopening keeps the sidebar's width, and resizing the window gives the terminal the extra room.
+The sidebar opens beside the right-side panel slot, so Agents and the Appearance panel can show at once.
 
-Agents that need you come first, as cards: one waiting on a permission shows the pending call with Allow once and Deny, one asking a single-select question offers its options, and a failed turn shows Claude's error with Retry turn; other questions and requests read Open to answer.
-Working agents follow, longest running first, with their latest step, then done agents, most recent first.
-Every card and row names its session and machine, how long its turn has run or how long it has waited, its context use, and its first linked pwf task.
-An answer names the state it answers, so a card whose agent moved on reports that instead of typing into the dialog; an answer's failure shows on its card for a few seconds.
-Clicking a row, or a card's Open, shows the session's tab and gives it the keyboard, opening the session as the palette does when the tab is missing or stopped and adding its project to the profile when needed; a session outside every project says it cannot open there.
-A question's options stack, so long options wrap within the panel.
-Clicking a task shows its status and body from this machine's pwf, and Open file opens the task file in its default application.
+One list without headers fills the sidebar, above usage at its foot, as [Claude and Codex usage](#claude-and-codex-usage) describes, after the Live rows pick in round 1 of the MUX-0330 mockups.
+Every agent is a row of the same height: its context ring around Claude's or OpenAI's mark, as T3 Code draws them, with its state as a dot on the ring; its session, host letter, and how long its turn has run or how long ago it ended; its conversation's title, else its first linked pwf task's, with that task's ID as a tag; and what it does now, such as its running command, what it asks, or how its turn ended.
+The ring fills with the share of the context window used: dark green under 40%, yellow from 40%, and mimux orange from 70%, sweeping to each new share.
+Pinned sessions come first, in the order you pinned them, above a rule; agents that need you follow, then working agents, longest running first, then done agents, most recent first.
+Right-click a row to pin its session to the top or unpin it, open it, or show its task; the window remembers its pins, and a pinned session's row shows while it has an agent.
+
+Rest the pointer on a waiting or failed agent's row, after the Callout pick, to open its question beside the row: a permission's pending call with Allow once and Deny, a single-select question's options, or a failed turn's error with Retry turn; other questions and requests, and every Codex agent's, read Open to answer.
+An answer names the state it answers, so an agent that moved on reports that instead of typing into the dialog; an answer's failure shows in its card for a few seconds.
+Clicking a row anywhere but its task tag shows the session's tab and gives it the keyboard, opening the session as the palette does when the tab is missing or stopped and adding its project to the profile when needed; a session outside every project says it cannot open there, opening the sidebar when it was closed.
+The task tag shows the task's status and body from this machine's pwf, and Open file opens the task file in its default application.
 A host whose agents cannot be observed is listed with the reason.
-[The panel model](../crates/mimux-gui/src/window_shell/agents.rs) owns the grouping, answers, and labels, and [the panel](../crates/mimux-gui/src/agents_panel.rs) draws it.
+Rows fade in and out and the hovered row lifts into a plate, after the Quiet motion pick; GNOME's reduce-animations setting stills them.
+[The panel model](../crates/mimux-gui/src/window_shell/agents.rs) owns the order, answers, pins, and labels, [the panel](../crates/mimux-gui/src/agents_panel.rs) draws it, [the gauge](../crates/mimux-gui/src/agent_gauge.rs) draws each ring, and [the harness icon](../crates/mimux-gui/src/harness_icon.rs) fills the marks the [shared marks](../crates/mimux-models/src/agents/harness_mark.rs) hold as vector paths.
+
+### Claude and Codex usage
+
+The server keeps each Claude and Codex account's 5-hour and weekly usage on this machine for its clients.
+The Agents sidebar shows it pinned at its foot as one line that never wraps, after the Numerals pick in round 1 of the MUX-0330 mockups: each account's maker's mark and name, or for a lone account its fuller window, then that window's share in dark green, yellow, or orange at [usage thresholds](../crates/mimux-gui/src/agents_panel.rs) separate from context's; a dot replaces the share while the account has no usage to show, and names shorten when the line runs out of room.
+Hover an account for both windows and their resets, or click the gauge at the line's end for a popover with a row per account, each window's meter, share, and time until it resets, or why the account has none; a plan without a 5-hour window reads No limit there.
+The line and its popover share the pet’s per-account [Show, Hide, and Only when current choices](pet.md#usage-widget).
+Change them in the pet’s **Usage widget** settings; an open Agents sidebar picks up saved changes on its next periodic refresh, even without a new usage sample.
+An account keeps its name when it is the only visible account among several tracked accounts.
+
+Every Claude Code session whose status line runs `mimux agents report --status-line` reports its own account's usage, with or without tmux.
+To also fetch an account's usage while none of its sessions runs, list up to four accounts in Mimux's `config.toml`, then restart the server:
+
+```toml
+[[usage.accounts]]
+name = "main"
+home = "~/.claude"
+
+[[usage.accounts]]
+name = "alt"
+home = "~/.claude-alt"
+
+[[usage.accounts]]
+name = "codex"
+home = "~/.codex"
+harness = "codex"
+```
+
+Each `name` is up to 12 letters, digits, `-`, and `_`, and each `home` is a Claude Code configuration directory, or with `harness = "codex"` a Codex home, absolute or under `~/`.
+Listed accounts come first, in their order; an account seen only through status lines follows, named after its directory, with `~/.claude` named `main`.
+The fetcher reads each listed Claude account's stored login and asks Claude's usage service, which is not a published API; once the login has expired, it asks the account's own `claude`, which renews it.
+For a Codex account it asks `codex app-server` under that home for the account's rate limits, as T3 Code does, finding `codex` on the server's `PATH` or where per-user installers put it.
+Without a list, the server reads no logins and calls nothing.
+Usage stays on its machine and resets with the server.
 
 ## Closing tabs and the window
 
@@ -187,13 +242,18 @@ The window closes once its terminals have detached, or after a few seconds.
 
 ## Motion
 
-The session palette, the quake's session list, the profile selector, an agent task's popover, and the cards over the terminal, such as a tab's stopped or disconnected card, the drop card, the lost-server panel, the upload status, and the palette's notices and kill confirmation, fade in while rising into place and fade out while sinking back, closing quicker than they open; the scrim behind a card fades with it.
+The session palette, the quake's session list, the profile selector, an agent's task and row popovers and its answers' card, and the cards over the terminal, such as a tab's stopped or disconnected card, the drop card, the lost-server panel, the upload status, and the palette's notices and kill confirmation, fade in while rising into place and fade out while sinking back, closing quicker than they open; the scrim behind a card fades with it.
 A kill confirmation fades out over the row that returns in its place.
 Popovers close at once, since GTK and the compositor dismiss a popup, as on a click outside it, by removing its surface.
 A side panel opening the empty slot slides in from the right while it fades in, and the last one closing slides back out before the terminal takes its room back, so the terminal and its session's window resize once each way; a panel replacing another crossfades with it.
 The keyboard moves as soon as a surface opens or starts to close, a closing surface takes no clicks, and reopening one while it closes turns it back.
 GNOME's reduce animations setting, which GTK reads as `gtk-enable-animations`, shows and hides every surface at once.
 [Motion](../crates/mimux-gui/src/motion.rs) owns the timings and the styles that draw them.
+
+Tabs grow into the tab row and shrink out of it over the same timings: a new tab widens from nothing while its neighbors make room and its content fades in once it has some, and a closing tab gives up its clicks, hover, and selected look at once, then fades and narrows away while its neighbors close the gap; a project's underline stretches and shrinks with its tabs.
+A tab reopened while it closes, as a stopped session or the Settings tab reopens in a new tab, turns back in place.
+Tabs that come or go together, such as a window's restored tabs or a profile switch, and a window's first tabs show at once, as everything does under reduce animations, and the row scrolls along to a newly shown tab while it grows.
+[Tab motion](../crates/mimux-gui/src/tab_row/tab_motion.rs) decides where each tab stands and [the strip layout](../crates/mimux-gui/src/tab_row/strip_layout.rs) where it goes.
 
 ## Quake window
 
@@ -208,7 +268,7 @@ Its sessions are grouped by machine: this machine's first, then each configured 
 A session leaves the quake when the user closes it or its terminal stops, whether its program exited or its client detached; a session that still runs can be attached again.
 
 The terminal runs to the window's top and side edges, without a title bar, frame, or shadow, above a tab row along the bottom edge, after the bottom tabs pick in the [specification](planning/specs/MUX-0268-mimux-gui.md#design).
-The row is the session window's [tab row](#sessions-and-profiles) holding the quake's sessions in order: tabs show project icons, name their sessions and program titles, share project underlines, end with a remote host's monogram, and mark attention with a dot; a click shows a tab, and the shown tab's close button or a middle click closes it in the quake and keeps it running.
+The row is the session window's [tab row](#sessions-and-profiles) holding the quake's sessions in order: tabs show project icons, name their sessions and program titles, share project underlines, end with a remote host's monogram, and carry the [marks](#sessions-and-profiles) the main window's tabs do, which the session list's rows show too; a click shows a tab, and the shown tab's close button or a middle click closes it in the quake and keeps it running.
 A failed request or a lost server connection is named before the row's new-tab button.
 
 The new-tab button and `toggle_command_palette` [keybinding](#keybindings), Ctrl+Shift+P by default, open and close the session list over the terminal's bottom right corner, and `new_tab`, Ctrl+Shift+T, opens it; the list takes the keyboard while it shows, and clicking a tab closes it.
@@ -318,7 +378,7 @@ Ctrl+C always quits.
 ### Appearance panel
 
 The palette's Appearance command shows or hides the Appearance panel beside the live terminal in the main or quake window; in the quake window, Ctrl+Comma toggles it too.
-The main window shares one right-side panel slot with Agents; opening another panel replaces the shown one and keeps the divider's width.
+It opens in the main window's right-side panel slot, while the Agents sidebar stays open beside it.
 Closing the slot restores the terminal's full width.
 
 [The grouped editor](../crates/mimux-gui/src/appearance_panel_widget.rs) has Text, Colors, Window, Effects, and Tabs groups.
@@ -371,7 +431,7 @@ Ending the motion returns the uniforms to the drawn cursor.
 ## Logs, settings, and launcher entries
 
 After startup, the window writes its output, including GTK diagnostics, to `gui/<port>/main.log` beside the Mimux configuration, and the quake window to `gui/<port>/quake.log`.
-The window remembers its profile in `gui/<port>/desktop.json` there, whether its Agents panel is open in `gui/<port>/window.json`, and the quake its sessions and profile in `gui/<port>/quake.json`.
+The window remembers its profile in `gui/<port>/desktop.json` there, whether its Agents panel is open and its pinned sessions in `gui/<port>/window.json`, and the quake its sessions and profile in `gui/<port>/quake.json`.
 Each launch keeps the previous launch's log as `main.log.1` or `quake.log.1`.
 
 The first launch registers the window with the application launcher under `$XDG_DATA_HOME/applications`, using the window's application id as the entry name, so GNOME Shell shows the Mimux logo and tracks the window as one pinnable app.
@@ -382,5 +442,5 @@ A changed entry is rewritten only after the window closes: GNOME Shell keeps an 
 
 ## Verification
 
-[The GUI integration tests](../crates/mimux-gui-tests/tests) drive the desktop task and a headless window shell against a real server whose multiplexer is a stub executable: [the quake integration tests](../crates/mimux-gui-tests/tests/quake.rs) drive its sessions, [the agents integration tests](../crates/mimux-gui-tests/tests/agents.rs) the Agents panel's cards, answers, and tab opening, and [the uploads integration tests](../crates/mimux-gui-tests/tests/uploads.rs) drops and picks into projects and pasted paths.
+[The GUI integration tests](../crates/mimux-gui-tests/tests) drive the desktop task and a headless window shell against a real server whose multiplexer is a stub executable: [the quake integration tests](../crates/mimux-gui-tests/tests/quake.rs) drive its sessions, [the agents integration tests](../crates/mimux-gui-tests/tests/agents.rs) the Agents panel's rows, answers, tab opening, also for `mimux-gui open`, and usage, and a waiting agent's tab mark, and [the uploads integration tests](../crates/mimux-gui-tests/tests/uploads.rs) drops and picks into projects and pasted paths.
 The quake extension's placement and toggling need GNOME Shell, which no test starts.

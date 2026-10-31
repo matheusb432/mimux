@@ -31,7 +31,14 @@ nutype = { workspace = true }
 leptos = { workspace = true }
 leptos-fetch = { workspace = true }
 leptos_router = { workspace = true }
-leptos-use = { workspace = true, features = ["on_click_outside", "storage", "use_debounce_fn", "use_element_bounding", "use_element_size", "use_event_listener", "use_interval_fn", "use_timeout_fn"] }
+leptos-use-element-bounding = { workspace = true }
+leptos-use-element-size = { workspace = true }
+leptos-use-event-listener = { workspace = true }
+leptos-use-fn-debounce-throttle = { workspace = true }
+leptos-use-interval-fn = { workspace = true }
+leptos-use-on-click-outside = { workspace = true }
+leptos-use-storage = { workspace = true }
+leptos-use-timeout-fn = { workspace = true }
 leptos_i18n = { workspace = true }
 codee = "0.3"
 futures-util = "0.3"

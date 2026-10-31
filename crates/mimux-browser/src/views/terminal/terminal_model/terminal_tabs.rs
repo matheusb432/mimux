@@ -175,19 +175,22 @@ pub(in crate::views::terminal) fn terminal_tab_accessible_name(
     }
 }
 
+/// Steps to the adjacent running session in open projects without wrapping, including closed
+/// session tabs, while skipping closed projects and stopped sessions.
 pub(in crate::views::terminal) fn step_workspace_session(
     tabs: &[VisibleTerminalTab],
-    open: &[HostSession],
+    running: &[HostSession],
     current: &HostSession,
     direction: TerminalTabDirection,
 ) -> Option<HostSession> {
     let sessions = tabs
         .iter()
+        .filter(|tab| tab.is_open)
         .flat_map(|tab| &tab.session_names)
         .collect::<Vec<_>>();
     let current = sessions.iter().position(|name| *name == current)?;
     let next = nearest_available(&sessions, current, direction.into(), |name| {
-        open.contains(name)
+        running.contains(name)
     })?;
     Some(sessions[next].clone())
 }
@@ -346,14 +349,10 @@ mod tests {
     fn session_steps_follow_rail_order_across_projects_and_standalone_sessions() {
         let projects = tracked_projects(&["AA", "BB"]);
         let open = names(&["bb-1", "scratch", "aa-2", "aa", "bb", "aa-1"]);
-        let selections = HashMap::from([
-            (ProjectId::try_new("AA".to_owned()).unwrap(), name("aa-1")),
-            (ProjectId::try_new("BB".to_owned()).unwrap(), name("bb-1")),
-        ]);
         let tabs = visible_tabs(
             Some(&profile_projects(&["AA", "BB"])),
             None,
-            Some(&selections),
+            None,
             &projects,
             &open,
             &open,
@@ -362,10 +361,8 @@ mod tests {
             ("aa", TerminalTabDirection::Previous, None),
             ("aa", TerminalTabDirection::Next, Some("aa-1")),
             ("aa-1", TerminalTabDirection::Previous, Some("aa")),
-            ("aa-1", TerminalTabDirection::Next, Some("aa-2")),
             ("aa-2", TerminalTabDirection::Next, Some("bb")),
             ("bb", TerminalTabDirection::Previous, Some("aa-2")),
-            ("bb", TerminalTabDirection::Next, Some("bb-1")),
             ("bb-1", TerminalTabDirection::Next, Some("scratch")),
             ("scratch", TerminalTabDirection::Previous, Some("bb-1")),
             ("scratch", TerminalTabDirection::Next, None),
@@ -380,28 +377,40 @@ mod tests {
     }
 
     #[test]
-    fn session_steps_skip_closed_sessions_and_projects_but_keep_missing_open_sessions() {
-        let projects = tracked_projects(&["AA", "BB", "CC", "DD"]);
-        let live = names(&["aa", "aa-1", "aa-2", "bb", "cc", "dd", "dd-1", "scratch"]);
-        let open = names(&["aa", "aa-2", "dd-1", "dd-2", "scratch"]);
+    fn session_steps_skip_closed_projects_but_include_closed_siblings_in_open_projects() {
+        let projects = tracked_projects(&["ZZ", "AA", "BB", "CC", "DD", "EE"]);
+        let running = names(&[
+            "zz", "zz-1", "aa", "aa-1", "aa-2", "cc", "dd", "dd-1", "dd-3", "ee", "ee-1", "scratch",
+        ]);
+        let open = names(&["aa", "dd-1", "dd-2", "scratch"]);
         let tabs = visible_tabs(
-            Some(&profile_projects(&["AA", "BB", "CC", "DD"])),
+            Some(&profile_projects(&["ZZ", "AA", "BB", "CC", "DD", "EE"])),
             None,
             None,
             &projects,
-            &live,
+            &running,
             &open,
         );
         for (current, direction, expected) in [
-            ("aa", TerminalTabDirection::Next, Some("aa-2")),
-            ("aa-2", TerminalTabDirection::Previous, Some("aa")),
-            ("aa-2", TerminalTabDirection::Next, Some("dd-1")),
-            ("dd-1", TerminalTabDirection::Previous, Some("aa-2")),
-            ("dd-1", TerminalTabDirection::Next, Some("dd-2")),
-            ("scratch", TerminalTabDirection::Previous, Some("dd-2")),
+            ("aa", TerminalTabDirection::Previous, None),
+            ("aa", TerminalTabDirection::Next, Some("aa-1")),
+            ("aa-1", TerminalTabDirection::Previous, Some("aa")),
+            ("aa-1", TerminalTabDirection::Next, Some("aa-2")),
+            ("aa-2", TerminalTabDirection::Previous, Some("aa-1")),
+            ("aa-2", TerminalTabDirection::Next, Some("dd")),
+            ("dd", TerminalTabDirection::Previous, Some("aa-2")),
+            ("dd", TerminalTabDirection::Next, Some("dd-1")),
+            ("dd-1", TerminalTabDirection::Previous, Some("dd")),
+            ("dd-1", TerminalTabDirection::Next, Some("dd-3")),
+            ("dd-2", TerminalTabDirection::Previous, Some("dd-1")),
+            ("dd-2", TerminalTabDirection::Next, Some("dd-3")),
+            ("dd-3", TerminalTabDirection::Previous, Some("dd-1")),
+            ("dd-3", TerminalTabDirection::Next, Some("scratch")),
+            ("scratch", TerminalTabDirection::Previous, Some("dd-3")),
+            ("scratch", TerminalTabDirection::Next, None),
         ] {
             assert_eq!(
-                step_workspace_session(&tabs, &open, &name(current), direction),
+                step_workspace_session(&tabs, &running, &name(current), direction),
                 expected.map(name),
                 "{current} {direction:?}"
             );

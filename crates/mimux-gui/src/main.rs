@@ -1,6 +1,8 @@
 //! Native Linux terminal application for Mimux.
 
 #[cfg(target_os = "linux")]
+mod agent_gauge;
+#[cfg(target_os = "linux")]
 mod agents_panel;
 #[cfg(target_os = "linux")]
 mod appearance_panel_widget;
@@ -23,7 +25,13 @@ mod file_actions;
 #[cfg(target_os = "linux")]
 mod file_preview_view;
 #[cfg(target_os = "linux")]
+mod file_viewer_card;
+#[cfg(target_os = "linux")]
 mod gdk_environment;
+#[cfg(target_os = "linux")]
+mod harness_icon;
+#[cfg(target_os = "linux")]
+mod hover_card;
 #[cfg(target_os = "linux")]
 mod instance;
 #[cfg(target_os = "linux")]
@@ -47,11 +55,11 @@ mod quake_keys;
 #[cfg(target_os = "linux")]
 mod quake_overlay;
 #[cfg(target_os = "linux")]
-mod quick_read_panel_widget;
-#[cfg(target_os = "linux")]
 mod server_check;
 #[cfg(target_os = "linux")]
 mod server_start;
+#[cfg(target_os = "linux")]
+mod session_mark;
 #[cfg(target_os = "linux")]
 mod session_palette;
 #[cfg(target_os = "linux")]
@@ -78,6 +86,8 @@ mod terminal_config;
 mod terminal_font;
 #[cfg(target_os = "linux")]
 mod terminal_input;
+#[cfg(target_os = "linux")]
+mod terminal_path_hover;
 #[cfg(target_os = "linux")]
 mod terminal_surface;
 #[cfg(target_os = "linux")]
@@ -119,7 +129,7 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
     use window_role::WindowRole;
 
     let invocation = invocation::Invocation::parse();
-    let (role, server_command) = match invocation.command {
+    let (role, server_command, session) = match invocation.command {
         Some(Command::DevTerminal(arguments)) => {
             anyhow::ensure!(
                 invocation.port.is_none() && invocation.profile.is_none(),
@@ -127,8 +137,23 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
             );
             return dev_terminal::run(arguments);
         }
-        Some(Command::Status) => (WindowRole::Main, Some(instance::status as InstanceCommand)),
-        Some(Command::Stop) => (WindowRole::Main, Some(instance::stop as InstanceCommand)),
+        Some(Command::Status) => (
+            WindowRole::Main,
+            Some(instance::status as InstanceCommand),
+            None,
+        ),
+        Some(Command::Stop) => (
+            WindowRole::Main,
+            Some(instance::stop as InstanceCommand),
+            None,
+        ),
+        Some(Command::Open(arguments)) => {
+            anyhow::ensure!(
+                invocation.profile.is_none(),
+                "`--profile` does not apply to `open`, which shows the session in the window's profile"
+            );
+            (WindowRole::Main, None, Some(arguments.into_session()))
+        }
         Some(Command::Quake(QuakeArguments { command })) => {
             anyhow::ensure!(
                 invocation.profile.is_none(),
@@ -138,9 +163,9 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
                 QuakeCommand::Status => instance::status as InstanceCommand,
                 QuakeCommand::Stop => instance::stop as InstanceCommand,
             });
-            (WindowRole::Quake, command)
+            (WindowRole::Quake, command, None)
         }
-        None => (WindowRole::Main, None),
+        None => (WindowRole::Main, None, None),
     };
     anyhow::ensure!(
         server_command.is_none() || invocation.profile.is_none(),
@@ -161,6 +186,7 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
         role,
         port,
         profile: invocation.profile,
+        session,
         configuration,
         executable: std::env::current_exe().context("locating the mimux-gui executable")?,
         data: directories::BaseDirs::new()

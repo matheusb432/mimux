@@ -1,9 +1,15 @@
-//! Reads the environment that tmux and pwf give an agent's hooks.
+//! Reads the environment that tmux, pwf, and Claude Code give an agent's hooks.
 
 use mimux_models::{
-    agents::{AGENT_TASKS_MAX, AgentTaskId, AgentTaskIds},
+    agents::{AGENT_TASKS_MAX, AgentTaskId, AgentTaskIds, ClaudeHome},
     terminal_activity::TerminalPaneId,
 };
+
+/// The home of `CLAUDE_CONFIG_DIR`; only an absolute one names a home other than the default.
+#[must_use]
+pub fn claude_home(config_directory: &str) -> Option<ClaudeHome> {
+    ClaudeHome::try_new(config_directory.trim_end_matches('/').to_owned()).ok()
+}
 
 /// The server socket of `TMUX`, which tmux sets to `<socket>,<server pid>,<session index>`.
 #[must_use]
@@ -63,6 +69,17 @@ mod tests {
         assert_eq!(tmux_pane("%25"), Some(TerminalPaneId::new(25)));
         for invalid in ["25", "%", "%-1", "%2x"] {
             assert_eq!(tmux_pane(invalid), None);
+        }
+    }
+
+    #[test]
+    fn claude_homes_are_absolute_config_directories() {
+        assert_eq!(
+            claude_home("/home/ana/.claude-work/").map(|home| home.to_string()),
+            Some("/home/ana/.claude-work".to_owned())
+        );
+        for other in ["", "~/.claude-work", ".claude", "/"] {
+            assert_eq!(claude_home(other), None);
         }
     }
 

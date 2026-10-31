@@ -7,6 +7,7 @@ mod cli 'just/cli.justfile'
 mod frontend 'just/frontend.justfile'
 mod gui 'just/gui.justfile'
 mod oracle 'just/oracle.justfile'
+mod pet 'just/pet.justfile'
 mod server 'just/server.justfile'
 mod tls 'just/tls.justfile'
 
@@ -116,14 +117,13 @@ fetch-ghostty-vt:
       patch --directory "$staging/source" --strip 1 --forward --quiet <"$patch"
     done
     if [[ ! -d $cache/zig-pkg ]]; then
-      # Non-interactive shells rarely activate mise, so ask it for the checkout's Zig.
-      zig=${ZIG:-$(mise which zig 2>/dev/null || echo zig)}
+      zig=${ZIG:-zig}
       zig_required=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' "$staging/source/build.zig.zon")
       zig_found=$("$zig" version 2>/dev/null || echo "no version")
       # Ghostty accepts only its major.minor, and development builds predate the release API.
       if [[ ! $zig_found =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ${zig_found%.*} != "${zig_required%.*}" ||
         ${zig_found##*.} -lt ${zig_required##*.} ]]; then
-        echo "Ghostty $GHOSTTY_COMMIT needs a Zig $zig_required release, but $zig reports $zig_found; run \`mise install\`, or point ZIG at a Zig $zig_required release" >&2
+        echo "Ghostty $GHOSTTY_COMMIT needs a Zig $zig_required release, but $zig reports $zig_found; put one on PATH or point ZIG at it" >&2
         exit 1
       fi
       # Zig checks every package, transitive ones included, against the hashes the verified source
@@ -149,7 +149,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal on Linux, then on gus; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal and the desktop pet on Linux, restarting a running Clawd, then on gus, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -159,9 +159,25 @@ update *args:
     for argument in "$@"; do
         if [[ $argument == --force ]]; then box_arguments+=(--force); else cargo_arguments+=("$argument"); fi
     done
-    just cli update "${cargo_arguments[@]}"
-    if [[ $(uname -s) == Linux ]]; then just gui install "${cargo_arguments[@]}"; fi
-    if command -v loom >/dev/null; then loom box update --to gus "${box_arguments[@]}"; fi
+    build=target/install/release
+    if [[ -n ${LOOM_BOX_UPDATE_PREBUILT:-} ]]; then
+        # Loom copied the other box's build of this commit here. `install` puts each file where
+        # `cargo install` would, replacing it rather than writing into a running binary.
+        install -D -m 0755 -t "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin" "$build/mimux" "$build/mimux-server" "$build/mimux-gui"
+        install -D -m 0755 -t "$HOME/.local/bin" "$build/mimux-pet"
+        "$HOME/.local/bin/mimux-pet" restart
+    else
+        just cli update "${cargo_arguments[@]}"
+        if [[ $(uname -s) == Linux ]]; then
+            just gui install "${cargo_arguments[@]}"
+            # gus step below runs this recipe there, which updates its pet too.
+            just pet _install-and-restart "${cargo_arguments[@]}"
+        fi
+    fi
+    if command -v loom >/dev/null; then
+        loom box update --to gus "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \
+            --artifact "$build/mimux-gui" --artifact "$build/mimux-pet"
+    fi
 
 # Run the hot-reloading hermetic development server.
 [group('development')]

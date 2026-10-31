@@ -1,8 +1,6 @@
 use leptos::{html, prelude::*};
-use leptos_use::{
-    UseIntervalFnOptions, UseTimeoutFnReturn, use_interval_fn_with_options, use_timeout_fn,
-    utils::Pausable,
-};
+use leptos_use_interval_fn::{Pausable, UseIntervalFnOptions, use_interval_fn_with_options};
+use leptos_use_timeout_fn::{UseTimeoutFnReturn, use_timeout_fn};
 
 use super::cardinal_direction::CardinalDirection;
 

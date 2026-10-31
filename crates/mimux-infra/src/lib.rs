@@ -3,6 +3,7 @@
 
 pub mod autostart;
 mod child_process_log;
+pub mod claude_usage;
 pub mod connections;
 pub mod db;
 pub mod fs;

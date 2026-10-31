@@ -3,6 +3,7 @@
 //! retain checked SQL. The process root composes concrete capabilities.
 
 pub mod agents;
+pub mod claude_usage;
 pub mod connections;
 mod database;
 pub mod files;

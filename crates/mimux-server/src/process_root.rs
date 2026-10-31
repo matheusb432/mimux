@@ -256,6 +256,14 @@ async fn serve(
     );
     let agents_tmux = state.terminal_activity_client.clone();
     let state = state.with_agents(agents_tmux, mimux_infra::pwf::PwfTasks::default());
+    let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
+    let claude_usage_client =
+        crate::claude_usage::compose_client(arguments.hermetic, &claude_accounts);
+    let state = state.with_claude_usage(
+        claude_accounts,
+        claude_usage_client,
+        mimux_infra::claude_usage::default_claude_home(),
+    );
     let address = SocketAddr::new(arguments.interface, port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -372,6 +380,12 @@ async fn serve_application(
             .run(activity_cancellation.clone()),
     );
     let agents_worker = tokio::spawn(state.agents.clone().run(activity_cancellation.clone()));
+    let claude_usage_worker = tokio::spawn(
+        state
+            .claude_usage
+            .clone()
+            .run(activity_cancellation.clone()),
+    );
     let activity_worker = match (state.terminal_activity, state.terminal_activity_client) {
         (Some(monitor), Some(client)) => {
             let push = crate::terminal_activity::AttentionPushDispatch {
@@ -404,6 +418,9 @@ async fn serve_application(
         .await
         .context("joining remote host listings")?;
     agents_worker.await.context("joining agent monitor")?;
+    claude_usage_worker
+        .await
+        .context("joining Claude usage monitor")?;
     result
 }
 

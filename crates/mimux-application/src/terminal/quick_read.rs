@@ -2,7 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -184,6 +184,35 @@ fn evict_oldest_if_full(state: &mut TerminalQuickReadRegistryState) {
     if let Some(oldest) = oldest {
         state.sessions.remove(&oldest);
     }
+}
+
+/// Resolves `.` and `..` lexically, as a shell's `cd` does, without reading the filesystem.
+pub(crate) fn normalize_absolute_path(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            Component::RootDir => normalized.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Normal(segment) => normalized.push(segment),
+        }
+    }
+    Some(normalized)
+}
+
+/// The rest of a candidate that starts in the home directory, after its `~/`.
+pub(crate) fn home_relative(candidate: &str) -> Option<&str> {
+    candidate.strip_prefix("~/").or_else(|| {
+        cfg!(target_os = "windows")
+            .then(|| candidate.strip_prefix("~\\"))
+            .flatten()
+    })
 }
 
 #[cfg(test)]

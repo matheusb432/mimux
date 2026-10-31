@@ -31,6 +31,7 @@ File placement, operation boundaries, and purity require review.
 | Performance workloads and browser measurement support | [Benchmarks](../../benchmarks/src/lib.rs) and [browser benchmarks](../../benchmarks/browser/src/lib.rs) |
 | Native client integration tests against a real server | [GUI tests](../../crates/mimux-gui-tests/tests) |
 | Ghostty screenshot oracle, offscreen fixture rendering, and terminal window benchmarks | [Terminal oracle](../../crates/mimux-terminal-oracle/src/lib.rs) |
+| Clawd, the Linux desktop pet that follows the local server's agents and Claude and Codex usage | [Desktop pet](../../crates/mimux-pet/src/main.rs) |
 
 ## Application operations
 

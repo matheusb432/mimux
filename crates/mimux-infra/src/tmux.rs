@@ -8,7 +8,9 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_models::{
-    ProjectPath, SessionName, files::AbsolutePath, terminal::TerminalVisibility,
+    ProjectPath, SessionName,
+    files::AbsolutePath,
+    terminal::{TerminalCell, TerminalVisibility},
     terminal_activity::TerminalPaneId,
 };
 use server_socket::TmuxServerSocket;
@@ -113,6 +115,52 @@ fn parse_pane_number(digits: &[u8]) -> Option<TerminalPaneId> {
         .map(TerminalPaneId::new)
 }
 
+/// Places each pane of a session's current window as its clients draw it, ending with the
+/// directory, which may hold spaces.
+const PANE_PLACEMENT_FORMAT: &str = "#{status} #{status-position} #{window_zoomed_flag} \
+     #{pane_active} #{pane_left} #{pane_top} #{pane_right} #{pane_bottom} #{pane_current_path}";
+
+/// Picks the directory of the pane drawn at `cell` from `list-panes` lines in
+/// [`PANE_PLACEMENT_FORMAT`]. A status line at the top moves every pane down by its rows, and a
+/// zoomed window draws only its active pane, over the others' places.
+fn pane_directory_at(listing: &str, cell: TerminalCell) -> Option<AbsolutePath> {
+    listing.lines().find_map(|line| {
+        let fields = line.splitn(9, ' ').collect::<Vec<_>>();
+        let &[
+            status,
+            position,
+            zoomed,
+            active,
+            left,
+            top,
+            right,
+            bottom,
+            directory,
+        ] = fields.as_slice()
+        else {
+            return None;
+        };
+        let status_rows = match status {
+            "off" => 0,
+            "on" => 1,
+            rows => rows.parse().ok()?,
+        };
+        let row = if position == "top" {
+            cell.row.checked_sub(status_rows)?
+        } else {
+            cell.row
+        };
+        let [left, top, right, bottom] =
+            [left, top, right, bottom].map(|edge| edge.parse::<u16>().ok());
+        let drawn = (zoomed != "1" || active == "1")
+            && (left?..=right?).contains(&cell.column)
+            && (top?..=bottom?).contains(&row);
+        drawn
+            .then(|| AbsolutePath::try_new(directory.into()).ok())
+            .flatten()
+    })
+}
+
 fn parse_session_line(line: &str) -> Result<String, String> {
     let (name, attached) = line
         .split_once(':')
@@ -191,6 +239,30 @@ impl MultiplexerDriver for Tmux {
         directory.drain(..start);
         AbsolutePath::try_new(directory.into())
             .context("tmux returned a relative working directory")
+    }
+
+    fn cell_working_directory(
+        &self,
+        name: &SessionName,
+        cell: TerminalCell,
+    ) -> anyhow::Result<Option<AbsolutePath>> {
+        let target = format!("{}:", exact_target(name));
+        let output = run_bounded(
+            Self::LABEL,
+            self.command(None)
+                .args(["list-panes", "-t", target.as_str(), "-F"])
+                .arg(PANE_PLACEMENT_FORMAT),
+            ChildProcessVerbosity::Debug,
+        )
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            output_failure(Self::LABEL, "inspect pane placement", &output)
+        );
+        let listing = String::from_utf8(output.stdout)
+            .map_err(|error| anyhow::anyhow!("tmux listed panes in non-UTF-8 text: {error}"))?;
+        Ok(pane_directory_at(&listing, cell))
     }
 
     fn attach_args(name: &SessionName, visibility: TerminalVisibility) -> Vec<String> {
@@ -421,6 +493,80 @@ esac
                 .unwrap()
                 .as_path(),
             directory.path()
+        );
+    }
+
+    fn cell(column: u16, row: u16) -> TerminalCell {
+        TerminalCell { column, row }
+    }
+
+    fn directory_at(listing: &str, cell: TerminalCell) -> Option<String> {
+        pane_directory_at(listing, cell).map(|path| path.as_path().display().to_string())
+    }
+
+    #[test]
+    fn cells_pick_the_pane_drawn_there_below_a_top_status_line() {
+        let split = "on bottom 0 1 0 0 39 23 /work/left side\n\
+                     on bottom 0 0 41 0 79 23 /work/right\n";
+        assert_eq!(
+            directory_at(split, cell(10, 5)).as_deref(),
+            Some("/work/left side")
+        );
+        assert_eq!(
+            directory_at(split, cell(41, 23)).as_deref(),
+            Some("/work/right")
+        );
+        assert_eq!(directory_at(split, cell(40, 5)), None, "the border");
+        assert_eq!(directory_at(split, cell(10, 24)), None, "the status line");
+
+        let top_status = split.replace("on bottom", "2 top");
+        assert_eq!(
+            directory_at(&top_status, cell(10, 1)),
+            None,
+            "the status lines"
+        );
+        assert_eq!(
+            directory_at(&top_status, cell(41, 25)).as_deref(),
+            Some("/work/right")
+        );
+        let no_status = split.replace("on bottom", "off top");
+        assert_eq!(
+            directory_at(&no_status, cell(10, 0)).as_deref(),
+            Some("/work/left side")
+        );
+    }
+
+    #[test]
+    fn a_zoomed_window_draws_only_its_active_pane() {
+        let zoomed = "on bottom 1 0 0 0 39 23 /work/left\n\
+                      on bottom 1 1 0 0 79 23 /work/zoomed\n";
+        assert_eq!(
+            directory_at(zoomed, cell(10, 5)).as_deref(),
+            Some("/work/zoomed")
+        );
+        assert_eq!(directory_at("on bottom 0 1 0 0 79 23 \n", cell(1, 1)), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cell_lookups_list_the_current_windows_panes() {
+        let script = format!(
+            r#"
+case "$*" in
+  'list-panes -t =work: -F {PANE_PLACEMENT_FORMAT}') printf '%s\n' 'on bottom 0 1 0 0 79 23 /work' ;;
+  *) exit 64 ;;
+esac
+"#,
+        );
+        let (_fixture, executable) = fixture_executable(Tmux::LABEL, &script);
+
+        assert_eq!(
+            Tmux::at(executable)
+                .cell_working_directory(&name("work"), cell(3, 4))
+                .unwrap()
+                .unwrap()
+                .as_path(),
+            Path::new("/work")
         );
     }
 

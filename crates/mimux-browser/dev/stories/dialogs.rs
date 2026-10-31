@@ -1,6 +1,6 @@
 use holt_book::{story, variant};
 use leptos::prelude::*;
-use leptos_use::use_timeout_fn;
+use leptos_use_timeout_fn::use_timeout_fn;
 
 use crate::{
     preview::ComponentPreview,

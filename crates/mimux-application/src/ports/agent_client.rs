@@ -24,7 +24,7 @@ pub trait RemoteAgentClient: Send + Sync + 'static {
         host: &RemoteHost,
         conversation: &AgentConversationId,
         revision: AgentActivityRevision,
-        answer: AgentAnswer,
+        answer: &AgentAnswer,
     ) -> impl Future<Output = Result<(), RemoteAgentAnswerError>> + Send;
 }
 

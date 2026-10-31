@@ -70,7 +70,7 @@
     border-style: solid;
     border-width: 1px;
 
-    &[data-health="ready"], &[data-health="connected"], &[data-health="attention"], &[data-health="failed"] {
+    &[data-health="ready"], &[data-health="connected"], &[data-health="failed"] {
       display: none;
     }
 
@@ -97,6 +97,37 @@
     flex: none;
     border-radius: #{'calc(infinity * 1px)'};
     background-color: var(--accent);
+  }
+
+  // Agent marks and tints, after the MUX-0325 Tinted tabs pick.
+  .terminal-tab-finished {
+    display: grid;
+    flex: none;
+    place-items: center;
+    color: var(--success);
+  }
+
+  .terminal-tab-tint {
+    pointer-events: none;
+    position: absolute;
+    inset-inline: var(--spacing);
+    inset-block: ui.space(1);
+    display: none;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
+
+    // A ring rather than an edge, which would double the session segments beneath the tab.
+    &[data-mark="needs-owner"] {
+      display: block;
+      @include ui.alpha(background-color, var(--warning), 20%);
+      @include ui.alpha(border-color, var(--warning), 65%);
+    }
+
+    &[data-mark="failed"] {
+      display: block;
+      @include ui.alpha(background-color, var(--danger), 20%);
+      @include ui.alpha(border-color, var(--danger), 65%);
+    }
   }
 
   .terminal-session-segments {
@@ -143,9 +174,24 @@
       transition-property: none;
     }
 
-    &[data-health="attention"] {
+    &[data-mark="attention"] {
       height: ui.space(0.5);
       background-color: var(--text);
+    }
+
+    &[data-mark="finished"] {
+      height: ui.space(0.5);
+      background-color: var(--success);
+    }
+
+    &[data-mark="failed"] {
+      height: ui.space(0.5);
+      background-color: var(--danger);
+    }
+
+    &[data-mark="needs-owner"] {
+      height: ui.space(0.5);
+      background-color: var(--warning);
     }
 
     &[data-health="connecting"] {

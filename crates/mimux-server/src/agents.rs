@@ -1,5 +1,5 @@
-//! This machine's Claude Code agents, folded from their hooks' reports, and the configured hosts'
-//! agents, observed through their own Mimux.
+//! This machine's Claude Code and Codex agents, folded from their hooks' reports, and the
+//! configured hosts' agents, observed through their own Mimux.
 
 use std::{
     collections::HashSet,
@@ -16,12 +16,12 @@ use mimux_application::{
 };
 use mimux_infra::{pwf::PwfTasks, ssh::SshRemoteHosts, tmux::Tmux};
 use mimux_models::{
-    RemoteHost, SessionName,
+    HostSession, RemoteHost,
     agents::{
-        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentConversationId, AgentEvent,
-        AgentInput, AgentInputTarget, AgentPaneObservation, AgentRegistry, AgentReportOutcome,
-        AgentStatuses, AgentTaskId, AgentTaskSummary, AgentText, AgentTime, AgentsSnapshot,
-        RemoteHostAgents, RemoteHostAgentsObservation,
+        AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentConversationId,
+        AgentEvent, AgentHarness, AgentInput, AgentInputTarget, AgentPaneObservation,
+        AgentRegistry, AgentReportOutcome, AgentStatuses, AgentTaskId, AgentTaskSummary, AgentText,
+        AgentTime, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     terminal_activity::{TerminalAttentionReason, TerminalForeground, TerminalPaneId},
 };
@@ -39,7 +39,7 @@ const TASK_REFRESH_INTERVAL: Duration = Duration::from_mins(2);
 /// Attention an agent raises on its session, which the terminal activity monitor applies.
 #[derive(Clone, Debug)]
 pub(crate) struct AgentAttention {
-    pub(crate) session: SessionName,
+    pub(crate) session: HostSession,
     pub(crate) reason: TerminalAttentionReason,
 }
 
@@ -217,7 +217,8 @@ impl AgentMonitor {
         if prompted || state.registry.task_ids() != tasks_before {
             self.0.tasks_stale.notify_one();
         }
-        if outcome == AgentReportOutcome::NeedsOwner && !self.raise_attention(&state, &conversation)
+        if outcome == AgentReportOutcome::RaisesAttention
+            && !self.raise_attention(&state, &conversation)
         {
             state.attention_pending.insert(conversation);
         }
@@ -230,23 +231,37 @@ impl AgentMonitor {
         let Some(session) = state.registry.session_of(conversation) else {
             return false;
         };
-        let Some(attention) = &self.0.attention else {
-            return true;
-        };
-        let notice = state
+        if let Some(agent) = state
             .registry
             .statuses()
             .as_slice()
             .iter()
             .find(|agent| &agent.conversation == conversation)
-            .and_then(|agent| agent.activity.owner_notice());
-        if let Some(notice) = notice {
-            let _ = attention.try_send(AgentAttention {
-                session: session.clone(),
-                reason: TerminalAttentionReason::Notification(notice),
-            });
+        {
+            self.send_attention(
+                HostSession::local(session.clone()),
+                &agent.activity,
+                agent.harness,
+            );
         }
         true
+    }
+
+    fn send_attention(
+        &self,
+        session: HostSession,
+        activity: &AgentActivity,
+        harness: AgentHarness,
+    ) {
+        let (Some(attention), Some(notice)) =
+            (&self.0.attention, activity.attention_notice(harness))
+        else {
+            return;
+        };
+        let _ = attention.try_send(AgentAttention {
+            session,
+            reason: TerminalAttentionReason::Notification(notice),
+        });
     }
 
     /// Keeps panes, linked tasks, and other hosts' agents current until cancelled.
@@ -372,8 +387,41 @@ impl AgentMonitor {
         if remote.observation == observation {
             return;
         }
+        if let (
+            RemoteHostAgentsObservation::Observed(previous),
+            RemoteHostAgentsObservation::Observed(current),
+        ) = (&remote.observation, &observation)
+        {
+            self.follow_remote_attention(host, previous, current);
+        }
         remote.observation = observation;
         self.publish(&state);
+    }
+}
+
+impl AgentMonitor {
+    /// The host raises its agents' attention on its own sessions; this machine's tabs of those
+    /// sessions follow it.
+    fn follow_remote_attention(
+        &self,
+        host: &RemoteHost,
+        previous: &AgentStatuses,
+        current: &AgentStatuses,
+    ) {
+        for agent in current.as_slice() {
+            let raised = previous
+                .as_slice()
+                .iter()
+                .find(|known| known.conversation == agent.conversation)
+                .is_some_and(|known| agent.raised_attention_since(known));
+            if raised {
+                self.send_attention(
+                    HostSession::remote(host.clone(), agent.session.clone()),
+                    &agent.activity,
+                    agent.harness,
+                );
+            }
+        }
     }
 }
 
@@ -382,7 +430,7 @@ impl AgentAnswerLedger for AgentMonitor {
         &self,
         conversation: &AgentConversationId,
         revision: AgentActivityRevision,
-        answer: AgentAnswer,
+        answer: &AgentAnswer,
     ) -> Result<AgentInputTarget, AgentAnswerError> {
         self.lock()
             .registry
@@ -393,7 +441,7 @@ impl AgentAnswerLedger for AgentMonitor {
         &self,
         conversation: &AgentConversationId,
         revision: AgentActivityRevision,
-        answer: AgentAnswer,
+        answer: &AgentAnswer,
     ) {
         let mut state = self.lock();
         if state

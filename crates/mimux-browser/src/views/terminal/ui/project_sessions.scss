@@ -220,6 +220,20 @@
       }
     }
 
+    .ui-settings-row[data-tone="neutral"] {
+      color: var(--text);
+    }
+
+    @media (hover: hover) {
+      .ui-settings-row[data-tone="neutral"]:hover {
+        background-color: var(--bg2);
+      }
+    }
+
+    .ui-settings-row[data-tone="neutral"]:active {
+      background-color: var(--bg2);
+    }
+
     @media (prefers-reduced-motion: no-preference) {
       scale: 0.6;
       translate: 0 -0.5rem;
@@ -283,7 +297,7 @@
     color: var(--faint);
   }
 
-  .terminal-session-actions-delete {
+  .terminal-session-actions-item {
     display: flex;
     min-width: 0;
     flex: 1;
@@ -352,8 +366,8 @@
   }
 }
 
-@mixin terminal-session-actions-delete-label-composition {
-  .terminal-session-actions-delete-label {
+@mixin terminal-session-actions-item-label-composition {
+  .terminal-session-actions-item-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

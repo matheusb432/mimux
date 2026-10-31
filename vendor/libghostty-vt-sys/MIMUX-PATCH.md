@@ -22,7 +22,7 @@ guarantee an offline build.
 - `ghostty-pin.env` pins the commit that the Ghostty release tag named in its comment points to,
   the SHA-256 of its GitHub source archive, and the SHA-256 of `patches/*.patch` concatenated in
   name order. The root `fetch-ghostty-vt` recipe reads it, verifies the archive, applies the
-  patches, checks that the mise-pinned Zig matches the source's `minimum_zig_version`, and runs
+  patches, checks that the Zig it runs matches the source's `minimum_zig_version`, and runs
   `zig build --fetch=all` so Zig fetches every package, transitive ones included, and checks each
   against the hash the verified source declares. The result lands in
   `${XDG_CACHE_HOME:-~/.cache}/mimux/ghostty-vt/<commit>` as
@@ -34,9 +34,8 @@ guarantee an offline build.
 - `build.rs` builds the static archive from that cache with `zig build --system <zig-pkg>`, so Zig
   cannot fetch, passes Cargo's `NUM_JOBS` as Zig's `-j`, uses `ReleaseFast` for every profile unless
   `LIBGHOSTTY_VT_SYS_OPTIMIZE` overrides it, and names the recipe when the cache is missing.
-- The build script, the recipe, and `.cargo/zig-cc` run `ZIG` if set, else the Zig that
-  `mise which zig` resolves for the checkout, since non-interactive shells rarely activate mise,
-  else `zig` on `PATH`. The script and the recipe reject any Zig that is not a release with the
+- The build script, the recipe, and `.cargo/zig-cc` run `ZIG` if set, else `zig` on `PATH`. The
+  script and the recipe reject any Zig that is not a release with the
   source's `minimum_zig_version` major.minor, such as a development build.
 - The manifest drops the bindgen tool, pkg-config probing, and dynamic linking.
 

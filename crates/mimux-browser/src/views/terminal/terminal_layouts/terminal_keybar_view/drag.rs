@@ -1,6 +1,6 @@
 use leptos::{html, prelude::*};
 use leptos_i18n::td_string;
-use leptos_use::{UseIntervalFnOptions, use_interval_fn_with_options, utils::Pausable};
+use leptos_use_interval_fn::{Pausable, UseIntervalFnOptions, use_interval_fn_with_options};
 use mimux_i18n::use_i18n;
 use mimux_models::TerminalActionId;
 use wasm_bindgen::JsCast;

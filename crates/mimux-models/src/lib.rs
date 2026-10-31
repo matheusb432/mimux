@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod appearance_icons;
+pub mod claude_usage;
 pub mod cmd_palette;
 pub mod connections;
 pub mod file_preview;

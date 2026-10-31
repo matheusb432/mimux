@@ -5,7 +5,7 @@ use leptos::{
     },
     prelude::*,
 };
-use leptos_use::use_event_listener;
+use leptos_use_event_listener::use_event_listener;
 use wasm_bindgen::JsCast;
 
 use super::{TabRailPresentation, scroll_active_tab_into_view};

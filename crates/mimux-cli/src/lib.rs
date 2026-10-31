@@ -12,6 +12,7 @@ mod connections;
 mod data;
 mod error;
 mod file;
+mod forward;
 #[cfg(target_os = "linux")]
 mod ghostty;
 mod json;

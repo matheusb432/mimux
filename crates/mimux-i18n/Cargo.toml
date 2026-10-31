@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 leptos = { workspace = true }
-leptos-use = { workspace = true, features = ["use_locales"] }
+leptos-use-locales = { workspace = true }
 leptos_i18n = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 web-sys = { workspace = true, features = ["Storage", "Window"] }

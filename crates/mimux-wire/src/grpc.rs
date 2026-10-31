@@ -1,4 +1,5 @@
 pub(crate) mod agents;
+pub(crate) mod claude_usage;
 mod connections;
 mod remote_hosts;
 mod syntax_highlight;

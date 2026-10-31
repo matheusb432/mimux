@@ -7,7 +7,7 @@ include!(concat!(env!("OUT_DIR"), "/i18n/mod.rs"));
 pub use i18n::*;
 use leptos::prelude::*;
 use leptos_i18n::Locale as _;
-use leptos_use::use_locales;
+use leptos_use_locales::use_locales;
 use mimux_wire::{
     pb::{ErrorDetail, ErrorReason},
     terminal::TerminalRejection,

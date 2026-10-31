@@ -1,0 +1,165 @@
+/* The file viewer card and the path marks that open it, after the MUX-0294 picks. */
+
+.terminal-path-mark {
+  border-radius: 3px;
+  background-color: rgba(120, 174, 237, 0.26);
+  box-shadow: 0 0 0 2px rgba(120, 174, 237, 0.26);
+}
+
+.file-viewer-layer {
+  background-color: rgba(8, 9, 12, 0.55);
+}
+
+.file-viewer-card {
+  border-radius: 14px;
+  background-color: #2e2e32;
+  color: white;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+
+.file-viewer-path,
+.file-viewer-metadata,
+.file-viewer-escape,
+.file-viewer-tree-size,
+.file-viewer-tree-note {
+  color: alpha(white, 0.5);
+}
+
+.file-viewer-metadata,
+.file-viewer-escape,
+.file-viewer-tree-size {
+  font-size: 0.86em;
+}
+
+.file-viewer-escape {
+  margin-right: 8px;
+}
+
+.file-viewer-filename {
+  font-weight: 600;
+}
+
+.file-viewer-editor-tabs {
+  min-height: 46px;
+  padding: 0 8px;
+  background-color: rgba(0, 0, 0, 0.18);
+}
+
+.file-viewer-editor-tab {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px 8px 0 0;
+  border-top: 2px solid #e8730c;
+  background-color: #2e2e32;
+}
+
+.file-viewer-card button.file-viewer-icon-button {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 7px;
+  background-color: transparent;
+  color: alpha(white, 0.72);
+}
+
+.file-viewer-card button.file-viewer-icon-button:hover {
+  background-color: alpha(white, 0.1);
+  color: white;
+}
+
+.file-viewer-modes {
+  padding: 2px;
+  border-radius: 8px;
+  background-color: alpha(white, 0.07);
+}
+
+.file-viewer-source-icon {
+  font-family: monospace;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.file-viewer-card .file-viewer-modes button:checked {
+  background-color: rgba(120, 174, 237, 0.26);
+  color: white;
+}
+
+.file-viewer-path-bar {
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid alpha(white, 0.08);
+}
+
+.file-viewer-path {
+  font-family: monospace;
+  font-size: 0.86em;
+}
+
+.file-viewer-folder-heading {
+  min-height: 50px;
+  padding: 6px 10px 6px 16px;
+  border-bottom: 1px solid alpha(white, 0.08);
+}
+
+.file-viewer-folder-name {
+  font-size: 1.1em;
+  font-weight: 700;
+}
+
+.file-viewer-tree {
+  background-color: transparent;
+  padding: 8px 6px;
+}
+
+.file-viewer-tree > row {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 7px;
+}
+
+.file-viewer-tree > row:hover {
+  background-color: alpha(white, 0.07);
+}
+
+.file-viewer-tree > row:selected {
+  background-color: rgba(120, 174, 237, 0.18);
+  color: white;
+}
+
+.file-viewer-twisty,
+.file-viewer-tree-icon {
+  color: alpha(white, 0.5);
+}
+
+.file-viewer-tree-entry.folder .file-viewer-tree-icon {
+  color: #f5c46b;
+}
+
+.file-viewer-tree-name {
+  font-weight: 500;
+}
+
+.file-viewer-tree-entry.folder .file-viewer-tree-name {
+  font-weight: 600;
+}
+
+.file-viewer-tree-size {
+  font-feature-settings: "tnum";
+}
+
+.file-viewer-card .file-preview-text,
+.file-viewer-card .file-preview-text text {
+  background-color: #2e2e32;
+  color: #e6e6e9;
+}
+
+.file-viewer-card .file-preview-status,
+.file-viewer-card .file-preview-unsupported {
+  margin: 24px;
+}
+
+.file-viewer-card .file-preview-notice {
+  padding: 10px 14px;
+  color: alpha(white, 0.65);
+}

@@ -1,13 +1,12 @@
-//! Previews of files the viewer opens, such as a session's recent files: [`FilePreviewReader`]
-//! reads a file through the server's file service on the window's runtime and decides how it
-//! shows, as the browser preview does, so the GTK main thread only draws the result.
+//! Previews of files the viewer opens: how a file [`SessionFiles`] read shows, decided as the
+//! browser preview decides it, so the GTK main thread only draws the result.
+//!
+//! [`SessionFiles`]: crate::session_files::SessionFiles
 
 pub mod markdown;
 
-use std::future::Future;
-
 use bytes::Bytes;
-use mimux_client::{MimuxClient, RpcError, request};
+use mimux_client::RpcError;
 use mimux_models::{
     file_preview::{
         DocumentFormat, FilePreviewKind, is_text_content_type,
@@ -17,7 +16,6 @@ use mimux_models::{
     files::AbsoluteFilePath,
 };
 use mimux_wire::{decode_syntax_highlight, pb};
-use tokio_util::task::AbortOnDropHandle;
 
 use self::markdown::MarkdownDocument;
 
@@ -59,13 +57,6 @@ pub struct MarkdownPreview {
     rendered: Option<MarkdownDocument>,
 }
 
-/// Reads previews through one authenticated client on the window's runtime.
-#[derive(Clone)]
-pub struct FilePreviewReader {
-    client: MimuxClient,
-    runtime: tokio::runtime::Handle,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum ReadFilePreviewError {
     #[error("the file no longer exists")]
@@ -80,35 +71,6 @@ pub enum ReadFilePreviewError {
     Rpc(RpcError),
     #[error("the background runtime stopped before reading the file")]
     Stopped,
-}
-
-impl FilePreviewReader {
-    #[must_use]
-    pub const fn new(client: MimuxClient, runtime: tokio::runtime::Handle) -> Self {
-        Self { client, runtime }
-    }
-
-    /// Reads and prepares `path` on the runtime, so awaiting the result on the GTK main thread
-    /// leaves it free; the request's own deadline bounds the wait. Dropping the future cancels
-    /// the background read when a panel closes or selects another file.
-    pub fn read(
-        &self,
-        path: AbsoluteFilePath,
-    ) -> impl Future<Output = Result<FilePreview, ReadFilePreviewError>> + 'static {
-        let client = self.client.clone();
-        let read = AbortOnDropHandle::new(self.runtime.spawn(async move {
-            let response = client
-                .files()
-                .read_file(request(pb::ReadFileRequest {
-                    path: path.as_str().to_owned(),
-                }))
-                .await
-                .map_err(|status| ReadFilePreviewError::from(RpcError::from(status)))?
-                .into_inner();
-            Ok(FilePreview::from_response(path, response))
-        }));
-        async move { read.await.map_err(|_| ReadFilePreviewError::Stopped)? }
-    }
 }
 
 impl From<RpcError> for ReadFilePreviewError {
@@ -126,7 +88,7 @@ impl From<RpcError> for ReadFilePreviewError {
 impl FilePreview {
     /// Chooses the presentation from the path's extension, then checks that the read content
     /// supports it, as the browser preview does.
-    fn from_response(path: AbsoluteFilePath, response: pb::ReadFileResponse) -> Self {
+    pub(crate) fn from_response(path: AbsoluteFilePath, response: pb::ReadFileResponse) -> Self {
         let pb::ReadFileResponse {
             content_type,
             data,

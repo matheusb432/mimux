@@ -179,6 +179,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-native-service", Role::NativeService),
     ("mimux-migrator", Role::Migrator),
     ("mimux-models", Role::Models),
+    ("mimux-pet", Role::NativeClient),
     ("mimux-server", Role::Server),
     ("mimux-terminal-engine", Role::TerminalEngine),
     ("mimux-terminal-oracle", Role::TestHarness),

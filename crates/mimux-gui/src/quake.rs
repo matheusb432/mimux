@@ -157,7 +157,8 @@ impl QuakeTask {
             Interests {
                 subscription: None,
                 activity: activity_interest,
-                agents: false,
+                agents: true,
+                usage: false,
             },
             updates_sender,
         ));
@@ -459,8 +460,11 @@ impl QuakeTask {
                     renderer.notify(ShellCommand::Activity(activities)).await;
                 }
             }
-            // The quake follows no agents.
-            ServerUpdate::Agents(_) => {}
+            ServerUpdate::Agents(snapshot) => {
+                renderer.notify(ShellCommand::Agents(snapshot)).await;
+            }
+            // The quake has no Agents panel to show usage in.
+            ServerUpdate::Usage(_) => {}
         }
         Ok(())
     }

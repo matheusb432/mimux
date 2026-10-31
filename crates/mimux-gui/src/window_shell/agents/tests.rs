@@ -3,10 +3,11 @@ use mimux_models::{
     agents::{
         AgentContextUse, AgentConversationId, AgentFailure, AgentQuestion, AgentQuestions,
         AgentStatus, AgentStatuses, AgentStep, AgentTask, AgentTaskSummary, AgentText,
-        AgentToolName, RemoteHostAgents,
+        AgentToolName, AgentTurnEnding, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     terminal_activity::TerminalPaneId,
 };
+use mimux_wire::usage_display::AccountsShown;
 
 use super::*;
 
@@ -36,6 +37,14 @@ fn agent(name: &str, activity: AgentActivity, changed_minute: i64) -> AgentStatu
         activity_changed_at: at(changed_minute),
         context: None,
         tasks: Vec::new(),
+        running_tool: None,
+        answering: false,
+        live_subagents: 0,
+        prompt_cache: None,
+        context_tokens: None,
+        title: None,
+        harness: mimux_models::agents::AgentHarness::ClaudeCode,
+        claude_home: None,
     }
 }
 
@@ -99,33 +108,138 @@ fn agents_that_need_the_owner_come_first_then_working_then_done() {
             agent("atlas-2", permission("just test -p upload"), 45),
             working_short,
             working_long,
-            agent("harbor", AgentActivity::Done, 5),
-            agent("harbor-2", AgentActivity::Done, 58),
+            agent(
+                "harbor",
+                AgentActivity::Done(Some(AgentTurnEnding::Aborted)),
+                5,
+            ),
+            agent(
+                "harbor-2",
+                AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+                58,
+            ),
         ],
         vec![remote],
     );
 
-    let view = panel.view(at(60), "tower");
+    let view = panel.view(at(60), &AccountsShown::default());
 
     assert_eq!(view.needs_owner, 3);
     assert_eq!(panel.needs_owner(), 3);
     assert_eq!(view.total(), 7);
-    assert_eq!(view.places, "on tower and gus");
-    let cards: Vec<_> = view
-        .cards
-        .iter()
-        .map(|card| card.row.session.key())
-        .collect();
-    assert_eq!(cards, ["gus:lumen-2", "atlas-2", "lumen"]);
-    assert_eq!(sessions(&view.working), ["atlas", "quill"]);
-    assert_eq!(sessions(&view.done), ["harbor-2", "harbor"]);
-    assert_eq!(view.cards[0].row.key.host, Some(host("gus")));
-    assert_eq!(view.working[0].elapsed, "50m");
-    assert_eq!(view.cards[1].row.elapsed, "15m");
+    assert_eq!(
+        sessions(&view.rows),
+        [
+            "gus:lumen-2",
+            "atlas-2",
+            "lumen",
+            "atlas",
+            "quill",
+            "harbor-2",
+            "harbor"
+        ]
+    );
+    let rows = &view.rows;
+    assert_eq!(rows[0].key.host, Some(host("gus")));
+    assert_eq!(rows[3].elapsed, "50m");
+    assert_eq!(rows[1].elapsed, "15m");
+    // Only agents that need the owner ask anything of them, which their last line says.
+    assert!(rows[..3].iter().all(|row| row.ask.is_some()));
+    assert!(rows[3..].iter().all(|row| row.ask.is_none()));
+    assert_eq!(rows[1].activity, "$ just test -p upload");
+    assert_eq!(rows[3].activity, "Thinking");
+    assert_eq!(rows[5].activity, "Finished its turn");
+    assert_eq!(rows[6].activity, "Stopped");
+    // Done agents say how their turn ended.
+    assert_eq!(
+        rows[5].state,
+        AgentState::Done(Some(AgentTurnEnding::Answered))
+    );
+    assert_eq!(rows[5].elapsed, "2m ago");
+    assert_eq!(rows[6].elapsed, "stopped 55m ago");
 }
 
 #[test]
-fn cards_offer_the_answers_their_terminal_dialog_takes() {
+fn pinned_sessions_lead_in_the_order_they_were_pinned_and_unpin_back_into_place() {
+    let session = |raw: &str| HostSession::from_key(raw).unwrap();
+    let mut panel = panel(
+        vec![
+            agent("atlas", permission("just test"), 1),
+            agent("quill", AgentActivity::Working, 2),
+            agent("harbor", AgentActivity::Done(None), 3),
+        ],
+        Vec::new(),
+    );
+    assert!(panel.toggle_pin(session("harbor")));
+    assert!(panel.toggle_pin(session("atlas")));
+    assert!(panel.toggle_pin(session("lumen")));
+
+    let view = panel.view(at(4), &AccountsShown::default());
+    assert_eq!(sessions(&view.pinned), ["harbor", "atlas"]);
+    assert!(view.pinned.iter().all(|row| row.pinned));
+    assert!(view.pinned[1].ask.is_some(), "a pinned agent still asks");
+    assert_eq!(sessions(&view.rows), ["quill"]);
+    assert_eq!(view.needs_owner, 1);
+    // A pin without an agent waits for one.
+    assert_eq!(
+        panel.pinned_sessions(),
+        [session("harbor"), session("atlas"), session("lumen")]
+    );
+
+    assert!(!panel.toggle_pin(session("harbor")));
+    let view = panel.view(at(4), &AccountsShown::default());
+    assert_eq!(sessions(&view.pinned), ["atlas"]);
+    assert_eq!(sessions(&view.rows), ["quill", "harbor"]);
+}
+
+#[test]
+fn pins_keep_the_latest_that_fit() {
+    let session = |index: usize| HostSession::from_key(&format!("s{index}")).unwrap();
+    let mut panel = AgentsPanel::default();
+    panel.restore_pins(
+        (0..PINNED_SESSIONS_MAX + 2)
+            .map(session)
+            .chain([session(5)]),
+    );
+    assert_eq!(panel.pinned_sessions().len(), PINNED_SESSIONS_MAX);
+    assert_eq!(panel.pinned_sessions()[0], session(2));
+    panel.toggle_pin(session(999));
+    assert_eq!(panel.pinned_sessions().len(), PINNED_SESSIONS_MAX);
+    assert_eq!(panel.pinned_sessions()[0], session(3));
+    assert_eq!(panel.pinned_sessions().last(), Some(&session(999)));
+}
+
+#[test]
+fn a_row_titles_itself_with_the_conversation_then_its_task_then_its_session() {
+    let mut conversation = agent("atlas", AgentActivity::Working, 1);
+    conversation.title = Some(text("Port the ledger import"));
+    conversation.tasks = vec![AgentTask {
+        id: AgentTaskId::try_new("ORB-1".to_owned()).unwrap(),
+        summary: Some(AgentTaskSummary {
+            title: text("ledger: stream reads"),
+            status: text("active"),
+        }),
+    }];
+    let mut tasked = conversation.clone();
+    tasked.session = SessionName::try_new("quill".to_owned()).unwrap();
+    tasked.conversation = AgentConversationId::try_new("conversation-quill".to_owned()).unwrap();
+    tasked.title = None;
+    let untitled = agent("harbor", AgentActivity::Working, 1);
+    let view = panel(vec![conversation, tasked, untitled], Vec::new())
+        .view(at(1), &AccountsShown::default());
+    let title = |session: &str| {
+        view.rows
+            .iter()
+            .find(|row| row.session.key() == session)
+            .map(|row| row.title.as_str())
+    };
+    assert_eq!(title("atlas"), Some("Port the ledger import"));
+    assert_eq!(title("quill"), Some("ledger: stream reads"));
+    assert_eq!(title("harbor"), Some("harbor"));
+}
+
+#[test]
+fn waiting_rows_offer_the_answers_their_terminal_dialog_takes() {
     let panel = panel(
         vec![
             agent("a-permission", permission("just test"), 1),
@@ -140,18 +254,19 @@ fn cards_offer_the_answers_their_terminal_dialog_takes() {
         ],
         Vec::new(),
     );
-    let view = panel.view(at(10), "tower");
+    let view = panel.view(at(10), &AccountsShown::default());
+    let ask = |index: usize| view.rows[index].ask.as_ref().unwrap();
     let answers = |index: usize| -> Vec<(String, AgentAnswer)> {
-        view.cards[index]
+        ask(index)
             .answers
             .iter()
-            .map(|choice| (choice.label.clone(), choice.answer))
+            .map(|choice| (choice.label.clone(), choice.answer.clone()))
             .collect()
     };
 
-    assert_eq!(view.cards[0].headline, "Needs permission");
-    assert_eq!(view.cards[0].detail, "$ just test");
-    assert!(view.cards[0].detail_is_command);
+    assert_eq!(ask(0).headline, "Permission");
+    assert_eq!(ask(0).detail, "$ just test");
+    assert!(ask(0).detail_is_command);
     assert_eq!(
         answers(0),
         [
@@ -159,7 +274,7 @@ fn cards_offer_the_answers_their_terminal_dialog_takes() {
             ("Deny".to_owned(), AgentAnswer::Deny)
         ]
     );
-    assert_eq!(view.cards[1].detail, "How should pipelines move?");
+    assert_eq!(ask(1).detail, "How should pipelines move?");
     assert_eq!(
         answers(1),
         [
@@ -167,9 +282,10 @@ fn cards_offer_the_answers_their_terminal_dialog_takes() {
             ("Rewrite".to_owned(), AgentAnswer::Option(1))
         ]
     );
-    assert!(view.cards[2].open_to_answer && view.cards[2].answers.is_empty());
-    assert!(view.cards[3].open_to_answer);
-    assert_eq!(view.cards[4].detail, "API Error: 529 (overloaded)");
+    assert!(ask(2).open_to_answer && ask(2).answers.is_empty());
+    assert!(ask(3).open_to_answer);
+    assert_eq!(ask(4).headline, "Failed");
+    assert_eq!(ask(4).detail, "API Error: 529 (overloaded)");
     assert_eq!(answers(4), [("Retry turn".to_owned(), AgentAnswer::Retry)]);
 }
 
@@ -194,9 +310,9 @@ fn rows_show_the_step_context_and_first_linked_task() {
             summary: None,
         },
     ];
-    let view = panel(vec![working], Vec::new()).view(at(1), "tower");
-    let row = &view.working[0];
-    assert_eq!(row.step.as_deref(), Some("Read: src/main.rs"));
+    let view = panel(vec![working], Vec::new()).view(at(1), &AccountsShown::default());
+    let row = &view.rows[0];
+    assert_eq!(row.activity, "Read: src/main.rs");
     assert_eq!(row.context_percent, Some(42));
     assert_eq!(row.elapsed, "<1m");
     assert_eq!(
@@ -226,12 +342,7 @@ fn elapsed_time_reads_in_minutes_hours_and_days() {
 }
 
 #[test]
-fn places_name_this_machine_then_observed_hosts() {
-    assert_eq!(places_label(&["tower"]), "on tower");
-    assert_eq!(
-        places_label(&["tower", "gus", "build"]),
-        "on tower, gus, and build"
-    );
+fn unreachable_hosts_say_why() {
     let panel = panel(
         Vec::new(),
         vec![
@@ -245,15 +356,17 @@ fn places_name_this_machine_then_observed_hosts() {
             },
         ],
     );
-    let view = panel.view(at(0), "tower");
-    assert_eq!(view.places, "on tower");
+    let view = panel.view(at(0), &AccountsShown::default());
     assert_eq!(view.unreachable, [(host("gus"), "timed out".to_owned())]);
 }
 
 #[test]
-fn one_answer_at_a_time_and_a_refusal_shows_on_its_card_until_it_expires() {
+fn one_answer_at_a_time_and_a_refusal_shows_on_its_row_until_it_expires() {
     let mut panel = panel(vec![agent("atlas", permission("just test"), 1)], Vec::new());
-    let key = panel.view(at(1), "tower").cards[0].row.key.clone();
+    let key = panel.view(at(1), &AccountsShown::default()).rows[0]
+        .key
+        .clone();
+    let ask = |view: AgentsPanelView| view.rows[0].ask.clone().unwrap();
     let revision = AgentActivityRevision::new(3);
 
     let request = panel
@@ -268,7 +381,7 @@ fn one_answer_at_a_time_and_a_refusal_shows_on_its_card_until_it_expires() {
             answer: AgentAnswer::AllowOnce,
         })
     );
-    assert!(panel.view(at(1), "tower").cards[0].answering);
+    assert!(ask(panel.view(at(1), &AccountsShown::default())).answering);
     assert_eq!(panel.answer(&key, revision, AgentAnswer::Deny), None);
 
     panel.reply(
@@ -278,13 +391,16 @@ fn one_answer_at_a_time_and_a_refusal_shows_on_its_card_until_it_expires() {
         },
         at(2),
     );
-    let card = &panel.view(at(2), "tower").cards[0];
-    assert!(!card.answering);
+    let asked = ask(panel.view(at(2), &AccountsShown::default()));
+    assert!(!asked.answering);
     assert_eq!(
-        card.notice.as_deref(),
+        asked.notice.as_deref(),
         Some("the agent moved on since it was shown")
     );
-    assert_eq!(panel.view(at(3), "tower").cards[0].notice, None);
+    assert_eq!(
+        ask(panel.view(at(3), &AccountsShown::default())).notice,
+        None
+    );
 
     let retried = panel.answer(&key, revision, AgentAnswer::Deny).unwrap();
     panel.reply(
@@ -294,24 +410,28 @@ fn one_answer_at_a_time_and_a_refusal_shows_on_its_card_until_it_expires() {
         },
         at(3),
     );
-    assert!(!panel.view(at(3), "tower").cards[0].answering);
+    assert!(!ask(panel.view(at(3), &AccountsShown::default())).answering);
 }
 
 #[test]
-fn a_failed_open_shows_above_the_cards() {
+fn a_failed_open_shows_above_the_rows() {
     let mut panel = AgentsPanel::default();
     let session = HostSession::local(SessionName::try_new("notes".to_owned()).unwrap());
     let request = panel.open(session.clone());
     assert_eq!(request.kind, AgentRequestKind::Open(session));
-    panel.reply(
+    let open_failed = panel.reply(
         AgentReply {
             id: request.id,
             outcome: AgentOutcome::Failed("session belongs to no active project".to_owned()),
         },
         at(0),
     );
+    assert!(open_failed);
     assert_eq!(
-        panel.view(at(0), "tower").notice.as_deref(),
+        panel
+            .view(at(0), &AccountsShown::default())
+            .notice
+            .as_deref(),
         Some("session belongs to no active project")
     );
 }
@@ -337,7 +457,10 @@ fn the_task_popover_loads_the_task_it_shows() {
         at(0),
     );
     assert_eq!(
-        panel.view(at(0), "tower").task.map(|task| task.state),
+        panel
+            .view(at(0), &AccountsShown::default())
+            .task
+            .map(|task| task.state),
         Some(AgentTaskState::Loading)
     );
     panel.reply(
@@ -348,12 +471,12 @@ fn the_task_popover_loads_the_task_it_shows() {
         at(0),
     );
     assert_eq!(
-        panel.view(at(0), "tower").task,
+        panel.view(at(0), &AccountsShown::default()).task,
         Some(AgentTaskPopover {
             id: id("MUX-2"),
             state: AgentTaskState::Loaded(details),
         })
     );
     panel.close_task();
-    assert_eq!(panel.view(at(0), "tower").task, None);
+    assert_eq!(panel.view(at(0), &AccountsShown::default()).task, None);
 }

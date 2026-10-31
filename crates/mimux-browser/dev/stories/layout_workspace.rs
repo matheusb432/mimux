@@ -4,7 +4,7 @@ mod state;
 
 use holt_book::{story, variant};
 use leptos::{html, prelude::*};
-use leptos_use::use_timeout_fn;
+use leptos_use_timeout_fn::use_timeout_fn;
 
 use self::{
     action_editor::ActionEditor,

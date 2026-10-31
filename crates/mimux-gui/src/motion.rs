@@ -1,6 +1,7 @@
 //! Open and close motion for the window's overlays, cards, popovers, and side panels, after the
 //! MUX-0315 defaults: a surface fades in while it rises into place and fades out while it sinks
-//! back, closing quicker than it opens; a side panel's content slides in from the right instead.
+//! back, closing quicker than it opens; a side panel's content slides in from its edge instead.
+//! The tab row's tabs grow and shrink over the same durations.
 //!
 //! GTK's CSS transitions draw the motion, so it follows GNOME's reduce-animations setting
 //! (`gtk-enable-animations`) and an interrupted motion turns back from where it stands.
@@ -10,15 +11,16 @@
 use std::{cell::Cell, rc::Rc};
 
 use gtk4::{glib, prelude::*};
+use mimux_gui::window_shell::side_panel::SidePanelSide;
 
 use crate::widget_parts::set_class;
 
-const OPEN_DURATION_MS: i64 = 160;
-const CLOSE_DURATION_MS: i64 = 120;
+pub(crate) const OPEN_DURATION_MS: i64 = 160;
+pub(crate) const CLOSE_DURATION_MS: i64 = 120;
 /// How far a surface sinks below its place while closed.
 const RISE_PX: u32 = 8;
-/// How far a side panel's content sits right of its place while closed.
-const SLIDE_PX: u32 = 24;
+/// How far a side panel's content sits beyond its place, toward its edge, while closed.
+const SLIDE_PX: i32 = 24;
 
 /// Marks the widget that fades; its phase classes follow.
 const MOTION_CLASS: &str = "motion";
@@ -27,12 +29,15 @@ const CLOSING_CLASS: &str = "motion-closing";
 /// Marks the widget that rises: the fading one, or its direct child, such as a card over a scrim.
 const RISE_CLASS: &str = "motion-rise";
 const SLIDE_CLASS: &str = "motion-slide";
+/// Slides a panel at the window's start in from the left.
+const SLIDE_START_CLASS: &str = "motion-slide-start";
 
 /// The rules that draw every [`Motion`] from its classes. A popover's `contents` rises, since GTK
 /// places the popover's own surface.
 pub(crate) fn stylesheet() -> String {
     let rest_rise = format!("translate(0px, {RISE_PX}px)");
     let rest_slide = format!("translate({SLIDE_PX}px, 0px)");
+    let rest_slide_start = format!("translate({}px, 0px)", -SLIDE_PX);
     let opening = format!("{OPEN_DURATION_MS}ms ease-out");
     let closing = format!("{CLOSE_DURATION_MS}ms ease-in");
     format!(
@@ -41,7 +46,9 @@ pub(crate) fn stylesheet() -> String {
 .{MOTION_CLASS}.{CLOSING_CLASS} {{ transition: opacity {closing}, transform {closing}; }}
 .{RISE_CLASS}, popover.{MOTION_CLASS} > contents {{ transform: {rest_rise}; }}
 .{SLIDE_CLASS} {{ transform: {rest_slide}; }}
-.{OPEN_CLASS}.{RISE_CLASS}, .{OPEN_CLASS}.{SLIDE_CLASS}, .{OPEN_CLASS} > .{RISE_CLASS},
+.{SLIDE_START_CLASS} {{ transform: {rest_slide_start}; }}
+.{OPEN_CLASS}.{RISE_CLASS}, .{OPEN_CLASS}.{SLIDE_CLASS}, .{OPEN_CLASS}.{SLIDE_START_CLASS},
+.{OPEN_CLASS} > .{RISE_CLASS},
 popover.{OPEN_CLASS} > contents {{ transform: translate(0px, 0px); }}
 .{OPEN_CLASS} > .{RISE_CLASS}, popover.{OPEN_CLASS} > contents {{ transition: transform {opening}; }}
 .{CLOSING_CLASS} > .{RISE_CLASS} {{ transition: transform {closing}; }}
@@ -80,9 +87,13 @@ impl Motion {
         Self::new(layer.upcast_ref(), card.upcast_ref(), RISE_CLASS)
     }
 
-    /// `panel` fades while it slides in from the right.
-    pub(crate) fn sliding(panel: &impl IsA<gtk4::Widget>) -> Self {
-        Self::new(panel.upcast_ref(), panel.upcast_ref(), SLIDE_CLASS)
+    /// `panel` fades while it slides in from the edge of `side`.
+    pub(crate) fn sliding(panel: &impl IsA<gtk4::Widget>, side: SidePanelSide) -> Self {
+        let path_class = match side {
+            SidePanelSide::Start => SLIDE_START_CLASS,
+            SidePanelSide::End => SLIDE_CLASS,
+        };
+        Self::new(panel.upcast_ref(), panel.upcast_ref(), path_class)
     }
 
     fn new(fading: &gtk4::Widget, moving: &gtk4::Widget, path_class: &'static str) -> Self {
@@ -242,9 +253,15 @@ pub(crate) fn animate_popover(popover: &gtk4::Popover) {
     });
 }
 
+/// Eases `progress`, from 0 to 1, out along a cubic: quick at first, then settling, as GTK's
+/// animated scrolling does.
+pub(crate) fn ease_out_cubic(progress: f64) -> f64 {
+    1.0 - (1.0 - progress).powi(3)
+}
+
 /// Whether `widget` draws its motion once shown: a hidden window or GNOME's reduce-animations
 /// setting skips it, as GTK's CSS transitions do.
-fn animates(widget: &gtk4::Widget) -> bool {
+pub(crate) fn animates(widget: &gtk4::Widget) -> bool {
     widget.parent().is_some_and(|parent| parent.is_mapped())
         && widget.settings().is_gtk_enable_animations()
 }
@@ -252,7 +269,7 @@ fn animates(widget: &gtk4::Widget) -> bool {
 /// Runs `ended` on the first frame at least `delay_ms` after the next one, never on the next one
 /// itself: GTK starts a CSS transition on the frame after its classes change, and draws a
 /// widget's starting style on the frame after it shows.
-fn after_frames(widget: &gtk4::Widget, delay_ms: i64, ended: impl FnOnce() + 'static) {
+pub(crate) fn after_frames(widget: &gtk4::Widget, delay_ms: i64, ended: impl FnOnce() + 'static) {
     let ended = Cell::new(Some(ended));
     let first_frame_us = Cell::new(None);
     widget.add_tick_callback(move |_, clock| {
@@ -272,7 +289,7 @@ fn after_frames(widget: &gtk4::Widget, delay_ms: i64, ended: impl FnOnce() + 'st
 /// Moves the keyboard off `widget` as GTK does once it hides a focused widget: to the nearest
 /// ancestor that takes it, else to the window's first focusable widget. A caller that knows
 /// where the keyboard belongs moves it again.
-fn release_focus(widget: &gtk4::Widget) {
+pub(crate) fn release_focus(widget: &gtk4::Widget) {
     let Some(root) = widget.root() else {
         return;
     };

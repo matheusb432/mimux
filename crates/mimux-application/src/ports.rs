@@ -3,6 +3,7 @@
 pub mod agent_client;
 pub mod app_db;
 pub mod autostart_manager;
+pub mod claude_usage_client;
 pub mod file_system;
 pub mod file_upload_store;
 pub mod project_file_visibility;
@@ -15,6 +16,10 @@ pub use agent_client::{
     AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient, TaskTracker, TrackedTask,
 };
 pub use autostart_manager::{AutostartManager, AutostartManagerError};
+pub use claude_usage_client::{
+    ClaudeCredentialsFingerprint, ClaudeRenewalFailure, ClaudeUsageClient, ClaudeUsageFailure,
+    ClaudeUsageFetchError,
+};
 pub use file_system::{
     BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
     FileSystemErrorKind, FileSystemProbe, OpenedPath,

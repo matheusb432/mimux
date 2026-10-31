@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// Claude and Codex accounts' plan usage. The MUX-0320 spec describes its sources, accounts, and
+// policy.
+service UsageService {
+  rpc ReportClaudeUsage(ReportClaudeUsageRequest) returns (ReportClaudeUsageResponse);
+}
+
+// The usage one Claude Code status line run read for its session's account, from any session on
+// this machine, in tmux or not.
+message ReportClaudeUsageRequest {
+  // The absolute `CLAUDE_CONFIG_DIR` the session runs under, absent for the default home.
+  optional string claude_home = 1;
+  // When the reporting command started, in microseconds since the Unix epoch.
+  int64 sampled_at_unix_micros = 2;
+  optional ClaudeUsageWindow five_hour = 3;
+  optional ClaudeUsageWindow seven_day = 4;
+}
+
+message ReportClaudeUsageResponse {}
+
+message ClaudeUsageWindow {
+  // The share used, from 0 to 100; absent when unknown, as after the window resets.
+  optional float used_percent = 1;
+  // In microseconds since the Unix epoch.
+  optional int64 resets_at_unix_micros = 2;
+}

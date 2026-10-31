@@ -1,6 +1,7 @@
 //! What a window's task follows on the server, over one streaming connection: the selected
 //! profile's saved tabs when it follows them, the activity of the sessions it shows on every host,
-//! the tab title setting, remote host listings, and every agent when it shows them.
+//! the tab title setting, remote host listings, every agent when it marks tabs or shows them, and
+//! Claude usage when it shows that.
 //!
 //! A profile change reopens only the saved-tab stream. Any failure ends the connection; the
 //! desktop learns it is disconnected, the server's [`ServerLink`] reports the loss and when the
@@ -19,6 +20,7 @@ use mimux_client::streaming::{ClientStream, StreamConnection};
 use mimux_models::{
     ProfileTerminalTabs, RemoteHostSessions,
     agents::AgentsSnapshot,
+    claude_usage::ClaudeUsageSnapshot,
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
 };
 use mimux_wire::{
@@ -41,6 +43,7 @@ pub(crate) enum ServerUpdate {
     Desktop(DesktopEvent),
     Activity(TerminalActivitySnapshot),
     Agents(AgentsSnapshot),
+    Usage(ClaudeUsageSnapshot),
 }
 
 /// What the task asks to follow; a change reaches the open connection's streams. Without a
@@ -48,8 +51,10 @@ pub(crate) enum ServerUpdate {
 pub(crate) struct Interests {
     pub subscription: Option<watch::Receiver<DesktopSubscription>>,
     pub activity: watch::Receiver<TerminalActivitySubscriptions>,
-    /// Whether the window shows agents, as the session window's Agents panel does.
+    /// Whether the window follows agents, as session tabs' marks and the Agents panel do.
     pub agents: bool,
+    /// Whether the window shows Claude usage, as the session window's Agents panel does.
+    pub usage: bool,
 }
 
 /// Follows the server until the task drops the receiver of `updates`.
@@ -146,7 +151,11 @@ async fn follow_streams(
         Some(selected) => Some(open_profile_tabs(connection, selected).await?),
         None => None,
     };
-    let mut agents = open_agents(connection, interests.agents).await?;
+    let agents_request =
+        pb::stream_open::Request::Agents(pb::WatchAgentsRequest { local_only: false });
+    let mut agents = open_wanted(connection, interests.agents, agents_request).await?;
+    let usage_request = pb::stream_open::Request::Usage(pb::WatchUsageRequest {});
+    let mut usage = open_wanted(connection, interests.usage, usage_request).await?;
     loop {
         let update = tokio::select! {
             () = updates.closed() => return Ok(()),
@@ -183,13 +192,7 @@ async fn follow_streams(
                 ServerUpdate::Activity(terminal_activity::decode(&frame)?)
             }
             message = settings.message::<pb::WatchSystemSettingsResponse>() => {
-                let settings = message?
-                    .context("the settings stream closed")?
-                    .settings
-                    .context("server omitted system settings")?;
-                ServerUpdate::Desktop(DesktopEvent::TabTitleMode(
-                    mimux_wire::decode_terminal_tab_title_mode(settings.terminal_tab_title_mode)?,
-                ))
+                tab_title_mode(message?)?
             }
             Some(message) = agents_message(agents.as_mut()) => {
                 // A server without agents closes the stream; the other streams still follow it.
@@ -198,6 +201,14 @@ async fn follow_streams(
                     continue;
                 };
                 ServerUpdate::Agents(AgentsSnapshot::try_from(snapshot)?)
+            }
+            Some(message) = usage_message(usage.as_mut()) => {
+                // As for agents, a server before usage closes its stream.
+                let Some(snapshot) = message? else {
+                    usage = None;
+                    continue;
+                };
+                ServerUpdate::Usage(ClaudeUsageSnapshot::try_from(snapshot)?)
             }
             message = remote_hosts.message::<pb::WatchRemoteHostsResponse>() => {
                 let hosts = message?
@@ -242,15 +253,15 @@ async fn profile_tabs_message(
     }
 }
 
-/// Opens the agent stream when the window shows agents.
-async fn open_agents(
+/// Opens a stream the window may not want, such as agents for a window without them.
+async fn open_wanted(
     connection: &StreamConnection,
     wanted: bool,
+    request: pb::stream_open::Request,
 ) -> anyhow::Result<Option<ClientStream>> {
     if !wanted {
         return Ok(None);
     }
-    let request = pb::stream_open::Request::Agents(pb::WatchAgentsRequest { local_only: false });
     Ok(Some(connection.open(request).await?))
 }
 
@@ -259,14 +270,31 @@ async fn agents_message(
     agents: Option<&mut ClientStream>,
 ) -> Option<anyhow::Result<Option<pb::WatchAgentsResponse>>> {
     match agents {
-        Some(agents) => Some(
-            agents
-                .message::<pb::WatchAgentsResponse>()
-                .await
-                .map_err(anyhow::Error::from),
-        ),
+        Some(agents) => Some(agents.message().await.map_err(anyhow::Error::from)),
         None => std::future::pending().await,
     }
+}
+
+/// Reads the next usage snapshot; never resolves without a usage stream.
+async fn usage_message(
+    usage: Option<&mut ClientStream>,
+) -> Option<anyhow::Result<Option<pb::WatchUsageResponse>>> {
+    match usage {
+        Some(usage) => Some(usage.message().await.map_err(anyhow::Error::from)),
+        None => std::future::pending().await,
+    }
+}
+
+fn tab_title_mode(
+    message: Option<pb::WatchSystemSettingsResponse>,
+) -> anyhow::Result<ServerUpdate> {
+    let settings = message
+        .context("the settings stream closed")?
+        .settings
+        .context("server omitted system settings")?;
+    Ok(ServerUpdate::Desktop(DesktopEvent::TabTitleMode(
+        mimux_wire::decode_terminal_tab_title_mode(settings.terminal_tab_title_mode)?,
+    )))
 }
 
 async fn open_profile_tabs(
@@ -344,6 +372,7 @@ mod tests {
                 subscription: None,
                 activity,
                 agents: false,
+                usage: false,
             },
             updates,
         ));

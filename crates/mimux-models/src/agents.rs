@@ -1,14 +1,22 @@
-//! Claude Code agents running in this machine's tmux panes, as their hooks report them.
+//! Claude Code and Codex agents running in this machine's tmux panes, as their hooks report them.
 
 mod answer;
+mod harness_mark;
 mod overview;
 mod registry;
+mod session_mark;
 
 use std::fmt;
 
-pub use answer::{AgentAnswer, AgentAnswerError, AgentInput, AgentInputTarget};
+pub use answer::{
+    AGENT_FREE_ANSWER_CHARS_MAX, AgentAnswer, AgentAnswerError, AgentFreeAnswer,
+    AgentFreeAnswerError, AgentInput, AgentInputTarget, AgentKeystroke, AgentQuestionAnswer,
+    AgentQuestionAnswerError, AgentQuestionAnswers, AgentQuestionAnswersParseError,
+};
+pub use harness_mark::HarnessMark;
 pub use overview::{AgentAnswerChoices, AgentElapsed, AgentKey, AgentsOverview, HostedAgent};
 pub use registry::{AgentPaneObservation, AgentRegistry, AgentReportOutcome};
+pub use session_mark::SessionMark;
 use thiserror::Error;
 
 use crate::{
@@ -23,7 +31,10 @@ pub const AGENT_TASKS_MAX: usize = 8;
 pub const AGENT_QUESTIONS_MAX: usize = 4;
 /// A digit key chooses an option, so a question offers at most nine.
 pub const AGENT_QUESTION_OPTIONS_MAX: usize = 9;
+/// Bounds the subagents and background agents one agent tracks as running.
+pub const AGENT_SUBAGENTS_MAX: usize = 32;
 const AGENT_IDENTIFIER_BYTES_MAX: usize = 128;
+const CLAUDE_HOME_BYTES_MAX: usize = 4096;
 const AGENT_TASK_ID_BYTES_MAX: usize = 32;
 const AGENT_TOOL_NAME_CHARS_MAX: usize = 64;
 const AGENT_TEXT_CHARS_MAX: usize = 256;
@@ -89,6 +100,109 @@ impl AsRef<str> for AgentToolUseId {
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 #[error("tool use IDs are 1 to 128 ASCII letters, digits, hyphens, or underscores")]
 pub struct AgentToolUseIdError;
+
+/// A subagent or background agent of a conversation, its hooks' `agent_id`.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct AgentSubagentId(String);
+
+impl AgentSubagentId {
+    pub fn try_new(value: String) -> Result<Self, AgentSubagentIdError> {
+        if is_identifier(&value, AGENT_IDENTIFIER_BYTES_MAX) {
+            Ok(Self(value))
+        } else {
+            Err(AgentSubagentIdError)
+        }
+    }
+}
+
+impl AsRef<str> for AgentSubagentId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("subagent IDs are 1 to 128 ASCII letters, digits, hyphens, or underscores")]
+pub struct AgentSubagentIdError;
+
+/// Distinct subagents, at most [`AGENT_SUBAGENTS_MAX`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AgentSubagentIds(Vec<AgentSubagentId>);
+
+impl AgentSubagentIds {
+    /// Keeps the first [`AGENT_SUBAGENTS_MAX`] distinct IDs, in order.
+    #[must_use]
+    pub fn from_ids(ids: impl IntoIterator<Item = AgentSubagentId>) -> Self {
+        let mut kept = Vec::new();
+        for id in ids {
+            if kept.len() == AGENT_SUBAGENTS_MAX {
+                break;
+            }
+            if !kept.contains(&id) {
+                kept.push(id);
+            }
+        }
+        Self(kept)
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[AgentSubagentId] {
+        &self.0
+    }
+}
+
+/// The Claude Code configuration home a conversation runs under, as an absolute
+/// `CLAUDE_CONFIG_DIR` names it.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ClaudeHome(String);
+
+impl ClaudeHome {
+    pub fn try_new(value: String) -> Result<Self, ClaudeHomeError> {
+        let is_home = value.starts_with('/')
+            && value.len() <= CLAUDE_HOME_BYTES_MAX
+            && !value.chars().any(char::is_control);
+        if is_home {
+            Ok(Self(value))
+        } else {
+            Err(ClaudeHomeError)
+        }
+    }
+}
+
+impl AsRef<str> for ClaudeHome {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ClaudeHome {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("Claude homes are absolute paths of at most 4096 bytes without control characters")]
+pub struct ClaudeHomeError;
+
+/// The coding agent a conversation runs in, which clients mark with its maker's icon.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum AgentHarness {
+    #[default]
+    ClaudeCode,
+    Codex,
+}
+
+impl AgentHarness {
+    /// What notifications call the agent.
+    #[must_use]
+    pub const fn agent_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude",
+            Self::Codex => "Codex",
+        }
+    }
+}
 
 /// A pwf task ID such as `MUX-0290`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -223,6 +337,8 @@ pub struct AgentQuestion {
     text: AgentText,
     multi_select: bool,
     options: Vec<AgentText>,
+    /// One per option.
+    descriptions: Vec<Option<AgentText>>,
 }
 
 impl AgentQuestion {
@@ -235,11 +351,27 @@ impl AgentQuestion {
         if options.is_empty() || options.len() > AGENT_QUESTION_OPTIONS_MAX {
             return Err(AgentQuestionError::OptionCount);
         }
+        let descriptions = vec![None; options.len()];
         Ok(Self {
             header,
             text,
             multi_select,
             options,
+            descriptions,
+        })
+    }
+
+    /// Describes each option, in option order.
+    pub fn with_descriptions(
+        self,
+        descriptions: Vec<Option<AgentText>>,
+    ) -> Result<Self, AgentQuestionError> {
+        if descriptions.len() != self.options.len() {
+            return Err(AgentQuestionError::UnmatchedDescriptions);
+        }
+        Ok(Self {
+            descriptions,
+            ..self
         })
     }
 
@@ -262,6 +394,12 @@ impl AgentQuestion {
     pub fn options(&self) -> &[AgentText] {
         &self.options
     }
+
+    /// One per option.
+    #[must_use]
+    pub fn descriptions(&self) -> &[Option<AgentText>] {
+        &self.descriptions
+    }
 }
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
@@ -270,6 +408,8 @@ pub enum AgentQuestionError {
     OptionCount,
     #[error("a question call asks 1 to {AGENT_QUESTIONS_MAX} questions")]
     QuestionCount,
+    #[error("a question describes each of its options once")]
+    UnmatchedDescriptions,
 }
 
 /// The questions of one `AskUserQuestion` call.
@@ -315,11 +455,21 @@ pub struct AgentFailure {
     pub message: Option<AgentText>,
 }
 
+/// How a turn that left its agent done ended.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AgentTurnEnding {
+    /// Claude finished its answer.
+    Answered,
+    /// The owner interrupted the turn or denied a call, or it stopped without a report.
+    Aborted,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentActivity {
     Working,
     Waiting(AgentPending),
-    Done,
+    /// No turn runs; the ending is absent until a turn ends after the agent registered.
+    Done(Option<AgentTurnEnding>),
     Errored(AgentFailure),
 }
 
@@ -330,27 +480,32 @@ impl AgentActivity {
         matches!(self, Self::Waiting(_) | Self::Errored(_))
     }
 
-    /// What a notification says while the agent needs its owner.
+    /// What a notification says while the agent needs its owner, or once its turn finished, for
+    /// an agent running in `harness`.
     #[must_use]
-    pub fn owner_notice(&self) -> Option<TerminalNotification> {
+    pub fn attention_notice(&self, harness: AgentHarness) -> Option<TerminalNotification> {
+        let agent = harness.agent_name();
         match self {
-            Self::Working | Self::Done => None,
+            Self::Working | Self::Done(None | Some(AgentTurnEnding::Aborted)) => None,
+            Self::Done(Some(AgentTurnEnding::Answered)) => {
+                TerminalNotification::from_text(&format!("{agent} finished"), "")
+            }
             Self::Waiting(AgentPending::Permission(step)) => TerminalNotification::from_text(
-                &format!("Claude wants to use {}", step.tool),
+                &format!("{agent} wants to use {}", step.tool),
                 step.summary.as_ref().map_or("", AsRef::as_ref),
             ),
             Self::Waiting(AgentPending::Questions(questions)) => TerminalNotification::from_text(
-                "Claude asks",
+                &format!("{agent} asks"),
                 questions
                     .as_slice()
                     .first()
                     .map_or("", |question| question.text().as_ref()),
             ),
             Self::Waiting(AgentPending::Input(message)) => {
-                TerminalNotification::from_text("Claude", message.as_ref())
+                TerminalNotification::from_text(agent, message.as_ref())
             }
             Self::Errored(failure) => TerminalNotification::from_text(
-                "Claude's turn failed",
+                &format!("{agent}'s turn failed"),
                 failure.message.as_ref().unwrap_or(&failure.kind).as_ref(),
             ),
         }
@@ -400,6 +555,47 @@ impl AgentContextUse {
 #[error("context use is a percentage from 0 through 100")]
 pub struct AgentContextUseError;
 
+/// Input tokens in an agent's context window, as its status line counts them.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct AgentContextTokens(u64);
+
+impl AgentContextTokens {
+    #[must_use]
+    pub const fn new(tokens: u64) -> Self {
+        Self(tokens)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// How long the prompt cache keeps an entry after the request that last wrote it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AgentCacheTtl {
+    FiveMinutes,
+    OneHour,
+}
+
+/// A warm prompt cache: its lifetime and when it goes cold.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct AgentPromptCache {
+    pub ttl: AgentCacheTtl,
+    pub expires_at: AgentTime,
+}
+
+/// What one status line run measured.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AgentStatusLine {
+    pub context: Option<AgentContextUse>,
+    pub context_tokens: Option<AgentContextTokens>,
+    /// Absent while the cache is cold or before Claude's first response.
+    pub prompt_cache: Option<AgentPromptCache>,
+    /// The conversation's title, which Claude generates and `/rename` replaces.
+    pub session_name: Option<AgentText>,
+}
+
 /// A moment on the reporting machine's clock, in microseconds since the Unix epoch.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AgentTime(i64);
@@ -424,6 +620,8 @@ pub enum AgentEvent {
     ToolStarted {
         step: AgentStep,
         tool_use: Option<AgentToolUseId>,
+        /// A subagent made the call, so the main thread's activity does not follow it.
+        by_subagent: bool,
     },
     PermissionRequested(AgentStep),
     QuestionsAsked {
@@ -434,14 +632,24 @@ pub enum AgentEvent {
         tool_use: Option<AgentToolUseId>,
         /// The owner interrupted the call, which ends the turn.
         interrupted: bool,
+        by_subagent: bool,
     },
+    /// The main thread started writing a message.
+    AnswerStarted,
+    /// The main thread finished writing a message.
+    AnswerFinished,
+    SubagentStarted(AgentSubagentId),
+    SubagentStopped(AgentSubagentId),
     /// Claude waited a minute at its prompt.
     Idle,
     InputRequested(AgentText),
-    TurnStopped,
+    TurnStopped {
+        /// The subagents still running as the turn stopped, when Claude listed them.
+        background_subagents: Option<AgentSubagentIds>,
+    },
     TurnFailed(AgentFailure),
     SessionEnded,
-    ContextMeasured(AgentContextUse),
+    StatusMeasured(AgentStatusLine),
 }
 
 impl AgentEvent {
@@ -449,7 +657,14 @@ impl AgentEvent {
     const fn registers(&self) -> bool {
         !matches!(
             self,
-            Self::Idle | Self::InputRequested(_) | Self::SessionEnded | Self::ContextMeasured(_)
+            Self::AnswerStarted
+                | Self::AnswerFinished
+                | Self::SubagentStarted(_)
+                | Self::SubagentStopped(_)
+                | Self::Idle
+                | Self::InputRequested(_)
+                | Self::SessionEnded
+                | Self::StatusMeasured(_)
         )
     }
 }
@@ -461,6 +676,9 @@ pub struct AgentReport {
     pub pane: TerminalPaneId,
     pub observed_at: AgentTime,
     pub tasks: AgentTaskIds,
+    pub harness: AgentHarness,
+    /// Absent for the default home and for Codex.
+    pub claude_home: Option<ClaudeHome>,
     pub event: AgentEvent,
 }
 
@@ -491,6 +709,44 @@ pub struct AgentStatus {
     pub activity_changed_at: AgentTime,
     pub context: Option<AgentContextUse>,
     pub tasks: Vec<AgentTask>,
+    /// The tool of the main thread's latest call still running.
+    pub running_tool: Option<AgentToolName>,
+    /// Whether the main thread is writing a message.
+    pub answering: bool,
+    /// Subagents and background agents still running, even while the agent is done.
+    pub live_subagents: u32,
+    pub prompt_cache: Option<AgentPromptCache>,
+    pub context_tokens: Option<AgentContextTokens>,
+    /// The conversation's title, which Claude generates and `/rename` replaces.
+    pub title: Option<AgentText>,
+    pub harness: AgentHarness,
+    /// Absent for the default home and for Codex.
+    pub claude_home: Option<ClaudeHome>,
+}
+
+impl AgentStatus {
+    /// A done agent whose subagents still work for it, which clients show as working.
+    #[must_use]
+    pub const fn is_delegating(&self) -> bool {
+        matches!(self.activity, AgentActivity::Done(_)) && self.live_subagents > 0
+    }
+
+    /// Whether its turn ended answered with no subagent left working for it.
+    #[must_use]
+    pub const fn is_finished(&self) -> bool {
+        matches!(
+            self.activity,
+            AgentActivity::Done(Some(AgentTurnEnding::Answered))
+        ) && self.live_subagents == 0
+    }
+
+    /// Whether the agent raised attention on its session since `previous`, as its own machine
+    /// does when it starts needing its owner or finishes a turn.
+    #[must_use]
+    pub fn raised_attention_since(&self, previous: &Self) -> bool {
+        self.activity_revision != previous.activity_revision
+            && (self.activity.needs_owner() || self.is_finished())
+    }
 }
 
 /// One machine's agents, in a stable order.
@@ -593,6 +849,35 @@ mod tests {
     }
 
     #[test]
+    fn claude_homes_are_absolute_printable_paths() {
+        assert!(ClaudeHome::try_new("/home/ana/.claude-work".to_owned()).is_ok());
+        for invalid in ["", "~/.claude", "relative/.claude", "/home/ana/\n.claude"] {
+            assert_eq!(
+                ClaudeHome::try_new(invalid.to_owned()),
+                Err(ClaudeHomeError)
+            );
+        }
+        assert!(ClaudeHome::try_new(format!("/{}", "a".repeat(4096))).is_err());
+    }
+
+    #[test]
+    fn subagent_ids_keep_the_first_distinct_ones_within_the_bound() {
+        let id = |raw: String| AgentSubagentId::try_new(raw).unwrap();
+        let ids = AgentSubagentIds::from_ids(
+            ["a", "b", "a"]
+                .into_iter()
+                .map(str::to_owned)
+                .chain((0..40).map(|index| format!("s{index}")))
+                .map(id),
+        );
+        assert_eq!(ids.as_slice().len(), AGENT_SUBAGENTS_MAX);
+        assert_eq!(
+            ids.as_slice()[..2],
+            [id("a".to_owned()), id("b".to_owned())]
+        );
+    }
+
+    #[test]
     fn task_ids_are_bounded_and_distinct() {
         let id = |raw: &str| AgentTaskId::try_new(raw.to_owned()).unwrap();
         assert_eq!(
@@ -650,13 +935,31 @@ mod tests {
     }
 
     #[test]
-    fn only_agents_that_need_their_owner_have_a_notice() {
+    fn questions_describe_each_option_once() {
+        let question =
+            AgentQuestion::try_new(None, text("Which?"), false, vec![text("A"), text("B")])
+                .unwrap();
+        assert_eq!(question.descriptions(), [None, None]);
+        assert_eq!(
+            question.clone().with_descriptions(vec![None]),
+            Err(AgentQuestionError::UnmatchedDescriptions)
+        );
+        let described = question
+            .with_descriptions(vec![Some(text("First")), None])
+            .unwrap();
+        assert_eq!(described.descriptions()[0], Some(text("First")));
+    }
+
+    #[test]
+    fn agents_that_need_their_owner_or_finished_have_a_notice() {
         let permission = AgentActivity::Waiting(AgentPending::Permission(AgentStep {
             tool: AgentToolName::from_text("Bash").unwrap(),
             summary: AgentText::from_text("just test"),
         }));
         assert_eq!(
-            permission.owner_notice().map(|notice| notice.to_string()),
+            permission
+                .attention_notice(AgentHarness::ClaudeCode)
+                .map(|notice| notice.to_string()),
             Some("Claude wants to use Bash: just test".to_owned())
         );
         let failed = AgentActivity::Errored(AgentFailure {
@@ -664,10 +967,26 @@ mod tests {
             message: None,
         });
         assert_eq!(
-            failed.owner_notice().map(|notice| notice.to_string()),
+            failed
+                .attention_notice(AgentHarness::ClaudeCode)
+                .map(|notice| notice.to_string()),
             Some("Claude's turn failed: overloaded".to_owned())
         );
-        assert_eq!(AgentActivity::Working.owner_notice(), None);
+        assert_eq!(
+            AgentActivity::Done(Some(AgentTurnEnding::Answered))
+                .attention_notice(AgentHarness::Codex)
+                .map(|notice| notice.to_string()),
+            Some("Codex finished".to_owned())
+        );
+        assert_eq!(
+            AgentActivity::Working.attention_notice(AgentHarness::ClaudeCode),
+            None
+        );
+        assert_eq!(
+            AgentActivity::Done(Some(AgentTurnEnding::Aborted))
+                .attention_notice(AgentHarness::Codex),
+            None
+        );
     }
 
     #[test]

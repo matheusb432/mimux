@@ -1,4 +1,4 @@
-//! The chosen editor-tab header and its file actions.
+//! The chosen editor-tab header and its file actions, and the folder tree's header.
 
 use std::path::Path;
 
@@ -9,7 +9,7 @@ use mimux_models::{
     files::AbsoluteFilePath,
 };
 
-use crate::file_preview_view::MarkdownMode;
+use crate::{file_preview_view::MarkdownMode, widget_parts::keycap};
 
 pub(super) struct ViewerHeader {
     root: gtk4::Box,
@@ -18,6 +18,7 @@ pub(super) struct ViewerHeader {
     path: gtk4::Label,
     metadata: gtk4::Label,
     modes: gtk4::Box,
+    pub(super) escape: EscapeHint,
     pub(super) back: gtk4::Button,
     pub(super) close: gtk4::Button,
     pub(super) rendered: gtk4::ToggleButton,
@@ -28,8 +29,8 @@ pub(super) struct ViewerHeader {
 
 impl ViewerHeader {
     pub(super) fn new() -> Self {
-        let back = icon_button("go-previous-symbolic", "Back to recent files");
-        let close = icon_button("window-close-symbolic", "Close recent files");
+        let back = icon_button("go-previous-symbolic", "Back");
+        let close = icon_button("window-close-symbolic", "Close");
         let open = icon_button("adw-external-link-symbolic", "Open in app");
         let copy = icon_button("edit-copy-symbolic", "Copy path");
         let rendered = mode_button("Rendered");
@@ -38,39 +39,41 @@ impl ViewerHeader {
         source.set_child(Some(
             &gtk4::Label::builder()
                 .label("<>")
-                .css_classes(["quick-read-source-icon"])
+                .css_classes(["file-viewer-source-icon"])
                 .build(),
         ));
         let modes = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(2)
             .visible(false)
-            .css_classes(["quick-read-modes"])
+            .css_classes(["file-viewer-modes"])
             .build();
         modes.append(&rendered);
         modes.append(&source);
         let filename = gtk4::Label::builder()
             .ellipsize(pango::EllipsizeMode::End)
-            .css_classes(["quick-read-filename"])
+            .css_classes(["file-viewer-filename"])
             .build();
         let icon = gtk4::Image::new();
         let tab = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(8)
             .valign(gtk4::Align::End)
-            .css_classes(["quick-read-editor-tab"])
+            .css_classes(["file-viewer-editor-tab"])
             .build();
         tab.append(&icon);
         tab.append(&filename);
         let gap = gtk4::Box::builder().hexpand(true).build();
+        let escape = EscapeHint::new();
         let tabs = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(2)
-            .css_classes(["quick-read-editor-tabs"])
+            .css_classes(["file-viewer-editor-tabs"])
             .build();
         tabs.append(&back);
         tabs.append(&tab);
         tabs.append(&gap);
+        tabs.append(escape.widget());
         tabs.append(&modes);
         tabs.append(&open);
         tabs.append(&copy);
@@ -80,15 +83,15 @@ impl ViewerHeader {
             .hexpand(true)
             .ellipsize(pango::EllipsizeMode::Start)
             .selectable(true)
-            .css_classes(["quick-read-path"])
+            .css_classes(["file-viewer-path"])
             .build();
         let metadata = gtk4::Label::builder()
-            .css_classes(["quick-read-metadata"])
+            .css_classes(["file-viewer-metadata"])
             .build();
         let bar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(10)
-            .css_classes(["quick-read-path-bar"])
+            .css_classes(["file-viewer-path-bar"])
             .build();
         bar.append(&path);
         bar.append(&metadata);
@@ -104,6 +107,7 @@ impl ViewerHeader {
             path,
             metadata,
             modes,
+            escape,
             back,
             close,
             rendered,
@@ -118,11 +122,7 @@ impl ViewerHeader {
     }
 
     pub(super) fn show_path(&self, path: &AbsoluteFilePath) {
-        let name = path
-            .as_path()
-            .file_name()
-            .unwrap_or(path.as_path().as_os_str())
-            .to_string_lossy();
+        let name = file_name(path);
         self.filename.set_label(&name);
         self.filename.set_tooltip_text(Some(&name));
         self.icon.set_icon_name(Some(file_icon(path.as_path())));
@@ -156,11 +156,105 @@ impl ViewerHeader {
     }
 }
 
+/// The folder tree's header: the folder's name and path and its actions.
+pub(super) struct TreeHeader {
+    root: gtk4::Box,
+    name: gtk4::Label,
+    path: gtk4::Label,
+    pub(super) escape: EscapeHint,
+    pub(super) open: gtk4::Button,
+    pub(super) copy: gtk4::Button,
+    pub(super) close: gtk4::Button,
+}
+
+impl TreeHeader {
+    pub(super) fn new() -> Self {
+        let name = gtk4::Label::builder()
+            .ellipsize(pango::EllipsizeMode::End)
+            .css_classes(["file-viewer-folder-name"])
+            .build();
+        let path = gtk4::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(pango::EllipsizeMode::Start)
+            .selectable(true)
+            .css_classes(["file-viewer-path"])
+            .build();
+        let escape = EscapeHint::new();
+        let open = icon_button("adw-external-link-symbolic", "Open in app");
+        let copy = icon_button("edit-copy-symbolic", "Copy path");
+        let close = icon_button("window-close-symbolic", "Close");
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .css_classes(["file-viewer-folder-heading"])
+            .build();
+        root.append(&name);
+        root.append(&path);
+        root.append(escape.widget());
+        root.append(&open);
+        root.append(&copy);
+        root.append(&close);
+        Self {
+            root,
+            name,
+            path,
+            escape,
+            open,
+            copy,
+            close,
+        }
+    }
+
+    pub(super) const fn widget(&self) -> &gtk4::Box {
+        &self.root
+    }
+
+    pub(super) fn show_folder(&self, folder: &AbsoluteFilePath) {
+        self.name.set_label(&file_name(folder));
+        self.path.set_label(folder.as_str());
+        self.path.set_tooltip_text(Some(folder.as_str()));
+    }
+}
+
+/// Says where Esc goes: `Esc` on a keycap, then `back to` the session or folder.
+pub(super) struct EscapeHint {
+    root: gtk4::Box,
+    destination: gtk4::Label,
+}
+
+impl EscapeHint {
+    fn new() -> Self {
+        let destination = gtk4::Label::builder()
+            .ellipsize(pango::EllipsizeMode::End)
+            .max_width_chars(24)
+            .build();
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .valign(gtk4::Align::Center)
+            .css_classes(["file-viewer-escape"])
+            .build();
+        root.append(&keycap("Esc"));
+        root.append(&destination);
+        Self { root, destination }
+    }
+
+    const fn widget(&self) -> &gtk4::Box {
+        &self.root
+    }
+
+    pub(super) fn show(&self, destination: &str) {
+        self.destination
+            .set_label(&format!("back to {destination}"));
+    }
+}
+
 pub(super) fn icon_button(icon: &str, label: &str) -> gtk4::Button {
     let button = gtk4::Button::builder()
         .icon_name(icon)
         .tooltip_text(label)
-        .css_classes(["flat", "quick-read-icon-button"])
+        .css_classes(["flat", "file-viewer-icon-button"])
         .build();
     button.update_property(&[gtk4::accessible::Property::Label(label)]);
     button
@@ -169,10 +263,18 @@ pub(super) fn icon_button(icon: &str, label: &str) -> gtk4::Button {
 fn mode_button(label: &str) -> gtk4::ToggleButton {
     let button = gtk4::ToggleButton::builder()
         .tooltip_text(label)
-        .css_classes(["flat", "quick-read-icon-button"])
+        .css_classes(["flat", "file-viewer-icon-button"])
         .build();
     button.update_property(&[gtk4::accessible::Property::Label(label)]);
     button
+}
+
+pub(super) fn file_name(path: &AbsoluteFilePath) -> String {
+    path.as_path()
+        .file_name()
+        .unwrap_or(path.as_path().as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(super) fn file_icon(path: &Path) -> &'static str {

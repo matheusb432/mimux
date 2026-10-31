@@ -1,7 +1,7 @@
 use std::{ffi::OsString, num::NonZeroU16, path::PathBuf};
 
 use clap::{Args, Parser, Subcommand};
-use mimux_models::connections::ConfiguredServerPort;
+use mimux_models::{HostSession, RemoteHost, SessionName, connections::ConfiguredServerPort};
 
 /// Opens the native Mimux terminal for a local server, or raises the one already open.
 #[derive(Debug, Parser)]
@@ -25,6 +25,10 @@ pub(crate) enum Command {
     Status,
     /// Closes the window for the port and waits until it exits.
     Stop,
+    /// Shows a session in the window for the port as the Agents panel's Open does: selects its
+    /// tab, reattaches a stopped one, or opens it, adding its project to the profile. Raises the
+    /// running window, or starts one that opens the session once it restored its tabs.
+    Open(OpenArguments),
     /// Opens the quake window for the port, a drop-down terminal with its own sessions that the
     /// `quake-terminal` GNOME extension places and toggles, or raises the one already open.
     Quake(QuakeArguments),
@@ -33,6 +37,24 @@ pub(crate) enum Command {
     /// server. The window closes when the program exits.
     #[command(hide = true)]
     DevTerminal(DevTerminalArguments),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct OpenArguments {
+    /// The session's multiplexer name.
+    pub session: SessionName,
+    /// The configured host that runs the session; without it, this machine.
+    #[arg(long)]
+    pub host: Option<RemoteHost>,
+}
+
+impl OpenArguments {
+    pub fn into_session(self) -> HostSession {
+        match self.host {
+            Some(host) => HostSession::remote(host, self.session),
+            None => HostSession::local(self.session),
+        }
+    }
 }
 
 #[derive(Debug, Args)]
@@ -103,6 +125,54 @@ mod tests {
                 command: Some(QuakeCommand::Stop)
             }))
         ));
+    }
+
+    #[test]
+    fn open_names_a_session_on_this_machine_or_another_host() {
+        let open = |arguments: &[&str]| match Invocation::try_parse_from(arguments)
+            .map(|invocation| invocation.command)
+        {
+            Ok(Some(Command::Open(arguments))) => Some(arguments.into_session()),
+            _ => None,
+        };
+        let alpha = SessionName::try_new("alpha".to_owned()).unwrap();
+        assert_eq!(
+            open(&["mimux-gui", "--port", "7700", "open", "alpha"]),
+            Some(HostSession::local(alpha.clone()))
+        );
+        assert_eq!(
+            open(&[
+                "mimux-gui",
+                "open",
+                "alpha",
+                "--host",
+                "gus",
+                "--port",
+                "7700"
+            ]),
+            Some(HostSession::remote(
+                RemoteHost::try_new("gus".to_owned()).unwrap(),
+                alpha
+            ))
+        );
+        assert_eq!(
+            open(&["mimux-gui", "open", "--host", "gus", "--", "-dash"]),
+            Some(HostSession::remote(
+                RemoteHost::try_new("gus".to_owned()).unwrap(),
+                SessionName::try_new("-dash".to_owned()).unwrap()
+            ))
+        );
+        for invalid in [
+            &["mimux-gui", "open"][..],
+            &["mimux-gui", "open", "two words"],
+            &["mimux-gui", "open", "alpha", "--host", "gus:22"],
+            &["mimux-gui", "open", "alpha", "--profile", "work"],
+        ] {
+            assert!(
+                Invocation::try_parse_from(invalid).is_err(),
+                "{invalid:?} parsed"
+            );
+        }
     }
 
     #[test]

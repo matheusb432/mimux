@@ -25,10 +25,10 @@ use mimux_application::{
 use mimux_models::{
     PushTargets, RemoteHost, SessionName,
     terminal_activity::{
-        TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX, TerminalActivitySession,
-        TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
-        TerminalAttentionReason, TerminalAttentionVersion, TerminalPaneForegrounds,
-        TerminalSessionActivities, TerminalSessionActivity, TerminalSessionScan,
+        TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX, TerminalActivitySession, TerminalActivitySnapshot,
+        TerminalActivitySubscriptions, TerminalAttentionReason, TerminalAttentionVersion,
+        TerminalPaneForegrounds, TerminalSessionActivities, TerminalSessionActivity,
+        TerminalSessionScan,
     },
 };
 use push_gate::AttentionPushGate;
@@ -302,9 +302,9 @@ impl TerminalActivityMonitor {
                     continue;
                 }
                 Some(attention) = receive_agent_attention(agent_attention.as_mut()) => {
-                    let worker = TerminalActivitySessionName::try_from(attention.session)
+                    let worker = TerminalActivitySession::try_from(attention.session)
                         .ok()
-                        .and_then(|name| workers.get(&TerminalActivitySession::local(name)));
+                        .and_then(|session| workers.get(&session));
                     if let Some(worker) = worker {
                         let _ = worker.raised.try_send(attention.reason);
                     }

@@ -18,6 +18,7 @@ use mimux_wire::pb::{
     system_settings_service_client::SystemSettingsServiceClient,
     terminal_action_service_client::TerminalActionServiceClient,
     terminal_session_service_client::TerminalSessionServiceClient,
+    usage_service_client::UsageServiceClient,
 };
 use prost::Message as _;
 use thiserror::Error;
@@ -170,6 +171,7 @@ pub struct MimuxClient {
     push_notifications: PushNotificationServiceClient<ClientTransport>,
     system_settings: SystemSettingsServiceClient<ClientTransport>,
     terminal_sessions: TerminalSessionServiceClient<ClientTransport>,
+    usage: UsageServiceClient<ClientTransport>,
     #[cfg_attr(
         not(feature = "grpc-web"),
         expect(
@@ -269,7 +271,10 @@ impl MimuxClient {
             system_settings: SystemSettingsServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
-            terminal_sessions: TerminalSessionServiceClient::new(transport)
+            terminal_sessions: TerminalSessionServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            usage: UsageServiceClient::new(transport)
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             endpoint,
@@ -324,6 +329,11 @@ impl MimuxClient {
     #[must_use]
     pub fn terminal_sessions(&self) -> TerminalSessionServiceClient<ClientTransport> {
         self.terminal_sessions.clone()
+    }
+
+    #[must_use]
+    pub fn usage(&self) -> UsageServiceClient<ClientTransport> {
+        self.usage.clone()
     }
 
     /// The workspace's active profile, or `None` when it has none, which the server reports as

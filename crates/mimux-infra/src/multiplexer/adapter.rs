@@ -13,7 +13,7 @@ use mimux_application::ports::{
 use mimux_models::{
     ProjectPath, SessionName, SessionNameError,
     files::AbsolutePath,
-    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalCell, TerminalVisibility, dimensions::TerminalDimensions},
 };
 
 use super::{
@@ -188,6 +188,16 @@ impl<D: MultiplexerDriver> TerminalClient for MultiplexerAdapter<D> {
         directory: &ProjectPath,
     ) -> Result<(), TerminalClientError> {
         create_detached_session(&self.driver, self.server_start, session_name, directory)
+    }
+
+    fn cell_working_directory(
+        &self,
+        session_name: &SessionName,
+        cell: TerminalCell,
+    ) -> Result<Option<AbsolutePath>, TerminalClientError> {
+        self.driver
+            .cell_working_directory(session_name, cell)
+            .map_err(TerminalClientError::Inspection)
     }
 }
 

@@ -24,21 +24,23 @@ use std::{
 
 use gtk4::{gdk, gio, glib, prelude::*};
 use mimux_gui::{
+    path_hover::MarkedPath,
     quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListEffect},
     server_link::{ServerLink, ServerReach},
+    session_files::SessionFiles,
     session_window_state::{SessionWindowState, SessionWindowStateFile},
     tab_terminal::{ClipboardRequest, TabTerminal},
     window_shell::{
         ShellCommand, TerminalNotices, WindowEffect, WindowShell,
         agents::current_agent_time,
         palette::{PaletteCommand, PalettePage},
-        side_panel::SidePanel,
+        side_panel::{SidePanel, SidePanelSide},
         status_card::{EnterOutcome, EnterPress},
         tabs::{NativeTabId, Selection},
         uploads::{DROPPED_FILES_MAX, UploadBatchId, UploadStatusState, UploadStatusView},
     },
 };
-use mimux_models::ghostty::ActivationToken;
+use mimux_models::{HostSession, ghostty::ActivationToken};
 use mimux_terminal_engine::SurfaceLayout;
 use mimux_terminal_renderer::font::ContentScale;
 use tokio::sync::{mpsc, watch};
@@ -49,9 +51,9 @@ use crate::{
     backend::WindowLink,
     config_reload::ConfigReload,
     content_area::{ContentArea, ResizeHandler},
+    file_viewer_card::FileViewerCard,
     lost_server_panel::{LostServerCommand, LostServerHandler, StartState},
     quake_overlay::{QuakeHandler, QuakeOverlay},
-    quick_read_panel_widget::{QuickReadPanel, QuickReadSession},
     server_start::{self, ServerStart},
     session_palette::SessionPalette,
     side_panel_view::{SidePanelView, SlotChange},
@@ -61,6 +63,7 @@ use crate::{
     tab_row::TabRow,
     terminal_clipboard,
     terminal_config::TerminalConfigLoad,
+    terminal_path_hover::{PathOpened, TerminalPathHover},
     upload_feedback::{DragEvent, DragHandler, DropCard, drop_target},
     window_header::WindowHeader,
     window_role::WindowRole,
@@ -88,12 +91,15 @@ const UPLOAD_FAILED_DURATION: Duration = Duration::from_secs(10);
 
 /// What a window role draws around its terminal.
 enum Chrome {
-    /// The session window's header, tab row, and Agents panel.
+    /// The session window's header and tab row, and its Agents sidebar below them.
     Tabs {
         header: WindowHeader,
         tab_row: TabRow,
+        sidebar: SidePanelView,
         agents: Rc<AgentsPanel>,
-        recent: Rc<QuickReadPanel>,
+        /// Marks paths under the pointer while Ctrl is held and opens them in `viewer`.
+        paths: Rc<TerminalPathHover>,
+        viewer: Rc<FileViewerCard>,
     },
     /// The quake's tab row below a terminal that runs to the other edges, and its session list
     /// over that terminal.
@@ -149,11 +155,13 @@ impl SessionWindow {
             server_link,
             window_state,
             appearance,
-            file_reader,
+            files,
         } = link;
-        if remembered_state(window_state.as_ref()).agents_panel_open {
+        let remembered = remembered_state(window_state.as_ref());
+        if remembered.agents_panel_open {
             shell.open_side_panel(SidePanel::Agents);
         }
+        shell.restore_agent_pins(remembered.pinned_agent_sessions);
         let background = TerminalBackground::from_config(&terminal.ghostty);
         let session = Rc::new_cyclic(|session: &Weak<Self>| {
             let content_area = ContentArea::new(
@@ -176,10 +184,19 @@ impl SessionWindow {
                 .build();
             let (chrome, window, slot) = match role {
                 WindowRole::Main => {
-                    let slot =
-                        SidePanelView::new(&stage, TERMINAL_WIDTH_MIN_PX, WINDOW_WIDTH_DEFAULT);
-                    let (chrome, window) =
-                        main_chrome(session, application, &profile_action, &slot, file_reader);
+                    stage.set_width_request(TERMINAL_WIDTH_MIN_PX);
+                    let slot = SidePanelView::new(&stage, SidePanelSide::End, WINDOW_WIDTH_DEFAULT);
+                    let (chrome, window) = main_chrome(
+                        session,
+                        application,
+                        &profile_action,
+                        MainStage {
+                            slot: &slot,
+                            stage: &stage,
+                            content: &content_area,
+                        },
+                        files,
+                    );
                     (chrome, window, slot)
                 }
                 WindowRole::Quake => quake_chrome(session, application, &stage),
@@ -241,6 +258,12 @@ impl SessionWindow {
     /// `profile` is a profile's name or id.
     pub(crate) fn select_profile(&self, profile: String) {
         self.shell.borrow().select_profile(profile);
+    }
+
+    /// Shows `session` as the Agents panel's Open does, once the desktop connected.
+    pub(crate) fn open_session_when_connected(&self, session: HostSession) {
+        self.shell.borrow_mut().open_session_when_connected(session);
+        self.refresh();
     }
 
     /// Tears the shell down without reporting closes and destroys the window once every terminal
@@ -397,9 +420,12 @@ impl SessionWindow {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |controller, key, keycode, modifiers| {
+                if is_control(key) {
+                    session.content.set_control_held(true);
+                }
                 if key == gdk::Key::Escape
                     && is_plain(modifiers)
-                    && !session.slot.has_focus()
+                    && !session.side_panel_has_focus()
                     && session.dismiss_palette()
                 {
                     return glib::Propagation::Stop;
@@ -423,6 +449,9 @@ impl SessionWindow {
             move |_, key, _, _| {
                 if is_enter(key) {
                     session.shell.borrow_mut().release_enter();
+                }
+                if is_control(key) {
+                    session.content.set_control_held(false);
                 }
             }
         ));
@@ -496,10 +525,8 @@ impl SessionWindow {
         };
         if !self.palette.is_open()
             && !list_open
-            && !matches!(
-                self.shell.borrow().side_panel(),
-                Some(SidePanel::Appearance | SidePanel::RecentFiles)
-            )
+            && !self.viewer_open()
+            && self.shell.borrow().side_panel(SidePanelSide::End) != Some(SidePanel::Appearance)
             && matches!(self.page_shown.get(), Some(Page::Terminal(_)))
         {
             self.content.focus_terminal();
@@ -645,19 +672,24 @@ impl SessionWindow {
                 header,
                 tab_row,
                 agents,
-                recent,
+                paths,
+                viewer,
+                ..
             } => {
                 header.show(&view);
                 tab_row.show(&view.tabs, &view.host_monograms);
                 tab_row.show_upload(view.upload_status.as_ref());
                 let shell = self.shell.borrow();
-                let open = view.side_panel == Some(SidePanel::Agents);
+                let open = view.start_panel == Some(SidePanel::Agents);
                 header.show_agents(shell.agents_needing_owner(), open);
-                recent.set_session(quick_read_session(&shell));
-                header.show_recent_open(view.side_panel == Some(SidePanel::RecentFiles));
+                let shown = shown_session(&shell);
+                viewer.follow_tab(shown.as_ref().map(|(tab, _)| *tab));
+                paths.set_session(shown);
                 if open {
                     let host = glib::host_name();
-                    let panel = shell.agents_panel(current_agent_time(), &host);
+                    let usage_accounts =
+                        mimux_client::local_server::usage_display::accounts_shown();
+                    let panel = shell.agents_panel(current_agent_time(), &usage_accounts);
                     agents.show(&panel, &host, &view.host_monograms);
                 }
                 false
@@ -680,14 +712,17 @@ impl SessionWindow {
                 .show(view.palette.as_ref(), terminal_shown, &view.host_monograms);
         if (palette_closed || list_released_keyboard)
             && terminal_shown
-            && !matches!(
-                view.side_panel,
-                Some(SidePanel::Appearance | SidePanel::RecentFiles)
-            )
+            && !self.viewer_open()
+            && view.end_panel != Some(SidePanel::Appearance)
         {
             self.content.focus_terminal();
         }
-        if let Some(change) = self.slot.show(view.side_panel) {
+        if let Some(change) = self.slot.show(view.end_panel) {
+            self.side_panel_changed(change, terminal_shown);
+        }
+        if let Chrome::Tabs { sidebar, .. } = &self.chrome
+            && let Some(change) = sidebar.show(view.start_panel)
+        {
             self.side_panel_changed(change, terminal_shown);
         }
         if self.page_shown.replace(Some(view.page)) != Some(view.page)
@@ -718,19 +753,18 @@ impl SessionWindow {
         toggled
     }
 
-    /// Hides `panel` while the slot shows it.
+    /// Hides `panel` while it shows.
     fn close_side_panel(&self, panel: SidePanel) {
-        let shown = self.shell.borrow().side_panel() == Some(panel);
+        let shown = self.shell.borrow().shows_side_panel(panel);
         if shown {
-            self.shell.borrow_mut().close_side_panel();
+            self.shell.borrow_mut().close_side_panel(panel);
             self.refresh();
         }
     }
 
     /// Follows a header toggle; matching it to the slot during redraw changes nothing.
     fn show_side_panel(&self, panel: SidePanel, open: bool) {
-        let shown = self.shell.borrow().side_panel();
-        if (shown == Some(panel)) == open {
+        if self.shell.borrow().shows_side_panel(panel) == open {
             return;
         }
         {
@@ -738,37 +772,39 @@ impl SessionWindow {
             if open {
                 shell.open_side_panel(panel);
             } else {
-                shell.close_side_panel();
+                shell.close_side_panel(panel);
             }
         }
         self.refresh();
+    }
+
+    /// Whether a shown side panel holds the keyboard, so it can handle dismissal first.
+    fn side_panel_has_focus(&self) -> bool {
+        let sidebar_has_focus = match &self.chrome {
+            Chrome::Tabs { sidebar, .. } => sidebar.has_focus(),
+            Chrome::Quake { .. } => false,
+        };
+        self.slot.has_focus() || sidebar_has_focus
     }
 
     /// Remembers whether Agents is the open panel for the next launch, and gives the keyboard
     /// back to the shown terminal unless an editor panel, which takes it, opened.
     fn side_panel_changed(&self, change: SlotChange, terminal_shown: bool) {
         let agents = Some(SidePanel::Agents);
-        if (change.closed == agents || change.opened == agents)
-            && let Some(file) = &self.window_state
-            && let Err(error) = file.save(SessionWindowState {
-                agents_panel_open: change.opened == agents,
-            })
-        {
-            eprintln!("the Agents panel's state was not saved: {error:#}");
+        if change.closed == agents || change.opened == agents {
+            self.save_window_state(change.opened == agents);
         }
-        if !matches!(
-            change.opened,
-            Some(SidePanel::Appearance | SidePanel::RecentFiles)
-        ) {
+        if change.opened != Some(SidePanel::Appearance) {
             if self.palette.is_open() {
                 self.palette.focus();
-            } else if terminal_shown {
+            } else if terminal_shown && !self.viewer_open() {
                 self.content.focus_terminal();
             }
         }
     }
 
     fn agents_command(&self, command: AgentsPanelCommand) {
+        let pins_changed = matches!(command, AgentsPanelCommand::TogglePin(_));
         {
             let mut shell = self.shell.borrow_mut();
             match command {
@@ -780,9 +816,28 @@ impl SessionWindow {
                 AgentsPanelCommand::Open(session) => shell.open_agent_session(session),
                 AgentsPanelCommand::ShowTask(id) => shell.show_agent_task(id),
                 AgentsPanelCommand::CloseTask => shell.close_agent_task(),
+                AgentsPanelCommand::TogglePin(session) => shell.toggle_agent_pin(session),
             }
         }
+        if pins_changed {
+            self.save_window_state(true);
+        }
         self.refresh();
+    }
+
+    /// Whether the file viewer shows, holding the keyboard.
+    fn viewer_open(&self) -> bool {
+        match &self.chrome {
+            Chrome::Tabs { viewer, .. } => viewer.is_open(),
+            Chrome::Quake { .. } => false,
+        }
+    }
+
+    /// Opens a path Ctrl+clicked in `tab`, which shows `session`, in the file viewer.
+    fn open_path(&self, tab: NativeTabId, session: HostSession, marked: MarkedPath) {
+        if let Chrome::Tabs { viewer, .. } = &self.chrome {
+            viewer.open(tab, session, marked.path);
+        }
     }
 
     /// Answers a tab terminal's clipboard request; pastes go back to that tab's terminal.
@@ -807,35 +862,55 @@ impl SessionWindow {
     }
 }
 
-/// The session window's header and tab row above the terminal stage and its side panel slot,
-/// where the Agents and Recent files panels join.
+/// Where the main window's terminal shows: its stage beside the side panel slot, and the content
+/// area within the stage.
+#[derive(Clone, Copy)]
+struct MainStage<'a> {
+    slot: &'a SidePanelView,
+    stage: &'a gtk4::Overlay,
+    content: &'a ContentArea,
+}
+
+/// The session window's header and tab row across its full width, above the Agents sidebar at
+/// its start and the terminal stage with its side panel slot; toggling either panel leaves the
+/// header and tabs in place. Paths Ctrl+clicked in the terminal open in a file viewer over the
+/// stage.
 fn main_chrome(
     session: &Weak<SessionWindow>,
     application: &libadwaita::Application,
     profile_action: &gio::SimpleAction,
-    slot: &SidePanelView,
-    file_reader: mimux_gui::file_preview::FilePreviewReader,
+    stage: MainStage<'_>,
+    files: SessionFiles,
 ) -> (Chrome, gtk4::ApplicationWindow) {
+    let MainStage {
+        slot,
+        stage,
+        content: content_area,
+    } = stage;
     let header = WindowHeader::new(
         format!("app.{}", profile_action.name()),
         profile_selector_handler(session.clone()),
         keyboard_return_handler(session.clone()),
         agents_toggle_handler(session.clone()),
-        recent_toggle_handler(session.clone()),
     );
     let tab_row = TabRow::new();
-    let agents = AgentsPanel::new(agents_handler(session.clone()));
-    slot.add(SidePanel::Agents, agents.clone());
-    let recent = QuickReadPanel::new(
-        file_reader,
-        recent_close_handler(session.clone()),
-        recent_count_handler(session.clone()),
+    // Holds the sidebar and the terminal beside it, so the sidebar's cards open over the terminal
+    // inside the window.
+    let card_layer = gtk4::Overlay::new();
+    let agents = AgentsPanel::new(agents_handler(session.clone()), &card_layer);
+    let viewer = FileViewerCard::new(
+        files.clone(),
+        Rc::new(keyboard_return_handler(session.clone())),
     );
-    slot.add(SidePanel::RecentFiles, recent.clone());
+    stage.add_overlay(viewer.widget());
+    let paths = content_area.hover_paths(files, path_open_handler(session.clone()));
+    let sidebar = SidePanelView::new(slot.widget(), SidePanelSide::Start, WINDOW_WIDTH_DEFAULT);
+    sidebar.add(SidePanel::Agents, agents.clone());
+    card_layer.set_child(Some(sidebar.widget()));
     let content = libadwaita::ToolbarView::new();
     content.add_top_bar(header.widget());
     content.add_top_bar(tab_row.widget());
-    content.set_content(Some(slot.widget()));
+    content.set_content(Some(&card_layer));
     let window = libadwaita::ApplicationWindow::builder()
         .application(application)
         .title(WINDOW_TITLE)
@@ -846,8 +921,10 @@ fn main_chrome(
     let chrome = Chrome::Tabs {
         header,
         tab_row,
+        sidebar,
         agents,
-        recent,
+        paths,
+        viewer,
     };
     (chrome, window.upcast())
 }
@@ -859,7 +936,8 @@ fn quake_chrome(
 ) -> (Chrome, gtk4::ApplicationWindow, SidePanelView) {
     let overlay = QuakeOverlay::new(quake_handler(session.clone()));
     stage.add_overlay(overlay.widget());
-    let slot = SidePanelView::new(stage, QUAKE_TERMINAL_WIDTH_MIN_PX, QUAKE_WIDTH_DEFAULT);
+    stage.set_width_request(QUAKE_TERMINAL_WIDTH_MIN_PX);
+    let slot = SidePanelView::new(stage, SidePanelSide::End, QUAKE_WIDTH_DEFAULT);
     let tab_row = TabRow::new();
     tab_row.widget().add_css_class("bottom");
     let content = libadwaita::ToolbarView::new();
@@ -884,18 +962,29 @@ fn quake_chrome(
     (chrome, window, slot)
 }
 
-fn quick_read_session(shell: &WindowShell) -> Option<QuickReadSession> {
+/// The shown tab and the session it shows, whose paths the window offers.
+fn shown_session(shell: &WindowShell) -> Option<(NativeTabId, HostSession)> {
     let id = shell.tabs().shown_in_row()?;
-    let tab = shell.tabs().session(id)?;
-    if tab.session().host().is_some() {
-        return None;
+    shell
+        .terminal(id)
+        .and(shell.tabs().session(id))
+        .map(|tab| (id, tab.session().clone()))
+}
+
+impl SessionWindow {
+    /// Remembers for the next launch whether the Agents sidebar is open, and the pinned sessions.
+    fn save_window_state(&self, agents_panel_open: bool) {
+        let Some(file) = &self.window_state else {
+            return;
+        };
+        let state = SessionWindowState {
+            agents_panel_open,
+            pinned_agent_sessions: self.shell.borrow().pinned_agent_sessions().to_vec(),
+        };
+        if let Err(error) = file.save(&state) {
+            eprintln!("the Agents sidebar's state was not saved: {error:#}");
+        }
     }
-    let terminal = shell.terminal(id)?;
-    Some(QuickReadSession::new(
-        id,
-        tab.session().name().to_string(),
-        terminal.recent_files(),
-    ))
 }
 
 /// What the window remembered at its last launch; an unreadable file starts from the defaults.
@@ -941,6 +1030,10 @@ fn apply_tab_action(shell: &mut WindowShell, action: TabAction, tab: Option<Nati
         }
     }
     true
+}
+
+fn is_control(key: gdk::Key) -> bool {
+    matches!(key, gdk::Key::Control_L | gdk::Key::Control_R)
 }
 
 fn is_enter(key: gdk::Key) -> bool {
@@ -1020,28 +1113,10 @@ fn agents_toggle_handler(session: Weak<SessionWindow>) -> impl Fn(bool) + 'stati
     }
 }
 
-fn recent_toggle_handler(session: Weak<SessionWindow>) -> impl Fn(bool) + 'static {
-    move |open| {
+fn path_open_handler(session: Weak<SessionWindow>) -> PathOpened {
+    Rc::new(move |tab, host_session, marked| {
         if let Some(session) = session.upgrade() {
-            session.show_side_panel(SidePanel::RecentFiles, open);
-        }
-    }
-}
-
-fn recent_close_handler(session: Weak<SessionWindow>) -> Rc<dyn Fn()> {
-    Rc::new(move || {
-        if let Some(session) = session.upgrade() {
-            session.close_side_panel(SidePanel::RecentFiles);
-        }
-    })
-}
-
-fn recent_count_handler(session: Weak<SessionWindow>) -> Rc<dyn Fn(Option<usize>)> {
-    Rc::new(move |count| {
-        if let Some(session) = session.upgrade()
-            && let Chrome::Tabs { header, .. } = &session.chrome
-        {
-            header.show_recent_count(count);
+            session.open_path(tab, host_session, marked);
         }
     })
 }
@@ -1207,7 +1282,7 @@ fn spawn_agents_redraw(session: Weak<SessionWindow>) {
         let Some(session) = session.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let agents_shown = session.shell.borrow().side_panel() == Some(SidePanel::Agents);
+        let agents_shown = session.shell.borrow().shows_side_panel(SidePanel::Agents);
         if agents_shown {
             session.refresh();
         }

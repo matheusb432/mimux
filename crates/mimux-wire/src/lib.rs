@@ -1,6 +1,7 @@
 //! Shared HTTP, gRPC, WebTransport, and local desktop contracts.
 
 pub mod agents;
+pub mod claude_usage;
 pub mod desktop_entry;
 pub mod file_preview;
 pub mod ghostty;
@@ -8,12 +9,15 @@ pub mod quake;
 
 #[cfg(feature = "grpc")]
 mod grpc;
+#[cfg(feature = "grpc")]
+pub mod host_forward;
 
 #[cfg(feature = "grpc")]
 pub mod streaming;
 pub mod terminal;
 #[cfg(feature = "grpc")]
 pub mod terminal_activity;
+pub mod usage_display;
 
 #[allow(clippy::all, clippy::pedantic)]
 #[cfg(feature = "grpc")]

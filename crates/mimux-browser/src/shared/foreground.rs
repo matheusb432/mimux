@@ -139,25 +139,34 @@ pub(crate) fn provide_foreground() {
     };
     provide_context(context.clone());
     let visibility = context.clone();
-    let _ = leptos_use::use_event_listener(document(), leptos::ev::visibilitychange, move |_| {
-        if document().hidden() {
-            visibility.hide();
-        } else {
-            visibility.resume();
-        }
-    });
+    let _ = leptos_use_event_listener::use_event_listener(
+        document(),
+        leptos::ev::visibilitychange,
+        move |_| {
+            if document().hidden() {
+                visibility.hide();
+            } else {
+                visibility.resume();
+            }
+        },
+    );
     let page_show = context.clone();
-    let _ = leptos_use::use_event_listener(window(), leptos::ev::pageshow, move |event| {
-        if event.persisted() && !document().hidden() {
-            page_show.resume();
-        }
-    });
+    let _ = leptos_use_event_listener::use_event_listener(
+        window(),
+        leptos::ev::pageshow,
+        move |event| {
+            if event.persisted() && !document().hidden() {
+                page_show.resume();
+            }
+        },
+    );
     let online = context.clone();
-    let _ = leptos_use::use_event_listener(window(), leptos::ev::online, move |_| {
-        if !document().hidden() {
-            online.resume();
-        }
-    });
+    let _ =
+        leptos_use_event_listener::use_event_listener(window(), leptos::ev::online, move |_| {
+            if !document().hidden() {
+                online.resume();
+            }
+        });
     on_cleanup(move || context.listeners.callbacks.borrow_mut().clear());
 }
 

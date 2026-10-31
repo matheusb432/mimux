@@ -80,6 +80,8 @@ pub(crate) struct FilePreviewView {
     /// Advances with every shown preview, so a late image decode cannot replace a newer one.
     generation: Cell<u64>,
     on_link: FileLinkHandler,
+    /// The no-preview state's Open in app, offered only for files on this machine.
+    open_in_app: RefCell<Option<gtk4::Button>>,
 }
 
 impl FilePreviewView {
@@ -133,6 +135,7 @@ impl FilePreviewView {
             markdown_mode: Cell::new(None),
             generation: Cell::new(0),
             on_link,
+            open_in_app: RefCell::new(None),
         });
         view.pages
             .add_named(&view.unsupported_page(), Some(PAGE_UNSUPPORTED));
@@ -142,6 +145,13 @@ impl FilePreviewView {
 
     pub(crate) const fn widget(&self) -> &gtk4::Stack {
         &self.pages
+    }
+
+    /// Whether the files shown from now on are on this machine, where Open in app reaches them.
+    pub(crate) fn set_local(&self, local: bool) {
+        if let Some(open) = self.open_in_app.borrow().as_ref() {
+            open.set_visible(local);
+        }
     }
 
     pub(crate) fn show_loading(&self) {
@@ -164,8 +174,9 @@ impl FilePreviewView {
                 self.fill_source(markdown.source());
                 let mode = match markdown.rendered() {
                     Some(document) => {
-                        fill_rendered(&self.rendered.buffer(), document, &self.tags);
-                        scroll_to_start(&self.rendered);
+                        let buffer = gtk4::TextBuffer::new(Some(&self.tags.table));
+                        fill_rendered(&buffer, document, &self.tags);
+                        show_from_start(&self.rendered, &buffer);
                         MarkdownMode::Rendered
                     }
                     None => MarkdownMode::Source,
@@ -233,7 +244,7 @@ impl FilePreviewView {
     }
 
     fn fill_source(&self, text: &HighlightedText) {
-        let buffer = self.source.buffer();
+        let buffer = gtk4::TextBuffer::new(Some(&self.tags.table));
         let mut end = buffer.end_iter();
         for (piece, class) in text.segments() {
             match class {
@@ -243,7 +254,7 @@ impl FilePreviewView {
         }
         buffer.apply_tag(&self.tags.source, &buffer.start_iter(), &buffer.end_iter());
         self.truncated.set_visible(text.is_truncated());
-        scroll_to_start(&self.source);
+        show_from_start(&self.source, &buffer);
     }
 
     /// Decodes on a blocking worker, since large images take long enough to stall drawing.
@@ -308,6 +319,7 @@ impl FilePreviewView {
             .halign(gtk4::Align::Center)
             .build();
         actions.append(&open);
+        self.open_in_app.replace(Some(open));
         actions.append(&copy);
         let page = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -421,10 +433,11 @@ fn scrolled(view: &gtk4::TextView) -> gtk4::ScrolledWindow {
         .build()
 }
 
-fn scroll_to_start(view: &gtk4::TextView) {
-    let buffer = view.buffer();
+/// Shows `buffer` in `view` from its start. A filled buffer replaces the shown one, since filling
+/// the shown buffer of a view that has not yet been laid out leaves it scrolled to the end.
+fn show_from_start(view: &gtk4::TextView, buffer: &gtk4::TextBuffer) {
     buffer.place_cursor(&buffer.start_iter());
-    view.scroll_to_mark(&buffer.get_insert(), 0.0, false, 0.0, 0.0);
+    view.set_buffer(Some(buffer));
 }
 
 fn fill_rendered(buffer: &gtk4::TextBuffer, document: &MarkdownDocument, tags: &PreviewTags) {

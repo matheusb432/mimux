@@ -1,5 +1,6 @@
 //! Bounded quick-read candidate decoding from terminal VT output.
 
+use mimux_models::terminal::is_path_token_delimiter;
 use vte::{Params, Perform};
 
 const TERMINAL_QUICK_READ_BATCH_CAPACITY: usize = 32;
@@ -93,7 +94,7 @@ impl PathTokenCollector {
             self.current.push(character);
             return;
         }
-        if is_token_delimiter(character) {
+        if is_path_token_delimiter(character) {
             self.finish();
             return;
         }
@@ -160,28 +161,6 @@ impl Perform for PathTokenCollector {
     fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, _byte: u8) {
         self.finish();
     }
-}
-
-fn is_token_delimiter(character: char) -> bool {
-    character.is_whitespace()
-        || matches!(
-            character,
-            '"' | '\''
-                | '`'
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '<'
-                | '>'
-                | ','
-                | ';'
-                | ':'
-                | '='
-                | '|'
-        )
 }
 
 fn looks_like_file_path(token: &str) -> bool {

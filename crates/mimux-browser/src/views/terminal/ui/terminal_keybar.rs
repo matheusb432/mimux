@@ -1,10 +1,8 @@
 //! Project-selected terminal keybar rendered from persisted terminal-action placements.
 use leptos::prelude::*;
 use leptos_i18n::t_string;
-use leptos_use::{
-    UseIntervalFnOptions, UseTimeoutFnReturn, use_interval_fn_with_options, use_timeout_fn,
-    utils::Pausable,
-};
+use leptos_use_interval_fn::{Pausable, UseIntervalFnOptions, use_interval_fn_with_options};
+use leptos_use_timeout_fn::{UseTimeoutFnReturn, use_timeout_fn};
 use mimux_i18n::use_i18n;
 use mimux_models::{
     TerminalAction, TerminalActionDefinition, TerminalActionId, TerminalBuiltInAction,

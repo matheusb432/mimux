@@ -11,6 +11,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use gtk4::{gdk, glib, prelude::*};
 use mimux_gui::{
     keybindings::FontSizeChange,
+    session_files::SessionFiles,
     tab_terminal::AttachmentState,
     window_shell::{TabStop, tabs::NativeTabId},
 };
@@ -25,6 +26,7 @@ use crate::{
     surface_status::SurfaceStatus,
     terminal_config::TerminalConfig,
     terminal_input::BindingWindow,
+    terminal_path_hover::{self, PathOpened, TerminalPathHover},
     terminal_surface::{self, TerminalSurface},
     window_view::{Page, SurfaceView, WindowView},
 };
@@ -35,6 +37,8 @@ pub(crate) type ResizeHandler = Rc<dyn Fn(SurfacePixels)>;
 pub(crate) struct ContentArea {
     overlay: gtk4::Overlay,
     surface: TerminalSurface<NativeTabId>,
+    /// Lies over the terminal's text and below every page and card.
+    path_mark: gtk4::Box,
     empty: EmptyPage,
     lost_server: Rc<LostServerPanel>,
     tabs: RefCell<HashMap<NativeTabId, TabStatus>>,
@@ -60,12 +64,15 @@ impl ContentArea {
             .hexpand(true)
             .vexpand(true)
             .build();
+        let path_mark = terminal_path_hover::mark();
+        overlay.add_overlay(&path_mark);
         overlay.add_overlay(empty.widget());
         let lost_server = LostServerPanel::new(lost_server);
         overlay.add_overlay(lost_server.widget());
         Self {
             overlay,
             surface,
+            path_mark,
             empty,
             lost_server,
             tabs: RefCell::default(),
@@ -102,6 +109,29 @@ impl ContentArea {
         self.surface.show(view.terminal.as_ref());
         self.empty.widget().set_visible(view.page == Page::Empty);
         self.lost_server.show(view.lost_server.as_ref());
+    }
+
+    /// Marks paths under the pointer while Ctrl is held and opens them on Ctrl+click, as the
+    /// main window does.
+    pub(crate) fn hover_paths(
+        &self,
+        files: SessionFiles,
+        on_open: PathOpened,
+    ) -> Rc<TerminalPathHover> {
+        let hover = TerminalPathHover::new(
+            self.surface.widget(),
+            self.surface.cells(),
+            self.path_mark.clone(),
+            files,
+            on_open,
+        );
+        self.surface.set_path_pointer(hover.clone());
+        hover
+    }
+
+    /// Follows Ctrl for the path hover, whichever widget holds the keyboard.
+    pub(crate) fn set_control_held(&self, held: bool) {
+        self.surface.set_control_held(held);
     }
 
     /// Shows how the lost-server panel's Start server request stands.

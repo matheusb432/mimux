@@ -16,7 +16,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Report, stream, and answer Claude Code agents.
+    /// Report, stream, and answer Claude Code and Codex agents.
     Agents(crate::agents::Arguments),
     /// Open the settings picker that drives mimux-gui.
     #[cfg(target_os = "linux")]
@@ -41,6 +41,9 @@ pub enum Command {
     Push(crate::push::Arguments),
     /// Upload files through the server's ordinary upload API.
     File(crate::file::Arguments),
+    /// Answer a request another machine's Mimux relays over SSH for this machine.
+    #[command(hide = true)]
+    Forward(crate::forward::Arguments),
     #[command(about = "Export or import portable Mimux data for cross-machine handoff.")]
     Data(DataArgs),
     /// Validate prerequisites and register the stopped user service.

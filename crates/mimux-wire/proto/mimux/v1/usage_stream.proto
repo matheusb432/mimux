@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/agent_service.proto";
+import "mimux/v1/usage_service.proto";
+
+message WatchUsageRequest {}
+
+// The server's latest complete snapshot of this machine's accounts. The first response is
+// immediate; later responses replace it when an account's usage changes, including a sample
+// turning out of date.
+message WatchUsageResponse {
+  // The listed accounts in configuration order, then homes only status lines report.
+  repeated ClaudeAccountUsage accounts = 1;
+}
+
+// A Claude account, or a Codex account whose `claude_home` is its `CODEX_HOME`.
+message ClaudeAccountUsage {
+  string name = 1;
+  string claude_home = 2;
+  AgentHarness harness = 5;
+  // Absent until the account's first sample or failure.
+  oneof usage {
+    ClaudeUsageSample sampled = 3;
+    // A client reads a reason it does not know as failed.
+    ClaudeUsageUnavailableReason unavailable = 4;
+  }
+}
+
+message ClaudeUsageSample {
+  int64 sampled_at_unix_micros = 1;
+  optional ClaudeUsageWindow five_hour = 2;
+  optional ClaudeUsageWindow seven_day = 3;
+}
+
+enum ClaudeUsageUnavailableReason {
+  CLAUDE_USAGE_UNAVAILABLE_REASON_UNSPECIFIED = 0;
+  // The account has no login, or its login has no plan usage.
+  CLAUDE_USAGE_UNAVAILABLE_REASON_SIGN_IN = 1;
+  CLAUDE_USAGE_UNAVAILABLE_REASON_LOGIN_EXPIRED = 2;
+  // The stored login could not be read.
+  CLAUDE_USAGE_UNAVAILABLE_REASON_CREDENTIALS = 3;
+  CLAUDE_USAGE_UNAVAILABLE_REASON_RATE_LIMITED = 4;
+  CLAUDE_USAGE_UNAVAILABLE_REASON_OFFLINE = 5;
+  CLAUDE_USAGE_UNAVAILABLE_REASON_FAILED = 6;
+  // The latest sample or failure is too old, or dated too far ahead, to stand for now.
+  CLAUDE_USAGE_UNAVAILABLE_REASON_OUT_OF_DATE = 7;
+}

@@ -16,6 +16,7 @@ use self::session_tab_feedback::SessionTabFeedback;
 use super::super::{
     api::create_project_terminal_sessions::create_project_terminal_sessions,
     available_terminal_sessions::AvailableTerminalSessionsContext,
+    close_session_tab::use_close_session_tab,
     terminal_activity::TerminalActivityContext,
     terminal_model::{
         project_sessions::{
@@ -360,6 +361,15 @@ fn ProjectSessionActionsMenu(
             .selected
             .with(|selected| selected == &Some(SessionMenuSubject::OtherHosts))
     };
+    let terminal = expect_context::<TerminalSessionsContext>();
+    let close_session_tab = use_close_session_tab();
+    let selected_has_tab = move || {
+        actions.selected_session().is_some_and(|name| {
+            terminal
+                .sessions
+                .with(|sessions| sessions.find(&name).is_some())
+        })
+    };
 
     view! {
         <div
@@ -415,6 +425,34 @@ fn ProjectSessionActionsMenu(
                 when=shows_other_hosts
                 fallback=move || {
                     view! {
+                        <Show when=selected_has_tab>
+                            <SettingsRow
+                                presentation=SettingsRowPresentation::CompactMenu
+                                role="menuitem"
+                                disabled=Signal::derive(move || pending.get())
+                                on_click=Callback::new(move |()| {
+                                    let Some(name) = actions.selected_session_untracked() else {
+                                        return;
+                                    };
+                                    actions.disclosure.close();
+                                    let closing = close_session_tab.close(name);
+                                    spawn_local(async move {
+                                        closing.await;
+                                    });
+                                })
+                                {..}
+                                data-tone="neutral"
+                            >
+                                <span class="terminal-session-actions-item">
+                                    <span class="terminal-session-actions-item-label">
+                                        {move || t_string!(i18n, project_sessions.close_tab)}
+                                    </span>
+                                    <span aria-hidden="true">
+                                        <LucideIcon icon=icondata::LuX size=18 />
+                                    </span>
+                                </span>
+                            </SettingsRow>
+                        </Show>
                         <SettingsRow
                             presentation=SettingsRowPresentation::CompactMenu
                             role="menuitem"
@@ -427,8 +465,8 @@ fn ProjectSessionActionsMenu(
                                 delete.run(name);
                             })
                         >
-                            <span class="terminal-session-actions-delete">
-                                <span class="terminal-session-actions-delete-label">
+                            <span class="terminal-session-actions-item">
+                                <span class="terminal-session-actions-item-label">
                                     {move || t_string!(i18n, project_sessions.delete)}
                                 </span>
                                 <span aria-hidden="true">

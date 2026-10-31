@@ -7,21 +7,31 @@ use mimux_application::{
         delete_terminal_session::{self, DeleteTerminalSessionError},
         ensure_terminal_session::{self, EnsureTerminalSessionError},
         list_terminal_sessions::{self, ListTerminalSessionsError},
+        resolve_terminal_path::{self, ResolveTerminalPath, ResolveTerminalPathError},
         start_scratch_terminal_session::{
             self, StartScratchTerminalSession, StartScratchTerminalSessionError,
         },
     },
 };
-use mimux_models::{ProjectPath, RemoteHost, ScratchSessionBase, SessionName};
-use mimux_wire::pb::{
-    self, CheckTerminalSessionRequest, CheckTerminalSessionResponse, DeleteTerminalSessionRequest,
-    DeleteTerminalSessionResponse, ErrorReason, ListTerminalSessionsRequest,
-    ListTerminalSessionsResponse, terminal_session_service_server::TerminalSessionService,
+use mimux_models::{
+    ProjectPath, RemoteHost, ScratchSessionBase, SessionName, host_path,
+    terminal::{TerminalCell, TerminalPathKind, TerminalRowCells},
+};
+use mimux_wire::{
+    host_forward::HostForwardMethod,
+    pb::{
+        self, CheckTerminalSessionRequest, CheckTerminalSessionResponse,
+        DeleteTerminalSessionRequest, DeleteTerminalSessionResponse, ErrorReason,
+        ListTerminalSessionsRequest, ListTerminalSessionsResponse,
+        terminal_session_service_server::TerminalSessionService,
+    },
 };
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
-    grpc::{error_detail, invalid_argument, logged_status},
+    grpc::{
+        error_detail, files::file_operation_status, host_forward, invalid_argument, logged_status,
+    },
     state::{AppState, CommittedChange},
 };
 
@@ -259,6 +269,66 @@ impl TerminalSessionService for TerminalSessionApi {
         }))
     }
 
+    async fn resolve_terminal_path(
+        &self,
+        request: Request<pb::ResolveTerminalPathRequest>,
+    ) -> Result<Response<pb::ResolveTerminalPathResponse>, Status> {
+        let mut request = request.into_inner();
+        if let Some(host) = request.host.take() {
+            let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            return host_forward::forward(
+                &self.state,
+                &host,
+                HostForwardMethod::ResolveTerminalPath,
+                &request,
+            )
+            .await
+            .map(Response::new);
+        }
+        let session_name = SessionName::try_new(request.session_name)
+            .map_err(|_| invalid_argument("session_name"))?;
+        let row_cells = TerminalRowCells::try_new(request.row_cells)
+            .map_err(|_| invalid_argument("row_cells"))?;
+        let cell = TerminalCell {
+            column: u16::try_from(request.column).map_err(|_| invalid_argument("column"))?,
+            row: u16::try_from(request.row).map_err(|_| invalid_argument("row"))?,
+        };
+        let database = self.state.db.clone();
+        let terminal = self.state.terminal.clone();
+        let file_system = self.state.file_system;
+        let resolved = self
+            .state
+            .file_operations
+            .run(move || async move {
+                resolve_terminal_path::execute(
+                    ResolveTerminalPath {
+                        session_name,
+                        row_cells,
+                        cell,
+                    },
+                    &database,
+                    terminal,
+                    &file_system,
+                )
+                .await
+            })
+            .await
+            .map_err(file_operation_status)?
+            .map_err(|error| resolve_terminal_path_status(&error))?;
+        Ok(Response::new(pb::ResolveTerminalPathResponse {
+            path: resolved.map(|resolved| pb::TerminalPath {
+                path: host_path::to_text(resolved.path.as_path()),
+                kind: match resolved.kind {
+                    TerminalPathKind::File => pb::TerminalPathKind::File,
+                    TerminalPathKind::Directory => pb::TerminalPathKind::Directory,
+                }
+                .into(),
+                column_start: resolved.columns.start.into(),
+                column_end: resolved.columns.end.into(),
+            }),
+        }))
+    }
+
     async fn list_terminal_sessions(
         &self,
         _request: Request<ListTerminalSessionsRequest>,
@@ -333,6 +403,27 @@ fn start_scratch_terminal_session_status(error: StartScratchTerminalSessionError
             "the scratch session could not be started",
             error_detail(ErrorReason::TerminalUnavailable),
         ),
+    }
+}
+
+fn resolve_terminal_path_status(error: &ResolveTerminalPathError) -> Status {
+    match error {
+        ResolveTerminalPathError::Unexpected(_) => logged_status(
+            "reading the session's quick-read policy failed",
+            error,
+            Code::Internal,
+            "the terminal path could not be resolved",
+            error_detail(ErrorReason::Unexpected),
+        ),
+        ResolveTerminalPathError::Terminal(_) | ResolveTerminalPathError::Worker(_) => {
+            logged_status(
+                "inspecting the terminal's panes failed",
+                error,
+                Code::Unavailable,
+                "the terminal's panes are unavailable",
+                error_detail(ErrorReason::TerminalUnavailable),
+            )
+        }
     }
 }
 

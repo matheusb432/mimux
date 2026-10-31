@@ -19,25 +19,28 @@ use mimux_application::{
 };
 use mimux_ast_parser::{SyntaxToken, SyntaxTokenClass};
 use mimux_models::{
-    FileSearchQuery, ProjectId, RemoteHost, UploadDirectoryPath, UploadFileBytes, UploadFileName,
-    UploadFileNameError, host_path,
+    FileSearchQuery, ProjectId, RemoteHost, SessionName, UploadDirectoryPath, UploadFileBytes,
+    UploadFileName, UploadFileNameError, host_path,
 };
-use mimux_wire::pb::{
-    self, AllFilesScope, ErrorDetail, ErrorReason, FileEntry, FileEntryKind,
-    GetProfileFileScopeRequest, GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
-    GetUploadFileConstraintsResponse, ListDirectoryRequest, ListDirectoryResponse,
-    ProjectDirectoryScope, ReadFileRequest, ReadFileResponse, SearchFilesIncompleteReason,
-    SearchFilesRequest, SearchFilesResponse, UploadFileRequest, UploadFileResponse,
-    UploadProjectFileRequest, UploadProjectFileResponse, file_service_server::FileService,
-    list_directory_request, profile_file_scope, search_files_request,
+use mimux_wire::{
+    host_forward::HostForwardMethod,
+    pb::{
+        self, AllFilesScope, ErrorDetail, ErrorReason, FileEntry, FileEntryKind,
+        GetProfileFileScopeRequest, GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
+        GetUploadFileConstraintsResponse, ListDirectoryRequest, ListDirectoryResponse,
+        ProjectDirectoryScope, ReadFileRequest, ReadFileResponse, SearchFilesIncompleteReason,
+        SearchFilesRequest, SearchFilesResponse, UploadFileRequest, UploadFileResponse,
+        UploadProjectFileRequest, UploadProjectFileResponse, file_service_server::FileService,
+        list_directory_request, profile_file_scope, search_files_request,
+    },
 };
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
     file_operations::{FileOperationAdmission, FileOperationError},
     grpc::{
-        acquire_database_connection, decode_profile_id, error_detail, invalid_argument,
-        logged_status, profile_not_found, status,
+        acquire_database_connection, decode_profile_id, error_detail, host_forward,
+        invalid_argument, logged_status, profile_not_found, status,
     },
     state::AppState,
 };
@@ -87,7 +90,21 @@ impl FileService for FileApi {
         &self,
         request: Request<ListDirectoryRequest>,
     ) -> Result<Response<ListDirectoryResponse>, Status> {
-        let request = request.into_inner();
+        let mut request = request.into_inner();
+        if let Some(list_directory_request::Target::TerminalSession(directory)) =
+            &mut request.target
+            && let Some(host) = directory.host.take()
+        {
+            let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            return host_forward::forward(
+                &self.state,
+                &host,
+                HostForwardMethod::ListDirectory,
+                &request,
+            )
+            .await
+            .map(Response::new);
+        }
         let page = DirectoryPage::try_new(request.page_size, request.page_token.as_deref())
             .map_err(|_| invalid_argument("page"))?;
         let target = match request.target {
@@ -127,6 +144,13 @@ impl FileService for FileApi {
                     path: decode_absolute_directory_path(project.path)?,
                 }
             }
+            Some(list_directory_request::Target::TerminalSession(directory)) => {
+                DirectoryTarget::TerminalSession {
+                    session_name: SessionName::try_new(directory.session_name)
+                        .map_err(|_| invalid_argument("session_name"))?,
+                    path: decode_absolute_directory_path(directory.path)?,
+                }
+            }
             None => return Err(invalid_argument("target")),
         };
         let file_system = self.state.file_system;
@@ -160,9 +184,21 @@ impl FileService for FileApi {
         &self,
         request: Request<ReadFileRequest>,
     ) -> Result<Response<ReadFileResponse>, Status> {
+        let mut request = request.into_inner();
+        if let Some(host) = request.host.take() {
+            let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            return host_forward::forward(
+                &self.state,
+                &host,
+                HostForwardMethod::ReadFile,
+                &request,
+            )
+            .await
+            .map(Response::new);
+        }
         let file_system = self.state.file_system;
         let admission = self.state.file_operations.clone();
-        let path = mimux_models::files::AbsoluteFilePath::try_new(request.into_inner().path)
+        let path = mimux_models::files::AbsoluteFilePath::try_new(request.path)
             .map_err(|error| read_file_status(error.into()))?;
         let file =
             admission
@@ -494,6 +530,14 @@ fn list_directory_status(error: ListDirectoryError) -> Status {
     match error {
         ListDirectoryError::InvalidPageToken => invalid_argument("page_token"),
         ListDirectoryError::OutsideUploadDirectory { .. } => invalid_argument("path"),
+        ListDirectoryError::QuickReadDisabled { session_name } => status(
+            Code::FailedPrecondition,
+            "the session's project disables quick-read",
+            ErrorDetail {
+                session_name: Some(session_name.into_inner()),
+                ..error_detail(ErrorReason::QuickReadDisabled)
+            },
+        ),
         ListDirectoryError::EntryLimit { path } => status(
             Code::ResourceExhausted,
             "directory exceeds the listing entry limit",
@@ -741,7 +785,7 @@ fn file_name_status(error: UploadFileNameError) -> Status {
     }
 }
 
-fn file_operation_status(error: FileOperationError) -> Status {
+pub(super) fn file_operation_status(error: FileOperationError) -> Status {
     match error {
         FileOperationError::Overloaded => busy_status(),
         FileOperationError::Join(error) => logged_status(

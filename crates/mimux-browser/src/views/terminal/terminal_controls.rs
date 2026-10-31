@@ -3,7 +3,7 @@ pub(crate) mod presentation;
 
 use leptos::{html, prelude::*};
 use leptos_i18n::t_string;
-use leptos_use::{UseElementBoundingReturn, use_element_bounding};
+use leptos_use_element_bounding::{UseElementBoundingReturn, use_element_bounding};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     TerminalAction, TerminalActionDefinition, TerminalBuiltInAction,

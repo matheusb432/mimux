@@ -1,6 +1,9 @@
 //! Hosts reached over SSH and the sessions identified by the host that runs them.
 
-use std::fmt::{self, Display, Formatter};
+use std::{
+    fmt::{self, Display, Formatter},
+    str::FromStr,
+};
 
 use thiserror::Error;
 
@@ -35,6 +38,14 @@ impl RemoteHost {
 impl AsRef<str> for RemoteHost {
     fn as_ref(&self) -> &str {
         &self.0
+    }
+}
+
+impl FromStr for RemoteHost {
+    type Err = RemoteHostError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_new(value.to_owned())
     }
 }
 

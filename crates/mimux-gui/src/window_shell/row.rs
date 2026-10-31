@@ -1,7 +1,7 @@
 //! What the tab row shows for each session tab, derived from the tab inventory alone.
 
 use mimux_application::ghostty::ports::NativeTabProject;
-use mimux_models::{HostSession, RemoteHost};
+use mimux_models::{HostSession, ProjectId, RemoteHost, agents::SessionMark};
 
 use super::tabs::NativeTabId;
 
@@ -88,14 +88,23 @@ pub struct ProjectRun {
     pub ends: bool,
 }
 
+/// What a tab shows, which outlasts its native tab: reopening a stopped session or the Settings
+/// tab replaces its native tab with a new one, which the row keeps in the same place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TabRowKey {
+    Session(HostSession),
+    Settings,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabRowEntry {
     pub id: NativeTabId,
+    pub key: TabRowKey,
     pub label: TabLabel,
     pub host: Option<HostBadge>,
     pub project: Option<NativeTabProject>,
-    pub run: ProjectRun,
-    pub attention: bool,
+    /// What the tab's sessions, or its own bell, ask of the owner.
+    pub mark: Option<SessionMark>,
     pub selected: bool,
     /// The terminal detached or its session ended; the tab offers to reopen it.
     pub stopped: bool,
@@ -104,10 +113,9 @@ pub struct TabRowEntry {
 /// Marks where each run of neighboring tabs from one project starts and ends; a tab without a
 /// project forms its own run.
 #[must_use]
-pub fn project_runs(projects: &[Option<&NativeTabProject>]) -> Vec<ProjectRun> {
-    let same = |left: Option<&NativeTabProject>, right: Option<&NativeTabProject>| {
-        left.zip(right)
-            .is_some_and(|(left, right)| left.id == right.id)
+pub fn project_runs(projects: &[Option<&ProjectId>]) -> Vec<ProjectRun> {
+    let same = |left: Option<&ProjectId>, right: Option<&ProjectId>| {
+        left.zip(right).is_some_and(|(left, right)| left == right)
     };
     projects
         .iter()
@@ -124,7 +132,7 @@ pub fn project_runs(projects: &[Option<&NativeTabProject>]) -> Vec<ProjectRun> {
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        ProjectAppearance, ProjectId, ProjectName, SessionName,
+        ProjectAppearance, ProjectName, SessionName,
         project::terminal_tab_title::ProjectTerminalTabTitle,
     };
 
@@ -213,11 +221,7 @@ mod tests {
 
     #[test]
     fn neighboring_tabs_of_one_project_share_a_run() {
-        let project = |id: &str| NativeTabProject {
-            id: ProjectId::try_new(id.to_owned()).unwrap(),
-            name: ProjectName::try_new(id.to_owned()).unwrap(),
-            appearance: ProjectAppearance::default(),
-        };
+        let project = |id: &str| ProjectId::try_new(id.to_owned()).unwrap();
         let (alpha, beta) = (project("ALP"), project("BET"));
         let runs = project_runs(&[
             Some(&alpha),

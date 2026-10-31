@@ -97,11 +97,15 @@ async fn read_frame(output: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<Opt
     Ok(Some(frame))
 }
 
-fn answer_arguments(answer: AgentAnswer) -> Vec<String> {
+/// A host on an earlier version rejects `--questions` as an unknown argument without typing.
+fn answer_arguments(answer: &AgentAnswer) -> Vec<String> {
     match answer {
         AgentAnswer::AllowOnce => vec!["--allow".to_owned()],
         AgentAnswer::Deny => vec!["--deny".to_owned()],
         AgentAnswer::Option(index) => vec!["--option".to_owned(), index.to_string()],
+        AgentAnswer::Questions(answers) => {
+            vec!["--questions".to_owned(), answers.to_string()]
+        }
         AgentAnswer::Retry => vec!["--retry".to_owned()],
     }
 }
@@ -153,7 +157,7 @@ impl RemoteAgentClient for SshRemoteHosts {
         host: &RemoteHost,
         conversation: &AgentConversationId,
         revision: AgentActivityRevision,
-        answer: AgentAnswer,
+        answer: &AgentAnswer,
     ) -> Result<(), RemoteAgentAnswerError> {
         let revision = revision.get().to_string();
         let mut arguments = vec![
@@ -191,6 +195,8 @@ impl RemoteAgentClient for SshRemoteHosts {
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
+    use mimux_models::agents::AgentQuestionAnswers;
+
     use super::*;
     use crate::multiplexer::tests::fixture_executable;
 
@@ -251,7 +257,7 @@ mod tests {
         let revision = AgentActivityRevision::new(3);
         let (directory, hosts) = remote_hosts("exit 0");
         hosts
-            .answer_agent(&host(), &conversation, revision, AgentAnswer::Option(1))
+            .answer_agent(&host(), &conversation, revision, &AgentAnswer::Option(1))
             .await
             .unwrap();
         assert_eq!(
@@ -260,10 +266,28 @@ mod tests {
                 "'mimux' 'agents' 'answer' '--conversation' 'conv' '--revision' '3' '--option' '1'"
             )
         );
+        let whole_call: AgentQuestionAnswers = "1;0,2:Peas%2C%20Ana%27s".parse().unwrap();
+        hosts
+            .answer_agent(
+                &host(),
+                &conversation,
+                revision,
+                &AgentAnswer::Questions(whole_call),
+            )
+            .await
+            .unwrap();
+        assert!(
+            arguments(&directory)
+                .last()
+                .unwrap()
+                .ends_with(r"'--questions' '1;0,2:Peas%2C%20Ana'\''s'"),
+            "{:?}",
+            arguments(&directory)
+        );
         for (status, expected) in [(4, "conflict"), (6, "not found"), (255, "unreachable")] {
             let (_directory, hosts) = remote_hosts(&format!("echo refused >&2\nexit {status}"));
             let error = hosts
-                .answer_agent(&host(), &conversation, revision, AgentAnswer::Deny)
+                .answer_agent(&host(), &conversation, revision, &AgentAnswer::Deny)
                 .await
                 .unwrap_err();
             let kind = match error {

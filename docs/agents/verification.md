@@ -43,6 +43,7 @@ Xvfb checks cover X11; reproduce Wayland window lifecycle failures with a privat
 [The oracle recipe](../../just/oracle.justfile) owns the display, bus, scope limits, and software GL both sides draw with; [the oracle crate](../../crates/mimux-terminal-oracle/src/lib.rs) owns the capture procedure, tolerances, and artifact paths.
 Renderer changes finish with `just oracle compare`; inspect a new or changed reference image before trusting it.
 Shader fixtures list invented `.glsl` files beside the manifest; `just oracle references` prints what Ghostty logged about them, since Ghostty draws a fixture whose shader it rejects without any shader.
+`just pet desktop` runs [the desktop pet's tests](../../crates/mimux-pet/tests/desktop.rs) under these rules, each on its own Xvfb display and session bus.
 [Renderer font tests](../../crates/mimux-terminal-renderer/tests/system_fonts.rs) use the host's fontconfig configuration and packaged fonts, skipping with a message when a font is missing; their Ghostty reference values record how they were measured.
 [Sprite tests](../../crates/mimux-terminal-renderer/src/sprite/tests.rs) compare every sprite with [Ghostty's reference images](../../crates/mimux-terminal-renderer/testdata/ghostty-sprites/PROVENANCE) at four cell sizes and own the edge tolerance of the anti-aliased path sprites.
 

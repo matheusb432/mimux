@@ -16,7 +16,8 @@ use mimux_models::{ProfileId, RemoteHost, TerminalShellLifecycle};
 use tokio::sync::broadcast;
 
 use crate::{
-    agents::AgentMonitor, file_operations::FileOperationAdmission, remote_hosts::RemoteHosts,
+    agents::AgentMonitor, claude_usage::ClaudeUsageMonitor,
+    file_operations::FileOperationAdmission, remote_hosts::RemoteHosts,
 };
 
 pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
@@ -117,6 +118,7 @@ pub struct AppState {
     pub(crate) stream: StreamState,
     pub(crate) remote_hosts: RemoteHosts,
     pub(crate) agents: AgentMonitor,
+    pub(crate) claude_usage: ClaudeUsageMonitor,
 }
 
 impl AppState {
@@ -156,6 +158,7 @@ impl AppState {
                 mimux_infra::pwf::PwfTasks::default(),
                 None,
             ),
+            claude_usage: ClaudeUsageMonitor::new(Vec::new(), None, None),
         }
     }
 
@@ -183,6 +186,19 @@ impl AppState {
                 .as_ref()
                 .map(crate::terminal_activity::TerminalActivityMonitor::agent_attention),
         );
+        self
+    }
+
+    /// Follows the usage of `accounts` through `client`, and of the homes status lines report,
+    /// with `default_home` for a session that names none.
+    #[must_use]
+    pub(crate) fn with_claude_usage(
+        mut self,
+        accounts: Vec<mimux_models::claude_usage::ClaudeAccount>,
+        client: Option<crate::claude_usage::ConfiguredClaudeUsageClient>,
+        default_home: Option<mimux_models::agents::ClaudeHome>,
+    ) -> Self {
+        self.claude_usage = ClaudeUsageMonitor::new(accounts, client, default_home);
         self
     }
 }

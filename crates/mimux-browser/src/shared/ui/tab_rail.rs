@@ -2,7 +2,7 @@
 use leptos::leptos_dom::helpers::request_animation_frame;
 use leptos::{html, prelude::*};
 #[cfg(target_arch = "wasm32")]
-use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
+use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
 
 use super::{guided_tour::GuidedTourAnchor, reduced_motion::prefers_reduced_motion};
 
@@ -330,7 +330,7 @@ fn install_active_tab_scroll(
     presentation: TabRailPresentation,
 ) {
     let width = (presentation == TabRailPresentation::Centered)
-        .then(|| leptos_use::use_element_size(item).width);
+        .then(|| leptos_use_element_size::use_element_size(item).width);
     let centered_active_item = (presentation == TabRailPresentation::Centered)
         .then(use_context::<scrub::TabRailScrub>)
         .flatten();

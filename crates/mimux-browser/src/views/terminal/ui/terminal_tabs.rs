@@ -2,10 +2,10 @@
 
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
-use mimux_client::MimuxClient;
-use mimux_i18n::{terminal_rejection_message, use_i18n};
+use mimux_i18n::use_i18n;
 use mimux_models::{
-    HostSession, ProfileId, ProjectId, project::terminal_tab_title::ProjectTerminalTabTitle,
+    HostSession, ProjectId, agents::SessionMark,
+    project::terminal_tab_title::ProjectTerminalTabTitle,
 };
 use mimux_ui_contracts::test_ids;
 
@@ -14,31 +14,27 @@ mod drawer;
 use super::{
     super::{
         available_terminal_sessions::AvailableTerminalSessionsContext,
-        profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
+        close_session_tab::use_close_session_tab,
+        profile_terminal_tabs::ProfileTerminalTabsContext,
         terminal_activity::TerminalActivityContext,
         terminal_model::terminal_tabs::{
             VisibleTerminalTab, cycle_tab_session, terminal_tab_accessible_name, visible_tabs,
         },
-        terminal_state::{
-            SessionGeneration, TerminalSessions, TerminalSessionsContext, terminal_status_label,
-        },
+        terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
     },
     terminal_tab_status::{
-        TabHealth, TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, session_health,
+        TabHealth, TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, TerminalTabTint,
+        mark_label, session_health, session_mark,
     },
 };
 use crate::{
-    app::application_navigation::{AppNavigation, use_app_navigation},
-    shared::{
-        error::log_error,
-        toast::toast_context::ToastContext,
-        ui::{
-            disclosure::Disclosure,
-            lucide_icon::LucideIcon,
-            tab_rail::{
-                TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
-                TabRailItemTrigger, TabRailLabel, TabRailPresentation, drawer::TabRailDrawer,
-            },
+    app::application_navigation::use_app_navigation,
+    shared::ui::{
+        disclosure::Disclosure,
+        lucide_icon::LucideIcon,
+        tab_rail::{
+            TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
+            TabRailItemTrigger, TabRailLabel, TabRailPresentation, drawer::TabRailDrawer,
         },
     },
     views::{
@@ -195,7 +191,9 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
     let status_names = tab.session_names.clone();
     let terminal = expect_context::<TerminalSessionsContext>();
     let activity = expect_context::<TerminalActivityContext>();
+    let agents = expect_context::<AgentsContext>();
     let preview_target = tab.activation_name.to_string();
+    let mark_names = tab.session_names.clone();
     let health = Signal::derive(move || {
         terminal.active_terminal.with(|active| {
             active
@@ -205,13 +203,20 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
                     || {
                         status_names
                             .iter()
-                            .map(|name| session_health(terminal, activity, name))
+                            .map(|name| session_health(terminal, name))
                             .max()
                             .unwrap_or_default()
                     },
-                    |name| session_health(terminal, activity, name),
+                    |name| session_health(terminal, name),
                 )
         })
+    });
+    // Every session of the tab counts, so a request in one shows while another one is open.
+    let mark = Signal::derive(move || {
+        mark_names
+            .iter()
+            .filter_map(|name| session_mark(agents, activity, name))
+            .max()
     });
 
     view! {
@@ -224,8 +229,9 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
             custom_indicator=true
             preview_target
         >
+            <TerminalTabTint mark />
             <TerminalTabStatus health />
-            <TerminalTabTrigger tab=tab.clone() bindings health trigger_ref />
+            <TerminalTabTrigger tab=tab.clone() bindings health mark trigger_ref />
             <TerminalSessionSegments names=tab.session_names.clone() active=is_active />
             <TerminalTabClose session_names=tab.session_names />
         </TabRailItem>
@@ -321,6 +327,7 @@ fn TerminalTabTrigger(
     tab: VisibleTerminalTab,
     bindings: TerminalTabBindings,
     health: Signal<TabHealth>,
+    mark: Signal<Option<SessionMark>>,
     trigger_ref: NodeRef<leptos::html::Button>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -329,7 +336,6 @@ fn TerminalTabTrigger(
     let terminal_sessions = terminal_sessions_ctx.sessions;
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
-    let activity = expect_context::<TerminalActivityContext>();
     let activation_tab = tab.clone();
     let status_names = tab.session_names.clone();
     let accessible_name =
@@ -340,15 +346,15 @@ fn TerminalTabTrigger(
             .active_terminal
             .get()
             .filter(|name| status_names.contains(name));
-        let status = if health.get() == TabHealth::Attention {
-            t_string!(i18n, terminal_activity.attention).to_owned()
+        let status = if let Some(mark) = mark.get() {
+            mark_label(i18n.get_locale(), mark)
         } else if is_open.get() {
             let status_name = selected
                 .clone()
                 .or_else(|| {
                     status_names
                         .iter()
-                        .max_by_key(|name| session_health(terminal_sessions_ctx, activity, name))
+                        .max_by_key(|name| session_health(terminal_sessions_ctx, name))
                         .cloned()
                 })
                 .unwrap_or_else(|| accessible_fallback.clone());
@@ -403,139 +409,41 @@ fn TerminalTabTrigger(
             })
         >
             <TerminalTabTitle project_id=tab.project_id session_name=tab.activation_name />
-            <TerminalTabNotice health />
+            <TerminalTabNotice health mark />
         </TabRailItemTrigger>
     }
 }
 
+/// Closes the tab of the session the project shows; the project's other sessions keep theirs.
 #[component]
 fn TerminalTabClose(session_names: Vec<HostSession>) -> impl IntoView {
     let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let terminal_sessions = terminal_sessions_ctx.sessions;
-    let app_navigation = use_app_navigation();
-    let grpc_client = expect_context::<MimuxClient>();
-    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-    let toasts = expect_context::<ToastContext>();
+    let close_session_tab = use_close_session_tab();
+    let shown_names = session_names.clone();
     let bindings = use_terminal_tab(&session_names);
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
     let visible = Signal::derive(move || is_active.get() && is_open.get());
-    let close_terminal_tab = Callback::new(move |terminal_names: Vec<HostSession>| {
-        let active = terminal_sessions_ctx.active_terminal.get_untracked();
-        let closed_active_terminal = active
-            .as_ref()
-            .is_some_and(|active| terminal_names.contains(active));
-        let profile_id = terminal_sessions.with_untracked(|sessions| {
-            terminal_names
-                .iter()
-                .find_map(|name| sessions.find(name).and_then(|session| session.profile_id))
-        });
-        let ownership = terminal_sessions.with_untracked(|sessions| {
-            terminal_names
-                .iter()
-                .filter_map(|name| {
-                    sessions
-                        .find(name)
-                        .map(|session| (name.clone(), session.profile_id, session.generation))
-                })
-                .collect()
-        });
-        let project_replacement = active
-            .as_ref()
-            .and_then(|active| profile_tabs.replacement_after_close(active, &terminal_names));
-        let grpc_client = grpc_client.clone();
-        let locale = i18n.get_locale_untracked();
-        // Defer mutation until the handler unwinds; synchronous navigation disposes this reactive
-        // scope reentrantly.
-        spawn_local(close_terminal_tab(CloseTerminalTabRequest {
-            grpc_client,
-            profile_id,
-            terminal_names,
-            ownership,
-            closed_active_terminal,
-            project_replacement,
-            terminal_sessions,
-            active_terminal: terminal_sessions_ctx.active_terminal,
-            closed_active_name: active,
-            app_navigation,
-            toasts,
-            locale,
-        }));
-    });
 
     view! {
         <TabRailDismissButton
             visible
             aria_label=t_string!(i18n, terminal.close_tab)
             on_click=Callback::new(move |()| {
-                close_terminal_tab.run(session_names.clone());
+                let Some(shown) = terminal_sessions_ctx
+                    .active_terminal
+                    .get_untracked()
+                    .filter(|active| shown_names.contains(active)) else {
+                    return;
+                };
+                let closing = close_session_tab.close(shown);
+                spawn_local(async move {
+                    closing.await;
+                });
             })
         >
             <LucideIcon icon=icondata::LuX size=15 />
         </TabRailDismissButton>
-    }
-}
-
-struct CloseTerminalTabRequest {
-    grpc_client: MimuxClient,
-    profile_id: Option<ProfileId>,
-    terminal_names: Vec<HostSession>,
-    ownership: Vec<(HostSession, Option<ProfileId>, SessionGeneration)>,
-    closed_active_terminal: bool,
-    project_replacement: Option<HostSession>,
-    terminal_sessions: RwSignal<TerminalSessions>,
-    active_terminal: RwSignal<Option<HostSession>>,
-    closed_active_name: Option<HostSession>,
-    app_navigation: AppNavigation,
-    toasts: ToastContext,
-    locale: mimux_i18n::Locale,
-}
-
-fn terminal_ownership_changed(
-    sessions: &TerminalSessions,
-    ownership: &[(HostSession, Option<ProfileId>, SessionGeneration)],
-) -> bool {
-    ownership.iter().any(|(name, profile_id, generation)| {
-        sessions.find(name).is_some_and(|session| {
-            session.profile_id != *profile_id || session.generation != *generation
-        })
-    })
-}
-
-async fn close_terminal_tab(request: CloseTerminalTabRequest) {
-    let persisted = persist_closed_terminals(
-        &request.grpc_client,
-        request.profile_id,
-        &request.terminal_names,
-    )
-    .await;
-    if let Err(error) = persisted {
-        log_error("saving closed profile terminal tabs failed", error);
-        request.toasts.error(terminal_rejection_message(
-            request.locale,
-            &mimux_wire::terminal::TerminalRejection::SessionInspectionFailed,
-        ));
-        return;
-    }
-    let ownership_changed = request
-        .terminal_sessions
-        .with_untracked(|sessions| terminal_ownership_changed(sessions, &request.ownership));
-    if ownership_changed {
-        return;
-    }
-    let next = request
-        .terminal_sessions
-        .try_update(|sessions| sessions.close_sessions(&request.terminal_names))
-        .flatten();
-    if !request.closed_active_terminal {
-        return;
-    }
-    if request.active_terminal.get_untracked() != request.closed_active_name {
-        return;
-    }
-    match request.project_replacement.or(next) {
-        Some(name) => request.app_navigation.terminal.terminal(name),
-        None => request.app_navigation.terminal.picker(),
     }
 }

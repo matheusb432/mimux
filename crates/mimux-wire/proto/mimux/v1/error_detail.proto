@@ -93,4 +93,6 @@ enum ErrorReason {
   ERROR_REASON_TAILSCALE_CONFLICT = 55;
   // Tailscale access is unavailable; `tailscale_unavailable_reason` carries the category.
   ERROR_REASON_TAILSCALE_UNAVAILABLE = 56;
+  // The session's project disables quick-read, so its terminal offers no paths.
+  ERROR_REASON_QUICK_READ_DISABLED = 57;
 }

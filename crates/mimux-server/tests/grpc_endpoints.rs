@@ -431,6 +431,7 @@ async fn hidden_file_visibility_binds_directory_pages_and_search_traversal() {
                 .join(".needle.txt")
                 .to_string_lossy()
                 .into_owned(),
+            host: None,
         })
         .await
         .unwrap()
@@ -455,6 +456,7 @@ async fn read_file_highlights_only_supported_source() {
     let highlighted = client
         .read_file(ReadFileRequest {
             path: source.to_string_lossy().into_owned(),
+            host: None,
         })
         .await
         .unwrap()
@@ -464,6 +466,7 @@ async fn read_file_highlights_only_supported_source() {
     let plain = client
         .read_file(ReadFileRequest {
             path: plain.to_string_lossy().into_owned(),
+            host: None,
         })
         .await
         .unwrap()
@@ -723,6 +726,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     let read = files
         .read_file(ReadFileRequest {
             path: uploaded.path,
+            host: None,
         })
         .await
         .unwrap()
@@ -744,6 +748,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     let relative_path = files
         .read_file(ReadFileRequest {
             path: "notes.txt".to_owned(),
+            host: None,
         })
         .await
         .unwrap_err();

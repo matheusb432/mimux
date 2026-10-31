@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compiles C for Linux GNU targets with the mise-pinned Zig toolchain.
+# Compiles C for Linux GNU targets with Zig's C compiler: ZIG if set, else zig on PATH.
 set -eu
 
 host_target="--target=$(uname -m)-unknown-linux-gnu"
@@ -14,9 +14,7 @@ for argument do
   set -- "$@" "$argument"
 done
 
-# Non-interactive shells rarely activate mise, so ask it for the checkout's Zig.
-repository=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-zig=${ZIG:-$(mise --cd "$repository" which zig 2>/dev/null || echo zig)}
+zig=${ZIG:-zig}
 
 # Baseline matches rustc's default CPU instead of Zig's native default. Zig also
 # enables trapping UBSan in unoptimized C, which turns benign upstream UB into crashes.

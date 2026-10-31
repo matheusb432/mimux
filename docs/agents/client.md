@@ -61,10 +61,10 @@ Section changes retain terminal runtimes and file locations.
 [Workspace resume](../../crates/mimux-browser/src/app/workspace_resume.rs) restores the previous project's Terminal or Files section unless the user returned Home.
 
 [Session navigation](../../crates/mimux-browser/src/views/terminal/terminal_navigation.rs) owns horizontal destinations; [rail gestures](../../crates/mimux-browser/src/views/terminal/terminal_rail_gesture.rs) and [scrub feedback](../../crates/mimux-browser/src/shared/ui/tab_rail/scrub.rs) own gesture lifecycle and feedback.
-Content swipes and navigation controls select the adjacent open session in rail order without wrapping, crossing project boundaries after the last or before the first open session of a project.
+Content swipes and navigation controls select the adjacent running session within open projects in rail order without wrapping, including closed session tabs, crossing project boundaries after the last or before the first running session of an open project; until the session listing arrives they step through open sessions.
 Content stays stationary until release; feedback previews the destination in the rail without mounting its view.
-Content swipes and rail drags skip closed project tabs; tapping a closed tab reopens it.
-With swipe preview disabled, content swipes still select one adjacent open session, while rail gestures only scroll.
+Content swipes and rail drags skip closed projects; tapping a closed project tab reopens it.
+With swipe preview disabled, content swipes still select one adjacent running session, while rail gestures only scroll.
 Holding a gesture must not navigate or recenter.
 Activation centers the tab once; later manual scrolling stays under user control until another activation.
 Pending indicators keep fixed geometry and map progress linearly to opacity, with one active underline or session segment.

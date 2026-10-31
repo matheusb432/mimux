@@ -1,7 +1,7 @@
 //! Reusable disclosure state and dismissal behavior.
 
 use leptos::{html, prelude::*};
-use leptos_use::on_click_outside;
+use leptos_use_on_click_outside::on_click_outside;
 
 /// Controls a disclosure and the DOM references needed for dismissal and focus return.
 #[derive(Clone, Copy)]

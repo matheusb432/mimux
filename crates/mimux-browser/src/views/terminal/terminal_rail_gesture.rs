@@ -1,5 +1,5 @@
 use leptos::{html, prelude::*};
-use leptos_use::use_event_listener;
+use leptos_use_event_listener::use_event_listener;
 use mimux_models::HostSession;
 
 use super::{

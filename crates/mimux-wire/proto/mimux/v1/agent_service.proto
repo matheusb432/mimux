@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
-// Claude Code agents in this machine's tmux panes. The MUX-0290 spec describes their states,
-// reports, and answers.
+// Claude Code and Codex agents in this machine's tmux panes. The MUX-0290 spec describes their
+// states, reports, and answers.
 service AgentService {
   rpc ReportAgentEvent(ReportAgentEventRequest) returns (ReportAgentEventResponse);
   rpc AnswerAgent(AnswerAgentRequest) returns (AnswerAgentResponse);
@@ -23,6 +23,9 @@ message ReportAgentEventRequest {
   int64 observed_at_unix_micros = 4;
   // The pwf tasks of the agent's session, in order.
   repeated string task_ids = 5;
+  // The absolute `CLAUDE_CONFIG_DIR` the agent runs under, absent for the default home.
+  optional string claude_home = 6;
+  AgentHarness harness = 7;
   oneof event {
     AgentSessionStarted session_started = 10;
     AgentPromptSubmitted prompt_submitted = 11;
@@ -36,11 +39,27 @@ message ReportAgentEventRequest {
     AgentTurnStopped turn_stopped = 18;
     AgentFailure turn_failed = 19;
     AgentSessionEnded session_ended = 20;
+    // Reported by earlier versions in place of `status_line`.
     uint32 context_used_percent = 21;
+    AgentStatusLine status_line = 22;
+    // The main thread started writing a message.
+    AgentAnswerStarted answer_started = 23;
+    // The main thread finished writing a message.
+    AgentAnswerFinished answer_finished = 24;
+    // A subagent's or background agent's `agent_id`.
+    string subagent_started = 25;
+    string subagent_stopped = 26;
   }
 }
 
 message ReportAgentEventResponse {}
+
+// The coding agent a conversation runs in; earlier versions report only Claude Code.
+enum AgentHarness {
+  AGENT_HARNESS_UNSPECIFIED = 0;
+  AGENT_HARNESS_CLAUDE_CODE = 1;
+  AGENT_HARNESS_CODEX = 2;
+}
 
 message AgentSessionStarted {}
 
@@ -48,7 +67,39 @@ message AgentPromptSubmitted {}
 
 message AgentIdle {}
 
-message AgentTurnStopped {}
+message AgentTurnStopped {
+  // The subagents still running as the turn stopped; meaningful only with `background_listed`.
+  repeated string background_subagent_ids = 1;
+  // Claude listed its background work, which earlier versions did not report.
+  bool background_listed = 2;
+}
+
+message AgentAnswerStarted {}
+
+message AgentAnswerFinished {}
+
+// What one status line run measured.
+message AgentStatusLine {
+  optional uint32 context_used_percent = 1;
+  // Input tokens in the context window.
+  optional uint64 context_tokens = 2;
+  // Absent while the cache is cold or before Claude's first response.
+  optional AgentPromptCache prompt_cache = 3;
+  // The conversation's title, which Claude generates and `/rename` replaces.
+  optional string session_name = 4;
+}
+
+message AgentPromptCache {
+  AgentCacheTtl ttl = 1;
+  // When the cache goes cold, on the agent machine's clock, in microseconds since the Unix epoch.
+  int64 expires_at_unix_micros = 2;
+}
+
+enum AgentCacheTtl {
+  AGENT_CACHE_TTL_UNSPECIFIED = 0;
+  AGENT_CACHE_TTL_FIVE_MINUTES = 1;
+  AGENT_CACHE_TTL_ONE_HOUR = 2;
+}
 
 message AgentSessionEnded {}
 
@@ -61,6 +112,8 @@ message AgentStep {
 message AgentToolStarted {
   AgentStep step = 1;
   optional string tool_use_id = 2;
+  // A subagent made the call, so the main thread's activity does not follow it.
+  bool by_subagent = 3;
 }
 
 message AgentQuestion {
@@ -68,6 +121,8 @@ message AgentQuestion {
   string text = 2;
   bool multi_select = 3;
   repeated string options = 4;
+  // One per option, empty for an option without a description; none from earlier versions.
+  repeated string option_descriptions = 5;
 }
 
 message AgentQuestions {
@@ -83,6 +138,7 @@ message AgentToolFinished {
   optional string tool_use_id = 1;
   // The owner interrupted the call, which ends the turn.
   bool interrupted = 2;
+  bool by_subagent = 3;
 }
 
 // Claude Code's error kind, such as `rate_limit`, and its last message.
@@ -104,7 +160,19 @@ message AnswerAgentRequest {
     // An option, counted from zero, of the call's only single-select question.
     uint32 option_index = 5;
     AgentRetry retry = 6;
+    // Every question of the call, in order.
+    AgentQuestionAnswers questions = 7;
   }
+}
+
+message AgentQuestionAnswers {
+  repeated AgentQuestionAnswer answers = 1;
+}
+
+// The options chosen, counted from zero, and an answer in the owner's own words.
+message AgentQuestionAnswer {
+  repeated uint32 option_indexes = 1;
+  optional string free_answer = 2;
 }
 
 enum AgentPermissionAnswer {

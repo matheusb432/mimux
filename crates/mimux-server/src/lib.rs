@@ -1,6 +1,7 @@
 //! Server implementation shared by the `mimux-server` process root and integration tests.
 
 mod agents;
+mod claude_usage;
 pub mod cli;
 mod connections;
 mod data;

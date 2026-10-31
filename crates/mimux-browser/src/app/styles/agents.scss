@@ -1,8 +1,14 @@
 @use "../../views/agents/agents_view" as agents-view;
 @use "../../views/agents/agents_summary_row" as agents-summary-row;
+@use "../../views/agents/harness_mark" as harness-mark;
+@use "../../views/agents/usage_strip" as usage-strip;
 
 @layer components {
   @include agents-view.agents-view-components;
 
   @include agents-summary-row.agents-summary-row-components;
+
+  @include harness-mark.harness-mark-components;
+
+  @include usage-strip.usage-strip-components;
 }

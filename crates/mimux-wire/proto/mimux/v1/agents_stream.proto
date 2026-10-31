@@ -50,11 +50,36 @@ message Agent {
   int64 activity_changed_at_unix_micros = 11;
   optional uint32 context_used_percent = 12;
   repeated AgentTask tasks = 13;
+  // The tool of the main thread's latest call still running.
+  optional string running_tool = 14;
+  // The main thread is writing a message.
+  bool answering = 15;
+  // Subagents and background agents still running, even while the agent is done.
+  uint32 live_subagents = 16;
+  optional AgentPromptCache prompt_cache = 17;
+  // Input tokens in the context window.
+  optional uint64 context_tokens = 18;
+  // The conversation's title, which Claude generates and `/rename` replaces.
+  optional string title = 19;
+  // The absolute `CLAUDE_CONFIG_DIR` the agent runs under, absent for the default home.
+  optional string claude_home = 20;
+  AgentHarness harness = 21;
 }
 
 message AgentWorking {}
 
-message AgentDone {}
+message AgentDone {
+  // Unspecified until a turn ends after the agent registered, and from earlier versions.
+  AgentTurnEnding ending = 1;
+}
+
+enum AgentTurnEnding {
+  AGENT_TURN_ENDING_UNSPECIFIED = 0;
+  // Claude finished its answer.
+  AGENT_TURN_ENDING_ANSWERED = 1;
+  // The owner interrupted the turn or denied a call, or it stopped without a report.
+  AGENT_TURN_ENDING_ABORTED = 2;
+}
 
 message AgentPending {
   oneof request {

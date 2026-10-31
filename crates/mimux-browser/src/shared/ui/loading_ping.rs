@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use leptos_use::{UseTimeoutFnReturn, use_timeout_fn};
+use leptos_use_timeout_fn::{UseTimeoutFnReturn, use_timeout_fn};
 
 const LOADING_PING_DELAY_MILLISECONDS: f64 = 150.0;
 

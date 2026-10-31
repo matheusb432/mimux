@@ -39,7 +39,7 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
         &self,
         conversation: &AgentConversationId,
         revision: AgentActivityRevision,
-        answer: AgentAnswer,
+        answer: &AgentAnswer,
     ) -> Result<AgentInputTarget, AgentAnswerError>;
 
     /// Records an answer the agent's terminal took, unless the agent moved on meanwhile.
@@ -47,7 +47,7 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
         &self,
         conversation: &AgentConversationId,
         revision: AgentActivityRevision,
-        answer: AgentAnswer,
+        answer: &AgentAnswer,
     );
 }
 
@@ -73,7 +73,7 @@ pub async fn execute(
             return Err(AnswerAgentError::UnknownHost(host));
         }
         return remote
-            .answer_agent(&host, &conversation, revision, answer)
+            .answer_agent(&host, &conversation, revision, &answer)
             .await
             .map_err(|error| match error {
                 RemoteAgentAnswerError::NotFound(_) => AnswerAgentError::NotFound,
@@ -85,7 +85,7 @@ pub async fn execute(
             });
     }
     let target = ledger
-        .answer_input(&conversation, revision, answer)
+        .answer_input(&conversation, revision, &answer)
         .map_err(|error| match error {
             AgentAnswerError::UnknownAgent => AnswerAgentError::NotFound,
             AgentAnswerError::Stale | AgentAnswerError::Mismatched => {
@@ -96,7 +96,7 @@ pub async fn execute(
         .send_agent_input(target.pane, target.input)
         .await
         .map_err(AnswerAgentError::Failed)?;
-    ledger.record_answer(&conversation, revision, answer);
+    ledger.record_answer(&conversation, revision, &answer);
     Ok(())
 }
 
@@ -122,7 +122,7 @@ mod tests {
             &self,
             _conversation: &AgentConversationId,
             _revision: AgentActivityRevision,
-            _answer: AgentAnswer,
+            _answer: &AgentAnswer,
         ) -> Result<AgentInputTarget, AgentAnswerError> {
             match self.refusal {
                 Some(error) => Err(error),
@@ -137,7 +137,7 @@ mod tests {
             &self,
             _conversation: &AgentConversationId,
             revision: AgentActivityRevision,
-            _answer: AgentAnswer,
+            _answer: &AgentAnswer,
         ) {
             self.recorded.lock().unwrap().push(revision);
         }
@@ -160,7 +160,7 @@ mod tests {
             host: &RemoteHost,
             _conversation: &AgentConversationId,
             _revision: AgentActivityRevision,
-            _answer: AgentAnswer,
+            _answer: &AgentAnswer,
         ) -> impl Future<Output = Result<(), RemoteAgentAnswerError>> + Send {
             self.relayed.lock().unwrap().push(host.clone());
             std::future::ready(Ok(()))

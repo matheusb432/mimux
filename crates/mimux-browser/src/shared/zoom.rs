@@ -5,7 +5,7 @@
 //! zooms itself from two-finger pinches, double taps, and Ctrl+wheel steps.
 
 use leptos::{html, prelude::*};
-use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
+use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
 use num_traits::ToPrimitive as _;
 
 const DOUBLE_TAP_INTERVAL_MS_MAX: f64 = 300.0;

@@ -1,4 +1,4 @@
-//! A tab's content: the attention dot, the project icon, the name, and the program title from the
+//! A tab's content: the session mark, the project icon, the name, and the program title from the
 //! start, the host monogram and the close button at the end. [`TabParts::fit`] decides what shows;
 //! a cut name fades out over its last pixels instead of ending in an ellipsis.
 
@@ -6,12 +6,13 @@ use gtk4::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
 use super::tab_fit::{PART_SPACING_PX, TabParts};
 
-/// How far a cut name fades out, as the pick's mask does.
+/// How far a cut name fades out, as the pick's mask does; a moving tab narrower than its content
+/// ends in the same fade.
 const NAME_FADE_PX: f32 = 22.0;
 
 /// The widgets a tab lays out; hidden ones take no room.
 pub(super) struct TabChildren {
-    pub(super) attention: gtk4::Widget,
+    pub(super) mark: gtk4::Widget,
     pub(super) icon: gtk4::Widget,
     pub(super) name: gtk4::Label,
     pub(super) program: gtk4::Label,
@@ -22,7 +23,7 @@ pub(super) struct TabChildren {
 impl TabChildren {
     fn all(&self) -> [&gtk4::Widget; 6] {
         [
-            &self.attention,
+            &self.mark,
             &self.icon,
             self.name.upcast_ref(),
             self.program.upcast_ref(),
@@ -39,7 +40,7 @@ impl TabChildren {
                 .then(|| child.measure(gtk4::Orientation::Horizontal, -1).1)
         };
         TabParts {
-            attention: width(&self.attention),
+            mark: width(&self.mark),
             icon: width(&self.icon),
             name: width(self.name.upcast_ref()).unwrap_or_default(),
             program: width(self.program.upcast_ref()),
@@ -96,7 +97,7 @@ impl TabContent {
         (minimum, natural, -1, -1)
     }
 
-    /// Lays the attention dot, project icon, name, and program title out from the start and the
+    /// Lays the session mark, project icon, name, and program title out from the start and the
     /// close button and host monogram from the end, hiding what [`TabParts::fit`] leaves out.
     fn allocate_parts(&self, width: i32, height: i32) {
         let Some(children) = self.imp().children.get() else {
@@ -109,9 +110,9 @@ impl TabContent {
             .set_child_visible(fit.program_width.is_some());
         children.host.set_child_visible(fit.host_shown);
         let mut start = 0;
-        if let Some(attention) = parts.attention {
-            place(&children.attention, start, attention, height);
-            start += attention + PART_SPACING_PX;
+        if let Some(mark) = parts.mark {
+            place(&children.mark, start, mark, height);
+            start += mark + PART_SPACING_PX;
         }
         if let Some(icon) = parts.icon {
             place(&children.icon, start, icon, height);
@@ -171,23 +172,39 @@ impl TabContent {
             reason = "widget sizes are far below f32's exact integer range"
         )]
         let (x, shown, height) = (cut.x as f32, cut.shown as f32, self.height() as f32);
-        let bounds = graphene::Rect::new(x, 0.0, shown, height);
-        snapshot.push_clip(&bounds);
-        snapshot.push_mask(gsk::MaskMode::Alpha);
-        snapshot.append_linear_gradient(
-            &bounds,
-            &graphene::Point::new(x + (shown - NAME_FADE_PX).max(0.0), 0.0),
-            &graphene::Point::new(x + shown, 0.0),
-            &[
-                gsk::ColorStop::new(0.0, gdk::RGBA::BLACK),
-                gsk::ColorStop::new(1.0, gdk::RGBA::TRANSPARENT),
-            ],
+        snapshot_with_faded_end(
+            snapshot,
+            &graphene::Rect::new(x, 0.0, shown, height),
+            || {
+                self.snapshot_child(name, snapshot);
+            },
         );
-        snapshot.pop();
-        self.snapshot_child(name, snapshot);
-        snapshot.pop();
-        snapshot.pop();
     }
+}
+
+/// Draws what `draw` draws, clipped to `bounds` with its end fading out over the last
+/// [`NAME_FADE_PX`], as a cut name ends.
+pub(super) fn snapshot_with_faded_end(
+    snapshot: &gtk4::Snapshot,
+    bounds: &graphene::Rect,
+    draw: impl FnOnce(),
+) {
+    let (x, shown) = (bounds.x(), bounds.width());
+    snapshot.push_clip(bounds);
+    snapshot.push_mask(gsk::MaskMode::Alpha);
+    snapshot.append_linear_gradient(
+        bounds,
+        &graphene::Point::new(x + (shown - NAME_FADE_PX).max(0.0), 0.0),
+        &graphene::Point::new(x + shown, 0.0),
+        &[
+            gsk::ColorStop::new(0.0, gdk::RGBA::BLACK),
+            gsk::ColorStop::new(1.0, gdk::RGBA::TRANSPARENT),
+        ],
+    );
+    snapshot.pop();
+    draw();
+    snapshot.pop();
+    snapshot.pop();
 }
 
 /// Allocates `child` at `x` and `width`, centered vertically at its natural height.

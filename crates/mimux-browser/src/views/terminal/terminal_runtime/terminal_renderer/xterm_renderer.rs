@@ -209,18 +209,19 @@ extern "C" {
     #[wasm_bindgen(method, getter)]
     fn modes(this: &Xterm) -> JsValue;
 
-    // The UMD bundle exposes the constructor as window.FitAddon.FitAddon.
+    // The UMD bundle exposes the constructor as window.FitAddon.FitAddon. wasm-bindgen 0.2.130
+    // fails to expand an imported type named like its `js_namespace`, so the Rust name differs.
     #[wasm_bindgen(js_namespace = FitAddon, js_name = FitAddon)]
-    type FitAddon;
+    type XtermFitAddon;
 
-    #[wasm_bindgen(constructor, js_class = "FitAddon.FitAddon")]
-    fn new() -> FitAddon;
+    #[wasm_bindgen(constructor)]
+    fn new() -> XtermFitAddon;
 
     #[wasm_bindgen(method)]
-    fn fit(this: &FitAddon);
+    fn fit(this: &XtermFitAddon);
 
     #[wasm_bindgen(method, js_name = proposeDimensions)]
-    fn propose_dimensions(this: &FitAddon) -> Option<FitProposal>;
+    fn propose_dimensions(this: &XtermFitAddon) -> Option<FitProposal>;
 
     type FitProposal;
 
@@ -260,7 +261,7 @@ struct XtermInput {
 
 struct XtermState {
     terminal: Xterm,
-    fit: FitAddon,
+    fit: XtermFitAddon,
     host: RefCell<Option<web_sys::Element>>,
     opened: Cell<bool>,
     writes_pending: Cell<usize>,
@@ -281,7 +282,7 @@ struct XtermState {
 }
 
 impl XtermState {
-    fn new(terminal: Xterm, fit: FitAddon, rows_known: bool) -> Rc<Self> {
+    fn new(terminal: Xterm, fit: XtermFitAddon, rows_known: bool) -> Rc<Self> {
         Rc::new_cyclic(|state: &Weak<Self>| {
             let write_complete = Self::write_complete_callback(state.clone());
             let write_parsed = Self::write_parsed_callback(state.clone());
@@ -738,7 +739,7 @@ impl XtermRenderer {
             set_js_property(&options, "rows", &JsValue::from(dimensions.rows()));
         }
         let terminal = Xterm::new_with_options(&options);
-        let fit = FitAddon::new();
+        let fit = XtermFitAddon::new();
         terminal.load_addon(fit.as_ref());
         Self {
             state: XtermState::new(terminal, fit, rows_known),

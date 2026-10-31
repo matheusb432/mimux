@@ -1,11 +1,13 @@
 //! Null adapters for hermetic mode.
 
 use mimux_application::ports::{
-    AutostartManager, AutostartManagerError, TerminalClient, TerminalClientError, TerminalSession,
-    TerminalTarget,
+    AutostartManager, AutostartManagerError, ClaudeCredentialsFingerprint, ClaudeUsageClient,
+    ClaudeUsageFailure, ClaudeUsageFetchError, TerminalClient, TerminalClientError,
+    TerminalSession, TerminalTarget,
 };
 use mimux_models::{
     ProjectPath, SessionName,
+    claude_usage::{ClaudeAccount, UsageWindows},
     terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
 
@@ -18,6 +20,29 @@ impl AutostartManager for NullAutostartManager {
         _enabled: bool,
     ) -> impl Future<Output = Result<(), AutostartManagerError>> {
         std::future::ready(Ok(()))
+    }
+}
+
+/// Usage reading that never reads a login or calls out.
+#[derive(Clone, Copy, Debug)]
+pub struct NullClaudeUsageClient;
+
+impl ClaudeUsageClient for NullClaudeUsageClient {
+    fn fetch_usage(
+        &self,
+        _account: &ClaudeAccount,
+    ) -> impl Future<Output = Result<UsageWindows, ClaudeUsageFetchError>> {
+        std::future::ready(Err(ClaudeUsageFetchError {
+            failure: ClaudeUsageFailure::Failed,
+            detail: anyhow::anyhow!("hermetic mode reads no Claude usage"),
+        }))
+    }
+
+    fn credentials_fingerprint(
+        &self,
+        _account: &ClaudeAccount,
+    ) -> impl Future<Output = Option<ClaudeCredentialsFingerprint>> {
+        std::future::ready(None)
     }
 }
 

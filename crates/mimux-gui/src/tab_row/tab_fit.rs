@@ -1,6 +1,6 @@
 //! Which of a tab's parts fit its width, after the MUX-0303 Hidden pill, fade pick: the program
 //! title shrinks and then hides, then the host monogram hides, and only then does the name lose
-//! its end. The attention dot, the project icon, and the close button always keep their room.
+//! its end. The session mark, the project icon, and the close button always keep their room.
 
 /// Space between neighboring parts of a tab.
 pub(super) const PART_SPACING_PX: i32 = 7;
@@ -11,7 +11,7 @@ const PROGRAM_WIDTH_MIN_PX: i32 = 48;
 /// The natural widths of the parts a tab shows, in pixels.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct TabParts {
-    pub(super) attention: Option<i32>,
+    pub(super) mark: Option<i32>,
     pub(super) icon: Option<i32>,
     pub(super) name: i32,
     pub(super) program: Option<i32>,
@@ -30,10 +30,10 @@ pub(super) struct TabFit {
 }
 
 impl TabParts {
-    /// The attention dot, the project icon, and the close button with their spacing; the name
+    /// The session mark, the project icon, and the close button with their spacing; the name
     /// may shrink away.
     pub(super) fn width_min(self) -> i32 {
-        self.attention.map_or(0, |width| width + PART_SPACING_PX)
+        self.mark.map_or(0, |width| width + PART_SPACING_PX)
             + self.icon.map_or(0, |width| width + PART_SPACING_PX)
             + self.close.map_or(0, |width| width + PART_SPACING_PX)
     }
@@ -78,7 +78,7 @@ mod tests {
     /// A shown remote tab: a 60 px name, a 30 px program, a 19 px monogram, and a 24 px close
     /// button.
     const SHOWN_REMOTE: TabParts = TabParts {
-        attention: None,
+        mark: None,
         icon: None,
         name: 60,
         program: Some(30),
@@ -136,9 +136,9 @@ mod tests {
     }
 
     #[test]
-    fn the_attention_dot_icon_and_close_button_keep_their_room() {
+    fn the_mark_icon_and_close_button_keep_their_room() {
         let parts = TabParts {
-            attention: Some(8),
+            mark: Some(8),
             icon: Some(15),
             program: None,
             host: None,

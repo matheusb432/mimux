@@ -115,9 +115,13 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
             ));
         }
     });
-    let _ = leptos_use::use_event_listener(document(), leptos::ev::visibilitychange, move |_| {
-        page_visible.set(!document().hidden());
-    });
+    let _ = leptos_use_event_listener::use_event_listener(
+        document(),
+        leptos::ev::visibilitychange,
+        move |_| {
+            page_visible.set(!document().hidden());
+        },
+    );
     Effect::new(move |_| {
         let enabled = enabled.get();
         if let Some(previous) = connection.get_untracked() {

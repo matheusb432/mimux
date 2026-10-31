@@ -15,7 +15,7 @@ use mimux_models::{
     files::AbsoluteFilePath,
     terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::{
     multiplexer::driver::MultiplexerDriver as _,
@@ -38,6 +38,10 @@ const LIST_DURATION_MAX: Duration = Duration::from_secs(10);
 const MIMUX_COMMAND_DURATION_MAX: Duration = Duration::from_secs(20);
 /// Bounds a whole upload, including sending the file, below the five minutes clients allow it.
 const MIMUX_UPLOAD_DURATION_MAX: Duration = Duration::from_secs(240);
+/// Bounds a whole forwarded request, whose reply can carry a file as large as an upload.
+const MIMUX_FORWARD_DURATION_MAX: Duration = MIMUX_UPLOAD_DURATION_MAX;
+/// Bounds a forwarded reply above the largest file the host's Mimux reads and its highlighting.
+const MIMUX_FORWARD_REPLY_BYTES_MAX: u64 = 128 * 1024 * 1024;
 /// Detects a vanished host within about 45 seconds instead of TCP's much longer timeout. A
 /// connection shared through `ControlMaster` uses the options of the client that started it.
 /// Gives an attachment its own connection. When a client sharing a connection is killed abruptly,
@@ -264,6 +268,70 @@ impl Ssh {
             .map_err(RemoteProjectUploadError::Failed)
     }
 
+    /// Relays `request`, the encoding of one `method` request, to the host's own Mimux, which
+    /// answers it as its server answers this machine's requests, and returns the encoded
+    /// `HostForwardReply` it printed.
+    pub async fn forward_request(
+        &self,
+        host: &RemoteHost,
+        method: &str,
+        request: &[u8],
+    ) -> Result<Vec<u8>, HostForwardError> {
+        let mut command = self.mimux_command(host, &["forward", method]);
+        command.stdin(Stdio::piped());
+        let forward = async {
+            let mut child = command
+                .spawn()
+                .with_context(|| format!("running {} for {host}", self.executable))?;
+            let mut input = child.stdin.take().context("ssh has no input pipe")?;
+            let output = child.stdout.take().context("ssh has no output pipe")?;
+            let mut errors = child.stderr.take().context("ssh has no error pipe")?;
+            let write_input = async move {
+                let written = input.write_all(request).await;
+                drop(input);
+                written
+            };
+            let mut output = output.take(MIMUX_FORWARD_REPLY_BYTES_MAX + 1);
+            let mut reply = Vec::new();
+            let mut stderr = Vec::new();
+            let (written, read, read_errors) = tokio::join!(
+                write_input,
+                output.read_to_end(&mut reply),
+                errors.read_to_end(&mut stderr),
+            );
+            read.with_context(|| format!("reading the reply from {host}"))?;
+            read_errors.with_context(|| format!("reading errors from {host}"))?;
+            // Dropping the child kills a host still writing past the bound.
+            anyhow::ensure!(
+                u64::try_from(reply.len())? <= MIMUX_FORWARD_REPLY_BYTES_MAX,
+                "{host} replied with more than {MIMUX_FORWARD_REPLY_BYTES_MAX} bytes"
+            );
+            let status = child
+                .wait()
+                .await
+                .with_context(|| format!("waiting for ssh to {host}"))?;
+            anyhow::Ok((written, reply, stderr, status))
+        };
+        let (written, reply, stderr, status) =
+            tokio::time::timeout(MIMUX_FORWARD_DURATION_MAX, forward)
+                .await
+                .map_err(|_| {
+                    HostForwardError::Unavailable(format!(
+                        "{host} did not answer within {MIMUX_FORWARD_DURATION_MAX:?}"
+                    ))
+                })?
+                .map_err(HostForwardError::Failed)?;
+        if !status.success() {
+            return Err(forward_failure(host, status.code(), &shown_stderr(&stderr)));
+        }
+        // A failed send ends the host's input early, so a host that still succeeded answered only
+        // part of the request.
+        written
+            .with_context(|| format!("sending the request to {host}"))
+            .map_err(HostForwardError::Failed)?;
+        Ok(reply)
+    }
+
     /// Runs a command of the host's Mimux without prompting for credentials.
     async fn run_mimux(
         &self,
@@ -365,6 +433,20 @@ impl SshRemoteHosts {
             ssh: Ssh::default(),
             home,
         }
+    }
+
+    /// Relays an encoded `method` request to the host's own Mimux; see [`Ssh::forward_request`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the host or its Mimux cannot answer.
+    pub async fn forward_request(
+        &self,
+        host: &RemoteHost,
+        method: &str,
+        request: &[u8],
+    ) -> Result<Vec<u8>, HostForwardError> {
+        self.ssh.forward_request(host, method, request).await
     }
 
     /// Inspects and observes `host`'s tmux sessions for activity.
@@ -552,6 +634,45 @@ fn upload_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> RemoteP
         )),
         _ => RemoteProjectUploadError::Failed(anyhow::anyhow!(
             "uploading to {host} failed: {stderr}"
+        )),
+    }
+}
+
+/// Why another host's Mimux did not answer a forwarded request. Each message explains it for the
+/// user.
+#[derive(Debug, thiserror::Error)]
+pub enum HostForwardError {
+    /// Neither the host nor its Mimux server answered.
+    #[error("{0}")]
+    Unavailable(String),
+    /// The host has no Mimux, or one that predates forwarded requests.
+    #[error("{0}")]
+    Unsupported(String),
+    #[error(transparent)]
+    Failed(anyhow::Error),
+}
+
+/// Classifies why the host's Mimux did not answer a forwarded request from its exit status.
+fn forward_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> HostForwardError {
+    match code {
+        Some(SSH_FAILURE_EXIT_CODE) => {
+            HostForwardError::Unavailable(format!("cannot reach {host}: {stderr}"))
+        }
+        Some(MIMUX_UNAVAILABLE_EXIT_CODE) => HostForwardError::Unavailable(format!(
+            "the Mimux on {host} is unavailable: {}",
+            stderr.strip_prefix(MIMUX_ERROR_PREFIX).unwrap_or(stderr)
+        )),
+        Some(MIMUX_INVALID_INVOCATION_EXIT_CODE) if !stderr.starts_with(MIMUX_ERROR_PREFIX) => {
+            HostForwardError::Unsupported(format!(
+                "the Mimux on {host} predates forwarded requests; update it there: {}",
+                stderr.lines().next().unwrap_or_default()
+            ))
+        }
+        Some(SHELL_COMMAND_NOT_FOUND_EXIT_CODE) => HostForwardError::Unsupported(format!(
+            "{host} has no mimux on its non-interactive PATH: {stderr}"
+        )),
+        _ => HostForwardError::Failed(anyhow::anyhow!(
+            "forwarding a request to {host} failed: {stderr}"
         )),
     }
 }
@@ -817,6 +938,65 @@ mod tests {
             ]
         );
         assert!(arguments.contains(&"BatchMode=yes".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn forwarded_requests_reach_the_hosts_mimux_on_its_input_and_return_its_reply() {
+        let (directory, ssh) = fake_ssh(
+            "cat > \"$(dirname \"$0\")/received\"\n\
+             printf 'encoded reply'",
+        );
+        let reply = ssh
+            .forward_request(&host(), "read-file", b"encoded request")
+            .await
+            .unwrap();
+        assert_eq!(reply, b"encoded reply");
+        assert_eq!(
+            std::fs::read(directory.path().join("received")).unwrap(),
+            b"encoded request"
+        );
+        let arguments = arguments(&directory);
+        assert_eq!(
+            arguments[arguments.len() - 2..],
+            ["notebook", "'mimux' 'forward' 'read-file'"]
+        );
+    }
+
+    #[tokio::test]
+    async fn forwarding_failures_say_whether_the_host_or_its_mimux_is_missing() {
+        type Category = fn(&HostForwardError) -> bool;
+        let cases: [(&str, Category, &str); 4] = [
+            (
+                "echo 'Connection refused' >&2; exit 255",
+                |error| matches!(error, HostForwardError::Unavailable(_)),
+                "cannot reach notebook: Connection refused",
+            ),
+            (
+                "echo 'mimux: Mimux server is not running on port 7681' >&2; exit 5",
+                |error| matches!(error, HostForwardError::Unavailable(_)),
+                "the Mimux on notebook is unavailable: Mimux server is not running on port 7681",
+            ),
+            (
+                "echo \"error: unrecognized subcommand 'forward'\" >&2; exit 2",
+                |error| matches!(error, HostForwardError::Unsupported(_)),
+                "the Mimux on notebook predates forwarded requests; update it there: \
+                 error: unrecognized subcommand 'forward'",
+            ),
+            (
+                "echo 'mimux: not found' >&2; exit 127",
+                |error| matches!(error, HostForwardError::Unsupported(_)),
+                "notebook has no mimux on its non-interactive PATH: mimux: not found",
+            ),
+        ];
+        for (body, category, message) in cases {
+            let (_directory, ssh) = fake_ssh(&format!("cat > /dev/null\n{body}"));
+            let error = ssh
+                .forward_request(&host(), "read-file", b"request")
+                .await
+                .unwrap_err();
+            assert!(category(&error), "{body}: {error:?}");
+            assert_eq!(error.to_string(), message, "{body}");
+        }
     }
 
     #[tokio::test]

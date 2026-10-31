@@ -11,6 +11,7 @@ pub mod list_terminal_sessions;
 pub mod open_remote_terminal;
 pub mod open_terminal;
 pub mod quick_read;
+pub mod resolve_terminal_path;
 pub mod start_scratch_terminal_session;
 
 use anyhow::Context as _;

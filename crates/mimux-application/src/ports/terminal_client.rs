@@ -3,7 +3,7 @@ use std::{io::Read, sync::Arc};
 use mimux_models::{
     ProjectPath, SessionName,
     files::AbsolutePath,
-    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalCell, TerminalVisibility, dimensions::TerminalDimensions},
 };
 use thiserror::Error;
 
@@ -151,6 +151,20 @@ pub trait TerminalClient: Send + Sync + 'static {
     /// # Errors
     /// Returns an error when process termination fails.
     fn delete(&self, session_name: &SessionName) -> Result<bool, TerminalClientError>;
+
+    /// Finds the working directory of the named session's pane under `cell`, or none when the
+    /// adapter cannot place the cell in a pane.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the session cannot be inspected.
+    fn cell_working_directory(
+        &self,
+        _session_name: &SessionName,
+        _cell: TerminalCell,
+    ) -> Result<Option<AbsolutePath>, TerminalClientError> {
+        Ok(None)
+    }
 }
 
 impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
@@ -181,6 +195,14 @@ impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
         directory: &ProjectPath,
     ) -> Result<(), TerminalClientError> {
         (**self).create(session_name, directory)
+    }
+
+    fn cell_working_directory(
+        &self,
+        session_name: &SessionName,
+        cell: TerminalCell,
+    ) -> Result<Option<AbsolutePath>, TerminalClientError> {
+        (**self).cell_working_directory(session_name, cell)
     }
 }
 

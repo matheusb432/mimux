@@ -1,9 +1,9 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use mimux_models::RecentFilePath;
 use mimux_wire::terminal::quick_read::TerminalQuickReadBatch;
 
-use super::TerminalQuickReadSessionState;
+use super::{TerminalQuickReadSessionState, home_relative, normalize_absolute_path};
 use crate::ports::{FileSystemProbe, TerminalWorkingDirectory};
 
 #[derive(Debug)]
@@ -80,33 +80,6 @@ fn resolve_recent_file(
         return None;
     }
     RecentFilePath::try_new(absolute).ok()
-}
-
-fn normalize_absolute_path(path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::Normal(segment) => normalized.push(segment),
-        }
-    }
-    Some(normalized)
-}
-
-fn home_relative(candidate: &str) -> Option<&str> {
-    candidate.strip_prefix("~/").or_else(|| {
-        cfg!(target_os = "windows")
-            .then(|| candidate.strip_prefix("~\\"))
-            .flatten()
-    })
 }
 
 #[cfg(test)]

@@ -1,10 +1,6 @@
 @use "../../shared/styles/mixins" as ui;
 
 @mixin agents-view-components {
-  .agents-section {
-    margin-top: ui.space(4);
-  }
-
   .agents-list {
     display: flex;
     flex-direction: column;
@@ -42,6 +38,31 @@
     flex: none;
     border-radius: ui.$round-radius;
     background-color: var(--agents-state-color);
+  }
+
+  // A done agent's ending, after the MUX-0325 How each turn ended pick.
+  .agents-row-ending {
+    display: grid;
+    height: ui.space(3.5);
+    width: ui.space(3.5);
+    flex: none;
+    place-items: center;
+    margin-inline: ui.space(-0.75);
+
+    &[data-ending="answered"] {
+      color: var(--success);
+    }
+
+    &[data-ending="aborted"] {
+      color: var(--faint);
+    }
+  }
+
+  .agents-row-stopped {
+    height: ui.space(2);
+    width: ui.space(2);
+    border-radius: 2px;
+    background-color: currentColor;
   }
 
   .agents-row-main {
@@ -208,46 +229,6 @@
   .agents-answer-option-label {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-
-  .agents-done-toggle {
-    display: flex;
-    min-height: var(--spacing-touch-target);
-    width: 100%;
-    cursor: pointer;
-    align-items: center;
-    gap: ui.space(2);
-    border: 0;
-    background-color: transparent;
-    padding-inline: var(--spacing);
-    @include ui.type(sm);
-    font-weight: var(--font-weight-semibold);
-    color: var(--dim);
-
-    & > svg:last-child {
-      margin-left: auto;
-
-      @include ui.motion {
-        @include ui.transition(rotate);
-      }
-    }
-
-    &[aria-expanded="true"] > svg:last-child {
-      rotate: 180deg;
-    }
-
-    &:focus {
-      outline-style: none;
-    }
-
-    &:focus-visible {
-      @include ui.focus-ring(var(--accent), 2px, true);
-    }
-  }
-
-  .agents-done-count {
-    font-weight: var(--font-weight-normal);
-    color: var(--faint);
   }
 
   .agents-unreachable {

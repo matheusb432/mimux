@@ -1,11 +1,13 @@
 use std::{
     cmp::Reverse,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 pub use mimux_models::files::{AbsoluteDirectoryPath, AbsoluteDirectoryPathError};
-use mimux_models::{ProjectFileIgnoreMode, ProjectId, ProjectPath};
+use mimux_models::{
+    ProjectFileIgnoreMode, ProjectId, ProjectPath, ProjectQuickReadPolicy, SessionName,
+};
 
 use super::FileEntryKind;
 use crate::{
@@ -13,6 +15,7 @@ use crate::{
         FileDirectoryEntry, FileSystem, FileSystemError, FileSystemErrorKind, ProjectFileVisibility,
     },
     projects::get_project,
+    terminal::quick_read::get_terminal_quick_read_policy::{self, GetTerminalQuickReadPolicy},
 };
 
 #[derive(Debug)]
@@ -25,6 +28,11 @@ pub enum DirectoryTarget {
     },
     ProjectUploads {
         project_id: ProjectId,
+        path: AbsoluteDirectoryPath,
+    },
+    /// A folder the session's terminal shows, filtered by its project's quick-read policy.
+    TerminalSession {
+        session_name: SessionName,
         path: AbsoluteDirectoryPath,
     },
 }
@@ -159,13 +167,18 @@ pub enum ListDirectoryError {
     ProjectNotFound { project_id: ProjectId },
     #[error("path is outside the project upload directory: {path}")]
     OutsideUploadDirectory { path: String },
+    #[error("the project of {session_name} disables quick-read")]
+    QuickReadDisabled { session_name: SessionName },
 }
 
 impl ListDirectoryError {
     #[must_use]
     pub fn path(&self) -> &str {
         match self {
-            Self::NoHomeDirectory | Self::ProjectNotFound { .. } | Self::InvalidPageToken => "",
+            Self::NoHomeDirectory
+            | Self::ProjectNotFound { .. }
+            | Self::InvalidPageToken
+            | Self::QuickReadDisabled { .. } => "",
             Self::NotFound { path, .. }
             | Self::PermissionDenied { path, .. }
             | Self::Unexpected { path, .. }
@@ -200,6 +213,10 @@ pub async fn execute(
     project_file_visibility: &dyn ProjectFileVisibility,
     database: &impl crate::ports::app_db::AppDb,
 ) -> Result<DirectoryListing, ListDirectoryError> {
+    let filter = EntryFilter {
+        show_hidden_files: query.show_hidden_files,
+        quick_read: terminal_session_policy(&query.target, database).await?,
+    };
     let (requested, project) = requested_directory(query.target, file_system, database).await?;
     let uploads = project.as_ref().is_some_and(|settings| settings.uploads);
     let raw = requested.to_string_lossy().into_owned();
@@ -233,7 +250,7 @@ pub async fn execute(
             return Err(ListDirectoryError::OutsideUploadDirectory { path: raw });
         }
     }
-    let context = cursor_context(&canonical, project.as_ref(), query.show_hidden_files)?;
+    let context = cursor_context(&canonical, project.as_ref(), &filter)?;
     if query
         .page
         .cursor
@@ -249,7 +266,7 @@ pub async fn execute(
         return Err(ListDirectoryError::EntryLimit { path: raw });
     }
     let mut raw_entries = bounded.entries;
-    raw_entries.retain(|entry| query.show_hidden_files || !entry.name.starts_with('.'));
+    raw_entries.retain(|entry| filter.offers(entry));
     if let Some(project) = project.filter(|project| !project.uploads) {
         raw_entries = project_file_visibility.visible_entries(
             &project.project_id,
@@ -305,23 +322,79 @@ struct ProjectDirectorySettings {
     uploads: bool,
 }
 
-fn cursor_context(
-    canonical: &std::path::Path,
-    project: Option<&ProjectDirectorySettings>,
+/// The quick-read policy of a terminal session's listing, which refuses a disabled project.
+async fn terminal_session_policy(
+    target: &DirectoryTarget,
+    database: &impl crate::ports::app_db::AppDb,
+) -> Result<Option<ProjectQuickReadPolicy>, ListDirectoryError> {
+    let DirectoryTarget::TerminalSession { session_name, path } = target else {
+        return Ok(None);
+    };
+    let policy = get_terminal_quick_read_policy::execute(
+        GetTerminalQuickReadPolicy {
+            session_name: session_name.clone(),
+        },
+        database,
+    )
+    .await
+    .map_err(|error| ListDirectoryError::Unexpected {
+        path: path.as_path().to_string_lossy().into_owned(),
+        message: error.to_string(),
+    })?;
+    if !policy.allows_directories() {
+        return Err(ListDirectoryError::QuickReadDisabled {
+            session_name: session_name.clone(),
+        });
+    }
+    Ok(Some(policy))
+}
+
+/// Which entries a listing keeps, before a project's ignore rules.
+struct EntryFilter {
     show_hidden_files: bool,
+    /// A terminal session's policy, which keeps subfolders and the files it allows.
+    quick_read: Option<ProjectQuickReadPolicy>,
+}
+
+impl EntryFilter {
+    /// Other entries, such as broken links, never pass a terminal session's policy.
+    fn offers(&self, entry: &FileDirectoryEntry) -> bool {
+        (self.show_hidden_files || !entry.name.starts_with('.'))
+            && self.quick_read.as_ref().is_none_or(|policy| {
+                entry.metadata.as_ref().is_some_and(|metadata| {
+                    metadata.is_dir || (metadata.is_file && policy.allows(Path::new(&entry.name)))
+                })
+            })
+    }
+}
+
+fn cursor_context(
+    canonical: &Path,
+    project: Option<&ProjectDirectorySettings>,
+    filter: &EntryFilter,
 ) -> Result<String, ListDirectoryError> {
-    serde_json::to_string(&(
-        canonical,
-        show_hidden_files,
-        project.map(|project| {
-            (
-                project.project_id.as_ref(),
-                project.configured_root.as_path(),
-                project.mode.as_str(),
-                project.uploads,
-            )
-        }),
-    ))
+    let project = project.map(|project| {
+        (
+            project.project_id.as_ref(),
+            project.configured_root.as_path(),
+            project.mode.as_str(),
+            project.uploads,
+        )
+    });
+    let show_hidden_files = filter.show_hidden_files;
+    // Listings without a quick-read policy keep the context their earlier tokens carry.
+    match &filter.quick_read {
+        None => serde_json::to_string(&(canonical, show_hidden_files, project)),
+        Some(policy) => {
+            let extensions = policy
+                .extensions()
+                .as_slice()
+                .iter()
+                .map(ToString::to_string);
+            let policy = (policy.mode().as_str(), extensions.collect::<Vec<_>>());
+            serde_json::to_string(&(canonical, show_hidden_files, project, policy))
+        }
+    }
     .map_err(|error| ListDirectoryError::Unexpected {
         path: canonical.to_string_lossy().into_owned(),
         message: error.to_string(),
@@ -340,7 +413,9 @@ async fn requested_directory(
                 .ok_or(ListDirectoryError::NoHomeDirectory)?,
             None,
         )),
-        DirectoryTarget::AbsolutePath(path) => Ok((path.into_inner().into(), None)),
+        DirectoryTarget::AbsolutePath(path) | DirectoryTarget::TerminalSession { path, .. } => {
+            Ok((path.into_inner().into(), None))
+        }
         DirectoryTarget::ProjectUploads { project_id, path } => {
             requested_upload_directory(project_id, path, database).await
         }
@@ -482,6 +557,40 @@ mod tests {
         assert!(directory.after < file.after);
         assert!(file.after < DirectoryEntryKey::new(false, "apple"));
         assert!(DirectoryEntryKey::new(false, "apple") < DirectoryEntryKey::new(false, "beta"));
+    }
+
+    #[test]
+    fn continuation_tokens_bind_a_terminal_sessions_quick_read_policy() {
+        use mimux_models::{ProjectQuickReadMode, ViewableFileExtensions};
+
+        let context = |quick_read| {
+            cursor_context(
+                Path::new("/work"),
+                None,
+                &EntryFilter {
+                    show_hidden_files: false,
+                    quick_read,
+                },
+            )
+            .unwrap()
+        };
+        let policy = |mode, extension: &str| {
+            let extensions = ViewableFileExtensions::try_new(vec![extension.to_owned()]).unwrap();
+            Some(ProjectQuickReadPolicy::new(mode, extensions))
+        };
+        let markdown = context(policy(ProjectQuickReadMode::Include, "md"));
+        assert_eq!(context(None), r#"["/work",false,null]"#);
+        assert_eq!(
+            markdown,
+            context(policy(ProjectQuickReadMode::Include, "md"))
+        );
+        for changed in [
+            policy(ProjectQuickReadMode::Include, "rs"),
+            policy(ProjectQuickReadMode::Exclude, "md"),
+            None,
+        ] {
+            assert_ne!(context(changed), markdown);
+        }
     }
 
     #[test]

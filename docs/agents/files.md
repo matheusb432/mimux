@@ -17,6 +17,7 @@ Use this map for browsing, search, previews, and uploads, then follow the releva
 | Read and ordinary-upload constraints | [Read](../../crates/mimux-application/src/files/read_file.rs), [upload](../../crates/mimux-application/src/files/upload_file.rs), and [validated values](../../crates/mimux-models/src/files.rs) |
 | Project destinations and collision handling | [Upload directory](../../crates/mimux-models/src/project/upload_directory.rs), [project upload](../../crates/mimux-application/src/files/upload_project_file.rs), and [storage](../../crates/mimux-infra/src/fs/project_upload.rs) |
 | Uploads into another host's project | [Remote project upload](../../crates/mimux-application/src/files/upload_remote_project_file.rs), [its port](../../crates/mimux-application/src/ports/remote_host_client.rs), and [the SSH forwarder](../../crates/mimux-infra/src/ssh.rs) |
+| Reads and terminal-session listings on another host | [The server's relay](../../crates/mimux-server/src/grpc/host_forward.rs), [its reply contract](../../crates/mimux-wire/src/host_forward.rs), [the SSH forwarder](../../crates/mimux-infra/src/ssh.rs), and [the host's `mimux forward`](../../crates/mimux-cli/src/forward.rs) |
 | Upload selection and confirmation | [Upload flow](../../crates/mimux-browser/src/views/files/upload_file.rs) and [terminal entry point](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_upload.rs) |
 | Native drops and picks | [Drop decisions and feedback](../../crates/mimux-gui/src/window_shell/uploads.rs) and [their uploads](../../crates/mimux-gui/src/desktop/uploads.rs) |
 | Pasted path escaping | [Shell-escaped paths](../../crates/mimux-models/src/terminal/pasted_path.rs), shared by the browser and mimux-gui |
@@ -53,6 +54,10 @@ They create the destination on first upload and number duplicate filenames; open
 An upload naming a configured host runs `mimux project upload <project> - --name=<name> --json` there over SSH with the bytes on its input, so that host's Mimux resolves its own project and destination; it takes no confirmation.
 The forwarder reads the stored path from that JSON report and recognizes a host whose Mimux predates the command by exit status 2 without the `mimux: ` error prefix, so keep the command's arguments, report, and error prefix compatible.
 The browser's uploads, including the terminal's quick upload, stay on this machine.
+
+A read, or a listing of a folder a terminal session shows, that names a configured host runs `mimux forward <method>` there over SSH with the request, its host cleared, on its input; that host's server answers it as it answers its own clients, and the reply carries its response or its status with details, so callers see the host's own errors.
+`mimux forward` refuses requests that name a host, so a relay never chains.
+A session's listing keeps subfolders and only the files its project's [quick-read policy](../../crates/mimux-models/src/project/quick_read.rs) allows, and a project that disables quick-read refuses it, as [terminal paths](terminal.md#activity-and-quick-read) resolve.
 Files dropped on mimux-gui's terminals upload into the session's own machine, as [its guide](../gui.md#uploading-files) describes.
 Uploads under `.mimux` preserve existing `.gitignore` text and ensure its final rule is `*`.
 The project uploads route bypasses Git filtering within that destination.
@@ -122,7 +127,7 @@ Unsupported, oversized, or malformed highlighting falls back to plain text.
 
 ## Native previews
 
-[mimux-gui's reader](../../crates/mimux-gui/src/file_preview.rs) reads a file with `ReadFile` on the window's runtime and applies the shared [preview rules](../../crates/mimux-models/src/file_preview.rs): HTML shows as highlighted source, audio and other content without a text type has no preview, and text past its shown bound shows its beginning.
+[mimux-gui's session files](../../crates/mimux-gui/src/session_files.rs) read a file with `ReadFile` on the session's machine and the window's runtime, and [its previews](../../crates/mimux-gui/src/file_preview.rs) apply the shared [preview rules](../../crates/mimux-models/src/file_preview.rs): HTML shows as highlighted source, audio and other content without a text type has no preview, and text past its shown bound shows its beginning.
 [Markdown runs](../../crates/mimux-gui/src/file_preview/markdown.rs) convert documents within the shared rendering bound into styled text with link targets and anchors, following the browser's raw-HTML and link rules.
 [The preview view](../../crates/mimux-gui/src/file_preview_view.rs) draws them without chrome; it scrolls to anchors itself and reports web and file links to its owner.
 

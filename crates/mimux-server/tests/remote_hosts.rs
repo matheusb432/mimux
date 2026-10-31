@@ -33,8 +33,9 @@ mod support;
 
 /// Lists the sessions in `sessions` beside it, records sessions created or deleted through the
 /// host's Mimux there, stores uploads its Mimux receives in `uploaded` beside it, and echoes
-/// input after reporting an attachment's remote command. Activity scans find no panes and
-/// activity observers fail, so neither counts as an attachment.
+/// input after reporting an attachment's remote command. A forwarded request is kept in
+/// `forwarded-<method>` beside it and answered with `reply-<method>`. Activity scans find no panes
+/// and activity observers fail, so neither counts as an attachment.
 const FAKE_SSH: &str = r#"#!/bin/sh
 state="$(dirname "$0")/sessions"
 for argument in "$@"; do remote="$argument"; done
@@ -44,6 +45,10 @@ case "$remote" in
     [ "$5 $7" = "- --json" ] || exit 64
     cat > "$(dirname "$0")/uploaded"
     printf '{\n  "path": "/srv/%s/.mimux/uploaded/%s",\n  "size_bytes": 0\n}\n' "$4" "${6#--name=}" ;;
+  *"'mimux' 'forward'"*)
+    eval "set -- $remote"
+    cat > "$(dirname "$0")/forwarded-$3"
+    cat "$(dirname "$0")/reply-$3" ;;
   *"'list-sessions'"*)
     if test -f "$state.offline"; then printf 'host unreachable\n' >&2; exit 255; fi
     cat "$state" ;;
@@ -64,6 +69,142 @@ case "$remote" in
   *) printf 'unexpected ssh command: %s\n' "$remote" >&2; exit 64 ;;
 esac
 "#;
+
+/// Answers the fixture's next forwarded `method` request with `reply`.
+fn reply_to_forwarded(
+    fixture: &RemoteFixture,
+    method: &str,
+    reply: Result<Vec<u8>, &tonic::Status>,
+) {
+    let tools = fixture.sessions.parent().unwrap();
+    std::fs::write(
+        tools.join(format!("reply-{method}")),
+        mimux_wire::host_forward::encode_host_forward_reply(reply),
+    )
+    .unwrap();
+}
+
+/// The last `method` request the fixture's host received.
+fn forwarded<Request: prost::Message + Default>(fixture: &RemoteFixture, method: &str) -> Request {
+    let tools = fixture.sessions.parent().unwrap();
+    let encoded = std::fs::read(tools.join(format!("forwarded-{method}"))).unwrap();
+    Request::decode(encoded.as_slice()).unwrap()
+}
+
+#[tokio::test]
+async fn file_requests_for_a_host_reach_its_mimux_without_naming_it() {
+    let fixture = remote_fixture(&[]).await;
+    let file = pb::ReadFileResponse {
+        content_type: "text/markdown".to_owned(),
+        data: b"# Notes".to_vec(),
+        syntax_highlight: None,
+    };
+    reply_to_forwarded(&fixture, "read-file", Ok(file.encode_to_vec()));
+    let mut files = pb::file_service_client::FileServiceClient::new(fixture.channel.clone());
+    let read = files
+        .read_file(pb::ReadFileRequest {
+            path: "/srv/notes.md".to_owned(),
+            host: Some("notebook".to_owned()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(read, file);
+    assert_eq!(
+        forwarded::<pb::ReadFileRequest>(&fixture, "read-file"),
+        pb::ReadFileRequest {
+            path: "/srv/notes.md".to_owned(),
+            host: None,
+        }
+    );
+
+    let detail = pb::ErrorDetail {
+        reason: pb::ErrorReason::QuickReadDisabled.into(),
+        ..pb::ErrorDetail::default()
+    };
+    let refusal = tonic::Status::with_details(
+        tonic::Code::FailedPrecondition,
+        "the session's project disables quick-read",
+        detail.encode_to_vec().into(),
+    );
+    reply_to_forwarded(&fixture, "list-directory", Err(&refusal));
+    let directory = pb::TerminalSessionDirectory {
+        session_name: "alpha".to_owned(),
+        host: Some("notebook".to_owned()),
+        path: "/srv/alpha".to_owned(),
+    };
+    let target = |directory| {
+        Some(pb::list_directory_request::Target::TerminalSession(
+            directory,
+        ))
+    };
+    let refused = files
+        .list_directory(pb::ListDirectoryRequest {
+            target: target(directory.clone()),
+            ..pb::ListDirectoryRequest::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(refused.message(), refusal.message());
+    assert_eq!(refused.details(), refusal.details());
+    assert_eq!(
+        forwarded::<pb::ListDirectoryRequest>(&fixture, "list-directory").target,
+        target(pb::TerminalSessionDirectory {
+            host: None,
+            ..directory
+        })
+    );
+}
+
+#[tokio::test]
+async fn terminal_paths_on_a_host_resolve_through_its_mimux() {
+    let fixture = remote_fixture(&[]).await;
+    let resolved = pb::ResolveTerminalPathResponse {
+        path: Some(pb::TerminalPath {
+            path: "/srv/alpha/notes.md".to_owned(),
+            kind: pb::TerminalPathKind::File.into(),
+            column_start: 0,
+            column_end: 8,
+        }),
+    };
+    reply_to_forwarded(
+        &fixture,
+        "resolve-terminal-path",
+        Ok(resolved.encode_to_vec()),
+    );
+    let mut terminal = TerminalSessionServiceClient::new(fixture.channel.clone());
+    let request = pb::ResolveTerminalPathRequest {
+        session_name: "alpha".to_owned(),
+        host: Some("notebook".to_owned()),
+        row_cells: "notes.md".chars().map(String::from).collect(),
+        column: 2,
+        row: 0,
+    };
+    assert_eq!(
+        terminal
+            .resolve_terminal_path(request.clone())
+            .await
+            .unwrap()
+            .into_inner(),
+        resolved
+    );
+    assert_eq!(
+        forwarded::<pb::ResolveTerminalPathRequest>(&fixture, "resolve-terminal-path"),
+        pb::ResolveTerminalPathRequest {
+            host: None,
+            ..request.clone()
+        }
+    );
+    let unknown = terminal
+        .resolve_terminal_path(pb::ResolveTerminalPathRequest {
+            host: Some("elsewhere".to_owned()),
+            ..request
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code(), tonic::Code::InvalidArgument);
+}
 
 struct RemoteFixture {
     _cwd: tempfile::TempDir,

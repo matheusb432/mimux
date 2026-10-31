@@ -21,6 +21,8 @@ Use `just --list` and `just --list <module>` to discover recipes in the checkout
 ## Rules
 
 - Never edit the [README](./README.md).
+- Run `just pet update` without asking once a verified change to mimux-pet is committed.
+  It reinstalls the pet here and restarts a running Clawd on the new build, redrawing his windows on the live display; this rule permits that.
 
 ### Git guidance
 
@@ -39,6 +41,7 @@ Read the guide for the affected behavior and implementation boundary.
 - [CLI](docs/agents/cli.md): installed commands, service lifecycle, health, and private access.
 - [Backend](docs/agents/backend.md): database lifecycle, stores, diagnostics, and adapters.
 - [Client](docs/agents/client.md): workspace navigation and shared UI contracts.
+- [Desktop pet](docs/agents/pet.md): Clawd's recipes, server link, directories, and their legacy fallbacks.
 - [Verification](docs/agents/verification.md): test selection, runtime checks, and benchmarks.
 - [Planning](docs/agents/planning.md): product specifications and implementation plans.
 

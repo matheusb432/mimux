@@ -9,6 +9,7 @@ import "mimux/v1/profile_terminal_tabs_stream.proto";
 import "mimux/v1/remote_hosts_stream.proto";
 import "mimux/v1/system_settings_stream.proto";
 import "mimux/v1/terminal_stream.proto";
+import "mimux/v1/usage_stream.proto";
 
 // First frame on each stream. Every stream frame is one message preceded by its unsigned 32-bit
 // big-endian encoded byte length.
@@ -24,5 +25,6 @@ message StreamOpen {
     WatchCatalogChangesRequest catalog_changes = 7;
     WatchRemoteHostsRequest remote_hosts = 8;
     WatchAgentsRequest agents = 9;
+    WatchUsageRequest usage = 10;
   }
 }

@@ -1,5 +1,5 @@
 use leptos::{html, prelude::*};
-use leptos_use::{UseTimeoutFnReturn, use_timeout_fn};
+use leptos_use_timeout_fn::{UseTimeoutFnReturn, use_timeout_fn};
 use mimux_models::rgb_color::RgbColor;
 
 use super::{button::ButtonType, loading_ping::LoadingPing};

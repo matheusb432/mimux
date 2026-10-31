@@ -27,6 +27,7 @@ use std::{
     ffi::c_void,
     hash::Hash,
     num::NonZeroU32,
+    ops::Range,
     rc::{Rc, Weak},
     time::{Duration, Instant},
 };
@@ -36,11 +37,12 @@ use gtk4::{gdk, glib, prelude::*};
 use libloading::os::unix::Library;
 use mimux_gui::{
     keybindings::FontSizeChange,
+    path_hover::PointedCell,
     tab_terminal::{FrameSlot, UserInputSender},
     terminal_cells::CursorView,
 };
-use mimux_models::ghostty::config::GhosttyConfig;
-use mimux_terminal_engine::{RenderFrame, SurfaceLayout};
+use mimux_models::{ghostty::config::GhosttyConfig, terminal::TerminalCell};
+use mimux_terminal_engine::{RenderFrame, SurfaceLayout, SurfacePoint};
 use mimux_terminal_renderer::{
     cells::{Preedit, TerminalCells},
     font::ContentScale,
@@ -54,7 +56,7 @@ use crate::{
     surface_layout::{SurfacePixels, surface_layout},
     terminal_config::{MeasureCellError, TerminalConfig},
     terminal_font::TerminalFont,
-    terminal_input::{BindingWindow, ImeCursor, TerminalInput},
+    terminal_input::{BindingWindow, ImeCursor, PathPointer, TerminalInput},
 };
 
 /// The renderer's shaders need OpenGL 4.3, as Ghostty 1.3.1's do.
@@ -152,6 +154,8 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
                         .render(surface_pixels(area), view, input.preedit().as_ref());
                 cursor.set_blinking(blinking);
                 animation.set_animating(state.borrow().shader_animates(view.focused));
+                // A drawn frame may have replaced the path under a resting pointer.
+                input.repoint_paths();
                 rendered.notify_waiters();
                 glib::Propagation::Stop
             }
@@ -239,6 +243,24 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     /// Runs the window actions of keybindings through `window`.
     pub(crate) fn set_binding_window(&self, window: Rc<dyn BindingWindow>) {
         self.input.set_window(window);
+    }
+
+    /// Lets `paths` mark and open paths under the pointer while Ctrl is held; the window tells
+    /// the surface whether Ctrl is held through [`Self::set_control_held`].
+    pub(crate) fn set_path_pointer(&self, paths: Rc<dyn PathPointer>) {
+        self.input.set_path_pointer(paths);
+    }
+
+    pub(crate) fn set_control_held(&self, held: bool) {
+        self.input.set_control_held(held);
+    }
+
+    /// The shown terminal's cells, as the pointer finds them.
+    pub(crate) fn cells(&self) -> SurfaceCells<Id> {
+        SurfaceCells {
+            state: Rc::clone(&self.state),
+            area: self.area.downgrade(),
+        }
     }
 
     /// Runs the window actions a key binds while another widget has the keyboard; see
@@ -418,6 +440,74 @@ impl<Id> SurfaceState<Id> {
             width: f64::from(width),
             height: f64::from(height),
         })
+    }
+}
+
+/// The shown terminal's cells under surface points, and where they draw.
+pub(crate) struct SurfaceCells<Id> {
+    state: Rc<RefCell<SurfaceState<Id>>>,
+    area: glib::WeakRef<gtk4::GLArea>,
+}
+
+impl<Id> SurfaceCells<Id> {
+    /// The cell drawn at `point`, in physical pixels, with its row; `None` over the padding or
+    /// without a shown terminal.
+    pub(crate) fn pointed_cell(&self, point: SurfacePoint) -> Option<PointedCell> {
+        let layout = self.layout()?;
+        let index = |position: f32, padding: u32, size: u32| {
+            let offset = f64::from(position) - f64::from(padding);
+            if offset < 0.0 {
+                return None;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the offset is non-negative and the frame bounds the index"
+            )]
+            let index = (offset / f64::from(size)).floor().min(f64::from(u16::MAX)) as u16;
+            Some(index)
+        };
+        let cell = TerminalCell {
+            column: index(point.x, layout.padding.left, layout.cell.width())?,
+            row: index(point.y, layout.padding.top, layout.cell.height())?,
+        };
+        let state = self.state.borrow();
+        state
+            .shown
+            .as_ref()?
+            .slot
+            .with_frame(|frame| PointedCell::from_frame(frame, cell))
+    }
+
+    /// Where `columns` of `row` draw, in the area's logical pixels.
+    pub(crate) fn bounds(&self, row: u16, columns: Range<u16>) -> Option<gdk::Rectangle> {
+        let layout = self.layout()?;
+        let scale = self.area.upgrade()?.scale_factor().max(1);
+        let logical = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX) / scale;
+        let (width, height) = (layout.cell.width(), layout.cell.height());
+        let start = u32::from(columns.start)
+            .saturating_mul(width)
+            .saturating_add(layout.padding.left);
+        let top = u32::from(row)
+            .saturating_mul(height)
+            .saturating_add(layout.padding.top);
+        let length = u32::from(columns.end.saturating_sub(columns.start)).saturating_mul(width);
+        Some(gdk::Rectangle::new(
+            logical(start),
+            logical(top),
+            logical(length),
+            logical(height),
+        ))
+    }
+
+    fn layout(&self) -> Option<SurfaceLayout> {
+        let pixels = surface_pixels(&self.area.upgrade()?)?;
+        let state = self.state.borrow();
+        let font = state.font.as_ref()?;
+        Some(surface_layout(
+            pixels,
+            state.config.surface_metrics(font.cell(), font.scale()),
+        ))
     }
 }
 

@@ -31,6 +31,16 @@ Emit structured `tracing` events with named fields.
 Keep routine tmux pane scans and quick-read directory lookups at debug and their process failures at warn.
 Logging directory lookups at info can feed back into quick-read when a terminal follows the server log.
 
+## Claude and Codex usage
+
+[The usage monitor](../../crates/mimux-server/src/claude_usage.rs) keeps each Claude and Codex account's plan usage in [its ledger](../../crates/mimux-models/src/claude_usage/ledger.rs) and streams it as `WatchUsage`; [the MUX-0320 specification](../planning/specs/MUX-0320-pet-on-mimux.md#usage) owns its sources, accounts, and policy.
+Status lines report usage through `ReportClaudeUsage` from any session on the machine.
+The fetcher runs one worker per account [`usage.accounts`](../../crates/mimux-infra/src/claude_usage/accounts.rs) lists, and none without a list, because it reads OAuth tokens and calls an unofficial endpoint.
+[The refresh operation](../../crates/mimux-application/src/claude_usage/refresh_claude_usage.rs) owns refresh, backoff, and credential waits; the ledger owns staleness, and the monitor republishes when a sample or failure turns out of date or a window resets.
+[The adapter](../../crates/mimux-infra/src/claude_usage.rs) reads each stored login without writing it and never sends an expired token; once a token has expired or been refused, it runs the account's own `claude` with hooks disabled and the OAuth and API key variables removed.
+A Codex account, which `harness = "codex"` lists, reads through [its own `codex app-server`](../../crates/mimux-infra/src/claude_usage/codex_app_server.rs) with `CODEX_HOME` set to the account's home and the API key variables removed; it places each rate-limit window by its length, since a plan with only a weekly limit reports it first.
+Hermetic mode uses [the null adapter](../../crates/mimux-infra/src/hermetic.rs).
+
 ## Database lifecycle
 
 [The migration catalog](../../crates/mimux-migrator/migrations) owns the gapless version sequence and schema changes.

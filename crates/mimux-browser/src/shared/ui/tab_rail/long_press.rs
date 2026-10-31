@@ -5,7 +5,9 @@ use leptos::{
     leptos_dom::helpers::{TimeoutHandle, set_timeout_with_handle},
     prelude::*,
 };
-use leptos_use::{UseEventListenerOptions, use_event_listener, use_event_listener_with_options};
+use leptos_use_event_listener::{
+    UseEventListenerOptions, use_event_listener, use_event_listener_with_options,
+};
 
 pub(super) fn install(trigger: NodeRef<html::Button>, action: Option<Callback<()>>) {
     let Some(action) = action else {

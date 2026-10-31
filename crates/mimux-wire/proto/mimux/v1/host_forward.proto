@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// What `mimux forward` prints after relaying one request to its own server for another machine's
+// server: the response's encoding, or the status the request failed with.
+message HostForwardReply {
+  oneof reply {
+    bytes response = 1;
+    HostForwardStatus status = 2;
+  }
+}
+
+message HostForwardStatus {
+  int32 code = 1;
+  string message = 2;
+  // The status details as gRPC carries them, an encoded `google.rpc.Status`.
+  bytes details = 3;
+}

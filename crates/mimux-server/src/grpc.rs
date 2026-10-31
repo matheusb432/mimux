@@ -20,6 +20,7 @@ use mimux_wire::{
         system_settings_service_server::SystemSettingsServiceServer,
         terminal_action_service_server::TerminalActionServiceServer,
         terminal_session_service_server::TerminalSessionServiceServer,
+        usage_service_server::UsageServiceServer,
     },
 };
 use prost::Message as _;
@@ -32,6 +33,7 @@ use crate::state::AppState;
 mod agents;
 pub(crate) mod connections;
 mod files;
+mod host_forward;
 pub(crate) mod profile_terminal_tabs;
 mod profiles;
 mod projects;
@@ -39,6 +41,7 @@ mod push_notifications;
 pub(crate) mod system_settings;
 mod terminal_actions;
 mod terminal_sessions;
+mod usage;
 
 use agents::AgentApi;
 use files::FileApi;
@@ -49,6 +52,7 @@ use push_notifications::PushNotificationApi;
 use system_settings::SystemSettingsApi;
 use terminal_actions::TerminalActionApi;
 use terminal_sessions::TerminalSessionApi;
+use usage::UsageApi;
 
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
@@ -91,6 +95,9 @@ impl GrpcApi {
             SystemSettingsServiceServer::new(SystemSettingsApi::new(state.clone()))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let usage_server = UsageServiceServer::new(UsageApi::new(state.clone()))
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let terminal_session_server =
             TerminalSessionServiceServer::new(TerminalSessionApi::new(state))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -124,6 +131,7 @@ impl GrpcApi {
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(push_notification_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(system_settings_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(terminal_session_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(usage_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(health_server))
                 .add_service(reflection_server)
                 .into_axum_router()
@@ -215,6 +223,9 @@ impl GrpcHealth {
             .set_not_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
             .await;
         self.reporter
+            .set_not_serving::<UsageServiceServer<UsageApi>>()
+            .await;
+        self.reporter
             .set_service_status("", tonic_health::ServingStatus::NotServing)
             .await;
     }
@@ -245,6 +256,7 @@ async fn report_serving(reporter: &HealthReporter) {
     reporter
         .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
         .await;
+    reporter.set_serving::<UsageServiceServer<UsageApi>>().await;
 }
 
 pub(super) fn error_detail(reason: ErrorReason) -> ErrorDetail {

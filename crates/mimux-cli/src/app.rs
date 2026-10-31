@@ -84,6 +84,10 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             let configuration = UserConfig::load()?;
             crate::file::run(configured_port(cli.port, &configuration)?, arguments).await
         }
+        Command::Forward(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::forward::run(configured_port(cli.port, &configuration)?, arguments).await
+        }
         Command::Data(arguments) => crate::data::dispatch(arguments.command),
         Command::Setup => {
             let mut configuration = UserConfig::load()?;

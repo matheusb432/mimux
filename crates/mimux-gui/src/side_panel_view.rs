@@ -1,10 +1,11 @@
-//! The right-side panel slot beside the terminal stage: one divider whose width every panel
-//! shares, and at most one panel showing, as the shell's [`SidePanelSlot`] decides. With no
-//! panel the slot hides and the terminal takes its width.
+//! A side panel slot beside its content: the Agents sidebar at the window's start, beside the
+//! header, tab row, and terminal, or the slot at its end beside the terminal stage. Each has one
+//! divider whose width every panel in it shares, and at most one panel showing, as the shell's
+//! [`SidePanelSlot`] decides. With no panel the slot hides and its content takes its width.
 //!
 //! The slot's width changes once as it opens and once as it closes, never during [motion], since
 //! each change resizes the terminal and its multiplexer window: a panel opening the empty slot
-//! slides in from the right as it fades in, the last one closing slides back out before the slot
+//! slides in from its edge as it fades in, the last one closing slides back out before the slot
 //! collapses, and a panel replacing another crossfades with it in place.
 //!
 //! A panel joins the slot with [`SidePanelView::add`]; the window then shows it by opening its
@@ -19,7 +20,7 @@ use std::{
 };
 
 use gtk4::prelude::*;
-use mimux_gui::window_shell::side_panel::SidePanel;
+use mimux_gui::window_shell::side_panel::{SidePanel, SidePanelSide};
 
 use crate::motion::Motion;
 
@@ -49,6 +50,7 @@ pub(crate) struct SlotChange {
 }
 
 pub(crate) struct SidePanelView {
+    side: SidePanelSide,
     panes: gtk4::Paned,
     /// Stacks the panels, so one closing fades over the one replacing it.
     column: gtk4::Overlay,
@@ -88,25 +90,29 @@ impl SlotEntry {
 }
 
 impl SidePanelView {
-    /// The slot beside `stage`, which keeps at least `terminal_width_min_px`.
+    /// The slot on `side` of `content`, which keeps its own minimum width.
     pub(crate) fn new(
-        stage: &impl IsA<gtk4::Widget>,
-        terminal_width_min_px: i32,
+        content: &impl IsA<gtk4::Widget>,
+        side: SidePanelSide,
         window_width_default_px: i32,
     ) -> Self {
-        stage.set_width_request(terminal_width_min_px);
         let column = gtk4::Overlay::builder().visible(false).build();
+        let (start, end) = match side {
+            SidePanelSide::Start => (column.upcast_ref::<gtk4::Widget>(), content.upcast_ref()),
+            SidePanelSide::End => (content.upcast_ref(), column.upcast_ref::<gtk4::Widget>()),
+        };
         let panes = gtk4::Paned::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .start_child(stage)
-            .end_child(&column)
-            .resize_start_child(true)
-            .resize_end_child(false)
+            .start_child(start)
+            .end_child(end)
+            .resize_start_child(side == SidePanelSide::End)
+            .resize_end_child(side == SidePanelSide::Start)
             .shrink_start_child(false)
             .shrink_end_child(false)
             .wide_handle(true)
             .build();
         Self {
+            side,
             panes,
             column,
             panels: RefCell::default(),
@@ -138,7 +144,7 @@ impl SidePanelView {
         widget.set_vexpand(true);
         self.column.add_overlay(&widget);
         self.column.set_measure_overlay(&widget, true);
-        let motion = Motion::sliding(&widget);
+        let motion = Motion::sliding(&widget, self.side);
         let closing: Rc<Cell<bool>> = Rc::default();
         // A closed panel hears so once hidden, and the slot collapses once the last panel finished
         // closing, unless one opened meanwhile.
@@ -191,11 +197,17 @@ impl SidePanelView {
             }
         }
         if panel.is_some() && !self.panes.is_position_set() {
-            let width = match self.panes.width() {
-                0 => self.window_width_default_px,
-                width => width,
+            let position = match self.side {
+                SidePanelSide::Start => SLOT_WIDTH_DEFAULT_PX,
+                SidePanelSide::End => {
+                    let width = match self.panes.width() {
+                        0 => self.window_width_default_px,
+                        width => width,
+                    };
+                    width - SLOT_WIDTH_DEFAULT_PX
+                }
             };
-            self.panes.set_position(width - SLOT_WIDTH_DEFAULT_PX);
+            self.panes.set_position(position);
         }
         if let Some(content) = opened {
             content.opened();

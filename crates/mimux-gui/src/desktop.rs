@@ -279,6 +279,7 @@ impl DesktopTask {
                 subscription: None,
                 activity: activity_interest,
                 agents: false,
+                usage: false,
             },
             updates_sender,
         ));
@@ -559,6 +560,10 @@ impl DesktopTask {
                 renderer.notify(ShellCommand::Agents(snapshot)).await;
                 Ok(())
             }
+            ServerUpdate::Usage(snapshot) => {
+                renderer.notify(ShellCommand::Usage(snapshot)).await;
+                Ok(())
+            }
         }
     }
 
@@ -762,6 +767,7 @@ fn follow(
         subscription: Some(subscription),
         activity,
         agents: true,
+        usage: true,
     };
     tokio::spawn(follow_server_updates(access.clone(), interests, updates))
 }

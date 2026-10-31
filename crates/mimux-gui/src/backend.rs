@@ -9,11 +9,11 @@ use mimux_gui::{
     desktop::{
         DesktopOptions, DesktopTask, appearance::AppearanceEditor, requests::DesktopRequests,
     },
-    file_preview::FilePreviewReader,
     port_directory,
     quake::{QuakeOptions, QuakeTask},
     server_access::ServerAccess,
     server_link::ServerLink,
+    session_files::SessionFiles,
     session_window_state::SessionWindowStateFile,
     tab_terminal::{
         InputSettings, ProgramCommand, ProgramTerminalOptions, StartTabTerminalError, TabTerminal,
@@ -62,7 +62,7 @@ enum Controller {
 pub(crate) struct StartedDesktop {
     controller: Controller,
     connector: TerminalStreamConnector,
-    file_reader: FilePreviewReader,
+    files: SessionFiles,
     terminal: TerminalConfigLoad,
     config_source: ConfigSource,
     server_link: ServerLink,
@@ -108,7 +108,7 @@ pub(crate) struct WindowLink {
     /// Where the session window remembers whether its Agents panel is open; absent for the quake.
     pub(crate) window_state: Option<SessionWindowStateFile>,
     pub(crate) appearance: AppearanceLink,
-    pub(crate) file_reader: FilePreviewReader,
+    pub(crate) files: SessionFiles,
 }
 
 impl Backend {
@@ -211,7 +211,7 @@ impl Backend {
             .context("measuring the terminal font")?;
         Ok(StartedDesktop {
             controller,
-            file_reader: FilePreviewReader::new(client.clone(), self.runtime.handle().clone()),
+            files: SessionFiles::new(client.clone(), self.runtime.handle().clone()),
             connector: access.terminal_connector(client),
             terminal,
             config_source,
@@ -273,7 +273,7 @@ impl Backend {
             terminal: started.terminal.config,
             server_link: started.server_link,
             window_state: started.window_state,
-            file_reader: started.file_reader,
+            files: started.files,
             appearance: AppearanceLink {
                 editor: started.appearance,
                 configuration: started.configuration,

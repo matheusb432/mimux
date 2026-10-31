@@ -16,6 +16,7 @@ use toml_edit::DocumentMut;
 use crate::MimuxClient;
 
 pub mod shader_catalog;
+pub mod usage_display;
 
 #[derive(Debug, Error)]
 pub enum LocalServerError {

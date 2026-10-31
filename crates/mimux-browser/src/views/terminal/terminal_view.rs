@@ -5,13 +5,14 @@ use mimux_client::MimuxClient;
 use mimux_i18n::{
     create_project_terminal_session_confirmation, terminal_rejection_message, use_i18n,
 };
-use mimux_models::{HostSession, ProfileId, Project, find_project_session_owner};
+use mimux_models::{HostSession, Project, find_project_session_owner};
 use mimux_wire::terminal::TerminalRejection;
 
 use super::{
     api::create_project_terminal_sessions,
     available_terminal_sessions::AvailableTerminalSessionsContext,
-    profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
+    close_session_tab::use_close_session_tab,
+    profile_terminal_tabs::ProfileTerminalTabsContext,
     terminal_rail_gesture::TerminalRailGesture,
     terminal_session_renderer_host::TerminalSessionRendererHost,
     terminal_session_state::TerminalSessionState,
@@ -287,41 +288,17 @@ fn MissingSessionCloseAction(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let terminal = expect_context::<TerminalSessionsContext>();
-    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-    let grpc_client = expect_context::<MimuxClient>();
     let app_navigation = use_app_navigation();
-    let toasts = expect_context::<ToastContext>();
+    let close_session_tab = use_close_session_tab();
     let close = Callback::new(move |()| {
         if busy.get_untracked() {
             return;
         }
-        let (profile_id, generation) = terminal
-            .sessions
-            .with_untracked(|sessions| terminal_ownership(sessions, &session_name));
-        let profile_id = profile_id.or_else(|| {
-            profile_tabs
-                .tabs_untracked()
-                .filter(|tabs| tabs.project_id_for_session(&session_name).is_some())
-                .map(|tabs| tabs.profile_id())
-        });
-        let project_replacement = profile_tabs
-            .replacement_after_close(&session_name, std::slice::from_ref(&session_name));
-        let request = CloseTerminalSessionRequest {
-            grpc_client: grpc_client.clone(),
-            profile_id,
-            generation,
-            name: session_name.clone(),
-            project_replacement,
-            terminal_sessions: terminal.sessions,
-            active_terminal: terminal.active_terminal,
-            app_navigation,
-            toasts,
-            locale: i18n.get_locale_untracked(),
-        };
+        let closing = close_session_tab.close(session_name.clone());
         let closed_name = session_name.clone();
         busy.set(true);
         spawn_local(async move {
-            let closed = close_terminal_session(request).await;
+            let closed = closing.await;
             busy.try_set(false);
             if closed && dialog_state.session_name().as_ref() == Some(&closed_name) {
                 dialog_state.dismiss();
@@ -716,74 +693,10 @@ struct TerminalConnectionControlsBindings {
     close: Callback<()>,
 }
 
-struct CloseTerminalSessionRequest {
-    grpc_client: MimuxClient,
-    profile_id: Option<ProfileId>,
-    generation: Option<SessionGeneration>,
-    name: HostSession,
-    project_replacement: Option<HostSession>,
-    terminal_sessions: RwSignal<TerminalSessions>,
-    active_terminal: RwSignal<Option<HostSession>>,
-    app_navigation: crate::app::application_navigation::AppNavigation,
-    toasts: ToastContext,
-    locale: mimux_i18n::Locale,
-}
-
-fn terminal_ownership(
-    sessions: &TerminalSessions,
-    active: &HostSession,
-) -> (Option<ProfileId>, Option<SessionGeneration>) {
-    sessions.find(active).map_or((None, None), |session| {
-        (session.profile_id, Some(session.generation))
-    })
-}
-
-async fn close_terminal_session(request: CloseTerminalSessionRequest) -> bool {
-    let persisted = persist_closed_terminals(
-        &request.grpc_client,
-        request.profile_id,
-        std::slice::from_ref(&request.name),
-    )
-    .await;
-    if let Err(error) = persisted {
-        log_error("saving closed profile terminal tab failed", error);
-        request.toasts.error(terminal_rejection_message(
-            request.locale,
-            &TerminalRejection::SessionInspectionFailed,
-        ));
-        return false;
-    }
-    let ownership_changed = request.terminal_sessions.with_untracked(|sessions| {
-        sessions.find(&request.name).is_some_and(|session| {
-            session.profile_id != request.profile_id
-                || Some(session.generation) != request.generation
-        })
-    });
-    if ownership_changed {
-        return false;
-    }
-    let next = request
-        .terminal_sessions
-        .try_update(|sessions| sessions.close_sessions(std::slice::from_ref(&request.name)))
-        .flatten();
-    if request.active_terminal.get_untracked().as_ref() != Some(&request.name) {
-        return true;
-    }
-    match request.project_replacement.or(next) {
-        Some(name) => request.app_navigation.terminal.terminal(name),
-        None => request.app_navigation.terminal.picker(),
-    }
-    true
-}
-
 fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
-    let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
-    let app_navigation = use_app_navigation();
-    let grpc_client = expect_context::<MimuxClient>();
-    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-    let toasts = expect_context::<ToastContext>();
+    let close_session_tab = use_close_session_tab();
     let presentation = Memo::new(move |_| {
         let active = terminal_sessions_ctx.active_terminal.get();
         terminal_sessions.with(|sessions| {
@@ -795,30 +708,12 @@ fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
             .with_active_capabilities_untracked(|capabilities| (capabilities.retry)());
     });
     let close = Callback::new(move |()| {
-        let Some(active) = terminal_sessions_ctx.active_terminal.get_untracked() else {
-            return;
-        };
-        let (profile_id, generation) =
-            terminal_sessions.with_untracked(|sessions| terminal_ownership(sessions, &active));
-        let project_replacement =
-            profile_tabs.replacement_after_close(&active, std::slice::from_ref(&active));
-        let grpc_client = grpc_client.clone();
-        let locale = i18n.get_locale_untracked();
-        let request = CloseTerminalSessionRequest {
-            grpc_client,
-            profile_id,
-            generation,
-            name: active,
-            project_replacement,
-            terminal_sessions,
-            active_terminal: terminal_sessions_ctx.active_terminal,
-            app_navigation,
-            toasts,
-            locale,
-        };
-        spawn_local(async move {
-            close_terminal_session(request).await;
-        });
+        if let Some(active) = terminal_sessions_ctx.active_terminal.get_untracked() {
+            let closing = close_session_tab.close(active);
+            spawn_local(async move {
+                closing.await;
+            });
+        }
     });
 
     TerminalConnectionControlsBindings {

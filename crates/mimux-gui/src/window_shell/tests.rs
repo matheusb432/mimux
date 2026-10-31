@@ -387,7 +387,10 @@ fn a_window_keeping_its_own_sessions_offers_the_appearance_panel_but_no_settings
     window
         .shell
         .apply_palette_effect(Some(PaletteEffect::ToggleAppearance));
-    assert_eq!(window.shell.side_panel(), Some(SidePanel::Appearance));
+    assert_eq!(
+        window.shell.side_panel(SidePanelSide::End),
+        Some(SidePanel::Appearance)
+    );
     assert_eq!(
         window.shell.palette_context().appearance,
         AppearanceOffer::Open
@@ -411,12 +414,12 @@ fn the_palettes_settings_row_opens_the_settings_tab_and_then_switches_to_it() {
         .apply_palette_effect(Some(PaletteEffect::OpenSettings));
     assert!(!window.shell.palette_shown());
     assert_eq!(window.row(), ["alpha", "*Settings"]);
-    assert_eq!(window.shell.side_panel(), None);
+    assert_eq!(window.shell.side_panel(SidePanelSide::End), None);
     assert_eq!(window.shell.palette_context().settings, SettingsOffer::Open);
 }
 
 #[test]
-fn the_palettes_appearance_row_shows_the_panel_in_place_of_agents_and_hides_itself() {
+fn the_palettes_appearance_row_shows_the_panel_beside_agents_and_hides_itself() {
     let mut window = window(None, WindowSessions::ProfileTabs);
     window.update(&[], &["alpha"], &["alpha"]);
     assert!(window.shell.open_side_panel(SidePanel::Agents));
@@ -427,11 +430,13 @@ fn the_palettes_appearance_row_shows_the_panel_in_place_of_agents_and_hides_itse
     window
         .shell
         .apply_palette_effect(Some(PaletteEffect::ToggleAppearance));
-    assert_eq!(window.shell.side_panel(), Some(SidePanel::Appearance));
+    assert_eq!(
+        window.shell.side_panel(SidePanelSide::End),
+        Some(SidePanel::Appearance)
+    );
+    assert!(window.shell.shows_side_panel(SidePanel::Agents));
     assert!(!window.shell.palette_shown());
     assert_eq!(window.row(), ["*alpha"]);
-    assert!(window.shell.open_side_panel(SidePanel::RecentFiles));
-    assert_eq!(window.shell.side_panel(), Some(SidePanel::RecentFiles));
     assert!(window.shell.open_side_panel(SidePanel::Appearance));
     assert_eq!(
         window.shell.palette_context().appearance,
@@ -441,7 +446,7 @@ fn the_palettes_appearance_row_shows_the_panel_in_place_of_agents_and_hides_itse
     window
         .shell
         .apply_palette_effect(Some(PaletteEffect::ToggleAppearance));
-    assert_eq!(window.shell.side_panel(), None);
+    assert_eq!(window.shell.side_panel(SidePanelSide::End), None);
     assert_eq!(
         window.shell.palette_context().appearance,
         AppearanceOffer::Closed
@@ -452,15 +457,19 @@ fn the_palettes_appearance_row_shows_the_panel_in_place_of_agents_and_hides_itse
 fn a_window_keeping_its_own_sessions_offers_only_the_appearance_panel() {
     let mut window = window(None, WindowSessions::Own);
     assert!(!window.shell.toggle_side_panel(SidePanel::Agents));
-    assert!(!window.shell.toggle_side_panel(SidePanel::RecentFiles));
-    assert_eq!(window.shell.side_panel(), None);
+    assert_eq!(window.shell.side_panel(SidePanelSide::End), None);
     assert!(window.shell.toggle_side_panel(SidePanel::Appearance));
-    assert_eq!(window.shell.side_panel(), Some(SidePanel::Appearance));
+    assert_eq!(
+        window.shell.side_panel(SidePanelSide::End),
+        Some(SidePanel::Appearance)
+    );
     assert!(!window.shell.open_side_panel(SidePanel::Agents));
-    assert!(!window.shell.open_side_panel(SidePanel::RecentFiles));
-    assert_eq!(window.shell.side_panel(), Some(SidePanel::Appearance));
-    window.shell.close_side_panel();
-    assert_eq!(window.shell.side_panel(), None);
+    assert_eq!(
+        window.shell.side_panel(SidePanelSide::End),
+        Some(SidePanel::Appearance)
+    );
+    window.shell.close_side_panel(SidePanel::Appearance);
+    assert_eq!(window.shell.side_panel(SidePanelSide::End), None);
 }
 
 #[test]
@@ -469,7 +478,8 @@ fn a_closing_window_opens_no_panel() {
     window.shell.teardown();
     assert!(!window.shell.toggle_side_panel(SidePanel::Appearance));
     assert!(!window.shell.open_side_panel(SidePanel::Agents));
-    assert_eq!(window.shell.side_panel(), None);
+    assert_eq!(window.shell.side_panel(SidePanelSide::End), None);
+    assert_eq!(window.shell.side_panel(SidePanelSide::Start), None);
 }
 
 #[test]

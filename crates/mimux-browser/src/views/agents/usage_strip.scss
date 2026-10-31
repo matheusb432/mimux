@@ -1,0 +1,165 @@
+@use "../../shared/styles/mixins" as ui;
+
+// Claude and Codex usage pinned to the screen's foot, after the MUX-0325 One strip of chips pick.
+@mixin usage-strip-components {
+  .usage-strip {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: ui.space(3);
+    border-top: 1px solid var(--line);
+    background-color: var(--bg);
+    padding: ui.space(2) ui.space(3) calc(#{ui.space(2)} + var(--spacing-visible-safe-area-bottom));
+
+    @media (width >= 64rem) {
+      padding-inline: ui.space(8);
+    }
+  }
+
+  .usage-chips {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    cursor: pointer;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ui.space(1.5);
+    border: 0;
+    background-color: transparent;
+    padding: 0;
+    text-align: left;
+    color: var(--text);
+
+    & > svg:last-child {
+      margin-left: auto;
+      color: var(--faint);
+
+      @include ui.motion {
+        @include ui.transition(rotate);
+      }
+    }
+
+    &[aria-expanded="true"] > svg:last-child {
+      rotate: 180deg;
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+  }
+
+  .usage-chip {
+    display: inline-flex;
+    height: ui.space(7.5);
+    align-items: center;
+    gap: ui.space(1.5);
+    border-radius: ui.$round-radius;
+    background-color: var(--surface);
+    padding-inline: ui.space(2.5);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-semibold);
+
+    .usage-meter {
+      width: ui.space(5);
+    }
+  }
+
+  .usage-percent {
+    font-weight: var(--font-weight-bold);
+    font-variant-numeric: tabular-nums;
+
+    &[data-high="true"] {
+      color: var(--warning);
+    }
+  }
+
+  .usage-meter {
+    display: block;
+    height: ui.space(1.25);
+    flex: none;
+    overflow: hidden;
+    border-radius: ui.$round-radius;
+    @include ui.alpha(background-color, var(--text), 10%);
+
+    & > span {
+      display: block;
+      height: 100%;
+      border-radius: ui.$round-radius;
+      @include ui.alpha(background-color, var(--text), 62%);
+    }
+
+    &[data-high="true"] > span {
+      background-color: var(--warning);
+    }
+
+    &[data-full="true"] > span {
+      background-color: var(--danger);
+    }
+  }
+
+  .usage-problem {
+    height: ui.space(1.75);
+    width: ui.space(1.75);
+    flex: none;
+    border-radius: ui.$round-radius;
+    background-color: var(--warning);
+  }
+
+  .usage-rows {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    column-gap: ui.space(3.5);
+    row-gap: ui.space(2.5);
+    border-radius: var(--radius-lg);
+    background-color: var(--surface);
+    padding: ui.space(3) ui.space(3.5);
+  }
+
+  .usage-heading,
+  .usage-faint {
+    @include ui.type(caption);
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .usage-name {
+    display: inline-flex;
+    align-items: center;
+    gap: ui.space(1.5);
+    align-self: start;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .usage-cell {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(0.75);
+  }
+
+  .usage-cell-top {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+    @include ui.type(caption);
+
+    .usage-meter {
+      flex: 1;
+    }
+  }
+
+  .usage-reason {
+    display: flex;
+    grid-column: 2 / span 2;
+    align-items: center;
+    gap: ui.space(1.5);
+    @include ui.type(caption);
+    color: var(--dim);
+  }
+}

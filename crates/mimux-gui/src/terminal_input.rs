@@ -83,6 +83,17 @@ pub(crate) fn perform_toplevel_action(
     true
 }
 
+/// Marks and opens paths under the pointer while Ctrl is held, as the session window's main
+/// window does; positions are in physical pixels.
+pub(crate) trait PathPointer {
+    /// The pointer rests at `position` with Ctrl held, or `None` once Ctrl is released or the
+    /// pointer left.
+    fn hover(&self, position: Option<SurfacePoint>);
+    /// Ctrl+clicked at `position`; returns whether a path opened, which keeps the click, and its
+    /// release, from the terminal.
+    fn click(&self, position: SurfacePoint) -> bool;
+}
+
 /// Where an input method popup goes: the cursor cell, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ImeCursor {
@@ -118,8 +129,12 @@ pub(crate) struct TerminalInput {
     preedit: RefCell<Option<Preedit>>,
     pointer: Cell<Option<SurfacePoint>>,
     precision_scroll: Cell<bool>,
-    /// The press that focused the surface does not reach the terminal, nor does its release.
+    /// The press that focused the surface or opened a path does not reach the terminal, nor
+    /// does its release.
     suppress_left_release: Cell<bool>,
+    paths: RefCell<Option<Rc<dyn PathPointer>>>,
+    /// Whether Ctrl was held at the last pointer motion or Ctrl key the window saw.
+    control: Cell<bool>,
 }
 
 impl TerminalInput {
@@ -146,6 +161,8 @@ impl TerminalInput {
             pointer: Cell::new(None),
             precision_scroll: Cell::new(false),
             suppress_left_release: Cell::new(false),
+            paths: RefCell::new(None),
+            control: Cell::new(false),
         });
         input.connect_input_method(area);
         input.connect_keys(area);
@@ -156,6 +173,33 @@ impl TerminalInput {
     /// Runs window actions through `window` from now on.
     pub(crate) fn set_window(&self, window: Rc<dyn BindingWindow>) {
         self.window.replace(Some(window));
+    }
+
+    /// Lets `paths` mark paths under the pointer while Ctrl is held and take Ctrl+clicks on them.
+    pub(crate) fn set_path_pointer(&self, paths: Rc<dyn PathPointer>) {
+        self.paths.replace(Some(paths));
+    }
+
+    /// Follows Ctrl as the window sees it, whichever widget holds the keyboard.
+    pub(crate) fn set_control_held(&self, held: bool) {
+        self.hover_paths(held);
+    }
+
+    /// Looks again under a resting pointer while Ctrl is held, as after the terminal's output
+    /// changed beneath it.
+    pub(crate) fn repoint_paths(&self) {
+        if self.control.get() {
+            self.hover_paths(true);
+        }
+    }
+
+    /// Tells the path pointer where the pointer rests while `control` is held.
+    fn hover_paths(&self, control: bool) {
+        self.control.set(control);
+        let paths = self.paths.borrow().clone();
+        if let Some(paths) = paths {
+            paths.hover(self.pointer.get().filter(|_| control));
+        }
     }
 
     /// Matches keys against `keybindings` from now on, dropping any key sequence in progress and
@@ -197,6 +241,9 @@ impl TerminalInput {
     pub(crate) fn set_focused(&self, focused: bool) {
         if self.focused.replace(focused) == focused {
             return;
+        }
+        if !focused {
+            self.hover_paths(false);
         }
         self.send(UserInput::Focus(if focused {
             FocusChange::Gained
@@ -560,6 +607,16 @@ impl TerminalInput {
             return;
         }
         let button = mouse_button(gesture.current_button());
+        if pressed
+            && button == Some(MouseButton::Left)
+            && gesture
+                .current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK)
+            && self.open_path(physical_point(&area, x, y))
+        {
+            self.suppress_left_release.set(true);
+            return;
+        }
         if pressed {
             let had_focus = area.has_focus();
             if !had_focus {
@@ -590,6 +647,11 @@ impl TerminalInput {
         }));
     }
 
+    fn open_path(&self, position: SurfacePoint) -> bool {
+        let paths = self.paths.borrow().clone();
+        paths.is_some_and(|paths| paths.click(position))
+    }
+
     /// Reports motion that moved at least a pixel: GTK also reports motion when the surface
     /// resizes under the pointer or the window title changes.
     fn motion(&self, controller: &gtk4::EventControllerMotion, x: f64, y: f64) {
@@ -604,15 +666,19 @@ impl TerminalInput {
             return;
         }
         self.pointer.set(Some(position));
+        let state = controller.current_event_state();
+        self.hover_paths(state.contains(gdk::ModifierType::CONTROL_MASK));
         self.send(UserInput::Pointer(PointerInput {
             action: PointerAction::Motion,
-            modifiers: keys::modifiers(controller.current_event_state()),
+            modifiers: keys::modifiers(state),
             position: Some(position),
             time: Instant::now(),
         }));
     }
 
     fn leave(&self, controller: &gtk4::EventControllerMotion) {
+        self.pointer.set(None);
+        self.hover_paths(false);
         self.send(UserInput::Pointer(PointerInput {
             action: PointerAction::Motion,
             modifiers: keys::modifiers(controller.current_event_state()),

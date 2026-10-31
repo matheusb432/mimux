@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use leptos_use::use_timeout_fn;
+use leptos_use_timeout_fn::use_timeout_fn;
 use mimux_models::rgb_color::RgbColor;
 
 use super::state::{ActionConfiguration, ActionIcon};

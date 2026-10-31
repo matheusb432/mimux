@@ -49,12 +49,41 @@
   opacity: 0.55;
 }
 
-.attention-dot {
-  min-width: 8px;
-  min-height: 8px;
-  border-radius: 50%;
-  background-color: #ffb547;
-  box-shadow: 0 0 0 3px rgba(255, 181, 71, 0.18);
+/* Session marks, after the MUX-0325 Tinted tabs pick (session_mark.rs draws them in these
+   colors); a tab whose agent needs the owner or failed tints itself and takes a ring, as the
+   Agents panel's cards do, which leaves the project underline beneath it alone. */
+
+.session-mark.attention,
+.session-mark.needs-owner {
+  color: #ffb547;
+}
+
+.session-mark.failed {
+  color: #ff6b6b;
+}
+
+.session-mark.finished {
+  color: #8ff0a4;
+}
+
+.tab.needs-owner {
+  background-color: rgba(255, 181, 71, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.4);
+  color: white;
+}
+
+.tab.needs-owner.selected {
+  background-color: rgba(255, 181, 71, 0.24);
+}
+
+.tab.failed {
+  background-color: rgba(255, 107, 107, 0.13);
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.4);
+  color: white;
+}
+
+.tab.failed.selected {
+  background-color: rgba(255, 107, 107, 0.22);
 }
 
 /* Host markers, after the MUX-0303 Monogram pick: a configured host's tint follows its place in
@@ -415,28 +444,12 @@
   color: alpha(white, 0.5);
 }
 
-/* The header's title, after libadwaita's window title, with the amber dot of the MUX-0303
-   status panel pick before a lost server's subtitle. */
+/* The header's connection notice, with the amber dot of the MUX-0303 status panel pick while
+   the server is lost; the header shows nothing in its middle otherwise. */
 
-.header-title {
-  margin-top: -6px;
-  margin-bottom: -6px;
-  min-height: 12px;
-}
-
-.header-title .title {
-  padding: 0 12px;
-  font-weight: bold;
-}
-
-.header-subtitle {
-  padding: 0 12px;
-}
-
-.header-subtitle .subtitle {
-  padding: 0;
+.header-notice-text {
   font-size: smaller;
-  opacity: 0.55;
+  opacity: 0.75;
 }
 
 .header-alert-dot {
@@ -761,30 +774,13 @@ button.lost-server-disclosure:hover {
   color: #1e1e1e;
 }
 
-/* The Agents panel, after the MUX-0268 agents panel pick. */
+/* The Agents sidebar, after the MUX-0268, MUX-0325, and MUX-0330 picks: rows of one height on a
+   well darker than the header, each with a context ring that agent_gauge.rs draws in the ctx
+   colors, and Quiet motion, which fades rather than moves. */
 
 .agents-panel {
-  border-left: 1px solid rgba(0, 0, 0, 0.45);
-  background-color: #2e2e32;
-}
-
-.agents-heading {
-  padding: 14px 16px 4px 16px;
-}
-
-.agents-title {
-  font-size: 1.1em;
-  font-weight: 700;
-}
-
-.agents-places,
-.agents-section-count,
-.agents-empty,
-.agents-unreachable,
-.agent-meta,
-.agent-who,
-.agent-task-status {
-  color: alpha(white, 0.5);
+  border-right: 1px solid rgba(0, 0, 0, 0.45);
+  background-color: #1f1f23;
 }
 
 .agents-notice,
@@ -793,120 +789,310 @@ button.lost-server-disclosure:hover {
 }
 
 .agents-notice {
-  margin: 4px 16px;
+  margin: 8px 16px 0 16px;
 }
 
 .agents-rows {
-  padding-bottom: 12px;
-}
-
-.agents-section {
-  padding: 12px 16px 6px 16px;
-  font-size: 0.9em;
-  font-weight: 700;
-  color: alpha(white, 0.75);
+  padding: 8px 6px;
 }
 
 .agents-empty,
 .agents-unreachable {
   margin: 12px 16px;
+  color: alpha(white, 0.5);
 }
 
-.agent-card {
-  margin: 0 10px 8px 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background-color: alpha(white, 0.05);
+separator.agents-pinned-rule {
+  margin: 6px 12px;
+  background-color: alpha(white, 0.07);
 }
 
-.agent-card.waiting {
-  background-color: rgba(255, 181, 71, 0.09);
-  box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.35);
+.agent-row {
+  margin-bottom: 4px;
+  padding: 0 10px;
+  border-radius: 9px;
+  transition: background-color 140ms ease, box-shadow 140ms ease, opacity 220ms ease;
 }
 
-.agent-card.errored {
-  background-color: rgba(255, 107, 107, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.3);
+.agent-row:hover {
+  background-color: #303035;
 }
 
-.agent-headline,
+.agent-row.waiting {
+  background-color: rgba(255, 181, 71, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.28);
+}
+
+.agent-row.waiting:hover {
+  background-color: rgba(255, 181, 71, 0.16);
+}
+
+.agent-row.errored {
+  background-color: rgba(255, 107, 107, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.25);
+}
+
+.agent-row.errored:hover {
+  background-color: rgba(255, 107, 107, 0.14);
+}
+
+.agent-row.hidden {
+  opacity: 0;
+}
+
+.agent-row.moved {
+  animation: agent-row-settle 220ms ease-out;
+}
+
+@keyframes agent-row-settle {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+/* Context and usage share a palette, with separate warning thresholds. */
+
+.agent-gauge {
+  transition: color 450ms ease;
+}
+
+.ctx-low,
+.usage-low {
+  color: #2f9e44;
+}
+
+.ctx-mid,
+.usage-mid {
+  color: #e8c547;
+}
+
+.ctx-high,
+.usage-high {
+  color: #f47700;
+}
+
+.agent-state {
+  min-width: 7px;
+  min-height: 7px;
+  margin: 0 -1px -1px 0;
+  border: 2px solid #1f1f23;
+  border-radius: 50%;
+  background-color: alpha(white, 0.4);
+  transition: border-color 140ms ease;
+}
+
+.agent-row:hover .agent-state {
+  border-color: #303035;
+}
+
+.agent-state.working {
+  background-color: #78aeed;
+}
+
+.agent-state.waiting {
+  background-color: #ffb547;
+}
+
+.agent-state.errored {
+  background-color: #ff6b6b;
+}
+
+.agent-state.done {
+  background-color: #8ff0a4;
+}
+
+.agent-state.done.stopped {
+  background-color: #8a8a90;
+}
+
+.agent-session {
+  font-weight: 700;
+}
+
+.agent-row.done .agent-session {
+  color: alpha(white, 0.8);
+}
+
+.agent-elapsed,
+.agent-pin {
+  color: alpha(white, 0.52);
+}
+
+.agent-elapsed {
+  font-size: 0.82em;
+  font-feature-settings: "tnum";
+}
+
+.agent-headline {
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-size: 0.75em;
+  font-weight: 800;
+  color: #2a1d05;
+  background-color: #ffb547;
+}
+
+.agent-headline.errored,
+.agent-row.errored .agent-headline {
+  color: #2a0b0b;
+  background-color: #ff6b6b;
+}
+
+.agent-title {
+  font-size: 0.87em;
+  color: alpha(white, 0.55);
+}
+
+button.agent-task-tag {
+  min-height: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.75em;
+  font-weight: 700;
+  color: alpha(white, 0.78);
+  background-color: alpha(white, 0.07);
+  box-shadow: inset 0 0 0 1px alpha(white, 0.06);
+}
+
+button.agent-task-tag:hover {
+  background-color: alpha(white, 0.14);
+}
+
+.agent-activity {
+  font-family: monospace;
+  font-size: 0.78em;
+  color: alpha(white, 0.34);
+}
+
+.agent-row.waiting .agent-activity,
+.agent-row.errored .agent-activity {
+  color: alpha(white, 0.6);
+}
+
+/* A waiting agent's answers, after the MUX-0330 Callout pick, in the palette's look beside the
+   row, which keeps its hover plate while they show. */
+
+.hover-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background-color: #38383d;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.agent-row.hover-card-anchor {
+  background-color: #303035;
+}
+
+.agent-row.waiting.hover-card-anchor {
+  background-color: rgba(255, 181, 71, 0.16);
+}
+
+.agent-row.errored.hover-card-anchor {
+  background-color: rgba(255, 107, 107, 0.14);
+}
+
+.agent-ask-session,
+.agent-task-status {
+  color: alpha(white, 0.5);
+}
+
+.agent-ask-session {
+  font-weight: 600;
+}
+
+.agent-detail {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background-color: rgba(0, 0, 0, 0.3);
+}
+
+.agent-detail.command,
+.agent-task-body {
+  font-family: monospace;
+  font-size: 0.92em;
+}
+
 .agent-task-title {
   font-weight: 700;
 }
 
-.agent-meta {
-  font-size: 0.9em;
+.agent-task-popover {
+  padding: 12px;
+}
+
+popover.agent-menu-popover > contents {
+  min-width: 196px;
+  padding: 6px;
+}
+
+button.agent-menu-item {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-weight: normal;
+}
+
+button.agent-menu-item image {
+  color: alpha(white, 0.55);
+}
+
+/* Claude and Codex usage at the sidebar's foot, after the MUX-0330 Numerals pick: one line of each
+   account's fuller share, in the context ring's colors, and both windows in a popover. */
+
+.usage {
+  min-height: 40px;
+  padding: 0 6px 0 14px;
+  border-top: 1px solid alpha(white, 0.07);
+}
+
+.usage-name {
+  font-size: 0.85em;
+  font-weight: 600;
+  color: alpha(white, 0.78);
+}
+
+.usage-percent {
+  font-weight: 700;
   font-feature-settings: "tnum";
 }
 
-button.agent-task {
-  min-height: 0;
+.usage-item .usage-percent {
+  font-size: 0.85em;
+}
+
+button.usage-details-button {
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
-  font-weight: 600;
+  color: alpha(white, 0.55);
 }
 
-.agent-session {
-  font-weight: 600;
-  color: alpha(white, 0.8);
-}
-
-.agent-detail {
+.usage-details {
   padding: 6px 8px;
-  border-radius: 6px;
-  background-color: rgba(0, 0, 0, 0.25);
 }
 
-.agent-detail.command,
-.agent-step,
-.agent-task-body {
-  font-family: monospace;
-}
-
-.agent-detail.command,
-.agent-task-body {
-  font-size: 0.92em;
-}
-
-.agent-row {
-  margin: 0 10px 4px 10px;
-  padding: 7px 12px;
-  border-radius: 8px;
-}
-
-.agent-row:hover {
-  background-color: alpha(white, 0.06);
-}
-
-.agent-step {
-  font-size: 0.88em;
-  color: alpha(white, 0.5);
-}
-
-.agent-state-dot {
-  min-width: 8px;
-  min-height: 8px;
+.usage-problem {
+  min-width: 7px;
+  min-height: 7px;
   border-radius: 50%;
-  background-color: alpha(white, 0.4);
-}
-
-.agent-state-dot.working {
-  background-color: #78aeed;
-}
-
-.agent-state-dot.waiting {
   background-color: #ffb547;
 }
 
-.agent-state-dot.errored {
-  background-color: #ff6b6b;
+.usage-heading,
+.usage-reset,
+.usage-reason {
+  color: alpha(white, 0.5);
 }
 
-.agent-state-dot.done {
-  background-color: #8ff0a4;
-}
-
-.agent-task-popover {
-  padding: 12px;
+.usage-heading,
+.usage-reset {
+  font-size: 0.85em;
+  font-feature-settings: "tnum";
 }
 
 /* The Appearance panel in the side panel slot, after the MUX-0287 grouped list pick. */

@@ -17,6 +17,7 @@ use crate::{
     motion::Motion,
     project_icon::project_icon,
     quake_keys,
+    session_mark::SessionMarkView,
     widget_parts::{HostMarker, MarkedMachine, keycap, set_class},
 };
 
@@ -280,13 +281,10 @@ impl QuakeOverlay {
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
             .build();
-        if row.attention {
-            title_line.append(
-                &gtk4::Box::builder()
-                    .valign(gtk4::Align::Center)
-                    .css_classes(["attention-dot"])
-                    .build(),
-            );
+        if row.mark.is_some() {
+            let mark = SessionMarkView::new();
+            mark.show(row.mark);
+            title_line.append(mark.widget());
         }
         title_line.append(&title);
         let text = gtk4::Box::builder()

@@ -1,6 +1,6 @@
 use leptos::{html, prelude::*};
 use leptos_i18n::t_string;
-use leptos_use::use_debounce_fn;
+use leptos_use_fn_debounce_throttle::use_debounce_fn;
 use mimux_i18n::use_i18n;
 
 use super::super::state::Workspace;

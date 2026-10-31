@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use leptos_use::storage::UseStorageOptions;
+use leptos_use_storage::UseStorageOptions;
 
 use super::sort_order::FileSortOrder;
 use crate::shared::browser_storage::BrowserStorageKey;

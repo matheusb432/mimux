@@ -2,8 +2,7 @@
 //!
 //! [`TabTerminal::start`] spawns two workers. The stream task runs on the caller's Tokio runtime:
 //! it attaches to the session through [`TerminalStreamConnector`], forwards output to the
-//! engine, publishes the session's recent files, and sends input, terminal replies, resizes, and
-//! visibility back. The terminal thread
+//! engine, and sends input, terminal replies, resizes, and visibility back. The terminal thread
 //! owns the engine: it turns [`UserInput`] into program input, selections, and scrolling, and
 //! publishes frames, program state, and events. Every handle method returns immediately, so the
 //! GTK main thread never waits on either worker.
@@ -29,7 +28,7 @@ use std::{
     time::Instant,
 };
 
-use mimux_models::{HostSession, RecentFiles};
+use mimux_models::HostSession;
 use mimux_terminal_engine::{
     ClipboardDestination, ClipboardWrite, EngineOptions, RenderFrame, SurfaceLayout,
     TerminalDefaults,
@@ -235,7 +234,6 @@ pub struct TabTerminal {
     close: CancellationToken,
     attachment: watch::Receiver<AttachmentState>,
     program: watch::Receiver<ProgramState>,
-    recent_files: watch::Receiver<RecentFiles>,
     frame: FrameSlot,
     frame_updates: watch::Receiver<()>,
 }
@@ -320,7 +318,6 @@ impl TabTerminal {
         let (retry, retry_receiver) = watch::channel(());
         let (attachment, attachment_receiver) = watch::channel(AttachmentState::Connecting);
         let (program, program_receiver) = watch::channel(ProgramState::default());
-        let (recent_files, recent_files_receiver) = watch::channel(RecentFiles::default());
         let (frame_updates, frame_updates_receiver) = watch::channel(());
         let frame = Arc::new(Mutex::new(RenderFrame::default()));
         let (thread_exit, thread_exit_receiver) = oneshot::channel();
@@ -349,7 +346,6 @@ impl TabTerminal {
             retry: retry_receiver,
             close: close.clone(),
             attachment,
-            recent_files,
         };
         runtime.spawn(supervise(source, channels, thread_exit_receiver));
         Ok((
@@ -362,7 +358,6 @@ impl TabTerminal {
                 close,
                 attachment: attachment_receiver,
                 program: program_receiver,
-                recent_files: recent_files_receiver,
                 frame: FrameSlot(frame),
                 frame_updates: frame_updates_receiver,
             },
@@ -419,14 +414,6 @@ impl TabTerminal {
     #[must_use]
     pub fn program(&self) -> watch::Receiver<ProgramState> {
         self.program.clone()
-    }
-
-    /// The files the session's output named, newest first, as the server's latest snapshot lists
-    /// them. Each attachment's snapshot replaces the list, and a lost attachment keeps the last
-    /// one; it stays empty for sessions on other hosts and for local programs, which have none.
-    #[must_use]
-    pub fn recent_files(&self) -> watch::Receiver<RecentFiles> {
-        self.recent_files.clone()
     }
 
     #[must_use]

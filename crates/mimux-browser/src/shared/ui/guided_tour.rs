@@ -3,7 +3,7 @@ mod seen_guided_tours;
 
 use leptos::{html, portal::Portal, prelude::*};
 use leptos_i18n::t_string;
-use leptos_use::use_event_listener;
+use leptos_use_event_listener::use_event_listener;
 use mimux_i18n::{Locale, use_i18n};
 use wasm_bindgen::JsCast;
 

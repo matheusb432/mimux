@@ -10,9 +10,9 @@ use mimux_gui::{
         lost_server::{LostServerView, SERVER_UNREACHABLE},
         palette::PaletteView,
         profile_selector::ProfileSelectorRow,
-        row::{HostBadge, TabLabel, TabRowEntry},
-        side_panel::SidePanel,
-        tabs::{NativeTabId, SETTINGS_SUMMARY},
+        row::TabRowEntry,
+        side_panel::{SidePanel, SidePanelSide},
+        tabs::NativeTabId,
         uploads::{DropCardView, UploadStatusView},
     },
 };
@@ -21,7 +21,8 @@ use tokio::sync::watch;
 
 use crate::terminal_surface::ShownTerminal;
 
-/// The window title while no session tab is shown.
+/// The window's title, which window lists show; the header leaves the shown session's name to
+/// its tab.
 pub(crate) const WINDOW_TITLE: &str = "Mimux";
 
 /// The content area's page.
@@ -47,9 +48,9 @@ pub(crate) struct WindowView {
     /// Absent without a shown tab, while the window closes, or when its terminal never
     /// started.
     pub(crate) terminal: Option<ShownTerminal<NativeTabId>>,
-    pub(crate) title: String,
-    /// [`SERVER_UNREACHABLE`] while the server is lost.
-    pub(crate) subtitle: String,
+    /// What the header says about the connection: [`SERVER_UNREACHABLE`] while the server is
+    /// lost, or the desktop's message while it is disconnected.
+    pub(crate) connection_notice: Option<String>,
     pub(crate) profile_selector: Vec<ProfileSelectorRow>,
     pub(crate) profile_id: Option<ProfileId>,
     pub(crate) profile_name: Option<String>,
@@ -62,8 +63,10 @@ pub(crate) struct WindowView {
     /// Shown at the tab row's end while a batch uploads and once it finished.
     pub(crate) upload_status: Option<UploadStatusView>,
     pub(crate) host_monograms: HostMonograms,
-    /// The panel the right-side slot shows.
-    pub(crate) side_panel: Option<SidePanel>,
+    /// The panel the sidebar at the window's start shows.
+    pub(crate) start_panel: Option<SidePanel>,
+    /// The panel the slot beside the terminal shows.
+    pub(crate) end_panel: Option<SidePanel>,
 }
 
 impl WindowView {
@@ -93,32 +96,17 @@ impl WindowView {
             Page::Empty => None,
         };
         let lost_server = shell.lost_server(&glib::host_name());
-        let settings = shell.tabs().settings();
-        let (title, subtitle) = match tabs.iter().find(|entry| entry.selected) {
-            Some(entry) => (
-                entry.label.primary.clone(),
-                connection_problem(status).unwrap_or_else(|| {
-                    if Some(entry.id) == settings {
-                        SETTINGS_SUMMARY.to_owned()
-                    } else {
-                        session_subtitle(&entry.label, entry.host.as_ref())
-                    }
-                }),
-            ),
-            None => (WINDOW_TITLE.to_owned(), status.message.clone()),
-        };
-        let subtitle = if lost_server.is_some() {
-            SERVER_UNREACHABLE.to_owned()
+        let connection_notice = if lost_server.is_some() {
+            Some(SERVER_UNREACHABLE.to_owned())
         } else {
-            subtitle
+            connection_problem(status)
         };
         Self {
             tabs,
             surfaces,
             page,
             terminal,
-            title,
-            subtitle,
+            connection_notice,
             profile_selector: shell.profile_selector(),
             profile_id: status.profile_id,
             profile_name: status.profile_name().map(str::to_owned),
@@ -127,7 +115,8 @@ impl WindowView {
             upload_status: shell.upload_status().cloned(),
             lost_server,
             host_monograms: host_monograms(shell),
-            side_panel: shell.side_panel(),
+            start_panel: shell.side_panel(SidePanelSide::Start),
+            end_panel: shell.side_panel(SidePanelSide::End),
         }
     }
 
@@ -150,28 +139,9 @@ fn host_monograms(shell: &WindowShell) -> HostMonograms {
     HostMonograms::new(gtk4::glib::host_name().to_string(), remote)
 }
 
-/// The desktop's message while it is disconnected, which matters more than the shown session.
+/// The desktop's message while it is disconnected.
 fn connection_problem(status: &DesktopStatus) -> Option<String> {
     (!status.connected && !status.message.is_empty()).then(|| status.message.clone())
-}
-
-/// Names the program the session runs and where, such as `claude on this machine`.
-fn session_subtitle(label: &TabLabel, host: Option<&HostBadge>) -> String {
-    let place = match host {
-        None => "this machine".to_owned(),
-        Some(HostBadge {
-            host,
-            offline: false,
-        }) => host.as_ref().to_owned(),
-        Some(HostBadge {
-            host,
-            offline: true,
-        }) => format!("{}, offline", host.as_ref()),
-    };
-    match &label.program {
-        Some(program) => format!("{program} on {place}"),
-        None => place,
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -207,36 +177,10 @@ pub(crate) fn adjacent_tab<T: Copy + PartialEq>(
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{HostSession, RemoteHost, SessionName};
-
     use super::*;
 
-    fn host(name: &str, offline: bool) -> HostBadge {
-        HostBadge {
-            host: RemoteHost::try_new(name.to_owned()).unwrap(),
-            offline,
-        }
-    }
-
     #[test]
-    fn subtitles_name_the_program_and_where_it_runs() {
-        let local = HostSession::local(SessionName::try_new("atlas".to_owned()).unwrap());
-        let claude = TabLabel::new(&local, "atlas | claude");
-        let bare = TabLabel::new(&local, "atlas");
-        assert_eq!(session_subtitle(&claude, None), "claude on this machine");
-        assert_eq!(session_subtitle(&bare, None), "this machine");
-        assert_eq!(
-            session_subtitle(&claude, Some(&host("laptop", false))),
-            "claude on laptop"
-        );
-        assert_eq!(
-            session_subtitle(&bare, Some(&host("laptop", true))),
-            "laptop, offline"
-        );
-    }
-
-    #[test]
-    fn only_a_disconnected_desktop_replaces_the_subtitle() {
+    fn only_a_disconnected_desktop_has_a_connection_notice() {
         let status = |connected: bool, message: &str| DesktopStatus {
             connected,
             message: message.to_owned(),

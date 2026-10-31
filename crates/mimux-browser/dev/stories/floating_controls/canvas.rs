@@ -1,5 +1,5 @@
 use leptos::{html, prelude::*};
-use leptos_use::{UseElementBoundingReturn, use_element_bounding};
+use leptos_use_element_bounding::{UseElementBoundingReturn, use_element_bounding};
 
 use super::{
     catalog::Control,

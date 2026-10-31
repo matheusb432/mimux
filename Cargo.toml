@@ -20,6 +20,7 @@ members = [
     "crates/mimux-client",
     "crates/mimux-gui",
     "crates/mimux-gui-tests",
+    "crates/mimux-pet",
     "crates/mimux-terminal-engine",
     "crates/mimux-terminal-renderer",
     "crates/mimux-terminal-oracle",
@@ -74,7 +75,15 @@ libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
 leptos-fetch = "=0.4.10"
 leptos_router = "0.8.15"
-leptos-use = { version = "0.19", default-features = false }
+leptos-use-element-bounding = "0.20"
+leptos-use-element-size = "0.20"
+leptos-use-event-listener = "0.20"
+leptos-use-fn-debounce-throttle = "0.20"
+leptos-use-interval-fn = "0.20.1"
+leptos-use-locales = "0.20"
+leptos-use-on-click-outside = "0.20"
+leptos-use-storage = "0.20"
+leptos-use-timeout-fn = "0.20"
 leptos_i18n = { version = "=0.6.2", default-features = false, features = [
     "csr",
     "icu_compiled_data",
@@ -177,6 +186,10 @@ strip = true
 opt-level = "z"
 lto = true
 codegen-units = 1
+
+# The pet rasterises every frame on the CPU, which size optimisation slows.
+[profile.release.package.mimux-pet]
+opt-level = 3
 
 [patch.crates-io]
 # Upstream master built offline from the pinned Ghostty source; see vendor/libghostty-vt/MIMUX-PATCH.md.

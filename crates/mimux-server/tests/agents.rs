@@ -14,9 +14,10 @@ use std::{
 use mimux_models::{
     SessionName,
     agents::{
-        AgentActivity, AgentAnswer, AgentConversationId, AgentEvent, AgentPending, AgentReport,
-        AgentStatus, AgentStep, AgentTaskId, AgentTaskIds, AgentText, AgentTime, AgentToolName,
-        AgentsSnapshot, RemoteHostAgentsObservation,
+        AgentActivity, AgentAnswer, AgentContextTokens, AgentConversationId, AgentEvent,
+        AgentPending, AgentQuestion, AgentQuestions, AgentReport, AgentStatus, AgentStatusLine,
+        AgentStep, AgentSubagentId, AgentTaskId, AgentTaskIds, AgentText, AgentTime, AgentToolName,
+        AgentToolUseId, AgentTurnEnding, AgentsSnapshot, RemoteHostAgentsObservation,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -114,6 +115,8 @@ impl AgentFixture {
                     AgentTaskId::try_new("MUX-0290".to_owned()).unwrap(),
                 ])
                 .unwrap(),
+                harness: mimux_models::agents::AgentHarness::ClaudeCode,
+                claude_home: None,
                 event,
             },
         };
@@ -316,7 +319,13 @@ async fn reported_agents_follow_their_hooks_and_take_answers() {
     .await;
 
     let elsewhere = fixture
-        .report_from("/tmp/other/default", 4, AgentEvent::TurnStopped)
+        .report_from(
+            "/tmp/other/default",
+            4,
+            AgentEvent::TurnStopped {
+                background_subagents: None,
+            },
+        )
         .await;
     assert_eq!(elsewhere.unwrap_err().code(), Code::FailedPrecondition);
 
@@ -340,18 +349,160 @@ async fn reported_agents_follow_their_hooks_and_take_answers() {
 }
 
 #[tokio::test]
+async fn reported_agents_carry_clawds_signals() {
+    let fixture = fixture(None).await;
+    let mut stream = watch(&fixture, false).await;
+    fixture
+        .report(1, AgentEvent::PromptSubmitted)
+        .await
+        .unwrap();
+    fixture
+        .report(
+            2,
+            AgentEvent::ToolStarted {
+                step: step("Agent", "Survey"),
+                tool_use: AgentToolUseId::try_new("toolu_1".to_owned()).ok(),
+                by_subagent: false,
+            },
+        )
+        .await
+        .unwrap();
+    fixture
+        .report(
+            3,
+            AgentEvent::SubagentStarted(AgentSubagentId::try_new("a1".to_owned()).unwrap()),
+        )
+        .await
+        .unwrap();
+    fixture
+        .report(
+            4,
+            AgentEvent::StatusMeasured(AgentStatusLine {
+                context_tokens: Some(AgentContextTokens::new(150_000)),
+                session_name: AgentText::from_text("orchard"),
+                ..AgentStatusLine::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let snapshot = snapshot_where(&mut stream, |snapshot| {
+        local_agent(snapshot).is_some_and(|agent| agent.title.is_some())
+    })
+    .await;
+    let agent = local_agent(&snapshot).unwrap();
+    assert_eq!(
+        agent.running_tool.as_ref().map(AsRef::as_ref),
+        Some("Agent")
+    );
+    assert_eq!(agent.live_subagents, 1);
+    assert_eq!(agent.context_tokens, Some(AgentContextTokens::new(150_000)));
+
+    fixture
+        .report(
+            5,
+            AgentEvent::TurnStopped {
+                background_subagents: None,
+            },
+        )
+        .await
+        .unwrap();
+    let snapshot = snapshot_where(&mut stream, |snapshot| {
+        local_agent(snapshot).is_some_and(|agent| agent.running_tool.is_none())
+    })
+    .await;
+    let agent = local_agent(&snapshot).unwrap();
+    assert_eq!(
+        agent.activity,
+        AgentActivity::Done(Some(AgentTurnEnding::Answered))
+    );
+    assert!(agent.is_delegating());
+}
+
+#[tokio::test]
+async fn a_whole_question_call_is_typed_one_key_at_a_time() {
+    let fixture = fixture(None).await;
+    let mut stream = watch(&fixture, false).await;
+    let text = |raw: &str| AgentText::from_text(raw).unwrap();
+    let question = |multi_select, options: &[&str]| {
+        AgentQuestion::try_new(
+            None,
+            text("Which?"),
+            multi_select,
+            options.iter().map(|option| text(option)).collect(),
+        )
+        .unwrap()
+    };
+    fixture
+        .report(1, AgentEvent::PromptSubmitted)
+        .await
+        .unwrap();
+    fixture
+        .report(
+            2,
+            AgentEvent::QuestionsAsked {
+                questions: AgentQuestions::try_new(vec![
+                    question(false, &["Loam", "Clay"]),
+                    question(true, &["Beans", "Corn"]),
+                ])
+                .unwrap(),
+                tool_use: None,
+            },
+        )
+        .await
+        .unwrap();
+    let waiting = snapshot_where(&mut stream, |snapshot| {
+        local_agent(snapshot).is_some_and(|agent| agent.activity.needs_owner())
+    })
+    .await;
+    let revision = local_agent(&waiting).unwrap().activity_revision.get();
+    let whole_call = |text: &str| AgentAnswer::Questions(text.parse().unwrap());
+
+    let mismatched = fixture.answer(None, revision, whole_call("1")).await;
+    assert_eq!(mismatched.unwrap_err().code(), Code::FailedPrecondition);
+    fixture
+        .answer(None, revision, whole_call("1;0:Peas%20early"))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.file("keys").lines().collect::<Vec<_>>(),
+        [
+            "send-keys -t %3 2",
+            "send-keys -t %3 1",
+            "send-keys -t %3 Down",
+            "send-keys -t %3 Down",
+            "send-keys -t %3 -l -- Peas early",
+            "send-keys -t %3 Down",
+            "send-keys -t %3 Enter",
+            "send-keys -t %3 1",
+        ]
+    );
+    snapshot_where(&mut stream, |snapshot| {
+        local_agent(snapshot).is_some_and(|agent| agent.activity == AgentActivity::Working)
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn other_hosts_agents_arrive_through_their_mimux_and_take_answers() {
     let remote = AgentStatus {
         conversation: conversation(),
         session: SessionName::try_new("notes".to_owned()).unwrap(),
         pane: TerminalPaneId::new(9),
-        activity: AgentActivity::Done,
+        activity: AgentActivity::Done(None),
         activity_revision: mimux_models::agents::AgentActivityRevision::new(5),
         step: None,
         turn_started_at: None,
         activity_changed_at: AgentTime::from_unix_micros(1),
         context: None,
         tasks: Vec::new(),
+        running_tool: None,
+        answering: false,
+        live_subagents: 3,
+        prompt_cache: None,
+        context_tokens: None,
+        title: AgentText::from_text("Notes"),
+        harness: mimux_models::agents::AgentHarness::ClaudeCode,
+        claude_home: None,
     };
     let fixture = fixture(Some(&remote_frames(&remote))).await;
     let mut stream = watch(&fixture, false).await;
@@ -381,6 +532,21 @@ async fn other_hosts_agents_arrive_through_their_mimux_and_take_answers() {
         fixture
             .file("answers")
             .contains("'--conversation' 'conversation-1' '--revision' '5' '--option' '1'"),
+        "{}",
+        fixture.file("answers")
+    );
+    fixture
+        .answer(
+            Some("notebook"),
+            5,
+            AgentAnswer::Questions("0;1:Peas%20early".parse().unwrap()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .file("answers")
+            .contains("'--revision' '5' '--questions' '0;1:Peas%20early'"),
         "{}",
         fixture.file("answers")
     );

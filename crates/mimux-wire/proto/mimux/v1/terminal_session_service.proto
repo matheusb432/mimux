@@ -13,6 +13,7 @@ service TerminalSessionService {
   rpc DeleteTerminalSession(DeleteTerminalSessionRequest) returns (DeleteTerminalSessionResponse);
   rpc CheckTerminalSession(CheckTerminalSessionRequest) returns (CheckTerminalSessionResponse);
   rpc ListTerminalSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
+  rpc ResolveTerminalPath(ResolveTerminalPathRequest) returns (ResolveTerminalPathResponse);
 }
 
 message GetTerminalCatalogRequest {
@@ -109,3 +110,42 @@ message DeleteTerminalSessionRequest {
 }
 
 message DeleteTerminalSessionResponse {}
+
+// Finds the path-shaped token under `column` in one row of a session's terminal and resolves it on
+// the session's machine: as an absolute path, under the home directory for `~/`, or else from the
+// working directory of the pane under the cell. Read-only. A file must pass the quick-read policy
+// of the session's project; a folder resolves unless that project disables quick-read. A
+// configured host's own Mimux resolves its sessions' paths. An unknown host or malformed row
+// returns INVALID_ARGUMENT; an unreachable host returns UNAVAILABLE, and a host whose Mimux cannot
+// resolve paths returns FAILED_PRECONDITION.
+message ResolveTerminalPathRequest {
+  string session_name = 1;
+  // A configured SSH host, absent for this machine.
+  optional string host = 2;
+  // The row's cells in column order, each holding the text it shows: a space for a blank cell and
+  // an empty string for the second column of a wide character.
+  repeated string row_cells = 3;
+  // The zero-based column and row of the cell, counted as the session's tmux client draws them.
+  uint32 column = 4;
+  uint32 row = 5;
+}
+
+message ResolveTerminalPathResponse {
+  // Absent when the token under the cell names nothing the session offers.
+  TerminalPath path = 1;
+}
+
+message TerminalPath {
+  // The absolute path on the session's machine.
+  string path = 1;
+  TerminalPathKind kind = 2;
+  // The token's columns in the row, from `column_start` up to but excluding `column_end`.
+  uint32 column_start = 3;
+  uint32 column_end = 4;
+}
+
+enum TerminalPathKind {
+  TERMINAL_PATH_KIND_UNSPECIFIED = 0;
+  TERMINAL_PATH_KIND_FILE = 1;
+  TERMINAL_PATH_KIND_DIRECTORY = 2;
+}

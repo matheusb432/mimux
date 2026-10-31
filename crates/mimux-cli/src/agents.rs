@@ -1,25 +1,37 @@
-//! Reports Claude Code agents from their hooks, streams this machine's agents to the hosts that
-//! observe it, and answers agents for them.
+//! Reports Claude Code and Codex agents from their hooks, streams this machine's agents to the
+//! hosts that observe it, and answers agents for them.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod codex_client;
+mod install;
+
+use std::{
+    io::{Read as _, Seek as _},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use clap::{Args, Subcommand};
 use futures_util::StreamExt as _;
 use mimux_client::request;
 use mimux_models::{
-    agents::{AgentActivityRevision, AgentAnswer, AgentConversationId, AgentReport, AgentTime},
+    agents::{
+        AgentActivityRevision, AgentAnswer, AgentConversationId, AgentEvent, AgentHarness,
+        AgentQuestionAnswers, AgentReport, AgentStatusLine, AgentTime,
+    },
     connections::ConfiguredServerPort,
 };
 use mimux_wire::{
     agents::{
         AgentAnswerRequest, AgentReportRequest,
         claude_hook::{self, ClaudeHookReport},
-        session_environment,
+        codex_hook, session_environment,
     },
+    claude_usage::ClaudeUsageReport,
     pb,
 };
 use tokio::io::AsyncWriteExt as _;
 
+use self::codex_client::{ClientEnvironment, ClientMatch};
 use crate::{
     error::Error,
     output::{ExitCode, Outcome},
@@ -28,6 +40,15 @@ use crate::{
 
 /// Bounds a report, so a stalled server cannot hold a hook.
 const REPORT_DURATION_MAX: Duration = Duration::from_secs(3);
+/// Far more than a status line's input, which is read whole for both of its reports.
+const STATUS_LINE_INPUT_BYTES_MAX: u64 = 1024 * 1024;
+/// How much of a Codex transcript's end is read for its newest token count, which Codex records
+/// after every model response.
+const CODEX_TRANSCRIPT_TAIL_BYTES_MAX: u64 = 1024 * 1024;
+/// How much of Codex's session index's end is read for a conversation's title.
+const CODEX_SESSION_INDEX_TAIL_BYTES_MAX: u64 = 64 * 1024;
+const CODEX_DEFAULT_HOME_NAME: &str = ".codex";
+const CODEX_SESSION_INDEX_FILE_NAME: &str = "session_index.jsonl";
 
 #[derive(Debug, Args)]
 pub(crate) struct Arguments {
@@ -37,18 +58,29 @@ pub(crate) struct Arguments {
 
 #[derive(Debug, Subcommand)]
 enum AgentsCommand {
-    /// Report a Claude Code hook's or status line's input to the local server. Exits
-    /// successfully without reporting outside tmux or while the server is down.
+    /// Report a Claude Code hook's or status line's input, or a Codex hook's, to the local
+    /// server. Exits successfully without reporting while the server is down, and outside tmux
+    /// reports only the status line's usage.
     Report {
         /// Read the status line's input instead of a hook's.
         #[arg(long)]
         status_line: bool,
+        /// Read a Codex hook's input instead of Claude Code's.
+        #[arg(long, conflicts_with = "status_line")]
+        codex: bool,
     },
     /// Stream this machine's agents as length-prefixed protobuf snapshots until input closes,
     /// for the servers that observe this host over SSH.
     Watch,
     /// Answer a waiting or failed agent on this machine.
     Answer(AnswerArguments),
+    /// Register the hooks that report a Claude Code home's agents in its `settings.json`, keeping
+    /// every other setting; running it again changes nothing.
+    Install {
+        /// The Claude Code home; defaults to an absolute `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -74,17 +106,23 @@ struct AnswerChoice {
     /// Choose an option, counted from zero, of a single-select question.
     #[arg(long)]
     option: Option<u8>,
+    /// Answer every question of the call, such as `1;0,2:Peas%2C%20early`: questions separated
+    /// by `;`, options counted from zero separated by `,`, and a percent-encoded free answer
+    /// after `:`.
+    #[arg(long)]
+    questions: Option<AgentQuestionAnswers>,
     /// Ask a failed turn to continue.
     #[arg(long)]
     retry: bool,
 }
 
 impl AnswerChoice {
-    fn answer(&self) -> AgentAnswer {
-        match (self.allow, self.deny, self.option) {
-            (true, _, _) => AgentAnswer::AllowOnce,
-            (_, true, _) => AgentAnswer::Deny,
-            (_, _, Some(index)) => AgentAnswer::Option(index),
+    fn answer(self) -> AgentAnswer {
+        match (self.allow, self.deny, self.option, self.questions) {
+            (true, ..) => AgentAnswer::AllowOnce,
+            (_, true, ..) => AgentAnswer::Deny,
+            (_, _, Some(index), _) => AgentAnswer::Option(index),
+            (.., Some(answers)) => AgentAnswer::Questions(answers),
             _ => AgentAnswer::Retry,
         }
     }
@@ -99,9 +137,14 @@ pub(crate) async fn run(
     arguments: Arguments,
 ) -> Result<Outcome, Error> {
     match arguments.command {
-        AgentsCommand::Report { status_line } => {
+        AgentsCommand::Report { status_line, codex } => {
             let observed_at = now();
-            if let Err(error) = report(port, status_line, observed_at).await {
+            let reported = if codex {
+                report_codex(port, observed_at).await
+            } else {
+                report(port, status_line, observed_at).await
+            };
+            if let Err(error) = reported {
                 // Hooks must not fail the agent, so the reason only reaches the hook's log.
                 return Ok(Outcome {
                     code: ExitCode::Success,
@@ -112,6 +155,14 @@ pub(crate) async fn run(
             Ok(silent())
         }
         AgentsCommand::Watch => watch(port).await,
+        AgentsCommand::Install { home } => {
+            let installed = install::install(&install::settings_path(home)?)?;
+            Ok(Outcome {
+                code: ExitCode::Success,
+                stdout: installed.to_string(),
+                stderr: String::new(),
+            })
+        }
         AgentsCommand::Answer(arguments) => {
             let client = rpc::connect(port).await?;
             let answer = AgentAnswerRequest {
@@ -148,56 +199,235 @@ fn now() -> AgentTime {
     AgentTime::from_unix_micros(micros)
 }
 
+/// The tmux server socket and pane the agent runs in, from `TMUX` and `TMUX_PANE`.
+fn tmux_target(
+    environment: &ClientEnvironment,
+) -> Option<(String, mimux_models::terminal_activity::TerminalPaneId)> {
+    session_environment::tmux_socket_path(environment.tmux.as_deref()?)
+        .map(ToOwned::to_owned)
+        .zip(session_environment::tmux_pane(
+            environment.tmux_pane.as_deref()?,
+        ))
+}
+
+fn pwf_session_tasks(environment: &ClientEnvironment) -> mimux_models::agents::AgentTaskIds {
+    environment
+        .pwf_session
+        .as_deref()
+        .map(session_environment::pwf_session_tasks)
+        .unwrap_or_default()
+}
+
 async fn report(
     port: ConfiguredServerPort,
     status_line: bool,
     observed_at: AgentTime,
 ) -> Result<(), Error> {
-    let tmux = std::env::var("TMUX").unwrap_or_default();
-    let pane = std::env::var("TMUX_PANE").unwrap_or_default();
-    let (Some(socket), Some(pane)) = (
-        session_environment::tmux_socket_path(&tmux),
-        session_environment::tmux_pane(&pane),
-    ) else {
-        return Ok(());
-    };
-    let input = std::io::stdin().lock();
-    let decoded = if status_line {
-        claude_hook::decode_status_line(input)
+    let invalid = |error: claude_hook::ClaudeHookError| Error::InvalidInvocation(error.to_string());
+    let environment = ClientEnvironment::current();
+    let target = tmux_target(&environment);
+    let (decoded, usage) = if status_line {
+        let mut input = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(STATUS_LINE_INPUT_BYTES_MAX)
+            .read_to_end(&mut input)
+            .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
+        let decoded = match target {
+            Some(_) => claude_hook::decode_status_line(input.as_slice()).map_err(invalid)?,
+            None => None,
+        };
+        let usage = claude_hook::decode_status_line_usage(input.as_slice()).map_err(invalid)?;
+        (decoded, usage)
     } else {
-        claude_hook::decode_hook(input)
+        if target.is_none() {
+            return Ok(());
+        }
+        (
+            claude_hook::decode_hook(std::io::stdin().lock()).map_err(invalid)?,
+            None,
+        )
     };
-    let Some(ClaudeHookReport {
-        conversation,
-        event,
-    }) = decoded.map_err(|error| Error::InvalidInvocation(error.to_string()))?
-    else {
-        return Ok(());
-    };
-    let tasks = std::env::var("PWF_SESSION")
-        .map(|session| session_environment::pwf_session_tasks(&session))
-        .unwrap_or_default();
-    let report = AgentReportRequest {
-        tmux_socket_path: socket.to_owned(),
-        report: AgentReport {
-            conversation,
-            pane,
-            observed_at,
-            tasks,
-            event,
+    let claude_home = std::env::var("CLAUDE_CONFIG_DIR")
+        .ok()
+        .and_then(|directory| session_environment::claude_home(&directory));
+    let agent = target.zip(decoded).map(
+        |(
+            (socket, pane),
+            ClaudeHookReport {
+                conversation,
+                event,
+            },
+        )| AgentReportRequest {
+            tmux_socket_path: socket,
+            report: AgentReport {
+                conversation,
+                pane,
+                observed_at,
+                tasks: pwf_session_tasks(&environment),
+                harness: AgentHarness::ClaudeCode,
+                claude_home: claude_home.clone(),
+                event,
+            },
         },
-    };
+    );
+    let usage = usage.map(|windows| ClaudeUsageReport {
+        claude_home,
+        windows,
+        sampled_at: observed_at,
+    });
+    if agent.is_none() && usage.is_none() {
+        return Ok(());
+    }
     tokio::time::timeout(REPORT_DURATION_MAX, async {
-        rpc::connect(port)
-            .await?
-            .agents()
-            .report_agent_event(request(pb::ReportAgentEventRequest::from(&report)))
-            .await
-            .map_err(|status| rpc::error(&status))
+        let client = rpc::connect(port).await?;
+        let agent_reported = async {
+            let Some(agent) = &agent else {
+                return Ok(());
+            };
+            client
+                .agents()
+                .report_agent_event(request(pb::ReportAgentEventRequest::from(agent)))
+                .await
+                .map(drop)
+                .map_err(|status| rpc::error(&status))
+        };
+        let usage_reported = async {
+            let Some(usage) = &usage else {
+                return Ok(());
+            };
+            match client
+                .usage()
+                .report_claude_usage(request(pb::ReportClaudeUsageRequest::from(usage)))
+                .await
+            {
+                // A server of the previous version keeps no usage.
+                Err(status) if status.code() != tonic::Code::Unimplemented => {
+                    Err(rpc::error(&status))
+                }
+                _ => Ok(()),
+            }
+        };
+        let (agent_reported, usage_reported) = tokio::join!(agent_reported, usage_reported);
+        agent_reported.and(usage_reported)
     })
     .await
     .map_err(|_| Error::Unavailable("the server did not take the report in time".to_owned()))??;
     Ok(())
+}
+
+/// Reports a Codex hook's event, then the context use and title Codex recorded for the
+/// conversation, which only a known agent takes, so it follows the event that may register it.
+/// The agent's pane and tasks are its client's, since Codex's daemon runs the hook.
+async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Result<(), Error> {
+    let hook = codex_hook::decode_hook(std::io::stdin().lock())
+        .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
+    let Some(environment) = codex_client_environment(&hook) else {
+        return Ok(());
+    };
+    let Some((socket, pane)) = tmux_target(&environment) else {
+        return Ok(());
+    };
+    let measured = if matches!(hook.event, Some(AgentEvent::SessionEnded)) {
+        AgentStatusLine::default()
+    } else {
+        codex_status(&hook)
+    };
+    let measured =
+        (measured != AgentStatusLine::default()).then_some(AgentEvent::StatusMeasured(measured));
+    let tasks = pwf_session_tasks(&environment);
+    let reports: Vec<_> = hook
+        .event
+        .into_iter()
+        .chain(measured)
+        .map(|event| AgentReportRequest {
+            tmux_socket_path: socket.clone(),
+            report: AgentReport {
+                conversation: hook.conversation.clone(),
+                pane,
+                observed_at,
+                tasks: tasks.clone(),
+                harness: AgentHarness::Codex,
+                claude_home: None,
+                event,
+            },
+        })
+        .collect();
+    if reports.is_empty() {
+        return Ok(());
+    }
+    tokio::time::timeout(REPORT_DURATION_MAX, async {
+        let client = rpc::connect(port).await?;
+        for report in &reports {
+            client
+                .agents()
+                .report_agent_event(request(pb::ReportAgentEventRequest::from(report)))
+                .await
+                .map_err(|status| rpc::error(&status))?;
+        }
+        Ok::<_, Error>(())
+    })
+    .await
+    .map_err(|_| Error::Unavailable("the server did not take the report in time".to_owned()))?
+}
+
+/// The environment of the client that shows the hook's conversation. A conversation whose
+/// client cannot be told apart reports nothing rather than land on another agent's pane, except
+/// its end, which the server applies by conversation wherever it reports from.
+fn codex_client_environment(hook: &codex_hook::CodexHookReport) -> Option<ClientEnvironment> {
+    let own = ClientEnvironment::current();
+    let processes = codex_client::codex_processes();
+    let working_directory = hook
+        .working_directory
+        .as_deref()
+        .map(|directory| std::fs::canonicalize(directory).unwrap_or_else(|_| directory.into()));
+    match codex_client::match_client(
+        &processes,
+        hook.conversation.as_ref(),
+        working_directory.as_deref(),
+        own.tmux_pane.as_deref(),
+    ) {
+        ClientMatch::Client(environment) => Some(environment.clone()),
+        ClientMatch::Unobserved => Some(own),
+        ClientMatch::Unattended | ClientMatch::Unknown => {
+            matches!(hook.event, Some(AgentEvent::SessionEnded)).then_some(own)
+        }
+    }
+}
+
+/// The context use the hook's transcript records and the title Codex's session index gives the
+/// conversation; what cannot be read stays unknown.
+fn codex_status(hook: &codex_hook::CodexHookReport) -> AgentStatusLine {
+    let mut measured = hook
+        .transcript_path
+        .as_deref()
+        .and_then(|path| file_tail(Path::new(path), CODEX_TRANSCRIPT_TAIL_BYTES_MAX))
+        .map(|tail| codex_hook::transcript_context(&tail))
+        .unwrap_or_default();
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .or_else(|| std::env::home_dir().map(|home| home.join(CODEX_DEFAULT_HOME_NAME)));
+    measured.session_name = codex_home
+        .and_then(|home| {
+            file_tail(
+                &home.join(CODEX_SESSION_INDEX_FILE_NAME),
+                CODEX_SESSION_INDEX_TAIL_BYTES_MAX,
+            )
+        })
+        .and_then(|tail| codex_hook::session_index_title(&tail, &hook.conversation));
+    measured
+}
+
+/// The last `bytes_max` bytes of the file at `path`, or `None` when it cannot be read.
+fn file_tail(path: &Path, bytes_max: u64) -> Option<Vec<u8>> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(std::io::SeekFrom::Start(length.saturating_sub(bytes_max)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.take(bytes_max).read_to_end(&mut tail).ok()?;
+    Some(tail)
 }
 
 /// Resolves once standard input reaches its end. Tokio's standard input reads block runtime
@@ -273,6 +503,31 @@ mod tests {
     fn parse(arguments: &[&str]) -> Result<AgentsCommand, clap::Error> {
         Command::try_parse_from(std::iter::once("agents").chain(arguments.iter().copied()))
             .map(|command| command.command)
+    }
+
+    #[test]
+    fn a_report_reads_one_source() {
+        assert!(matches!(
+            parse(&["report", "--codex"]),
+            Ok(AgentsCommand::Report {
+                status_line: false,
+                codex: true
+            })
+        ));
+        assert!(parse(&["report", "--codex", "--status-line"]).is_err());
+    }
+
+    #[test]
+    fn a_file_tail_keeps_the_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("transcript.jsonl");
+        std::fs::write(&path, "first\nsecond\n").unwrap();
+        assert_eq!(file_tail(&path, 7).as_deref(), Some(&b"second\n"[..]));
+        assert_eq!(
+            file_tail(&path, 1024).as_deref(),
+            Some(&b"first\nsecond\n"[..])
+        );
+        assert_eq!(file_tail(&directory.path().join("missing"), 7), None);
     }
 
     #[test]

@@ -111,7 +111,7 @@ async fn read_file(path: String) -> Result<Rc<FileContent>, RequestError> {
     let grpc_client = expect_context::<MimuxClient>();
     let response = grpc_client
         .files()
-        .read_file(request(ReadFileRequest { path }))
+        .read_file(request(ReadFileRequest { path, host: None }))
         .await?
         .into_inner();
     // Highlighting is optional, so a malformed highlight still previews as plain text.

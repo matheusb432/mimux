@@ -62,6 +62,22 @@ impl ProjectQuickReadPolicy {
     }
 
     #[must_use]
+    pub const fn mode(&self) -> ProjectQuickReadMode {
+        self.mode
+    }
+
+    #[must_use]
+    pub const fn extensions(&self) -> &ViewableFileExtensions {
+        &self.extensions
+    }
+
+    /// Whether the project offers folders its terminals show, which extensions cannot match.
+    #[must_use]
+    pub const fn allows_directories(&self) -> bool {
+        !matches!(self.mode, ProjectQuickReadMode::Disabled)
+    }
+
+    #[must_use]
     pub fn allows(&self, path: &Path) -> bool {
         match self.mode {
             ProjectQuickReadMode::All => true,

@@ -5,7 +5,10 @@ use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use mimux_client::MimuxClient;
-use mimux_models::agents::{AgentsOverview, AgentsSnapshot};
+use mimux_models::{
+    HostSession,
+    agents::{AgentsOverview, AgentsSnapshot, SessionMark},
+};
 use mimux_wire::pb::{WatchAgentsRequest, WatchAgentsResponse, stream_open};
 
 use crate::shared::{
@@ -69,6 +72,23 @@ impl AgentsContext {
 
     pub(crate) fn needs_owner(self) -> bool {
         self.counts().is_some_and(|counts| counts.needs_owner > 0)
+    }
+
+    /// The mark of `session`, whose attention is `attention_pending`; while agents are unknown the
+    /// session counts as running none.
+    pub(crate) fn session_mark(
+        self,
+        session: &HostSession,
+        attention_pending: bool,
+    ) -> Option<SessionMark> {
+        self.feed.with(|feed| match feed {
+            AgentsFeed::Known(snapshot) => {
+                SessionMark::new(snapshot.session_agents(session), attention_pending)
+            }
+            AgentsFeed::Loading | AgentsFeed::Unavailable => {
+                SessionMark::new([], attention_pending)
+            }
+        })
     }
 }
 

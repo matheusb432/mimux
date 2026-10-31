@@ -5,7 +5,7 @@
 //! while it shows, and while the quake holds no session it stays open.
 
 use mimux_models::{
-    HostSession, ProjectColor, ProjectIcon, RemoteHost, RemoteHostListing,
+    HostSession, ProjectColor, ProjectIcon, RemoteHost, RemoteHostListing, agents::SessionMark,
     terminal_catalog::TerminalCatalog,
 };
 
@@ -37,7 +37,7 @@ pub struct QuakeContext<'a> {
 pub struct QuakeTab<'a> {
     pub id: NativeTabId,
     pub session: &'a HostSession,
-    pub attention: bool,
+    pub mark: Option<SessionMark>,
     /// The window shows this session.
     pub selected: bool,
     pub stopped: bool,
@@ -54,7 +54,7 @@ impl<'a> QuakeContext<'a> {
             .map(|(tab, entry)| QuakeTab {
                 id: tab.id(),
                 session: tab.session(),
-                attention: entry.attention,
+                mark: entry.mark,
                 selected: entry.selected,
                 stopped: entry.stopped,
             })
@@ -155,7 +155,7 @@ pub struct QuakeRow {
     pub title: String,
     pub detail: String,
     pub machine: Option<Machine>,
-    pub attention: bool,
+    pub mark: Option<SessionMark>,
     /// The window shows this session.
     pub current: bool,
     /// The digit that shows this session, from 1.
@@ -356,7 +356,7 @@ fn rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
         title: "Attach a running session".to_owned(),
         detail: "Opens the session picker".to_owned(),
         machine: None,
-        attention: false,
+        mark: None,
         current: false,
         shortcut: None,
         verb: "Open",
@@ -393,7 +393,7 @@ fn session_rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
                     )
                 },
                 machine: Some(machine),
-                attention: tab.attention,
+                mark: tab.mark,
                 current: tab.selected,
                 shortcut: (index < SHORTCUTS_MAX).then_some(index + 1),
                 verb: if tab.selected { "Shown" } else { "Switch" },
@@ -416,7 +416,7 @@ fn running_rows<'a>(context: &'a QuakeContext<'_>) -> impl Iterator<Item = Quake
             title: session.name().to_string(),
             detail: "Running".to_owned(),
             machine: Some(context.machine(session)),
-            attention: false,
+            mark: None,
             current: false,
             shortcut: None,
             verb: "Attach",
@@ -465,7 +465,7 @@ fn new_session_rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
                         offline: reason.is_some(),
                     },
                 }),
-                attention: false,
+                mark: None,
                 current: false,
                 shortcut: None,
                 verb: if reason.is_some() { "Offline" } else { "Start" },
@@ -594,7 +594,10 @@ mod tests {
                     .map(|(index, session)| QuakeTab {
                         id: NativeTabId::for_tests(index as u64 + 1),
                         session,
-                        attention: self.attention.contains(&index),
+                        mark: self
+                            .attention
+                            .contains(&index)
+                            .then_some(SessionMark::Attention),
                         selected: index == self.selected,
                         stopped: false,
                     })
@@ -615,7 +618,10 @@ mod tests {
                     .map(|(index, session)| QuakeTab {
                         id: NativeTabId::for_tests(index as u64 + 1),
                         session,
-                        attention: self.attention.contains(&index),
+                        mark: self
+                            .attention
+                            .contains(&index)
+                            .then_some(SessionMark::Attention),
                         selected: index == self.selected,
                         stopped: false,
                     })

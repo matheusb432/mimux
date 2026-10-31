@@ -1,6 +1,8 @@
-//! The Agents panel, after the MUX-0268 agents panel pick: every Claude Code agent the window's
-//! server knows on this machine and its configured hosts, with the agents that need the owner
-//! first as cards offering their answers, then working and done agents as compact rows.
+//! The Agents sidebar, after the MUX-0268, MUX-0325, and MUX-0330 picks: one list of every
+//! Claude Code and Codex agent the window's server knows on this machine and its configured
+//! hosts, each a row of one height. The sessions the owner pinned come first, then the agents
+//! that need the owner, whose rows offer their answers, then working agents and done agents, each
+//! saying how its turn ended. Claude and Codex usage sits at the foot.
 //!
 //! The panel asks the desktop to answer agents, to open their sessions, and to read their linked
 //! tasks through [`AgentRequest`]s, which [`AgentReply`]s answer.
@@ -11,14 +13,21 @@ use mimux_models::{
     HostSession, RemoteHost,
     agents::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices, AgentContextUse,
-        AgentElapsed, AgentKey, AgentPending, AgentTaskId, AgentTime, AgentsOverview,
-        AgentsSnapshot, HostedAgent, RemoteHostAgentsObservation,
+        AgentElapsed, AgentHarness, AgentKey, AgentPending, AgentStatus, AgentTaskId, AgentTime,
+        AgentTurnEnding, AgentsOverview, AgentsSnapshot, HostedAgent,
     },
+    claude_usage::ClaudeUsageSnapshot,
 };
 use mimux_wire::agents::AgentAnswerRequest;
 
-/// How long a card shows why its answer failed.
+use self::usage::UsageView;
+
+pub mod usage;
+
+/// How long a row shows why its answer failed.
 const NOTICE_DURATION: Duration = Duration::from_secs(8);
+/// The most sessions the owner can pin; pinning another forgets the earliest pin.
+pub const PINNED_SESSIONS_MAX: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct AgentRequestId(u64);
@@ -62,7 +71,7 @@ pub struct AgentTaskDetails {
     pub path: PathBuf,
 }
 
-/// What a request was for, so its reply lands on the right card or popover.
+/// What a request was for, so its reply lands on the right row or popover.
 #[derive(Clone, Debug)]
 enum Pending {
     Answer(AgentKey),
@@ -95,6 +104,9 @@ pub struct AgentTaskPopover {
 #[derive(Debug, Default)]
 pub struct AgentsPanel {
     snapshot: AgentsSnapshot,
+    usage: ClaudeUsageSnapshot,
+    /// Sessions whose agents stay at the top, in the order the owner pinned them.
+    pinned: Vec<HostSession>,
     next_request: u64,
     pending: HashMap<AgentRequestId, Pending>,
     notice: Option<Notice>,
@@ -104,6 +116,42 @@ pub struct AgentsPanel {
 impl AgentsPanel {
     pub fn observe(&mut self, snapshot: AgentsSnapshot) {
         self.snapshot = snapshot;
+    }
+
+    pub fn observe_usage(&mut self, usage: ClaudeUsageSnapshot) {
+        self.usage = usage;
+    }
+
+    /// Pins `session` to the top while it has an agent, or unpins it; returns whether it is
+    /// pinned now.
+    pub fn toggle_pin(&mut self, session: HostSession) -> bool {
+        if let Some(index) = self.pinned.iter().position(|pinned| *pinned == session) {
+            self.pinned.remove(index);
+            return false;
+        }
+        if self.pinned.len() == PINNED_SESSIONS_MAX {
+            self.pinned.remove(0);
+        }
+        self.pinned.push(session);
+        true
+    }
+
+    /// The pinned sessions, earliest first.
+    #[must_use]
+    pub fn pinned_sessions(&self) -> &[HostSession] {
+        &self.pinned
+    }
+
+    /// Restores the pins a previous launch kept, earliest first, keeping the latest ones that fit.
+    pub fn restore_pins(&mut self, sessions: impl IntoIterator<Item = HostSession>) {
+        self.pinned.clear();
+        for session in sessions {
+            if !self.pinned.contains(&session) {
+                self.pinned.push(session);
+            }
+        }
+        let excess = self.pinned.len().saturating_sub(PINNED_SESSIONS_MAX);
+        self.pinned.drain(..excess);
     }
 
     fn request(&mut self, pending: Pending, kind: AgentRequestKind) -> AgentRequest {
@@ -159,21 +207,22 @@ impl AgentsPanel {
         self.task = None;
     }
 
-    /// Applies a reply; `now` starts a failure notice's display.
-    pub fn reply(&mut self, reply: AgentReply, now: AgentTime) {
+    /// Applies a reply; `now` starts a failure notice's display. Returns whether opening a
+    /// session failed, which the panel's notice alone says.
+    pub fn reply(&mut self, reply: AgentReply, now: AgentTime) -> bool {
         let Some(pending) = self.pending.remove(&reply.id) else {
-            return;
+            return false;
         };
         match (pending, reply.outcome) {
             (Pending::Task(id), outcome) => {
-                let Some(task) = self.task.as_mut().filter(|task| task.id == id) else {
-                    return;
-                };
-                task.state = match outcome {
-                    AgentOutcome::Task(details) => AgentTaskState::Loaded(details),
-                    AgentOutcome::Failed(message) => AgentTaskState::Failed(message),
-                    AgentOutcome::Done => AgentTaskState::Failed("pwf sent no task".to_owned()),
-                };
+                if let Some(task) = self.task.as_mut().filter(|task| task.id == id) {
+                    task.state = match outcome {
+                        AgentOutcome::Task(details) => AgentTaskState::Loaded(details),
+                        AgentOutcome::Failed(message) => AgentTaskState::Failed(message),
+                        AgentOutcome::Done => AgentTaskState::Failed("pwf sent no task".to_owned()),
+                    };
+                }
+                false
             }
             (Pending::Answer(key), AgentOutcome::Failed(message)) => {
                 self.notice = Some(Notice {
@@ -181,6 +230,7 @@ impl AgentsPanel {
                     message,
                     until: later(now, NOTICE_DURATION),
                 });
+                false
             }
             (Pending::Open, AgentOutcome::Failed(message)) => {
                 self.notice = Some(Notice {
@@ -188,8 +238,11 @@ impl AgentsPanel {
                     message,
                     until: later(now, NOTICE_DURATION),
                 });
+                true
             }
-            (Pending::Answer(_) | Pending::Open, AgentOutcome::Done | AgentOutcome::Task(_)) => {}
+            (Pending::Answer(_) | Pending::Open, AgentOutcome::Done | AgentOutcome::Task(_)) => {
+                false
+            }
         }
     }
 
@@ -199,43 +252,63 @@ impl AgentsPanel {
             .any(|pending| matches!(pending, Pending::Answer(answering) if answering == key))
     }
 
-    /// What the panel draws at `now`; `local_host` names this machine.
+    /// Where `session` stands among the pins, earliest first.
+    fn pin_order(&self, session: &HostSession) -> Option<usize> {
+        self.pinned.iter().position(|pinned| pinned == session)
+    }
+
+    /// `agent`'s row at `now`, with what it asks when it waits or failed.
+    fn row(&self, agent: HostedAgent<'_>, now: AgentTime) -> AgentRowView {
+        let mut row = row_view(agent, now);
+        row.pinned = self.pin_order(&row.session).is_some();
+        if !matches!(row.state, AgentState::Waiting | AgentState::Errored) {
+            return row;
+        }
+        let notice = self.notice_for(Some(&row.key), now);
+        let ask = ask_view(agent.status, notice, self.answering(&row.key));
+        if !ask.detail.is_empty() {
+            row.activity.clone_from(&ask.detail);
+        }
+        row.ask = Some(ask);
+        row
+    }
+
+    /// What the panel draws at `now`.
     #[must_use]
-    pub fn view(&self, now: AgentTime, local_host: &str) -> AgentsPanelView {
+    pub fn view(
+        &self,
+        now: AgentTime,
+        shown: &mimux_wire::usage_display::AccountsShown,
+    ) -> AgentsPanelView {
         let overview = AgentsOverview::new(&self.snapshot);
-        let cards: Vec<_> = overview
+        let pin_of = |agent: &HostedAgent<'_>| self.pin_order(&agent.session());
+        let ordered: Vec<HostedAgent<'_>> = overview
             .needs_owner
             .iter()
-            .map(|&agent| {
-                let row = row_view(agent, now);
-                let notice = self.notice_for(Some(&row.key), now);
-                let answering = self.answering(&row.key);
-                card_view(&agent.status.activity, row, notice, answering)
-            })
+            .chain(&overview.working)
+            .chain(&overview.done)
+            .copied()
             .collect();
-        let rows = |agents: &[HostedAgent<'_>]| {
-            agents
-                .iter()
-                .map(|&agent| row_view(agent, now))
-                .collect::<Vec<_>>()
-        };
+        let mut pinned: Vec<(usize, AgentRowView)> = ordered
+            .iter()
+            .filter_map(|agent| Some((pin_of(agent)?, self.row(*agent, now))))
+            .collect();
+        pinned.sort_by_key(|(order, _)| *order);
+        let rows = ordered
+            .iter()
+            .filter(|agent| pin_of(agent).is_none())
+            .map(|agent| self.row(*agent, now))
+            .collect();
         let unreachable = overview
             .unreachable
             .iter()
             .map(|(host, reason)| ((*host).clone(), (*reason).to_owned()))
             .collect();
-        let observed: Vec<&str> = std::iter::once(local_host)
-            .chain(self.snapshot.remote_hosts.iter().filter_map(|remote| {
-                matches!(remote.observation, RemoteHostAgentsObservation::Observed(_))
-                    .then_some(remote.host.as_ref())
-            }))
-            .collect();
         AgentsPanelView {
-            needs_owner: cards.len(),
-            places: places_label(&observed),
-            cards,
-            working: rows(&overview.working),
-            done: rows(&overview.done),
+            usage: UsageView::new(&self.usage, now, shown),
+            needs_owner: overview.needs_owner.len(),
+            pinned: pinned.into_iter().map(|(_, row)| row).collect(),
+            rows,
             unreachable,
             notice: self.notice_for(None, now),
             task: self.task.clone(),
@@ -248,6 +321,14 @@ impl AgentsPanel {
             .as_ref()
             .filter(|notice| notice.until > now && notice.key.as_ref() == key)
             .map(|notice| notice.message.clone())
+    }
+
+    /// The agents that run in `session`, for its tab's mark.
+    pub fn session_agents<'a>(
+        &'a self,
+        session: &'a HostSession,
+    ) -> impl Iterator<Item = &'a AgentStatus> {
+        self.snapshot.session_agents(session)
     }
 
     /// How many agents wait on the owner or failed, for the header's count.
@@ -263,15 +344,13 @@ impl AgentsPanel {
 /// What the panel draws.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AgentsPanelView {
+    pub usage: UsageView,
     pub needs_owner: usize,
-    /// Where the agents run, such as `on tower and gus`.
-    pub places: String,
-    /// Waiting agents, oldest first, then failed ones.
-    pub cards: Vec<AgentCardView>,
-    /// Longest running first.
-    pub working: Vec<AgentRowView>,
-    /// Most recently done first.
-    pub done: Vec<AgentRowView>,
+    /// The pinned sessions' agents, in the order the owner pinned them.
+    pub pinned: Vec<AgentRowView>,
+    /// The other agents: waiting ones, oldest first, then failed ones, then working ones, longest
+    /// running first, then done ones, most recently done first.
+    pub rows: Vec<AgentRowView>,
     /// Hosts whose agents are unknown, and why.
     pub unreachable: Vec<(RemoteHost, String)>,
     /// Why opening a session failed.
@@ -282,7 +361,7 @@ pub struct AgentsPanelView {
 impl AgentsPanelView {
     #[must_use]
     pub fn total(&self) -> usize {
-        self.cards.len() + self.working.len() + self.done.len()
+        self.pinned.len() + self.rows.len()
     }
 }
 
@@ -290,7 +369,8 @@ impl AgentsPanelView {
 pub enum AgentState {
     Working,
     Waiting,
-    Done,
+    /// No turn runs; the ending is absent until a turn ends after the agent registered.
+    Done(Option<AgentTurnEnding>),
     Errored,
 }
 
@@ -307,13 +387,22 @@ pub struct AgentRowView {
     pub session: HostSession,
     pub state: AgentState,
     pub revision: AgentActivityRevision,
-    /// Such as `4m`: the turn's time while working, otherwise the time in the current state.
+    /// Such as `4m`: the turn's time while working, otherwise the time in the current state, which
+    /// for a done agent reads `4m ago`, or `stopped 4m ago` when its turn was stopped.
     pub elapsed: String,
     pub context_percent: Option<u8>,
-    /// The latest tool call, such as `Bash: just test`.
-    pub step: Option<String>,
+    /// What the agent does now, such as `Bash: just test` or what it asks; how its turn ended
+    /// once done.
+    pub activity: String,
     /// The first linked task.
     pub task: Option<AgentTaskLink>,
+    /// Which maker's icon marks the agent.
+    pub harness: AgentHarness,
+    /// The conversation's title, else the linked task's, else the session's name.
+    pub title: String,
+    pub pinned: bool,
+    /// What a waiting or failed agent asks of the owner.
+    pub ask: Option<AgentAskView>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -324,10 +413,10 @@ pub struct AgentAnswerChoice {
     pub suggested: bool,
 }
 
+/// What a waiting or failed agent asks of the owner, with the answers its row offers.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentCardView {
-    pub row: AgentRowView,
-    /// Such as `Needs permission`.
+pub struct AgentAskView {
+    /// Such as `Permission`.
     pub headline: &'static str,
     /// The pending command, question, message, or error.
     pub detail: String,
@@ -366,16 +455,27 @@ fn row_view(hosted: HostedAgent<'_>, now: AgentTime) -> AgentRowView {
         state: match agent.activity {
             AgentActivity::Working => AgentState::Working,
             AgentActivity::Waiting(_) => AgentState::Waiting,
-            AgentActivity::Done => AgentState::Done,
+            // Its subagents still work for it.
+            AgentActivity::Done(_) if agent.is_delegating() => AgentState::Working,
+            AgentActivity::Done(ending) => AgentState::Done(ending),
             AgentActivity::Errored(_) => AgentState::Errored,
         },
         revision: agent.activity_revision,
-        elapsed: elapsed_label(AgentElapsed::between(hosted.since(), now)),
+        elapsed: {
+            let elapsed = elapsed_label(AgentElapsed::between(hosted.since(), now));
+            match agent.activity {
+                AgentActivity::Done(_) if agent.is_delegating() => elapsed,
+                AgentActivity::Done(Some(AgentTurnEnding::Aborted)) => {
+                    format!("stopped {elapsed} ago")
+                }
+                AgentActivity::Done(_) => format!("{elapsed} ago"),
+                AgentActivity::Working | AgentActivity::Waiting(_) | AgentActivity::Errored(_) => {
+                    elapsed
+                }
+            }
+        },
         context_percent: agent.context.map(AgentContextUse::percent),
-        step: agent.step.as_ref().map(|step| match &step.summary {
-            Some(summary) => format!("{}: {summary}", step.tool),
-            None => step.tool.to_string(),
-        }),
+        activity: activity_line(agent),
         task: agent.tasks.first().map(|task| AgentTaskLink {
             id: task.id.clone(),
             title: task
@@ -383,21 +483,53 @@ fn row_view(hosted: HostedAgent<'_>, now: AgentTime) -> AgentRowView {
                 .as_ref()
                 .map(|summary| summary.title.to_string()),
         }),
+        harness: agent.harness,
+        title: agent
+            .title
+            .as_ref()
+            .map(ToString::to_string)
+            .or_else(|| {
+                agent
+                    .tasks
+                    .iter()
+                    .find_map(|task| Some(task.summary.as_ref()?.title.to_string()))
+            })
+            .unwrap_or_else(|| hosted.session().name().to_string()),
+        pinned: false,
+        ask: None,
     }
 }
 
-fn card_view(
-    activity: &AgentActivity,
-    row: AgentRowView,
-    notice: Option<String>,
-    answering: bool,
-) -> AgentCardView {
+/// What a row's last line says the agent does; a waiting or failed agent's says what it asks.
+fn activity_line(agent: &AgentStatus) -> String {
+    if agent.is_delegating() {
+        return format!("{} agents running", agent.live_subagents);
+    }
+    match &agent.activity {
+        AgentActivity::Done(Some(AgentTurnEnding::Answered)) => "Finished its turn".to_owned(),
+        AgentActivity::Done(Some(AgentTurnEnding::Aborted)) => "Stopped".to_owned(),
+        AgentActivity::Done(None) => "Idle".to_owned(),
+        AgentActivity::Waiting(_) => "Waiting for you".to_owned(),
+        AgentActivity::Errored(failure) => failure.kind.to_string(),
+        AgentActivity::Working => match &agent.step {
+            Some(step) => match &step.summary {
+                Some(summary) => format!("{}: {summary}", step.tool),
+                None => step.tool.to_string(),
+            },
+            None if agent.answering => "Writing".to_owned(),
+            None => "Thinking".to_owned(),
+        },
+    }
+}
+
+fn ask_view(agent: &AgentStatus, notice: Option<String>, answering: bool) -> AgentAskView {
     let choice = |label: &str, answer, suggested| AgentAnswerChoice {
         label: label.to_owned(),
         answer,
         suggested,
     };
-    let answers = match activity.answer_choices() {
+    let activity = &agent.activity;
+    let answers = match agent.answer_choices() {
         Some(AgentAnswerChoices::Permission) => vec![
             choice("Allow once", AgentAnswer::AllowOnce, true),
             choice("Deny", AgentAnswer::Deny, false),
@@ -411,7 +543,7 @@ fn card_view(
     };
     let (headline, detail, detail_is_command) = match activity {
         AgentActivity::Waiting(AgentPending::Permission(step)) => (
-            "Needs permission",
+            "Permission",
             match &step.summary {
                 Some(summary) if step.tool.as_ref() == "Bash" => format!("$ {summary}"),
                 Some(summary) => format!("{}: {summary}", step.tool),
@@ -420,7 +552,7 @@ fn card_view(
             true,
         ),
         AgentActivity::Waiting(AgentPending::Questions(questions)) => (
-            "Asks",
+            "Question",
             questions
                 .as_slice()
                 .first()
@@ -428,21 +560,20 @@ fn card_view(
             false,
         ),
         AgentActivity::Waiting(AgentPending::Input(message)) => {
-            ("Needs input", message.to_string(), false)
+            ("Input", message.to_string(), false)
         }
         AgentActivity::Errored(failure) => (
-            "Errored",
+            "Failed",
             match &failure.message {
                 Some(message) => format!("{message} ({})", failure.kind),
                 None => failure.kind.to_string(),
             },
             false,
         ),
-        AgentActivity::Working | AgentActivity::Done => ("", String::new(), false),
+        AgentActivity::Working | AgentActivity::Done(_) => ("", String::new(), false),
     };
-    AgentCardView {
+    AgentAskView {
         open_to_answer: answers.is_empty(),
-        row,
         headline,
         detail,
         detail_is_command,
@@ -459,16 +590,6 @@ fn elapsed_label(elapsed: AgentElapsed) -> String {
         AgentElapsed::Minutes(minutes) => format!("{minutes}m"),
         AgentElapsed::Hours { hours, minutes } => format!("{hours}h {minutes:02}m"),
         AgentElapsed::Days { days, hours } => format!("{days}d {hours}h"),
-    }
-}
-
-/// Such as `on tower`, `on tower and gus`, or `on tower, gus, and build`.
-fn places_label(places: &[&str]) -> String {
-    match places {
-        [] => String::new(),
-        [only] => format!("on {only}"),
-        [first, second] => format!("on {first} and {second}"),
-        [rest @ .., last] => format!("on {}, and {last}", rest.join(", ")),
     }
 }
 

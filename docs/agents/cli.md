@@ -30,8 +30,10 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 | Persisted system settings and push subscriptions | [Settings](../../crates/mimux-cli/src/settings.rs) and [Push](../../crates/mimux-cli/src/push.rs) |
 | Ordinary and project uploads | [File commands](../../crates/mimux-cli/src/file.rs) |
 | Portable snapshots and handoff | [CLI sequencing](../../crates/mimux-cli/src/data.rs) and [server data operations](../../crates/mimux-server/src/data.rs) |
-| Agent reports, the agent stream for observing hosts, and answers | [Agent commands](../../crates/mimux-cli/src/agents.rs); [Agent status](terminal.md#agent-status) owns the contract |
+| Agent reports and status-line usage reports, the agent stream for observing hosts, and answers | [Agent commands](../../crates/mimux-cli/src/agents.rs); [Agent status](terminal.md#agent-status) owns the contract |
+| Hook registration in a Claude home's `settings.json` | [Hook installation](../../crates/mimux-cli/src/agents/install.rs), which owns the hook list and keeps other settings as written |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
+| Requests another machine's server relays to this one | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
 
 ## Implementation boundaries
 
@@ -39,6 +41,7 @@ The CLI owns local configuration and command sequencing.
 Use `mimux-native-service` for service lifecycle and `mimux-client` for authenticated resource RPCs.
 The `mimux` distribution crate supplies the installed binaries; Cargo owns binary installation and replacement.
 On Linux, the [root update recipe](../../justfile) also installs `mimux-gui` from its own crate.
+Its Gus step sends this box's built files to gus, which installs them without compiling when it fast-forwards to the same commit and builds its own otherwise.
 The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features.
 Parse the complete invocation before effects.
 Gather command configuration and transport inputs in the shell.

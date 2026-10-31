@@ -2,7 +2,7 @@ use std::{cell::RefCell, num::NonZeroU32, path::PathBuf, rc::Rc};
 
 use anyhow::Context as _;
 use gtk4::{gdk, gio, glib, prelude::*};
-use mimux_models::{connections::ConfiguredServerPort, ghostty::ActivationToken};
+use mimux_models::{HostSession, connections::ConfiguredServerPort, ghostty::ActivationToken};
 use mimux_terminal_renderer::font::ContentScale;
 
 use crate::{
@@ -21,6 +21,9 @@ const ACTIVATION_TOKEN_ACTION: &str = "use-activation-token";
 /// Selects a profile by name or id; its state is the selected profile's id, empty before the
 /// desktop reports one.
 const SELECT_PROFILE_ACTION: &str = "select-profile";
+/// Shows a session in the session window as the Agents panel's Open does; its parameter is the
+/// session's [`HostSession::key`].
+const OPEN_SESSION_ACTION: &str = "open-session";
 /// Variables through which launchers pass an activation token, in precedence order: Wayland's
 /// `xdg-activation`, then X11 startup notification.
 const ACTIVATION_TOKEN_VARIABLES: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
@@ -29,6 +32,8 @@ pub(crate) struct Launch {
     pub role: WindowRole,
     pub port: ConfiguredServerPort,
     pub profile: Option<String>,
+    /// The session the session window shows once it can.
+    pub session: Option<HostSession>,
     pub configuration: PathBuf,
     pub executable: PathBuf,
     pub data: PathBuf,
@@ -103,6 +108,13 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
         launch.port,
         log_path.display()
     );
+    if let Some(session) = &launch.session {
+        println!(
+            "Opening {session} in a new {} window for port {} once it connects.",
+            launch.role.launcher_name(),
+            launch.port
+        );
+    }
     launch_log::redirect_output(&log).context("redirecting output to the log")?;
     eprintln!(
         "started {id} (pid {}) for the server on port {}",
@@ -117,6 +129,9 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
     };
 
     state.link.replace(Some(backend.link_window(desktop)));
+    if let Some(session) = launch.session {
+        state.open_session(session);
+    }
     // The terminal background is dark, so the window chrome is too.
     libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
     let exit_code = application.run_with_args(&[id.as_str()]);
@@ -163,8 +178,9 @@ pub(crate) fn expected_scale_factor() -> NonZeroU32 {
         .unwrap_or(NonZeroU32::MIN)
 }
 
-/// Forwards the profile and activation token as actions, then the activation itself; the bus
-/// delivers them in order, so the running window presents itself with this launch's token.
+/// Forwards the profile, the session, and the activation token as actions, then the activation
+/// itself; the bus delivers them in order, so the running window presents itself with this
+/// launch's token.
 fn raise_existing(
     application: &libadwaita::Application,
     launch: &Launch,
@@ -173,14 +189,22 @@ fn raise_existing(
         server_check::check(launch.port, Some(profile))?;
         application.activate_action(SELECT_PROFILE_ACTION, Some(&profile.to_variant()));
     }
+    if let Some(session) = &launch.session {
+        application.activate_action(OPEN_SESSION_ACTION, Some(&session.key().to_variant()));
+    }
     let environment = std::fs::read("/proc/self/environ")
         .context("reading the launch environment for an activation token")?;
     if let Some(token) = activation_token_from_environ(&environment) {
         application.activate_action(ACTIVATION_TOKEN_ACTION, Some(&token.as_ref().to_variant()));
     }
     let exit_code = application.run_with_args(&[glib::prgname().unwrap_or_default()]);
+    let opening = launch
+        .session
+        .as_ref()
+        .map(|session| format!(" to open {session}"))
+        .unwrap_or_default();
     println!(
-        "Raised the {} window running for port {}.",
+        "Raised the {} window running for port {}{opening}.",
         launch.role.launcher_name(),
         launch.port
     );
@@ -235,6 +259,21 @@ fn install_actions(application: &libadwaita::Application, state: &Rc<WindowState
             }
         }
     ));
+    let open_session = gio::SimpleAction::new(OPEN_SESSION_ACTION, Some(glib::VariantTy::STRING));
+    open_session.connect_activate(glib::clone!(
+        #[strong]
+        state,
+        move |_, parameter| {
+            let key = parameter.and_then(glib::Variant::str).unwrap_or_default();
+            match HostSession::from_key(key) {
+                Some(session) => {
+                    eprintln!("opening session `{session}` on request");
+                    state.open_session(session);
+                }
+                None => eprintln!("ignored opening `{key}`, which names no session"),
+            }
+        }
+    ));
     let quit = gio::SimpleAction::new(QUIT_ACTION, None);
     quit.connect_activate(glib::clone!(
         #[weak]
@@ -252,7 +291,27 @@ fn install_actions(application: &libadwaita::Application, state: &Rc<WindowState
     ));
     application.add_action(&activation_token);
     application.add_action(&select_profile);
+    // `mimux-gui open` targets the session window only.
+    if state.role == WindowRole::Main {
+        application.add_action(&open_session);
+    }
     application.add_action(&quit);
+}
+
+impl WindowState {
+    /// Shows `session` once the desktop connected, through the window or, before the first
+    /// activation built it, its shell.
+    fn open_session(&self, session: HostSession) {
+        let window = self.window.borrow().clone();
+        if let Some(window) = window {
+            window.open_session_when_connected(session);
+            return;
+        }
+        match self.link.borrow_mut().as_mut() {
+            Some(link) => link.shell.open_session_when_connected(session),
+            None => eprintln!("ignored opening `{session}` after the window closed"),
+        }
+    }
 }
 
 fn present_window(application: &libadwaita::Application, state: &WindowState) {

@@ -1,6 +1,7 @@
-//! The Agents screen, after the MUX-0312 "One list, expand to answer" pick: agents that need the
-//! owner, then working agents, then done agents folded into one row. An agent that needs the owner
-//! shows its answers in place, one at a time; any other agent opens its session.
+//! The Agents screen, after the MUX-0312 "One list, expand to answer" pick and the MUX-0325 picks:
+//! Claude usage on top, then one list of the agents that need the owner, working agents, and done
+//! agents, each saying how its turn ended. An agent that needs the owner shows its answers in
+//! place, one at a time; any other agent opens its session.
 
 use std::collections::HashSet;
 
@@ -13,7 +14,7 @@ use mimux_models::{
     agents::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices, AgentContextUse,
         AgentElapsed, AgentKey, AgentPending, AgentStatus, AgentTask, AgentTaskId, AgentTime,
-        AgentsOverview, AgentsSnapshot, HostedAgent,
+        AgentTurnEnding, AgentsOverview, AgentsSnapshot, HostedAgent,
     },
 };
 use mimux_wire::agents::AgentAnswerRequest;
@@ -26,6 +27,8 @@ use super::{
     agents_feed::{AgentsContext, AgentsFeed},
     agents_tour::{AGENTS_TOUR, ANSWERS_ANCHOR, NEEDS_OWNER_ANCHOR, ROW_ANCHOR},
     api::answer_agent::{AnswerAgentError, answer_agent},
+    harness_mark::HarnessMark,
+    usage_strip::UsageStrip,
 };
 use crate::{
     app::application_navigation::use_app_navigation,
@@ -36,7 +39,6 @@ use crate::{
             app_bar::AppBar,
             badge::{Badge, BadgeTone},
             button::{Button, ButtonVariant},
-            eyebrow::Eyebrow,
             list_row::ListRow,
             lucide_icon::LucideIcon,
             screen::Screen,
@@ -53,8 +55,8 @@ const CLOCK_TICK_SECONDS: u64 = 15;
 #[derive(Clone, Debug, Default, PartialEq)]
 struct AgentsSections {
     needs_owner: Vec<AgentKey>,
-    working: Vec<AgentKey>,
-    done: Vec<AgentKey>,
+    /// Every agent: those that need the owner, then working ones, then done ones.
+    listed: Vec<AgentKey>,
     unreachable: Vec<(RemoteHost, String)>,
 }
 
@@ -62,10 +64,21 @@ impl AgentsSections {
     fn new(snapshot: &AgentsSnapshot) -> Self {
         let overview = AgentsOverview::new(snapshot);
         let keys = |agents: &[HostedAgent<'_>]| agents.iter().map(|agent| agent.key()).collect();
+        let needs_owner: Vec<_> = keys(&overview.needs_owner);
+        let listed = needs_owner
+            .iter()
+            .cloned()
+            .chain(
+                overview
+                    .working
+                    .iter()
+                    .chain(&overview.done)
+                    .map(|agent| agent.key()),
+            )
+            .collect();
         Self {
-            needs_owner: keys(&overview.needs_owner),
-            working: keys(&overview.working),
-            done: keys(&overview.done),
+            needs_owner,
+            listed,
             unreachable: overview
                 .unreachable
                 .iter()
@@ -75,10 +88,7 @@ impl AgentsSections {
     }
 
     fn is_empty(&self) -> bool {
-        self.needs_owner.is_empty()
-            && self.working.is_empty()
-            && self.done.is_empty()
-            && self.unreachable.is_empty()
+        self.listed.is_empty() && self.unreachable.is_empty()
     }
 }
 
@@ -156,9 +166,10 @@ pub(crate) fn AgentsView() -> impl IntoView {
     let task = RwSignal::new(None);
     let task_open = RwSignal::new(false);
     let answering = RwSignal::new(HashSet::new());
+    let now = use_agent_clock();
     let rows = AgentRows {
         feed,
-        now: use_agent_clock(),
+        now,
         expanded: Memo::new(move |_| {
             sections.with(|sections| {
                 expansion.with(|expansion| expansion.expanded(&sections.needs_owner).cloned())
@@ -201,29 +212,20 @@ pub(crate) fn AgentsView() -> impl IntoView {
                 <Show when=move || screen_state.get() == AgentsScreenState::Empty>
                     <StatusState message=t_string!(i18n, agents.none) />
                 </Show>
-                <AgentsSection
-                    title=Signal::derive(move || {
-                        t_string!(i18n, agents.section_needs_owner).to_owned()
-                    })
-                    keys=Signal::derive(move || {
-                        sections.with(|sections| sections.needs_owner.clone())
-                    })
-                    rows
-                    tour_anchor=NEEDS_OWNER_ANCHOR.value()
-                />
-                <AgentsSection
-                    title=Signal::derive(move || t_string!(i18n, agents.section_working).to_owned())
-                    keys=Signal::derive(move || sections.with(|sections| sections.working.clone()))
-                    rows
-                />
-                <DoneAgents
-                    keys=Signal::derive(move || sections.with(|sections| sections.done.clone()))
-                    rows
-                />
+                <div class="agents-list">
+                    <For
+                        each=move || sections.with(|sections| sections.listed.clone())
+                        key=Clone::clone
+                        let:key
+                    >
+                        <AgentRow key rows />
+                    </For>
+                </div>
                 <UnreachableHosts hosts=Signal::derive(move || {
                     sections.with(|sections| sections.unreachable.clone())
                 }) />
             </ScreenBody>
+            <UsageStrip now />
             <AgentTaskDialog task open=task_open />
         </Screen>
     }
@@ -261,65 +263,6 @@ fn answer_callback(
             });
         },
     )
-}
-
-#[component]
-fn AgentsSection(
-    title: Signal<String>,
-    keys: Signal<Vec<AgentKey>>,
-    rows: AgentRows,
-    #[prop(optional)] tour_anchor: Option<&'static str>,
-) -> impl IntoView {
-    view! {
-        <Show when=move || keys.with(|keys| !keys.is_empty())>
-            <section class="agents-section" data-tour=tour_anchor>
-                <Eyebrow>{title} " " {move || keys.with(Vec::len)}</Eyebrow>
-                <div class="agents-list">
-                    <For each=move || keys.get() key=Clone::clone let:key>
-                        <AgentRow key rows />
-                    </For>
-                </div>
-            </section>
-        </Show>
-    }
-}
-
-/// Done agents, folded into one row until the owner shows them.
-#[component]
-fn DoneAgents(keys: Signal<Vec<AgentKey>>, rows: AgentRows) -> impl IntoView {
-    let i18n = use_i18n();
-    let open = RwSignal::new(false);
-    view! {
-        <Show when=move || keys.with(|keys| !keys.is_empty())>
-            <section class="agents-section">
-                <button
-                    type="button"
-                    class="agents-done-toggle"
-                    aria-expanded=move || open.get().to_string()
-                    aria-label=move || {
-                        if open.get() {
-                            t_string!(i18n, agents.hide_done)
-                        } else {
-                            t_string!(i18n, agents.show_done)
-                        }
-                    }
-                    on:click=move |_| open.update(|open| *open = !*open)
-                >
-                    <LucideIcon icon=icondata::LuCheck size=16 />
-                    <span>{t_string!(i18n, agents.section_done)}</span>
-                    <span class="agents-done-count">{move || keys.with(Vec::len)}</span>
-                    <LucideIcon icon=icondata::LuChevronDown size=16 />
-                </button>
-                <Show when=move || open.get()>
-                    <div class="agents-list">
-                        <For each=move || keys.get() key=Clone::clone let:key>
-                            <AgentRow key rows />
-                        </For>
-                    </div>
-                </Show>
-            </section>
-        </Show>
-    }
 }
 
 /// Configured hosts whose agents are unknown, and why.
@@ -379,7 +322,13 @@ fn AgentRowContent(
     let hosted = agent.hosted();
     let session = hosted.session();
     let since = hosted.since();
-    let activity = agent.status.activity.clone();
+    let delegating = agent.status.is_delegating();
+    // A done agent whose subagents still work shows as working.
+    let activity = if delegating {
+        AgentActivity::Working
+    } else {
+        agent.status.activity.clone()
+    };
     let needs_owner = activity.needs_owner();
     let on_click = if needs_owner {
         let key = key.clone();
@@ -389,22 +338,33 @@ fn AgentRowContent(
         Callback::new(move |()| rows.open.run(session.clone()))
     };
     let detail = match &activity {
+        AgentActivity::Working if delegating => Some(td_string!(
+            i18n.get_locale_untracked(),
+            agents.subagents_running,
+            count = agent.status.live_subagents
+        )),
         AgentActivity::Working => agent.status.step.as_ref().map(step_text),
-        AgentActivity::Done => None,
+        AgentActivity::Done(_) => None,
         AgentActivity::Waiting(_) | AgentActivity::Errored(_) => request_text(&activity),
     };
-    let detail_is_command = matches!(
-        activity,
-        AgentActivity::Working | AgentActivity::Waiting(AgentPending::Permission(_))
-    );
+    let detail_is_command = !delegating
+        && matches!(
+            activity,
+            AgentActivity::Working | AgentActivity::Waiting(AgentPending::Permission(_))
+        );
     let request_kind = request_kind_text(i18n.get_locale_untracked(), &activity);
     let since_activity = activity.clone();
+    let ending = match activity {
+        AgentActivity::Done(ending) => ending,
+        AgentActivity::Working | AgentActivity::Waiting(_) | AgentActivity::Errored(_) => None,
+    };
     let task = agent.status.tasks.first().cloned();
     let context = agent.status.context.map(AgentContextUse::percent);
+    let harness = agent.status.harness;
     view! {
         <div
             class="agents-row"
-            data-tour=ROW_ANCHOR.value()
+            data-tour=if needs_owner { NEEDS_OWNER_ANCHOR.value() } else { ROW_ANCHOR.value() }
             data-state=activity_state(&activity)
             data-expanded=move || expanded.get().to_string()
         >
@@ -412,9 +372,38 @@ fn AgentRowContent(
                 on_click
                 attr:aria-expanded=move || needs_owner.then(|| expanded.get().to_string())
             >
-                <span class="agents-row-dot" aria-hidden="true"></span>
+                {match ending {
+                    Some(AgentTurnEnding::Answered) => {
+                        view! {
+                            <span
+                                class="agents-row-ending"
+                                data-ending="answered"
+                                aria-hidden="true"
+                            >
+                                <LucideIcon icon=icondata::LuCheck size=14 />
+                            </span>
+                        }
+                            .into_any()
+                    }
+                    Some(AgentTurnEnding::Aborted) => {
+                        view! {
+                            <span
+                                class="agents-row-ending"
+                                data-ending="aborted"
+                                aria-hidden="true"
+                            >
+                                <span class="agents-row-stopped"></span>
+                            </span>
+                        }
+                            .into_any()
+                    }
+                    None => {
+                        view! { <span class="agents-row-dot" aria-hidden="true"></span> }.into_any()
+                    }
+                }}
                 <span class="agents-row-main">
                     <span class="agents-row-title">
+                        <HarnessMark harness />
                         <span class="agents-row-session">{session.name().to_string()}</span>
                         {session
                             .host()
@@ -467,21 +456,21 @@ fn AgentAnswers(agent: ListedAgent, key: AgentKey, rows: AgentRows) -> impl Into
     let i18n = use_i18n();
     let revision = agent.status.activity_revision;
     let session = agent.hosted().session();
-    let activity = agent.status.activity;
+    let activity = agent.status.activity.clone();
     let answering = {
         let key = key.clone();
         Signal::derive(move || rows.answering.with(|answering| answering.contains(&key)))
     };
     let answer = move |answer: AgentAnswer| {
         let key = key.clone();
-        Callback::new(move |()| rows.answer.run((key.clone(), revision, answer)))
+        Callback::new(move |()| rows.answer.run((key.clone(), revision, answer.clone())))
     };
     let open = Callback::new(move |()| rows.open.run(session.clone()));
     let is_command = matches!(
         activity,
         AgentActivity::Waiting(AgentPending::Permission(_))
     );
-    let choices = match activity.answer_choices() {
+    let choices = match agent.status.answer_choices() {
         Some(AgentAnswerChoices::Permission) => view! {
             <div class="agents-answer-actions">
                 <Button on_click=answer(AgentAnswer::AllowOnce) disabled=answering>
@@ -616,7 +605,7 @@ const fn activity_state(activity: &AgentActivity) -> &'static str {
     match activity {
         AgentActivity::Working => "working",
         AgentActivity::Waiting(_) => "waiting",
-        AgentActivity::Done => "done",
+        AgentActivity::Done(_) => "done",
         AgentActivity::Errored(_) => "errored",
     }
 }
@@ -679,6 +668,14 @@ mod tests {
             activity_changed_at: AgentTime::from_unix_micros(0),
             context: None,
             tasks: Vec::new(),
+            running_tool: None,
+            answering: false,
+            live_subagents: 0,
+            prompt_cache: None,
+            context_tokens: None,
+            title: None,
+            harness: mimux_models::agents::AgentHarness::ClaudeCode,
+            claude_home: None,
         }
     }
 
@@ -690,17 +687,19 @@ mod tests {
             remote_hosts: vec![RemoteHostAgents {
                 host: host.clone(),
                 observation: RemoteHostAgentsObservation::Observed(
-                    AgentStatuses::try_new(vec![agent("atlas", AgentActivity::Done)]).unwrap(),
+                    AgentStatuses::try_new(vec![agent("atlas", AgentActivity::Done(None))])
+                        .unwrap(),
                 ),
             }],
         };
         let sections = AgentsSections::new(&snapshot);
-        assert_eq!(sections.working.len(), 1);
-        assert_eq!(sections.done[0].host, Some(host));
+        // The working agent comes before the done one, in one list.
+        assert_eq!(sections.listed.len(), 2);
+        assert_eq!(sections.listed[1].host, Some(host));
 
-        let remote = ListedAgent::find(&snapshot, &sections.done[0]).unwrap();
-        assert_eq!(remote.status.activity, AgentActivity::Done);
-        let local = ListedAgent::find(&snapshot, &sections.working[0]).unwrap();
+        let remote = ListedAgent::find(&snapshot, &sections.listed[1]).unwrap();
+        assert_eq!(remote.status.activity, AgentActivity::Done(None));
+        let local = ListedAgent::find(&snapshot, &sections.listed[0]).unwrap();
         assert_eq!(local.status.activity, AgentActivity::Working);
     }
 }

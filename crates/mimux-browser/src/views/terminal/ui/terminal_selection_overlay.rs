@@ -2,7 +2,7 @@
 
 use leptos::{html, prelude::*};
 use leptos_i18n::t_string;
-use leptos_use::{UseElementSizeReturn, use_element_size};
+use leptos_use_element_size::{UseElementSizeReturn, use_element_size};
 use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 

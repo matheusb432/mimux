@@ -4,7 +4,11 @@
 //!
 //! The widget draws a [`PaletteView`] and forwards keys and clicks as [`PaletteCommand`]s; the
 //! window shell owns every decision. Program titles update in place; other row or confirmation
-//! changes rebuild the rows, and a selection change restyles them.
+//! changes rebuild the rows, and a selection change restyles them. The card keeps one size
+//! whatever it shows: rows ellipsize their text instead of widening it, and [`body::PaletteBody`]
+//! holds its height.
+
+mod body;
 
 use std::{
     cell::{Cell, RefCell},
@@ -20,6 +24,7 @@ use mimux_gui::window_shell::{
     },
 };
 
+use self::body::{BodyChildren, PaletteBody};
 use crate::{
     motion::Motion,
     palette_keys,
@@ -33,7 +38,7 @@ pub(crate) type PaletteHandler = Rc<dyn Fn(PaletteCommand)>;
 const CARD_WIDTH_MAX: i32 = 720;
 const CARD_MARGIN_TOP: i32 = 56;
 const CARD_MARGIN_SIDE: i32 = 16;
-const ROWS_HEIGHT_MAX: i32 = 460;
+const BODY_HEIGHT_PX: i32 = 460;
 /// Bounds the rows drawn at once; the search narrows the rest.
 const ROWS_SHOWN_MAX: usize = 200;
 const ICON_PX: i32 = 16;
@@ -92,18 +97,11 @@ impl SessionPalette {
             .css_classes(["palette-scope"])
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
-        let entry = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(12)
-            .css_classes(["palette-entry"])
-            .build();
-        entry.append(&gtk4::Image::from_icon_name("system-search-symbolic"));
-        entry.append(&search);
-        entry.append(&spinner);
-        entry.append(&scope);
+        let entry = search_entry(&search, &spinner, &scope);
         let notice = gtk4::Label::builder()
             .xalign(0.0)
             .wrap(true)
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
             .css_classes(["palette-notice"])
             .build();
         let notice_motion = Motion::rising(&notice);
@@ -114,12 +112,11 @@ impl SessionPalette {
         let viewport = gtk4::Viewport::builder().child(&rows).build();
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(ROWS_HEIGHT_MAX)
             .child(&viewport)
             .build();
         let empty = gtk4::Label::builder()
             .wrap(true)
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
             .justify(gtk4::Justification::Center)
             .css_classes(["palette-empty"])
             .visible(false)
@@ -133,15 +130,17 @@ impl SessionPalette {
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["palette"])
             .build();
-        for child in [
-            entry.upcast_ref::<gtk4::Widget>(),
-            notice.upcast_ref(),
-            scroller.upcast_ref(),
-            empty.upcast_ref(),
-            footer.upcast_ref(),
-        ] {
-            card.append(child);
-        }
+        let body = PaletteBody::new(
+            BodyChildren {
+                notice: notice.clone().upcast(),
+                rows: scroller.upcast(),
+                empty: empty.clone().upcast(),
+            },
+            BODY_HEIGHT_PX,
+        );
+        card.append(&entry);
+        card.append(&body);
+        card.append(&footer);
         let clamp = libadwaita::Clamp::builder()
             .maximum_size(CARD_WIDTH_MAX)
             .tightening_threshold(CARD_WIDTH_MAX)
@@ -536,6 +535,7 @@ impl SessionPalette {
         let program = gtk4::Label::builder()
             .label(row.program.as_deref().unwrap_or_default())
             .visible(row.program.is_some())
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["palette-program"])
             .build();
         first.append(&program);
@@ -650,6 +650,7 @@ impl SessionPalette {
             &gtk4::Label::builder()
                 .label(&kill.title)
                 .xalign(0.0)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
                 .css_classes(["palette-title"])
                 .build(),
         );
@@ -658,6 +659,7 @@ impl SessionPalette {
                 .label(&kill.detail)
                 .xalign(0.0)
                 .wrap(true)
+                .wrap_mode(gtk4::pango::WrapMode::WordChar)
                 .css_classes(["palette-detail"])
                 .build(),
         );
@@ -704,6 +706,20 @@ impl SessionPalette {
         ));
         button
     }
+}
+
+/// The card's top bar: the search field between its icon and what it covers.
+fn search_entry(search: &gtk4::Text, spinner: &gtk4::Spinner, scope: &gtk4::Label) -> gtk4::Box {
+    let entry = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .css_classes(["palette-entry"])
+        .build();
+    entry.append(&gtk4::Image::from_icon_name("system-search-symbolic"));
+    entry.append(search);
+    entry.append(spinner);
+    entry.append(scope);
+    entry
 }
 
 fn row_icon(row: &PaletteRow) -> gtk4::Box {

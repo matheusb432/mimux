@@ -2,8 +2,8 @@
 //! panel and the phone's Agents screen present them.
 
 use super::{
-    AgentActivity, AgentConversationId, AgentPending, AgentStatus, AgentText, AgentTime,
-    AgentsSnapshot, RemoteHostAgentsObservation,
+    AgentActivity, AgentConversationId, AgentHarness, AgentPending, AgentStatus, AgentText,
+    AgentTime, AgentsSnapshot, RemoteHostAgentsObservation,
 };
 use crate::{HostSession, RemoteHost};
 
@@ -50,7 +50,7 @@ impl HostedAgent<'_> {
                 .status
                 .turn_started_at
                 .unwrap_or(self.status.activity_changed_at),
-            AgentActivity::Waiting(_) | AgentActivity::Done | AgentActivity::Errored(_) => {
+            AgentActivity::Waiting(_) | AgentActivity::Done(_) | AgentActivity::Errored(_) => {
                 self.status.activity_changed_at
             }
         }
@@ -100,7 +100,10 @@ impl<'a> AgentsOverview<'a> {
         for agent in snapshot.hosted_agents() {
             match agent.status.activity {
                 AgentActivity::Working => overview.working.push(agent),
-                AgentActivity::Done => overview.done.push(agent),
+                AgentActivity::Done(_) if agent.status.is_delegating() => {
+                    overview.working.push(agent);
+                }
+                AgentActivity::Done(_) => overview.done.push(agent),
                 AgentActivity::Waiting(_) | AgentActivity::Errored(_) => {
                     overview.needs_owner.push(agent);
                 }
@@ -150,7 +153,7 @@ impl AgentActivity {
     #[must_use]
     pub fn answer_choices(&self) -> Option<AgentAnswerChoices<'_>> {
         match self {
-            Self::Working | Self::Done => None,
+            Self::Working | Self::Done(_) => None,
             Self::Waiting(AgentPending::Permission(_)) => Some(AgentAnswerChoices::Permission),
             Self::Waiting(AgentPending::Questions(questions)) => Some(
                 questions
@@ -162,6 +165,19 @@ impl AgentActivity {
             Self::Waiting(AgentPending::Input(_)) => Some(AgentAnswerChoices::InSession),
             Self::Errored(_) => Some(AgentAnswerChoices::Retry),
         }
+    }
+}
+
+impl AgentStatus {
+    /// What a client offers to answer; `None` while the agent does not need its owner. Answers
+    /// type into Claude Code's dialogs, so a Codex agent answers only in its session.
+    #[must_use]
+    pub fn answer_choices(&self) -> Option<AgentAnswerChoices<'_>> {
+        let choices = self.activity.answer_choices()?;
+        Some(match self.harness {
+            AgentHarness::ClaudeCode => choices,
+            AgentHarness::Codex => AgentAnswerChoices::InSession,
+        })
     }
 }
 
@@ -232,6 +248,14 @@ mod tests {
             activity_changed_at: at(changed_minute),
             context: None,
             tasks: Vec::new(),
+            running_tool: None,
+            answering: false,
+            live_subagents: 0,
+            prompt_cache: None,
+            context_tokens: None,
+            title: None,
+            harness: AgentHarness::ClaudeCode,
+            claude_home: None,
         }
     }
 
@@ -267,19 +291,23 @@ mod tests {
     }
 
     #[test]
-    fn agents_that_need_the_owner_come_first_then_the_longest_running_then_the_latest_done() {
+    fn agents_that_need_the_owner_come_first_then_the_longest_running_and_delegating_then_the_latest_done()
+     {
         let mut working_long = agent("atlas", AgentActivity::Working, 50);
         working_long.turn_started_at = Some(at(10));
         let mut working_short = agent("quill", AgentActivity::Working, 55);
         working_short.turn_started_at = Some(at(40));
+        let mut delegating = agent("ember", AgentActivity::Done(None), 57);
+        delegating.live_subagents = 2;
         let snapshot = AgentsSnapshot {
             local: AgentStatuses::try_new(vec![
                 agent("lumen", failed(), 20),
                 agent("atlas-2", permission(), 45),
                 working_short,
                 working_long,
-                agent("harbor", AgentActivity::Done, 5),
-                agent("harbor-2", AgentActivity::Done, 58),
+                delegating,
+                agent("harbor", AgentActivity::Done(None), 5),
+                agent("harbor-2", AgentActivity::Done(None), 58),
             ])
             .unwrap(),
             remote_hosts: vec![
@@ -307,11 +335,28 @@ mod tests {
             sessions(&overview.needs_owner),
             ["gus:lumen-2", "atlas-2", "lumen"]
         );
-        assert_eq!(sessions(&overview.working), ["atlas", "quill"]);
+        assert_eq!(sessions(&overview.working), ["atlas", "quill", "ember"]);
         assert_eq!(sessions(&overview.done), ["harbor-2", "harbor"]);
         assert_eq!(overview.unreachable, [(&host("build"), "refused")]);
         assert_eq!(overview.needs_owner[0].key().host, Some(host("gus")));
         assert_eq!(overview.working[0].since(), at(10));
+    }
+
+    #[test]
+    fn a_codex_agent_answers_only_in_its_session() {
+        let codex = |activity| AgentStatus {
+            harness: AgentHarness::Codex,
+            ..agent("orchard", activity, 1)
+        };
+        assert_eq!(
+            codex(permission()).answer_choices(),
+            Some(AgentAnswerChoices::InSession)
+        );
+        assert_eq!(codex(AgentActivity::Working).answer_choices(), None);
+        assert_eq!(
+            agent("lumen", permission(), 1).answer_choices(),
+            Some(AgentAnswerChoices::Permission)
+        );
     }
 
     #[test]
@@ -334,7 +379,7 @@ mod tests {
         );
         assert_eq!(failed().answer_choices(), Some(AgentAnswerChoices::Retry));
         assert_eq!(AgentActivity::Working.answer_choices(), None);
-        assert_eq!(AgentActivity::Done.answer_choices(), None);
+        assert_eq!(AgentActivity::Done(None).answer_choices(), None);
     }
 
     #[test]

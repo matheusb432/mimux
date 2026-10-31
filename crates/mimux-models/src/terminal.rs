@@ -2,12 +2,17 @@
 
 pub mod dimensions;
 mod pasted_path;
+mod path_token;
 mod remote_host;
 mod scratch_session;
 mod session_name;
 mod visibility;
 
 pub use pasted_path::shell_escaped_path;
+pub use path_token::{
+    TerminalCell, TerminalPathKind, TerminalPathToken, TerminalRowCells, TerminalRowCellsError,
+    is_path_token_delimiter,
+};
 pub use remote_host::{
     HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions,
 };

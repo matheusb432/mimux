@@ -2,7 +2,11 @@
 
 use std::{path::Path, process::Command};
 
-use mimux_models::{ProjectPath, SessionName, files::AbsolutePath, terminal::TerminalVisibility};
+use mimux_models::{
+    ProjectPath, SessionName,
+    files::AbsolutePath,
+    terminal::{TerminalCell, TerminalVisibility},
+};
 
 use super::{output_failure, run_bounded, server_start::MultiplexerServerStart};
 use crate::{child_process_log::ChildProcessVerbosity, pty::NESTED_MULTIPLEXER_ENVIRONMENT};
@@ -33,6 +37,18 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
 
     /// Finds the working directory of the session's focused pane.
     fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<AbsolutePath>;
+
+    /// Finds the working directory of the session's pane drawn at `cell`, or none when no pane
+    /// is drawn there.
+    ///
+    /// By default every cell shows the focused pane.
+    fn cell_working_directory(
+        &self,
+        name: &SessionName,
+        _cell: TerminalCell,
+    ) -> anyhow::Result<Option<AbsolutePath>> {
+        self.session_working_directory(name).map(Some)
+    }
 
     /// Attaches a client to an existing session without ever creating one.
     fn attach_args(name: &SessionName, visibility: TerminalVisibility) -> Vec<String>;

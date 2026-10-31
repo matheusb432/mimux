@@ -9,7 +9,7 @@ use leptos::{
     prelude::*,
 };
 use leptos_i18n::{t_string, td_string};
-use leptos_use::use_element_size;
+use leptos_use_element_size::use_element_size;
 use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 

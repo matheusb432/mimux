@@ -9,7 +9,7 @@ use std::{
 
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::td_string;
-use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
+use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
 use mimux_i18n::use_i18n;
 use mimux_models::HostSession;
 use mimux_ui_contracts::test_ids;

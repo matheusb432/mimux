@@ -88,17 +88,9 @@ fn ghostty_cache_directory(commit: &str) -> PathBuf {
     cache_home.join("mimux").join("ghostty-vt").join(commit)
 }
 
-/// `ZIG`, else the Zig that mise pins for this checkout, else `zig` on `PATH`.
-///
-/// Non-interactive shells rarely activate mise, so `PATH` may hold another Zig.
+/// `ZIG`, else `zig` on `PATH`.
 fn resolve_zig(commit: &str, source: &Path) -> PathBuf {
-    let (zig, mise_failure) = match env::var_os("ZIG") {
-        Some(zig) => (PathBuf::from(zig), None),
-        None => match mise_zig() {
-            Ok(zig) => (zig, None),
-            Err(failure) => (PathBuf::from("zig"), Some(failure)),
-        },
-    };
+    let zig = env::var_os("ZIG").map_or_else(|| PathBuf::from("zig"), PathBuf::from);
     let required = minimum_zig_version(source);
     let found = Command::new(&zig)
         .arg("version")
@@ -112,29 +104,12 @@ fn resolve_zig(commit: &str, source: &Path) -> PathBuf {
     {
         return zig;
     }
-    let mise_note = mise_failure.map_or_else(String::new, |failure| {
-        format!(" (`mise which zig` failed: {failure})")
-    });
     panic!(
-        "Ghostty {commit} needs a Zig {required} release, but {} reports {}{mise_note}; run \
-         `mise install` in the Mimux checkout, or point ZIG at a Zig {required} release",
+        "Ghostty {commit} needs a Zig {required} release, but {} reports {}; put one on PATH or \
+         point ZIG at it",
         zig.display(),
         found.as_deref().unwrap_or("no version"),
     );
-}
-
-fn mise_zig() -> Result<PathBuf, String> {
-    // mise reads the checkout's `mise.toml` from this crate's directory upward.
-    let output = Command::new("mise")
-        .args(["which", "zig"])
-        .current_dir(required_env("CARGO_MANIFEST_DIR"))
-        .output()
-        .map_err(|error| error.to_string())?;
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if !output.status.success() || path.is_empty() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-    }
-    Ok(PathBuf::from(path))
 }
 
 fn minimum_zig_version(source: &Path) -> String {

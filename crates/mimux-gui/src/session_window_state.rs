@@ -1,5 +1,6 @@
 //! What the session window remembers about itself between launches, as JSON in the port's
-//! directory beside the desktop's settings: whether its Agents panel is open.
+//! directory beside the desktop's settings: whether its Agents sidebar is open, and the sessions
+//! pinned to its top.
 
 use std::{
     fs, io,
@@ -8,15 +9,18 @@ use std::{
 };
 
 use anyhow::Context as _;
-use mimux_models::connections::ConfiguredServerPort;
+use mimux_models::{HostSession, connections::ConfiguredServerPort};
 
 use crate::port_directory;
 
 const AGENTS_PANEL_OPEN_KEY: &str = "agents_panel_open";
+const PINNED_AGENT_SESSIONS_KEY: &str = "pinned_agent_sessions";
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionWindowState {
     pub agents_panel_open: bool,
+    /// Earliest first, each as its [`HostSession::key`].
+    pub pinned_agent_sessions: Vec<HostSession>,
 }
 
 #[derive(Clone, Debug)]
@@ -32,7 +36,8 @@ impl SessionWindowStateFile {
         }
     }
 
-    /// Reads the remembered state; a missing file, or a key it lacks, keeps the default.
+    /// Reads the remembered state; a missing file, or a key it lacks, keeps the default, and a
+    /// pinned session that no longer names one is skipped.
     pub fn load(&self) -> anyhow::Result<SessionWindowState> {
         let bytes = match fs::read(&self.path) {
             Ok(bytes) => bytes,
@@ -50,12 +55,28 @@ impl SessionWindowStateFile {
                 .get(AGENTS_PANEL_OPEN_KEY)
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or_default(),
+            pinned_agent_sessions: saved
+                .get(PINNED_AGENT_SESSIONS_KEY)
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter_map(HostSession::from_key)
+                .collect(),
         })
     }
 
     /// Replaces the file whole, so a crash leaves the previous state or the new one.
-    pub fn save(&self, state: SessionWindowState) -> anyhow::Result<()> {
-        let saved = serde_json::json!({ AGENTS_PANEL_OPEN_KEY: state.agents_panel_open });
+    pub fn save(&self, state: &SessionWindowState) -> anyhow::Result<()> {
+        let pinned: Vec<String> = state
+            .pinned_agent_sessions
+            .iter()
+            .map(HostSession::key)
+            .collect();
+        let saved = serde_json::json!({
+            AGENTS_PANEL_OPEN_KEY: state.agents_panel_open,
+            PINNED_AGENT_SESSIONS_KEY: pinned,
+        });
         let persist = || -> anyhow::Result<()> {
             let directory = self.path.parent().context("the window has no directory")?;
             fs::create_dir_all(directory)?;
@@ -74,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_panel_state_survives_a_relaunch_and_starts_closed() {
+    fn the_sidebar_and_its_pins_survive_a_relaunch_and_start_closed_and_empty() {
         let directory = tempfile::tempdir().unwrap();
         let file = SessionWindowStateFile::new(
             &directory.path().join("config.toml"),
@@ -83,8 +104,12 @@ mod tests {
         assert_eq!(file.load().unwrap(), SessionWindowState::default());
         let open = SessionWindowState {
             agents_panel_open: true,
+            pinned_agent_sessions: vec![
+                HostSession::from_key("atlas").unwrap(),
+                HostSession::from_key("gus:quill").unwrap(),
+            ],
         };
-        file.save(open).unwrap();
+        file.save(&open).unwrap();
         assert_eq!(file.load().unwrap(), open);
         assert!(directory.path().join("gui/7681/window.json").is_file());
     }

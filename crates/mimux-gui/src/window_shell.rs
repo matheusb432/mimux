@@ -3,8 +3,8 @@
 //! [`WindowShell`] answers the desktop's [`RenderRequest`]s against its [`WindowTabs`], starts a
 //! [`TabTerminal`] for every created session tab, and reports user closes, detached terminals,
 //! and the viewed session back as [`ShellEvent`]s. The GTK window draws its state and forwards
-//! input; tests drive it headless. It also keeps which panel the window's
-//! [right-side slot](side_panel) shows.
+//! input; tests drive it headless. It also keeps which [side panels](side_panel) the window
+//! shows.
 //!
 //! The Settings tab runs the [settings picker](settings_program) on a local pseudo-terminal. It
 //! is the window's own: the shell reports nothing about it to the desktop, closes it when the
@@ -43,7 +43,9 @@ use mimux_models::{
     HostSession, ProfileId, RemoteHost,
     agents::{
         AgentActivityRevision, AgentAnswer, AgentKey, AgentTaskId, AgentTime, AgentsSnapshot,
+        SessionMark,
     },
+    claude_usage::ClaudeUsageSnapshot,
     ghostty::ActivationToken,
     terminal_activity::{TerminalSessionActivities, notices::TerminalActivityNotices},
     terminal_catalog::TerminalCatalog,
@@ -60,9 +62,9 @@ use self::{
         PaletteReply, PaletteRequest, PaletteView, SettingsOffer, TabContext,
     },
     profile_selector::{ProfileSelectorRow, ProfileSummaries, profile_selector_rows},
-    row::{HostBadge, ProjectRun, TabLabel, TabRowEntry, project_runs},
+    row::{HostBadge, TabLabel, TabRowEntry, TabRowKey},
     settings_program::SettingsProgram,
-    side_panel::{SidePanel, SidePanelSlot},
+    side_panel::{SidePanel, SidePanelSide, SidePanelSlot},
     status_card::{EnterKey, EnterOutcome, EnterPress, StatusCardAction},
     tabs::{ClosedTab, NativeTabId, SETTINGS_TITLE, Selection, UpdateTabsError, WindowTabs},
     uploads::{
@@ -120,8 +122,10 @@ pub enum ShellCommand {
     ScratchSessions(Vec<HostSession>),
     /// Answers [`ShellEvent::SummarizeProfiles`].
     ProfileSummaries(ProfileSummaries),
-    /// Every agent the server knows, for the Agents panel.
+    /// Every agent the server knows, for the Agents panel and the tabs' marks.
     Agents(AgentsSnapshot),
+    /// Every Claude account's usage, for the Agents panel.
+    Usage(ClaudeUsageSnapshot),
     /// The desktop finished an Agents panel request.
     Agent(AgentReply),
     /// The desktop read an upload destination, or an upload batch moved on.
@@ -138,16 +142,12 @@ pub enum WindowSessions {
 }
 
 impl WindowSessions {
-    /// The panels the window's right-side slot offers: a window keeping its own sessions, the
-    /// quake, has no Agents panel.
+    /// The side panels the window offers: a window keeping its own sessions, the quake, has no
+    /// Agents sidebar.
     #[must_use]
     pub const fn side_panels(self) -> &'static [SidePanel] {
         match self {
-            Self::ProfileTabs => &[
-                SidePanel::Agents,
-                SidePanel::Appearance,
-                SidePanel::RecentFiles,
-            ],
+            Self::ProfileTabs => &[SidePanel::Agents, SidePanel::Appearance],
             Self::Own => &[SidePanel::Appearance],
         }
     }
@@ -308,6 +308,8 @@ pub struct WindowShell {
     profile_summaries: ProfileSummaries,
     server_reach: ServerReach,
     scratch_sessions: Vec<HostSession>,
+    /// A session asked for before the desktop connected, which shows once it has.
+    session_awaiting_connection: Option<HostSession>,
     agents: AgentsPanel,
     side_panel: SidePanelSlot,
     uploads: Uploads,
@@ -350,6 +352,7 @@ impl WindowShell {
                 profile_summaries: ProfileSummaries::default(),
                 server_reach: ServerReach::Reached,
                 scratch_sessions: Vec::new(),
+                session_awaiting_connection: None,
                 agents: AgentsPanel::default(),
                 side_panel: SidePanelSlot::new(sessions.side_panels()),
                 uploads: Uploads::default(),
@@ -374,7 +377,15 @@ impl WindowShell {
                 let viewed = self.viewed();
                 self.activity.observe(&activities, viewed.as_ref());
             }
-            ShellCommand::Status(status) => self.status = status,
+            ShellCommand::Status(status) => {
+                self.status = status;
+                // The desktop restored its tabs before it reported the connection.
+                if self.status.connected
+                    && let Some(session) = self.session_awaiting_connection.take()
+                {
+                    self.open_agent_session(session);
+                }
+            }
             ShellCommand::Catalog(catalog) => self.catalog = Some(catalog),
             ShellCommand::Palette(reply) => {
                 let effect = self.palette.reply(reply);
@@ -383,7 +394,14 @@ impl WindowShell {
             ShellCommand::ScratchSessions(sessions) => self.scratch_sessions = sessions,
             ShellCommand::ProfileSummaries(summaries) => self.profile_summaries = summaries,
             ShellCommand::Agents(snapshot) => self.agents.observe(snapshot),
-            ShellCommand::Agent(reply) => self.agents.reply(reply, agents::current_agent_time()),
+            ShellCommand::Usage(snapshot) => self.agents.observe_usage(snapshot),
+            ShellCommand::Agent(reply) => {
+                let open_failed = self.agents.reply(reply, agents::current_agent_time());
+                // Only the panel's notice says why.
+                if open_failed {
+                    self.open_side_panel(SidePanel::Agents);
+                }
+            }
             ShellCommand::Upload(reply) => self.upload_reply(reply),
         }
     }
@@ -741,7 +759,7 @@ impl WindowShell {
             (Some(_), None) => SettingsOffer::Closed,
             (Some(_), Some(_)) => SettingsOffer::Open,
         };
-        let appearance = if self.side_panel.shown() == Some(SidePanel::Appearance) {
+        let appearance = if self.side_panel.is_shown(SidePanel::Appearance) {
             AppearanceOffer::Open
         } else {
             AppearanceOffer::Closed
@@ -795,27 +813,32 @@ impl WindowShell {
         }
     }
 
-    /// The panel the right-side slot shows.
+    /// The panel `side` shows.
     #[must_use]
-    pub const fn side_panel(&self) -> Option<SidePanel> {
-        self.side_panel.shown()
+    pub const fn side_panel(&self, side: SidePanelSide) -> Option<SidePanel> {
+        self.side_panel.shown(side)
     }
 
-    /// Shows `panel` in the slot in place of the shown one; false when the window does not offer
+    #[must_use]
+    pub fn shows_side_panel(&self, panel: SidePanel) -> bool {
+        self.side_panel.is_shown(panel)
+    }
+
+    /// Shows `panel` in place of the one shown on its side; false when the window does not offer
     /// it or is closing.
     pub fn open_side_panel(&mut self, panel: SidePanel) -> bool {
         !self.closing && self.side_panel.open(panel)
     }
 
-    /// Hides `panel` while the slot shows it, and otherwise shows it there; false when the window
+    /// Hides `panel` while it shows, and otherwise shows it on its side; false when the window
     /// does not offer it or is closing.
     pub fn toggle_side_panel(&mut self, panel: SidePanel) -> bool {
         !self.closing && self.side_panel.toggle(panel)
     }
 
-    /// Hides the slot's panel, giving the terminal the slot's width.
-    pub const fn close_side_panel(&mut self) {
-        self.side_panel.close();
+    /// Hides `panel` while it shows, giving the terminal its side's width.
+    pub fn close_side_panel(&mut self, panel: SidePanel) {
+        self.side_panel.close(panel);
     }
 
     /// The session tab `id` names as files land on it, when the window shows one there.
@@ -1060,10 +1083,14 @@ impl WindowShell {
         }
     }
 
-    /// What the Agents panel draws at `now`; `local_host` names this machine.
+    /// What the Agents sidebar draws at `now`.
     #[must_use]
-    pub fn agents_panel(&self, now: AgentTime, local_host: &str) -> AgentsPanelView {
-        self.agents.view(now, local_host)
+    pub fn agents_panel(
+        &self,
+        now: AgentTime,
+        shown: &mimux_wire::usage_display::AccountsShown,
+    ) -> AgentsPanelView {
+        self.agents.view(now, shown)
     }
 
     /// How many agents wait on the owner or failed.
@@ -1108,6 +1135,20 @@ impl WindowShell {
         }
     }
 
+    /// Shows `session` as [`Self::open_agent_session`] does once the desktop connected, so a
+    /// request from a launch survives the window's startup; a later request replaces one still
+    /// waiting.
+    pub fn open_session_when_connected(&mut self, session: HostSession) {
+        if self.closing {
+            return;
+        }
+        if self.status.connected {
+            self.open_agent_session(session);
+        } else {
+            self.session_awaiting_connection = Some(session);
+        }
+    }
+
     /// Opens a linked task's popover and asks the desktop to read the task.
     pub fn show_agent_task(&mut self, id: AgentTaskId) {
         if !self.closing {
@@ -1118,6 +1159,22 @@ impl WindowShell {
 
     pub fn close_agent_task(&mut self) {
         self.agents.close_task();
+    }
+
+    /// Pins the session's agents to the top of the Agents sidebar, or unpins them.
+    pub fn toggle_agent_pin(&mut self, session: HostSession) {
+        self.agents.toggle_pin(session);
+    }
+
+    /// The sessions pinned to the top of the Agents sidebar, earliest first.
+    #[must_use]
+    pub fn pinned_agent_sessions(&self) -> &[HostSession] {
+        self.agents.pinned_sessions()
+    }
+
+    /// Restores the pins a previous launch kept.
+    pub fn restore_agent_pins(&mut self, sessions: impl IntoIterator<Item = HostSession>) {
+        self.agents.restore_pins(sessions);
     }
 
     /// Asks the desktop for what the profile selector lists beyond the catalog.
@@ -1319,46 +1376,39 @@ impl WindowShell {
     /// host or project.
     #[must_use]
     pub fn tab_row(&self) -> Vec<TabRowEntry> {
-        let sessions = self.tabs.sessions();
-        let projects = sessions
-            .iter()
-            .map(|tab| self.current_project(tab))
-            .collect::<Vec<_>>();
-        let runs = project_runs(&projects.iter().map(Option::as_ref).collect::<Vec<_>>());
         let selected = self.tabs.shown_in_row();
         let settings = self.tabs.settings().map(|id| TabRowEntry {
             id,
+            key: TabRowKey::Settings,
             label: TabLabel {
                 primary: SETTINGS_TITLE.to_owned(),
                 program: None,
             },
             host: None,
             project: None,
-            run: ProjectRun {
-                starts: true,
-                ends: true,
-            },
-            attention: self.bells.contains(&id),
+            mark: self.bells.contains(&id).then_some(SessionMark::Attention),
             selected: selected == Some(id),
             stopped: self.stop(id).is_some(),
         });
-        sessions
+        self.tabs
+            .sessions()
             .iter()
-            .zip(projects)
-            .zip(runs)
-            .map(|((tab, project), run)| TabRowEntry {
-                id: tab.id(),
-                label: TabLabel::new(tab.session(), tab.title())
-                    .for_project(tab.session(), project.as_ref()),
-                host: tab.session().host().map(|host| HostBadge {
-                    host: host.clone(),
-                    offline: self.status.offline_hosts.contains(host),
-                }),
-                project,
-                run,
-                attention: self.attention(tab.id(), tab.session()),
-                selected: selected == Some(tab.id()),
-                stopped: self.stop(tab.id()).is_some(),
+            .map(|tab| {
+                let project = self.current_project(tab);
+                TabRowEntry {
+                    id: tab.id(),
+                    key: TabRowKey::Session(tab.session().clone()),
+                    label: TabLabel::new(tab.session(), tab.title())
+                        .for_project(tab.session(), project.as_ref()),
+                    host: tab.session().host().map(|host| HostBadge {
+                        host: host.clone(),
+                        offline: self.status.offline_hosts.contains(host),
+                    }),
+                    project,
+                    mark: self.mark(tab.id(), tab.session()),
+                    selected: selected == Some(tab.id()),
+                    stopped: self.stop(tab.id()).is_some(),
+                }
             })
             .chain(settings)
             .collect()
@@ -1384,8 +1434,10 @@ impl WindowShell {
         ))
     }
 
-    fn attention(&self, id: NativeTabId, session: &HostSession) -> bool {
-        self.bells.contains(&id) || self.activity.has_pending(std::slice::from_ref(session))
+    fn mark(&self, id: NativeTabId, session: &HostSession) -> Option<SessionMark> {
+        let attention_pending =
+            self.bells.contains(&id) || self.activity.has_pending(std::slice::from_ref(session));
+        SessionMark::new(self.agents.session_agents(session), attention_pending)
     }
 
     /// The tab whose terminal the window shows, which stays shown behind the palette.

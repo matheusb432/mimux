@@ -2,7 +2,7 @@
 
 use leptos_i18n::td_string;
 use mimux_i18n::Locale;
-use mimux_models::agents::{AgentActivity, AgentElapsed, AgentPending, AgentStep};
+use mimux_models::agents::{AgentActivity, AgentElapsed, AgentPending, AgentStep, AgentTurnEnding};
 
 /// Such as `4m` or `1h 05m`.
 pub(super) fn elapsed_text(locale: Locale, elapsed: AgentElapsed) -> String {
@@ -35,7 +35,10 @@ pub(super) fn since_text(
     let elapsed = elapsed_text(locale, elapsed);
     match activity {
         AgentActivity::Waiting(_) => td_string!(locale, agents.waiting_for, elapsed = elapsed),
-        AgentActivity::Done => td_string!(locale, agents.done_ago, elapsed = elapsed),
+        AgentActivity::Done(Some(AgentTurnEnding::Aborted)) => {
+            td_string!(locale, agents.stopped_ago, elapsed = elapsed)
+        }
+        AgentActivity::Done(_) => td_string!(locale, agents.done_ago, elapsed = elapsed),
         AgentActivity::Working | AgentActivity::Errored(_) => elapsed,
     }
 }
@@ -51,7 +54,7 @@ pub(super) fn request_kind_text(locale: Locale, activity: &AgentActivity) -> Opt
         }
         AgentActivity::Waiting(AgentPending::Input(_)) => td_string!(locale, agents.state_input),
         AgentActivity::Errored(_) => td_string!(locale, agents.state_errored),
-        AgentActivity::Working | AgentActivity::Done => return None,
+        AgentActivity::Working | AgentActivity::Done(_) => return None,
     })
 }
 
@@ -76,7 +79,7 @@ pub(super) fn request_text(activity: &AgentActivity) -> Option<String> {
             Some(message) => format!("{message} ({})", failure.kind),
             None => failure.kind.to_string(),
         }),
-        AgentActivity::Working | AgentActivity::Done => None,
+        AgentActivity::Working | AgentActivity::Done(_) => None,
     }
 }
 
@@ -103,8 +106,16 @@ mod tests {
     fn waiting_and_done_agents_say_how_their_time_counts() {
         let elapsed = AgentElapsed::Minutes(4);
         assert_eq!(
-            since_text(Locale::en, &AgentActivity::Done, elapsed),
+            since_text(Locale::en, &AgentActivity::Done(None), elapsed),
             "4m ago"
+        );
+        assert_eq!(
+            since_text(
+                Locale::en,
+                &AgentActivity::Done(Some(AgentTurnEnding::Aborted)),
+                elapsed
+            ),
+            "stopped 4m ago"
         );
         assert_eq!(
             since_text(Locale::en, &AgentActivity::Working, elapsed),

@@ -44,6 +44,10 @@ message ListDirectoryRequest {
     string absolute_path = 2;
     ProjectDirectory project = 3;
     ProjectDirectory project_uploads = 6;
+    // A folder a terminal session shows, listed on the session's machine under its project's
+    // quick-read policy: subfolders and only the files the policy allows. A project that disables
+    // quick-read returns FAILED_PRECONDITION.
+    TerminalSessionDirectory terminal_session = 8;
   }
   // Zero selects 200 entries; the maximum is 500.
   uint32 page_size = 4;
@@ -58,6 +62,13 @@ message HomeDirectory {}
 message ProjectDirectory {
   string project_id = 1;
   string path = 2;
+}
+
+message TerminalSessionDirectory {
+  string session_name = 1;
+  // A configured SSH host whose own Mimux lists the folder; absent for this machine.
+  optional string host = 2;
+  string path = 3;
 }
 
 message ListDirectoryResponse {
@@ -129,6 +140,10 @@ enum SearchFilesIncompleteReason {
 
 message ReadFileRequest {
   string path = 1;
+  // A configured SSH host whose own Mimux reads the file; absent for this machine. An unreachable
+  // host returns UNAVAILABLE, and a host whose Mimux cannot read files for this machine returns
+  // FAILED_PRECONDITION.
+  optional string host = 2;
 }
 
 message ReadFileResponse {

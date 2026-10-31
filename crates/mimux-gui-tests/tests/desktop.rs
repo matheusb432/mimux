@@ -10,7 +10,7 @@ use mimux_gui::{
     desktop::{DesktopOptions, DesktopTask},
     window_shell::{TabStop, WindowShell, row::TabLabel, tabs::NativeTabId},
 };
-use mimux_models::connections::ConfiguredServerPort;
+use mimux_models::{agents::SessionMark, connections::ConfiguredServerPort};
 use mimux_wire::{ghostty::SavedSettings, pb};
 use support::{
     ATTACHED_PROGRAM, Server, WAIT_MAX,
@@ -339,7 +339,7 @@ async fn a_tab_on_another_host_shows_its_program_title_and_attention() {
         "this machine's namesake keeps its own title"
     );
     let remote = entry(shell, true).unwrap();
-    assert!(!remote.selected && !remote.attention);
+    assert!(!remote.selected && remote.mark.is_none());
 
     let observing = fixture.executables.path().join("remote-observing");
     fixture
@@ -361,8 +361,8 @@ async fn a_tab_on_another_host_shows_its_program_title_and_attention() {
     fixture
         .window
         .until("marked the notebook tab for attention", |shell| {
-            entry(shell, true).is_some_and(|entry| entry.attention)
+            entry(shell, true).is_some_and(|entry| entry.mark == Some(SessionMark::Attention))
         })
         .await;
-    assert!(!entry(&fixture.window.shell, false).unwrap().attention);
+    assert_eq!(entry(&fixture.window.shell, false).unwrap().mark, None);
 }

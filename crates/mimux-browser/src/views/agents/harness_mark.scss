@@ -1,0 +1,11 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin harness-mark-components {
+  .harness-mark {
+    display: block;
+    width: ui.space(3.5);
+    height: ui.space(3.5);
+    flex: none;
+    color: var(--text);
+  }
+}
