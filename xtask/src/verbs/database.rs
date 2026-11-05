@@ -36,7 +36,7 @@ pub(super) fn setup(root: &Path, database_path: &Path) -> Result<()> {
         .file_name()
         .context("database path must have a file name")?;
     let database_url = sqlx_cli::sqlite_url(&parent.join(file_name));
-    let sqlx = sqlx_cli::ensure(root)?;
+    let sqlx = sqlx_cli::find()?;
     process::run_path(
         "development database migration",
         &sqlx,

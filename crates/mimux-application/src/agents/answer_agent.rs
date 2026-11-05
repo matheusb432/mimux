@@ -1,7 +1,7 @@
 use mimux_models::{
     RemoteHost,
     agents::{
-        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentConversationId, AgentInputTarget,
+        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentInputTarget, AgentThreadKey,
     },
 };
 use thiserror::Error;
@@ -12,7 +12,7 @@ use crate::ports::{AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient};
 pub struct AnswerAgent {
     /// A configured host running the agent, absent for this machine.
     pub host: Option<RemoteHost>,
-    pub conversation: AgentConversationId,
+    pub thread: AgentThreadKey,
     pub revision: AgentActivityRevision,
     pub answer: AgentAnswer,
 }
@@ -37,7 +37,7 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
     /// names and the answer fits it.
     fn answer_input(
         &self,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     ) -> Result<AgentInputTarget, AgentAnswerError>;
@@ -45,7 +45,7 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
     /// Records an answer the agent's terminal took, unless the agent moved on meanwhile.
     fn record_answer(
         &self,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     );
@@ -64,7 +64,7 @@ pub async fn execute(
 ) -> Result<(), AnswerAgentError> {
     let AnswerAgent {
         host,
-        conversation,
+        thread,
         revision,
         answer,
     } = command;
@@ -73,7 +73,7 @@ pub async fn execute(
             return Err(AnswerAgentError::UnknownHost(host));
         }
         return remote
-            .answer_agent(&host, &conversation, revision, &answer)
+            .answer_agent(&host, &thread, revision, &answer)
             .await
             .map_err(|error| match error {
                 RemoteAgentAnswerError::NotFound(_) => AnswerAgentError::NotFound,
@@ -85,7 +85,7 @@ pub async fn execute(
             });
     }
     let target = ledger
-        .answer_input(&conversation, revision, &answer)
+        .answer_input(&thread, revision, &answer)
         .map_err(|error| match error {
             AgentAnswerError::UnknownAgent => AnswerAgentError::NotFound,
             AgentAnswerError::Stale | AgentAnswerError::Mismatched => {
@@ -96,7 +96,7 @@ pub async fn execute(
         .send_agent_input(target.pane, target.input)
         .await
         .map_err(AnswerAgentError::Failed)?;
-    ledger.record_answer(&conversation, revision, &answer);
+    ledger.record_answer(&thread, revision, &answer);
     Ok(())
 }
 
@@ -104,7 +104,10 @@ pub async fn execute(
 mod tests {
     use std::sync::Mutex;
 
-    use mimux_models::{agents::AgentInput, terminal_activity::TerminalPaneId};
+    use mimux_models::{
+        agents::{AgentConversationId, AgentHarness, AgentInput},
+        terminal_activity::TerminalPaneId,
+    };
 
     use super::*;
     use crate::agents::answer_agent;
@@ -120,7 +123,7 @@ mod tests {
     impl AgentAnswerLedger for Fakes {
         fn answer_input(
             &self,
-            _conversation: &AgentConversationId,
+            _thread: &AgentThreadKey,
             _revision: AgentActivityRevision,
             _answer: &AgentAnswer,
         ) -> Result<AgentInputTarget, AgentAnswerError> {
@@ -135,7 +138,7 @@ mod tests {
 
         fn record_answer(
             &self,
-            _conversation: &AgentConversationId,
+            _thread: &AgentThreadKey,
             revision: AgentActivityRevision,
             _answer: &AgentAnswer,
         ) {
@@ -158,7 +161,7 @@ mod tests {
         fn answer_agent(
             &self,
             host: &RemoteHost,
-            _conversation: &AgentConversationId,
+            _thread: &AgentThreadKey,
             _revision: AgentActivityRevision,
             _answer: &AgentAnswer,
         ) -> impl Future<Output = Result<(), RemoteAgentAnswerError>> + Send {
@@ -170,7 +173,10 @@ mod tests {
     fn command(host: Option<&str>) -> AnswerAgent {
         AnswerAgent {
             host: host.map(|host| RemoteHost::try_new(host.to_owned()).unwrap()),
-            conversation: AgentConversationId::try_new("conversation".to_owned()).unwrap(),
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("conversation".to_owned()).unwrap(),
+            },
             revision: AgentActivityRevision::new(4),
             answer: AgentAnswer::AllowOnce,
         }

@@ -15,9 +15,19 @@ pub async fn execute(
     _: InspectTerminalActivity,
     client: &impl TerminalActivityClient,
 ) -> Result<TerminalSessionScan, TerminalActivityInspectionError> {
-    let panes = client
-        .inspect_panes()
-        .await?
+    scan_from_panes(client.inspect_panes().await?)
+}
+
+/// The activity scan of the panes a tmux server listed, as when another host's listing already
+/// read them.
+///
+/// # Errors
+///
+/// Rejects panes whose session names exceed the activity protocol's limit.
+pub fn scan_from_panes(
+    panes: Vec<TerminalPaneInspection>,
+) -> Result<TerminalSessionScan, TerminalActivityInspectionError> {
+    let panes = panes
         .into_iter()
         .map(|pane| {
             Ok(TerminalPaneScan {

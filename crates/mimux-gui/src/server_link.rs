@@ -1,8 +1,10 @@
 //! What a window last learned about reaching its Mimux server, shared between the task that
-//! follows the server and the window that shows it, which can ask for another attempt at once.
+//! follows the server and the window that shows it, which can ask for another attempt at once,
+//! and the configured hosts the server last reported, which tab terminals on them wait for.
 
 use std::{sync::Arc, time::Instant};
 
+use mimux_models::RemoteHostSessions;
 use tokio::sync::watch;
 
 /// Whether the window's connection to its server holds.
@@ -19,11 +21,12 @@ pub enum ServerReach {
     },
 }
 
-/// One server's reach and retry requests; clones share them.
+/// One server's reach, retry requests, and configured hosts; clones share them.
 #[derive(Clone, Debug)]
 pub struct ServerLink {
     reach: Arc<watch::Sender<ServerReach>>,
     retry: Arc<watch::Sender<()>>,
+    remote_hosts: Arc<watch::Sender<Vec<RemoteHostSessions>>>,
 }
 
 impl Default for ServerLink {
@@ -31,6 +34,7 @@ impl Default for ServerLink {
         Self {
             reach: Arc::new(watch::Sender::new(ServerReach::Reached)),
             retry: Arc::new(watch::Sender::new(())),
+            remote_hosts: Arc::new(watch::Sender::new(Vec::new())),
         }
     }
 }
@@ -63,5 +67,20 @@ impl ServerLink {
     #[must_use]
     pub fn retry_requests(&self) -> watch::Receiver<()> {
         self.retry.subscribe()
+    }
+
+    /// Records the configured hosts the server reported; an empty list, as while the server is
+    /// lost, holds no tab terminal back.
+    pub fn set_remote_hosts(&self, hosts: Vec<RemoteHostSessions>) {
+        self.remote_hosts.send_if_modified(|current| {
+            let changed = *current != hosts;
+            *current = hosts;
+            changed
+        });
+    }
+
+    #[must_use]
+    pub fn remote_hosts(&self) -> watch::Receiver<Vec<RemoteHostSessions>> {
+        self.remote_hosts.subscribe()
     }
 }

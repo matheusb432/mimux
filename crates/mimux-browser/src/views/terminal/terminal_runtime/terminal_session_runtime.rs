@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::Rc,
 };
 
@@ -8,15 +8,15 @@ use futures_util::future::{join_all, select};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Uint8Array;
 use leptos::prelude::*;
-use mimux_models::{HostSession, RecentFiles};
+use mimux_models::HostSession;
 use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
     pb,
     terminal::{
-        TerminalBandwidthMode, TerminalClientFrame, TerminalDimensions, TerminalDimensionsError,
-        TerminalHello, TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
-        TerminalStreamState, TerminalTarget, TerminalVisibility,
-        decode_terminal_server_frame_with_mode, encode_terminal_hello,
+        TerminalClientFrame, TerminalDimensions, TerminalDimensionsError, TerminalHello,
+        TerminalRecentFilesUpdate, TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
+        TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget, TerminalVisibility,
+        encode_terminal_hello,
         input::{TerminalInput, TerminalModifier, encode_terminal_input},
     },
 };
@@ -28,6 +28,7 @@ use super::{
     super::{
         terminal_grid::TerminalGrid,
         terminal_model::{
+            terminal_path::TerminalScreenRow,
             terminal_pointer_input::{
                 CellRect, WheelAction, WheelGesture, WheelTicks, wheel_report_bytes,
             },
@@ -48,7 +49,7 @@ use super::{
 };
 use crate::shared::{
     error::opaque_diagnostic, foreground::ForegroundContext,
-    keyboard_viewport::SoftwareKeyboardContext,
+    keyboard_viewport::SoftwareKeyboardContext, wire_contract::use_wire_contract_check,
 };
 
 /// Waits for the embedded terminal faces before xterm measures its cell width.
@@ -113,10 +114,10 @@ fn record_recent_files(
     terminal_sessions: RwSignal<TerminalSessions>,
     session_name: &HostSession,
     generation: SessionGeneration,
-    recent_files: RecentFiles,
+    update: TerminalRecentFilesUpdate,
 ) {
     terminal_sessions.update(|sessions| {
-        sessions.set_recent_files(session_name, generation, recent_files);
+        sessions.update_recent_files(session_name, generation, update);
     });
 }
 
@@ -160,17 +161,14 @@ fn wheel_gesture_factory(
     })
 }
 
-/// Sends one SGR wheel report per requested tick.
+/// Sends one SGR wheel report per requested tick in a single input frame.
 fn send_wheel_reports(
     renderer: &dyn TerminalRenderer,
     send: &TerminalBinarySink,
     ticks: WheelTicks,
 ) {
     let (columns, rows) = renderer.dims();
-    let bytes = wheel_report_bytes(ticks, columns, rows);
-    for _ in 0..ticks.magnitude() {
-        send(&bytes);
-    }
+    send(&wheel_report_bytes(ticks, columns, rows));
 }
 
 fn grid_layout(
@@ -208,10 +206,10 @@ pub(in crate::views::terminal) struct TerminalRuntimeRegistration {
     software_keyboard: SoftwareKeyboardContext,
     terminal_sessions_ctx: TerminalSessionsContext,
     terminal_session_state: TerminalSessionState,
-    bandwidth_mode: Signal<TerminalBandwidthMode>,
     generation: SessionGeneration,
     on_ended: Rc<dyn Fn()>,
     on_missing: Rc<dyn Fn(HostSession)>,
+    request_wire_contract_check: Rc<dyn Fn()>,
 }
 
 fn record_terminal_rejection(
@@ -342,7 +340,6 @@ impl TerminalRuntimeRegistration {
         client: mimux_client::MimuxClient,
         terminal_sessions_ctx: TerminalSessionsContext,
         terminal_session_state: TerminalSessionState,
-        bandwidth_mode: Signal<TerminalBandwidthMode>,
         generation: SessionGeneration,
         on_ended: Rc<dyn Fn()>,
         on_missing: Rc<dyn Fn(HostSession)>,
@@ -353,10 +350,10 @@ impl TerminalRuntimeRegistration {
             software_keyboard: expect_context(),
             terminal_sessions_ctx,
             terminal_session_state,
-            bandwidth_mode,
             generation,
             on_ended,
             on_missing,
+            request_wire_contract_check: use_wire_contract_check(),
         }
     }
 }
@@ -379,10 +376,10 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         software_keyboard,
         terminal_sessions_ctx,
         terminal_session_state,
-        bandwidth_mode,
         generation,
         on_ended,
         on_missing,
+        request_wire_contract_check,
     } = registration;
     let terminal_sessions = terminal_sessions_ctx.sessions;
     // Keyboard toggles would otherwise resize the program, which redraws its whole screen.
@@ -430,12 +427,14 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 
     let frame_renderer = Rc::clone(&renderer);
     let received_stream = Cell::new(false);
-    let bandwidth_accepted = Cell::new(TerminalBandwidthMode::Standard);
+    // Each stream starts a new compression history.
+    let decoder = Rc::new(RefCell::new(TerminalServerFrameDecoder::default()));
+    let open_decoder = Rc::clone(&decoder);
     let frame_handler = Box::new(
         move |connection: &TerminalConnectionHandle, encoded: Bytes| {
-            let Ok(frame) =
-                decode_terminal_server_frame_with_mode(encoded, bandwidth_accepted.get())
-            else {
+            let Ok(frame) = decoder.borrow_mut().decode(encoded) else {
+                // An updated server speaks a contract this page may not know.
+                request_wire_contract_check();
                 connection.close_protocol();
                 return;
             };
@@ -444,16 +443,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 TerminalServerFrame::Hello {
                     reconnect_policy,
                     stream_state,
-                    bandwidth_mode,
                 } if !ready => {
-                    bandwidth_accepted.set(bandwidth_mode.unwrap_or_default());
-                    terminal_sessions.update(|sessions| {
-                        sessions.set_bandwidth_accepted(
-                            &frame_session_name,
-                            generation,
-                            bandwidth_mode,
-                        );
-                    });
                     if received_stream.replace(true) && stream_state == TerminalStreamState::Fresh {
                         frame_renderer.start_fresh_stream();
                     } else {
@@ -499,16 +489,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 TerminalServerFrame::ResumeProbeAck(nonce) => {
                     connection.acknowledge_resume_probe(nonce);
                 }
-                TerminalServerFrame::BandwidthMode(mode) => {
-                    bandwidth_accepted.set(mode);
-                    terminal_sessions.update(|sessions| {
-                        sessions.set_bandwidth_accepted(
-                            &frame_session_name,
-                            generation,
-                            Some(mode),
-                        );
-                    });
-                }
                 TerminalServerFrame::Ended => {
                     connection.set_automatic_reconnect(false);
                     frame_ended_received.set(true);
@@ -519,8 +499,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 
     let open_renderer = Rc::clone(&renderer);
     let open_session_name = session_name.clone();
-    let bandwidth_mode_sent = Rc::new(Cell::new(bandwidth_mode.get_untracked()));
-    let bandwidth_mode_open = Rc::clone(&bandwidth_mode_sent);
     let open_foreground = foreground.clone();
     let visibility_sent = Rc::new(Cell::new(TerminalVisibility::Shown));
     let visibility_open = Rc::clone(&visibility_sent);
@@ -528,8 +506,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         let (columns, rows) = open_renderer.dims();
         let dimensions = terminal_dimensions(columns, rows).unwrap_or_default();
         dimensions_sent.set(Some(dimensions));
-        let bandwidth_mode = bandwidth_mode.get_untracked();
-        bandwidth_mode_open.set(bandwidth_mode);
         let visibility = terminal_visibility(
             open_foreground.is_visible_untracked(),
             terminal_sessions_ctx.is_generation_active_untracked(generation),
@@ -538,7 +514,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
             target: TerminalTarget::Named(open_session_name.clone()),
             dimensions,
-            bandwidth_mode,
             visibility,
         }))
     });
@@ -564,7 +539,9 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         resume_strategy: ResumeStrategy::Probe,
         reconnect_policy_initial: TerminalReconnectPolicy::Explicit,
         on_frame: frame_handler,
-        on_open: Box::new(|_| {}),
+        on_open: Box::new(move |_| {
+            open_decoder.replace(TerminalServerFrameDecoder::default());
+        }),
         on_resume: resume_handler,
         resume_eligibility: Box::new(move || {
             terminal_sessions_ctx.is_generation_active_untracked(generation)
@@ -672,6 +649,9 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let layout_host = host_element.clone();
     let grid_layout = Rc::new(move || grid_layout(&layout_host, layout_renderer.as_ref()))
         as Rc<dyn Fn() -> Option<TerminalGridLayout>>;
+    let screen_row_renderer = Rc::clone(&renderer);
+    let screen_row = Rc::new(move |buffer_row| screen_row_renderer.screen_row(buffer_row))
+        as Rc<dyn Fn(u32) -> Option<TerminalScreenRow>>;
     let selection_renderer = Rc::clone(&renderer);
     let select = Rc::new(move |endpoints| selection_renderer.select(endpoints))
         as Rc<dyn Fn(TerminalSelectionEndpoints)>;
@@ -712,6 +692,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             wheel_gesture_is_active,
         ),
         grid_layout,
+        screen_row,
         select,
         selection_range,
         selection_text,
@@ -722,26 +703,13 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     };
     terminal_sessions_ctx.register_mounted_capabilities(generation, mounted_capabilities);
 
-    let bandwidth_connection = connection.clone();
-    let bandwidth_session_name = session_name.clone();
     let visibility_connection = connection.clone();
+    let demand_connection = connection.clone();
     let stream_preferences_owner = Owner::new();
     stream_preferences_owner.with(|| {
         Effect::new(move |_| {
-            let mode = bandwidth_mode.get();
-            let supported = terminal_sessions.with(|sessions| {
-                sessions
-                    .find(&bandwidth_session_name)
-                    .filter(|session| session.generation == generation)
-                    .is_some_and(|session| session.bandwidth_accepted.is_some())
-            });
-            if connection_state.get() == ConnState::Connected
-                && supported
-                && bandwidth_mode_sent.get() != mode
-            {
-                bandwidth_mode_sent.set(mode);
-                bandwidth_connection.send_frame(&TerminalClientFrame::BandwidthMode(mode));
-            }
+            terminal_sessions_ctx.is_generation_active(generation);
+            demand_connection.reconcile_visibility();
         });
         Effect::new(move |_| {
             let visibility = terminal_visibility(

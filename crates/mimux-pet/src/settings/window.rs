@@ -836,10 +836,9 @@ fn account_keys<'a>(desk: &DeskSettings, name: &AccountName) -> Element<'a, Mess
         choice(
             visibility.label(),
             desk.usage_accounts.visibility(name) == visibility,
-            DeskRequest::SetUsageAccounts {
-                accounts: desk
-                    .usage_accounts
-                    .with_visibility(name.clone(), visibility),
+            DeskRequest::SetUsageAccountVisibility {
+                name: name.clone(),
+                visibility,
             },
         )
     }))
@@ -1004,9 +1003,9 @@ mod tests {
         }))
         .unwrap();
         let usage = TrackedUsage::Accounts(vec![account("main", weekly(37.0))]);
-        let hidden = desk.after(DeskRequest::SetUsageAccounts {
-            accounts: AccountsShown::default()
-                .with_visibility(AccountName::parse("main").unwrap(), AccountVisibility::Hide),
+        let hidden = desk.after(DeskRequest::SetUsageAccountVisibility {
+            name: AccountName::parse("main").unwrap(),
+            visibility: AccountVisibility::Hide,
         });
 
         assert!(WidgetPreviewKey::new(&hidden, &usage).draw().is_none());

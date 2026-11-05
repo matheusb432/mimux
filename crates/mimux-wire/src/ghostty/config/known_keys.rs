@@ -99,7 +99,8 @@ mod tests {
     #[test]
     fn every_key_mimux_applies_is_a_ghostty_key() {
         for key in super::super::values::SUPPORTED_KEYS {
-            assert!(is_ghostty_key(key), "{key}");
+            let mimux_only = super::super::values::MIMUX_ONLY_KEYS.contains(key);
+            assert_eq!(is_ghostty_key(key), !mimux_only, "{key}");
         }
     }
 }

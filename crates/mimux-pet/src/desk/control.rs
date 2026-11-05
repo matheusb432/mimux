@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use mimux_client::local_server::pet_state::write_atomically;
 use mimux_models::HostSession;
 use serde::{Deserialize, Serialize};
 
@@ -19,12 +20,12 @@ use super::{
     menu::MenuAction,
     scale::Scale,
     usage::{
-        accounts_shown::AccountsShown,
+        accounts_shown::{AccountVisibility, AccountsShown},
         widget::{attachment::Attachment, scale::WidgetScale, tag::WidgetStyle},
     },
     window::DeskInput,
 };
-use crate::{accounts::AccountName, state_file::write_atomically};
+use crate::accounts::AccountName;
 
 const SOCKET_FILE_NAME: &str = "desk.sock";
 const SETTINGS_FILE_NAME: &str = "desk-settings.json";
@@ -62,8 +63,10 @@ pub enum DeskRequest {
     SetUsageScale {
         scale: WidgetScale,
     },
-    SetUsageAccounts {
-        accounts: AccountsShown,
+    /// One account's choice, so a settings window showing older choices changes only it.
+    SetUsageAccountVisibility {
+        name: AccountName,
+        visibility: AccountVisibility,
     },
     ResetUsagePosition,
     ResetPetPosition,
@@ -129,7 +132,9 @@ impl From<DeskRequest> for MenuAction {
                 Self::SetUsageFiveHourShown(is_shown)
             }
             DeskRequest::SetUsageScale { scale } => Self::SetUsageScale(scale),
-            DeskRequest::SetUsageAccounts { accounts } => Self::SetUsageAccounts(accounts),
+            DeskRequest::SetUsageAccountVisibility { name, visibility } => {
+                Self::SetUsageAccountVisibility(name, visibility)
+            }
             DeskRequest::ResetUsagePosition => Self::ResetUsagePosition,
             DeskRequest::ResetPetPosition => Self::ResetPetPosition,
             DeskRequest::FloorBottom => Self::FloorBottom,
@@ -216,7 +221,9 @@ impl DeskSettings {
                 self.is_usage_five_hour_shown = is_shown;
             }
             DeskRequest::SetUsageScale { scale } => self.usage_scale = scale,
-            DeskRequest::SetUsageAccounts { accounts } => self.usage_accounts = accounts,
+            DeskRequest::SetUsageAccountVisibility { name, visibility } => {
+                self.usage_accounts = self.usage_accounts.with_visibility(name, visibility);
+            }
             DeskRequest::ResetUsagePosition => self.usage_attachment = Attachment::Free,
             DeskRequest::ResetPetPosition => {
                 self.is_pet_visible = true;
@@ -556,18 +563,27 @@ mod tests {
     }
 
     #[test]
-    fn a_request_changes_only_what_it_names_until_the_pet_publishes() {
+    fn a_request_changes_only_what_it_names_until_the_pet_publishes() -> anyhow::Result<()> {
+        let alt = AccountName::parse("alt").unwrap();
+        let request: DeskRequest = serde_json::from_str(
+            r#"{"request":"set-usage-account-visibility","name":"alt","visibility":"hide"}"#,
+        )?;
         let after = settings()
             .after(DeskRequest::SetUsageVisible { is_visible: false })
-            .after(DeskRequest::WalkScreen);
+            .after(DeskRequest::WalkScreen)
+            .after(request);
 
         assert_eq!(
             after,
             DeskSettings {
                 is_usage_visible: false,
                 walking: WalkingChoice::WholeScreen,
+                usage_accounts: settings()
+                    .usage_accounts
+                    .with_visibility(alt, AccountVisibility::Hide),
                 ..settings()
             }
         );
+        Ok(())
     }
 }

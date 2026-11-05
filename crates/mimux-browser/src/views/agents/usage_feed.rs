@@ -54,25 +54,29 @@ fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
 }
 
 async fn follow_usage(grpc_client: MimuxClient, feed: RwSignal<Option<ClaudeUsageSnapshot>>) {
-    let mut reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+    let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
+        STREAM_RECONNECT_DELAY_INITIAL_MS,
+        STREAM_RECONNECT_DELAY_MAX_MS,
+    );
     loop {
         let updates = Updates::<WatchUsageResponse>::open(
             grpc_client.clone(),
             stream_open::Request::Usage(WatchUsageRequest {}),
         )
         .await;
-        match updates {
+        let open_ms = match updates {
             Ok(updates) => {
-                reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+                let opened_at = crate::shared::foreground::now_ms();
                 consume_usage(updates, feed).await;
+                Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
             }
-            Err(error) => log_warning("opening usage stream failed", RequestError::from(error)),
-        }
+            Err(error) => {
+                log_warning("opening usage stream failed", RequestError::from(error));
+                None
+            }
+        };
         feed.set(None);
-        TimeoutFuture::new(reconnect_delay_ms).await;
-        reconnect_delay_ms = reconnect_delay_ms
-            .saturating_mul(2)
-            .min(STREAM_RECONNECT_DELAY_MAX_MS);
+        TimeoutFuture::new(backoff.delay_after(open_ms)).await;
     }
 }
 

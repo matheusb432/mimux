@@ -1,6 +1,11 @@
-use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost};
+use mimux_models::{
+    HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost,
+    apps::{AppId, AppLink},
+};
 
-use crate::views::projects::workspace_navigation::ProjectSection;
+use crate::views::{
+    apps::app_screen_view::LINK_QUERY, projects::workspace_navigation::ProjectSection,
+};
 
 pub(super) const WORKSPACES_SEGMENT: &str = "workspaces";
 pub(super) const PROJECTS_SEGMENT: &str = "projects";
@@ -58,6 +63,8 @@ pub(super) struct WorkspaceRoute {
     pub section: ProjectSection,
     pub directory: Option<String>,
     pub uploads: bool,
+    /// Where an app section's frame opens; URLs carry it only for app sections.
+    pub link: AppLink,
 }
 
 impl WorkspaceRoute {
@@ -68,7 +75,12 @@ impl WorkspaceRoute {
         }
         let project = ProjectId::try_new(segments.next()?.to_owned()).ok()?;
         let slot = WorkspaceSlot::parse(segments.next()?)?;
-        let section = ProjectSection::parse(segments.next()?)?;
+        let section = match segments.next()? {
+            ProjectSection::APPS => {
+                ProjectSection::App(AppId::try_new(segments.next()?.to_owned()).ok()?)
+            }
+            section => ProjectSection::parse_fixed(section)?,
+        };
         if segments.next().is_some() {
             return None;
         }
@@ -79,11 +91,15 @@ impl WorkspaceRoute {
             section,
             directory: None,
             uploads: false,
+            link: AppLink::default(),
         };
         for (key, value) in query {
             match key.as_ref() {
                 DIRECTORY_QUERY => route.directory = Some(value.into_owned()),
                 UPLOADS_QUERY => route.uploads = value == ENABLED_QUERY_VALUE,
+                LINK_QUERY if route.section.app().is_some() => {
+                    route.link = AppLink::try_new(value.into_owned()).unwrap_or_default();
+                }
                 _ => {}
             }
         }
@@ -101,7 +117,23 @@ impl WorkspaceRoute {
             section: ProjectSection::Terminal,
             directory: None,
             uploads: false,
+            link: AppLink::default(),
         })
+    }
+
+    /// The project's first session, at the slot its canonical session takes.
+    pub fn first_session(project: ProjectId, section: ProjectSection) -> Self {
+        Self {
+            project,
+            slot: WorkspaceSlot {
+                host: None,
+                index: ProjectSessionIndex::new(0),
+            },
+            section,
+            directory: None,
+            uploads: false,
+            link: AppLink::default(),
+        }
     }
 
     pub fn same_context(&self, other: &Self) -> bool {
@@ -125,7 +157,7 @@ impl WorkspaceRoute {
     }
 
     pub fn url(&self) -> String {
-        let section = self.section.path();
+        let section = &self.section;
         let path = format!(
             "/{WORKSPACES_SEGMENT}/{PROJECTS_SEGMENT}/{}/{}/{section}",
             self.project.to_string().to_ascii_lowercase(),
@@ -137,6 +169,9 @@ impl WorkspaceRoute {
         }
         if self.uploads {
             query.append_pair(UPLOADS_QUERY, ENABLED_QUERY_VALUE);
+        }
+        if self.section.app().is_some() && !self.link.as_ref().is_empty() {
+            query.append_pair(LINK_QUERY, self.link.as_ref());
         }
         let query = query.finish();
         if query.is_empty() {
@@ -178,6 +213,65 @@ mod tests {
             "/workspaces/projects/mux/1/files/extra",
             "/workspaces/projects/mux/-rig:1/files",
             "/workspaces/projects/mux/rig:0/files",
+        ] {
+            assert!(WorkspaceRoute::parse(path, "").is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn app_sections_carry_their_link_and_drop_an_unusable_one() {
+        let route = WorkspaceRoute::parse(
+            "/workspaces/projects/mux/2/apps/heron",
+            "link=rounds%2Fdawn%2F2%2F%3Fview%3Dgrid&directory=%2Fwork",
+        )
+        .unwrap();
+        assert_eq!(
+            route.section,
+            ProjectSection::App(AppId::try_new("heron".to_owned()).unwrap())
+        );
+        assert_eq!(route.link.as_ref(), "rounds/dawn/2/?view=grid");
+        assert_eq!(
+            WorkspaceRoute::parse(
+                "/workspaces/projects/mux/2/apps/heron",
+                route.url().split_once('?').unwrap().1
+            ),
+            Some(route.clone()),
+            "the URL reads back as the same route"
+        );
+        assert_eq!(
+            route.url(),
+            "/workspaces/projects/mux/2/apps/heron?directory=%2Fwork&link=rounds%2Fdawn%2F2%2F%3Fview%3Dgrid"
+        );
+
+        let oversized = "a".repeat(AppLink::BYTES_MAX + 1);
+        for link in [
+            "..%2Fsecret",
+            "rounds%2F..%2F..%2Fsecret",
+            "%2Fabsolute",
+            &oversized,
+        ] {
+            let route = WorkspaceRoute::parse(
+                "/workspaces/projects/mux/1/apps/heron",
+                &format!("link={link}"),
+            )
+            .unwrap();
+            assert_eq!(route.link, AppLink::default(), "{link} opens the root");
+            assert_eq!(route.url(), "/workspaces/projects/mux/1/apps/heron");
+        }
+
+        let files =
+            WorkspaceRoute::parse("/workspaces/projects/mux/1/files", "link=rounds%2F").unwrap();
+        assert_eq!(
+            files.link,
+            AppLink::default(),
+            "only app sections keep a link"
+        );
+        for path in [
+            "/workspaces/projects/mux/1/apps",
+            "/workspaces/projects/mux/1/apps/Heron",
+            "/workspaces/projects/mux/1/apps/her_on",
+            "/workspaces/projects/mux/1/apps/heron/rounds",
+            "/workspaces/projects/mux/1/terminal/heron",
         ] {
             assert!(WorkspaceRoute::parse(path, "").is_none(), "{path}");
         }

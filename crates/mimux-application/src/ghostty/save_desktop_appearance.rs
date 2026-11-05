@@ -14,7 +14,6 @@ pub fn execute(
     saved.appearance = desktop.appearance.clone();
     settings.save(&saved)?;
     desktop.saved = saved;
-    desktop.preview_deadline = None;
     desktop.previewing = false;
     desktop.preview_owner = None;
     "Appearance saved. Opacity may require restarting the desktop on some compositors."

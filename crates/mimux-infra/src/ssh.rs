@@ -4,11 +4,12 @@
 //! is quoted here. Unquoted, `#{session_name}` starts a comment and zsh expands `=name` to a
 //! command path.
 
-use std::{io::Read, path::PathBuf, process::Stdio, time::Duration};
+use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    RemoteHostClient, RemoteProjectUploadError, TerminalClientError, TerminalIo, TerminalSession,
+    RemoteHostClient, RemoteProjectUploadError, TerminalClientError, TerminalSession,
+    terminal_activity_client::TerminalPaneInspection,
 };
 use mimux_models::{
     ProjectId, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes, UploadFileName,
@@ -17,21 +18,21 @@ use mimux_models::{
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::{
-    multiplexer::driver::MultiplexerDriver as _,
-    pty::{ChildSpec, PtyProcess},
-    tmux::Tmux,
-};
+use crate::{multiplexer::driver::MultiplexerDriver as _, pty::ChildSpec, tmux::Tmux};
 
+mod activity_watch;
 mod agents;
+mod attachment;
+mod frames;
 mod tmux_activity;
 
-pub use agents::SshAgentsObserver;
+pub use activity_watch::SshActivityWatch;
+pub use agents::{AgentWatchSync, SshAgentsObserver};
 pub use tmux_activity::SshTmuxActivity;
 
 /// Bounds connection setup, so an unreachable host fails fast instead of waiting for TCP.
 const CONNECT_TIMEOUT_SECONDS_LIST: u32 = 5;
-const CONNECT_TIMEOUT_SECONDS_ATTACH: u32 = 10;
+const CONNECT_TIMEOUT_SECONDS_ATTACH: u64 = 10;
 /// Bounds a whole listing, including authentication and the remote command.
 const LIST_DURATION_MAX: Duration = Duration::from_secs(10);
 /// Bounds a whole command of the host's Mimux, which also waits for its server.
@@ -42,24 +43,20 @@ const MIMUX_UPLOAD_DURATION_MAX: Duration = Duration::from_secs(240);
 const MIMUX_FORWARD_DURATION_MAX: Duration = MIMUX_UPLOAD_DURATION_MAX;
 /// Bounds a forwarded reply above the largest file the host's Mimux reads and its highlighting.
 const MIMUX_FORWARD_REPLY_BYTES_MAX: u64 = 128 * 1024 * 1024;
-/// Detects a vanished host within about 45 seconds instead of TCP's much longer timeout. A
-/// connection shared through `ControlMaster` uses the options of the client that started it.
 /// Gives an attachment its own connection. When a client sharing a connection is killed abruptly,
 /// the shared connection survives it and Tailscale SSH keeps the remote tmux client attached.
 const UNSHARED_CONNECTION_OPTIONS: [&str; 2] = ["-o", "ControlPath=none"];
+/// Detects a vanished host within about 90 seconds instead of TCP's much longer timeout, while an
+/// idle connection on a metered link sends a probe only every 30 seconds. A connection shared
+/// through `ControlMaster` uses the options of the client that started it.
 const SERVER_ALIVE_OPTIONS: [&str; 4] = [
     "-o",
-    "ServerAliveInterval=15",
+    "ServerAliveInterval=30",
     "-o",
     "ServerAliveCountMax=3",
 ];
 /// The exit status `ssh` reserves for its own failures, such as a lost connection.
 pub const SSH_FAILURE_EXIT_CODE: i32 = 255;
-/// Bounds how long a closed attachment waits for `ssh` to report why it exited.
-#[cfg(target_os = "linux")]
-const SSH_EXIT_WAIT_MAX: Duration = Duration::from_secs(1);
-#[cfg(target_os = "linux")]
-const SSH_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// The exit status Mimux commands report for an invalid invocation, as its argument parser
 /// reports one it cannot parse.
 const MIMUX_INVALID_INVOCATION_EXIT_CODE: i32 = 2;
@@ -391,14 +388,18 @@ impl Ssh {
         let remote_words = std::iter::once("tmux")
             .chain(tmux_arguments.iter().map(String::as_str))
             .collect::<Vec<_>>();
+        let mut args = attach_arguments(host, &remote_words);
+        if let Some(command) = args.last_mut() {
+            *command = format!("printf '\\036mimux-ssh-ready\\037'; exec {command}");
+        }
         ChildSpec {
             program: self.executable.to_owned(),
-            args: attach_arguments(host, &remote_words),
+            args,
         }
     }
 }
 
-/// Requests a terminal on its own connection, which a vanished host drops within about a minute.
+/// Requests a terminal on its own connection, which a vanished host drops within about 90 seconds.
 fn attach_arguments(host: &RemoteHost, remote_words: &[&str]) -> Vec<String> {
     let mut arguments = vec!["-t".to_owned()];
     arguments.extend(UNSHARED_CONNECTION_OPTIONS.map(str::to_owned));
@@ -447,6 +448,18 @@ impl SshRemoteHosts {
         request: &[u8],
     ) -> Result<Vec<u8>, HostForwardError> {
         self.ssh.forward_request(host, method, request).await
+    }
+
+    /// Lists every pane of `host`'s tmux; see [`Ssh::scan_tmux_panes`].
+    ///
+    /// # Errors
+    ///
+    /// Explains for the user why the host or its tmux did not answer.
+    pub async fn scan_panes(
+        &self,
+        host: &RemoteHost,
+    ) -> anyhow::Result<Vec<TerminalPaneInspection>> {
+        self.ssh.scan_tmux_panes(host).await
     }
 
     /// Inspects and observes `host`'s tmux sessions for activity.
@@ -507,94 +520,8 @@ impl RemoteHostClient for SshRemoteHosts {
         dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let spec = self.ssh.attach_terminal_spec(host, session);
-        let process =
-            PtyProcess::spawn(&spec, &self.home, dimensions).map_err(TerminalClientError::Open)?;
-        Ok(Box::new(RemoteTerminalSession { process }))
+        attachment::open(&spec, &self.home, dimensions).map_err(TerminalClientError::Open)
     }
-}
-
-/// An attachment whose working directory and other clients live on another host.
-struct RemoteTerminalSession {
-    process: PtyProcess,
-}
-
-impl TerminalSession for RemoteTerminalSession {
-    fn take_io(&mut self) -> Option<TerminalIo> {
-        let ssh = self.process.child_pid();
-        let (reader, input) = self.process.take_io()?.into_parts();
-        Some(TerminalIo::new(
-            Box::new(AttachmentOutput { reader, ssh }),
-            input,
-        ))
-    }
-
-    fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
-        self.process.resize(dimensions)
-    }
-
-    fn shutdown(self: Box<Self>) {
-        self.process.shutdown();
-    }
-}
-
-/// An attachment's output, which ends in an error instead of end of file when `ssh` lost its
-/// connection, so the stream closes without announcing that the session ended and its client
-/// reattaches. Detaching or the session ending still ends the output.
-struct AttachmentOutput {
-    reader: Box<dyn Read + Send>,
-    ssh: Option<u32>,
-}
-
-impl Read for AttachmentOutput {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.reader.read(buffer)?;
-        if read == 0 && self.ssh.is_some_and(lost_connection) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::ConnectionAborted,
-                "ssh lost the connection to the host",
-            ));
-        }
-        Ok(read)
-    }
-}
-
-/// Waits briefly for `ssh` to exit after its terminal closed and reports whether it exited with
-/// its own failure status. The child stays unreaped, so its owner still collects it.
-#[cfg(target_os = "linux")]
-fn lost_connection(pid: libc::id_t) -> bool {
-    let deadline = std::time::Instant::now() + SSH_EXIT_WAIT_MAX;
-    loop {
-        // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to overwrite.
-        let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: `information` is a valid, writable `siginfo_t`; `WNOWAIT` leaves the child
-        // waitable by its owner.
-        let result = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid,
-                &raw mut information,
-                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-            )
-        };
-        if result != 0 {
-            return false;
-        }
-        // SAFETY: `waitid` succeeded, so the pid field is initialized; zero means still running.
-        if unsafe { information.si_pid() } != 0 {
-            // SAFETY: a reported child carries its exit status.
-            let status = unsafe { information.si_status() };
-            return information.si_code == libc::CLD_EXITED && status == SSH_FAILURE_EXIT_CODE;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(SSH_EXIT_POLL_INTERVAL);
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn lost_connection(_pid: u32) -> bool {
-    false
 }
 
 /// The part of `mimux project upload --json`'s report that names the stored file.
@@ -709,6 +636,8 @@ fn shown_stderr(stderr: &[u8]) -> String {
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
+    use std::io::Read as _;
+
     use super::*;
     use crate::multiplexer::tests::fixture_executable;
 
@@ -750,7 +679,7 @@ mod tests {
                 "-o",
                 "ConnectTimeout=5",
                 "-o",
-                "ServerAliveInterval=15",
+                "ServerAliveInterval=30",
                 "-o",
                 "ServerAliveCountMax=3",
                 "--",
@@ -1087,10 +1016,67 @@ mod tests {
         ended.map(|()| String::from_utf8_lossy(&output).into_owned())
     }
 
+    #[test]
+    fn connecting_preserves_terminal_bytes_after_the_readiness_marker() {
+        let (_directory, ssh) =
+            fake_ssh("printf 'SSH banner\\n\\037\\036mimux-ssh-ready\\037attached\\n'; exit 0");
+        assert_eq!(attachment_end(ssh).unwrap(), "attached\r\n");
+    }
+
+    #[test]
+    fn a_connection_failure_is_refused_before_opening_the_terminal() {
+        let (_directory, ssh) = fake_ssh("printf 'host unreachable' >&2; exit 255");
+        let hosts = SshRemoteHosts {
+            ssh,
+            home: std::env::temp_dir(),
+        };
+        let error = hosts
+            .open(
+                &host(),
+                &SessionName::try_new("alpha".to_owned()).unwrap(),
+                TerminalDimensions::default(),
+            )
+            .err()
+            .unwrap();
+        let error = anyhow::Error::new(error);
+        assert!(
+            format!("{error:#}").contains("host unreachable"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn a_connection_without_the_remote_readiness_marker_times_out() {
+        let (_directory, ssh) = fake_ssh("exec sleep 30");
+        let hosts = SshRemoteHosts {
+            ssh,
+            home: std::env::temp_dir(),
+        };
+        let started = std::time::Instant::now();
+        let error = hosts
+            .open(
+                &host(),
+                &SessionName::try_new("alpha".to_owned()).unwrap(),
+                TerminalDimensions::default(),
+            )
+            .err()
+            .unwrap();
+        let error = anyhow::Error::new(error);
+        assert!(
+            format!("{error:#}").contains("did not become ready"),
+            "{error:#}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_lost_connection_fails_the_attachment_output_instead_of_ending_it() {
-        let (_directory, ssh) = fake_ssh("printf 'attached\\n'; exit 255");
+        let (_directory, ssh) = fake_ssh("printf '\\036mimux-ssh-ready\\037attached\\n'; exit 255");
         let error = attachment_end(ssh).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
     }
@@ -1098,7 +1084,9 @@ mod tests {
     #[test]
     fn detaching_or_a_failed_attach_ends_the_attachment_output() {
         for status in [0, 1] {
-            let (_directory, ssh) = fake_ssh(&format!("printf 'attached\\n'; exit {status}"));
+            let (_directory, ssh) = fake_ssh(&format!(
+                "printf '\\036mimux-ssh-ready\\037attached\\n'; exit {status}"
+            ));
             assert!(
                 attachment_end(ssh).unwrap().contains("attached"),
                 "{status}"
@@ -1116,7 +1104,7 @@ mod tests {
         assert_eq!(spec.args[..3], ["-t", "-o", "ControlPath=none"]);
         assert_eq!(
             spec.args.last().unwrap(),
-            "'tmux' '-N' '-T' 'sync' 'set-option' '-w' '-t' '=alpha-2:' 'window-size' 'smallest' \
+            "printf '\\036mimux-ssh-ready\\037'; exec 'tmux' '-N' '-T' 'sync' 'set-option' '-w' '-t' '=alpha-2:' 'window-size' 'smallest' \
              ';' 'attach-session' '-t' '=alpha-2'"
         );
     }
@@ -1140,7 +1128,7 @@ mod tests {
                 "-o",
                 "ConnectTimeout=10",
                 "-o",
-                "ServerAliveInterval=15",
+                "ServerAliveInterval=30",
                 "-o",
                 "ServerAliveCountMax=3",
                 "--",

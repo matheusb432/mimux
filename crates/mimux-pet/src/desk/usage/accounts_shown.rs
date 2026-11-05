@@ -10,6 +10,12 @@ use crate::accounts::AccountName;
 #[serde(transparent)]
 pub struct AccountsShown(mimux_wire::usage_display::AccountsShown);
 
+impl From<mimux_wire::usage_display::AccountsShown> for AccountsShown {
+    fn from(shown: mimux_wire::usage_display::AccountsShown) -> Self {
+        Self(shown)
+    }
+}
+
 impl AccountsShown {
     pub fn visibility(&self, name: &AccountName) -> AccountVisibility {
         self.0.visibility(name.as_ref())

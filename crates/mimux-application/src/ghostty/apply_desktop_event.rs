@@ -235,6 +235,7 @@ mod tests {
 
     fn listing(host_name: &str, sessions: &[&str]) -> DesktopEvent {
         DesktopEvent::RemoteHosts(vec![RemoteHostSessions {
+            connection: mimux_models::RemoteHostConnection::default(),
             host: host(host_name),
             listing: RemoteHostListing::Running(
                 sessions.iter().map(|name| session(name)).collect(),

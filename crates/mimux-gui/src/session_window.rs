@@ -17,12 +17,14 @@ mod keybindings;
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU32,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     rc::{Rc, Weak},
     time::Duration,
 };
 
 use gtk4::{gdk, gio, glib, prelude::*};
+use mimux_client::local_server::{pet_state::PetStateDirectory, usage_display};
 use mimux_gui::{
     path_hover::MarkedPath,
     quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListEffect},
@@ -46,7 +48,8 @@ use mimux_terminal_renderer::font::ContentScale;
 use tokio::sync::{mpsc, watch};
 
 use crate::{
-    agents_panel::{AgentsPanel, AgentsPanelCommand, AgentsPanelHandler},
+    agents_panel::{AgentsPanelCommand, AgentsPanelHandler},
+    agents_sidebar::AgentsSidebar,
     appearance_panel_widget::{AppearanceHooks, AppearancePanelWidget},
     backend::WindowLink,
     config_reload::ConfigReload,
@@ -96,7 +99,7 @@ enum Chrome {
         header: WindowHeader,
         tab_row: TabRow,
         sidebar: SidePanelView,
-        agents: Rc<AgentsPanel>,
+        agents: Rc<AgentsSidebar>,
         /// Marks paths under the pointer while Ctrl is held and opens them in `viewer`.
         paths: Rc<TerminalPathHover>,
         viewer: Rc<FileViewerCard>,
@@ -134,6 +137,9 @@ pub(crate) struct SessionWindow {
     config_reload: Rc<ConfigReload>,
     /// Where the window remembers whether its Agents panel is open; the quake has none.
     window_state: Option<SessionWindowStateFile>,
+    /// Redraws the Agents panel when the saved usage account choices change; the quake has no
+    /// Agents panel.
+    _usage_choices_monitor: Option<gio::FileMonitor>,
 }
 
 impl SessionWindow {
@@ -210,6 +216,10 @@ impl SessionWindow {
             let drop_card = DropCard::new();
             stage.add_overlay(drop_card.widget());
             stage.add_overlay(palette.widget());
+            let usage_choices_monitor = match role {
+                WindowRole::Main => watch_usage_display_choices(session.clone()),
+                WindowRole::Quake => None,
+            };
             let style = style::load(&WidgetExt::display(&window), background);
             style::show_window_background(&window, background);
             Self {
@@ -229,6 +239,7 @@ impl SessionWindow {
                 style,
                 config_reload,
                 window_state,
+                _usage_choices_monitor: usage_choices_monitor,
             }
         });
         session.install_actions();
@@ -686,11 +697,9 @@ impl SessionWindow {
                 viewer.follow_tab(shown.as_ref().map(|(tab, _)| *tab));
                 paths.set_session(shown);
                 if open {
-                    let host = glib::host_name();
-                    let usage_accounts =
-                        mimux_client::local_server::usage_display::accounts_shown();
-                    let panel = shell.agents_panel(current_agent_time(), &usage_accounts);
-                    agents.show(&panel, &host, &view.host_monograms);
+                    let usage_choices = usage_display::choices();
+                    let panel = shell.agents_panel(current_agent_time(), &usage_choices);
+                    agents.show(&panel);
                 }
                 false
             }
@@ -734,7 +743,6 @@ impl SessionWindow {
         }
         for effect in effects {
             match effect {
-                WindowEffect::Present(token) => self.present(token.as_ref()),
                 WindowEffect::Clipboard(id, request) => self.answer_clipboard(id, request),
                 WindowEffect::ReloadConfig => self.config_reload.reload(),
                 WindowEffect::PickFiles(tab) => self.pick_files(tab),
@@ -817,6 +825,7 @@ impl SessionWindow {
                 AgentsPanelCommand::ShowTask(id) => shell.show_agent_task(id),
                 AgentsPanelCommand::CloseTask => shell.close_agent_task(),
                 AgentsPanelCommand::TogglePin(session) => shell.toggle_agent_pin(session),
+                AgentsPanelCommand::Reveal { item, link } => shell.reveal_app_item(&item, link),
             }
         }
         if pins_changed {
@@ -894,10 +903,7 @@ fn main_chrome(
         agents_toggle_handler(session.clone()),
     );
     let tab_row = TabRow::new();
-    // Holds the sidebar and the terminal beside it, so the sidebar's cards open over the terminal
-    // inside the window.
-    let card_layer = gtk4::Overlay::new();
-    let agents = AgentsPanel::new(agents_handler(session.clone()), &card_layer);
+    let agents = AgentsSidebar::new(agents_handler(session.clone()));
     let viewer = FileViewerCard::new(
         files.clone(),
         Rc::new(keyboard_return_handler(session.clone())),
@@ -906,11 +912,10 @@ fn main_chrome(
     let paths = content_area.hover_paths(files, path_open_handler(session.clone()));
     let sidebar = SidePanelView::new(slot.widget(), SidePanelSide::Start, WINDOW_WIDTH_DEFAULT);
     sidebar.add(SidePanel::Agents, agents.clone());
-    card_layer.set_child(Some(sidebar.widget()));
     let content = libadwaita::ToolbarView::new();
     content.add_top_bar(header.widget());
     content.add_top_bar(tab_row.widget());
-    content.set_content(Some(&card_layer));
+    content.set_content(Some(sidebar.widget()));
     let window = libadwaita::ApplicationWindow::builder()
         .application(application)
         .title(WINDOW_TITLE)
@@ -1228,7 +1233,13 @@ fn spawn_command_loop(session: Weak<SessionWindow>, mut commands: mpsc::Receiver
             let Some(session) = session.upgrade() else {
                 return;
             };
-            session.handle_commands(command, &mut commands);
+            // A panic would otherwise end this loop, and every update the window gets with it.
+            let handled = catch_unwind(AssertUnwindSafe(|| {
+                session.handle_commands(command, &mut commands);
+            }));
+            if handled.is_err() {
+                eprintln!("applying a desktop command panicked; the window keeps following it");
+            }
         }
     });
 }
@@ -1288,6 +1299,32 @@ fn spawn_agents_redraw(session: Weak<SessionWindow>) {
         }
         glib::ControlFlow::Continue
     });
+}
+
+/// Redraws an open Agents panel once the settings picker or the pet saves usage display choices,
+/// without waiting for its periodic redraw or a new usage sample.
+fn watch_usage_display_choices(session: Weak<SessionWindow>) -> Option<gio::FileMonitor> {
+    let state = PetStateDirectory::from_environment()?;
+    let file = gio::File::for_path(usage_display::saved_path(&state));
+    let monitor = file
+        .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .inspect_err(|error| {
+            eprintln!(
+                "the Agents panel takes up usage account choices only on its periodic redraw: \
+                 {error}"
+            );
+        })
+        .ok()?;
+    monitor.connect_changed(move |_, _, _, _| {
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        let agents_shown = session.shell.borrow().shows_side_panel(SidePanel::Agents);
+        if agents_shown {
+            session.refresh();
+        }
+    });
+    Some(monitor)
 }
 
 /// Closes the window when the desktop stops before it.

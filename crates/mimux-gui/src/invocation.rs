@@ -1,6 +1,6 @@
 use std::{ffi::OsString, num::NonZeroU16, path::PathBuf};
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use mimux_models::{HostSession, RemoteHost, SessionName, connections::ConfiguredServerPort};
 
 /// Opens the native Mimux terminal for a local server, or raises the one already open.
@@ -32,11 +32,47 @@ pub(crate) enum Command {
     /// Opens the quake window for the port, a drop-down terminal with its own sessions that the
     /// `quake-terminal` GNOME extension places and toggles, or raises the one already open.
     Quake(QuakeArguments),
+    /// Development only: draws the Agents sidebar with invented agents, without a server, and
+    /// writes it to a PNG file.
+    #[command(hide = true)]
+    DevAgents(DevAgentsArguments),
     /// Development only: runs a program on a local pseudo-terminal in a window that draws it as
     /// a session tab does, configured only by one Ghostty configuration file and without a
     /// server. The window closes when the program exits.
     #[command(hide = true)]
     DevTerminal(DevTerminalArguments),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DevAgentsArguments {
+    /// Which invented agents to draw.
+    #[arg(long, value_enum)]
+    pub scene: DevAgentsScene,
+    /// The sidebar's width in logical pixels.
+    #[arg(long, default_value_t = 340)]
+    pub width: i32,
+    /// Where to write the picture.
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum DevAgentsScene {
+    /// Agents that need the owner, one row with its details open, and working and done agents.
+    Triage,
+    /// Nothing needs the owner.
+    Calm,
+    /// More agents than fit.
+    Busy,
+    /// No agents at all.
+    Empty,
+    /// The shelf closes and reopens, and a row's pin moves it twice before the row leaves, all
+    /// after their timers fired.
+    Reopen,
+    /// A draw panics once, and the sidebar starts over.
+    Restart,
+    /// Every draw panics, and the sidebar stops at its limit.
+    RestartLimit,
 }
 
 #[derive(Debug, Args)]

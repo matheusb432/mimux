@@ -131,6 +131,11 @@ mod tests {
         let decoded = stored.parse::<SavedWorkspaceLocation>().unwrap();
         assert_eq!(decoded.profile_id, ProfileId::try_new(2).unwrap());
         assert_eq!(decoded.to_string(), stored);
+        let app = "2\n/workspaces/projects/mux/1/apps/heron?link=rounds%2Fdawn%2F2%2F";
+        assert_eq!(
+            app.parse::<SavedWorkspaceLocation>().unwrap().to_string(),
+            app
+        );
         for invalid in [
             "0\n/workspaces/projects/mux/1/files",
             "2\n/workspaces/projects/mux/0/files",

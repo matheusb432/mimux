@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use mimux_models::{
     RemoteHost,
-    agents::{AgentActivityRevision, AgentAnswer, AgentConversationId, AgentInput, AgentTaskId},
+    agents::{AgentActivityRevision, AgentAnswer, AgentInput, AgentTaskId, AgentThreadKey},
     terminal_activity::TerminalPaneId,
 };
 use thiserror::Error;
@@ -22,7 +22,7 @@ pub trait RemoteAgentClient: Send + Sync + 'static {
     fn answer_agent(
         &self,
         host: &RemoteHost,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     ) -> impl Future<Output = Result<(), RemoteAgentAnswerError>> + Send;

@@ -6,12 +6,11 @@ use mimux_models::SessionName;
 use mimux_wire::{
     pb,
     terminal::{
-        TerminalBandwidthMode, TerminalClientFrame, TerminalData, TerminalDimensions,
-        TerminalHello, TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
-        TerminalTarget, decode_terminal_client_frame, decode_terminal_hello,
-        decode_terminal_server_frame, decode_terminal_server_frame_with_mode,
-        encode_terminal_client_frame, encode_terminal_hello, encode_terminal_output,
-        encode_terminal_server_frame,
+        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalHello,
+        TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
+        TerminalServerFrameDecoder, TerminalServerFrameEncoder, TerminalTarget,
+        decode_terminal_client_frame, decode_terminal_hello, decode_terminal_server_frame,
+        encode_terminal_client_frame, encode_terminal_hello, encode_terminal_server_frame,
     },
 };
 use prost::Message as _;
@@ -139,44 +138,26 @@ fn bench_output_encoding(c: &mut Criterion) {
             random.to_le_bytes()[0]
         })
         .collect::<Vec<_>>();
-    for (case, bytes, mode, compressed) in [
-        (
-            BenchmarkCase::WireOutputStandard64k,
-            payload(PAYLOAD_64K),
-            TerminalBandwidthMode::Standard,
-            false,
-        ),
-        (
-            BenchmarkCase::WireOutputCompressed8k,
-            payload(PAYLOAD_8K),
-            TerminalBandwidthMode::Low,
-            true,
-        ),
-        (
-            BenchmarkCase::WireOutputCompressed64k,
-            payload(PAYLOAD_64K),
-            TerminalBandwidthMode::Low,
-            true,
-        ),
-        (
-            BenchmarkCase::WireOutputIncompressible64k,
-            noise,
-            TerminalBandwidthMode::Low,
-            false,
-        ),
+    for (case, bytes) in [
+        (BenchmarkCase::WireOutputRedraw64b, payload(PAYLOAD_64B)),
+        (BenchmarkCase::WireOutputCompressed8k, payload(PAYLOAD_8K)),
+        (BenchmarkCase::WireOutputCompressed64k, payload(PAYLOAD_64K)),
+        (BenchmarkCase::WireOutputIncompressible64k, noise),
     ] {
-        let data = terminal_data(&bytes);
-        let encoded = encode_terminal_output(&data, mode);
-        assert_eq!(encoded.compressed, compressed);
+        let frame = TerminalServerFrame::Output(terminal_data(&bytes));
+        let mut stream_encoder = TerminalServerFrameEncoder::default();
+        let encoded = fixture_or_exit(stream_encoder.encode(&frame), "compress terminal output");
+        assert!(encoded.compressed);
         assert_eq!(
             fixture_or_exit(
-                decode_terminal_server_frame_with_mode(encoded.bytes.as_slice(), mode),
+                TerminalServerFrameDecoder::default().decode(encoded.bytes),
                 "round-trip terminal output",
             ),
-            TerminalServerFrame::Output(data.clone()),
+            frame,
         );
+        // Later frames continue the stream's history, as a busy terminal's do.
         c.bench_function(case.as_str(), |b| {
-            b.iter(|| black_box(encode_terminal_output(black_box(&data), black_box(mode))));
+            b.iter(|| black_box(stream_encoder.encode(black_box(&frame))));
         });
     }
 }
@@ -283,7 +264,6 @@ fn bench_client_controls(
         &TerminalHello {
             target: TerminalTarget::Named(mimux_models::HostSession::local(session_name.clone())),
             dimensions,
-            bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,
             visibility: mimux_wire::terminal::TerminalVisibility::Shown,
         },
     );
@@ -303,7 +283,6 @@ fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
         &TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         },
     );
     let rejection = TerminalServerFrame::Rejected {

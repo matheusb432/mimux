@@ -3,6 +3,8 @@
 mod platform;
 mod project_file_visibility;
 mod project_upload;
+mod upload_staging;
 
 pub use platform::LocalFileSystem;
 pub use project_file_visibility::GitIgnoreFileVisibility;
+pub use upload_staging::UploadStagingDirectory;

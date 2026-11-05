@@ -189,6 +189,26 @@ impl PtyProcess {
         self.terminate();
     }
 
+    #[cfg(unix)]
+    pub(crate) fn wait_for_output(&self, timeout: std::time::Duration) -> std::io::Result<bool> {
+        let fd = self
+            .master
+            .as_raw_fd()
+            .ok_or_else(|| std::io::Error::other("PTY does not expose its output descriptor"))?;
+        let mut descriptor = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: descriptor names the master owned by self and remains valid for this call.
+        let ready = unsafe { libc::poll(&raw mut descriptor, 1, timeout_ms) };
+        if ready < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(ready > 0)
+    }
+
     /// Names the terminal device the child sees, which multiplexers use to identify its client.
     #[must_use]
     pub fn tty_name(&self) -> Option<PathBuf> {

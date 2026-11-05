@@ -94,7 +94,11 @@ impl ReachabilityWatcher {
     /// Checks the selected computer once, and the preferred one when due, returning `false` once
     /// the app reloads on another computer.
     async fn follow_once(&mut self, preferred_checked_at: &mut Option<Millis>) -> bool {
-        if self.wait(self.reachability.next_check_delay()).await {
+        let streaming = crate::shared::streaming::is_session_open();
+        if self
+            .wait(self.reachability.next_check_delay(streaming))
+            .await
+        {
             *preferred_checked_at = None;
         }
         match self.check_selected().await {
@@ -138,8 +142,24 @@ impl ReachabilityWatcher {
     }
 
     /// Waits `delay_ms` while the page is visible, and returns early with `true` when the page
-    /// returns to the foreground.
+    /// returns to the foreground. A page hidden during the delay is checked only once it returns.
+    /// The stream session closing ends the wait too, since it may report the computer's loss.
     async fn wait(&mut self, delay_ms: Millis) -> bool {
+        if self.wait_until_visible().await {
+            return true;
+        }
+        let timeout =
+            gloo_timers::future::TimeoutFuture::new(u32::try_from(delay_ms).unwrap_or(u32::MAX));
+        let session_closed = std::pin::pin!(crate::shared::streaming::session_closed());
+        let interrupted = select(timeout, session_closed);
+        match select(self.resumed.next(), interrupted).await {
+            Either::Left(_) => true,
+            Either::Right(_) => self.wait_until_visible().await,
+        }
+    }
+
+    /// Returns whether the page had to return to the foreground first.
+    async fn wait_until_visible(&mut self) -> bool {
         let mut resumed = false;
         while !self.foreground.is_visible_untracked() {
             if self.resumed.next().await.is_none() {
@@ -147,15 +167,7 @@ impl ReachabilityWatcher {
             }
             resumed = true;
         }
-        if resumed {
-            return true;
-        }
-        let timeout =
-            gloo_timers::future::TimeoutFuture::new(u32::try_from(delay_ms).unwrap_or(u32::MAX));
-        match select(self.resumed.next(), timeout).await {
-            Either::Left(_) => true,
-            Either::Right(_) => false,
-        }
+        resumed
     }
 
     /// Restores an app that lost its computer, rechecking it through the authentication gate.

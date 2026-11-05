@@ -1,4 +1,4 @@
-use mimux_client::{MimuxClient, RpcError, request};
+use mimux_client::{MimuxClient, RpcError, host_request};
 use mimux_wire::{agents::AgentAnswerRequest, pb};
 use tonic::Code;
 
@@ -19,7 +19,7 @@ pub(in crate::views::agents) async fn answer_agent(
 ) -> Result<(), AnswerAgentError> {
     grpc_client
         .agents()
-        .answer_agent(request(pb::AnswerAgentRequest::from(answer)))
+        .answer_agent(host_request(pb::AnswerAgentRequest::from(answer)))
         .await
         .map_err(|status| {
             let error = RpcError::from_status(&status);

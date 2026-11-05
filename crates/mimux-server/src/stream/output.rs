@@ -2,13 +2,12 @@ use std::time::Duration;
 
 use futures_util::SinkExt as _;
 use mimux_wire::terminal::{
-    TerminalBandwidthMode, TerminalData, TerminalDataError, TerminalServerFrame,
-    encode_terminal_output,
+    TerminalData, TerminalDataError, TerminalServerFrame, TerminalServerFrameEncoder,
 };
 use tokio::sync::mpsc::{Receiver, error::TryRecvError};
 use tokio_util::sync::CancellationToken;
 
-use super::{PtyOutput, limits, server_frame};
+use super::{PtyOutput, limits};
 use crate::webtransport::StreamWriter;
 
 const BATCH_BYTES_MAX: usize = 32 * 1024;
@@ -70,14 +69,14 @@ impl Drop for OutputStatistics {
     }
 }
 
-/// Control frames and mode acknowledgements precede queued output. Coalescing only drains
-/// available reads, so neither keystrokes nor the first output waits for a batching timer.
+/// Control frames precede queued output. Coalescing only drains available reads, so neither
+/// keystrokes nor the first output waits for a batching timer.
 pub(super) async fn forward_output(
     pty_output: Receiver<PtyOutput>,
     mut control: Receiver<TerminalServerFrame>,
     mut writer: StreamWriter,
     stop: CancellationToken,
-    mut mode: TerminalBandwidthMode,
+    mut frame_encoder: TerminalServerFrameEncoder,
     session: String,
 ) -> Option<StreamWriter> {
     let mut output = OutputQueue {
@@ -100,36 +99,36 @@ pub(super) async fn forward_output(
             _ = writer.get_mut().stopped() => return None,
             Some(frame) = control.recv() => frame,
             next = output.next() => match next {
-                Some(PtyOutput::Data(data)) => TerminalServerFrame::Output(if mode == TerminalBandwidthMode::Low { output.coalesce(data).ok()? } else { data }),
+                Some(PtyOutput::Data(data)) => TerminalServerFrame::Output(output.coalesce(data).ok()?),
                 Some(PtyOutput::Failed) => return None,
                 None => break,
             },
         };
-        let encoded = if let TerminalServerFrame::Output(data) = &frame {
+        if let TerminalServerFrame::Output(data) = &frame {
             statistics.output_bytes += data.len() as u64;
             statistics.batch_bytes_max = statistics.batch_bytes_max.max(data.len());
-            let encoded = encode_terminal_output(data, mode);
-            statistics.compressed_frames += u64::from(encoded.compressed);
-            statistics.raw_frames += u64::from(!encoded.compressed);
-            encoded.bytes.into()
         } else {
-            if let TerminalServerFrame::BandwidthMode(accepted) = frame {
-                mode = accepted;
-                tracing::info!(session = %statistics.session, ?mode, "terminal bandwidth mode changed");
-            }
             statistics.control_frames += 1;
-            server_frame(&frame)
+        }
+        let encoded = match frame_encoder.encode(&frame) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                tracing::error!(session = %statistics.session, %error, "terminal frame encoding failed");
+                return None;
+            }
         };
-        statistics.frame_bytes += encoded.len() as u64 + 4;
+        statistics.compressed_frames += u64::from(encoded.compressed);
+        statistics.raw_frames += u64::from(!encoded.compressed);
+        statistics.frame_bytes += encoded.bytes.len() as u64 + 4;
         tokio::select! {
             () = stop.cancelled() => return Some(writer),
-            sent = writer.send(encoded) => { if sent.is_err() { return None; } }
+            sent = writer.send(encoded.bytes) => { if sent.is_err() { return None; } }
         }
     }
     let _ = tokio::time::timeout(Duration::from_millis(limits::CLOSE_GRACE_MS), async {
-        writer
-            .send(server_frame(&TerminalServerFrame::Ended))
-            .await?;
+        if let Ok(ended) = frame_encoder.encode(&TerminalServerFrame::Ended) {
+            writer.send(ended.bytes).await?;
+        }
         writer.close().await
     })
     .await;

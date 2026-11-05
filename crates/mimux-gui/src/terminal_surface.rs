@@ -10,7 +10,7 @@
 //!
 //! The area renders when the shown tab's terminal publishes a frame, at most once per drawn
 //! frame, and when it resizes, the shown tab changes, focus changes, the cursor blinks, or an
-//! input method's preedit changes, and on every frame clock tick while an animated custom shader
+//! input method's preedit changes, and at `custom-shader-fps` while an animated custom shader
 //! runs. Hidden tabs are never rebuilt; their frames keep accumulating damage until they show
 //! again. [`TerminalInput`] sends the area's keyboard, pointer, and focus input to the shown tab's
 //! terminal, after the window's keybindings.
@@ -153,7 +153,9 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
                         .borrow_mut()
                         .render(surface_pixels(area), view, input.preedit().as_ref());
                 cursor.set_blinking(blinking);
-                animation.set_animating(state.borrow().shader_animates(view.focused));
+                let animating = state.borrow().shader_animates(view.focused);
+                let rate = state.borrow().config.ghostty.custom_shader_fps;
+                animation.frame_drawn(animating, rate);
                 // A drawn frame may have replaced the path under a resting pointer.
                 input.repoint_paths();
                 rendered.notify_waiters();

@@ -28,7 +28,7 @@ impl TabHealth {
             Some(TerminalStatus::Reconnecting { .. }) => Self::Reconnecting,
             Some(TerminalStatus::Failed) => Self::Failed,
             Some(TerminalStatus::Connected) => Self::Connected,
-            None => Self::Ready,
+            Some(TerminalStatus::Paused) | None => Self::Ready,
         }
     }
 

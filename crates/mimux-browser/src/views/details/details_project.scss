@@ -1,0 +1,84 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin details-project-components {
+  .details-project {
+    border-bottom: 1px solid var(--line);
+
+    &[data-open="true"] {
+      margin-block: ui.space(1.5);
+      border-bottom-width: 0px;
+      border-radius: var(--radius-xl);
+      @include ui.alpha(background-color, var(--surface), 45%);
+    }
+
+    &:last-child {
+      border-bottom-width: 0px;
+    }
+  }
+
+  .details-project-text {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: ui.space(0.5);
+  }
+
+  .details-project-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .details-project-summary {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(caption);
+    color: var(--faint);
+
+    & > [data-tone="warning"] {
+      color: var(--warning);
+    }
+
+    & > [data-tone="danger"] {
+      color: var(--danger);
+    }
+  }
+
+  .details-project-count {
+    display: grid;
+    height: ui.space(5);
+    min-width: ui.space(5);
+    flex: none;
+    place-items: center;
+    border-radius: ui.$round-radius;
+    background-color: var(--warning);
+    padding-inline: ui.space(1.5);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-bold);
+    color: var(--bg);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .details-project-chevron {
+    display: grid;
+    flex: none;
+    place-items: center;
+    color: var(--faint);
+    @include ui.transition(transform);
+
+    .details-project[data-open="true"] & {
+      transform: rotate(180deg);
+    }
+  }
+
+  .details-project-entries {
+    padding: 0 ui.space(1.5) ui.space(1.5) ui.space(4);
+
+    & > :first-child {
+      border-top: 1px solid var(--line);
+    }
+  }
+}

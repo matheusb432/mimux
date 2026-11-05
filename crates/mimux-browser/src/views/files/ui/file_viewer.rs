@@ -10,7 +10,7 @@ use mimux_models::file_preview::{
     syntax_tokens::SyntaxTokens,
 };
 use mimux_ui_contracts::test_ids;
-use mimux_wire::file_preview;
+use mimux_wire::file_preview::{self, FilePreviewRequest};
 use wasm_bindgen::JsCast as _;
 
 use crate::{
@@ -22,6 +22,7 @@ use crate::{
             bottom_shelf::{
                 BottomShelf, BottomShelfHeaderSelect, BottomShelfHeaderStart, BottomShelfTitle,
             },
+            file_size::format_file_size,
             file_system_browser::{FileNameLabel, file_name},
             icon_button::IconButton,
             lucide_icon::LucideIcon,
@@ -35,7 +36,7 @@ use crate::{
         files::{
             markdown_html::render_markdown_html,
             open_file_preview, read_file,
-            read_file::FileContent,
+            read_file::{FileContent, FileDataKind, FileLocation, FileReadExtent},
             ui::{
                 copy_path::CopyPathButton, markdown_preview::MarkdownPreview,
                 source_preview::SourcePreview,
@@ -74,24 +75,33 @@ impl PreviewMode {
     }
 }
 
+/// Rendered HTML runs from this machine's preview server, so another host's HTML shows as source.
+fn preview_kind(location: &FileLocation) -> FilePreviewKind {
+    match FilePreviewKind::from_path(&location.path) {
+        FilePreviewKind::Document(DocumentFormat::Html) if location.host.is_some() => {
+            FilePreviewKind::Text
+        }
+        kind => kind,
+    }
+}
+
 #[component]
 fn FileViewer(
-    path: String,
+    location: FileLocation,
     mode: RwSignal<PreviewMode>,
     reload: RwSignal<u64>,
     zoom: RwSignal<ZoomScale>,
     on_open_file: Callback<String>,
 ) -> impl IntoView {
-    let name = file_name(&path);
-    let kind = FilePreviewKind::from_path(&path);
+    let name = file_name(&location.path);
+    let kind = preview_kind(&location);
+    let extent = RwSignal::new(FileReadExtent::Preview);
     let body = match kind {
-        FilePreviewKind::Image => view! { <ImagePreview path name zoom /> }.into_any(),
-        FilePreviewKind::Audio => view! { <AudioPreview path name /> }.into_any(),
-        FilePreviewKind::Document(format) => {
-            view! { <DocumentPreview path format title=name mode reload zoom on_open_file /> }
-                .into_any()
-        }
-        FilePreviewKind::Text => view! { <TextPreview path /> }.into_any(),
+        FilePreviewKind::Image => view! { <ImagePreview location name zoom extent /> }.into_any(),
+        FilePreviewKind::Audio => view! { <AudioPreview location name extent /> }.into_any(),
+        FilePreviewKind::Document(format) => view! { <DocumentPreview location format title=name mode reload zoom extent on_open_file /> }
+        .into_any(),
+        FilePreviewKind::Text => view! { <TextPreview location extent /> }.into_any(),
     };
     // The rendered HTML frame paints its own background into the safe area.
     let fills_safe_area = move || {
@@ -107,7 +117,7 @@ fn FileViewer(
 
 #[component]
 pub(crate) fn FileViewerShelf(
-    viewing: RwSignal<Option<String>>,
+    viewing: RwSignal<Option<FileLocation>>,
     #[prop(optional)] on_dismissed: Option<Callback<()>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -117,7 +127,12 @@ pub(crate) fn FileViewerShelf(
     let details_open = RwSignal::new(false);
     let open = Signal::derive(move || viewing.with(Option::is_some));
     let title = Signal::derive(move || {
-        viewing.with(|path| path.as_deref().map(file_name).unwrap_or_default())
+        viewing.with(|location| {
+            location
+                .as_ref()
+                .map(|location| file_name(&location.path))
+                .unwrap_or_default()
+        })
     });
     let close_label = Signal::derive(move || {
         let title = title.get();
@@ -134,7 +149,11 @@ pub(crate) fn FileViewerShelf(
     let on_open_file = Callback::new(move |path: String| {
         mode.set(PreviewMode::default());
         details_open.set(false);
-        viewing.set(Some(path));
+        viewing.update(|viewing| {
+            if let Some(location) = viewing {
+                *location = location.sibling(path);
+            }
+        });
     });
     view! {
         <BottomShelf open title close_label on_dismiss=dismiss>
@@ -164,11 +183,13 @@ pub(crate) fn FileViewerShelf(
                     {move || {
                         viewing
                             .get()
-                            .map(|path| {
+                            .map(|FileLocation { host, path }| {
+                                let shown_path = host
+                                    .map_or_else(|| path.clone(), |host| format!("{host}:{path}"));
                                 view! {
                                     <div class="files-preview-details">
                                         <p class="files-preview-name">{file_name(&path)}</p>
-                                        <p class="files-preview-path">{path.clone()}</p>
+                                        <p class="files-preview-path">{shown_path}</p>
                                         <CopyPathButton path />
                                     </div>
                                 }
@@ -179,7 +200,9 @@ pub(crate) fn FileViewerShelf(
                     {move || {
                         viewing
                             .get()
-                            .map(|path| view! { <FileViewer path mode reload zoom on_open_file /> })
+                            .map(|location| {
+                                view! { <FileViewer location mode reload zoom on_open_file /> }
+                            })
                     }}
                 </div>
             </div>
@@ -189,28 +212,24 @@ pub(crate) fn FileViewerShelf(
 
 #[component]
 fn PreviewControls(
-    viewing: RwSignal<Option<String>>,
+    viewing: RwSignal<Option<FileLocation>>,
     mode: RwSignal<PreviewMode>,
     reload: RwSignal<u64>,
     zoom: RwSignal<ZoomScale>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let document = move || {
-        viewing.with(|path| {
-            path.as_deref().is_some_and(|path| {
-                matches!(
-                    FilePreviewKind::from_path(path),
-                    FilePreviewKind::Document(_)
-                )
+        viewing.with(|location| {
+            location.as_ref().is_some_and(|location| {
+                matches!(preview_kind(location), FilePreviewKind::Document(_))
             })
         })
     };
     let rendered_html = move || {
         mode.get() == PreviewMode::Rendered
-            && viewing.with(|path| {
-                path.as_deref().is_some_and(|path| {
-                    FilePreviewKind::from_path(path)
-                        == FilePreviewKind::Document(DocumentFormat::Html)
+            && viewing.with(|location| {
+                location.as_ref().is_some_and(|location| {
+                    preview_kind(location) == FilePreviewKind::Document(DocumentFormat::Html)
                 })
             })
     };
@@ -286,16 +305,87 @@ fn PreviewModeSelect(mode: RwSignal<PreviewMode>) -> impl IntoView {
 }
 
 #[component]
-fn ImagePreview(path: String, name: String, zoom: RwSignal<ZoomScale>) -> impl IntoView {
+fn ImagePreview(
+    location: FileLocation,
+    name: String,
+    zoom: RwSignal<ZoomScale>,
+    extent: RwSignal<FileReadExtent>,
+) -> impl IntoView {
     let i18n = use_i18n();
-    let content = read_file::use_read_file(path);
+    let content = read_file::use_read_file(location, extent.into());
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
-            Some(Ok(content)) => view! { <ImageBlob content name=name.clone() zoom /> }.into_any(),
+            Some(Ok(content)) => {
+                let downscaled = (content.data_kind() == FileDataKind::DownscaledImage)
+                    .then(|| {
+                        view! {
+                            <PartialReadNotice
+                                message=t_string!(i18n, files.preview_downscaled_image).to_owned()
+                                action=t_string!(i18n, files.load_full_resolution).to_owned()
+                                extent
+                            />
+                        }
+                    });
+                view! {
+                    {downscaled}
+                    <ImageBlob content name=name.clone() zoom />
+                }
+                    .into_any()
+            }
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
         }}
     }
+}
+
+/// Offers the whole file when a preview shows only part of it.
+#[component]
+fn PartialReadNotice(
+    message: String,
+    action: String,
+    extent: RwSignal<FileReadExtent>,
+) -> impl IntoView {
+    view! {
+        <div class="files-preview-partial" role="status">
+            <span>{message}</span>
+            <button
+                type="button"
+                class="ui-button"
+                data-variant="secondary"
+                data-size="compact"
+                on:click=move |_| extent.set(FileReadExtent::Whole)
+            >
+                {action}
+            </button>
+        </div>
+    }
+}
+
+fn partial_text_notice(
+    locale: Locale,
+    content: &FileContent,
+    extent: RwSignal<FileReadExtent>,
+) -> Option<AnyView> {
+    if content.data_kind() != FileDataKind::Start {
+        return None;
+    }
+    let shown = format_file_size(u64::try_from(content.bytes().len()).unwrap_or(u64::MAX));
+    let size = content
+        .size_bytes()
+        .map_or_else(String::new, format_file_size);
+    Some(
+        view! {
+            <PartialReadNotice
+                message=td_string!(
+                    locale, files.preview_partial_text, shown = shown.as_str(), size = size.as_str()
+                )
+                    .to_string()
+                action=td_string!(locale, files.load_full_file).to_owned()
+                extent
+            />
+        }
+        .into_any(),
+    )
 }
 
 #[component]
@@ -362,15 +452,65 @@ fn record_natural_width(image: &web_sys::HtmlImageElement) {
     }
 }
 
+/// Plays this machine's audio through the HTTP range URL, so the player loads only what it plays;
+/// another host's audio is read whole.
 #[component]
-fn AudioPreview(path: String, name: String) -> impl IntoView {
+fn AudioPreview(
+    location: FileLocation,
+    name: String,
+    extent: RwSignal<FileReadExtent>,
+) -> impl IntoView {
+    if location.host.is_some() {
+        return view! { <ReadAudioPreview location name /> }.into_any();
+    }
+    let computer = expect_context::<ComputerSelection>();
+    let src = computer.url(
+        &FilePreviewRequest {
+            path: location.path.clone(),
+        }
+        .url(),
+    );
+    let playback_unsupported = RwSignal::new(false);
+    let location = StoredValue::new(location);
+    view! {
+        {move || {
+            if playback_unsupported.get() {
+                view! { <UnsupportedPreview location=location.get_value() extent /> }.into_any()
+            } else {
+                view! {
+                    <div class="files-audio-preview">
+                        <audio
+                            class="files-preview-audio"
+                            controls
+                            preload="metadata"
+                            crossorigin="use-credentials"
+                            src=src.clone()
+                            aria-label=name.clone()
+                            on:error=move |_| playback_unsupported.set(true)
+                        />
+                    </div>
+                }
+                    .into_any()
+            }
+        }}
+    }
+    .into_any()
+}
+
+#[component]
+fn ReadAudioPreview(location: FileLocation, name: String) -> impl IntoView {
     let i18n = use_i18n();
-    let content = read_file::use_read_file(path.clone());
+    let extent = RwSignal::new(FileReadExtent::Whole);
+    let content = read_file::use_read_file(location.clone(), extent.into());
+    let location = StoredValue::new(location);
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
             Some(Ok(content)) => {
-                view! { <AudioPlayer content path=path.clone() name=name.clone() /> }.into_any()
+                view! {
+                    <AudioPlayer content location=location.get_value() name=name.clone() extent />
+                }
+                    .into_any()
             }
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
         }}
@@ -378,7 +518,12 @@ fn AudioPreview(path: String, name: String) -> impl IntoView {
 }
 
 #[component]
-fn AudioPlayer(content: Rc<FileContent>, path: String, name: String) -> impl IntoView {
+fn AudioPlayer(
+    content: Rc<FileContent>,
+    location: FileLocation,
+    name: String,
+    extent: RwSignal<FileReadExtent>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let object_url = match ObjectUrl::try_new(content.bytes(), content.content_type()) {
         Ok(object_url) => object_url,
@@ -389,13 +534,12 @@ fn AudioPlayer(content: Rc<FileContent>, path: String, name: String) -> impl Int
     };
     let src = object_url.as_str().to_owned();
     on_cleanup(move || drop(object_url));
-    let content = StoredValue::new_local(content);
+    let location = StoredValue::new(location);
     let playback_unsupported = RwSignal::new(false);
     view! {
         {move || {
             if playback_unsupported.get() {
-                view! { <UnsupportedPreview content=content.get_value() path=path.clone() /> }
-                    .into_any()
+                view! { <UnsupportedPreview location=location.get_value() extent /> }.into_any()
             } else {
                 view! {
                     <div class="files-audio-preview">
@@ -417,24 +561,32 @@ fn AudioPlayer(content: Rc<FileContent>, path: String, name: String) -> impl Int
 
 #[component]
 fn DocumentPreview(
-    path: String,
+    location: FileLocation,
     format: DocumentFormat,
     title: String,
     mode: RwSignal<PreviewMode>,
     reload: RwSignal<u64>,
     zoom: RwSignal<ZoomScale>,
+    extent: RwSignal<FileReadExtent>,
     on_open_file: Callback<String>,
 ) -> impl IntoView {
     view! {
         {move || match (mode.get(), format) {
             (PreviewMode::Rendered, DocumentFormat::Html) => {
-                view! { <RenderedHtmlPreview path=path.clone() title=title.clone() reload /> }
+                view! {
+                    <RenderedHtmlPreview path=location.path.clone() title=title.clone() reload />
+                }
                     .into_any()
             }
             (PreviewMode::Rendered, DocumentFormat::Markdown) => {
-                view! { <RenderedMarkdownPreview path=path.clone() zoom on_open_file /> }.into_any()
+                view! {
+                    <RenderedMarkdownPreview location=location.clone() zoom extent on_open_file />
+                }
+                    .into_any()
             }
-            (PreviewMode::Source, _) => view! { <TextPreview path=path.clone() /> }.into_any(),
+            (PreviewMode::Source, _) => {
+                view! { <TextPreview location=location.clone() extent /> }.into_any()
+            }
         }}
     }
 }
@@ -479,17 +631,31 @@ fn RenderedHtmlPreview(path: String, title: String, reload: RwSignal<u64>) -> im
 
 #[component]
 fn RenderedMarkdownPreview(
-    path: String,
+    location: FileLocation,
     zoom: RwSignal<ZoomScale>,
+    extent: RwSignal<FileReadExtent>,
     on_open_file: Callback<String>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let content = read_file::use_read_file(path.clone());
+    let content = read_file::use_read_file(location.clone(), extent.into());
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
             Some(Ok(content)) => {
-                markdown_view(i18n.get_locale(), content, path.clone(), zoom, on_open_file)
+                let notice = partial_text_notice(i18n.get_locale(), &content, extent);
+                let markdown = markdown_view(
+                    i18n.get_locale(),
+                    &content,
+                    location.clone(),
+                    zoom,
+                    extent,
+                    on_open_file,
+                );
+                view! {
+                    {notice}
+                    {markdown}
+                }
+                    .into_any()
             }
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
         }}
@@ -498,13 +664,14 @@ fn RenderedMarkdownPreview(
 
 fn markdown_view(
     locale: Locale,
-    content: Rc<FileContent>,
-    path: String,
+    content: &FileContent,
+    location: FileLocation,
     zoom: RwSignal<ZoomScale>,
+    extent: RwSignal<FileReadExtent>,
     on_open_file: Callback<String>,
 ) -> AnyView {
     let Some(text) = content.text_lossy() else {
-        return view! { <UnsupportedPreview content path /> }.into_any();
+        return view! { <UnsupportedPreview location extent /> }.into_any();
     };
     if text.len() > MARKDOWN_RENDERED_BYTES_MAX {
         return view! {
@@ -519,23 +686,34 @@ fn markdown_view(
     let document = render_markdown_html(
         &text,
         content.syntax_tokens().unwrap_or(&SyntaxTokens::default()),
-        &path,
+        &location.path,
     );
-    view! { <MarkdownPreview document on_open_file zoom /> }.into_any()
+    view! { <MarkdownPreview document location on_open_file zoom /> }.into_any()
 }
 
 #[component]
-fn TextPreview(path: String) -> impl IntoView {
+fn TextPreview(location: FileLocation, extent: RwSignal<FileReadExtent>) -> impl IntoView {
     let i18n = use_i18n();
-    let content = read_file::use_read_file(path.clone());
+    let content = read_file::use_read_file(location.clone(), extent.into());
+    let location = StoredValue::new(location);
 
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
             Some(Ok(content)) => {
                 match content.source_document() {
-                    Some(document) => view! { <SourcePreview document /> }.into_any(),
-                    None => view! { <UnsupportedPreview content path=path.clone() /> }.into_any(),
+                    Some(document) => {
+                        let notice = partial_text_notice(i18n.get_locale(), &content, extent);
+                        view! {
+                            {notice}
+                            <SourcePreview document />
+                        }
+                            .into_any()
+                    }
+                    None => {
+                        view! { <UnsupportedPreview location=location.get_value() extent /> }
+                            .into_any()
+                    }
                 }
             }
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
@@ -553,13 +731,45 @@ fn loading_view(locale: Locale) -> AnyView {
     .into_any()
 }
 
+/// Offers a file no preview shows for download, loading its bytes only when asked.
 #[component]
-fn UnsupportedPreview(content: Rc<FileContent>, path: String) -> impl IntoView {
+fn UnsupportedPreview(location: FileLocation, extent: RwSignal<FileReadExtent>) -> impl IntoView {
     let i18n = use_i18n();
-    let object_url = ObjectUrl::try_new(content.bytes(), content.content_type()).ok();
-    let download = object_url.as_ref().map(|url| url.as_str().to_owned());
-    on_cleanup(move || drop(object_url));
-    let name = file_name(&path);
+    let name = file_name(&location.path);
+    let path = location.path.clone();
+    let content = read_file::use_read_file(location, extent.into());
+    let download = move || match content.get() {
+        Some(Ok(content)) if content.data_kind() == FileDataKind::Whole => {
+            Some(view! { <DownloadLink content name=name.clone() /> }.into_any())
+        }
+        Some(Ok(content)) => {
+            let size = content
+                .size_bytes()
+                .map_or_else(String::new, format_file_size);
+            let label = td_string!(
+                i18n.get_locale(),
+                files.load_file_for_download,
+                size = size.as_str()
+            )
+            .to_string();
+            Some(
+                view! {
+                    <button
+                        type="button"
+                        class="ui-button"
+                        data-variant="primary"
+                        data-size="compact"
+                        on:click=move |_| extent.set(FileReadExtent::Whole)
+                    >
+                        {label}
+                    </button>
+                }
+                .into_any(),
+            )
+        }
+        Some(Err(error)) => Some(request_error_view(i18n.get_locale(), &error)),
+        None => None,
+    };
     view! {
         <div class="files-preview-unavailable">
             <StatusState
@@ -567,24 +777,24 @@ fn UnsupportedPreview(content: Rc<FileContent>, path: String) -> impl IntoView {
                 detail=Some(t_string!(i18n, files.binary_preview_help).to_owned())
                 variant=StatusStateVariant::Neutral
             />
-            <div class="files-preview-actions">
-                {download
-                    .map(|href| {
-                        view! {
-                            <a
-                                class="ui-button"
-                                data-variant="primary"
-                                data-size="compact"
-                                href=href
-                                download=name
-                            >
-                                {move || t_string!(i18n, files.download)}
-                            </a>
-                        }
-                    })} <CopyPathButton path />
-            </div>
+            <div class="files-preview-actions">{download} <CopyPathButton path /></div>
         </div>
     }
+}
+
+#[component]
+fn DownloadLink(content: Rc<FileContent>, name: String) -> impl IntoView {
+    let i18n = use_i18n();
+    let object_url = ObjectUrl::try_new(content.bytes(), content.content_type()).ok();
+    let href = object_url.as_ref().map(|url| url.as_str().to_owned());
+    on_cleanup(move || drop(object_url));
+    href.map(|href| {
+        view! {
+            <a class="ui-button" data-variant="primary" data-size="compact" href=href download=name>
+                {move || t_string!(i18n, files.download)}
+            </a>
+        }
+    })
 }
 
 fn invalid_preview_view(locale: Locale) -> AnyView {
@@ -610,4 +820,29 @@ fn request_error_view(locale: Locale, error: &RequestError) -> AnyView {
         />
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::RemoteHost;
+
+    use super::*;
+
+    #[test]
+    fn another_hosts_html_previews_as_source() {
+        let local = FileLocation::local("/srv/page.html".to_owned());
+        let remote = FileLocation {
+            host: Some(RemoteHost::try_new("laptop".to_owned()).unwrap()),
+            ..local.clone()
+        };
+        assert_eq!(
+            preview_kind(&local),
+            FilePreviewKind::Document(DocumentFormat::Html)
+        );
+        assert_eq!(preview_kind(&remote), FilePreviewKind::Text);
+        assert_eq!(
+            preview_kind(&remote.sibling("/srv/notes.md".to_owned())),
+            FilePreviewKind::Document(DocumentFormat::Markdown)
+        );
+    }
 }

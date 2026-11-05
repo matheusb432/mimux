@@ -70,6 +70,7 @@ ignore = "0.4.33"
 getrandom = "0.4.3"
 glow = "0.18.0"
 icondata = { version = "0.7.0", default-features = false, features = ["lucide"] }
+jiff = { version = "0.2.38", default-features = false, features = ["std"] }
 js-sys = "0.3"
 libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
@@ -176,6 +177,13 @@ debug = false
 [profile.test.package."*"]
 debug = false
 
+# The dev-profile xtask precompresses the client; unoptimized, brotli 11 takes minutes on the wasm.
+[profile.dev.package.brotli]
+opt-level = 3
+
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
 [profile.browser-dev]
 inherits = "dev"
 debug = false
@@ -191,8 +199,13 @@ codegen-units = 1
 [profile.release.package.mimux-pet]
 opt-level = 3
 
+# Preview images decode and re-encode megapixels per read, which size optimisation slows.
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
 [patch.crates-io]
-# Upstream master built offline from the pinned Ghostty source; see vendor/libghostty-vt/MIMUX-PATCH.md.
-libghostty-vt = { path = "vendor/libghostty-vt" }
 # Patched copy of wtransport 0.7.2; see vendor/wtransport/MIMUX-PATCH.md.
 wtransport = { path = "vendor/wtransport" }

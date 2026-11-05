@@ -9,10 +9,15 @@ use std::{
 use mimux_application::ghostty::ports::{NativeSessionTab, NativeTabProject};
 use mimux_client::MimuxClient;
 use mimux_models::{
-    ProjectAppearance, ProjectIcon, ProjectId, ProjectName, SessionName,
+    ProjectIcon, ProjectId, ProjectName, SessionName,
+    agents::{
+        AgentActivity, AgentConversationId, AgentHarness, AgentStatus, AgentStatuses,
+        AgentThreadKey,
+    },
     connections::{ConfiguredServerPort, ConnectionOrigin},
     ghostty::config::GhosttyConfig,
     project::terminal_tab_title::ProjectTerminalTabTitle,
+    terminal_activity::TerminalPaneId,
     terminal_catalog::TerminalCatalogSession,
 };
 use mimux_terminal_engine::{CellPixelSize, GridSize, Padding};
@@ -558,7 +563,7 @@ fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
     let rocket = ProjectAppearance::default()
         .with_icon(ProjectIcon::try_new("rocket".to_owned()).unwrap())
         .with_terminal_tab_title(ProjectTerminalTabTitle::IconProjectName);
-    window.shell.handle(ShellCommand::Catalog(TerminalCatalog {
+    let mut catalog = TerminalCatalog {
         profiles: Vec::new(),
         sessions: vec![TerminalCatalogSession {
             project: ProjectId::try_new("ATL".to_owned()).unwrap(),
@@ -570,11 +575,81 @@ fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
             host_offer: false,
         }],
         remote_hosts: Vec::new(),
-    }));
+    };
+    window.shell.handle(ShellCommand::Catalog(catalog.clone()));
 
     assert_eq!(window.row(), ["Atlas"]);
     let project = window.shell.tab_row()[0].project.clone().unwrap();
     assert_eq!(project.appearance, rocket);
+
+    let flame =
+        ProjectAppearance::default().with_icon(ProjectIcon::try_new("flame".to_owned()).unwrap());
+    let quill = HostSession::local(SessionName::try_new("quill".to_owned()).unwrap());
+    catalog.sessions.push(TerminalCatalogSession {
+        project: ProjectId::try_new("QUI".to_owned()).unwrap(),
+        project_name: ProjectName::try_new("Quill".to_owned()).unwrap(),
+        session: quill,
+        appearance: flame.clone(),
+        live: true,
+        in_profile: false,
+        host_offer: false,
+    });
+    window.shell.handle(ShellCommand::Catalog(catalog));
+    window.shell.handle(ShellCommand::Agents(AgentsSnapshot {
+        local: AgentStatuses::try_new(vec![
+            working_agent("atlas"),
+            working_agent("quill"),
+            working_agent("lumen"),
+        ])
+        .unwrap(),
+        remote_hosts: Vec::new(),
+    }));
+    let panel = window.shell.agents_panel(
+        AgentTime::from_unix_micros(0),
+        &mimux_wire::usage_display::UsageDisplayChoices::default(),
+    );
+    let appearance = |session: &str| {
+        panel
+            .rows()
+            .find(|row| row.session.key() == session)
+            .map(|row| row.project.clone())
+    };
+    assert_eq!(
+        appearance("atlas"),
+        Some(project.appearance),
+        "an agent takes its tab's project"
+    );
+    assert_eq!(
+        appearance("quill"),
+        Some(flame),
+        "an agent without a tab takes the catalog's project"
+    );
+    assert_eq!(appearance("lumen"), Some(ProjectAppearance::default()));
+}
+
+fn working_agent(session: &str) -> AgentStatus {
+    AgentStatus {
+        thread: AgentThreadKey {
+            harness: AgentHarness::ClaudeCode,
+            conversation: AgentConversationId::try_new(format!("conversation-{session}")).unwrap(),
+        },
+        session: SessionName::try_new(session.to_owned()).unwrap(),
+        pane: TerminalPaneId::new(1),
+        activity: AgentActivity::Working,
+        activity_revision: AgentActivityRevision::new(1),
+        step: None,
+        turn_started_at: None,
+        activity_changed_at: AgentTime::from_unix_micros(0),
+        context: None,
+        tasks: Vec::new(),
+        running_tool: None,
+        answering: false,
+        live_subagents: 0,
+        prompt_cache: None,
+        context_tokens: None,
+        title: None,
+        claude_home: None,
+    }
 }
 
 #[test]

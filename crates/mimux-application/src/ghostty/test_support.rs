@@ -12,7 +12,7 @@ use mimux_models::{
     ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
     RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName, TerminalMultiplexer,
     TerminalShellLifecycle,
-    ghostty::{ActivationToken, Appearance, InheritedAppearance},
+    ghostty::{Appearance, InheritedAppearance},
     profiles::appearance::ProfileAppearance,
     terminal_catalog::TerminalCatalog,
 };
@@ -208,7 +208,6 @@ pub(super) struct Renderer {
     pub tabs: Mutex<Vec<NativeTab>>,
     pub reloads: AtomicU64,
     pub moves: AtomicU64,
-    pub presented_tokens: Mutex<Vec<Option<String>>>,
     id_next: AtomicU64,
 }
 
@@ -222,7 +221,6 @@ impl Renderer {
             }]),
             reloads: AtomicU64::new(0),
             moves: AtomicU64::new(0),
-            presented_tokens: Mutex::new(Vec::new()),
             id_next: AtomicU64::new(2),
         }
     }
@@ -299,16 +297,6 @@ impl DesktopRenderer for Renderer {
         ready(Ok(()))
     }
     fn focus_tab(&self, _: u64) -> impl Future<Output = anyhow::Result<()>> + Send {
-        ready(Ok(()))
-    }
-    fn present(
-        &self,
-        activation_token: Option<&ActivationToken>,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send {
-        self.presented_tokens
-            .lock()
-            .unwrap()
-            .push(activation_token.map(|token| token.as_ref().to_owned()));
         ready(Ok(()))
     }
     fn set_tab_title(
@@ -425,6 +413,7 @@ pub(super) async fn fixture_with(hosts: &[&str], settings: Settings) -> anyhow::
     *client.remote_hosts.lock().unwrap() = hosts
         .iter()
         .map(|name| RemoteHostSessions {
+            connection: mimux_models::RemoteHostConnection::default(),
             host: host(name),
             listing: RemoteHostListing::Pending,
         })
@@ -456,6 +445,7 @@ pub(super) fn inherited() -> InheritedAppearance {
         opacity_percent: 100,
         shader_names: Vec::new(),
         animate: true,
+        shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
     }
 }
 

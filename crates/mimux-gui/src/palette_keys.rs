@@ -36,6 +36,9 @@ pub(crate) fn palette_command(
         gdk::Key::Page_Down | gdk::Key::KP_Page_Down | gdk::Key::End if !control => {
             PaletteCommand::Last
         }
+        gdk::Key::Right | gdk::Key::KP_Right if page == PalettePage::Hosts => {
+            PaletteCommand::ToggleHostDiagnostics
+        }
         gdk::Key::Right | gdk::Key::KP_Right if page == PalettePage::Profiles => {
             PaletteCommand::EditProjects
         }
@@ -72,6 +75,12 @@ mod tests {
         let projects = PalettePage::Projects(ProfileId::try_new(1).unwrap());
         let sessions = PalettePage::Sessions;
         for (key, modifiers, page, expected) in [
+            (
+                gdk::Key::Right,
+                plain,
+                PalettePage::Hosts,
+                Some(PaletteCommand::ToggleHostDiagnostics),
+            ),
             (
                 gdk::Key::Return,
                 plain,

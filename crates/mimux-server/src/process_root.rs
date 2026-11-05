@@ -2,7 +2,9 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::Context as _;
 use clap::Parser as _;
-use mimux_application::{ports::FileSystemProbe as _, system_settings::get_system_settings};
+use mimux_application::{
+    agents::open_agent_store, ports::FileSystemProbe as _, system_settings::get_system_settings,
+};
 use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 
 use crate::{
@@ -208,6 +210,7 @@ async fn serve(
 ) -> anyhow::Result<()> {
     let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
     let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
+    let host_name = crate::remote_hosts::configured_host_name(arguments.hermetic)?;
 
     let data_root = application_data_root(arguments.hermetic, working_directory, debug_build);
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
@@ -241,6 +244,15 @@ async fn serve(
     let picker = build_picker_child(&self_executable, multiplexer);
     let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
     let push = mimux_infra::web_push::WebPushGateway::new()?;
+    let upload_staging_path = data_root.as_path().join("uploads");
+    let upload_staging =
+        mimux_infra::fs::UploadStagingDirectory::open_cleared(upload_staging_path.clone())
+            .with_context(|| {
+                format!(
+                    "preparing the upload staging directory at {}",
+                    upload_staging_path.display()
+                )
+            })?;
     let state = AppState::new(
         pool,
         autostart,
@@ -249,21 +261,27 @@ async fn serve(
         terminal_activity_client,
         terminal,
         active_lifecycle,
+        upload_staging,
     )
     .with_remote_hosts(
         crate::remote_hosts::configured_hosts(arguments.hermetic),
-        mimux_infra::ssh::SshRemoteHosts::new(home),
+        mimux_infra::ssh::SshRemoteHosts::new(home.clone()),
     );
-    let agents_tmux = state.terminal_activity_client.clone();
-    let state = state.with_agents(agents_tmux, mimux_infra::pwf::PwfTasks::default());
     let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
+    let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);
+    let state = compose_agents(state, host_name, &database_path, homes).await?;
     let claude_usage_client =
         crate::claude_usage::compose_client(arguments.hermetic, &claude_accounts);
-    let state = state.with_claude_usage(
-        claude_accounts,
-        claude_usage_client,
-        mimux_infra::claude_usage::default_claude_home(),
-    );
+    let state = state
+        .with_claude_usage(
+            claude_accounts,
+            claude_usage_client,
+            mimux_infra::claude_usage::default_claude_home(),
+        )
+        .with_apps(
+            crate::apps::configured_apps(arguments.hermetic),
+            crate::apps::compose_starter(arguments.hermetic, home),
+        );
     let address = SocketAddr::new(arguments.interface, port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -292,6 +310,41 @@ async fn serve(
     lan.shutdown().await;
     db.shutdown().await?;
     result
+}
+
+/// Opens the agent thread store as `host`, restores this host's threads into the agent monitor,
+/// replays the reports spooled while the server was down, and registers the sessions that ran
+/// meanwhile without reporting, as the records in `homes` show them.
+async fn compose_agents(
+    state: AppState,
+    host: mimux_models::agents::AgentHostName,
+    database_path: &std::path::Path,
+    homes: mimux_infra::agent_processes::AgentHomes,
+) -> anyhow::Result<AppState> {
+    let store = open_agent_store::execute(
+        open_agent_store::OpenAgentStore {
+            host,
+            fresh_incarnation: mimux_infra::agent_threads::random_incarnation()?,
+            now: crate::agents::now(),
+        },
+        &state.db,
+    )
+    .await
+    .context("opening the agent thread store")?;
+    // The CLI finds the spool beside the database it reads the host credential next to.
+    let spool = database_path
+        .with_file_name(mimux_wire::agents::report_spool::AGENT_REPORT_SPOOL_FILE_NAME);
+    let tmux = state.terminal_activity_client.clone();
+    let state = state.with_agents(
+        tmux,
+        mimux_infra::pwf::PwfTasks::default(),
+        store,
+        spool,
+        homes,
+    );
+    state.agents.replay_spool().await;
+    state.agents.recover_sessions().await;
+    Ok(state)
 }
 
 fn report_ready(bound_address: SocketAddr, data_root: &std::path::Path, hermetic: bool) {
@@ -347,13 +400,15 @@ async fn compose_connections(
         .with_connections(security.clone(), lan.clone(), transport.clone())
         .await;
     let (grpc_router, grpc_health) = grpc_api.into_parts();
+    let protect =
+        axum::middleware::from_fn_with_state(security.clone(), crate::connections::protect);
+    // The cross-origin layer would answer app frames' `null`-origin preflights itself, so app
+    // routes join outside it and `protect` answers them.
     let application = crate::http::router(state.clone())
         .merge(grpc_router)
-        .layer(axum::middleware::from_fn_with_state(
-            security.clone(),
-            crate::connections::protect,
-        ))
-        .route_layer(crate::connections::cross_origin_layer());
+        .layer(protect.clone())
+        .route_layer(crate::connections::cross_origin_layer())
+        .merge(crate::http::apps::router(state.clone()).layer(protect));
     let application = std::sync::Arc::new(application);
     lan.initialize(&application).await?;
     Ok((application, grpc_health, lan, security))
@@ -367,7 +422,7 @@ async fn serve_application(
 ) -> anyhow::Result<()> {
     let activity_cancellation = tokio_util::sync::CancellationToken::new();
     let remote_activity = crate::terminal_activity::RemoteActivitySources {
-        listings: state.remote_hosts.subscribe(),
+        hosts: state.remote_hosts.clone(),
         clients: {
             let remote_hosts = state.remote_hosts.client.clone();
             move |host| remote_hosts.tmux_activity(host)
@@ -380,6 +435,28 @@ async fn serve_application(
             .run(activity_cancellation.clone()),
     );
     let agents_worker = tokio::spawn(state.agents.clone().run(activity_cancellation.clone()));
+    // Stops before the agent monitor, so its last store holds every report the replay applied.
+    let spool_cancellation = tokio_util::sync::CancellationToken::new();
+    let spool_replay = tokio::spawn({
+        let agents = state.agents.clone();
+        let cancellation = spool_cancellation.clone();
+        async move { agents.replay_spool_until(&cancellation).await }
+    });
+    let (app_project_paths, app_project_paths_receiver) =
+        tokio::sync::watch::channel(mimux_models::apps::items::AppProjectPaths::default());
+    let app_project_paths_worker = tokio::spawn(crate::app_items::follow_project_paths(
+        state.db.clone(),
+        state.database.clone(),
+        state.committed_changes.subscribe(),
+        app_project_paths,
+        activity_cancellation.clone(),
+    ));
+    let app_items_worker = tokio::spawn(
+        state
+            .app_items
+            .clone()
+            .run(app_project_paths_receiver, activity_cancellation.clone()),
+    );
     let claude_usage_worker = tokio::spawn(
         state
             .claude_usage
@@ -410,18 +487,39 @@ async fn serve_application(
         Duration::from_secs(2),
     )
     .await;
+    spool_cancellation.cancel();
+    let replayed = join_workers([("joining the agent report spool replay", spool_replay)]).await;
     activity_cancellation.cancel();
+    state.app_starts.shutdown().await;
+    let mut workers = Vec::new();
     if let Some(worker) = activity_worker {
-        worker.await.context("joining terminal activity monitor")?;
+        workers.push(("joining terminal activity monitor", worker));
     }
-    remote_hosts_worker
-        .await
-        .context("joining remote host listings")?;
-    agents_worker.await.context("joining agent monitor")?;
-    claude_usage_worker
-        .await
-        .context("joining Claude usage monitor")?;
+    workers.extend([
+        ("joining remote host listings", remote_hosts_worker),
+        ("joining agent monitor", agents_worker),
+        ("joining app items monitor", app_items_worker),
+        ("joining app project paths", app_project_paths_worker),
+        ("joining Claude usage monitor", claude_usage_worker),
+    ]);
+    let joined = join_workers(workers).await;
+    replayed.and(joined)?;
     result
+}
+
+/// Joins every worker, so a failed one keeps none of the others from finishing, such as the
+/// agent monitor's last store; then reports the first failure, in the order given.
+async fn join_workers(
+    workers: impl IntoIterator<Item = (&'static str, tokio::task::JoinHandle<()>)>,
+) -> anyhow::Result<()> {
+    let mut joined = Ok(());
+    for (context, worker) in workers {
+        let outcome = worker.await.context(context);
+        if joined.is_ok() {
+            joined = outcome;
+        }
+    }
+    joined
 }
 
 fn compose_autostart_manager(
@@ -478,6 +576,25 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_worker_is_reported_once_every_worker_finished() {
+        let (finished, mut finishing) = tokio::sync::watch::channel(false);
+        let failed = tokio::spawn(std::future::pending::<()>());
+        failed.abort();
+        let slow = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            finished.send_replace(true);
+        });
+        let joined = join_workers([
+            ("joining the failed worker", failed),
+            ("joining the slow worker", slow),
+        ])
+        .await;
+        assert!(*finishing.borrow_and_update());
+        let error = format!("{:#}", joined.unwrap_err());
+        assert!(error.starts_with("joining the failed worker"), "{error}");
+    }
 
     #[test]
     fn linux_selects_xdg_home() {

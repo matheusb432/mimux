@@ -13,7 +13,8 @@ use mimux_wire::{
     FILE_DESCRIPTOR_SET,
     pb::{
         ErrorDetail, ErrorReason, agent_service_server::AgentServiceServer,
-        file_service_server::FileServiceServer, profile_service_server::ProfileServiceServer,
+        app_service_server::AppServiceServer, file_service_server::FileServiceServer,
+        profile_service_server::ProfileServiceServer,
         profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
         push_notification_service_server::PushNotificationServiceServer,
@@ -31,6 +32,7 @@ use tower::ServiceBuilder;
 use crate::state::AppState;
 
 mod agents;
+mod apps;
 pub(crate) mod connections;
 mod files;
 mod host_forward;
@@ -44,6 +46,7 @@ mod terminal_sessions;
 mod usage;
 
 use agents::AgentApi;
+use apps::AppApi;
 use files::FileApi;
 use profile_terminal_tabs::ProfileTerminalTabApi;
 use profiles::ProfileApi;
@@ -68,6 +71,9 @@ impl GrpcApi {
     /// Builds same-origin native gRPC and gRPC-Web routes for the Axum listener.
     pub(crate) async fn build(state: AppState) -> anyhow::Result<Self> {
         let agent_server = AgentServiceServer::new(AgentApi::new(state.clone()))
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let app_server = AppServiceServer::new(AppApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let file_server = FileServiceServer::new(FileApi::new(state.clone()))
@@ -122,6 +128,7 @@ impl GrpcApi {
         let router =
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(file_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(agent_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(app_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(command_palette_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(profile_server))
                 .add_service(
@@ -178,7 +185,10 @@ impl GrpcApi {
 
     pub(crate) fn into_parts(self) -> (Router, GrpcHealth) {
         (
-            self.router,
+            // The default predicate compresses browser gRPC-Web bodies and leaves native gRPC
+            // framing alone.
+            self.router
+                .layer(tower_http::compression::CompressionLayer::new()),
             GrpcHealth {
                 reporter: self.health_reporter,
             },
@@ -197,6 +207,12 @@ impl GrpcHealth {
             .set_not_serving::<mimux_wire::pb::connection_service_server::ConnectionServiceServer<
                 connections::ConnectionApi,
             >>()
+            .await;
+        self.reporter
+            .set_not_serving::<AgentServiceServer<AgentApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<AppServiceServer<AppApi>>()
             .await;
         self.reporter
             .set_not_serving::<FileServiceServer<FileApi>>()
@@ -234,6 +250,7 @@ impl GrpcHealth {
 /// Reports every application service as serving.
 async fn report_serving(reporter: &HealthReporter) {
     reporter.set_serving::<AgentServiceServer<AgentApi>>().await;
+    reporter.set_serving::<AppServiceServer<AppApi>>().await;
     reporter.set_serving::<FileServiceServer<FileApi>>().await;
     reporter
         .set_serving::<TerminalActionServiceServer<TerminalActionApi>>()
@@ -318,6 +335,10 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         "endpoint" => "push subscription endpoint is invalid",
         "app_origin" => "push subscription app origin is invalid",
         "p256dh" | "auth" => "push subscription keys are invalid",
+        "app_id" => "app ID is invalid",
+        "link" => "app link is invalid",
+        "page_token" => "page token is invalid",
+        "thread" | "conversation_id" => "agent thread is invalid",
         _ => "request field is invalid",
     };
     status(

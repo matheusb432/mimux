@@ -110,6 +110,7 @@ impl ForegroundContext {
             return;
         }
         self.listeners.resumed_at.set(Some(now));
+        crate::shared::streaming::retry_session_soon();
         self.state.update(|state| {
             state.visible = true;
             state.generation.0 = state.generation.0.wrapping_add(1);

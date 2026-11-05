@@ -23,6 +23,7 @@ Inspect focus, layout, routing, and renderer lifecycle in the running client whe
 
 For story work, use [the dev gallery](../../crates/mimux-browser/dev/stories) and `just preview-components` to inspect mobile and desktop states, keyboard use, overflow, pending work, and errors.
 Use `just up` for an isolated served client and `just build-client --release` for a release artifact.
+`just up`'s hermetic server has no terminal adapter, so it serves no project workspace; check workspace behavior against a non-hermetic debug server whose `HOME` and `XDG_*` directories are temporary, whose `TMUX_TMPDIR` points a private tmux at a temporary directory, with stub `systemd-run`, `systemctl` and `tailscale` first on `PATH` and an explicit `MIMUX_CONFIG`.
 `just test-all` runs host tests and doctests; `just coverage` collects Nextest and doctest coverage.
 The ship preflight runs `just check` and `just test-all` before building the release.
 
@@ -43,6 +44,7 @@ Xvfb checks cover X11; reproduce Wayland window lifecycle failures with a privat
 [The oracle recipe](../../just/oracle.justfile) owns the display, bus, scope limits, and software GL both sides draw with; [the oracle crate](../../crates/mimux-terminal-oracle/src/lib.rs) owns the capture procedure, tolerances, and artifact paths.
 Renderer changes finish with `just oracle compare`; inspect a new or changed reference image before trusting it.
 Shader fixtures list invented `.glsl` files beside the manifest; `just oracle references` prints what Ghostty logged about them, since Ghostty draws a fixture whose shader it rejects without any shader.
+`just gui agents-preview` draws [the Agents sidebar with invented agents](../../crates/mimux-gui/src/dev_agents.rs) in real GTK on a private display, into `.artifacts/agents-sidebar/`; check those pictures after changing how the sidebar looks. Its `reopen`, `restart`, and `restart-limit` scenes run the shelf and rows through their timers and the sidebar through panics, and any failure fails the recipe.
 `just pet desktop` runs [the desktop pet's tests](../../crates/mimux-pet/tests/desktop.rs) under these rules, each on its own Xvfb display and session bus.
 [Renderer font tests](../../crates/mimux-terminal-renderer/tests/system_fonts.rs) use the host's fontconfig configuration and packaged fonts, skipping with a message when a font is missing; their Ghostty reference values record how they were measured.
 [Sprite tests](../../crates/mimux-terminal-renderer/src/sprite/tests.rs) compare every sprite with [Ghostty's reference images](../../crates/mimux-terminal-renderer/testdata/ghostty-sprites/PROVENANCE) at four cell sizes and own the edge tolerance of the anti-aliased path sprites.
@@ -68,8 +70,9 @@ Discover workload recipes under `just --list`.
 Mimux's side is the [`mimux-gui dev-terminal` window](../../crates/mimux-gui/src/dev_terminal.rs), which draws a local program through the session window's terminal surface without a server.
 [The runner](../../crates/mimux-terminal-oracle/src/bench.rs) owns the method, measurement order, options, and defaults, launches every window through a `TerminalLauncher`, and reports a measurement as unsupported for a terminal that lacks its feature.
 Run-to-run variance reaches twofold, so compare terminals within one report; its llvmpipe numbers do not establish GPU performance.
-[Browser benchmark support](../../benchmarks/browser/src/lib.rs) owns isolated server and browser processes for performance measurements.
+[Browser benchmark support](../../benchmarks/browser/src/lib.rs) owns isolated server and browser processes for performance measurements and [the Heron check](apps.md#verification).
 [Renderer metrics](../../benchmarks/browser/src/browser/metrics.rs) owns CPU and memory collection for the [terminal](../../benchmarks/browser/src/bin/terminal_browser_report.rs) and [file preview](../../benchmarks/browser/src/bin/file_preview_report.rs) reports.
+[The upload resume report](../../benchmarks/browser/src/bin/upload_resume_report.rs) sends a synthetic file through the browser's upload dialog behind a pacing proxy that drops every connection mid-way, with `just bench-upload-resume`.
 Playwright remains a benchmark dependency; install its matching browsers with `just install-browsers` before running those workloads.
 `just setup` does not install browsers, and the required test gates do not launch them.
 [Custom reports](../../benchmarks/src/custom_report.rs), [options](../../benchmarks/src/report_options.rs), [statistics](../../benchmarks/src/statistics.rs), and [budgets](../../benchmarks/src/budget.rs) own baseline compatibility, launch counts, progress, comparisons, and acceptance.

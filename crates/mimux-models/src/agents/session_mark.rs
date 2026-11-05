@@ -1,7 +1,7 @@
 //! The one mark a session's tab shows: its most urgent agent, or the plain attention dot for a
 //! session without agents.
 
-use super::{AgentActivity, AgentStatus, AgentsSnapshot};
+use super::{AgentStatus, AgentSummaryState, AgentsSnapshot};
 use crate::HostSession;
 
 /// Ordered by urgency, so a tab holding several sessions shows the greatest.
@@ -26,18 +26,31 @@ impl SessionMark {
         agents: impl IntoIterator<Item = &'a AgentStatus>,
         attention_pending: bool,
     ) -> Option<Self> {
-        let mut agents = agents.into_iter().peekable();
-        if agents.peek().is_none() {
+        Self::from_states(
+            agents.into_iter().map(AgentStatus::summary_state),
+            attention_pending,
+        )
+    }
+
+    /// The mark of a session whose agents are in `states`, as [`Self::new`] decides it from their
+    /// summaries.
+    #[must_use]
+    pub fn from_states(
+        states: impl IntoIterator<Item = AgentSummaryState>,
+        attention_pending: bool,
+    ) -> Option<Self> {
+        let mut states = states.into_iter().peekable();
+        if states.peek().is_none() {
             return attention_pending.then_some(Self::Attention);
         }
-        agents
-            .filter_map(|agent| match agent.activity {
-                AgentActivity::Waiting(_) => Some(Self::NeedsOwner),
-                AgentActivity::Errored(_) => Some(Self::Failed),
-                AgentActivity::Done(_) if attention_pending && !agent.is_delegating() => {
-                    Some(Self::Finished)
-                }
-                AgentActivity::Working | AgentActivity::Done(_) => None,
+        states
+            .filter_map(|state| match state {
+                AgentSummaryState::Waiting => Some(Self::NeedsOwner),
+                AgentSummaryState::Failed => Some(Self::Failed),
+                AgentSummaryState::Done if attention_pending => Some(Self::Finished),
+                AgentSummaryState::Working
+                | AgentSummaryState::Delegating
+                | AgentSummaryState::Done => None,
             })
             .max()
     }
@@ -63,15 +76,19 @@ mod tests {
     use crate::{
         RemoteHost, SessionName,
         agents::{
-            AgentActivityRevision, AgentConversationId, AgentFailure, AgentPending, AgentStatuses,
-            AgentText, AgentTime, AgentTurnEnding, RemoteHostAgents, RemoteHostAgentsObservation,
+            AgentActivity, AgentActivityRevision, AgentConversationId, AgentFailure, AgentHarness,
+            AgentPending, AgentStatuses, AgentText, AgentThreadKey, AgentTime, AgentTurnEnding,
+            RemoteHostAgents, RemoteHostAgentsObservation,
         },
         terminal_activity::TerminalPaneId,
     };
 
     fn agent(conversation: &str, session: &str, activity: AgentActivity) -> AgentStatus {
         AgentStatus {
-            conversation: AgentConversationId::try_new(conversation.to_owned()).unwrap(),
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new(conversation.to_owned()).unwrap(),
+            },
             session: SessionName::try_new(session.to_owned()).unwrap(),
             pane: TerminalPaneId::new(1),
             activity,
@@ -87,7 +104,6 @@ mod tests {
             prompt_cache: None,
             context_tokens: None,
             title: None,
-            harness: crate::agents::AgentHarness::ClaudeCode,
             claude_home: None,
         }
     }
@@ -169,6 +185,7 @@ mod tests {
             local: AgentStatuses::try_new(vec![agent("a", "atlas", AgentActivity::Working)])
                 .unwrap(),
             remote_hosts: vec![RemoteHostAgents {
+                connection: crate::RemoteHostConnection::default(),
                 host: host.clone(),
                 observation: RemoteHostAgentsObservation::Observed(
                     AgentStatuses::try_new(vec![
@@ -182,7 +199,7 @@ mod tests {
         let atlas = SessionName::try_new("atlas".to_owned()).unwrap();
         let remote: Vec<_> = snapshot
             .session_agents(&HostSession::remote(host, atlas.clone()))
-            .map(|agent| agent.conversation.as_ref().to_owned())
+            .map(|agent| agent.thread.conversation.as_ref().to_owned())
             .collect();
         assert_eq!(remote, ["b"]);
         let local = HostSession::local(atlas);

@@ -1,0 +1,231 @@
+use std::{
+    io::{Cursor, Read},
+    path::Path,
+    time::Duration,
+};
+#[cfg(windows)]
+use std::{
+    os::windows::io::AsRawHandle as _,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
+
+use anyhow::Context as _;
+use mimux_application::ports::{TerminalIo, TerminalSession};
+use mimux_models::terminal::dimensions::TerminalDimensions;
+
+use super::CONNECT_TIMEOUT_SECONDS_ATTACH;
+#[cfg(target_os = "linux")]
+use super::SSH_FAILURE_EXIT_CODE;
+use crate::pty::{ChildSpec, PtyProcess};
+
+const READY_MARKER: &[u8] = b"\x1emimux-ssh-ready\x1f";
+const PREAMBLE_BYTES_MAX: usize = 64 * 1024;
+const READY_WAIT_MAX: Duration = Duration::from_secs(CONNECT_TIMEOUT_SECONDS_ATTACH + 2);
+#[cfg(target_os = "linux")]
+const SSH_EXIT_WAIT_MAX: Duration = Duration::from_secs(1);
+#[cfg(target_os = "linux")]
+const SSH_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+pub(super) fn open(
+    spec: &ChildSpec,
+    home: &Path,
+    dimensions: TerminalDimensions,
+) -> anyhow::Result<Box<dyn TerminalSession>> {
+    let mut process = PtyProcess::spawn(spec, home, dimensions)?;
+    let io = process
+        .take_io()
+        .context("SSH attachment has no terminal I/O")?;
+    let (reader, input) = io.into_parts();
+    let reader = match wait_ready(&process, reader) {
+        Ok(reader) => reader,
+        Err(error) => {
+            process.shutdown();
+            return Err(error);
+        }
+    };
+    Ok(Box::new(RemoteTerminalSession {
+        io: Some(TerminalIo::new(reader, input)),
+        process,
+    }))
+}
+
+#[cfg(unix)]
+fn wait_ready(
+    process: &PtyProcess,
+    reader: Box<dyn Read + Send>,
+) -> anyhow::Result<Box<dyn Read + Send>> {
+    let deadline = std::time::Instant::now() + READY_WAIT_MAX;
+    read_ready(reader, || {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        anyhow::ensure!(
+            !remaining.is_zero() && process.wait_for_output(remaining)?,
+            "SSH attachment did not become ready in time",
+        );
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn wait_ready(
+    _: &PtyProcess,
+    reader: Box<dyn Read + Send>,
+) -> anyhow::Result<Box<dyn Read + Send>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let reader_cancelled = Arc::clone(&cancelled);
+    let readiness = std::thread::Builder::new().spawn(move || {
+        let _ = sender.send(read_ready(reader, || {
+            anyhow::ensure!(
+                !reader_cancelled.load(Ordering::Acquire),
+                "SSH attachment cancelled"
+            );
+            Ok(())
+        }));
+    })?;
+    let ready = receiver
+        .recv_timeout(READY_WAIT_MAX)
+        .context("SSH attachment did not become ready")
+        .and_then(|ready| ready);
+    if ready.is_err() {
+        cancelled.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !readiness.is_finished() {
+            // SAFETY: the owned thread handle stays valid through cancellation and joining.
+            unsafe {
+                cancel_synchronous_io(readiness.as_raw_handle());
+            }
+            anyhow::ensure!(
+                std::time::Instant::now() < deadline,
+                "SSH readiness read cancellation timed out"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    readiness
+        .join()
+        .map_err(|_| anyhow::anyhow!("SSH readiness reader panicked"))?;
+    ready
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    #[link_name = "CancelSynchronousIo"]
+    fn cancel_synchronous_io(thread: *mut std::ffi::c_void) -> i32;
+}
+
+fn read_ready(
+    mut reader: Box<dyn Read + Send>,
+    mut wait: impl FnMut() -> anyhow::Result<()>,
+) -> anyhow::Result<Box<dyn Read + Send>> {
+    let mut preamble = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        wait()?;
+        let remaining = PREAMBLE_BYTES_MAX - preamble.len();
+        let available = buffer.len().min(remaining);
+        let read = reader.read(&mut buffer[..available])?;
+        preamble.extend_from_slice(&buffer[..read]);
+        if let Some(start) = preamble
+            .windows(READY_MARKER.len())
+            .position(|bytes| bytes == READY_MARKER)
+        {
+            let output = preamble.split_off(start + READY_MARKER.len());
+            return Ok(Box::new(Cursor::new(output).chain(reader)));
+        }
+        anyhow::ensure!(
+            read != 0 && preamble.len() < PREAMBLE_BYTES_MAX,
+            "SSH attachment closed before becoming ready: {}",
+            super::shown_stderr(&preamble),
+        );
+    }
+}
+
+/// An attachment whose working directory and other clients live on another host.
+struct RemoteTerminalSession {
+    process: PtyProcess,
+    io: Option<TerminalIo>,
+}
+
+impl TerminalSession for RemoteTerminalSession {
+    fn take_io(&mut self) -> Option<TerminalIo> {
+        let ssh = self.process.child_pid();
+        let (reader, input) = self.io.take()?.into_parts();
+        Some(TerminalIo::new(
+            Box::new(AttachmentOutput { reader, ssh }),
+            input,
+        ))
+    }
+
+    fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
+        self.process.resize(dimensions)
+    }
+
+    fn shutdown(self: Box<Self>) {
+        self.process.shutdown();
+    }
+}
+
+/// An attachment's output, which ends in an error instead of end of file when `ssh` lost its
+/// connection, so the stream closes without announcing that the session ended and its client
+/// reattaches. Detaching or the session ending still ends the output.
+struct AttachmentOutput {
+    reader: Box<dyn Read + Send>,
+    ssh: Option<u32>,
+}
+
+impl Read for AttachmentOutput {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.reader.read(buffer)?;
+        if read == 0 && self.ssh.is_some_and(lost_connection) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "ssh lost the connection to the host",
+            ));
+        }
+        Ok(read)
+    }
+}
+
+/// Waits briefly for `ssh` to exit after its terminal closed and reports whether it exited with
+/// its own failure status. The child stays unreaped, so its owner still collects it.
+#[cfg(target_os = "linux")]
+fn lost_connection(pid: libc::id_t) -> bool {
+    let deadline = std::time::Instant::now() + SSH_EXIT_WAIT_MAX;
+    loop {
+        // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to overwrite.
+        let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `information` is a valid, writable `siginfo_t`; `WNOWAIT` leaves the child
+        // waitable by its owner.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &raw mut information,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if result != 0 {
+            return false;
+        }
+        // SAFETY: `waitid` succeeded, so the pid field is initialized; zero means still running.
+        if unsafe { information.si_pid() } != 0 {
+            // SAFETY: a reported child carries its exit status.
+            let status = unsafe { information.si_status() };
+            return information.si_code == libc::CLD_EXITED && status == SSH_FAILURE_EXIT_CODE;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(SSH_EXIT_POLL_INTERVAL);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lost_connection(_pid: u32) -> bool {
+    false
+}

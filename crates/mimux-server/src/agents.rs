@@ -14,13 +14,14 @@ use mimux_application::{
         AgentInputClient, TaskTracker as _, terminal_activity_client::TerminalActivityClient as _,
     },
 };
-use mimux_infra::{pwf::PwfTasks, ssh::SshRemoteHosts, tmux::Tmux};
+use mimux_infra::{agent_processes::AgentHomes, pwf::PwfTasks, tmux::Tmux};
 use mimux_models::{
-    HostSession, RemoteHost,
+    HostSession, RemoteHost, RemoteHostConnection,
     agents::{
-        AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentConversationId,
-        AgentEvent, AgentHarness, AgentInput, AgentInputTarget, AgentPaneObservation,
-        AgentRegistry, AgentReportOutcome, AgentStatuses, AgentTaskId, AgentTaskSummary, AgentText,
+        AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentEvent,
+        AgentHarness, AgentHostSync, AgentInput, AgentInputTarget, AgentPaneObservation,
+        AgentRegistry, AgentReport, AgentReportOutcome, AgentStatuses, AgentTaskId,
+        AgentTaskSummary, AgentText, AgentThreadAdoption, AgentThreadHistory, AgentThreadKey,
         AgentTime, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     terminal_activity::{TerminalAttentionReason, TerminalForeground, TerminalPaneId},
@@ -29,9 +30,22 @@ use mimux_wire::agents::AgentReportRequest;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-mod remote_hosts;
+use crate::{
+    demand::{Demand, Interest},
+    remote_hosts::{RemoteHosts, observation_time},
+};
 
-/// Rescans panes while agents run, so closed panes and exited agents expire.
+mod persistence;
+mod reconciliation;
+mod remote_hosts;
+mod report_spool;
+mod thread_sync;
+mod threads;
+
+pub(crate) use persistence::AgentThreadsStore;
+
+/// Rescans panes and agents' processes while agents run, so closed panes and exited agents
+/// expire.
 const PANE_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 /// Refreshes linked tasks while agents run, besides each prompt's refresh.
 const TASK_REFRESH_INTERVAL: Duration = Duration::from_mins(2);
@@ -54,8 +68,10 @@ pub(crate) enum AgentReportError {
 struct AgentState {
     registry: AgentRegistry,
     remote_hosts: Vec<RemoteHostAgents>,
+    /// How this host replicates each configured host's threads, in configuration order.
+    peer_syncs: Vec<(RemoteHost, AgentHostSync)>,
     /// Agents that started needing their owner before an inspection named their session.
-    attention_pending: HashSet<AgentConversationId>,
+    attention_pending: HashSet<AgentThreadKey>,
 }
 
 struct AgentMonitorInner {
@@ -67,11 +83,25 @@ struct AgentMonitorInner {
     tmux: Option<Tmux>,
     tmux_socket: Option<PathBuf>,
     pwf: PwfTasks,
-    hosts: Arc<[RemoteHost]>,
-    ssh: SshRemoteHosts,
+    remote_hosts: RemoteHosts,
+    /// Streams that follow every agent, for which other hosts' observers follow their live
+    /// agents besides their rows.
+    remote_demand: Demand,
+    /// Moves when a client asks every observer to reconnect now.
+    sync_requests: watch::Sender<()>,
+    /// The threads clients list beside the live agents.
+    history: watch::Sender<AgentThreadHistory>,
+    /// Wakes the history's reread after a merge or a peer's replication changed.
+    history_stale: Notify,
     attention: Option<mpsc::Sender<AgentAttention>>,
     /// Admits one answer at a time, so two answers cannot both take one revision.
     answers: tokio::sync::Mutex<()>,
+    /// Stores the threads behind the registry; without it they live only in memory.
+    writer: Option<persistence::AgentThreadsWriter>,
+    /// Where `mimux agents report` spools the reports this server could not take.
+    report_spool: Option<PathBuf>,
+    /// Where the harnesses record the processes that run threads, besides their reported homes.
+    homes: AgentHomes,
 }
 
 /// Types into this machine's agent panes; without tmux there are no agents to answer.
@@ -94,7 +124,7 @@ impl AgentInputClient for AgentTerminal {
 #[derive(Clone)]
 pub(crate) struct AgentMonitor(Arc<AgentMonitorInner>);
 
-fn now() -> AgentTime {
+pub(crate) fn now() -> AgentTime {
     let micros = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -104,12 +134,15 @@ fn now() -> AgentTime {
 }
 
 impl AgentMonitor {
+    /// Restores the threads `store` holds, which it then keeps current, and checks their
+    /// processes through the records `homes` keep.
     pub(crate) fn new(
         tmux: Option<Tmux>,
-        hosts: Vec<RemoteHost>,
-        ssh: SshRemoteHosts,
+        hosts: RemoteHosts,
         pwf: PwfTasks,
         attention: Option<mpsc::Sender<AgentAttention>>,
+        store: Option<AgentThreadsStore>,
+        homes: AgentHomes,
     ) -> Self {
         #[cfg(unix)]
         let tmux_socket = tmux
@@ -118,33 +151,61 @@ impl AgentMonitor {
         #[cfg(not(unix))]
         let tmux_socket = None;
         let remote_hosts: Vec<_> = hosts
+            .configured()
             .iter()
             .map(|host| RemoteHostAgents {
                 host: host.clone(),
                 observation: RemoteHostAgentsObservation::Pending,
+                connection: RemoteHostConnection::default(),
             })
             .collect();
+        let peer_syncs = hosts
+            .configured()
+            .iter()
+            .map(|host| (host.clone(), AgentHostSync::Pending))
+            .collect();
+        let mut registry = AgentRegistry::default();
+        let (writer, report_spool) = store
+            .map(|store| {
+                for thread in store.restored {
+                    registry.restore(thread);
+                }
+                let writer = persistence::AgentThreadsWriter::new(store.db, store.identity);
+                // A restored thread ends one that reported earlier from its pane, which the
+                // first drain stores.
+                writer.mark_dirty();
+                (writer, store.report_spool)
+            })
+            .unzip();
+        let local = registry.statuses();
         let snapshot = AgentsSnapshot {
-            local: AgentStatuses::default(),
+            local: local.clone(),
             remote_hosts: remote_hosts.clone(),
         };
         Self(Arc::new(AgentMonitorInner {
             state: Mutex::new(AgentState {
-                registry: AgentRegistry::default(),
+                registry,
                 remote_hosts,
+                peer_syncs,
                 attention_pending: HashSet::new(),
             }),
             snapshot: watch::Sender::new(snapshot),
-            local: watch::Sender::new(AgentStatuses::default()),
+            local: watch::Sender::new(local),
             panes_stale: Notify::new(),
             tasks_stale: Notify::new(),
             tmux,
             tmux_socket,
             pwf,
-            hosts: hosts.into(),
-            ssh,
+            remote_hosts: hosts,
+            remote_demand: Demand::default(),
+            sync_requests: watch::Sender::new(()),
+            history: watch::Sender::new(AgentThreadHistory::default()),
+            history_stale: Notify::new(),
             attention,
             answers: tokio::sync::Mutex::new(()),
+            writer,
+            report_spool,
+            homes,
         }))
     }
 
@@ -188,47 +249,71 @@ impl AgentMonitor {
         });
     }
 
-    pub(crate) fn subscribe(&self) -> watch::Receiver<AgentsSnapshot> {
-        self.0.snapshot.subscribe()
+    /// Follows every agent, and observes other hosts' agents until the returned interest drops.
+    pub(crate) fn subscribe(&self) -> (watch::Receiver<AgentsSnapshot>, Interest) {
+        (self.0.snapshot.subscribe(), self.0.remote_demand.register())
     }
 
     pub(crate) fn subscribe_local(&self) -> watch::Receiver<AgentStatuses> {
         self.0.local.subscribe()
     }
 
-    pub(crate) fn report(&self, request: AgentReportRequest) -> Result<(), AgentReportError> {
+    /// Applies a report from this machine's default tmux server, and refuses one from another.
+    pub(crate) async fn report(&self, request: AgentReportRequest) -> Result<(), AgentReportError> {
         let Some(socket) = &self.0.tmux_socket else {
             return Err(AgentReportError::Unsupported);
         };
         if Path::new(&request.tmux_socket_path) != socket {
             return Err(AgentReportError::OtherTmuxServer);
         }
-        let conversation = request.report.conversation.clone();
-        let prompted = matches!(request.report.event, AgentEvent::PromptSubmitted);
+        self.accept_report(request.report).await;
+        Ok(())
+    }
+
+    /// Applies a report from this machine's default tmux server. A report whose event can
+    /// register a thread the registry does not hold takes the thread up from its stored row;
+    /// any other report for such a thread changes nothing, so it reads no row.
+    async fn accept_report(&self, report: AgentReport) {
+        let adopts = report.event.registers() && !self.lock().registry.knows(&report.thread);
+        match &self.0.writer {
+            Some(writer) if adopts => self.report_adopting(writer, report).await,
+            _ => self.apply_report(report, AgentThreadAdoption::Fresh),
+        }
+    }
+
+    fn apply_report(&self, report: AgentReport, adoption: AgentThreadAdoption) {
+        let thread = report.thread.clone();
+        let prompted = matches!(report.event, AgentEvent::PromptSubmitted);
         let mut state = self.lock();
         let tasks_before = state.registry.task_ids();
-        let outcome = state.registry.apply(request.report);
+        let outcome = state.registry.apply_adopting(report, adoption, now());
         if !outcome.changed() {
-            return Ok(());
+            return;
         }
+        self.mark_dirty();
         if state.registry.has_unresolved_panes() {
             self.0.panes_stale.notify_one();
         }
         if prompted || state.registry.task_ids() != tasks_before {
             self.0.tasks_stale.notify_one();
         }
-        if outcome == AgentReportOutcome::RaisesAttention
-            && !self.raise_attention(&state, &conversation)
+        if outcome == AgentReportOutcome::RaisesAttention && !self.raise_attention(&state, &thread)
         {
-            state.attention_pending.insert(conversation);
+            state.attention_pending.insert(thread);
         }
         self.publish(&state);
-        Ok(())
+    }
+
+    /// Wakes the writer after a registry mutation that may have changed a thread durably.
+    fn mark_dirty(&self) {
+        if let Some(writer) = &self.0.writer {
+            writer.mark_dirty();
+        }
     }
 
     /// Raises the agent's attention on its session, unless its session is not named yet.
-    fn raise_attention(&self, state: &AgentState, conversation: &AgentConversationId) -> bool {
-        let Some(session) = state.registry.session_of(conversation) else {
+    fn raise_attention(&self, state: &AgentState, thread: &AgentThreadKey) -> bool {
+        let Some(session) = state.registry.session_of(thread) else {
             return false;
         };
         if let Some(agent) = state
@@ -236,12 +321,12 @@ impl AgentMonitor {
             .statuses()
             .as_slice()
             .iter()
-            .find(|agent| &agent.conversation == conversation)
+            .find(|agent| &agent.thread == thread)
         {
             self.send_attention(
                 HostSession::local(session.clone()),
                 &agent.activity,
-                agent.harness,
+                agent.thread.harness,
             );
         }
         true
@@ -264,11 +349,14 @@ impl AgentMonitor {
         });
     }
 
-    /// Keeps panes, linked tasks, and other hosts' agents current until cancelled.
+    /// Keeps panes, linked tasks, other hosts' agents and threads, and the thread history
+    /// current, and stores threads as they change, until cancelled; then stores what changed
+    /// last.
     pub(crate) async fn run(self, cancellation: CancellationToken) {
         let observers = self
             .0
-            .hosts
+            .remote_hosts
+            .configured()
             .iter()
             .map(|host| remote_hosts::observe(&self, host.clone()));
         // Without configured hosts the observers finish at once; the other loops still run.
@@ -276,14 +364,21 @@ impl AgentMonitor {
             futures_util::future::join_all(observers).await;
             std::future::pending::<()>().await;
         };
-        tokio::select! {
-            () = cancellation.cancelled() => {}
-            () = self.scan_panes() => {}
-            () = self.refresh_tasks() => {}
-            () = observing => {}
-        }
+        let following = async {
+            tokio::select! {
+                () = cancellation.cancelled() => {}
+                () = self.scan_panes() => {}
+                () = self.refresh_tasks() => {}
+                () = self.refresh_history() => {}
+                () = observing => {}
+            }
+        };
+        // The writer stops only between batches, so a batch it drained is never dropped.
+        tokio::join!(following, self.write_behind(&cancellation));
     }
 
+    /// Inspects panes, and checks the live threads' processes, while agents run and whenever a
+    /// report leaves a pane unnamed.
     async fn scan_panes(&self) {
         let Some(tmux) = &self.0.tmux else {
             return std::future::pending().await;
@@ -297,25 +392,16 @@ impl AgentMonitor {
                     if self.lock().registry.is_empty() { continue; }
                 }
             }
-            let panes = match tmux.inspect_panes().await {
-                Ok(panes) => panes,
-                Err(error) => {
-                    tracing::debug!(%error, "inspecting panes for agents failed");
-                    continue;
-                }
+            let Some(panes) = inspect_panes(tmux).await else {
+                continue;
             };
-            let panes: Vec<_> = panes
-                .into_iter()
-                .map(|pane| AgentPaneObservation {
-                    pane: pane.pane_id,
-                    session: pane.session_name,
-                    foreground: TerminalForeground::from_process_name(
-                        &pane.foreground_process_name,
-                    ),
-                })
-                .collect();
+            let checked_at = now();
+            let processes = self.thread_processes().await;
             let mut state = self.lock();
-            if state.registry.observe_panes(&panes) {
+            let panes_changed = state.registry.observe_panes(&panes, now());
+            let processes_changed = state.registry.end_gone_processes(&processes, checked_at);
+            if panes_changed || processes_changed {
+                self.mark_dirty();
                 self.raise_pending_attention(&mut state);
                 self.publish(&state);
             }
@@ -328,8 +414,8 @@ impl AgentMonitor {
         let pending = std::mem::take(&mut state.attention_pending);
         state.attention_pending = pending
             .into_iter()
-            .filter(|conversation| {
-                state.registry.contains(conversation) && !self.raise_attention(state, conversation)
+            .filter(|thread| {
+                state.registry.contains(thread) && !self.raise_attention(state, thread)
             })
             .collect();
     }
@@ -384,7 +470,21 @@ impl AgentMonitor {
         else {
             return;
         };
-        if remote.observation == observation {
+        let connection_previous = remote.connection;
+        let recovered = matches!(observation, RemoteHostAgentsObservation::Observed(_))
+            && !matches!(remote.observation, RemoteHostAgentsObservation::Observed(_));
+        match &observation {
+            RemoteHostAgentsObservation::Observed(_) => {
+                remote.connection.observe_success(observation_time());
+            }
+            RemoteHostAgentsObservation::Unreachable(_) => {
+                remote.connection.observe_failure(observation_time());
+            }
+            RemoteHostAgentsObservation::Pending => {}
+        }
+        if remote.observation == observation
+            && !remote.connection.differs_visibly_from(connection_previous)
+        {
             return;
         }
         if let (
@@ -396,7 +496,31 @@ impl AgentMonitor {
         }
         remote.observation = observation;
         self.publish(&state);
+        if recovered {
+            self.0.remote_hosts.request_listing();
+        }
     }
+}
+
+/// The panes of this machine's default tmux server, or `None` when it cannot tell.
+async fn inspect_panes(tmux: &Tmux) -> Option<Vec<AgentPaneObservation>> {
+    let panes = match tmux.inspect_panes().await {
+        Ok(panes) => panes,
+        Err(error) => {
+            tracing::debug!(%error, "inspecting panes for agents failed");
+            return None;
+        }
+    };
+    Some(
+        panes
+            .into_iter()
+            .map(|pane| AgentPaneObservation {
+                pane: pane.pane_id,
+                session: pane.session_name,
+                foreground: TerminalForeground::from_process_name(&pane.foreground_process_name),
+            })
+            .collect(),
+    )
 }
 
 impl AgentMonitor {
@@ -412,13 +536,13 @@ impl AgentMonitor {
             let raised = previous
                 .as_slice()
                 .iter()
-                .find(|known| known.conversation == agent.conversation)
+                .find(|known| known.thread == agent.thread)
                 .is_some_and(|known| agent.raised_attention_since(known));
             if raised {
                 self.send_attention(
                     HostSession::remote(host.clone(), agent.session.clone()),
                     &agent.activity,
-                    agent.harness,
+                    agent.thread.harness,
                 );
             }
         }
@@ -428,27 +552,26 @@ impl AgentMonitor {
 impl AgentAnswerLedger for AgentMonitor {
     fn answer_input(
         &self,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     ) -> Result<AgentInputTarget, AgentAnswerError> {
-        self.lock()
-            .registry
-            .answer_input(conversation, revision, answer)
+        self.lock().registry.answer_input(thread, revision, answer)
     }
 
     fn record_answer(
         &self,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     ) {
         let mut state = self.lock();
         if state
             .registry
-            .record_answer(conversation, revision, answer, now())
+            .record_answer(thread, revision, answer, now())
             .changed()
         {
+            self.mark_dirty();
             self.publish(&state);
         }
     }

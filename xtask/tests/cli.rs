@@ -155,21 +155,36 @@ fn ship_missing_commands_reports_bootstrap_recovery() {
         .stderr(predicates::str::contains("just ship"));
 }
 
-#[cfg(unix)]
 #[test]
-fn build_release_preserves_identical_assets_and_promotes_changed_output() {
+fn database_setup_without_sqlx_on_path_names_the_pinned_version() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let migrations = dir.path().join("crates/mimux-migrator/migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    std::fs::write(migrations.join("0001_initial_schema.sql"), "SELECT 1;\n").unwrap();
+
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .arg("database-setup")
+        .env("PATH", "")
+        .env("XTASK_ROOT_OVERRIDE", dir.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("sqlx-cli 0.9.0 must be on PATH"));
+}
+
+/// A checkout whose `cargo`, `trunk`, and `sqlx` only log their arguments, returning the `PATH`
+/// that finds them.
+#[cfg(unix)]
+fn fake_build_tools(dir: &std::path::Path) -> String {
     use std::{fs, os::unix::fs::PermissionsExt as _};
 
-    let dir = tempfile::TempDir::new().unwrap();
-    let bin = dir.path().join("bin");
-    let log = dir.path().join("sequence.log");
+    let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(dir.path().join("crates/mimux-server/browser-dist")).unwrap();
-    let migrations = dir.path().join("crates/mimux-migrator/migrations");
+    fs::create_dir_all(dir.join("crates/mimux-server/browser-dist")).unwrap();
+    let migrations = dir.join("crates/mimux-migrator/migrations");
     fs::create_dir_all(&migrations).unwrap();
     fs::write(migrations.join("0001_initial_schema.sql"), "SELECT 1;\n").unwrap();
-    let sqlx = dir.path().join(".run/tools/sqlx-cli-0.9.0/bin/sqlx");
-    fs::create_dir_all(sqlx.parent().unwrap()).unwrap();
+    let sqlx = bin.join("sqlx");
     fs::write(
         &sqlx,
         "#!/bin/sh\n[ \"$1\" = \"--version\" ] && printf 'sqlx-cli-sqlx 0.9.0\\n'\nexit 0\n",
@@ -185,60 +200,107 @@ fn build_release_preserves_identical_assets_and_promotes_changed_output() {
         .unwrap();
         fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn build_release_precompresses_text_and_preserves_identical_assets() {
+    use std::fs;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let log = dir.path().join("sequence.log");
+    let path = fake_build_tools(dir.path());
     let staged = dir.path().join(".artifacts/client-dist");
     let embedded = dir.path().join("crates/mimux-server/browser-dist");
     fs::create_dir_all(staged.join("assets")).unwrap();
     fs::write(staged.join("index.html"), "new index").unwrap();
     fs::write(staged.join("assets/unchanged.css"), "same css").unwrap();
+    fs::write(staged.join("assets/unchanged.woff2"), "same font").unwrap();
     fs::create_dir_all(embedded.join("assets")).unwrap();
     fs::create_dir_all(embedded.join("obsolete")).unwrap();
     fs::write(embedded.join("index.html"), "old index").unwrap();
-    fs::write(embedded.join("assets/unchanged.css"), "same css").unwrap();
+    fs::write(
+        embedded.join("assets/unchanged.css.zst"),
+        zstd::encode_all(&b"same css"[..], 3).unwrap(),
+    )
+    .unwrap();
+    fs::write(embedded.join("assets/unchanged.css.br"), "kept brotli").unwrap();
+    fs::write(embedded.join("assets/unchanged.woff2"), "same font").unwrap();
     fs::write(embedded.join("obsolete/old.js"), "old asset").unwrap();
-    let unchanged = embedded.join("assets/unchanged.css");
+    // The previous build encoded at release effort, so its current encodings stay.
+    let effort_record = dir.path().join(".artifacts/client-dist-encoding-effort");
+    fs::write(&effort_record, "release").unwrap();
+    let unchanged = [
+        embedded.join("assets/unchanged.css.zst"),
+        embedded.join("assets/unchanged.css.br"),
+        embedded.join("assets/unchanged.woff2"),
+    ];
     let previous = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
-    fs::File::options()
-        .write(true)
-        .open(&unchanged)
-        .unwrap()
-        .set_times(fs::FileTimes::new().set_modified(previous))
-        .unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    for path in &unchanged {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(previous))
+            .unwrap();
+    }
 
     Command::cargo_bin("xtask")
         .unwrap()
         .args(["build", "--release"])
-        .env("PATH", path)
+        .env("PATH", &path)
         .env("XTASK_ROOT_OVERRIDE", dir.path())
         .env("MIMUX_AUTOMATION_TEST_LOG", &log)
         .assert()
         .success();
 
     assert_eq!(
-        fs::read_to_string(log).unwrap(),
+        fs::read_to_string(&log).unwrap(),
         format!(
             "trunk --config crates/mimux-browser/Trunk.toml build --release --dist {}\ncargo build --release -p mimux\n",
             staged.display()
         )
     );
+    assert!(!embedded.join("index.html").exists());
     assert_eq!(
-        fs::read_to_string(embedded.join("index.html")).unwrap(),
-        "new index"
+        zstd::decode_all(&fs::read(embedded.join("index.html.zst")).unwrap()[..]).unwrap(),
+        b"new index"
     );
-    assert_eq!(
-        fs::metadata(unchanged).unwrap().modified().unwrap(),
-        previous
-    );
+    assert!(embedded.join("index.html.br").is_file());
+    for path in &unchanged {
+        assert_eq!(
+            fs::metadata(path).unwrap().modified().unwrap(),
+            previous,
+            "{}",
+            path.display()
+        );
+    }
     assert!(!embedded.join("obsolete").exists());
     assert!(
         dir.path()
             .join("crates/mimux-server/browser-dist/.gitkeep")
             .is_file()
     );
+
+    // A development build must not keep encodings another effort produced.
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .args(["build"])
+        .env("PATH", &path)
+        .env("XTASK_ROOT_OVERRIDE", dir.path())
+        .env("MIMUX_AUTOMATION_TEST_LOG", &log)
+        .assert()
+        .success();
+    assert_ne!(
+        fs::read(embedded.join("assets/unchanged.css.br")).unwrap(),
+        b"kept brotli"
+    );
+    assert_eq!(fs::read_to_string(&effort_record).unwrap(), "development");
 }
 
 #[test]
@@ -264,6 +326,6 @@ fn check_setup_names_what_a_fresh_checkout_lacks_until_setup_prepared_it() {
 
     let client = dir.path().join("crates/mimux-server/browser-dist");
     std::fs::create_dir_all(&client).unwrap();
-    std::fs::write(client.join("index.html"), "").unwrap();
+    std::fs::write(client.join("index.html.zst"), "").unwrap();
     check_setup().success();
 }

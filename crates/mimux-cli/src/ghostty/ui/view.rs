@@ -1,5 +1,11 @@
-use mimux_models::{PROFILE_PROJECTS_MAX, TerminalTabTitleMode, rgb_color::RgbColor};
-use mimux_wire::ghostty::{SessionEntry, State};
+use mimux_models::{
+    PROFILE_PROJECTS_MAX, TerminalTabTitleMode, ghostty::config::ShaderFrameRate,
+    rgb_color::RgbColor,
+};
+use mimux_wire::{
+    ghostty::{SessionEntry, State},
+    usage_display::SidebarUsageWindows,
+};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -18,6 +24,7 @@ use super::{
     profile_projects::{Membership, ProfileProjectsEditor, ProjectEntry},
     search::SessionMatch,
     shaders::ShaderRow,
+    usage::UsageRow,
 };
 
 const ACCENT: Color = Color::Rgb(238, 167, 90);
@@ -62,6 +69,10 @@ const APPEARANCE_SOURCE_WIDTH: u16 = 10;
 const APPEARANCE_LABEL_WIDTH: u16 = 12;
 const APPEARANCE_ARROW_WIDTH: u16 = 2;
 const APPEARANCE_COLUMN_GAPS: u16 = 4;
+const USAGE_HARNESS_WIDTH: u16 = 6;
+const USAGE_CHOICE_WIDTH: u16 = 17;
+/// Gaps between a usage row's name, maker, arrows, choice, and status.
+const USAGE_COLUMN_GAPS: u16 = 5;
 const CONFIRMATION_WIDTH_MAX: u16 = 54;
 const CONFIRMATION_HEIGHT: u16 = 9;
 
@@ -280,6 +291,7 @@ impl Picker {
                 Section::Sessions => self.render_sessions(frame, content),
                 Section::Profiles => self.render_profiles(frame, content),
                 Section::Appearance => self.render_appearance(frame, content),
+                Section::Usage => self.render_usage(frame, content),
             }
         } else {
             self.render_disconnected(frame, body);
@@ -379,9 +391,20 @@ impl Picker {
             Span::styled("─".repeat(usize::from(rule.width)), Style::new().fg(MUTED)),
             rule,
         );
+        let padded_width = Section::ALL
+            .into_iter()
+            .map(|section| text_width(section.title()) + 2 + TAB_GAP)
+            .sum::<u16>()
+            .saturating_sub(TAB_GAP);
+        // Narrow pickers drop the padding around each title so every section stays reachable.
+        let padding = if padded_width <= labels.width {
+            " "
+        } else {
+            ""
+        };
         let mut x = labels.x;
         for section in Section::ALL {
-            let label = format!(" {} ", section.title());
+            let label = format!("{padding}{}{padding}", section.title());
             let width = text_width(&label);
             let label_area = Rect::new(x, labels.y, width, 1).intersection(labels);
             let selected = section == self.section;
@@ -982,6 +1005,148 @@ impl Picker {
         }
     }
 
+    fn render_usage(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let rows = self.usage.rows();
+        if rows.is_empty() {
+            let (title, detail) = match self.usage.lost() {
+                Some(reason) if !self.usage.has_snapshot() => ("Usage unavailable", reason),
+                _ if !self.usage.has_snapshot() => {
+                    ("Loading usage", "Waiting for the server's usage stream.")
+                }
+                _ => (
+                    "No accounts tracked",
+                    "Claude Code and Codex sessions report their accounts here.",
+                ),
+            };
+            render_empty(frame, area, title, detail);
+            return;
+        }
+        let intro_line = match self.usage.lost() {
+            Some(reason) => Line::styled(
+                format!("● {reason}; reconnecting"),
+                Style::new().fg(WARNING),
+            ),
+            None => Line::styled(
+                "Choices save at once for Clawd's usage widget and the Agents sidebar.",
+                Style::new().fg(MUTED),
+            ),
+        };
+        let has_intro = area.height >= 6;
+        let rows_height = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+        let [intro, _, rows_area] = Layout::vertical([
+            Constraint::Length(u16::from(has_intro)),
+            Constraint::Length(u16::from(has_intro)),
+            Constraint::Max(rows_height),
+        ])
+        .areas(area);
+        frame.render_widget(intro_line, intro);
+        let name_width = rows
+            .iter()
+            .map(|row| text_width(usage_row_name(row)))
+            .max()
+            .unwrap_or_default();
+        let fixed_width =
+            name_width + 2 * APPEARANCE_ARROW_WIDTH + USAGE_CHOICE_WIDTH + USAGE_COLUMN_GAPS;
+        let content_width = rows_area.width.saturating_sub(SELECTION_MARKER_WIDTH);
+        let columns = UsageColumns {
+            name: name_width,
+            harness: if content_width >= fixed_width + USAGE_HARNESS_WIDTH {
+                USAGE_HARNESS_WIDTH
+            } else {
+                0
+            },
+        };
+        for (row, row_area, selected) in self.visible_rows(frame, rows_area) {
+            if let Some(usage_row) = rows.get(row) {
+                self.render_usage_row(frame, row_area, (row, usage_row), columns, selected);
+            }
+        }
+    }
+
+    fn render_usage_row(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        (row, usage_row): (usize, &UsageRow),
+        columns: UsageColumns,
+        selected: bool,
+    ) {
+        let (name, harness, rest) = if columns.harness > 0 {
+            let [name, harness, rest] = Layout::horizontal([
+                Constraint::Length(columns.name),
+                Constraint::Length(columns.harness),
+                Constraint::Min(0),
+            ])
+            .spacing(1)
+            .areas(area);
+            (name, harness, rest)
+        } else {
+            let [name, rest] =
+                Layout::horizontal([Constraint::Length(columns.name), Constraint::Min(0)])
+                    .spacing(1)
+                    .areas(area);
+            (name, Rect::default(), rest)
+        };
+        let [previous, choice, next, status] = Layout::horizontal([
+            Constraint::Length(APPEARANCE_ARROW_WIDTH),
+            Constraint::Length(USAGE_CHOICE_WIDTH),
+            Constraint::Length(APPEARANCE_ARROW_WIDTH),
+            Constraint::Min(0),
+        ])
+        .flex(Flex::Start)
+        .spacing(1)
+        .areas(rest);
+        let name_style = if selected {
+            Style::new().bold()
+        } else {
+            Style::new().fg(LABEL)
+        };
+        frame.render_widget(Span::styled(usage_row_name(usage_row), name_style), name);
+        let (maker, choice_label) = match usage_row {
+            UsageRow::SidebarWindows(windows) => ("", windows.label()),
+            UsageRow::Account(account) => {
+                (account.harness.agent_name(), account.visibility.label())
+            }
+        };
+        frame.render_widget(Span::styled(maker, secondary_text(selected)), harness);
+        let arrow = Style::new().fg(if selected { ACCENT } else { MUTED });
+        frame.render_widget(Span::styled(" ◀", arrow), previous);
+        frame.render_widget(
+            Line::styled(choice_label, Style::new().bold()).centered(),
+            choice,
+        );
+        frame.render_widget(Span::styled("▶ ", arrow), next);
+        self.targets.push((
+            previous,
+            Target::Adjust {
+                row,
+                forward: false,
+            },
+        ));
+        self.targets
+            .push((next, Target::Adjust { row, forward: true }));
+        let status_line = match usage_row {
+            UsageRow::SidebarWindows(windows) => {
+                Line::styled(sidebar_windows_detail(*windows), secondary_text(selected))
+            }
+            UsageRow::Account(account) => {
+                let (shown, color) = if account.is_shown() {
+                    ("shown", SUCCESS)
+                } else {
+                    ("hidden", MUTED)
+                };
+                Line::from(vec![
+                    Span::styled(shown, Style::new().fg(color)),
+                    Span::styled(
+                        format!(" · {}", account.sample.label()),
+                        secondary_text(selected),
+                    ),
+                ])
+            }
+        };
+        frame.render_widget(status_line, status);
+    }
+
     fn render_shader_editor(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let previewing = self.desktop.as_ref().is_some_and(Connected::owns_preview);
         let [title, _, body, description] = Layout::vertical([
@@ -1420,19 +1585,7 @@ impl Picker {
                 chip(PickerCommand::Cancel, dismiss),
             ],
             super::Screen::ProfileProjects => {
-                let editor = self.projects_editor.as_ref();
-                let toggle = match editor
-                    .and_then(ProfileProjectsEditor::selected_entry)
-                    .map(|entry| entry.membership)
-                {
-                    Some(Membership::InProfile) => "Remove",
-                    Some(Membership::Available) | None => "Add",
-                };
-                let dismiss = match editor {
-                    Some(editor) if !editor.filter().is_empty() => "Clear",
-                    Some(editor) if editor.dirty() => "Discard",
-                    _ => "Back",
-                };
+                let (toggle, dismiss) = self.profile_projects_labels();
                 vec![
                     chip(PickerCommand::Activate, toggle),
                     pair(PickerCommand::MoveUp, PickerCommand::MoveDown, "Reorder"),
@@ -1441,6 +1594,11 @@ impl Picker {
                     chip(PickerCommand::Cancel, dismiss),
                 ]
             }
+            super::Screen::Usage => vec![
+                pair(PickerCommand::Left, PickerCommand::Right, "Change"),
+                chip(PickerCommand::NextSection, "Next section"),
+                chip(PickerCommand::Cancel, dismiss),
+            ],
             super::Screen::Appearance => vec![
                 pair(PickerCommand::Left, PickerCommand::Right, "Adjust"),
                 chip(PickerCommand::Reset, "Reset"),
@@ -1451,6 +1609,24 @@ impl Picker {
             ],
         };
         chips.into_iter().flatten().collect()
+    }
+
+    /// What the project editor's Enter and Esc do to the highlighted project and the draft.
+    fn profile_projects_labels(&self) -> (&'static str, &'static str) {
+        let editor = self.projects_editor.as_ref();
+        let toggle = match editor
+            .and_then(ProfileProjectsEditor::selected_entry)
+            .map(|entry| entry.membership)
+        {
+            Some(Membership::InProfile) => "Remove",
+            Some(Membership::Available) | None => "Add",
+        };
+        let dismiss = match editor {
+            Some(editor) if !editor.filter().is_empty() => "Clear",
+            Some(editor) if editor.dirty() => "Discard",
+            _ => "Back",
+        };
+        (toggle, dismiss)
     }
 
     fn render_footer(&mut self, frame: &mut Frame<'_>, area: Rect, rows: Vec<Vec<(u16, Chip)>>) {
@@ -1768,6 +1944,13 @@ fn appearance_values(desktop: &Connected) -> Vec<(String, bool)> {
                 .to_owned(),
                 draft.animate.is_some(),
             ),
+            Field::ShaderFps => (
+                match draft.shader_fps.unwrap_or(inherited.shader_fps) {
+                    ShaderFrameRate::Target(target) => format!("Up to {target} fps"),
+                    ShaderFrameRate::Uncapped => "Uncapped".to_owned(),
+                },
+                draft.shader_fps.is_some(),
+            ),
             Field::TabTitle => (
                 match desktop.state.tab_title_mode {
                     TerminalTabTitleMode::Name => "Session",
@@ -1787,6 +1970,28 @@ fn stack_label(names: &[String]) -> String {
         [only] => only.clone(),
         [first, rest @ ..] => format!("{first} +{}", rest.len()),
     }
+}
+
+fn usage_row_name(row: &UsageRow) -> &str {
+    match row {
+        UsageRow::SidebarWindows(_) => "Sidebar",
+        UsageRow::Account(account) => account.name.as_ref(),
+    }
+}
+
+/// What the Agents sidebar's usage line shows for each account under `windows`.
+const fn sidebar_windows_detail(windows: SidebarUsageWindows) -> &'static str {
+    match windows {
+        SidebarUsageWindows::Fuller => "5h or week, whichever is fuller",
+        SidebarUsageWindows::WeekWithFiveHour => "the week, with the 5h share faint",
+    }
+}
+
+/// How wide a usage row's name and maker columns are; the maker's is empty when it does not fit.
+#[derive(Clone, Copy)]
+struct UsageColumns {
+    name: u16,
+    harness: u16,
 }
 
 fn panel() -> Block<'static> {

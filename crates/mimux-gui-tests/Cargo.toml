@@ -25,7 +25,7 @@ mimux-terminal-engine = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { workspace = true }
 
 [lints]

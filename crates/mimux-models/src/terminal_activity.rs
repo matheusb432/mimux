@@ -1,3 +1,4 @@
+mod changes;
 pub mod notices;
 
 use std::{
@@ -7,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+pub use changes::TerminalSessionActivitiesChanges;
 use thiserror::Error;
 
 use crate::{HostSession, RemoteHost, SessionName, text::printable_text};
@@ -94,6 +96,12 @@ impl TerminalActivitySession {
     #[must_use]
     pub const fn as_host_session(&self) -> &HostSession {
         &self.0
+    }
+
+    /// The session as its own host names it: on that machine.
+    #[must_use]
+    pub fn on_its_host(&self) -> Self {
+        Self(HostSession::local(self.name().clone()))
     }
 
     #[must_use]
@@ -359,7 +367,7 @@ pub struct TerminalSessionActivity {
 }
 
 /// What clients learn about this machine's sessions and the subscribed sessions on other hosts.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TerminalSessionActivities(HashMap<TerminalActivitySession, TerminalSessionActivity>);
 
 impl TerminalSessionActivities {
@@ -390,6 +398,23 @@ impl TerminalSessionActivities {
         &self,
     ) -> impl Iterator<Item = (&TerminalActivitySession, &TerminalSessionActivity)> {
         self.0.iter()
+    }
+
+    #[must_use]
+    pub fn get(&self, session: &TerminalActivitySession) -> Option<&TerminalSessionActivity> {
+        self.0.get(session)
+    }
+
+    /// The sessions `keep` accepts.
+    #[must_use]
+    pub fn filtered(&self, keep: impl Fn(&TerminalActivitySession) -> bool) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|(session, _)| keep(session))
+                .map(|(session, activity)| (session.clone(), activity.clone()))
+                .collect(),
+        )
     }
 
     #[must_use]

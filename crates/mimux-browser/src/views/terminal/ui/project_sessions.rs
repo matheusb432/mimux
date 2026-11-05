@@ -19,10 +19,7 @@ use super::super::{
     close_session_tab::use_close_session_tab,
     terminal_activity::TerminalActivityContext,
     terminal_model::{
-        project_sessions::{
-            RemoteSessionOffer, RemoteSessionOfferAvailability, next_project_session_name,
-            remote_session_offers,
-        },
+        project_sessions::{RemoteSessionOffer, next_project_session_name, remote_session_offers},
         terminal_tabs::terminal_tab_accessible_name,
     },
     terminal_state::TerminalSessionsContext,
@@ -40,6 +37,7 @@ use crate::{
         },
     },
     views::{
+        apps::{api::list_apps::use_listed_apps, app_mark::AppMark},
         projects::{
             api::query::use_list_projects,
             workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
@@ -176,7 +174,11 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
             .with_value(|project| remote_session_offers(project, &projects, &shown, &remote_hosts))
     });
     Effect::new(move |_| {
-        if !controls.is_open() {
+        let remote_menu_empty = actions
+            .selected
+            .with(|selected| selected == &Some(SessionMenuSubject::OtherHosts))
+            && offers.with(Vec::is_empty);
+        if !controls.is_open() || remote_menu_empty {
             actions.disclosure.close();
         }
     });
@@ -497,45 +499,22 @@ fn OtherHostRow(
     pending: RwSignal<bool>,
     start: Callback<HostSession>,
 ) -> impl IntoView {
-    let i18n = use_i18n();
-    let session = match &offer.availability {
-        RemoteSessionOfferAvailability::Ready(session) => Some(session.clone()),
-        RemoteSessionOfferAvailability::Pending
-        | RemoteSessionOfferAvailability::Unreachable { .. } => None,
-    };
-    let unreachable = matches!(
-        offer.availability,
-        RemoteSessionOfferAvailability::Unreachable { .. }
-    );
-    let detail = match offer.availability {
-        RemoteSessionOfferAvailability::Ready(session) => session.name().to_string(),
-        RemoteSessionOfferAvailability::Pending => {
-            t_string!(i18n, project_sessions.host_checking).to_owned()
-        }
-        RemoteSessionOfferAvailability::Unreachable { reason } => reason,
-    };
-    let startable = session.is_some();
+    let session = offer.session;
+    let detail = session.name().to_string();
     view! {
         <SettingsRow
             presentation=SettingsRowPresentation::CompactMenu
             role="menuitem"
-            disabled=Signal::derive(move || !startable || pending.get())
+            disabled=Signal::derive(move || pending.get())
             on_click=Callback::new(move |()| {
-                if let Some(session) = session.clone() {
-                    actions.disclosure.close();
-                    start.run(session);
-                }
+                actions.disclosure.close();
+                start.run(session.clone());
             })
         >
             <span class="terminal-other-host">
                 <span class="terminal-other-host-identity">
                     <span class="terminal-other-host-name">{offer.host.to_string()}</span>
-                    <span
-                        class="terminal-other-host-detail"
-                        data-unreachable=unreachable.to_string()
-                    >
-                        {detail}
-                    </span>
+                    <span class="terminal-other-host-detail">{detail}</span>
                 </span>
                 <span aria-hidden="true">
                     <LucideIcon icon=icondata::LuPlus size=18 />
@@ -562,20 +541,8 @@ fn OtherHostsTab(
             _ => None,
         })
     });
-    let only_session = Memo::new(move |_| {
-        only_offer.get().and_then(|offer| match offer.availability {
-            RemoteSessionOfferAvailability::Ready(session) => Some(session),
-            RemoteSessionOfferAvailability::Pending
-            | RemoteSessionOfferAvailability::Unreachable { .. } => None,
-        })
-    });
-    let startable = Signal::derive(move || {
-        offers.with(|offers| {
-            offers
-                .iter()
-                .any(|offer| matches!(offer.availability, RemoteSessionOfferAvailability::Ready(_)))
-        })
-    });
+    let only_session = Memo::new(move |_| only_offer.get().map(|offer| offer.session));
+    let startable = Signal::derive(move || offers.with(|offers| !offers.is_empty()));
     let label = Signal::derive(move || match only_session.get() {
         Some(session) => td_string!(
             i18n.get_locale(),
@@ -648,11 +615,19 @@ fn ProjectContextTab(
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let sessions = expect_context::<TerminalSessionsContext>();
     let workspace = expect_context::<ProjectWorkspaceNavigation>();
+    let apps = use_listed_apps();
     let navigation = use_app_navigation();
     let name = StoredValue::new(name);
     let subject = SessionMenuSubject::Session(name.get_value());
     let trigger = NodeRef::new();
     let exists = Signal::derive(move || available.contains(&name.get_value()));
+    let represented = Signal::derive(move || {
+        exists.get()
+            || (name.with_value(|name| name.host().is_some())
+                && sessions
+                    .sessions
+                    .with(|sessions| sessions.find(&name.get_value()).is_some()))
+    });
     let active = Signal::derive(move || {
         sessions
             .active_terminal
@@ -661,7 +636,7 @@ fn ProjectContextTab(
     let accessible_name = use_session_accessible_name();
     let label = Signal::derive(move || {
         let session_name = name.get_value();
-        if exists.get() {
+        if represented.get() {
             accessible_name.run(session_name)
         } else {
             td_string!(
@@ -696,7 +671,7 @@ fn ProjectContextTab(
         if pending.get_untracked() {
             return;
         }
-        if exists.get_untracked() {
+        if represented.get_untracked() {
             controls.close();
             navigation.terminal.terminal(name.get_value());
             return;
@@ -723,7 +698,7 @@ fn ProjectContextTab(
                 on_click=select
                 on_long_press=Some(
                     Callback::new(move |()| {
-                        if exists.get_untracked() && !pending.get_untracked() {
+                        if represented.get_untracked() && !pending.get_untracked() {
                             actions.open(subject.get_value(), trigger);
                         }
                     }),
@@ -734,20 +709,26 @@ fn ProjectContextTab(
                     on:animationend=move |_| finish_confirmation_feedback()
                 >
                     {move || {
-                        view! {
-                            <LucideIcon
-                                size=16
-                                icon=if exists.get() {
-                                    match workspace.section_for.run(name.get_value()) {
-                                        ProjectSection::Terminal => icondata::LuSquareTerminal,
-                                        ProjectSection::Files => icondata::LuFolder,
-                                        ProjectSection::Settings => icondata::LuFolderGit2,
-                                    }
-                                } else {
-                                    icondata::LuPlus
+                        let icon = if represented.get() {
+                            match workspace.section_for.run(name.get_value()) {
+                                ProjectSection::Terminal => icondata::LuSquareTerminal,
+                                ProjectSection::Files => icondata::LuFolder,
+                                ProjectSection::Settings => icondata::LuSettings,
+                                ProjectSection::App(app) => {
+                                    let icon = Signal::derive(move || {
+                                        apps.with(|apps| {
+                                            apps.iter()
+                                                .find(|listed| listed.id == app)
+                                                .and_then(|listed| listed.icon.clone())
+                                        })
+                                    });
+                                    return view! { <AppMark icon size=16 /> }.into_any();
                                 }
-                            />
-                        }
+                            }
+                        } else {
+                            icondata::LuPlus
+                        };
+                        view! { <LucideIcon size=16 icon /> }.into_any()
                     }}
                     <span>
                         {name

@@ -144,6 +144,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
     provide_project_catalog();
     catalog_changes::follow_catalog_changes();
     crate::views::agents::agents_feed::provide_agents_feed();
+    crate::views::details::app_items_feed::provide_app_items_feed();
     provide_file_listing_generation();
     let system_settings = provide_system_settings(&grpc_client);
     crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
@@ -153,11 +154,12 @@ fn AuthenticatedAppShell() -> impl IntoView {
     crate::views::files::sort_order_storage::provide_file_sort_order();
     crate::views::settings::workspace_rail_storage::provide_workspace_rail_preference();
     crate::views::settings::workspace_resume_preference::provide_workspace_resume_preference();
-    crate::views::settings::terminal_bandwidth_preference::provide_terminal_bandwidth_preference();
     provide_files_state();
     files_route_view::provide_files_route_history();
     provide_terminal_state();
     provide_available_terminal_sessions();
+    crate::views::apps::api::list_apps::provide_local_apps();
+    crate::views::apps::app_frames::AppFrames::provide();
     let workspace = project_workspace::provide_project_workspace();
     provide_profile_terminal_tabs();
     provide_terminal_navigation();

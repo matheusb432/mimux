@@ -50,6 +50,10 @@ impl<T> SessionCache<T> {
         )
     }
 
+    pub(super) const fn is_occupied(&self) -> bool {
+        self.entry.is_some()
+    }
+
     pub(super) fn received(&mut self, generation: SessionGeneration) {
         if let Some(entry) = self
             .entry

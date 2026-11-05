@@ -77,5 +77,6 @@ impl ServerAccess {
     #[must_use]
     pub fn terminal_connector(&self, client: MimuxClient) -> TerminalStreamConnector {
         TerminalStreamConnector::new(client, self.origin.clone())
+            .with_remote_hosts(self.link.remote_hosts())
     }
 }

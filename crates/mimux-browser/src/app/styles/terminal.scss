@@ -7,6 +7,7 @@
 @use "../../views/terminal/ui/terminal_selection_overlay" as ui-terminal-selection-overlay;
 @use "../../views/terminal/ui/terminal_floating_control_visibility" as ui-terminal-floating-control-visibility;
 @use "../../views/terminal/ui/terminal_quick_read" as ui-terminal-quick-read;
+@use "../../views/terminal/ui/terminal_path_viewer" as ui-terminal-path-viewer;
 @use "../../views/terminal/ui/terminal_status" as ui-terminal-status;
 @use "../../views/terminal/ui/profile_switcher" as ui-profile-switcher;
 @use "../../views/terminal/terminal_settings_view" as terminal-settings-view;
@@ -41,6 +42,8 @@
 
   @include ui-terminal-quick-read.terminal-recent-files-trigger-components;
 
+  @include ui-terminal-path-viewer.terminal-folder-tree-components;
+
   @include ui-terminal-status.terminal-status-glyph-components;
 
   @include ui-profile-switcher.terminal-profile-trigger-components;
@@ -61,7 +64,7 @@
 @layer compositions {
   @include terminal.terminal-view-body-composition;
 
-  @include terminal-settings-view.terminal-bandwidth-control-composition;
+  @include terminal-settings-view.terminal-settings-controls-composition;
 
   @include terminal-picker-view.terminal-picker-heading-composition;
 

@@ -6,7 +6,10 @@ use constraints::UploadFileConstraintsResource;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_fetch::QueryClient;
 use leptos_i18n::{t_string, td_string};
-use mimux_client::{MimuxClient, streamed_upload::StreamedUploadTooLarge};
+use mimux_client::{
+    MimuxClient,
+    streamed_upload::{StreamedUploadTooLarge, UploadProgress},
+};
 use mimux_i18n::{Locale, upload_file_error_message, use_i18n};
 use mimux_models::{ProjectId, UploadDirectoryPath, UploadFileNameError};
 use mimux_ui_contracts::test_ids;
@@ -17,6 +20,7 @@ use thiserror::Error;
 
 use crate::shared::{
     error::log_error,
+    foreground::ForegroundContext,
     grpc::{RequestError, report_request_error},
     toast::toast_context::ToastContext,
     ui::{
@@ -96,11 +100,25 @@ fn UploadFileActionContent(
     let destination_snapshot = RwSignal::new(None::<UploadDestination>);
     let flow = RwSignal::new(None::<UploadFlow>);
     let upload_percent = RwSignal::new(0_u8);
+    let upload_reconnecting = RwSignal::new(false);
+    let upload_session = StoredValue::new(None::<api::UploadSessionHandle>);
+    let foreground = expect_context::<ForegroundContext>();
     let toasts = expect_context::<ToastContext>();
     let completed = expect_context::<super::FileUploadCompleted>();
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
     let constraints_grpc_client = grpc_client.clone();
+    let release_grpc_client = grpc_client.clone();
+    let release_session = move || {
+        if let Some(session) = upload_session.try_update_value(Option::take).flatten() {
+            let grpc_client = release_grpc_client.clone();
+            spawn_local(async move { api::delete_session(&grpc_client, session).await });
+        }
+    };
+    {
+        let release_session = release_session.clone();
+        on_cleanup(release_session);
+    }
 
     let open_picker = Callback::new(move |()| {
         let Some(directory) = directory.get_untracked() else {
@@ -195,6 +213,7 @@ fn UploadFileActionContent(
         {
             return;
         }
+        release_session();
         flow.set(None);
         dialog.close();
     });
@@ -209,19 +228,37 @@ fn UploadFileActionContent(
         let draft = current.draft.clone();
         current.stage = UploadStage::Uploading;
         flow.set(Some(current));
-        upload_percent.set(0);
+        upload_reconnecting.set(false);
+        let resume = upload_session.get_value();
+        if resume.is_none() {
+            upload_percent.set(0);
+        }
         let locale = i18n.get_locale_untracked();
         let grpc_client = grpc_client.clone();
+        let foreground = foreground.clone();
 
         spawn_local(async move {
+            let target = api::UploadTarget {
+                grpc_client: &grpc_client,
+                destination: &draft.directory,
+                file_name: draft.selection.file_name(),
+                file: &draft.browser_file,
+                size_bytes: draft.selection.size_bytes(),
+            };
             let result = api::upload_file(
-                &grpc_client,
-                &draft.directory,
-                draft.selection.file_name(),
-                &draft.browser_file,
-                draft.selection.size_bytes(),
-                move |progress| {
-                    upload_percent.try_set(progress.percent());
+                &target,
+                &foreground,
+                resume,
+                api::UploadObserver {
+                    on_progress: move |progress: UploadProgress| {
+                        upload_percent.try_set(progress.percent());
+                    },
+                    on_reconnecting: move |reconnecting| {
+                        upload_reconnecting.try_set(reconnecting);
+                    },
+                    on_session: move |session| {
+                        upload_session.try_set_value(session);
+                    },
                 },
             )
             .await;
@@ -401,6 +438,13 @@ fn UploadFileActionContent(
                                                 percent=upload_percent
                                                 label=t_string!(i18n, files.uploading)
                                             />
+                                            <p class="files-upload-status" role="status">
+                                                {move || {
+                                                    upload_reconnecting
+                                                        .get()
+                                                        .then(|| { t_string!(i18n, files.upload_reconnecting) })
+                                                }}
+                                            </p>
                                         </div>
                                     }
                                 })}
@@ -453,6 +497,8 @@ fn UploadFileActionContent(
 
 #[derive(Debug, Error)]
 enum UploadAttemptError {
+    #[error("the selected file could not be read")]
+    Read,
     #[error(transparent)]
     TooLarge(#[from] StreamedUploadTooLarge),
     #[error(transparent)]
@@ -473,6 +519,7 @@ impl UploadAttemptError {
 
     fn message(self, locale: Locale) -> String {
         match self {
+            Self::Read => td_string!(locale, files.upload_read_failed).to_owned(),
             Self::TooLarge(error) => {
                 log_error("encoding a browser file upload failed", error);
                 upload_too_large_message(locale, u64::from(u32::MAX))

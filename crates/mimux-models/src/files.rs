@@ -7,6 +7,8 @@ use std::{
 use fuzzy_matcher::skim::SkimMatcherV2;
 use thiserror::Error;
 
+pub mod upload_session;
+
 /// A UTF-8 absolute host path received from a file request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AbsoluteFilePath(String);
@@ -123,6 +125,46 @@ impl FilePreviewPath {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Names the content a read saw by the file's modification time and size, so a later read can
+/// answer that the file is unchanged without sending it again. Clients treat it as opaque.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct FileVersion(String);
+
+/// The longest version a client may send back; versions this server issues stay well below it.
+pub const FILE_VERSION_BYTES_MAX: usize = 64;
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("the file version is empty or too long")]
+pub struct FileVersionError;
+
+impl FileVersion {
+    #[must_use]
+    pub fn from_modified(modified_since_epoch: std::time::Duration, size_bytes: u64) -> Self {
+        Self(format!(
+            "{:x}.{:x}-{size_bytes:x}",
+            modified_since_epoch.as_secs(),
+            modified_since_epoch.subsec_nanos()
+        ))
+    }
+
+    pub fn try_new(value: String) -> Result<Self, FileVersionError> {
+        if value.is_empty() || value.len() > FILE_VERSION_BYTES_MAX {
+            return Err(FileVersionError);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
     }
 }
 
@@ -453,6 +495,25 @@ impl RecentFiles {
         true
     }
 
+    /// Records newer paths, given newest first, on top of this history.
+    pub fn record_newest_first(&mut self, newer: &Self) {
+        for path in newer.0.iter().rev() {
+            self.record(path.clone());
+        }
+    }
+
+    /// The fewest paths, newest first, whose recording on `previous` produces this history, or
+    /// `None` when recording cannot produce it, such as after a prune.
+    #[must_use]
+    pub fn recorded_since(&self, previous: &Self) -> Option<Self> {
+        (0..=self.0.len()).find_map(|count| {
+            let newer = Self(self.0.iter().take(count).cloned().collect());
+            let mut replayed = previous.clone();
+            replayed.record_newest_first(&newer);
+            (replayed == *self).then_some(newer)
+        })
+    }
+
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &RecentFilePath> {
         self.0.iter()
     }
@@ -759,6 +820,58 @@ mod tests {
             RecentFiles::try_new(vec![duplicate.clone(), duplicate]),
             Err(RecentFilesError::Duplicate { .. })
         ));
+    }
+
+    fn recent_files(names: &[&str]) -> RecentFiles {
+        RecentFiles::try_new(
+            names
+                .iter()
+                .map(|name| RecentFilePath::try_new(format!("/srv/{name}").into()).unwrap())
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn recorded_paths_describe_a_history_that_only_gained_paths() {
+        let previous = recent_files(&["c", "b", "a"]);
+
+        for (current, recorded) in [
+            (&["c", "b", "a"][..], &[][..]),
+            (&["d", "c", "b", "a"], &["d"]),
+            (&["b", "c", "a"], &["b"]),
+            (&["e", "a", "c", "b"], &["e", "a"]),
+        ] {
+            let current = recent_files(current);
+            let recorded_paths = current.recorded_since(&previous).unwrap();
+            assert_eq!(recorded_paths, recent_files(recorded));
+            let mut replayed = previous.clone();
+            replayed.record_newest_first(&recorded_paths);
+            assert_eq!(replayed, current);
+        }
+    }
+
+    #[test]
+    fn a_history_that_lost_paths_is_not_recorded_since() {
+        let previous = recent_files(&["c", "b", "a"]);
+
+        assert_eq!(recent_files(&["c", "a"]).recorded_since(&previous), None);
+        assert_eq!(recent_files(&["d", "c"]).recorded_since(&previous), None);
+    }
+
+    #[test]
+    fn recording_past_the_limit_drops_the_oldest_paths() {
+        let names = (0..RECENT_FILES_MAX)
+            .map(|index| index.to_string())
+            .collect::<Vec<_>>();
+        let previous = recent_files(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut current = previous.clone();
+        current.record(RecentFilePath::try_new("/srv/new".into()).unwrap());
+
+        assert_eq!(
+            current.recorded_since(&previous),
+            Some(recent_files(&["new"]))
+        );
     }
 
     #[test]

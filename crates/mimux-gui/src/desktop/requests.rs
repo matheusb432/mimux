@@ -1,7 +1,13 @@
 //! Settings pickers' requests, which reach the desktop task from the window's session-bus
 //! endpoint within bounds: a request longer than [`REQUEST_BYTES_MAX`] is refused before
-//! decoding, and one arriving while [`REQUEST_CAPACITY`] others wait is refused as busy.
+//! decoding, one that names an invalid profile, session, or owner is refused as malformed, and
+//! one arriving while [`REQUEST_CAPACITY`] others wait is refused as busy.
 
+use mimux_application::ghostty::execute_desktop_action::ExecuteDesktopAction;
+use mimux_models::{
+    HostSession, ProfileId, RemoteHost, SessionName,
+    ghostty::{Appearance, PreviewOwner},
+};
 use mimux_wire::ghostty::{Action, State, desktop_bus::REQUEST_BYTES_MAX};
 use tokio::sync::{mpsc, oneshot};
 
@@ -10,8 +16,60 @@ const REQUEST_CAPACITY: usize = 32;
 
 /// A decoded request and where its answer goes: the desktop's state, or the failure's message.
 pub struct DesktopRequest {
-    pub(super) action: Action,
+    pub(super) action: PickerAction,
     pub(super) reply: oneshot::Sender<Result<State, String>>,
+}
+
+/// What a settings picker asks of the desktop.
+pub(super) enum PickerAction {
+    /// Only the desktop's state.
+    State,
+    Desktop(ExecuteDesktopAction),
+    Preview {
+        appearance: Appearance,
+        owner: PreviewOwner,
+    },
+    Save(PreviewOwner),
+    Revert(PreviewOwner),
+}
+
+impl TryFrom<Action> for PickerAction {
+    type Error = anyhow::Error;
+
+    fn try_from(action: Action) -> anyhow::Result<Self> {
+        let session = |host: Option<String>, session: String| -> anyhow::Result<HostSession> {
+            let session = SessionName::try_new(session)?;
+            Ok(match host {
+                Some(host) => HostSession::remote(RemoteHost::try_new(host)?, session),
+                None => HostSession::local(session),
+            })
+        };
+        Ok(match action {
+            Action::State => Self::State,
+            Action::Refresh => Self::Desktop(ExecuteDesktopAction::Refresh),
+            Action::Profile { profile } => {
+                Self::Desktop(ExecuteDesktopAction::Profile(ProfileId::try_new(profile)?))
+            }
+            Action::Open {
+                session: name,
+                host,
+            } => Self::Desktop(ExecuteDesktopAction::Open(session(host, name)?)),
+            Action::Close {
+                session: name,
+                host,
+            } => Self::Desktop(ExecuteDesktopAction::Close(session(host, name)?)),
+            Action::Kill {
+                session: name,
+                host,
+            } => Self::Desktop(ExecuteDesktopAction::Kill(session(host, name)?)),
+            Action::Preview { appearance, owner } => Self::Preview {
+                appearance,
+                owner: PreviewOwner::try_new(owner)?,
+            },
+            Action::Save { owner } => Self::Save(PreviewOwner::try_new(owner)?),
+            Action::Revert { owner } => Self::Revert(PreviewOwner::try_new(owner)?),
+        })
+    }
 }
 
 /// The endpoint's end, which queues requests for the desktop.
@@ -65,8 +123,10 @@ impl DesktopRequestSender {
         if input.len() > REQUEST_BYTES_MAX {
             return Err(DesktopRequestFailure::TooLarge);
         }
-        let action = serde_json::from_str(input)
-            .map_err(|error| DesktopRequestFailure::Malformed(error.to_string()))?;
+        let action = serde_json::from_str::<Action>(input)
+            .map_err(anyhow::Error::from)
+            .and_then(PickerAction::try_from)
+            .map_err(|error| DesktopRequestFailure::Malformed(format!("{error:#}")))?;
         let (reply, answer) = oneshot::channel();
         self.0
             .try_send(DesktopRequest { action, reply })
@@ -132,6 +192,7 @@ mod tests {
                 opacity_percent: 100,
                 shader_names: Vec::new(),
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing: false,
             preview_owner: None,
@@ -155,10 +216,19 @@ mod tests {
             sender.submit(&format!("{padded} ")).err(),
             Some(DesktopRequestFailure::TooLarge)
         );
-        assert!(matches!(
-            sender.submit("{\"action\":\"explode\"}").err(),
-            Some(DesktopRequestFailure::Malformed(_))
-        ));
+        for malformed in [
+            "{\"action\":\"explode\"}",
+            "{\"action\":\"open\",\"session\":\"\"}",
+            "{\"action\":\"revert\",\"owner\":0}",
+        ] {
+            assert!(
+                matches!(
+                    sender.submit(malformed).err(),
+                    Some(DesktopRequestFailure::Malformed(_))
+                ),
+                "{malformed}"
+            );
+        }
         for _ in 1..REQUEST_CAPACITY {
             assert!(sender.submit("{\"action\":\"refresh\"}").is_ok());
         }
@@ -168,7 +238,7 @@ mod tests {
         );
 
         let request = requests.next().await.unwrap();
-        assert!(matches!(request.action, Action::State));
+        assert!(matches!(request.action, PickerAction::State));
         assert!(sender.submit("{\"action\":\"refresh\"}").is_ok());
         drop(requests);
         assert_eq!(

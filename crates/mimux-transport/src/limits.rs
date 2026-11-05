@@ -5,8 +5,16 @@ pub const BACKOFF_MAX_MS: u64 = 8_000;
 pub const CONNECTION_READY_TIMEOUT_MS: u64 = 10_000;
 pub const FOREGROUND_RECOVERY_TIMEOUT_MS: u64 = 2_000;
 pub const STREAM_CONNECTION_OPEN_TIMEOUT_MS: u64 = 5_000;
-/// Limits the extra wait before replacing a socket that silently died while backgrounded.
-pub const RESUME_PROBE_TIMEOUT_MS: u64 = 250;
+/// Bounds the extra wait before replacing a socket that silently died while backgrounded.
+///
+/// The wait follows measured probe round trips, so a slow cellular link keeps its healthy stream,
+/// and stays well inside [`FOREGROUND_RECOVERY_TIMEOUT_MS`] so a replacement can still finish.
+pub const RESUME_PROBE_TIMEOUT_MIN_MS: u64 = 250;
+pub const RESUME_PROBE_TIMEOUT_MAX_MS: u64 = 1_000;
+/// Used before any probe has been acknowledged.
+pub const RESUME_PROBE_TIMEOUT_UNMEASURED_MS: u64 = 750;
+/// Round trips a probe may take before its stream is presumed dead.
+pub const RESUME_PROBE_ROUND_TRIPS: u64 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectAttempt {

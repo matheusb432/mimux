@@ -159,6 +159,7 @@ impl QuakeTask {
                 activity: activity_interest,
                 agents: true,
                 usage: false,
+                app_items: false,
             },
             updates_sender,
         ));
@@ -463,8 +464,8 @@ impl QuakeTask {
             ServerUpdate::Agents(snapshot) => {
                 renderer.notify(ShellCommand::Agents(snapshot)).await;
             }
-            // The quake has no Agents panel to show usage in.
-            ServerUpdate::Usage(_) => {}
+            // The quake has no Agents panel to show usage or apps' items in.
+            ServerUpdate::Usage(_) | ServerUpdate::AppItems(_) | ServerUpdate::AppNames(_) => {}
         }
         Ok(())
     }
@@ -686,6 +687,7 @@ mod tests {
     #[test]
     fn only_a_current_listing_proves_a_saved_session_ended() {
         let listing = |listing| RemoteHostSessions {
+            connection: mimux_models::RemoteHostConnection::default(),
             host: host("notebook"),
             listing,
         };

@@ -6,11 +6,14 @@ pub mod autostart_manager;
 pub mod claude_usage_client;
 pub mod file_system;
 pub mod file_upload_store;
+pub mod local_app_sockets;
+pub mod local_app_starter;
 pub mod project_file_visibility;
 pub mod push_gateway;
 pub mod remote_host_client;
 pub mod terminal_activity_client;
 pub mod terminal_client;
+pub mod upload_staging;
 
 pub use agent_client::{
     AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient, TaskTracker, TrackedTask,
@@ -25,6 +28,8 @@ pub use file_system::{
     FileSystemErrorKind, FileSystemProbe, OpenedPath,
 };
 pub use file_upload_store::{FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind};
+pub use local_app_sockets::{AppSocketError, LocalAppSockets};
+pub use local_app_starter::{AppStartError, LocalAppStarter};
 pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
 pub use remote_host_client::{RemoteHostClient, RemoteProjectUploadError};
@@ -33,3 +38,4 @@ pub use terminal_client::{
     TerminalTarget, TerminalVisibilityControl, TerminalWorkingDirectory,
     TerminalWorkingDirectoryError,
 };
+pub use upload_staging::{UploadStaging, UploadStagingError};

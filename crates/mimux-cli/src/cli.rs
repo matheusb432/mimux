@@ -18,6 +18,8 @@ pub struct Cli {
 pub enum Command {
     /// Report, stream, and answer Claude Code and Codex agents.
     Agents(crate::agents::Arguments),
+    /// List the local apps this computer's configuration names.
+    Apps(crate::apps::Arguments),
     /// Open the settings picker that drives mimux-gui.
     #[cfg(target_os = "linux")]
     Ghostty(crate::ghostty::GhosttyArgs),

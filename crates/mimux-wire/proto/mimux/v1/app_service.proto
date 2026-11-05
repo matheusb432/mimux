@@ -1,0 +1,92 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// Local apps this computer's configuration lists: programs that serve HTTP on their own Unix
+// socket, which mimux opens in a sandboxed frame. docs/agents/apps.md describes the contract.
+service AppService {
+  // Lists the configured apps in configuration order, connecting to each socket without starting
+  // anything.
+  rpc ListApps(ListAppsRequest) returns (ListAppsResponse);
+  // Opens the app for the calling device and answers once its socket accepts. A socket that is
+  // missing or refuses runs the app's start command first, at most once a minute; while it runs,
+  // other mounts wait on it. Fails with NOT_FOUND for an unknown app or an unknown or paused
+  // project, and with UNAVAILABLE carrying the app's state when it does not answer.
+  rpc MountApp(MountAppRequest) returns (MountAppResponse);
+  // Asks the app to show `link` in its own window on this computer's display, raising the window
+  // or opening one, without starting the app. Fails with NOT_FOUND for an unknown app or a link
+  // the app has nothing at, and with UNAVAILABLE when the app does not answer or cannot show a
+  // window.
+  rpc RevealApp(RevealAppRequest) returns (RevealAppResponse);
+}
+
+message ListAppsRequest {}
+
+message ListAppsResponse {
+  // At most 8, in configuration order.
+  repeated LocalApp apps = 1;
+}
+
+message LocalApp {
+  // 1 to 32 lowercase ASCII letters, digits, or hyphens.
+  string id = 1;
+  // 1 to 40 characters.
+  string name = 2;
+  // The argv mimux runs when the user opens the app while its socket does not answer, for
+  // display; empty when the app has none.
+  repeated string start_command = 3;
+  LocalAppState state = 4;
+  // The app's mark, once mimux has read it from the app's socket.
+  optional AppIcon icon = 5;
+}
+
+// An app's mark, which clients show only as an image so an SVG's scripts never run.
+message AppIcon {
+  AppIconFormat format = 1;
+  // At most 64 KiB.
+  bytes data = 2;
+}
+
+enum AppIconFormat {
+  APP_ICON_FORMAT_UNSPECIFIED = 0;
+  APP_ICON_FORMAT_PNG = 1;
+  APP_ICON_FORMAT_SVG = 2;
+}
+
+enum LocalAppState {
+  LOCAL_APP_STATE_UNSPECIFIED = 0;
+  // A process of this user accepts connections on the app's socket.
+  LOCAL_APP_STATE_READY = 1;
+  // No socket answers: the path is missing or nothing accepts on it.
+  LOCAL_APP_STATE_STOPPED = 2;
+  // Another failure, such as a permission error or another user's process serving the socket.
+  LOCAL_APP_STATE_UNREACHABLE = 3;
+  // Mimux is running the app's start command.
+  LOCAL_APP_STATE_STARTING = 4;
+  // The last start exited unsuccessfully, timed out, or left the socket silent; it holds until
+  // the next attempt or until the socket answers.
+  LOCAL_APP_STATE_START_FAILED = 5;
+}
+
+message MountAppRequest {
+  string app_id = 1;
+  // Where the frame opens: a relative path from the app's root of at most 1024 bytes, without a
+  // scheme, a leading `/` or a `..` segment; empty opens the root.
+  string link = 2;
+  // The mimux project the app scopes itself to; absent opens the app unscoped.
+  optional string project_id = 3;
+}
+
+message MountAppResponse {
+  // `/api/apps/<grant>/<link>`, which works only at the address the request reached, from this
+  // device, until the grant expires or the device is revoked.
+  string url = 1;
+}
+
+message RevealAppRequest {
+  string app_id = 1;
+  // What the app shows, as `MountAppRequest.link`, such as an item's link.
+  string link = 2;
+}
+
+message RevealAppResponse {}

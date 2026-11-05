@@ -1,33 +1,41 @@
-//! The Agents sidebar, after the MUX-0268, MUX-0325, and MUX-0330 picks: one list of every
-//! Claude Code and Codex agent the window's server knows on this machine and its configured
-//! hosts, each a row of one height. The sessions the owner pinned come first, then the agents
-//! that need the owner, whose rows offer their answers, then working agents and done agents, each
-//! saying how its turn ended. Claude and Codex usage sits at the foot.
+//! The Agents sidebar, after the MUX-0340 Lamp pick: every Claude Code and Codex agent the window's
+//! server knows on this machine and its configured hosts, in three zones. Agents that need the
+//! owner come first and offer their answers, beside the apps' items that wait for the owner, then
+//! working agents, then done agents, with the sessions the owner pinned leading their zone. Claude
+//! and Codex usage sits at the foot.
 //!
-//! The panel asks the desktop to answer agents, to open their sessions, and to read their linked
-//! tasks through [`AgentRequest`]s, which [`AgentReply`]s answer.
+//! The panel asks the desktop to answer agents, to open their sessions, to read their linked
+//! tasks, and to have an app show an item through [`AgentRequest`]s, which [`AgentReply`]s answer.
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use mimux_models::{
-    HostSession, RemoteHost,
+    HostSession, RemoteHost, RemoteHostTime,
     agents::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices, AgentContextUse,
         AgentElapsed, AgentHarness, AgentKey, AgentPending, AgentStatus, AgentTaskId, AgentTime,
         AgentTurnEnding, AgentsOverview, AgentsSnapshot, HostedAgent,
     },
+    apps::{AppId, AppLink, AppName, items::AppFeed},
     claude_usage::ClaudeUsageSnapshot,
+    project::ProjectAppearance,
 };
 use mimux_wire::agents::AgentAnswerRequest;
 
-use self::usage::UsageView;
+use self::{
+    app_items::{AppItemKey, AppItemsFollowed, AppRevealFailure, NeedsYouRow},
+    usage::UsageView,
+};
 
+pub mod app_items;
 pub mod usage;
 
 /// How long a row shows why its answer failed.
 const NOTICE_DURATION: Duration = Duration::from_secs(8);
 /// The most sessions the owner can pin; pinning another forgets the earliest pin.
 pub const PINNED_SESSIONS_MAX: usize = 64;
+/// The share of the context window from which a row says how much is used without hovering.
+const CONTEXT_PERCENT_WARNING: u8 = 70;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct AgentRequestId(u64);
@@ -46,6 +54,11 @@ pub enum AgentRequestKind {
     Answer(AgentAnswerRequest),
     /// Reads a linked task from this machine's pwf.
     Task(AgentTaskId),
+    /// Asks the app to show one of its items in its own window.
+    Reveal {
+        app: AppId,
+        link: AppLink,
+    },
 }
 
 #[derive(Debug)]
@@ -60,6 +73,8 @@ pub enum AgentOutcome {
     Task(AgentTaskDetails),
     /// The request failed; the message explains how.
     Failed(String),
+    /// The app did not show the item.
+    RevealFailed(AppRevealFailure),
 }
 
 /// A linked task's status and body, and its file on this machine.
@@ -77,14 +92,24 @@ enum Pending {
     Answer(AgentKey),
     Open,
     Task(AgentTaskId),
+    Reveal(AppItemKey),
 }
 
-/// Why an agent's last answer, or an open, failed.
+/// Why an agent's last answer, an open, or a reveal failed.
 #[derive(Clone, Debug)]
 struct Notice {
-    key: Option<AgentKey>,
+    target: NoticeTarget,
     message: String,
     until: AgentTime,
+}
+
+/// Where a notice shows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum NoticeTarget {
+    /// The panel's own line, for an open that failed.
+    Panel,
+    Agent(AgentKey),
+    Item(AppItemKey),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -105,6 +130,7 @@ pub struct AgentTaskPopover {
 pub struct AgentsPanel {
     snapshot: AgentsSnapshot,
     usage: ClaudeUsageSnapshot,
+    app_items: AppItemsFollowed,
     /// Sessions whose agents stay at the top, in the order the owner pinned them.
     pinned: Vec<HostSession>,
     next_request: u64,
@@ -118,8 +144,21 @@ impl AgentsPanel {
         self.snapshot = snapshot;
     }
 
+    pub(super) fn remote_agents(&self) -> &[mimux_models::agents::RemoteHostAgents] {
+        &self.snapshot.remote_hosts
+    }
+
     pub fn observe_usage(&mut self, usage: ClaudeUsageSnapshot) {
         self.usage = usage;
+    }
+
+    /// Takes each configured app's items, in configuration order.
+    pub fn observe_app_items(&mut self, feeds: Vec<Arc<AppFeed>>) {
+        self.app_items.observe(feeds);
+    }
+
+    pub fn observe_app_names(&mut self, names: Vec<(AppId, AppName)>) {
+        self.app_items.observe_names(names);
     }
 
     /// Pins `session` to the top while it has an agent, or unpins it; returns whether it is
@@ -171,16 +210,10 @@ impl AgentsPanel {
         if self.answering(key) {
             return None;
         }
-        if self
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.key.as_ref() == Some(key))
-        {
-            self.notice = None;
-        }
+        self.clear_notice(&NoticeTarget::Agent(key.clone()));
         let request = AgentAnswerRequest {
             host: key.host.clone(),
-            conversation: key.conversation.clone(),
+            thread: key.thread.clone(),
             revision,
             answer,
         };
@@ -192,6 +225,17 @@ impl AgentsPanel {
 
     pub fn open(&mut self, session: HostSession) -> AgentRequest {
         self.request(Pending::Open, AgentRequestKind::Open(session))
+    }
+
+    /// Asks the app to show the item at `link` in its own window.
+    pub fn reveal(&mut self, item: &AppItemKey, link: AppLink) -> AgentRequest {
+        self.request(
+            Pending::Reveal(item.clone()),
+            AgentRequestKind::Reveal {
+                app: item.app.clone(),
+                link,
+            },
+        )
     }
 
     /// Shows the task's popover, loading it.
@@ -208,7 +252,8 @@ impl AgentsPanel {
     }
 
     /// Applies a reply; `now` starts a failure notice's display. Returns whether opening a
-    /// session failed, which the panel's notice alone says.
+    /// session failed, which the panel's notice alone says; a failed reveal says why on its
+    /// item's row.
     pub fn reply(&mut self, reply: AgentReply, now: AgentTime) -> bool {
         let Some(pending) = self.pending.remove(&reply.id) else {
             return false;
@@ -216,34 +261,55 @@ impl AgentsPanel {
         match (pending, reply.outcome) {
             (Pending::Task(id), outcome) => {
                 if let Some(task) = self.task.as_mut().filter(|task| task.id == id) {
-                    task.state = match outcome {
-                        AgentOutcome::Task(details) => AgentTaskState::Loaded(details),
-                        AgentOutcome::Failed(message) => AgentTaskState::Failed(message),
-                        AgentOutcome::Done => AgentTaskState::Failed("pwf sent no task".to_owned()),
-                    };
+                    task.state = task_state(outcome);
                 }
                 false
             }
             (Pending::Answer(key), AgentOutcome::Failed(message)) => {
-                self.notice = Some(Notice {
-                    key: Some(key),
-                    message,
-                    until: later(now, NOTICE_DURATION),
-                });
+                self.show_notice(NoticeTarget::Agent(key), message, now);
                 false
             }
             (Pending::Open, AgentOutcome::Failed(message)) => {
-                self.notice = Some(Notice {
-                    key: None,
-                    message,
-                    until: later(now, NOTICE_DURATION),
-                });
+                self.show_notice(NoticeTarget::Panel, message, now);
                 true
             }
-            (Pending::Answer(_) | Pending::Open, AgentOutcome::Done | AgentOutcome::Task(_)) => {
+            (Pending::Reveal(item), AgentOutcome::RevealFailed(failure)) => {
+                let message = failure.message(&self.app_items.name(&item.app));
+                self.show_notice(NoticeTarget::Item(item), message, now);
                 false
             }
+            (Pending::Reveal(item), AgentOutcome::Failed(message)) => {
+                self.show_notice(NoticeTarget::Item(item), message, now);
+                false
+            }
+            (Pending::Reveal(item), AgentOutcome::Done | AgentOutcome::Task(_)) => {
+                self.clear_notice(&NoticeTarget::Item(item));
+                false
+            }
+            (
+                Pending::Answer(_) | Pending::Open,
+                AgentOutcome::Done | AgentOutcome::Task(_) | AgentOutcome::RevealFailed(_),
+            ) => false,
         }
+    }
+
+    /// Drops the notice at `target`, leaving one elsewhere.
+    fn clear_notice(&mut self, target: &NoticeTarget) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.target == *target)
+        {
+            self.notice = None;
+        }
+    }
+
+    fn show_notice(&mut self, target: NoticeTarget, message: String, now: AgentTime) {
+        self.notice = Some(Notice {
+            target,
+            message,
+            until: later(now, NOTICE_DURATION),
+        });
     }
 
     fn answering(&self, key: &AgentKey) -> bool {
@@ -264,7 +330,7 @@ impl AgentsPanel {
         if !matches!(row.state, AgentState::Waiting | AgentState::Errored) {
             return row;
         }
-        let notice = self.notice_for(Some(&row.key), now);
+        let notice = self.notice_for(&NoticeTarget::Agent(row.key.clone()), now);
         let ask = ask_view(agent.status, notice, self.answering(&row.key));
         if !ask.detail.is_empty() {
             row.activity.clone_from(&ask.detail);
@@ -273,53 +339,78 @@ impl AgentsPanel {
         row
     }
 
+    /// `agents`' rows at `now`, in their order with the pinned sessions' leading as they were
+    /// pinned.
+    fn zone(&self, agents: &[HostedAgent<'_>], now: AgentTime) -> Vec<AgentRowView> {
+        let mut rows: Vec<AgentRowView> =
+            agents.iter().map(|agent| self.row(*agent, now)).collect();
+        rows.sort_by_key(|row| self.pin_order(&row.session).unwrap_or(usize::MAX));
+        rows
+    }
+
     /// What the panel draws at `now`.
     #[must_use]
     pub fn view(
         &self,
         now: AgentTime,
-        shown: &mimux_wire::usage_display::AccountsShown,
+        usage_choices: &mimux_wire::usage_display::UsageDisplayChoices,
     ) -> AgentsPanelView {
         let overview = AgentsOverview::new(&self.snapshot);
-        let pin_of = |agent: &HostedAgent<'_>| self.pin_order(&agent.session());
-        let ordered: Vec<HostedAgent<'_>> = overview
-            .needs_owner
+        let mut needing_owner = self.zone(&overview.needs_owner, now);
+        let mut working = self.zone(&overview.working, now);
+        let mut done = self.zone(&overview.done, now);
+        let usual = usual_harness(needing_owner.iter().chain(&working).chain(&done));
+        for row in needing_owner
+            .iter_mut()
+            .chain(&mut working)
+            .chain(&mut done)
+        {
+            row.shows_maker = row.harness != usual;
+        }
+        let since = |row: &AgentRowView| {
+            overview
+                .needs_owner
+                .iter()
+                .find(|agent| agent.key() == row.key)
+                .map_or(now, |agent| agent.since())
+        };
+        let mut items = self.app_items.rows(now);
+        if let Some(Notice {
+            target: NoticeTarget::Item(key),
+            message,
+            until,
+        }) = &self.notice
+            && *until > now
+        {
+            for item in items.iter_mut().filter(|item| item.key == *key) {
+                item.notice = Some(message.clone());
+            }
+        }
+        let needing_owner = app_items::merge_needs_you(needing_owner, since, items);
+        let now_remote = RemoteHostTime::from_unix_millis(now.unix_micros().div_euclid(1000));
+        let unreachable = self
+            .snapshot
+            .remote_hosts
             .iter()
-            .chain(&overview.working)
-            .chain(&overview.done)
-            .copied()
-            .collect();
-        let mut pinned: Vec<(usize, AgentRowView)> = ordered
-            .iter()
-            .filter_map(|agent| Some((pin_of(agent)?, self.row(*agent, now))))
-            .collect();
-        pinned.sort_by_key(|(order, _)| *order);
-        let rows = ordered
-            .iter()
-            .filter(|agent| pin_of(agent).is_none())
-            .map(|agent| self.row(*agent, now))
-            .collect();
-        let unreachable = overview
-            .unreachable
-            .iter()
-            .map(|(host, reason)| ((*host).clone(), (*reason).to_owned()))
+            .filter(|state| state.connection.disconnected_recently(now_remote))
+            .map(|state| (state.host.clone(), "Reconnecting…".to_owned()))
             .collect();
         AgentsPanelView {
-            usage: UsageView::new(&self.usage, now, shown),
-            needs_owner: overview.needs_owner.len(),
-            pinned: pinned.into_iter().map(|(_, row)| row).collect(),
-            rows,
+            usage: UsageView::new(&self.usage, now, usage_choices),
+            needing_owner,
+            working,
+            done,
             unreachable,
-            notice: self.notice_for(None, now),
+            notice: self.notice_for(&NoticeTarget::Panel, now),
             task: self.task.clone(),
         }
     }
 
-    /// The failure shown at `now` for the agent `key` names, or for an open without one.
-    fn notice_for(&self, key: Option<&AgentKey>, now: AgentTime) -> Option<String> {
+    /// The failure shown at `now` at `target`.
+    fn notice_for(&self, target: &NoticeTarget, now: AgentTime) -> Option<String> {
         self.notice
             .as_ref()
-            .filter(|notice| notice.until > now && notice.key.as_ref() == key)
+            .filter(|notice| notice.until > now && notice.target == *target)
             .map(|notice| notice.message.clone())
     }
 
@@ -331,13 +422,16 @@ impl AgentsPanel {
         self.snapshot.session_agents(session)
     }
 
-    /// How many agents wait on the owner or failed, for the header's count.
+    /// How many agents wait on the owner or failed, and apps' items wait for the owner, for the
+    /// header's count.
     #[must_use]
     pub fn needs_owner(&self) -> usize {
-        self.snapshot
+        let agents = self
+            .snapshot
             .hosted_agents()
             .filter(|agent| agent.status.activity.needs_owner())
-            .count()
+            .count();
+        agents + self.app_items.needs_owner()
     }
 }
 
@@ -345,13 +439,14 @@ impl AgentsPanel {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AgentsPanelView {
     pub usage: UsageView,
-    pub needs_owner: usize,
-    /// The pinned sessions' agents, in the order the owner pinned them.
-    pub pinned: Vec<AgentRowView>,
-    /// The other agents: waiting ones, oldest first, then failed ones, then working ones, longest
-    /// running first, then done ones, most recently done first.
-    pub rows: Vec<AgentRowView>,
-    /// Hosts whose agents are unknown, and why.
+    /// Waiting agents and apps' waiting items, oldest first, then failed agents. In each zone the
+    /// pins lead.
+    pub needing_owner: Vec<NeedsYouRow>,
+    /// Longest running first.
+    pub working: Vec<AgentRowView>,
+    /// Most recently done first.
+    pub done: Vec<AgentRowView>,
+    /// Brief notices for hosts that disconnected after reporting successfully.
     pub unreachable: Vec<(RemoteHost, String)>,
     /// Why opening a session failed.
     pub notice: Option<String>,
@@ -361,7 +456,37 @@ pub struct AgentsPanelView {
 impl AgentsPanelView {
     #[must_use]
     pub fn total(&self) -> usize {
-        self.pinned.len() + self.rows.len()
+        self.needing_owner.len() + self.working.len() + self.done.len()
+    }
+
+    /// Every agent's row, from the most urgent zone to the least.
+    pub fn rows(&self) -> impl Iterator<Item = &AgentRowView> {
+        self.needing_owner
+            .iter()
+            .filter_map(NeedsYouRow::agent)
+            .chain(&self.working)
+            .chain(&self.done)
+    }
+
+    /// Every agent's row, as [`Self::rows`] orders them.
+    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut AgentRowView> {
+        self.needing_owner
+            .iter_mut()
+            .filter_map(NeedsYouRow::agent_mut)
+            .chain(&mut self.working)
+            .chain(&mut self.done)
+    }
+
+    /// Every waiting item's row, in the needs-you zone's order.
+    pub fn items(&self) -> impl Iterator<Item = &app_items::AppItemRowView> {
+        self.needing_owner.iter().filter_map(NeedsYouRow::item)
+    }
+
+    /// Every waiting item's row, as [`Self::items`] orders them.
+    pub fn items_mut(&mut self) -> impl Iterator<Item = &mut app_items::AppItemRowView> {
+        self.needing_owner
+            .iter_mut()
+            .filter_map(NeedsYouRow::item_mut)
     }
 }
 
@@ -398,26 +523,38 @@ pub struct AgentRowView {
     pub task: Option<AgentTaskLink>,
     /// Which maker's icon marks the agent.
     pub harness: AgentHarness,
+    /// Whether the agent's maker differs from most agents', so its mark says something.
+    pub shows_maker: bool,
     /// The conversation's title, else the linked task's, else the session's name.
     pub title: String,
     pub pinned: bool,
     /// What a waiting or failed agent asks of the owner.
     pub ask: Option<AgentAskView>,
+    /// The icon and color of the project that owns the session, as its tab draws them; the
+    /// default appearance when no project does.
+    pub project: ProjectAppearance,
+}
+
+impl AgentRowView {
+    /// The context share, once it is high enough that the row says so without hovering.
+    #[must_use]
+    pub fn context_percent_warning(&self) -> Option<u8> {
+        self.context_percent
+            .filter(|percent| *percent >= CONTEXT_PERCENT_WARNING)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentAnswerChoice {
     pub label: String,
     pub answer: AgentAnswer,
-    /// The answer the card suggests, such as Allow once.
+    /// The answer the row suggests, such as Allow once.
     pub suggested: bool,
 }
 
 /// What a waiting or failed agent asks of the owner, with the answers its row offers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentAskView {
-    /// Such as `Permission`.
-    pub headline: &'static str,
     /// The pending command, question, message, or error.
     pub detail: String,
     /// Whether the detail is a command, drawn in the terminal font.
@@ -440,6 +577,17 @@ pub fn current_agent_time() -> AgentTime {
             i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX)
         });
     AgentTime::from_unix_micros(micros)
+}
+
+/// What a task's popover shows once its read answered with `outcome`.
+fn task_state(outcome: AgentOutcome) -> AgentTaskState {
+    match outcome {
+        AgentOutcome::Task(details) => AgentTaskState::Loaded(details),
+        AgentOutcome::Failed(message) => AgentTaskState::Failed(message),
+        AgentOutcome::Done | AgentOutcome::RevealFailed(_) => {
+            AgentTaskState::Failed("pwf sent no task".to_owned())
+        }
+    }
 }
 
 fn later(time: AgentTime, duration: Duration) -> AgentTime {
@@ -483,7 +631,8 @@ fn row_view(hosted: HostedAgent<'_>, now: AgentTime) -> AgentRowView {
                 .as_ref()
                 .map(|summary| summary.title.to_string()),
         }),
-        harness: agent.harness,
+        harness: agent.thread.harness,
+        shows_maker: false,
         title: agent
             .title
             .as_ref()
@@ -497,13 +646,33 @@ fn row_view(hosted: HostedAgent<'_>, now: AgentTime) -> AgentRowView {
             .unwrap_or_else(|| hosted.session().name().to_string()),
         pinned: false,
         ask: None,
+        project: ProjectAppearance::default(),
+    }
+}
+
+/// The maker most of `rows` share, whose mark would only repeat itself; Claude Code on a tie.
+fn usual_harness<'a>(rows: impl Iterator<Item = &'a AgentRowView>) -> AgentHarness {
+    let (mut codex, mut total) = (0_usize, 0_usize);
+    for row in rows {
+        total += 1;
+        if row.harness == AgentHarness::Codex {
+            codex += 1;
+        }
+    }
+    if codex * 2 > total {
+        AgentHarness::Codex
+    } else {
+        AgentHarness::ClaudeCode
     }
 }
 
 /// What a row's last line says the agent does; a waiting or failed agent's says what it asks.
 fn activity_line(agent: &AgentStatus) -> String {
     if agent.is_delegating() {
-        return format!("{} agents running", agent.live_subagents);
+        return match agent.live_subagents {
+            1 => "1 agent running".to_owned(),
+            running => format!("{running} agents running"),
+        };
     }
     match &agent.activity {
         AgentActivity::Done(Some(AgentTurnEnding::Answered)) => "Finished its turn".to_owned(),
@@ -541,40 +710,34 @@ fn ask_view(agent: &AgentStatus, notice: Option<String>, answering: bool) -> Age
         Some(AgentAnswerChoices::Retry) => vec![choice("Retry turn", AgentAnswer::Retry, true)],
         Some(AgentAnswerChoices::InSession) | None => Vec::new(),
     };
-    let (headline, detail, detail_is_command) = match activity {
+    let (detail, detail_is_command) = match activity {
         AgentActivity::Waiting(AgentPending::Permission(step)) => (
-            "Permission",
             match &step.summary {
-                Some(summary) if step.tool.as_ref() == "Bash" => format!("$ {summary}"),
+                Some(summary) if step.tool.as_ref() == "Bash" => summary.to_string(),
                 Some(summary) => format!("{}: {summary}", step.tool),
                 None => step.tool.to_string(),
             },
             true,
         ),
         AgentActivity::Waiting(AgentPending::Questions(questions)) => (
-            "Question",
             questions
                 .as_slice()
                 .first()
                 .map_or_else(String::new, |question| question.text().to_string()),
             false,
         ),
-        AgentActivity::Waiting(AgentPending::Input(message)) => {
-            ("Input", message.to_string(), false)
-        }
+        AgentActivity::Waiting(AgentPending::Input(message)) => (message.to_string(), false),
         AgentActivity::Errored(failure) => (
-            "Failed",
             match &failure.message {
                 Some(message) => format!("{message} ({})", failure.kind),
                 None => failure.kind.to_string(),
             },
             false,
         ),
-        AgentActivity::Working | AgentActivity::Done(_) => ("", String::new(), false),
+        AgentActivity::Working | AgentActivity::Done(_) => (String::new(), false),
     };
     AgentAskView {
         open_to_answer: answers.is_empty(),
-        headline,
         detail,
         detail_is_command,
         answers,

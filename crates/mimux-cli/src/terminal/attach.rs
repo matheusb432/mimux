@@ -8,9 +8,9 @@ use mimux_models::{SessionName, connections::ConfiguredServerPort};
 use mimux_wire::{
     pb,
     terminal::{
-        TerminalBandwidthMode, TerminalClientFrame, TerminalData, TerminalHello, TerminalRejection,
-        TerminalServerFrame, TerminalStreamState, TerminalTarget, TerminalVisibility,
-        decode_terminal_server_frame, encode_terminal_client_frame, encode_terminal_hello,
+        TerminalClientFrame, TerminalData, TerminalHello, TerminalRejection, TerminalServerFrame,
+        TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget, TerminalVisibility,
+        encode_terminal_client_frame, encode_terminal_hello,
     },
 };
 use tokio::signal::unix::{SignalKind, signal};
@@ -97,7 +97,6 @@ async fn attach(
             &TerminalHello {
                 target: TerminalTarget::Named(mimux_models::HostSession::local(session.clone())),
                 dimensions: Tty::dimensions()?,
-                bandwidth_mode: TerminalBandwidthMode::Standard,
                 visibility: TerminalVisibility::Shown,
             },
         )))
@@ -105,7 +104,8 @@ async fn attach(
     let hello = tokio::time::timeout(Duration::from_secs(15), stream.next())
         .await?
         .context("terminal stream closed before its handshake")??;
-    match decode_terminal_server_frame(hello)? {
+    let mut decoder = TerminalServerFrameDecoder::default();
+    match decoder.decode(hello)? {
         TerminalServerFrame::Hello { stream_state, .. } => {
             if stream_state == TerminalStreamState::Fresh {
                 terminal.write(b"\x1bc").await?;
@@ -131,12 +131,11 @@ async fn attach(
             _ = resize.recv() => TerminalClientFrame::Resize(Tty::dimensions()?),
             frame = stream.next() => {
                 let frame = frame.context("terminal connection closed")??;
-                match decode_terminal_server_frame(frame)? {
+                match decoder.decode(frame)? {
                     TerminalServerFrame::Output(output) => terminal.write(output.as_bytes()).await?,
                     TerminalServerFrame::Ended => return Ok(AttachmentEnd::Ended),
                     TerminalServerFrame::Rejected { error } => return Ok(AttachmentEnd::Rejected(error)),
-                    TerminalServerFrame::RecentFiles(_) | TerminalServerFrame::ResumeProbeAck(_)
-                    | TerminalServerFrame::BandwidthMode(_) => {}
+                    TerminalServerFrame::RecentFiles(_) | TerminalServerFrame::ResumeProbeAck(_) => {}
                     TerminalServerFrame::Hello { .. } => anyhow::bail!("terminal repeated its handshake"),
                 }
                 continue;

@@ -2,7 +2,8 @@
 
 use crate::{
     HostSession, Profile, ProfileId, ProfileTerminalTab, Project, ProjectAppearance, ProjectId,
-    ProjectName, ProjectSessionIndex, RemoteHost, RemoteHostSessions, SessionName,
+    ProjectName, ProjectSessionIndex, RemoteHost, RemoteHostListing, RemoteHostSessions,
+    SessionName,
 };
 
 pub mod search;
@@ -122,7 +123,9 @@ fn project_rows(
             host.listing.sessions_last_known(),
             saved_tabs,
         );
-        if let Some(offer) = remote_session_offer(project, canonical_names, &names) {
+        if matches!(host.listing, RemoteHostListing::Running(_))
+            && let Some(offer) = remote_session_offer(project, canonical_names, &names)
+        {
             offers.push(row(
                 HostSession::remote(host.host.clone(), offer),
                 false,

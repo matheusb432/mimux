@@ -39,6 +39,11 @@ async fn unpaired_clients_see_the_wire_contract_but_cannot_open_terminal_connect
         .into_inner();
     assert!(!authentication.authenticated);
     assert_eq!(authentication.wire_contract, mimux_wire::WIRE_CONTRACT);
+    assert_eq!(
+        authentication.upload_size_bytes_max,
+        Some(mimux_models::UploadFileBytes::SIZE_BYTES_MAX_U64),
+        "launches read the upload limit from the authentication check"
+    );
 }
 
 #[tokio::test]
@@ -1054,7 +1059,6 @@ async fn paired_terminal_stream(
                     ),
                 ),
                 dimensions: mimux_wire::terminal::TerminalDimensions::default(),
-                bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,
                 visibility: mimux_wire::terminal::TerminalVisibility::Shown,
             }),
         ))

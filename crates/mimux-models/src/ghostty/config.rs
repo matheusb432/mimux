@@ -5,6 +5,8 @@
 
 use std::{
     fmt::{self, Display, Formatter},
+    num::NonZeroU16,
+    str::FromStr,
     time::Duration,
 };
 
@@ -51,6 +53,7 @@ pub struct GhosttyConfig {
     /// Shaders run in order, each reading the previous one's output.
     pub custom_shaders: Vec<CustomShader>,
     pub custom_shader_animation: CustomShaderAnimation,
+    pub custom_shader_fps: ShaderFrameRate,
     /// Changes applied in order over Ghostty's default bindings.
     pub keybinds: Vec<KeybindDirective>,
     pub copy_on_select: CopyOnSelect,
@@ -88,6 +91,7 @@ impl Default for GhosttyConfig {
             cursor_style_blink: None,
             custom_shaders: Vec::new(),
             custom_shader_animation: CustomShaderAnimation::Focused,
+            custom_shader_fps: ShaderFrameRate::default(),
             keybinds: Vec::new(),
             copy_on_select: CopyOnSelect::Selection,
             clipboard_paste_protection: true,
@@ -375,6 +379,59 @@ pub enum CustomShaderAnimation {
     Always,
 }
 
+/// How often an animated shader draws on its own; a terminal that changes draws regardless.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ShaderFrameRate {
+    /// At most this many frames a second, at the highest rate that divides the display's refresh
+    /// evenly.
+    Target(NonZeroU16),
+    /// On every frame the display's clock offers.
+    Uncapped,
+}
+
+impl ShaderFrameRate {
+    const TARGET_DEFAULT: NonZeroU16 = NonZeroU16::new(60).unwrap();
+    /// What the appearance editors offer, in order.
+    pub const CHOICES: [Self; 4] = [
+        Self::Target(NonZeroU16::new(30).unwrap()),
+        Self::Target(Self::TARGET_DEFAULT),
+        Self::Target(NonZeroU16::new(120).unwrap()),
+        Self::Uncapped,
+    ];
+}
+
+impl Default for ShaderFrameRate {
+    fn default() -> Self {
+        Self::Target(Self::TARGET_DEFAULT)
+    }
+}
+
+impl Display for ShaderFrameRate {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Target(target) => write!(formatter, "{target}"),
+            Self::Uncapped => formatter.write_str("off"),
+        }
+    }
+}
+
+#[derive(Debug, Error, Eq, PartialEq)]
+#[error("a shader frame rate is `off` or a whole number of frames a second above zero")]
+pub struct ShaderFrameRateError;
+
+impl FromStr for ShaderFrameRate {
+    type Err = ShaderFrameRateError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "off" {
+            return Ok(Self::Uncapped);
+        }
+        text.parse()
+            .map(Self::Target)
+            .map_err(|_| ShaderFrameRateError)
+    }
+}
+
 /// Where selected text is copied without an explicit copy action.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CopyOnSelect {
@@ -478,6 +535,23 @@ pub enum GhosttyConfigValueError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_shader_frame_rate_reads_off_or_a_whole_number_above_zero() {
+        assert_eq!("off".parse(), Ok(ShaderFrameRate::Uncapped));
+        assert_eq!(
+            "48".parse(),
+            Ok(ShaderFrameRate::Target(NonZeroU16::new(48).unwrap()))
+        );
+        for invalid in ["0", "-1", "60.5", "", "Off", "65536"] {
+            assert_eq!(
+                invalid.parse::<ShaderFrameRate>(),
+                Err(ShaderFrameRateError)
+            );
+        }
+        assert_eq!(ShaderFrameRate::default().to_string(), "60");
+        assert_eq!(ShaderFrameRate::Uncapped.to_string(), "off");
+    }
+
     use super::*;
 
     #[test]

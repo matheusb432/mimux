@@ -83,6 +83,26 @@ async fn files_read_into_highlighted_rendered_and_unsupported_previews() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn text_files_preview_as_text_whatever_their_names_suggest() {
+    let (_executables, server) = server();
+    let files = tempfile::tempdir().unwrap();
+    let reader = SessionFiles::new(server.client().await, tokio::runtime::Handle::current());
+
+    for name in ["schema.sql", "app.ts", "Main.java", "run.pl"] {
+        let path = files.path().join(name);
+        std::fs::write(&path, "invented text\n").unwrap();
+
+        let preview = read(&reader, &path).await;
+
+        assert!(
+            matches!(preview.content(), FilePreviewContent::Text(text)
+            if text.segments().map(|(text, _)| text).collect::<String>() == "invented text\n"),
+            "{preview:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn missing_files_and_directories_fail_with_their_reasons() {
     let (_executables, server) = server();
     let files = tempfile::tempdir().unwrap();

@@ -18,14 +18,14 @@ use crate::{
         },
         lucide_icon::LucideIcon,
     },
-    views::files::ui::file_viewer::FileViewerShelf,
+    views::files::{read_file::FileLocation, ui::file_viewer::FileViewerShelf},
 };
 
 #[derive(Clone, Copy)]
 struct QuickReadContext {
     recent_files: Signal<RecentFiles>,
     open: RwSignal<bool>,
-    selected_file: RwSignal<Option<String>>,
+    selected_file: RwSignal<Option<FileLocation>>,
 }
 pub(in crate::views::terminal) fn provide_terminal_quick_read() {
     let sessions = expect_context::<TerminalSessionsContext>();
@@ -89,7 +89,7 @@ pub(in crate::views::terminal) fn TerminalQuickReadSurface() -> impl IntoView {
     let select_file = Callback::new(move |path: String| {
         context.open.set(false);
         sessions.blur_active_terminal();
-        context.selected_file.set(Some(path));
+        context.selected_file.set(Some(FileLocation::local(path)));
     });
     view! {
         <DialogRoot open=context.open trigger_test_id=test_ids::TERMINAL_RECENT_FILES.value()>

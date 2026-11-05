@@ -26,6 +26,10 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             let configuration = UserConfig::load()?;
             crate::agents::run(configured_port(cli.port, &configuration)?, arguments).await
         }
+        Command::Apps(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::apps::run(configured_port(cli.port, &configuration)?, arguments).await
+        }
         #[cfg(target_os = "linux")]
         Command::Ghostty(arguments) => {
             let configuration = UserConfig::load()?;

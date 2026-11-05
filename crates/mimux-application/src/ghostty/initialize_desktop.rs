@@ -51,7 +51,6 @@ pub async fn execute(
         preview_owner: None,
         tab_title_mode: TerminalTabTitleMode::default(),
         saved,
-        preview_deadline: None,
         restoring_tabs: true,
         session_titles: HashMap::new(),
     })

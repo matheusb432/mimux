@@ -39,6 +39,13 @@ pub(super) fn session_rows(
         let Some(entry) = sessions.get(matched.catalog_row) else {
             continue;
         };
+        if let Some(host) = entry.session.host()
+            && offline_reason(catalog, host).is_some()
+            && !context.tabs.iter().any(|tab| tab.session == &entry.session)
+            && query.trim().to_lowercase() != host.as_ref().to_lowercase()
+        {
+            continue;
+        }
         let row = session_row(entry, matched, catalog, context);
         match row.section {
             PaletteSection::StartNew => new.push((rank, row)),
@@ -52,7 +59,11 @@ pub(super) fn session_rows(
             .chain(new)
             .map(|(_, row)| row)
             .collect(),
-        closest: ranks.iter().position(|rank| *rank == 0),
+        closest: ranks
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, rank)| *rank)
+            .map(|(index, _)| index),
     }
 }
 
@@ -136,7 +147,7 @@ pub(super) fn appearance_row(
     ))
 }
 
-fn command_row(
+pub(super) fn command_row(
     key: RowKey,
     icon: RowIcon,
     title: Highlighted,
@@ -164,7 +175,11 @@ fn command_row(
 
 /// A command row's title while it shows: after `sessions` while the search is empty, and once
 /// the search appears in the title, with the matched characters marked.
-fn command_title(title: &str, query: &str, sessions: &[PaletteRow]) -> Option<Highlighted> {
+pub(super) fn command_title(
+    title: &str,
+    query: &str,
+    sessions: &[PaletteRow],
+) -> Option<Highlighted> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return (!sessions.is_empty()).then(|| Highlighted::plain(title.to_owned()));

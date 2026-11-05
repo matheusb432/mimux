@@ -177,6 +177,10 @@ impl TerminalSelectionInteraction {
         self.state.selecting.get_untracked()
     }
 
+    pub(in crate::views::terminal) fn is_dragging_untracked(&self) -> bool {
+        !self.state.drag.borrow().is_idle()
+    }
+
     pub(in crate::views::terminal) fn is_copy_pending(&self) -> bool {
         self.state.pending_write_generation.with(Option::is_some)
     }
@@ -226,6 +230,13 @@ impl TerminalSelectionInteraction {
             self.state.selecting.set(true);
         }
         ready
+    }
+
+    /// Replaces a selection no drag is moving.
+    pub(in crate::views::terminal) fn select_range(&self, range: TerminalSelectionRange) {
+        if self.is_selecting_untracked() && !self.is_dragging_untracked() {
+            self.state.select(range.endpoints());
+        }
     }
 
     pub(in crate::views::terminal) fn copy_selection(&self) {

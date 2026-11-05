@@ -42,17 +42,31 @@ pub fn server_command(root: &Path, executables: &[&Path]) -> Command {
     )
 }
 
+/// The name each test server's configuration gives its machine, as `[remote] name`.
+pub const HOST_NAME: &str = "test-host";
+
 /// Prepares `program` to run in `root` with an environment built from scratch, so it can reach
 /// no user state through the environment: its home, configuration, data, state, cache, runtime,
 /// Loom, and tmux directories live under `root`, and `PATH` searches `executables` before the
 /// inherited tool path. Windows resolves known folders without the environment, so servers there
-/// stay hermetic only through `--hermetic`.
+/// stay hermetic only through `--hermetic`. `MIMUX_CONFIG` names a configuration that names the
+/// machine [`HOST_NAME`], unless the test wrote its own there first; a test that names its own
+/// configuration must name the machine too.
 pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> Command {
     let directory = |name: &str| {
         let path = root.join(name);
         std::fs::create_dir_all(&path).unwrap();
         path
     };
+    let configuration = directory("xdg-config").join("mimux").join("config.toml");
+    if !configuration.exists() {
+        std::fs::create_dir_all(configuration.parent().unwrap()).unwrap();
+        std::fs::write(
+            &configuration,
+            format!("[remote]\nname = \"{HOST_NAME}\"\n"),
+        )
+        .unwrap();
+    }
     let mut command = Command::new(program);
     command
         .env_clear()
@@ -72,6 +86,7 @@ pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> C
         .env("XDG_CACHE_HOME", directory("xdg-cache"))
         .env("TMUX_TMPDIR", directory("tmux-tmpdir"))
         .env("LOOM_DATA_DIR", directory("loom-data"))
+        .env("MIMUX_CONFIG", configuration)
         .current_dir(root);
     #[cfg(unix)]
     {
@@ -90,6 +105,12 @@ pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> C
         .env("APPDATA", directory("appdata-roaming"))
         .env("LOCALAPPDATA", directory("appdata-local"));
     command
+}
+
+/// A configuration of `tables`, which start with a table header, that names the machine
+/// [`HOST_NAME`].
+pub fn named_config(tables: &str) -> String {
+    format!("[remote]\nname = \"{HOST_NAME}\"\n\n{tables}")
 }
 
 fn search_path(executables: &[&Path]) -> OsString {
@@ -150,6 +171,30 @@ impl ServerProcess {
     /// Returns the server PID for `/proc` child-process assertions.
     pub fn pid(&self) -> u32 {
         self.child.as_ref().unwrap().id()
+    }
+
+    /// Stops the server as its service manager does, with SIGTERM, and waits for it to finish
+    /// shutting down; `restart` then starts another on the same port.
+    #[cfg(unix)]
+    pub fn stop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let signalled = Command::new("kill")
+            .arg(child.id().to_string())
+            .status()
+            .unwrap();
+        assert!(signalled.success(), "could not signal mimux-server");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            let stopping = Instant::now() < deadline;
+            if !stopping {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            assert!(stopping, "mimux-server did not stop within 10s of SIGTERM");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Replaces the child on the same port and waits for the new process to accept connections.

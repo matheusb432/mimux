@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
@@ -8,6 +8,7 @@ use mimux_application::ports::{FileUploadStoreError, FileUploadStoreErrorKind};
 use mimux_models::{
     ProjectPath, UploadFileName, project::upload_directory::ProjectUploadDirectory,
 };
+use tempfile::NamedTempFile;
 
 pub(super) fn prepare_directory(
     project: &ProjectPath,
@@ -111,14 +112,127 @@ pub(super) fn write_unique(
     file_name: &UploadFileName,
     bytes: &[u8],
 ) -> Result<PathBuf, FileUploadStoreError> {
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".mimux-upload-")
-        .tempfile_in(directory)
-        .map_err(|error| storage_error(directory, &error))?;
+    let mut temporary = new_temporary(directory)?;
     temporary
         .write_all(bytes)
         .map_err(|error| storage_error(directory, &error))?;
-    for number in 0..1000 {
+    persist_unique(temporary, directory, file_name)
+}
+
+pub(super) fn write_new(
+    directory: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, FileUploadStoreError> {
+    let target = vacant_target(directory, file_name)?;
+    let mut temporary = new_temporary(directory)?;
+    temporary
+        .write_all(bytes)
+        .map_err(|error| storage_error(&target, &error))?;
+    temporary
+        .persist_noclobber(&target)
+        .map_err(|error| storage_error(&target, &error.error))?;
+    Ok(target)
+}
+
+/// Moves the durably written `staged` file to `directory/file_name` without replacing a file,
+/// keeping `staged` when that fails so the upload can be committed again.
+pub(super) fn publish_staged_new(
+    staged: &Path,
+    directory: &Path,
+    file_name: &str,
+) -> Result<PathBuf, FileUploadStoreError> {
+    let target = vacant_target(directory, file_name)?;
+    match fs::hard_link(staged, &target) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(storage_error(&target, &error));
+        }
+        // Another filesystem, or one without links, receives a copy.
+        Err(_) => {
+            copy_to_temporary(staged, directory)?
+                .persist_noclobber(&target)
+                .map_err(|error| storage_error(&target, &error.error))?;
+        }
+    }
+    remove_published(staged);
+    Ok(target)
+}
+
+/// Moves the durably written `staged` file into `directory`, numbering `file_name` when it is
+/// taken, and keeps `staged` when that fails so the upload can be committed again.
+pub(super) fn publish_staged_unique(
+    staged: &Path,
+    directory: &Path,
+    file_name: &UploadFileName,
+) -> Result<PathBuf, FileUploadStoreError> {
+    for number in 0..UNIQUE_NAME_ATTEMPTS {
+        let target = directory.join(file_name.numbered(number));
+        match fs::hard_link(staged, &target) {
+            Ok(()) => {
+                remove_published(staged);
+                return Ok(target);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => {
+                let target =
+                    persist_unique(copy_to_temporary(staged, directory)?, directory, file_name)?;
+                remove_published(staged);
+                return Ok(target);
+            }
+        }
+    }
+    Err(collision_limit_error(directory, file_name))
+}
+
+const UNIQUE_NAME_ATTEMPTS: u16 = 1000;
+
+fn vacant_target(directory: &Path, file_name: &str) -> Result<PathBuf, FileUploadStoreError> {
+    let metadata = fs::metadata(directory).map_err(|error| storage_error(directory, &error))?;
+    if !metadata.is_dir() {
+        return Err(FileUploadStoreError::new(
+            FileUploadStoreErrorKind::NotDirectory,
+            directory,
+            "upload destination is not a directory",
+        ));
+    }
+    let target = directory.join(file_name);
+    match fs::symlink_metadata(&target) {
+        Ok(_) => Err(FileUploadStoreError::new(
+            FileUploadStoreErrorKind::AlreadyExists,
+            &target,
+            "upload destination already exists",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(target),
+        Err(error) => Err(storage_error(&target, &error)),
+    }
+}
+
+fn new_temporary(directory: &Path) -> Result<NamedTempFile, FileUploadStoreError> {
+    tempfile::Builder::new()
+        .prefix(".mimux-upload-")
+        .tempfile_in(directory)
+        .map_err(|error| storage_error(directory, &error))
+}
+
+fn copy_to_temporary(
+    staged: &Path,
+    directory: &Path,
+) -> Result<NamedTempFile, FileUploadStoreError> {
+    let mut temporary = new_temporary(directory)?;
+    let mut source = File::open(staged).map_err(|error| storage_error(staged, &error))?;
+    io::copy(&mut source, temporary.as_file_mut())
+        .and_then(|_| temporary.as_file().sync_all())
+        .map_err(|error| storage_error(directory, &error))?;
+    Ok(temporary)
+}
+
+fn persist_unique(
+    mut temporary: NamedTempFile,
+    directory: &Path,
+    file_name: &UploadFileName,
+) -> Result<PathBuf, FileUploadStoreError> {
+    for number in 0..UNIQUE_NAME_ATTEMPTS {
         let target = directory.join(file_name.numbered(number));
         match temporary.persist_noclobber(&target) {
             Ok(_) => return Ok(target),
@@ -128,11 +242,20 @@ pub(super) fn write_unique(
             Err(error) => return Err(storage_error(&target, &error.error)),
         }
     }
-    Err(FileUploadStoreError::new(
+    Err(collision_limit_error(directory, file_name))
+}
+
+fn collision_limit_error(directory: &Path, file_name: &UploadFileName) -> FileUploadStoreError {
+    FileUploadStoreError::new(
         FileUploadStoreErrorKind::AlreadyExists,
         directory.join(file_name.as_str()),
         "no available upload filename within the collision limit",
-    ))
+    )
+}
+
+fn remove_published(staged: &Path) {
+    // The staging directory is emptied on the next server start.
+    let _ = fs::remove_file(staged);
 }
 
 fn storage_error(path: &Path, error: &io::Error) -> FileUploadStoreError {

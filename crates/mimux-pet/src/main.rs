@@ -42,8 +42,6 @@ mod settings;
 mod sprites;
 #[cfg(target_os = "linux")]
 mod stage;
-#[cfg(target_os = "linux")]
-mod state_file;
 
 #[cfg(target_os = "linux")]
 use clap::{Args, Parser, Subcommand};

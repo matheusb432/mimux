@@ -6,8 +6,8 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_enco
 use thiserror::Error;
 
 use super::{
-    AGENT_QUESTIONS_MAX, AgentActivity, AgentActivityRevision, AgentConversationId, AgentHarness,
-    AgentPending, AgentQuestion, AgentQuestions, AgentRegistry, AgentReportOutcome, AgentTime,
+    AGENT_QUESTIONS_MAX, AgentActivity, AgentActivityRevision, AgentHarness, AgentPending,
+    AgentQuestion, AgentQuestions, AgentRegistry, AgentReportOutcome, AgentThreadKey, AgentTime,
     AgentTurnEnding,
 };
 use crate::terminal_activity::TerminalPaneId;
@@ -311,19 +311,19 @@ impl AgentRegistry {
     /// names and the answer fits it.
     pub fn answer_input(
         &self,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     ) -> Result<AgentInputTarget, AgentAnswerError> {
         let record = self
             .agents
-            .get(conversation)
+            .get(thread)
             .ok_or(AgentAnswerError::UnknownAgent)?;
         if record.revision() != revision {
             return Err(AgentAnswerError::Stale);
         }
         // The keys below answer Claude Code's dialogs, not Codex's.
-        if record.harness() == AgentHarness::Codex {
+        if thread.harness == AgentHarness::Codex {
             return Err(AgentAnswerError::Mismatched);
         }
         let input = match (&record.activity, answer) {
@@ -365,14 +365,26 @@ impl AgentRegistry {
     /// before a background subagent asked returns to how its turn ended.
     pub fn record_answer(
         &mut self,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+        answer: &AgentAnswer,
+        at: AgentTime,
+    ) -> AgentReportOutcome {
+        self.tracking(thread, |registry| {
+            registry.record_tracked_answer(thread, revision, answer, at)
+        })
+    }
+
+    fn record_tracked_answer(
+        &mut self,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
         at: AgentTime,
     ) -> AgentReportOutcome {
         let Some(record) = self
             .agents
-            .get_mut(conversation)
+            .get_mut(thread)
             .filter(|record| record.revision() == revision)
         else {
             return AgentReportOutcome::Ignored;
@@ -406,12 +418,19 @@ impl AgentRegistry {
 mod tests {
     use super::*;
     use crate::agents::{
-        AgentEvent, AgentFailure, AgentQuestion, AgentQuestions, AgentReport, AgentStep,
-        AgentTaskIds, AgentText, AgentToolName,
+        AgentConversationId, AgentEvent, AgentFailure, AgentQuestion, AgentQuestions, AgentReport,
+        AgentStep, AgentTaskIds, AgentText, AgentToolName,
     };
 
-    fn conversation() -> AgentConversationId {
-        AgentConversationId::try_new("main".to_owned()).unwrap()
+    fn thread_in(harness: AgentHarness) -> AgentThreadKey {
+        AgentThreadKey {
+            harness,
+            conversation: AgentConversationId::try_new("main".to_owned()).unwrap(),
+        }
+    }
+
+    fn thread() -> AgentThreadKey {
+        thread_in(AgentHarness::ClaudeCode)
     }
 
     fn text(raw: &str) -> AgentText {
@@ -426,12 +445,12 @@ mod tests {
         let mut registry = AgentRegistry::default();
         for (at, event) in (1..).zip(events) {
             registry.apply(AgentReport {
-                conversation: conversation(),
+                thread: thread_in(harness),
                 pane: TerminalPaneId::new(7),
                 observed_at: AgentTime::from_unix_micros(at),
                 tasks: AgentTaskIds::default(),
-                harness,
                 claude_home: None,
+                working_directory: None,
                 event,
             });
         }
@@ -454,7 +473,7 @@ mod tests {
         assert_eq!(
             registry
                 .answer_input(
-                    &conversation(),
+                    &thread_in(AgentHarness::Codex),
                     revision(&registry),
                     &AgentAnswer::AllowOnce
                 )
@@ -464,7 +483,8 @@ mod tests {
     }
 
     fn revision(registry: &AgentRegistry) -> AgentActivityRevision {
-        registry.agents[&conversation()].revision()
+        let mut records = registry.agents.values();
+        records.next().unwrap().revision()
     }
 
     fn question(multi_select: bool, count: usize) -> AgentEvent {
@@ -493,7 +513,7 @@ mod tests {
         let current = revision(&registry);
         let input = |answer| {
             registry
-                .answer_input(&conversation(), current, &answer)
+                .answer_input(&thread(), current, &answer)
                 .map(|target| target.input)
         };
         assert_eq!(input(AgentAnswer::AllowOnce), Ok(AgentInput::Digit(1)));
@@ -501,7 +521,7 @@ mod tests {
         assert_eq!(input(AgentAnswer::Retry), Err(AgentAnswerError::Mismatched));
         assert_eq!(
             registry.answer_input(
-                &conversation(),
+                &thread(),
                 AgentActivityRevision::new(current.get() - 1),
                 &AgentAnswer::AllowOnce
             ),
@@ -509,7 +529,7 @@ mod tests {
         );
         assert_eq!(
             registry.record_answer(
-                &conversation(),
+                &thread(),
                 AgentActivityRevision::new(current.get() + 1),
                 &AgentAnswer::Deny,
                 AgentTime::from_unix_micros(9)
@@ -518,7 +538,7 @@ mod tests {
         );
         assert_eq!(
             registry.record_answer(
-                &conversation(),
+                &thread(),
                 current,
                 &AgentAnswer::Deny,
                 AgentTime::from_unix_micros(9)
@@ -526,7 +546,7 @@ mod tests {
             AgentReportOutcome::Changed
         );
         assert_eq!(
-            registry.agents[&conversation()].activity,
+            registry.agents[&thread()].activity,
             AgentActivity::Done(Some(AgentTurnEnding::Aborted))
         );
     }
@@ -536,11 +556,7 @@ mod tests {
         let single = registry_after(vec![AgentEvent::PromptSubmitted, question(false, 1)]);
         let answer = |registry: &AgentRegistry, index| {
             registry
-                .answer_input(
-                    &conversation(),
-                    revision(registry),
-                    &AgentAnswer::Option(index),
-                )
+                .answer_input(&thread(), revision(registry), &AgentAnswer::Option(index))
                 .map(|target| target.input)
         };
         assert_eq!(answer(&single, 1), Ok(AgentInput::Digit(2)));
@@ -562,11 +578,12 @@ mod tests {
         ]);
         assert_eq!(
             registry
-                .answer_input(&conversation(), revision(&registry), &AgentAnswer::Retry)
+                .answer_input(&thread(), revision(&registry), &AgentAnswer::Retry)
                 .map(|target| target.input),
             Ok(AgentInput::Line("continue"))
         );
-        let unknown = AgentConversationId::try_new("other".to_owned()).unwrap();
+        // The same conversation in another harness is another thread.
+        let unknown = thread_in(AgentHarness::Codex);
         assert_eq!(
             registry.answer_input(&unknown, revision(&registry), &AgentAnswer::Retry),
             Err(AgentAnswerError::UnknownAgent)
@@ -620,7 +637,7 @@ mod tests {
         answer: &AgentAnswer,
     ) -> Result<AgentInput, AgentAnswerError> {
         registry
-            .answer_input(&conversation(), revision(registry), answer)
+            .answer_input(&thread(), revision(registry), answer)
             .map(|target| target.input)
     }
 

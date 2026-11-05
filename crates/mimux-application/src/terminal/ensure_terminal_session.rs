@@ -82,6 +82,7 @@ pub async fn execute(
             }
         }
         return Ok(Some(RemoteHostSessions {
+            connection: mimux_models::RemoteHostConnection::default(),
             host: host.clone(),
             listing: RemoteHostListing::Running(sessions),
         }));

@@ -11,10 +11,9 @@ publish.workspace = true
 # should not need Zig or the Ghostty source.
 [target.'cfg(target_os = "linux")'.dependencies]
 bitflags = { workspace = true }
-# Patched to the vendored upstream master, which still declares 0.2.1; see
-# vendor/libghostty-vt/MIMUX-PATCH.md. Without `kitty-graphics` its allocator helpers are dead
-# code and warn on every build.
-libghostty-vt = { version = "=0.2.1", default-features = false, features = ["kitty-graphics", "png"] }
+# The vendored upstream master; see vendor/libghostty-vt/MIMUX-PATCH.md. Without `kitty-graphics`
+# its allocator helpers are dead code and warn on every build.
+libghostty-vt = { version = "=0.2.1", path = "../../vendor/libghostty-vt", default-features = false, features = ["kitty-graphics", "png"] }
 thiserror = { workspace = true }
 
 [lints]

@@ -2,11 +2,6 @@ mod quick_read_field;
 mod upload_directory_field;
 
 use leptos::{html, prelude::*};
-use leptos_forms_rs::{
-    FieldMetadata, Form, FormHandle, ValidationErrors,
-    core::types::{FieldType, FieldValue},
-    use_field_error, use_form,
-};
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, list_files_error_message, use_i18n};
@@ -16,11 +11,11 @@ use mimux_models::{
     project::upload_directory::ProjectUploadDirectory,
 };
 use mimux_ui_contracts::test_ids;
-use serde::{Deserialize, Serialize};
 use upload_directory_field::UploadDirectoryField;
 
 use crate::{
     shared::{
+        field_errors::FieldErrors,
         grpc::report_request_error,
         ui::{
             button::ButtonType,
@@ -65,12 +60,18 @@ pub(super) const ADVANCED_TOUR_ANCHOR: GuidedTourAnchor =
 pub(super) const CREATE_TOUR_ANCHOR: GuidedTourAnchor =
     GuidedTourAnchor::new("project-form-create");
 
-const INVALID_PROJECT_ID: &str = "invalid_project_id";
-const INVALID_DISPLAY_NAME: &str = "invalid_display_name";
-const INVALID_DIRECTORY: &str = "invalid_directory";
-const INVALID_MUX_SESSION_NAME: &str = "invalid_mux_session_name";
+/// Each field has one failure: its value does not parse into the field's model type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProjectFormField {
+    ProjectId,
+    DisplayName,
+    Directory,
+    MuxSessionName,
+}
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+type ProjectFormErrors = FieldErrors<ProjectFormField, ()>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
 struct ProjectFormValues {
     project_id: String,
     display_name: String,
@@ -163,30 +164,26 @@ impl ProjectFormValues {
         file_ignore_mode: ProjectFileIgnoreMode,
         upload_directory: ProjectUploadDirectory,
         push_notifications: ProjectPushNotifications,
-    ) -> Result<ValidatedProjectForm, ValidationErrors> {
-        let mut errors = ValidationErrors::new();
+    ) -> Result<ValidatedProjectForm, ProjectFormErrors> {
+        let mut errors = FieldErrors::new();
         let project_id = validate_field(
             &mut errors,
-            PROJECT_ID_FIELD,
-            INVALID_PROJECT_ID,
+            ProjectFormField::ProjectId,
             ProjectId::try_new(self.project_id.clone()),
         );
         let display_name = validate_field(
             &mut errors,
-            DISPLAY_NAME_FIELD,
-            INVALID_DISPLAY_NAME,
+            ProjectFormField::DisplayName,
             ProjectName::try_new(self.display_name.clone()),
         );
         let directory = validate_field(
             &mut errors,
-            DIRECTORY_FIELD,
-            INVALID_DIRECTORY,
+            ProjectFormField::Directory,
             ProjectPath::try_new(self.directory.clone().into()),
         );
         let mux_session_name = validate_field(
             &mut errors,
-            MUX_SESSION_NAME_FIELD,
-            INVALID_MUX_SESSION_NAME,
+            ProjectFormField::MuxSessionName,
             ProjectMuxSessionName::try_new(self.mux_session_name.clone()),
         );
         match (project_id, display_name, directory, mux_session_name) {
@@ -213,38 +210,21 @@ impl ProjectFormValues {
 }
 
 fn validate_field<T, Error>(
-    errors: &mut ValidationErrors,
-    field_name: &str,
-    error_code: &str,
+    errors: &mut ProjectFormErrors,
+    field: ProjectFormField,
     result: Result<T, Error>,
 ) -> Option<T> {
     if let Ok(value) = result {
         Some(value)
     } else {
-        errors.add_field_error(field_name, error_code.to_owned());
+        errors.add(field, ());
         None
     }
 }
 
-impl Form for ProjectFormValues {
-    fn field_metadata() -> Vec<FieldMetadata> {
-        [
-            (PROJECT_ID_FIELD, true),
-            (DISPLAY_NAME_FIELD, true),
-            (DIRECTORY_FIELD, true),
-            (MUX_SESSION_NAME_FIELD, true),
-        ]
-        .into_iter()
-        .map(|(name, is_required)| FieldMetadata {
-            name: name.to_owned(),
-            field_type: FieldType::Text,
-            is_required,
-            ..FieldMetadata::default()
-        })
-        .collect()
-    }
-
-    fn validate(&self) -> Result<(), ValidationErrors> {
+impl ProjectFormValues {
+    /// Field errors without the settings edited outside these text fields, which cannot fail here.
+    fn validation_errors(&self) -> ProjectFormErrors {
         self.validated(
             mimux_models::ProjectQuickReadMode::default(),
             ViewableFileExtensions::default(),
@@ -252,34 +232,8 @@ impl Form for ProjectFormValues {
             ProjectUploadDirectory::default(),
             ProjectPushNotifications::default(),
         )
-        .map(|_| ())
-    }
-
-    fn default_values() -> Self {
-        Self::default()
-    }
-
-    fn get_field_value(&self, field_name: &str) -> FieldValue {
-        match field_name {
-            PROJECT_ID_FIELD => self.project_id.clone().into(),
-            DISPLAY_NAME_FIELD => self.display_name.clone().into(),
-            DIRECTORY_FIELD => self.directory.clone().into(),
-            MUX_SESSION_NAME_FIELD => self.mux_session_name.clone().into(),
-            _ => FieldValue::Null,
-        }
-    }
-
-    fn set_field_value(&mut self, field_name: &str, value: FieldValue) {
-        let FieldValue::String(value) = value else {
-            return;
-        };
-        match field_name {
-            PROJECT_ID_FIELD => self.project_id = value,
-            DISPLAY_NAME_FIELD => self.display_name = value,
-            DIRECTORY_FIELD => self.directory = value,
-            MUX_SESSION_NAME_FIELD => self.mux_session_name = value,
-            _ => {}
-        }
+        .err()
+        .unwrap_or_default()
     }
 }
 
@@ -362,7 +316,6 @@ pub(super) fn ProjectForm(
         ProjectFormValues::from_project(&project)
     });
     let saved_values = StoredValue::new(initial_values.clone());
-    let (form, _, _) = use_form(initial_values.clone());
     let project_id = RwSignal::new(initial_values.project_id);
     let display_name = RwSignal::new(initial_values.display_name);
     let directory = RwSignal::new(initial_values.directory);
@@ -371,54 +324,55 @@ pub(super) fn ProjectForm(
     let mux_session_name = RwSignal::new(initial_values.mux_session_name);
     let submission_attempted = RwSignal::new(false);
     let locale = Signal::derive(move || i18n.get_locale());
+    let values = Memo::new(move |_| ProjectFormValues {
+        project_id: project_id.get(),
+        display_name: display_name.get(),
+        directory: directory.get(),
+        mux_session_name: mux_session_name.get(),
+    });
+    let errors = Memo::new(move |_| values.with(ProjectFormValues::validation_errors));
 
     let project_id_error = visible_field_error(
         submission_attempted,
-        use_field_error(&form, PROJECT_ID_FIELD),
+        errors,
+        ProjectFormField::ProjectId,
         locale,
     );
     let display_name_error = visible_field_error(
         submission_attempted,
-        use_field_error(&form, DISPLAY_NAME_FIELD),
+        errors,
+        ProjectFormField::DisplayName,
         locale,
     );
     let directory_error = visible_field_error(
         submission_attempted,
-        use_field_error(&form, DIRECTORY_FIELD),
+        errors,
+        ProjectFormField::Directory,
         locale,
     );
     let mux_session_name_error = visible_field_error(
         submission_attempted,
-        use_field_error(&form, MUX_SESSION_NAME_FIELD),
+        errors,
+        ProjectFormField::MuxSessionName,
         locale,
     );
-    let project_id_form = form.clone();
-    let display_name_form = form.clone();
-    let mux_session_name_form = form.clone();
-    let submit_form = form.clone();
     let submit = Callback::new(move |()| {
         if pending.get_untracked() {
             return;
         }
         submission_attempted.set(true);
-        let Ok(values) = submit_form.submit() else {
-            return;
-        };
         let Ok(upload_directory) = upload_directory.get_untracked() else {
-            submit_form.mark_not_submitting();
             return;
         };
-        let Ok(mut validated) = values.validated(
+        let Ok(mut validated) = values.get_untracked().validated(
             quick_read_mode.get_untracked(),
             viewable_extensions.get_untracked(),
             file_ignore_mode.get_untracked(),
             upload_directory,
             initial_push_notifications.with_enabled(push_notifications_enabled.get_untracked()),
         ) else {
-            submit_form.mark_not_submitting();
             return;
         };
-        submit_form.mark_not_submitting();
         validated.metadata.terminal_layout = terminal_layout.get_untracked();
         mode.with_value(|mode| match mode {
             ProjectFormMode::Create { on_submit } => on_submit.run(validated),
@@ -455,7 +409,6 @@ pub(super) fn ProjectForm(
         }
     });
     let fields_disabled = pending;
-    let directory_form_for_picker = form.clone();
     let select_directory = Callback::new(move |path: String| {
         let values = ProjectFormValues {
             project_id: project_id.get_untracked(),
@@ -464,19 +417,10 @@ pub(super) fn ProjectForm(
             mux_session_name: mux_session_name.get_untracked(),
         }
         .with_directory(path, creating);
-        for (field, signal, value) in [
-            (DIRECTORY_FIELD, directory, values.directory),
-            (PROJECT_ID_FIELD, project_id, values.project_id),
-            (DISPLAY_NAME_FIELD, display_name, values.display_name),
-            (
-                MUX_SESSION_NAME_FIELD,
-                mux_session_name,
-                values.mux_session_name,
-            ),
-        ] {
-            signal.set(value.clone());
-            set_form_field(&directory_form_for_picker, field, value);
-        }
+        directory.set(values.directory);
+        project_id.set(values.project_id);
+        display_name.set(values.display_name);
+        mux_session_name.set(values.mux_session_name);
     });
 
     Effect::new(move |_| {
@@ -587,9 +531,6 @@ pub(super) fn ProjectForm(
                     error=display_name_error
                     disabled=fields_disabled
                     required=true
-                    on_input=Callback::new(move |value| {
-                        set_form_field(&display_name_form, DISPLAY_NAME_FIELD, value);
-                    })
                 />
                 <quick_read_field::QuickReadField
                     mode=quick_read_mode
@@ -615,15 +556,8 @@ pub(super) fn ProjectForm(
                             required=true
                             on_input=Callback::new(move |value: String| {
                                 if creating {
-                                    let session = value.trim().to_ascii_lowercase();
-                                    mux_session_name.set(session.clone());
-                                    set_form_field(
-                                        &project_id_form,
-                                        MUX_SESSION_NAME_FIELD,
-                                        session,
-                                    );
+                                    mux_session_name.set(value.trim().to_ascii_lowercase());
                                 }
-                                set_form_field(&project_id_form, PROJECT_ID_FIELD, value);
                             })
                         />
                         <ProjectTextField
@@ -636,13 +570,6 @@ pub(super) fn ProjectForm(
                             error=mux_session_name_error
                             disabled=fields_disabled
                             required=true
-                            on_input=Callback::new(move |value| {
-                                set_form_field(
-                                    &mux_session_name_form,
-                                    MUX_SESSION_NAME_FIELD,
-                                    value,
-                                );
-                            })
                         />
                         <UploadDirectoryField
                             initial=initial_upload_directory.get_value()
@@ -727,11 +654,13 @@ fn ProjectTextField(
     error: Signal<Option<String>>,
     disabled: Signal<bool>,
     #[prop(optional)] required: bool,
-    on_input: Callback<String>,
+    #[prop(optional)] on_input: Option<Callback<String>>,
 ) -> impl IntoView {
     let update_value = Callback::new(move |next_value: String| {
         value.set(next_value.clone());
-        on_input.run(next_value);
+        if let Some(on_input) = on_input {
+            on_input.run(next_value);
+        }
     });
 
     view! {
@@ -760,35 +689,28 @@ fn ProjectTextField(
     }
 }
 
-fn set_form_field(form: &FormHandle<ProjectFormValues>, field_name: &str, value: String) {
-    form.set_field_value(field_name, value.into());
-    let _ = form.validate();
-}
-
 fn visible_field_error(
     submission_attempted: RwSignal<bool>,
-    field_errors: Memo<Vec<String>>,
+    errors: Memo<ProjectFormErrors>,
+    field: ProjectFormField,
     locale: Signal<Locale>,
 ) -> Signal<Option<String>> {
     Signal::derive(move || {
-        if !submission_attempted.get() {
+        if !submission_attempted.get() || !errors.with(|errors| errors.has(field)) {
             return None;
         }
-        field_errors.with(|errors| {
-            errors
-                .first()
-                .map(|error| validation_error_message(locale.get(), error))
-        })
+        Some(validation_error_message(locale.get(), field))
     })
 }
 
-fn validation_error_message(locale: Locale, error: &str) -> String {
-    let message = match error {
-        INVALID_PROJECT_ID => td_string!(locale, project_form.validation.project_id),
-        INVALID_DISPLAY_NAME => td_string!(locale, project_form.validation.display_name),
-        INVALID_DIRECTORY => td_string!(locale, project_form.validation.directory),
-        INVALID_MUX_SESSION_NAME => td_string!(locale, project_form.validation.mux_session_name),
-        _ => td_string!(locale, errors.client.invalid_response),
+fn validation_error_message(locale: Locale, field: ProjectFormField) -> String {
+    let message = match field {
+        ProjectFormField::ProjectId => td_string!(locale, project_form.validation.project_id),
+        ProjectFormField::DisplayName => td_string!(locale, project_form.validation.display_name),
+        ProjectFormField::Directory => td_string!(locale, project_form.validation.directory),
+        ProjectFormField::MuxSessionName => {
+            td_string!(locale, project_form.validation.mux_session_name)
+        }
     };
     message.to_owned()
 }
@@ -901,23 +823,6 @@ mod tests {
     }
 
     #[test]
-    fn form_adapter_reads_and_writes_every_control() {
-        let mut form = ProjectFormValues::default_values();
-        for (field, value) in [
-            (PROJECT_ID_FIELD, " mux "),
-            (DISPLAY_NAME_FIELD, " Mimux "),
-            (DIRECTORY_FIELD, "/srv/mimux"),
-            (MUX_SESSION_NAME_FIELD, "mimux-work"),
-        ] {
-            form.set_field_value(field, value.to_owned().into());
-            assert_eq!(
-                form.get_field_value(field),
-                FieldValue::String(value.to_owned())
-            );
-        }
-    }
-
-    #[test]
     fn validation_uses_domain_newtypes_and_normalizes_values() {
         let form = ProjectFormValues {
             project_id: " mux ".to_owned(),
@@ -965,23 +870,15 @@ mod tests {
 
     #[test]
     fn validation_assigns_each_failure_to_its_field() {
-        let errors = ProjectFormValues::default()
-            .validated(
-                mimux_models::ProjectQuickReadMode::default(),
-                ViewableFileExtensions::default(),
-                ProjectFileIgnoreMode::default(),
-                ProjectUploadDirectory::default(),
-                ProjectPushNotifications::default(),
-            )
-            .unwrap_err();
+        let errors = ProjectFormValues::default().validation_errors();
 
         for field in [
-            PROJECT_ID_FIELD,
-            DISPLAY_NAME_FIELD,
-            DIRECTORY_FIELD,
-            MUX_SESSION_NAME_FIELD,
+            ProjectFormField::ProjectId,
+            ProjectFormField::DisplayName,
+            ProjectFormField::Directory,
+            ProjectFormField::MuxSessionName,
         ] {
-            assert!(errors.has_field_error(field), "missing error for {field}");
+            assert!(errors.has(field), "missing error for {field:?}");
         }
     }
 }

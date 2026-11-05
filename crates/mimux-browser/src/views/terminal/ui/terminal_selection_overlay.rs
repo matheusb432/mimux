@@ -10,6 +10,7 @@ use super::{
     super::terminal_model::terminal_selection::{
         TerminalSelectionHandle, TerminalSelectionMarks, selection_toolbar_top_px,
     },
+    terminal_path_selection::TerminalPathSelection,
     terminal_selection_interaction::TerminalSelectionInteraction,
 };
 use crate::shared::ui::{
@@ -84,6 +85,8 @@ fn TerminalSelectionToolbar(
     let selection_interaction = expect_context::<TerminalSelectionInteraction>();
     let pending_interaction = selection_interaction.clone();
     let copy_interaction = selection_interaction.clone();
+    let path_selection = expect_context::<TerminalPathSelection>();
+    let openable_path = path_selection.clone();
     let toolbar = NodeRef::<html::Div>::new();
     let UseElementSizeReturn {
         height: toolbar_height_px,
@@ -115,6 +118,9 @@ fn TerminalSelectionToolbar(
                     <LucideIcon icon=icondata::LuCopy size=17 />
                     {move || t_string!(i18n, common.copy)}
                 </Button>
+                <Show when=move || openable_path.is_openable()>
+                    <TerminalSelectionOpenButton path_selection=path_selection.clone() />
+                </Show>
                 <Button
                     test_id=test_ids::TERMINAL_CANCEL_SELECTION.value()
                     size=ButtonSize::Compact
@@ -127,5 +133,21 @@ fn TerminalSelectionToolbar(
                 </Button>
             </FloatingToolbar>
         </div>
+    }
+}
+
+#[component]
+fn TerminalSelectionOpenButton(path_selection: TerminalPathSelection) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <Button
+            size=ButtonSize::Compact
+            variant=ButtonVariant::Secondary
+            aria_label=t_string!(i18n, terminal_paths.open_path)
+            on_click=Callback::new(move |()| path_selection.open())
+        >
+            <LucideIcon icon=icondata::LuExternalLink size=17 />
+            {move || t_string!(i18n, terminal_paths.open)}
+        </Button>
     }
 }

@@ -95,13 +95,14 @@ The widget's size, visibility, and free position survive restarts.
 Hiding Clawd keeps the usage widget visible.
 
 Each tracked account has a choice in **Usage widget**, including when only one is tracked.
-These choices also control the native terminal’s Agents usage line and popover; an open sidebar picks up changes on its next periodic refresh:
+The Usage section of [mimux-gui's settings picker](gui.md#settings-picker) offers the same choices and saves them whether or not Clawd runs; a running Clawd takes them up within about a second.
+These choices also control the native terminal’s Agents usage line and popover, which an open sidebar redraws as soon as either saves them:
 
 - **Show** keeps its row visible, with a compact `—` after its usage expires.
 - **Hide** removes its row.
 - **Only when current** shows its row only while the server has a current usage sample.
 
-These choices survive restarts. You can hide every account; while no account is eligible, the widget disappears and returns when one becomes eligible. Its **On screen** switch keeps your requested visibility, and Clawd's menu, tray, and settings remain available to restore it.
+These choices survive restarts, and an account missing from the server's usage keeps its choice for when it returns. You can hide every account; while no account is eligible, the widget disappears and returns when one becomes eligible. Its **On screen** switch keeps your requested visibility, and Clawd's menu, tray, and settings remain available to restore it.
 The preview follows the same account choices. A widget that shows one of several accounts still names it.
 
 ## Size
@@ -124,7 +125,7 @@ It stays while the pointer is over Clawd or the card, and closes about 0.3 secon
 Dragging Clawd or opening his menu closes the card, and it opens again only after the pointer has left him.
 
 Click Clawd without dragging him to open the session waiting on you, or, while several wait, to open the card at once.
-While none waits, a click opens the sessions dashboard for a session done or a cooling cache, as [Session activity](#session-activity) describes.
+While none waits, a click opens the only session done in mimux-gui, even while a cache cools, and clears its badge; with several sessions done or only a cooling cache, it opens the sessions dashboard, as [Session activity](#session-activity) describes.
 
 Each session in the sessions dashboard ends in a key with an arrow leaving a box, which opens that session in mimux-gui and closes the dashboard.
 The dashboard asks Clawd to open it, stamped with the time of the click, and he opens it as his card does; while no Clawd runs, the dashboard says so.
@@ -166,7 +167,7 @@ A server too old to stream Claude usage reads as **Mimux's server is older than 
 The strip goes, and what it faded comes back, as soon as the server answers.
 
 When an idle session's hour-long prompt cache holding more than 120k tokens of context is about to go cold, Clawd holds up an hourglass and points at it; while other sessions work he wears it over his act.
-A question outranks the warning; click him while he warns to open the sessions dashboard, where the cooling sessions sit under the same hourglass.
+A question outranks the warning; click him while he warns to open the sessions dashboard, where the cooling sessions sit under the same hourglass, or, while one session is done, to open that session first and the dashboard on the next click.
 Claude Code's status line reports when each session's cache goes cold, so a closed session never warns.
 
 While a session thinks, three dots over Clawd's head fill and empty.
@@ -176,7 +177,8 @@ When a session finishes a turn while Clawd watches, a mint badge off his top rig
 A turn you abort adds nothing, and a session whose subagents or background agents still work counts only once the last of them stops.
 A session leaves the count once it takes another prompt, starts another turn, or closes.
 The badge counts to nine, then shows a plus.
-While no session asks, click Clawd to open the sessions dashboard; opening the dashboard from anywhere marks the counted sessions **done** there and clears the badge.
+While no session asks, click Clawd to open the counted session in mimux-gui, which clears the badge once its launch starts; agents counted in one Mimux session are one session to open.
+With several sessions counted, the click opens the sessions dashboard instead; opening the dashboard from anywhere marks the counted sessions **done** there and clears the badge.
 
 ## Sessions dashboard
 
@@ -217,7 +219,7 @@ Usage the server holds for too long without a new sample reads as `—`.
 | `$XDG_STATE_HOME/mimux-pet` (`~/.local/state/mimux-pet`) | Clawd's size, monitor, position, and walking bounds, the widget's placement, and account display choices |
 | `$XDG_RUNTIME_DIR/clawd-stage` | The single-instance lock, control socket, published settings, the answer panels' locks, and `desk.log` |
 
-On its first start, when `$XDG_STATE_HOME/mimux-pet` does not exist yet, Clawd copies what the earlier `clawd-stage` binary saved in `$XDG_STATE_HOME/clawd-stage`, which stays in place.
+On its first start, when `$XDG_STATE_HOME/mimux-pet` does not exist yet, Clawd copies what the earlier `clawd-stage` binary saved in `$XDG_STATE_HOME/clawd-stage`, which stays in place; the settings picker makes the same copy before it first saves an account choice.
 The runtime directory keeps the earlier name, so the earlier binary and `mimux-pet` share one lock and never run at once.
 Clawd does not start without `XDG_RUNTIME_DIR`, since a shared temporary directory could hold another user's files under that name.
 Diagnostics go to `desk.log`; a launch keeps the previous pet's log as `desk.log.1`.

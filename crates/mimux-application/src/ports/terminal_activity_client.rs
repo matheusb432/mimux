@@ -13,6 +13,9 @@ pub enum TerminalOutputEvent {
     Notification(TerminalNotification),
     /// A pane set its title; the next inspection reads it.
     TitleSet,
+    /// The session's host raised attention it counted itself, for an observer that follows the
+    /// host's own Mimux.
+    HostAttention,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,6 +47,43 @@ pub trait TerminalOutputObserver: Send + 'static {
         &mut self,
     ) -> impl Future<Output = Result<TerminalOutputEvent, TerminalActivityInspectionError>> + Send;
     fn shutdown(self) -> impl Future<Output = ()> + Send;
+
+    /// Whether the session's host already counts every reason for attention, such as long
+    /// commands and agents, so this machine adds none of its own.
+    fn host_counts_attention(&self) -> bool {
+        false
+    }
+}
+
+/// Another host's own Mimux, which streams its sessions' activity to this machine.
+pub trait HostActivityClient: Send + Sync + 'static {
+    type Watch: HostActivityWatch;
+
+    /// Starts the host's activity stream, which answers once it reads a subscription.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the stream cannot start on this machine.
+    fn watch_activity(&self) -> anyhow::Result<Self::Watch>;
+}
+
+/// One activity stream from another host's Mimux, carrying length-prefixed activity frames.
+pub trait HostActivityWatch: Send + 'static {
+    /// Sends an encoded activity client frame.
+    fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// The next encoded server frame, which may be compressed.
+    fn next_frame(
+        &mut self,
+    ) -> impl Future<Output = Result<Vec<u8>, HostActivityWatchError>> + Send;
+}
+
+#[derive(Debug, Error)]
+pub enum HostActivityWatchError {
+    /// The host's Mimux predates activity streams, or the host has none.
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("{0:#}")]
+    Ended(anyhow::Error),
 }
 
 #[derive(Debug, Error)]

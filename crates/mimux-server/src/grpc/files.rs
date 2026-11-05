@@ -1,3 +1,7 @@
+mod upload_sessions;
+
+use std::num::NonZeroU32;
+
 use mimux_application::{
     files::{
         self,
@@ -9,7 +13,7 @@ use mimux_application::{
             self, AbsoluteDirectoryPath, DirectoryEntry, DirectoryListing, DirectoryPage,
             DirectoryTarget, ListDirectory, ListDirectoryError,
         },
-        read_file::{self, ReadFile},
+        read_file::{self, FilePreviewBounds, FileRead, FileReadContent, ReadFile},
         search_files::{self, SearchFiles, SearchFilesError, SearchFilesScope},
         upload_file::{self, UploadFile},
         upload_project_file::{self, UploadProjectFile, UploadProjectFileError},
@@ -20,18 +24,22 @@ use mimux_application::{
 use mimux_ast_parser::{SyntaxToken, SyntaxTokenClass};
 use mimux_models::{
     FileSearchQuery, ProjectId, RemoteHost, SessionName, UploadDirectoryPath, UploadFileBytes,
-    UploadFileName, UploadFileNameError, host_path,
+    UploadFileName, UploadFileNameError, files::FileVersion, host_path,
 };
 use mimux_wire::{
     host_forward::HostForwardMethod,
     pb::{
-        self, AllFilesScope, ErrorDetail, ErrorReason, FileEntry, FileEntryKind,
-        GetProfileFileScopeRequest, GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
-        GetUploadFileConstraintsResponse, ListDirectoryRequest, ListDirectoryResponse,
-        ProjectDirectoryScope, ReadFileRequest, ReadFileResponse, SearchFilesIncompleteReason,
-        SearchFilesRequest, SearchFilesResponse, UploadFileRequest, UploadFileResponse,
-        UploadProjectFileRequest, UploadProjectFileResponse, file_service_server::FileService,
-        list_directory_request, profile_file_scope, search_files_request,
+        self, AllFilesScope, AppendUploadChunkRequest, AppendUploadChunkResponse,
+        CommitUploadSessionRequest, CommitUploadSessionResponse, CreateUploadSessionRequest,
+        CreateUploadSessionResponse, DeleteUploadSessionRequest, DeleteUploadSessionResponse,
+        ErrorDetail, ErrorReason, FileEntry, FileEntryKind, GetProfileFileScopeRequest,
+        GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
+        GetUploadFileConstraintsResponse, GetUploadSessionRequest, GetUploadSessionResponse,
+        ListDirectoryRequest, ListDirectoryResponse, ProjectDirectoryScope, ReadFileDataKind,
+        ReadFileRequest, ReadFileResponse, SearchFilesIncompleteReason, SearchFilesRequest,
+        SearchFilesResponse, UploadFileRequest, UploadFileResponse, UploadProjectFileRequest,
+        UploadProjectFileResponse, file_service_server::FileService, list_directory_request,
+        profile_file_scope, search_files_request,
     },
 };
 use tonic::{Code, Request, Response, Status};
@@ -198,24 +206,13 @@ impl FileService for FileApi {
         }
         let file_system = self.state.file_system;
         let admission = self.state.file_operations.clone();
-        let path = mimux_models::files::AbsoluteFilePath::try_new(request.path)
-            .map_err(|error| read_file_status(error.into()))?;
-        let file =
-            admission
-                .run(move || async move {
-                    read_file::execute(ReadFile { path: Some(path) }, &file_system)
-                })
-                .await
-                .map_err(file_operation_status)?
-                .map_err(read_file_status)?;
-        Ok(Response::new(ReadFileResponse {
-            content_type: file.content_type,
-            data: file.bytes,
-            syntax_highlight: file
-                .syntax_tokens
-                .as_deref()
-                .and_then(encode_syntax_highlight),
-        }))
+        let query = decode_read_file(request)?;
+        let read = admission
+            .run(move || async move { read_file::execute(query, &file_system) })
+            .await
+            .map_err(file_operation_status)?
+            .map_err(read_file_status)?;
+        Ok(Response::new(encode_read_file(read)))
     }
 
     async fn search_files(
@@ -267,12 +264,10 @@ impl FileService for FileApi {
             .await
             .map_err(file_operation_status)?
             .map_err(search_files_status)?;
+        let (roots, entries) = encode_search_file_entries(result.entries);
         Ok(Response::new(SearchFilesResponse {
-            entries: result
-                .entries
-                .into_iter()
-                .map(encode_search_file_entry)
-                .collect(),
+            entries,
+            roots,
             incomplete_reasons: result
                 .incomplete_reasons
                 .into_iter()
@@ -359,29 +354,9 @@ impl FileService for FileApi {
         let admission = self.state.file_operations.clone();
         let permit = admission.try_acquire().ok_or_else(busy_status)?;
         let request = request.into_inner();
-        let directory =
-            UploadDirectoryPath::try_new(request.directory_path.into()).map_err(|error| {
-                let path = host_path::to_text(&error.into_path());
-                status(
-                    Code::InvalidArgument,
-                    "upload destination path must be absolute",
-                    ErrorDetail {
-                        path: Some(path),
-                        ..error_detail(ErrorReason::PathMustBeAbsolute)
-                    },
-                )
-            })?;
+        let directory = decode_upload_directory(request.directory_path)?;
         let file_name = UploadFileName::try_new(request.file_name).map_err(file_name_status)?;
-        let file_bytes = UploadFileBytes::try_new(request.data).map_err(|error| {
-            status(
-                Code::ResourceExhausted,
-                "uploaded file is too large",
-                ErrorDetail {
-                    max_size_bytes: Some(error.max_size),
-                    ..error_detail(ErrorReason::FileTooLarge)
-                },
-            )
-        })?;
+        let file_bytes = UploadFileBytes::try_new(request.data).map_err(upload_bytes_status)?;
         let command = UploadFile::new(directory, file_name, file_bytes);
         let file_system = self.state.file_system;
         let uploaded = FileOperationAdmission::run_permitted(permit, move || async move {
@@ -395,6 +370,55 @@ impl FileService for FileApi {
             size_bytes: uploaded.size,
         }))
     }
+
+    async fn create_upload_session(
+        &self,
+        request: Request<CreateUploadSessionRequest>,
+    ) -> Result<Response<CreateUploadSessionResponse>, Status> {
+        upload_sessions::create(&self.state, request).await
+    }
+
+    async fn append_upload_chunk(
+        &self,
+        request: Request<AppendUploadChunkRequest>,
+    ) -> Result<Response<AppendUploadChunkResponse>, Status> {
+        upload_sessions::append(&self.state, request).await
+    }
+
+    async fn get_upload_session(
+        &self,
+        request: Request<GetUploadSessionRequest>,
+    ) -> Result<Response<GetUploadSessionResponse>, Status> {
+        upload_sessions::get(&self.state, request).await
+    }
+
+    async fn commit_upload_session(
+        &self,
+        request: Request<CommitUploadSessionRequest>,
+    ) -> Result<Response<CommitUploadSessionResponse>, Status> {
+        upload_sessions::commit(&self.state, request).await
+    }
+
+    async fn delete_upload_session(
+        &self,
+        request: Request<DeleteUploadSessionRequest>,
+    ) -> Result<Response<DeleteUploadSessionResponse>, Status> {
+        upload_sessions::delete(&self.state, request).await
+    }
+}
+
+fn decode_upload_directory(path: String) -> Result<UploadDirectoryPath, Status> {
+    UploadDirectoryPath::try_new(path.into()).map_err(|error| {
+        let path = host_path::to_text(&error.into_path());
+        status(
+            Code::InvalidArgument,
+            "upload destination path must be absolute",
+            ErrorDetail {
+                path: Some(path),
+                ..error_detail(ErrorReason::PathMustBeAbsolute)
+            },
+        )
+    })
 }
 
 fn decode_absolute_directory_path(path: String) -> Result<AbsoluteDirectoryPath, Status> {
@@ -439,6 +463,54 @@ fn encode_directory_listing(listing: DirectoryListing) -> pb::DirectoryListing {
     }
 }
 
+fn decode_read_file(request: ReadFileRequest) -> Result<ReadFile, Status> {
+    let path = mimux_models::files::AbsoluteFilePath::try_new(request.path)
+        .map_err(|error| read_file_status(error.into()))?;
+    let version_known = request
+        .version_known
+        .map(FileVersion::try_new)
+        .transpose()
+        .map_err(|_| invalid_argument("version_known"))?;
+    Ok(ReadFile {
+        path: Some(path),
+        preview: request.preview.map(|bounds| FilePreviewBounds {
+            text_bytes_max: bounds.text_bytes_max,
+            image_edge_pixels_max: NonZeroU32::new(bounds.image_edge_pixels_max),
+        }),
+        version_known,
+    })
+}
+
+fn encode_read_file(read: FileRead) -> ReadFileResponse {
+    let (data_kind, content_type, contents) = match read.content {
+        FileReadContent::Whole(contents) => (ReadFileDataKind::Whole, None, Some(contents)),
+        FileReadContent::Start(contents) => (ReadFileDataKind::Start, None, Some(contents)),
+        FileReadContent::DownscaledImage(contents) => {
+            (ReadFileDataKind::DownscaledImage, None, Some(contents))
+        }
+        FileReadContent::MetadataOnly { content_type } => {
+            (ReadFileDataKind::MetadataOnly, Some(content_type), None)
+        }
+        FileReadContent::Unchanged => (ReadFileDataKind::Unchanged, None, None),
+    };
+    let mut response = ReadFileResponse {
+        content_type: content_type.unwrap_or_default(),
+        data_kind: i32::from(data_kind),
+        size_bytes: Some(read.size_bytes),
+        version: read.version.map(FileVersion::into_inner),
+        ..ReadFileResponse::default()
+    };
+    if let Some(contents) = contents {
+        response.syntax_highlight = contents
+            .syntax_tokens
+            .as_deref()
+            .and_then(encode_syntax_highlight);
+        response.content_type = contents.content_type;
+        response.data = contents.bytes;
+    }
+    response
+}
+
 fn encode_entry(entry: DirectoryEntry) -> FileEntry {
     FileEntry {
         name: entry.name,
@@ -448,15 +520,31 @@ fn encode_entry(entry: DirectoryEntry) -> FileEntry {
     }
 }
 
-fn encode_search_file_entry(entry: search_files::SearchFileEntry) -> pb::SearchFileEntry {
-    pb::SearchFileEntry {
-        path: host_path::to_text(&entry.path),
-        root_path: host_path::to_text(&entry.root_path),
-        relative_path: entry.relative_path,
-        project_id: entry.project_id.map(ProjectId::into_inner),
-        name: entry.name,
-        kind: encode_entry_kind(entry.kind),
-    }
+/// Sends each root once, since results share a few roots and derive their paths and names.
+fn encode_search_file_entries(
+    entries: Vec<search_files::SearchFileEntry>,
+) -> (Vec<pb::SearchFileRoot>, Vec<pb::SearchFileEntry>) {
+    let mut roots = Vec::<pb::SearchFileRoot>::new();
+    let entries = entries
+        .into_iter()
+        .map(|entry| {
+            let path = host_path::to_text(&entry.root_path);
+            let project_id = entry.project_id.map(ProjectId::into_inner);
+            let root_index = roots
+                .iter()
+                .position(|root| root.path == path && root.project_id == project_id)
+                .unwrap_or_else(|| {
+                    roots.push(pb::SearchFileRoot { path, project_id });
+                    roots.len() - 1
+                });
+            pb::SearchFileEntry {
+                root_index: u32::try_from(root_index).unwrap_or(u32::MAX),
+                relative_path: entry.relative_path,
+                kind: encode_entry_kind(entry.kind),
+            }
+        })
+        .collect();
+    (roots, entries)
 }
 
 fn encode_entry_kind(kind: files::FileEntryKind) -> i32 {

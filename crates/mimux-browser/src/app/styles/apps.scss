@@ -1,0 +1,8 @@
+@use "../../views/apps/app_frame" as app-frame;
+@use "../../views/apps/app_mark" as app-mark;
+
+@layer components {
+  @include app-frame.app-frame-components;
+
+  @include app-mark.app-mark-components;
+}

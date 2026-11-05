@@ -3,14 +3,15 @@
 //! pickers do through the settings bus but without it.
 //!
 //! The editor previews under its own [`PreviewOwner`], so it takes turns with the other window's
-//! editor and settings pickers. Its previews never expire, since the editor lives and ends with the
-//! window: they last until it saves or reverts them, until it is dropped, which reverts a preview
-//! it holds, or until the window closes, which restores the saved choices. The desktop publishes
+//! editor and settings pickers. Its previews last until it saves or reverts them, until it is
+//! dropped, which reverts a preview it holds, or until the window closes, which restores the saved
+//! choices. The desktop publishes
 //! every change of the [`AppearanceState`] to it.
 //!
 //! The editor also sets the tab title mode, the server's setting every client shares, which
 //! applies at once and keeps no draft.
 
+pub(super) mod change_watch;
 pub(super) mod shared;
 
 use mimux_models::{
@@ -53,7 +54,7 @@ pub enum AppearancePreview {
     /// This editor's draft.
     Editor,
     /// Another window's or a settings picker's draft; the editor cannot preview, save, or revert
-    /// until it saves or reverts, its window closes, or a picker's preview expires.
+    /// until it saves or reverts, or its window or picker process ends.
     OtherEditor,
 }
 
@@ -235,6 +236,7 @@ mod tests {
                 opacity_percent: 100,
                 shader_names: Vec::new(),
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing,
             preview_owner,

@@ -1,4 +1,4 @@
-use mimux_client::{MimuxClient, request};
+use mimux_client::{MimuxClient, host_request};
 use mimux_models::{ProjectId, RemoteHost, SessionName};
 use mimux_wire::pb::CreateProjectTerminalSessionsRequest;
 
@@ -13,7 +13,7 @@ pub(in crate::views::terminal) async fn create_project_terminal_sessions(
 ) -> Result<(), RequestError> {
     grpc_client
         .projects()
-        .create_project_terminal_sessions(request(CreateProjectTerminalSessionsRequest {
+        .create_project_terminal_sessions(host_request(CreateProjectTerminalSessionsRequest {
             project_id: project_id.to_string(),
             session_names: session_names.iter().map(ToString::to_string).collect(),
             host: host.map(ToString::to_string),

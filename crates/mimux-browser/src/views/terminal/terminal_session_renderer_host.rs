@@ -172,9 +172,6 @@ fn synchronize_terminal_session_mount(
     let terminal_settings = expect_context::<TerminalSettingsContext>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_session_state = expect_context::<TerminalSessionState>();
-    let bandwidth_preference = expect_context::<
-        crate::views::settings::terminal_bandwidth_preference::TerminalBandwidthPreference,
-    >();
     let toasts = expect_context::<ToastContext>();
     let i18n = use_i18n();
     let mount_error_message =
@@ -199,7 +196,6 @@ fn synchronize_terminal_session_mount(
             client.clone(),
             terminal_sessions_ctx,
             terminal_session_state,
-            bandwidth_preference.mode,
             generation,
             ended_handler,
             missing_handler,

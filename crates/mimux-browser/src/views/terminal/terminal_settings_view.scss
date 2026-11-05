@@ -26,15 +26,7 @@
   }
 }
 
-@mixin terminal-bandwidth-control-composition {
-  .terminal-bandwidth-control {
-    display: flex;
-    width: 100%;
-    min-width: 0;
-    align-items: center;
-    gap: ui.space(3);
-  }
-
+@mixin terminal-settings-controls-composition {
   .terminal-font-size-control {
     display: flex;
     width: 100%;

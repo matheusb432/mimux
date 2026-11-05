@@ -8,3 +8,9 @@ message HostSessionName {
   optional string host = 1;
   string session_name = 2;
 }
+
+// Contact history on the observing server's clock. Absent times mean never observed online.
+message RemoteHostConnection {
+  optional int64 last_seen_unix_millis = 1;
+  optional int64 disconnected_since_unix_millis = 2;
+}

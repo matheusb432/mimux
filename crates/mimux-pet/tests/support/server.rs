@@ -17,7 +17,10 @@ use anyhow::Context as _;
 use mimux_client::MimuxClient;
 use mimux_models::{
     NewProject, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    agents::{AgentConversationId, AgentEvent, AgentReport, AgentTaskIds, AgentTime},
+    agents::{
+        AgentConversationId, AgentEvent, AgentHarness, AgentReport, AgentTaskIds, AgentThreadKey,
+        AgentTime,
+    },
     connections::HostCredentialFile,
     terminal_activity::TerminalPaneId,
 };
@@ -85,6 +88,12 @@ impl MimuxServer {
         for created in [&bin, &tmux_directory, &home] {
             std::fs::create_dir_all(created)?;
         }
+        // The server refuses to start without this machine's name.
+        let configuration = directory.join("mimux").join("config.toml");
+        if !configuration.exists() {
+            std::fs::create_dir_all(directory.join("mimux"))?;
+            std::fs::write(&configuration, "[remote]\nname = \"test-host\"\n")?;
+        }
         let tmux = bin.join("tmux");
         std::fs::write(&tmux, TMUX_STUB)?;
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755))?;
@@ -147,12 +156,15 @@ impl MimuxServer {
         let request = AgentReportRequest {
             tmux_socket_path: self.tmux_socket.clone(),
             report: AgentReport {
-                conversation: AgentConversationId::try_new(format!("{session}-session"))?,
+                thread: AgentThreadKey {
+                    harness: AgentHarness::ClaudeCode,
+                    conversation: AgentConversationId::try_new(format!("{session}-session"))?,
+                },
                 pane: TerminalPaneId::new(pane),
                 observed_at: AgentTime::from_unix_micros(i64::try_from(micros)?),
                 tasks: AgentTaskIds::default(),
-                harness: mimux_models::agents::AgentHarness::ClaudeCode,
                 claude_home: None,
+                working_directory: None,
                 event,
             },
         };

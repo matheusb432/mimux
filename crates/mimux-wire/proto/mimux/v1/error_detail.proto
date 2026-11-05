@@ -95,4 +95,27 @@ enum ErrorReason {
   ERROR_REASON_TAILSCALE_UNAVAILABLE = 56;
   // The session's project disables quick-read, so its terminal offers no paths.
   ERROR_REASON_QUICK_READ_DISABLED = 57;
+  // The resumable upload is unknown: it expired, was abandoned, or the server restarted.
+  ERROR_REASON_UPLOAD_SESSION_NOT_FOUND = 58;
+  // The resumable upload is missing bytes; `size_bytes` carries how many are staged.
+  ERROR_REASON_UPLOAD_SESSION_INCOMPLETE = 59;
+  // The server is staging as many uploads as it allows.
+  ERROR_REASON_UPLOAD_SESSIONS_EXHAUSTED = 60;
+  // The configuration names no local app with the requested ID.
+  ERROR_REASON_APP_NOT_FOUND = 61;
+  // The app's socket does not answer and the app has no start command, or started under a
+  // minute ago.
+  ERROR_REASON_APP_STOPPED = 62;
+  // The app's start command failed, timed out, or left its socket silent.
+  ERROR_REASON_APP_START_FAILED = 63;
+  // Connecting to the app's socket failed for another reason, such as permissions or another
+  // user's process serving it.
+  ERROR_REASON_APP_UNREACHABLE = 64;
+  // The project's path cannot scope an app, because it is not an absolute Unix path without a
+  // `..` segment.
+  ERROR_REASON_APP_PROJECT_PATH_UNUSABLE = 65;
+  // The app has nothing to show at the link, or does not reveal links.
+  ERROR_REASON_APP_LINK_NOT_FOUND = 66;
+  // The app cannot show a window, such as without a display.
+  ERROR_REASON_APP_WINDOW_UNAVAILABLE = 67;
 }

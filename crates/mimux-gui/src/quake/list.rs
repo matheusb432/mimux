@@ -425,14 +425,19 @@ fn running_rows<'a>(context: &'a QuakeContext<'_>) -> impl Iterator<Item = Quake
         })
 }
 
-/// A new session on this machine, then on each configured host; one that does not answer says so.
+/// A new session on this machine, then on each host that currently responds.
 fn new_session_rows(context: &QuakeContext<'_>) -> Vec<QuakeRow> {
     let hosts = context
         .catalog
         .map(|catalog| catalog.remote_hosts.as_slice())
         .unwrap_or_default();
     std::iter::once(None)
-        .chain(hosts.iter().map(|state| Some(&state.host)))
+        .chain(
+            hosts
+                .iter()
+                .filter(|state| matches!(state.listing, RemoteHostListing::Running(_)))
+                .map(|state| Some(&state.host)),
+        )
         .map(|host| {
             let reason = host.and_then(|host| context.offline_reason(host));
             let (detail, action) = match (host, reason) {
@@ -548,10 +553,12 @@ mod tests {
             &[session("atlas"), session("quake"), session("quake-1")],
             vec![
                 RemoteHostSessions {
+                    connection: mimux_models::RemoteHostConnection::default(),
                     host: host("laptop"),
                     listing: RemoteHostListing::Running(vec![session("quake")]),
                 },
                 RemoteHostSessions {
+                    connection: mimux_models::RemoteHostConnection::default(),
                     host: host("rig"),
                     listing: RemoteHostListing::Unreachable {
                         reason: "connection refused".to_owned(),
@@ -679,7 +686,6 @@ mod tests {
                 "quake-1 (here) -> Attach",
                 "New session (here) -> Start",
                 "New session (laptop) -> Start",
-                "New session (rig, offline) -> Offline",
                 "Attach a running session -> Open",
             ]
         );
@@ -741,14 +747,14 @@ mod tests {
             activate(&mut fixture, "Attach a running session", None),
             Some(QuakeListEffect::OpenPicker)
         );
-        let rig = Some(Machine::Remote {
-            host: host("rig"),
-            offline: true,
-        });
-        assert_eq!(activate(&mut fixture, "New session", rig), None);
-        assert_eq!(
-            fixture.view().unwrap().notice.as_deref(),
-            Some("rig is offline: connection refused")
+        fixture.command(QuakeListCommand::Open);
+        assert!(
+            fixture
+                .view()
+                .unwrap()
+                .rows
+                .iter()
+                .all(|row| row.key != QuakeRowKey::New(Some(host("rig"))))
         );
     }
 

@@ -8,6 +8,10 @@ service AgentService {
   rpc ReportAgentEvent(ReportAgentEventRequest) returns (ReportAgentEventResponse);
   rpc AnswerAgent(AnswerAgentRequest) returns (AnswerAgentResponse);
   rpc GetAgentTask(GetAgentTaskRequest) returns (GetAgentTaskResponse);
+  rpc CloseAgentThread(CloseAgentThreadRequest) returns (CloseAgentThreadResponse);
+  rpc ReopenAgentThread(ReopenAgentThreadRequest) returns (ReopenAgentThreadResponse);
+  rpc SyncAgentHosts(SyncAgentHostsRequest) returns (SyncAgentHostsResponse);
+  rpc ListClosedAgentThreads(ListClosedAgentThreadsRequest) returns (ListClosedAgentThreadsResponse);
 }
 
 // One Claude Code hook or status line run in a pane of this machine's default tmux server. The
@@ -26,6 +30,8 @@ message ReportAgentEventRequest {
   // The absolute `CLAUDE_CONFIG_DIR` the agent runs under, absent for the default home.
   optional string claude_home = 6;
   AgentHarness harness = 7;
+  // The hook's absolute `cwd`; absent from the status line and earlier versions.
+  optional string working_directory = 8;
   oneof event {
     AgentSessionStarted session_started = 10;
     AgentPromptSubmitted prompt_submitted = 11;
@@ -61,7 +67,16 @@ enum AgentHarness {
   AGENT_HARNESS_CODEX = 2;
 }
 
-message AgentSessionStarted {}
+// A conversation's identity on every host.
+message AgentThreadKey {
+  AgentHarness harness = 1;
+  string conversation_id = 2;
+}
+
+message AgentSessionStarted {
+  // `/clear` replaced its pane's conversation with this one.
+  bool after_clear = 1;
+}
 
 message AgentPromptSubmitted {}
 
@@ -101,7 +116,10 @@ enum AgentCacheTtl {
   AGENT_CACHE_TTL_ONE_HOUR = 2;
 }
 
-message AgentSessionEnded {}
+message AgentSessionEnded {
+  // `/clear` ended it, which closes its thread.
+  bool cleared = 1;
+}
 
 // A tool call and a one-line summary such as its command, path, or URL.
 message AgentStep {
@@ -112,8 +130,11 @@ message AgentStep {
 message AgentToolStarted {
   AgentStep step = 1;
   optional string tool_use_id = 2;
-  // A subagent made the call, so the main thread's activity does not follow it.
+  // A subagent made the call, so the main thread's activity does not follow it. Set with
+  // `subagent_id`, which earlier versions do not send.
   bool by_subagent = 3;
+  // The `agent_id` of the subagent that made the call.
+  optional string subagent_id = 4;
 }
 
 message AgentQuestion {
@@ -138,7 +159,34 @@ message AgentToolFinished {
   optional string tool_use_id = 1;
   // The owner interrupted the call, which ends the turn.
   bool interrupted = 2;
+  // As in `AgentToolStarted`.
   bool by_subagent = 3;
+  optional string subagent_id = 4;
+}
+
+// What an agent is doing, in `Agent` and `AgentThreadRow`.
+message AgentWorking {}
+
+message AgentDone {
+  // Unspecified until a turn ends after the agent registered, and from earlier versions.
+  AgentTurnEnding ending = 1;
+}
+
+enum AgentTurnEnding {
+  AGENT_TURN_ENDING_UNSPECIFIED = 0;
+  // Claude finished its answer.
+  AGENT_TURN_ENDING_ANSWERED = 1;
+  // The owner interrupted the turn or denied a call, or it stopped without a report.
+  AGENT_TURN_ENDING_ABORTED = 2;
+}
+
+message AgentPending {
+  oneof request {
+    AgentStep permission = 1;
+    AgentQuestions questions = 2;
+    // Claude's message for input it needs.
+    string input = 3;
+  }
 }
 
 // Claude Code's error kind, such as `rate_limit`, and its last message.
@@ -154,6 +202,8 @@ message AnswerAgentRequest {
   // A configured SSH host running the agent, absent for this machine.
   optional string host = 1;
   string conversation_id = 2;
+  // With `conversation_id`, names the agent's thread; earlier versions answer only Claude Code.
+  AgentHarness harness = 8;
   uint64 activity_revision = 3;
   oneof answer {
     AgentPermissionAnswer permission = 4;
@@ -198,4 +248,150 @@ message GetAgentTaskResponse {
   string body = 3;
   // The task file on this machine.
   string path = 4;
+}
+
+// Closes a thread, this machine's or one replicated from another host, with this host's review of
+// its current version; the owner's next activity reopens it. Closing a closed thread changes
+// nothing. NOT_FOUND when no host's row of the thread is known here.
+message CloseAgentThreadRequest {
+  AgentThreadKey thread = 1;
+}
+
+message CloseAgentThreadResponse {}
+
+// Keeps a thread open at its current version, this machine's or another host's, with this host's
+// review: a closed thread reopens, and an idle one no longer counts as closed a week after its last
+// activity until it is active again. Reopening a reopened thread changes nothing. NOT_FOUND as in
+// `CloseAgentThreadRequest`.
+message ReopenAgentThreadRequest {
+  AgentThreadKey thread = 1;
+}
+
+message ReopenAgentThreadResponse {}
+
+// Reconnects to every configured host now, without waiting for a retry, and pulls the rows each
+// committed since the last pull. Returns once the reconnections start.
+message SyncAgentHostsRequest {}
+
+message SyncAgentHostsResponse {}
+
+// Pages the threads that count as closed, this machine's and replicated ones, latest closed first,
+// then by harness and conversation. Threads that close while a client pages do not move later
+// pages. INVALID_ARGUMENT for a page token this server did not issue.
+message ListClosedAgentThreadsRequest {
+  // At most 50; zero asks for 25.
+  uint32 page_size = 1;
+  // The `next_page_token` of the page before, absent for the newest.
+  optional string page_token = 2;
+}
+
+message ListClosedAgentThreadsResponse {
+  repeated AgentThreadListing threads = 1;
+  // Empty after the last page.
+  string next_page_token = 2;
+}
+
+// A thread with its state, as clients list it.
+message AgentThreadListing {
+  AgentThreadRow thread = 1;
+  oneof state {
+    // Working, waiting, or delegating.
+    AgentThreadOpen open = 2;
+    // Done, failed, or ended, and neither closed nor a week idle.
+    AgentThreadAwaitingReview awaiting_review = 3;
+    AgentThreadClosed closed = 4;
+  }
+  // Its owner is another host this machine is not connected to, so it shows the last state
+  // replicated from there.
+  bool stale = 5;
+}
+
+message AgentThreadOpen {}
+
+message AgentThreadAwaitingReview {}
+
+message AgentThreadClosed {
+  // When a review closed it, or a week after its last activity when it settled without one.
+  int64 at_unix_micros = 1;
+}
+
+// A thread's durable state, as its owner stores it: the agent its registry held, without what
+// only a running turn needs, with its owner and lifecycle.
+message AgentThreadRow {
+  AgentThreadKey key = 1;
+  // The host whose registry runs it, by its `[remote] name`.
+  string owner_host = 2;
+  // Counts the thread's takeovers: claims by another host and revivals after it ended.
+  uint64 owner_epoch = 3;
+  uint64 activity_revision = 4;
+  // Absent until a pane inspection named it.
+  optional string session_name = 5;
+  // On the owner's default tmux server.
+  uint32 pane_id = 6;
+  optional string working_directory = 7;
+  // The absolute `CLAUDE_CONFIG_DIR` the agent ran under, absent for the default home.
+  optional string claude_home = 8;
+  optional string title = 9;
+  repeated string task_ids = 10;
+  oneof activity {
+    AgentWorking working = 11;
+    AgentPending waiting = 12;
+    AgentDone done = 13;
+    AgentFailure errored = 14;
+  }
+  // On the owner's clock, in microseconds since the Unix epoch, as every time here.
+  optional int64 turn_started_at_unix_micros = 15;
+  int64 activity_changed_at_unix_micros = 16;
+  int64 reported_at_unix_micros = 17;
+  optional uint32 context_used_percent = 18;
+  optional uint64 context_tokens = 19;
+  // Subagents and background agents still running, in the order they started.
+  repeated string live_subagent_ids = 20;
+  // Stopped ones, oldest first, which a late start never counts as running again.
+  repeated string stopped_subagent_ids = 21;
+  // When the last stopped turn listed the subagents still running.
+  optional int64 subagents_listed_at_unix_micros = 22;
+  int64 first_seen_at_unix_micros = 23;
+  // Absent until the thread ends.
+  AgentThreadEnd end = 24;
+}
+
+message AgentThreadEnd {
+  int64 at_unix_micros = 1;
+  AgentThreadEndReason reason = 2;
+}
+
+enum AgentThreadEndReason {
+  AGENT_THREAD_END_REASON_UNSPECIFIED = 0;
+  // Its `SessionEnd` hook reported, for a reason other than `/clear`.
+  AGENT_THREAD_END_REASON_SESSION_END = 1;
+  // `/clear` replaced it, which closes it.
+  AGENT_THREAD_END_REASON_CLEAR = 2;
+  AGENT_THREAD_END_REASON_PANE_CLOSED = 3;
+  // Its pane's foreground process returned to a shell.
+  AGENT_THREAD_END_REASON_SHELL_RETURNED = 4;
+  // Its agent's process is gone.
+  AGENT_THREAD_END_REASON_PROCESS_GONE = 5;
+  // Another conversation reported from its pane, without `/clear`.
+  AGENT_THREAD_END_REASON_REPLACED = 6;
+}
+
+// A host's decision about a thread; each thread has one at most, whichever host wrote it.
+message AgentThreadReviewRow {
+  AgentThreadKey key = 1;
+  string author_host = 2;
+  // Counts the reviews written of the thread on every host; the higher epoch, then the higher
+  // author, wins a merge.
+  uint64 review_epoch = 3;
+  AgentThreadReviewDecision decision = 4;
+  // The thread's version the decision covers.
+  uint64 owner_epoch = 5;
+  uint64 activity_revision = 6;
+  int64 decided_at_unix_micros = 7;
+}
+
+enum AgentThreadReviewDecision {
+  AGENT_THREAD_REVIEW_DECISION_UNSPECIFIED = 0;
+  AGENT_THREAD_REVIEW_DECISION_CLOSED = 1;
+  AGENT_THREAD_REVIEW_DECISION_REOPENED = 2;
 }

@@ -1,6 +1,6 @@
 use mimux_client::{MimuxClient, request};
 use mimux_models::{HostSession, RemoteHostListing, RemoteHostSessions, SessionName};
-use mimux_wire::pb::{ListTerminalSessionsRequest, RefreshRemoteHostsRequest};
+use mimux_wire::pb::ListTerminalSessionsRequest;
 
 use crate::shared::grpc::RequestError;
 
@@ -12,14 +12,11 @@ pub(in crate::views::terminal) struct TerminalSessionListing {
     pub remote_hosts: Vec<RemoteHostSessions>,
 }
 
-/// Requests fresh remote observations and reads the latest available session snapshot.
+/// Reads the latest available session snapshot. Listing also asks the server to list the
+/// configured hosts again soon, so their changes follow on the remote hosts stream.
 pub(in crate::views::terminal) async fn refresh_terminal_sessions(
     grpc_client: &MimuxClient,
 ) -> Result<TerminalSessionListing, RequestError> {
-    grpc_client
-        .terminal_sessions()
-        .refresh_remote_hosts(request(RefreshRemoteHostsRequest {}))
-        .await?;
     let response = grpc_client
         .terminal_sessions()
         .list_terminal_sessions(request(ListTerminalSessionsRequest {}))

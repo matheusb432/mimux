@@ -9,11 +9,14 @@ use std::{
 
 use mimux_client::streamed_upload::{StreamedUpload, decode_unary_response};
 use mimux_wire::pb::{
-    ErrorDetail, ErrorReason, GetProfileFileScopeRequest, GetProfileFileScopeResponse,
-    GetUploadFileConstraintsRequest, GetUploadFileConstraintsResponse, ListDirectoryRequest,
-    ListDirectoryResponse, ReadFileRequest, ReadFileResponse, SearchFilesRequest,
-    SearchFilesResponse, UploadFileRequest, UploadFileResponse, UploadProjectFileRequest,
-    UploadProjectFileResponse,
+    AppendUploadChunkRequest, AppendUploadChunkResponse, CommitUploadSessionRequest,
+    CommitUploadSessionResponse, CreateUploadSessionRequest, CreateUploadSessionResponse,
+    DeleteUploadSessionRequest, DeleteUploadSessionResponse, ErrorDetail, ErrorReason,
+    GetProfileFileScopeRequest, GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
+    GetUploadFileConstraintsResponse, GetUploadSessionRequest, GetUploadSessionResponse,
+    ListDirectoryRequest, ListDirectoryResponse, ReadFileRequest, ReadFileResponse,
+    SearchFilesRequest, SearchFilesResponse, UploadFileRequest, UploadFileResponse,
+    UploadProjectFileRequest, UploadProjectFileResponse,
     file_service_server::{FileService, FileServiceServer},
 };
 use prost::Message;
@@ -25,6 +28,7 @@ const TAKEN_FILE_NAME: &str = "taken.ogg";
 struct RecordingFiles {
     uploads: Arc<Mutex<Vec<UploadFileRequest>>>,
     project_uploads: Arc<Mutex<Vec<UploadProjectFileRequest>>>,
+    chunks: Arc<Mutex<Vec<AppendUploadChunkRequest>>>,
 }
 
 #[tonic::async_trait]
@@ -98,6 +102,46 @@ impl FileService for RecordingFiles {
         self.uploads.lock().unwrap().push(request);
         Ok(Response::new(response))
     }
+
+    async fn create_upload_session(
+        &self,
+        _: Request<CreateUploadSessionRequest>,
+    ) -> Result<Response<CreateUploadSessionResponse>, Status> {
+        Err(Status::unimplemented("not under test"))
+    }
+
+    async fn append_upload_chunk(
+        &self,
+        request: Request<AppendUploadChunkRequest>,
+    ) -> Result<Response<AppendUploadChunkResponse>, Status> {
+        let request = request.into_inner();
+        let staged_size_bytes = request.offset_bytes + u64::try_from(request.data.len()).unwrap();
+        self.chunks.lock().unwrap().push(request);
+        Ok(Response::new(AppendUploadChunkResponse {
+            staged_size_bytes,
+        }))
+    }
+
+    async fn get_upload_session(
+        &self,
+        _: Request<GetUploadSessionRequest>,
+    ) -> Result<Response<GetUploadSessionResponse>, Status> {
+        Err(Status::unimplemented("not under test"))
+    }
+
+    async fn commit_upload_session(
+        &self,
+        _: Request<CommitUploadSessionRequest>,
+    ) -> Result<Response<CommitUploadSessionResponse>, Status> {
+        Err(Status::unimplemented("not under test"))
+    }
+
+    async fn delete_upload_session(
+        &self,
+        _: Request<DeleteUploadSessionRequest>,
+    ) -> Result<Response<DeleteUploadSessionResponse>, Status> {
+        Err(Status::unimplemented("not under test"))
+    }
 }
 
 async fn serve(files: RecordingFiles) -> u16 {
@@ -156,8 +200,11 @@ async fn streamed_uploads_round_trip_through_tonic_web() {
     )
     .unwrap();
 
+    let chunk = StreamedUpload::append_upload_chunk("ab".repeat(16), 7, size_bytes).unwrap();
+
     let uploaded = send(port, &upload, &data).await.unwrap();
     let project_uploaded = send(port, &project_upload, &data).await.unwrap();
+    let appended = send(port, &chunk, &data).await.unwrap();
 
     assert_eq!(
         uploaded,
@@ -167,6 +214,15 @@ async fn streamed_uploads_round_trip_through_tonic_web() {
         }
     );
     assert_eq!(project_uploaded.path, "/work/.mimux/uploads/clip.ogg");
+    assert_eq!(appended.staged_size_bytes, 7 + size_bytes);
+    assert_eq!(
+        *files.chunks.lock().unwrap(),
+        [AppendUploadChunkRequest {
+            upload_session_id: "ab".repeat(16),
+            offset_bytes: 7,
+            data: data.clone(),
+        }]
+    );
     assert_eq!(
         *files.uploads.lock().unwrap(),
         [UploadFileRequest {

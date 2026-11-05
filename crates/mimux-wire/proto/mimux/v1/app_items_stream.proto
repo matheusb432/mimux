@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/app_service.proto";
+
+// Follows the items feeds of the configured apps, for Home's Details row and the Details screen.
+// While any watcher follows, and a minute after the last leaves, mimux reads each app's feed on
+// its socket, never starting an app for it.
+message WatchAppItemsRequest {
+  // Responses carry only `WatchAppItemsResponse.summaries`, sent when they change.
+  bool summary = 1;
+}
+
+// Without `summary`, the first responses carry each configured app in configuration order, one
+// each, and later ones each app whose feed, icon or project matches changed; each `app` replaces
+// what the watcher holds of that app.
+message WatchAppItemsResponse {
+  AppItems app = 1;
+  // With `summary`, every configured app in configuration order, complete in each response.
+  repeated AppItemsSummary summaries = 2;
+}
+
+message AppItems {
+  string app_id = 1;
+  AppItemsFeedState state = 2;
+  // The last good icon the app served, kept while it is unreachable.
+  optional AppIcon icon = 3;
+  // The nouns the app counts its waiting items with; absent counts them as items.
+  optional AppItemCountLabel count_label = 4;
+  // At most 200, in the app's order of importance; empty unless following.
+  repeated AppItem items = 5;
+}
+
+enum AppItemsFeedState {
+  APP_ITEMS_FEED_STATE_UNSPECIFIED = 0;
+  // No connection has answered since watchers arrived.
+  APP_ITEMS_FEED_STATE_CONNECTING = 1;
+  APP_ITEMS_FEED_STATE_FOLLOWING = 2;
+  // The socket is missing or refuses, or the feed failed; mimux retries with backoff.
+  APP_ITEMS_FEED_STATE_UNREACHABLE = 3;
+}
+
+message AppItemCountLabel {
+  // Counts one, as in "1 round waiting".
+  string one = 1;
+  // Counts any other number, as in "3 rounds need you".
+  string other = 2;
+}
+
+message AppItem {
+  // 1 to 128 bytes, unique within the app's items.
+  string id = 1;
+  // 1 to 200 characters on one line.
+  string title = 2;
+  // Up to 300 characters on one line; empty for none.
+  string detail = 3;
+  AppItemState state = 4;
+  // When the item entered its state, on the app's clock, in microseconds since the Unix epoch.
+  optional int64 since_unix_micros = 5;
+  // Where tapping the item opens the app, as `MountAppRequest.link`.
+  string link = 6;
+  // The active project whose path holds the item's most closely; absent files it under Other.
+  optional string project_id = 7;
+}
+
+enum AppItemState {
+  APP_ITEM_STATE_UNSPECIFIED = 0;
+  APP_ITEM_STATE_NEEDS_YOU = 1;
+  APP_ITEM_STATE_WORKING = 2;
+  APP_ITEM_STATE_DONE = 3;
+}
+
+message AppItemsSummary {
+  string app_id = 1;
+  AppItemsFeedState state = 2;
+  optional AppItemCountLabel count_label = 3;
+  uint32 needs_you = 4;
+  uint32 working = 5;
+  uint32 done = 6;
+}

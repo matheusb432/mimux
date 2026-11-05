@@ -23,6 +23,7 @@ use mimux_models::{
     ghostty::{
         Appearance, AppearanceError, FontFamily, FontSize, InheritedAppearance, Opacity, Padding,
         ShaderStack, Theme, ThemeSwatch,
+        config::ShaderFrameRate,
         shader_catalog::{CatalogShaderIndex, ShaderCatalog, ShaderRole},
     },
 };
@@ -60,10 +61,11 @@ pub enum AppearanceField {
     Opacity,
     Shaders,
     Animation,
+    ShaderFps,
 }
 
 impl AppearanceField {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Font,
         Self::Size,
         Self::Theme,
@@ -71,6 +73,7 @@ impl AppearanceField {
         Self::Opacity,
         Self::Shaders,
         Self::Animation,
+        Self::ShaderFps,
     ];
 
     /// Whether `appearance` sets the value instead of keeping the Ghostty configuration's.
@@ -84,6 +87,7 @@ impl AppearanceField {
             Self::Opacity => appearance.opacity.is_some(),
             Self::Shaders => appearance.shaders.is_some(),
             Self::Animation => appearance.animate.is_some(),
+            Self::ShaderFps => appearance.shader_fps.is_some(),
         }
     }
 
@@ -96,6 +100,7 @@ impl AppearanceField {
             Self::Opacity => left.opacity != right.opacity,
             Self::Shaders => left.shaders != right.shaders,
             Self::Animation => left.animate != right.animate,
+            Self::ShaderFps => left.shader_fps != right.shader_fps,
         }
     }
 
@@ -108,6 +113,7 @@ impl AppearanceField {
             Self::Opacity => appearance.opacity = None,
             Self::Shaders => appearance.shaders = None,
             Self::Animation => appearance.animate = None,
+            Self::ShaderFps => appearance.shader_fps = None,
         }
     }
 }
@@ -125,6 +131,7 @@ pub enum AppearanceRow {
     Shader(usize),
     AddShader,
     Animation,
+    ShaderFps,
     TabTitle,
 }
 
@@ -140,6 +147,7 @@ impl AppearanceRow {
             Self::Opacity => Some(AppearanceField::Opacity),
             Self::Shaders | Self::Shader(_) | Self::AddShader => Some(AppearanceField::Shaders),
             Self::Animation => Some(AppearanceField::Animation),
+            Self::ShaderFps => Some(AppearanceField::ShaderFps),
             Self::TabTitle => None,
         }
     }
@@ -179,6 +187,7 @@ pub enum AppearanceCommand {
     },
     SetOpacity(Opacity),
     SetAnimation(bool),
+    SetShaderFps(ShaderFrameRate),
     SetTabTitle(TerminalTabTitleMode),
     /// Removes the shader at this position of the stack.
     RemoveShader(usize),
@@ -362,6 +371,10 @@ impl AppearancePanel {
                 self.row = AppearanceRow::Animation;
                 self.draft.animate = Some(animate);
             }
+            AppearanceCommand::SetShaderFps(rate) => {
+                self.row = AppearanceRow::ShaderFps;
+                self.draft.shader_fps = Some(rate);
+            }
             AppearanceCommand::SetTabTitle(mode) => {
                 self.row = AppearanceRow::TabTitle;
                 self.set_tab_title(mode);
@@ -527,6 +540,7 @@ impl AppearancePanel {
         .chain([
             AppearanceRow::AddShader,
             AppearanceRow::Animation,
+            AppearanceRow::ShaderFps,
             AppearanceRow::TabTitle,
         ])
         .collect()
@@ -659,6 +673,12 @@ impl AppearancePanel {
             AppearanceRow::Animation => {
                 self.draft.animate = Some(!self.draft.animate.unwrap_or(inherited.animate));
             }
+            AppearanceRow::ShaderFps => {
+                let current = self.draft.shader_fps.unwrap_or(inherited.shader_fps);
+                if let Some(rate) = cycle(&ShaderFrameRate::CHOICES, Some(&current), forward) {
+                    self.draft.shader_fps = Some(*rate);
+                }
+            }
             AppearanceRow::TabTitle => {
                 let current = self.tab_title_mode();
                 if let Some(mode) = cycle(&TerminalTabTitleMode::ALL, Some(&current), forward) {
@@ -688,7 +708,10 @@ impl AppearancePanel {
                 | AppearanceRow::Shaders
                 | AppearanceRow::AddShader,
             ) => self.toggle_list(),
-            (None, AppearanceRow::Animation | AppearanceRow::TabTitle) => {
+            (
+                None,
+                AppearanceRow::Animation | AppearanceRow::ShaderFps | AppearanceRow::TabTitle,
+            ) => {
                 self.step_row(self.row, true);
             }
             (
@@ -887,6 +910,11 @@ impl AppearancePanel {
                 inherited: animation_label(inherited.animate).to_owned(),
                 marks: marks(AppearanceField::Animation),
             },
+            shader_fps: FieldView {
+                value: draft.shader_fps.unwrap_or(inherited.shader_fps),
+                inherited: shader_fps_label(inherited.shader_fps),
+                marks: marks(AppearanceField::ShaderFps),
+            },
             tab_title: self.tab_title_mode(),
             expanded: self.expanded_view(font, theme, &entries),
             keyboard_row: self.keyboard.then_some(self.row),
@@ -1011,6 +1039,8 @@ pub struct AppearancePanelView {
     pub shaders: FieldView<Vec<ShaderRowView>>,
     /// Whether shaders animate while the terminal has focus.
     pub animation: FieldView<bool>,
+    /// How often animated shaders draw on their own.
+    pub shader_fps: FieldView<ShaderFrameRate>,
     pub tab_title: TerminalTabTitleMode,
     pub expanded: Option<ExpandedView>,
     /// The keyboard's row, while the keyboard acted last.
@@ -1108,6 +1138,15 @@ pub enum PanelNotice {
 #[must_use]
 pub const fn animation_label(animate: bool) -> &'static str {
     if animate { "While focused" } else { "Off" }
+}
+
+/// The words for how often animated shaders draw.
+#[must_use]
+pub fn shader_fps_label(rate: ShaderFrameRate) -> String {
+    match rate {
+        ShaderFrameRate::Target(target) => format!("Up to {target} fps"),
+        ShaderFrameRate::Uncapped => "Uncapped".to_owned(),
+    }
 }
 
 fn font_label(font: Option<&FontFamily>) -> String {

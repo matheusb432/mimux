@@ -35,6 +35,7 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const FILE_SERVICE_NAME: &str = "mimux.v1.FileService";
 const SERVICE_NAMES: &[&str] = &[
     FILE_SERVICE_NAME,
+    "mimux.v1.AppService",
     "mimux.v1.TerminalActionService",
     "mimux.v1.ConnectionService",
     "mimux.v1.PushNotificationService",
@@ -81,6 +82,9 @@ impl TestServer {
             mimux_models::TerminalShellLifecycle::Multiplexer(
                 mimux_models::TerminalMultiplexer::Tmux,
             ),
+            mimux_infra::fs::UploadStagingDirectory::open_cleared(
+                data_home.path().join("uploads"),
+            )?,
         );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -471,23 +475,27 @@ async fn next_tabs(
         .ok_or_else(|| "profile terminal tab response was empty".into())
 }
 
-async fn assert_grpc_web_file_constraints(address: std::net::SocketAddr) -> TestResult {
+fn grpc_web_file_constraints_request(
+    address: std::net::SocketAddr,
+) -> TestResult<reqwest::RequestBuilder> {
     let request = GetUploadFileConstraintsRequest {}.encode_to_vec();
     let mut body = Vec::with_capacity(request.len() + 5);
     body.push(0);
     body.extend(u32::try_from(request.len())?.to_be_bytes());
     body.extend(request);
 
-    let response = reqwest::Client::new()
+    Ok(reqwest::Client::new()
         .post(format!(
             "http://{address}/mimux.v1.FileService/GetUploadFileConstraints"
         ))
         .header("content-type", "application/grpc-web+proto")
         .header("accept", "application/grpc-web+proto")
         .header("x-grpc-web", "1")
-        .body(body)
-        .send()
-        .await?;
+        .body(body))
+}
+
+async fn assert_grpc_web_file_constraints(address: std::net::SocketAddr) -> TestResult {
+    let response = grpc_web_file_constraints_request(address)?.send().await?;
     assert!(response.status().is_success());
     let body = response.bytes().await?;
     if body.len() < 5 || body[0] != 0 {
@@ -503,6 +511,26 @@ async fn assert_grpc_web_file_constraints(address: std::net::SocketAddr) -> Test
     let response = GetUploadFileConstraintsResponse::decode(message)?;
     assert!(response.size_bytes_max > 0);
     Ok(())
+}
+
+#[tokio::test]
+async fn compresses_grpc_web_responses_for_browsers_that_accept_it() -> TestResult {
+    let server = TestServer::start().await?;
+
+    let response = grpc_web_file_constraints_request(server.address)?
+        .header("accept-encoding", "gzip")
+        .send()
+        .await?;
+    assert!(response.status().is_success());
+    assert_eq!(
+        response
+            .headers()
+            .get("content-encoding")
+            .map(reqwest::header::HeaderValue::as_bytes),
+        Some(b"gzip".as_slice())
+    );
+
+    server.stop().await
 }
 
 #[tokio::test]
@@ -616,6 +644,11 @@ async fn assert_reflection_describes_application_services(channel: Channel) -> T
             Some("GetUploadFileConstraints"),
             Some("UploadFile"),
             Some("UploadProjectFile"),
+            Some("CreateUploadSession"),
+            Some("AppendUploadChunk"),
+            Some("GetUploadSession"),
+            Some("CommitUploadSession"),
+            Some("DeleteUploadSession"),
         ]
     );
     Ok(())

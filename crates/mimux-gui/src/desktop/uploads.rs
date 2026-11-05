@@ -199,15 +199,19 @@ async fn upload_file(
         .await
         .map_err(|error| format!("cannot be read: {error}"))?;
     let data = UploadFileBytes::try_new(data).map_err(|error| error.to_string())?;
+    let size_bytes = data.size_bytes_u64();
     client
         .files()
-        .upload_project_file(upload_request(pb::UploadProjectFileRequest {
-            project_id: project.to_string(),
-            file_name: name.as_str().to_owned(),
-            data: data.into_inner(),
-            host: host.map(ToString::to_string),
-            directory_path: None,
-        }))
+        .upload_project_file(upload_request(
+            pb::UploadProjectFileRequest {
+                project_id: project.to_string(),
+                file_name: name.as_str().to_owned(),
+                data: data.into_inner(),
+                host: host.map(ToString::to_string),
+                directory_path: None,
+            },
+            size_bytes,
+        ))
         .await
         .map(|response| response.into_inner().path)
         .map_err(|status| RpcError::from(status).to_string())

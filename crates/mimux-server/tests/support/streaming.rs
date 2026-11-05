@@ -10,7 +10,12 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
-use mimux_wire::{pb, streaming::codec::FrameCodec};
+use mimux_models::RecentFiles;
+use mimux_wire::{
+    pb,
+    streaming::codec::FrameCodec,
+    terminal::{TerminalServerFrame, TerminalServerFrameDecoder, encode_terminal_server_frame},
+};
 use prost::Message as _;
 use tonic::Status;
 
@@ -134,6 +139,69 @@ impl Sink<Bytes> for ClientStream {
     }
     fn poll_close(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.framed).poll_close(context)
+    }
+}
+
+/// A terminal stream that yields each server frame without its stream compression, so tests can
+/// decode frames one at a time with `decode_terminal_server_frame`.
+pub struct TerminalClientStream {
+    stream: ClientStream,
+    decoder: TerminalServerFrameDecoder,
+    recent_files: RecentFiles,
+}
+
+impl TerminalClientStream {
+    #[must_use]
+    pub fn new(stream: ClientStream) -> Self {
+        Self {
+            stream,
+            decoder: TerminalServerFrameDecoder::default(),
+            recent_files: RecentFiles::default(),
+        }
+    }
+
+    /// The recent files after every update received so far.
+    #[must_use]
+    pub fn recent_files(&self) -> &RecentFiles {
+        &self.recent_files
+    }
+}
+
+impl Stream for TerminalClientStream {
+    type Item = io::Result<Bytes>;
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        Pin::new(&mut this.stream)
+            .poll_next(context)
+            .map(|frame| frame.map(|frame| this.decode(frame?)))
+    }
+}
+
+impl TerminalClientStream {
+    fn decode(&mut self, encoded: Bytes) -> io::Result<Bytes> {
+        let frame = self
+            .decoder
+            .decode(encoded)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if let TerminalServerFrame::RecentFiles(update) = &frame {
+            update.clone().apply(&mut self.recent_files);
+        }
+        Ok(Bytes::from(encode_terminal_server_frame(&frame)))
+    }
+}
+impl Sink<Bytes> for TerminalClientStream {
+    type Error = io::Error;
+    fn poll_ready(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_ready(context)
+    }
+    fn start_send(mut self: Pin<&mut Self>, frame: Bytes) -> io::Result<()> {
+        Pin::new(&mut self.stream).start_send(frame)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(context)
+    }
+    fn poll_close(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_close(context)
     }
 }
 

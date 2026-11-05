@@ -1,6 +1,6 @@
 //! Desktop use cases operate on saved tab intent through remote Mimux capabilities.
 
-use std::{collections::HashMap, time::Instant};
+use std::collections::HashMap;
 
 use mimux_models::{
     HostSession, ProfileId, ProfileTerminalTabs, RemoteHost, RemoteHostListing, RemoteHostSessions,
@@ -15,7 +15,6 @@ pub mod apply_desktop_event;
 pub mod change_desktop_profile;
 pub mod close_desktop_session;
 pub mod execute_desktop_action;
-pub mod expire_desktop_preview;
 pub mod focus_desktop;
 pub mod initialize_desktop;
 pub mod kill_desktop_session;
@@ -48,7 +47,6 @@ pub struct Desktop {
     preview_owner: Option<PreviewOwner>,
     tab_title_mode: TerminalTabTitleMode,
     saved: SavedSettings,
-    preview_deadline: Option<Instant>,
     /// The renderer opens on a picker tab; the first snapshot replaces it with restored tabs.
     restoring_tabs: bool,
     session_titles: HashMap<HostSession, TerminalTitle>,
@@ -182,18 +180,11 @@ impl Desktop {
                 self.appearance = preview.appearance;
                 self.previewing = true;
                 self.preview_owner = Some(preview.owner);
-                self.preview_deadline = match preview.lease {
-                    preview_desktop_appearance::PreviewLease::Renewable { now } => {
-                        Some(now + preview_desktop_appearance::PREVIEW_RENEWAL_WINDOW)
-                    }
-                    preview_desktop_appearance::PreviewLease::Held => None,
-                };
             }
             Some(_) | None => {
                 self.appearance = self.saved.appearance.clone();
                 self.previewing = false;
                 self.preview_owner = None;
-                self.preview_deadline = None;
             }
         }
     }

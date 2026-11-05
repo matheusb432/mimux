@@ -3,6 +3,8 @@
 pub(crate) mod browser_storage;
 pub(crate) mod clipboard;
 pub(crate) mod error;
+pub(crate) mod expansion;
+pub(crate) mod field_errors;
 pub(crate) mod file;
 pub(crate) mod foreground;
 pub(crate) mod grpc;
@@ -12,6 +14,7 @@ pub(crate) mod theme;
 pub(crate) mod toast;
 pub(crate) mod ui;
 pub(crate) mod unsaved_changes;
+pub(crate) mod wire_contract;
 pub(crate) mod zoom;
 
 pub(crate) mod keyboard_viewport;

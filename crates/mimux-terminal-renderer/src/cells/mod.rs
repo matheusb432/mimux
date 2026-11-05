@@ -108,6 +108,7 @@ pub struct CellBuilder {
     shaper: Shaper,
     row: RowInput,
     glyphs: Vec<row::RowGlyph>,
+    replaced: ReplacedCells,
 }
 
 impl CellBuilder {
@@ -120,6 +121,7 @@ impl CellBuilder {
             shaper,
             row: RowInput::default(),
             glyphs: Vec::new(),
+            replaced: ReplacedCells::default(),
         }
     }
 
@@ -164,6 +166,55 @@ impl BuildInputs {
     }
 }
 
+/// A copy of the cells a partial rebuild is about to replace, which tells whether it changed what
+/// the GPU holds: programs redraw rows with the text they already show, and the composition's row
+/// and the cursor redraw on every rebuild.
+#[derive(Debug, Default)]
+struct ReplacedCells {
+    rows: Vec<u16>,
+    backgrounds: Vec<CellBackground>,
+    foregrounds: Vec<CellText>,
+}
+
+impl ReplacedCells {
+    fn capture(&mut self, cells: &TerminalCells, rows: &[u16]) {
+        self.rows.clear();
+        self.rows
+            .extend(rows.iter().filter(|y| **y < cells.rows).copied());
+        self.backgrounds.clear();
+        self.foregrounds.clear();
+        for &y in &self.rows {
+            self.backgrounds.extend_from_slice(cells.row_backgrounds(y));
+        }
+        for list in rebuilt_foreground_lists(&self.rows, cells) {
+            self.foregrounds.extend_from_slice(list);
+        }
+    }
+
+    fn matches(&self, cells: &TerminalCells) -> bool {
+        self.rows
+            .iter()
+            .flat_map(|&y| cells.row_backgrounds(y))
+            .eq(&self.backgrounds)
+            && rebuilt_foreground_lists(&self.rows, cells)
+                .flatten()
+                .eq(&self.foregrounds)
+    }
+}
+
+/// The lists of `rows` and both cursor lists; every instance names its cell, so concatenating them
+/// cannot hide a change.
+fn rebuilt_foreground_lists<'a>(
+    rows: &'a [u16],
+    cells: &'a TerminalCells,
+) -> impl Iterator<Item = &'a Vec<CellText>> {
+    let last = cells.foregrounds.len().saturating_sub(1);
+    rows.iter()
+        .map(|&y| usize::from(y) + 1)
+        .chain([0, last])
+        .filter_map(|list| cells.foregrounds.get(list))
+}
+
 /// How much one [`TerminalCells::rebuild`] call rebuilt.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RebuildSummary {
@@ -177,6 +228,7 @@ pub struct RebuildSummary {
 #[derive(Debug)]
 pub struct TerminalCells {
     identity: u64,
+    /// Advances whenever the cells or images a draw uploads changed.
     revision: u64,
     columns: u16,
     rows: u16,
@@ -238,6 +290,9 @@ impl TerminalCells {
 
     /// Draws `images` from the next frame on.
     pub fn set_images(&mut self, images: TerminalImages) {
+        if !self.images.draws_like(&images) {
+            self.revision += 1;
+        }
         self.images = images;
     }
 
@@ -270,6 +325,7 @@ impl TerminalCells {
             || self.preedit_changed
             || self.built_with != Some(BuildInputs::new(grid, builder));
         let mut damaged_rows = Some(damaged_rows.into_iter());
+        let mut replaced = std::mem::take(&mut builder.replaced);
         let mut rows_rebuilt = 0;
         let mut full_passes = 0;
         for _ in 0..REBUILD_ATTEMPTS_MAX {
@@ -289,6 +345,7 @@ impl TerminalCells {
                 rows.extend(preedit_row.into_iter().chain(self.preedit_row));
                 rows.sort_unstable();
                 rows.dedup();
+                replaced.capture(self, &rows);
                 rows
             };
             let row_count = self.rows;
@@ -309,7 +366,10 @@ impl TerminalCells {
         );
         self.built_with = Some(BuildInputs::new(grid, builder));
         self.preedit_changed = false;
-        self.revision += 1;
+        if full_passes > 0 || !replaced.matches(self) {
+            self.revision += 1;
+        }
+        builder.replaced = replaced;
         let shader_screen = ShaderScreen::from_screen(screen);
         if rows_rebuilt > 0 || self.shader_screen.as_ref() != Some(&shader_screen) {
             self.shader_screen = Some(shader_screen);
@@ -332,7 +392,8 @@ impl TerminalCells {
         self.identity
     }
 
-    /// Changes whenever a rebuild ran, so an uploaded copy can tell it is current.
+    /// Changes whenever the backgrounds, foreground lists, or images changed, so an uploaded copy
+    /// can tell it is current.
     pub(crate) fn upload_key(&self) -> (u64, u64) {
         (self.identity, self.revision)
     }
@@ -391,6 +452,12 @@ impl TerminalCells {
             bearings: glyph.bearings,
             color: glyph.color,
         })
+    }
+
+    fn row_backgrounds(&self, y: u16) -> &[CellBackground] {
+        let columns = usize::from(self.columns);
+        let start = usize::from(y) * columns;
+        &self.backgrounds[start..start + columns]
     }
 
     fn resize(&mut self, columns: u16, rows: u16) {

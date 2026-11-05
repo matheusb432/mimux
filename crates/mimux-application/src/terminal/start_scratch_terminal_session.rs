@@ -80,6 +80,7 @@ pub async fn execute(
             .ok()
             .filter(|sessions| sessions.contains(&session_name))
             .map(|sessions| RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host,
                 listing: RemoteHostListing::Running(sessions),
             });

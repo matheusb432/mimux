@@ -8,6 +8,14 @@
     padding: ui.space(4);
   }
 
+  .connection-remote-host {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(2);
+    border-top: 1px solid var(--line);
+    padding-top: ui.space(3);
+  }
+
   .connection-heading {
     @include ui.type(base);
     font-weight: var(--font-weight-semibold);

@@ -11,6 +11,8 @@ os.write(1, b"\x1b[?1049h\x1b[2J\x1b[Hfixture ready")
 pending = b""
 deadline = time.monotonic() + 300
 counter = 0
+# A busy session holds a command's response on screen briefly, so its reader can observe it.
+quiet_until = 0
 
 
 def redraw(sequence, iteration):
@@ -40,6 +42,7 @@ while time.monotonic() < deadline:
                 for iteration in range(128):
                     os.write(1, redraw("working", iteration))
             os.write(1, redraw(f"ready {sequence}", 128))
-    elif busy:
+            quiet_until = time.monotonic() + 2
+    elif busy and time.monotonic() >= quiet_until:
         counter += 1
         os.write(1, redraw("fixture ready", counter))

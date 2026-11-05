@@ -4,15 +4,36 @@ use mimux_wire::pb;
 
 use super::*;
 
-async fn next_catalog_changes(
+/// The catalogs the next response names, as (profiles, projects, terminal configuration), and
+/// the revisions it carries.
+async fn next_named(
     stream: &mut support::streaming::ClientStream,
-) -> pb::WatchCatalogChangesResponse {
-    tokio::time::timeout(Duration::from_secs(3), stream.message())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap()
+) -> ((bool, bool, bool), pb::CatalogRevisions) {
+    let response: pb::WatchCatalogChangesResponse =
+        tokio::time::timeout(Duration::from_secs(3), stream.message())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    (
+        (
+            response.profiles,
+            response.projects,
+            response.terminal_configuration,
+        ),
+        response.revisions.unwrap(),
+    )
 }
+
+async fn next_catalog_changes(stream: &mut support::streaming::ClientStream) -> (bool, bool, bool) {
+    next_named(stream).await.0
+}
+
+const EVERY: (bool, bool, bool) = (true, true, true);
+const PROFILES: (bool, bool, bool) = (true, false, false);
+const PROJECTS: (bool, bool, bool) = (false, true, false);
+const TERMINAL_CONFIGURATION: (bool, bool, bool) = (false, false, true);
+const NONE: (bool, bool, bool) = (false, false, false);
 
 #[tokio::test]
 async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
@@ -36,17 +57,10 @@ async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
         .profile_id;
     let mut stream = support::open_stream(
         server.port(),
-        pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest {}),
+        pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest::default()),
     )
     .await;
-    assert_eq!(
-        next_catalog_changes(&mut stream).await,
-        pb::WatchCatalogChangesResponse {
-            profiles: true,
-            projects: true,
-            terminal_configuration: true,
-        }
-    );
+    assert_eq!(next_catalog_changes(&mut stream).await, EVERY);
 
     projects
         .create_project(support::create_project_request(&support::new_project(
@@ -57,13 +71,7 @@ async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
         )))
         .await
         .unwrap();
-    assert_eq!(
-        next_catalog_changes(&mut stream).await,
-        pb::WatchCatalogChangesResponse {
-            projects: true,
-            ..pb::WatchCatalogChangesResponse::default()
-        }
-    );
+    assert_eq!(next_catalog_changes(&mut stream).await, PROJECTS);
 
     profiles
         .add_profile_projects(AddProfileProjectsRequest {
@@ -72,11 +80,7 @@ async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
         })
         .await
         .unwrap();
-    let profiles_only = pb::WatchCatalogChangesResponse {
-        profiles: true,
-        ..pb::WatchCatalogChangesResponse::default()
-    };
-    assert_eq!(next_catalog_changes(&mut stream).await, profiles_only);
+    assert_eq!(next_catalog_changes(&mut stream).await, PROFILES);
 
     tabs.open_profile_terminal_tab(pb::OpenProfileTerminalTabRequest {
         host: None,
@@ -93,10 +97,7 @@ async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
         .unwrap();
     assert_eq!(
         next_catalog_changes(&mut stream).await,
-        pb::WatchCatalogChangesResponse {
-            terminal_configuration: true,
-            ..pb::WatchCatalogChangesResponse::default()
-        },
+        TERMINAL_CONFIGURATION,
         "saved tabs follow their own stream, so opening one names no catalog"
     );
 
@@ -104,5 +105,59 @@ async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
         .set_active_profile(SetActiveProfileRequest { profile_id })
         .await
         .unwrap();
-    assert_eq!(next_catalog_changes(&mut stream).await, profiles_only);
+    assert_eq!(next_catalog_changes(&mut stream).await, PROFILES);
+}
+
+#[tokio::test]
+async fn reopened_catalog_streams_name_only_catalogs_changed_while_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut projects = ProjectServiceClient::new(connect(server.port()).await);
+    let reopen = |known: Option<pb::CatalogRevisions>, held_for_ms: Option<u64>| {
+        support::open_stream(
+            server.port(),
+            pb::stream_open::Request::CatalogChanges(pb::WatchCatalogChangesRequest {
+                known,
+                held_for_ms,
+            }),
+        )
+    };
+    let (named, revisions) = next_named(&mut reopen(None, None).await).await;
+    assert_eq!(
+        named, EVERY,
+        "a client that claims nothing reloads everything"
+    );
+    let mut stream = reopen(Some(revisions), None).await;
+    assert_eq!(
+        next_catalog_changes(&mut stream).await,
+        NONE,
+        "a client holding the latest revisions reloads nothing"
+    );
+    drop(stream);
+    projects
+        .create_project(support::create_project_request(&support::new_project(
+            "TWO",
+            "Two",
+            home.path().join("two"),
+            "two",
+        )))
+        .await
+        .unwrap();
+    let mut stream = reopen(Some(revisions), None).await;
+    assert_eq!(next_catalog_changes(&mut stream).await, PROJECTS);
+    let other_process = pb::CatalogRevisions {
+        epoch: revisions.epoch.wrapping_add(1),
+        ..revisions
+    };
+    let mut stream = reopen(Some(other_process), None).await;
+    assert_eq!(next_catalog_changes(&mut stream).await, EVERY);
+    let mut stream = reopen(None, Some(60_000)).await;
+    assert_eq!(
+        next_catalog_changes(&mut stream).await,
+        EVERY,
+        "a server younger than the client's catalogs cannot tell what changed before it started"
+    );
 }

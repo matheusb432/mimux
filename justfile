@@ -30,24 +30,28 @@ build-client *args:
 preview-components *args:
     @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' NO_COLOR=true trunk --config crates/mimux-browser/dev/Trunk.toml serve {{ args }}
 
-# Apply all repository formatters.
+# Apply all repository formatters to workspace members, leaving vendored path dependencies as upstream wrote them.
 [group('quality')]
 fmt *args:
     buf format -w
-    cargo fmt --all
+    cargo fmt
     leptosfmt --quiet crates/mimux-browser/src crates/mimux-browser/dev
 
-# Check formatting without modifying files.
+# Check workspace members' formatting without modifying files.
 [group('quality')]
 fmt-check *args:
     buf format --diff --exit-code
-    cargo fmt --all --check
+    cargo fmt --check
     leptosfmt --quiet --check crates/mimux-browser/src crates/mimux-browser/dev
 
 # Run Clippy across the workspace and the browser's wasm32 build with warnings denied.
 [group('quality')]
 lint *args: _check-setup
     buf lint
+    just _clippy
+
+# Clippy's arguments are part of Cargo's fingerprint, so `setup` warms `lint` by running this same recipe.
+_clippy:
     PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p mimux-browser --all-targets --target wasm32-unknown-unknown -- -D warnings
     CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' cargo clippy -p mimux-browser --example component-preview --features component-preview --target wasm32-unknown-unknown -- -D warnings
@@ -67,18 +71,25 @@ fix *args: _check-setup
     PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --fix --workspace --all-targets --allow-dirty {{ args }}
     just fmt
 
-# Provision system packages and fetch workspace dependencies with Mise.
+# Provision system packages with Mise, then prepare the build.
 [group('setup')]
 bootstrap *args:
     mise bootstrap --yes {{ args }}
 
 # Fetch dependencies, initialize the disposable development database, and build the client the server embeds.
 [group('setup')]
-setup *args:
+prepare-build *args:
     cargo fetch {{ args }}
     {{ if os() == "linux" { "just fetch-ghostty-vt" } else { "" } }}
     cargo run --quiet -p xtask -- database-setup
     just build-client
+
+# Prepare the build, then compile what `check` and `test` compile without running tests.
+[group('setup')]
+setup *args: (prepare-build args)
+    just _clippy
+    cargo run --quiet -p xtask -- check-shared-libraries
+    just _test-suite --no-run
 
 # Stop a gate before it compiles when this checkout lacks what `setup` prepares, as a fresh worktree does.
 _check-setup:
@@ -149,7 +160,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal and the desktop pet on Linux, restarting a running Clawd, then on gus, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal and the desktop pet on Linux, restarting a running server on its new build and a running Clawd, then on gus, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -173,6 +184,13 @@ update *args:
             # gus step below runs this recipe there, which updates its pet too.
             just pet _install-and-restart "${cargo_arguments[@]}"
         fi
+    fi
+    # A running server keeps the build it started from, which newer clients' requests fail
+    # against, so it restarts on the new one; terminal sessions outlive it and clients reattach.
+    mimux="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux"
+    if "$mimux" status >/dev/null 2>&1; then
+        "$mimux" down
+        "$mimux" up
     fi
     if command -v loom >/dev/null; then
         loom box update --to gus "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \
@@ -208,12 +226,12 @@ test_exclusions_windows := if os() == "windows" { "--exclude mimux" } else { "" 
 # Run host unit, server, and API tests with Nextest. Extra arguments select a focused Cargo scope.
 [group('quality')]
 test *args: _check-setup
-    @if [ "$#" -eq 0 ]; then \
-      cargo nextest run --workspace --exclude mimux-browser-benchmarks {{ test_exclusions_windows }}; \
-      CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' cargo nextest run -p mimux-browser --example component-preview --features component-preview -E 'test(stories::)'; \
-    else \
-      cargo nextest run "$@"; \
-    fi
+    @if [ "$#" -eq 0 ]; then just _test-suite; else cargo nextest run "$@"; fi
+
+# The unfocused `test` suite, which `setup` compiles with `--no-run` so their Cargo arguments cannot drift.
+_test-suite *args:
+    @cargo nextest run --workspace --exclude mimux-browser-benchmarks {{ test_exclusions_windows }} "$@"
+    @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' cargo nextest run -p mimux-browser --example component-preview --features component-preview -E 'test(stories::)' "$@"
 
 # Run workspace doctests, which Nextest does not execute.
 [group('quality')]
@@ -225,6 +243,13 @@ test-docs: _check-setup
 test-all *args:
     @just test "$@"
     @just test-docs
+
+# Check mimux in front of a real Heron in headless Chromium and WebKit, given the folder holding Heron's `heron` and `heron-server`: `just e2e-heron ~/projects/heron/target/debug`.
+[group('quality')]
+e2e-heron heron_binaries:
+    @just build --release
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium webkit
+    @for browser in chromium webkit; do MIMUX_BROWSER="$browser" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin heron_app_check -- "$1"; done
 
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
@@ -285,6 +310,12 @@ bench-terminal-browser *args:
 bench-file-preview *args:
     @just build --release
     @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin file_preview_report -- {{ args }}
+
+# Upload 100 MiB through the browser over a throttled uplink that drops twice, and report the bytes sent.
+[group('performance')]
+bench-upload-resume *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin upload_resume_report -- {{ args }}
 
 # Compare visible TUI catch-up and simulated foreground recovery through isolated tmux.
 [group('performance')]

@@ -8,13 +8,16 @@ use crossterm::{
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use futures_util::StreamExt as _;
-use mimux_client::{MimuxClient, local_server::shader_catalog};
+use mimux_client::{
+    MimuxClient,
+    local_server::{pet_state::PetStateDirectory, shader_catalog},
+};
 use mimux_models::{
     PROFILE_PROJECTS_MAX, ProfileProjectsDraftError,
     connections::ConfiguredServerPort,
     ghostty::{
         Appearance, FontFamily, FontSize, Opacity, Padding, ShaderStack, Theme,
-        shader_catalog::ShaderCatalog,
+        config::ShaderFrameRate, shader_catalog::ShaderCatalog,
     },
     terminal_catalog::search::{self, SessionMatch},
 };
@@ -28,6 +31,7 @@ use self::{
     profile_projects::ProfileProjectsEditor,
     requests::{PendingRequest, RequestKind},
     shaders::ShaderEditor,
+    usage::{UsageFeedReceiver, UsageSection},
 };
 use super::desktop::{self, Action, State};
 use crate::{config::UserConfig, error::Error};
@@ -37,12 +41,12 @@ mod keymap;
 mod profile_projects;
 mod requests;
 mod shaders;
+mod usage;
 mod view;
 
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(200);
-const PREVIEW_RENEWAL_INTERVAL: Duration = Duration::from_secs(5);
 const QUERY_LENGTH_MAX: usize = 64;
 const FONT_LIST_TIMEOUT: Duration = Duration::from_secs(3);
 /// Font families the picker offers at most, besides `monospace`.
@@ -63,16 +67,23 @@ enum Section {
     Sessions,
     Profiles,
     Appearance,
+    Usage,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Sessions, Self::Profiles, Self::Appearance];
+    const ALL: [Self; 4] = [
+        Self::Sessions,
+        Self::Profiles,
+        Self::Appearance,
+        Self::Usage,
+    ];
 
     const fn index(self) -> usize {
         match self {
             Self::Sessions => 0,
             Self::Profiles => 1,
             Self::Appearance => 2,
+            Self::Usage => 3,
         }
     }
 
@@ -81,6 +92,7 @@ impl Section {
             Self::Sessions => Screen::Sessions,
             Self::Profiles => Screen::Profiles,
             Self::Appearance => Screen::Appearance,
+            Self::Usage => Screen::Usage,
         }
     }
 
@@ -89,6 +101,7 @@ impl Section {
             Self::Sessions => "Sessions",
             Self::Profiles => "Profiles",
             Self::Appearance => "Appearance",
+            Self::Usage => "Usage",
         }
     }
 
@@ -96,15 +109,17 @@ impl Section {
         match self {
             Self::Sessions => Self::Profiles,
             Self::Profiles => Self::Appearance,
-            Self::Appearance => Self::Sessions,
+            Self::Appearance => Self::Usage,
+            Self::Usage => Self::Sessions,
         }
     }
 
     const fn previous(self) -> Self {
         match self {
-            Self::Sessions => Self::Appearance,
+            Self::Sessions => Self::Usage,
             Self::Profiles => Self::Sessions,
             Self::Appearance => Self::Profiles,
+            Self::Usage => Self::Appearance,
         }
     }
 }
@@ -132,12 +147,13 @@ enum Field {
     Opacity,
     Shader,
     Animation,
+    ShaderFps,
     /// A server setting every client shares, applied without the appearance draft.
     TabTitle,
 }
 
 impl Field {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Font,
         Self::FontSize,
         Self::Theme,
@@ -145,6 +161,7 @@ impl Field {
         Self::Opacity,
         Self::Shader,
         Self::Animation,
+        Self::ShaderFps,
         Self::TabTitle,
     ];
 
@@ -157,6 +174,7 @@ impl Field {
             Self::Opacity => "Opacity",
             Self::Shader => "Shaders",
             Self::Animation => "Animation",
+            Self::ShaderFps => "Shader rate",
             Self::TabTitle => "Tab title",
         }
     }
@@ -246,7 +264,6 @@ struct Connected {
     state: State,
     draft: Appearance,
     preview_due: Option<Instant>,
-    last_preview: Instant,
 }
 
 impl Connected {
@@ -326,8 +343,10 @@ struct Picker {
     refresh_pending: bool,
     projects_generation: u64,
     appearance_revision: u64,
-    selected_rows: [usize; 3],
-    scroll_offsets: [usize; 3],
+    /// Account visibility for the pet and mimux-gui, which the picker saves itself.
+    usage: UsageSection,
+    selected_rows: [usize; Section::ALL.len()],
+    scroll_offsets: [usize; Section::ALL.len()],
     notice: Option<Notice>,
     starting_desktop: bool,
     animation_frame: usize,
@@ -351,6 +370,7 @@ pub(super) async fn run(
             super::PickerSection::Sessions => Section::Sessions,
             super::PickerSection::Profiles => Section::Profiles,
             super::PickerSection::Appearance => Section::Appearance,
+            super::PickerSection::Usage => Section::Usage,
         },
         focus: Focus::Content,
         query: String::new(),
@@ -366,8 +386,9 @@ pub(super) async fn run(
         refresh_pending: true,
         projects_generation: 0,
         appearance_revision: 0,
-        selected_rows: [0; 3],
-        scroll_offsets: [0; 3],
+        usage: UsageSection::new(PetStateDirectory::from_environment()),
+        selected_rows: [0; Section::ALL.len()],
+        scroll_offsets: [0; Section::ALL.len()],
         notice: catalog_failure.map(Notice::Failure),
         starting_desktop: false,
         animation_frame: 0,
@@ -399,6 +420,7 @@ async fn run_event_loop(
     let mut refreshed_at = Instant::now();
     exit_on_hangup()?;
     let mut startup: Option<DesktopStartup> = None;
+    let mut usage_feed = UsageFeedReceiver::default();
     let mut redraw = true;
     let mut quitting = false;
     loop {
@@ -410,6 +432,7 @@ async fn run_event_loop(
                 picker.refresh();
             }
         }
+        usage_feed.open_once(picker.section == Section::Usage, picker.port);
         if redraw {
             picker.draw(terminal)?;
             redraw = false;
@@ -445,6 +468,10 @@ async fn run_event_loop(
                 Some(Err(error)) => return Err(error.into()),
                 None => Some(PickerCommand::Quit),
             },
+            feed = usage_feed.next() => {
+                redraw |= picker.follow_usage_feed(feed);
+                None
+            }
             started = async {
                 match startup.as_mut() {
                     Some(startup) => startup.await,
@@ -462,16 +489,7 @@ async fn run_event_loop(
                 None
             }
             _ = tick.tick() => {
-                if picker.starting_desktop {
-                    picker.animation_frame = picker.animation_frame.wrapping_add(1);
-                    redraw = true;
-                }
-                if startup.is_none()
-                    && refreshed_at.elapsed() >= REFRESH_INTERVAL
-                {
-                    refreshed_at = Instant::now();
-                    picker.refresh_pending = true;
-                }
+                redraw |= picker.tick(startup.is_none(), &mut refreshed_at);
                 None
             }
         };
@@ -500,7 +518,7 @@ fn input_redraws(event: &Event) -> bool {
 }
 
 /// Exits on hangup or termination even while a desktop request is in flight, as when mimux-gui
-/// closes its Settings tab. An interrupted preview expires on its own.
+/// closes its Settings tab. The desktop drops the preview of a picker that exited.
 fn exit_on_hangup() -> io::Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut hangup = signal(SignalKind::hangup())?;
@@ -623,6 +641,7 @@ impl Picker {
             Section::Sessions => self.session_matches().len(),
             Section::Profiles => desktop.state.catalog.profiles.len(),
             Section::Appearance => Field::ALL.len(),
+            Section::Usage => self.usage.row_count(),
         }
     }
 
@@ -936,6 +955,7 @@ impl Picker {
             PickerCommand::ShowSessions => self.section = Section::Sessions,
             PickerCommand::ShowProfiles => self.section = Section::Profiles,
             PickerCommand::ShowAppearance => self.section = Section::Appearance,
+            PickerCommand::ShowUsage => self.section = Section::Usage,
             PickerCommand::Up => self.move_up(),
             PickerCommand::Down => self.move_down(),
             PickerCommand::Left => self.move_sideways(false),
@@ -1102,6 +1122,7 @@ impl Picker {
             Focus::Tabs if forward => self.section = self.section.next(),
             Focus::Tabs => self.section = self.section.previous(),
             Focus::Content if self.section == Section::Sessions => self.cycle_offer_host(forward),
+            Focus::Content if self.section == Section::Usage => self.cycle_usage_choice(forward),
             Focus::Content => self.adjust(forward),
         }
     }
@@ -1115,8 +1136,43 @@ impl Picker {
             Section::Sessions => self.open_selected_session(),
             Section::Profiles => return self.open_profile_projects(),
             Section::Appearance => self.adjust(true),
+            Section::Usage => self.cycle_usage_choice(true),
         }
         Ok(())
+    }
+
+    /// Saves the selected account's next or previous choice, which the pet and mimux-gui take up
+    /// from the saved file.
+    fn cycle_usage_choice(&mut self, forward: bool) {
+        let row = self.selected_row();
+        if let Err(error) = self.usage.cycle(row, forward) {
+            self.notice = Some(Notice::Failure(format!("{:#}", anyhow::Error::from(error))));
+        }
+    }
+
+    /// Takes up the server's usage, keeping the Usage selection on a listed account; true when the
+    /// section changed.
+    fn follow_usage_feed(&mut self, feed: usage::UsageFeed) -> bool {
+        let changed = self.usage.follow(feed);
+        let row = &mut self.selected_rows[Section::Usage.index()];
+        *row = (*row).min(self.usage.row_count().saturating_sub(1));
+        changed
+    }
+
+    /// Animates the desktop startup and, while no startup runs, refreshes the desktop's state and
+    /// the saved usage account choices every [`REFRESH_INTERVAL`]; true when a redraw is due.
+    fn tick(&mut self, is_refresh_allowed: bool, refreshed_at: &mut Instant) -> bool {
+        let mut redraw = false;
+        if self.starting_desktop {
+            self.animation_frame = self.animation_frame.wrapping_add(1);
+            redraw = true;
+        }
+        if is_refresh_allowed && refreshed_at.elapsed() >= REFRESH_INTERVAL {
+            *refreshed_at = Instant::now();
+            self.refresh_pending = true;
+            redraw |= self.section == Section::Usage && self.usage.follow_saved();
+        }
+        redraw
     }
 
     fn request_kill(&mut self) {
@@ -1166,7 +1222,6 @@ impl Picker {
                 draft: state.appearance.clone(),
                 state,
                 preview_due: None,
-                last_preview: Instant::now(),
             });
         }
         if sessions_changed {
@@ -1180,21 +1235,14 @@ impl Picker {
         true
     }
 
-    /// Sends a debounced preview, or renews this picker's preview before the desktop expires it.
+    /// Sends a debounced preview, which lasts until this picker saves, reverts, or exits.
     fn send_due_preview(&mut self) -> bool {
         if self.pending.is_some() {
             return false;
         }
-        let now = Instant::now();
         match &mut self.desktop {
-            Some(desktop)
-                if desktop.preview_due.is_some_and(|due| due <= now)
-                    || (desktop.owns_preview()
-                        && now.duration_since(desktop.last_preview)
-                            >= PREVIEW_RENEWAL_INTERVAL) =>
-            {
+            Some(desktop) if desktop.preview_due.is_some_and(|due| due <= Instant::now()) => {
                 desktop.preview_due = None;
-                desktop.last_preview = now;
             }
             _ => return false,
         }
@@ -1276,6 +1324,10 @@ impl Picker {
             }
             Field::Shader | Field::TabTitle => {}
             Field::Animation => draft.animate = Some(!draft.animate.unwrap_or(inherited.animate)),
+            Field::ShaderFps => {
+                let current = draft.shader_fps.unwrap_or(inherited.shader_fps);
+                draft.shader_fps = cycle(&ShaderFrameRate::CHOICES, Some(&current), forward);
+            }
         }
         self.schedule_preview();
     }
@@ -1294,6 +1346,7 @@ impl Picker {
             Field::Opacity => draft.opacity = None,
             Field::Shader => draft.shaders = None,
             Field::Animation => draft.animate = None,
+            Field::ShaderFps => draft.shader_fps = None,
         }
         self.schedule_preview();
     }
@@ -1321,12 +1374,13 @@ fn cycle<T: Clone + PartialEq>(items: &[T], current: Option<&T>, forward: bool) 
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
     use crossterm::event::KeyEvent;
     use mimux_models::{TerminalTabTitleMode, ghostty::InheritedAppearance};
     use mimux_wire::ghostty::{Catalog, ProfileEntry};
     use ratatui::{Terminal, backend::TestBackend};
 
-    use super::*;
+    use super::{usage::UsageFeed, *};
 
     fn entry(session: &str, project_name: &str, live: bool) -> SessionEntry {
         SessionEntry {
@@ -1380,6 +1434,7 @@ mod tests {
                 opacity_percent: 100,
                 shader_names: Vec::new(),
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing: false,
             preview_owner: None,
@@ -1415,8 +1470,9 @@ mod tests {
             refresh_pending: false,
             projects_generation: 0,
             appearance_revision: 0,
-            selected_rows: [0; 3],
-            scroll_offsets: [0; 3],
+            usage: UsageSection::new(None),
+            selected_rows: [0; Section::ALL.len()],
+            scroll_offsets: [0; Section::ALL.len()],
             notice: None,
             starting_desktop: false,
             animation_frame: 0,
@@ -1500,6 +1556,13 @@ mod tests {
                 .copied()
                 .filter(|(_, target)| matches!(target, Target::Section(_)))
                 .collect();
+            let buffer = terminal.backend().buffer();
+            let titles: String = (0..width)
+                .map(|x| buffer[(x, tabs[0].0.y)].symbol().to_owned())
+                .collect();
+            for section in Section::ALL {
+                assert!(titles.contains(section.title()), "{titles:?} at {width}");
+            }
             for pair in tabs.windows(2) {
                 assert_eq!(pair[0].0.right(), pair[1].0.x);
             }
@@ -1544,6 +1607,85 @@ mod tests {
         area.positions()
             .map(|position| buffer[position].symbol())
             .collect()
+    }
+
+    #[test]
+    fn usage_lists_the_sidebar_and_a_lone_account_and_arrows_and_clicks_save_their_choices()
+    -> anyhow::Result<()> {
+        use mimux_client::local_server::usage_display;
+        use mimux_models::{agents::AgentHarness, claude_usage::ClaudeAccountName};
+        use mimux_wire::usage_display::{AccountVisibility, SidebarUsageWindows};
+
+        let home = tempfile::tempdir()?;
+        let mut picker = picker();
+        let (state, section) = usage::tests::section_in(&home);
+        picker.usage = section;
+        for _ in 0..2 {
+            let next = press(&mut picker, KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            picker.execute(next)?;
+        }
+        let usage = press(&mut picker, KeyCode::Char('4'), KeyModifiers::NONE).unwrap();
+        picker.execute(usage)?;
+        assert_eq!(picker.section, Section::Usage);
+        assert_eq!(picker.screen(), Screen::Usage);
+        picker
+            .usage
+            .follow(UsageFeed::Following(usage::tests::snapshot(&[(
+                "main",
+                AgentHarness::ClaudeCode,
+                usage::tests::sampled(),
+            )])));
+        let main = ClaudeAccountName::try_new("main".to_owned())?;
+        let saved = || usage_display::read_accounts_shown(&state).visibility(&main);
+
+        let sidebar = row_text(&mut picker, 0);
+        for expected in ["Sidebar", "Fuller window", "whichever is fuller"] {
+            assert!(sidebar.contains(expected), "{sidebar:?} lacks {expected:?}");
+        }
+        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        picker.execute(right)?;
+        assert_eq!(
+            usage_display::read_choices(&state).sidebar_windows,
+            SidebarUsageWindows::WeekWithFiveHour
+        );
+        let week = row_text(&mut picker, 0);
+        assert!(week.contains("Week, 5h beside"), "{week:?}");
+        let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
+        picker.execute(down)?;
+        let shown = row_text(&mut picker, 1);
+        for expected in ["main", "Claude", "Show", "shown · current"] {
+            assert!(shown.contains(expected), "{shown:?} lacks {expected:?}");
+        }
+        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        picker.execute(right)?;
+        assert_eq!(saved(), AccountVisibility::Hide);
+        let hidden = row_text(&mut picker, 1);
+        assert!(
+            hidden.contains("Hide") && hidden.contains("hidden"),
+            "{hidden:?}"
+        );
+        let previous = picker
+            .targets
+            .iter()
+            .find_map(|(_, target)| {
+                matches!(
+                    target,
+                    Target::Adjust {
+                        row: 1,
+                        forward: false
+                    }
+                )
+                .then_some(*target)
+            })
+            .context("the row offers its previous choice")?;
+        let left = picker.click(previous).unwrap();
+        picker.execute(left)?;
+        assert_eq!(saved(), AccountVisibility::Show);
+        assert!(picker.notice.is_none());
+        picker.selected_rows[Section::Usage.index()] = 3;
+        picker.follow_usage_feed(UsageFeed::Following(usage::tests::snapshot(&[])));
+        assert_eq!(picker.selected_row(), 0);
+        Ok(())
     }
 
     #[test]

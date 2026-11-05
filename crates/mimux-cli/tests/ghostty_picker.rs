@@ -206,6 +206,7 @@ fn state() -> State {
             opacity_percent: 100,
             shader_names: Vec::new(),
             animate: false,
+            shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
         },
         previewing: false,
         preview_owner: None,

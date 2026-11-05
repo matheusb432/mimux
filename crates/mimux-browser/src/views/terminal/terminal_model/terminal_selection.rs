@@ -240,6 +240,26 @@ impl TerminalSelectionRange {
             .then_some(Self { first: start, last })
     }
 
+    /// The cells of `row` from `first_column` through `last_column`.
+    pub fn within_row(row: u32, first_column: u32, last_column: u32) -> Option<Self> {
+        (first_column <= last_column).then_some(Self {
+            first: TerminalBufferCell {
+                column: first_column,
+                row,
+            },
+            last: TerminalBufferCell {
+                column: last_column,
+                row,
+            },
+        })
+    }
+
+    /// Whether every cell of `other` lies within this range.
+    pub fn contains(self, other: Self) -> bool {
+        let order = |cell: TerminalBufferCell| (cell.row, cell.column);
+        order(self.first) <= order(other.first) && order(other.last) <= order(self.last)
+    }
+
     /// Returns endpoints that select this range again.
     pub const fn endpoints(self) -> TerminalSelectionEndpoints {
         TerminalSelectionEndpoints {
@@ -460,6 +480,18 @@ mod tests {
             TerminalSelectionRange::from_xterm(cell(2, 5), cell(2, 5), 10),
             None
         );
+    }
+
+    #[test]
+    fn a_row_range_contains_the_selections_inside_it() {
+        let path = TerminalSelectionRange::within_row(5, 2, 9).unwrap();
+
+        assert!(path.contains(range(cell(2, 5), cell(9, 5))));
+        assert!(path.contains(range(cell(4, 5), cell(4, 5))));
+        assert!(!path.contains(range(cell(1, 5), cell(4, 5))));
+        assert!(!path.contains(range(cell(4, 5), cell(10, 5))));
+        assert!(!path.contains(range(cell(4, 5), cell(0, 6))));
+        assert_eq!(TerminalSelectionRange::within_row(5, 3, 2), None);
     }
 
     #[test]

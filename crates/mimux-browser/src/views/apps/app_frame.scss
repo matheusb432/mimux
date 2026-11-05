@@ -1,0 +1,65 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin app-frame-components {
+  .app-frame {
+    position: relative;
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .app-frame-page {
+    display: block;
+    width: 100%;
+    min-height: 0;
+    flex: 1;
+    border: 0;
+    background-color: var(--bg);
+  }
+
+  .app-frame-status {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+    padding: ui.space(6);
+    text-align: center;
+  }
+
+  .app-frame-status-icon {
+    display: grid;
+    place-items: center;
+    margin-bottom: ui.space(1);
+    color: var(--warning);
+  }
+
+  .app-frame-status[data-pending="true"] .app-frame-status-icon {
+    color: var(--accent);
+    animation: var(--animate-spin);
+  }
+
+  .app-frame-status-message {
+    @include ui.type(base);
+    color: var(--text);
+  }
+
+  .app-frame-status-detail {
+    max-width: 36ch;
+    @include ui.type(sm);
+    color: var(--faint);
+
+    &[data-command="true"] {
+      font-family: var(--font-mono);
+      color: var(--dim);
+      overflow-wrap: anywhere;
+    }
+  }
+
+  .app-frame-status .ui-button {
+    margin-top: ui.space(2);
+  }
+}

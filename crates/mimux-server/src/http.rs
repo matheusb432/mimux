@@ -1,7 +1,8 @@
-//! HTTP adapters for embedded browser assets and native file previews.
+//! HTTP adapters for embedded browser assets, native file previews, and local app frames.
 
 use axum::{Router, routing::get};
 
+pub(crate) mod apps;
 pub(crate) mod assets;
 pub(crate) mod file_preview;
 

@@ -14,6 +14,9 @@ Give each bridge one cancellation owner, join spawned work, and bound queues, ad
 Abort-on-drop is a fallback; join work on ordinary shutdown.
 Keep blocking reads, process shutdown, and thread joins off asynchronous workers.
 Install the `tracing` subscriber only in this process root.
+The server refuses to start without `[remote] name`, [this machine's name](../../crates/mimux-server/src/remote_hosts.rs) among the hosts that share agent threads; a hermetic server reads it only from the file `MIMUX_CONFIG` names, so every harness and recipe that starts one writes it there.
+
+[The client build](../../xtask/src/verbs/client.rs) replaces each [compressible client file](../../xtask/src/verbs/client/precompress.rs) with its brotli and zstd encodings, which [the asset handler](../../crates/mimux-server/src/http/assets.rs) embeds and negotiates by `Accept-Encoding` without compressing at runtime.
 
 ## Infrastructure adapters
 
@@ -33,7 +36,7 @@ Logging directory lookups at info can feed back into quick-read when a terminal 
 
 ## Claude and Codex usage
 
-[The usage monitor](../../crates/mimux-server/src/claude_usage.rs) keeps each Claude and Codex account's plan usage in [its ledger](../../crates/mimux-models/src/claude_usage/ledger.rs) and streams it as `WatchUsage`; [the MUX-0320 specification](../planning/specs/MUX-0320-pet-on-mimux.md#usage) owns its sources, accounts, and policy.
+[The usage monitor](../../crates/mimux-server/src/claude_usage.rs) keeps each Claude and Codex account's plan usage in [its ledger](../../crates/mimux-models/src/claude_usage/ledger.rs) and streams it as `WatchUsage`; the MUX-0320 specification's Usage section, in that pwf task's docs, owns its sources, accounts, and policy.
 Status lines report usage through `ReportClaudeUsage` from any session on the machine.
 The fetcher runs one worker per account [`usage.accounts`](../../crates/mimux-infra/src/claude_usage/accounts.rs) lists, and none without a list, because it reads OAuth tokens and calls an unofficial endpoint.
 [The refresh operation](../../crates/mimux-application/src/claude_usage/refresh_claude_usage.rs) owns refresh, backoff, and credential waits; the ledger owns staleness, and the monitor republishes when a sample or failure turns out of date or a window resets.
@@ -75,6 +78,11 @@ The adapter completes an accepted commit even if its caller is cancelled and rel
 It schedules a coalesced refetch for a loaded catalog without delaying mutation completion.
 Refetches query without holding the writer gate and reject publication if a newer write overtakes them.
 Cache misses wait for outstanding writes and share a bounded load; failed loads and uncommitted data are never cached.
+
+[Agent threads](../../crates/mimux-application/src/agents/agent_thread_store.rs) are written behind the agent registry by [one writer](../../crates/mimux-server/src/agents/persistence.rs) per process, one transaction per drained batch; it publishes each commit's last sync revision for replication watchers and stores what is left before the database worker stops.
+A save leaves a thread as the store holds it when another host's claim of its row outranks the registry's, and the registry yields the thread.
+Replication watchers read a host's own rows by sync revision up to the last revision a commit published, so the thread and review reads of a page see every row in that range whatever commits meanwhile; reviews take revisions from the same series in their own transactions.
+A merge writes only the rows it takes that differ from those held, with each thread's settling instant, and stores the peer's cursor; the agent thread view rereads after commits and merges rather than per stream frame, its closed-history pages read the settling index after a cursor, and whether a host holds closed threads older than the history lists reads that host's settling index once past it.
 
 The process root drains requests before stopping and joining the database worker.
 Abort-on-drop handles interrupted startup or owners without orderly shutdown.

@@ -163,6 +163,8 @@ impl AsRef<Path> for ShaderPath {
     }
 }
 
+/// The process id of the window or settings picker that previews; native controllers end the
+/// preview once that process is gone.
 #[nutype(
     validate(greater = 0),
     derive(Clone, Copy, Debug, Eq, PartialEq, AsRef)
@@ -218,6 +220,7 @@ pub struct Appearance {
     pub opacity: Option<Opacity>,
     pub shaders: Option<ShaderStack>,
     pub animate: Option<bool>,
+    pub shader_fps: Option<config::ShaderFrameRate>,
 }
 
 /// Values the renderer resolves from its Ghostty configuration before desktop choices apply.
@@ -232,6 +235,7 @@ pub struct InheritedAppearance {
     pub opacity_percent: u16,
     pub shader_names: Vec<String>,
     pub animate: bool,
+    pub shader_fps: config::ShaderFrameRate,
 }
 
 #[derive(Debug, Error, Eq, PartialEq)]
@@ -258,6 +262,8 @@ pub enum AppearanceError {
     ShaderStackLength,
     #[error("a shader stack lists each shader once")]
     ShaderRepeated,
+    #[error("the shader frame rate must be `off` or a whole number above zero")]
+    ShaderFrameRate,
 }
 
 fn require_setting_value(value: &str) -> Result<(), AppearanceError> {

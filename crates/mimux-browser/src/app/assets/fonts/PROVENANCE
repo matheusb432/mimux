@@ -1,0 +1,15 @@
+Fonts copied unchanged from an upstream distribution. The Maple Mono files here are generated
+subsets; `just frontend update-fonts` documents their source.
+
+inter-latin.woff2
+  Inter 4.001 (git-66647c0bb, https://github.com/rsms/inter), the Latin subset Google Fonts serves
+  to iOS Safari for
+  https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, which the
+  client loaded before self-hosting it: one variable font with a wght axis of 100-900, from
+  https://fonts.gstatic.com/s/inter/v20/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2,
+  downloaded 2026-11-02, SHA-256
+  c940764593d0fe5d596be327ca7558855e018039fb78509aa21921fd3644c3e4.
+  The @font-face in src/app/styles/foundation.scss copies that response's latin unicode-range and
+  its 400-700 weights.
+  SIL Open Font License 1.1, from https://github.com/google/fonts/blob/main/ofl/inter/OFL.txt;
+  see LICENSE-INTER.

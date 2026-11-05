@@ -13,6 +13,9 @@ pub(crate) const COMPUTER_CHECK_TIMEOUT_MS: u32 = 4_000;
 pub(crate) const LAUNCH_FIRST_COMPUTER_GRACE_MS: u32 = 2_000;
 /// The interval between checks of a computer that answers while the page is visible.
 const CHECK_INTERVAL_MS: Millis = 5_000;
+/// The interval while a stream session to the computer is open, whose closing reports a loss
+/// sooner than checks would.
+const CHECK_INTERVAL_STREAMING_MS: Millis = 30_000;
 /// The delay before rechecking a computer whose last check failed.
 const RECHECK_DELAY_MS: Millis = 2_000;
 const OUTAGE_RECHECK_DELAY_MAX_MS: Millis = 30_000;
@@ -199,11 +202,15 @@ impl ComputerReachability {
         }
     }
 
-    /// Checks an answering computer periodically, a doubtful one soon, and an unreachable one with
-    /// a bounded backoff.
-    pub(crate) fn next_check_delay(&self) -> Millis {
+    /// Checks an answering computer periodically, and rarely while `streaming` to it, a doubtful
+    /// one soon, and an unreachable one with a bounded backoff.
+    pub(crate) fn next_check_delay(&self, streaming: bool) -> Millis {
         if self.failed_checks == 0 {
-            return CHECK_INTERVAL_MS;
+            return if streaming {
+                CHECK_INTERVAL_STREAMING_MS
+            } else {
+                CHECK_INTERVAL_MS
+            };
         }
         let outage_checks = self
             .failed_checks
@@ -331,12 +338,12 @@ mod tests {
     #[test]
     fn an_outage_needs_repeated_failures_spanning_a_server_restart() {
         let mut reachability = ComputerReachability::default();
-        assert_eq!(reachability.next_check_delay(), CHECK_INTERVAL_MS);
+        assert_eq!(reachability.next_check_delay(false), CHECK_INTERVAL_MS);
         assert_eq!(
             reachability.record(check(Unreachable, 0, 100)),
             ReachabilityVerdict::Doubtful
         );
-        assert_eq!(reachability.next_check_delay(), RECHECK_DELAY_MS);
+        assert_eq!(reachability.next_check_delay(false), RECHECK_DELAY_MS);
         assert_eq!(
             reachability.record(check(Unreachable, 2_100, 2_200)),
             ReachabilityVerdict::Doubtful
@@ -345,7 +352,24 @@ mod tests {
             reachability.record(check(Paired, 4_200, 4_300)),
             ReachabilityVerdict::Answering
         );
-        assert_eq!(reachability.next_check_delay(), CHECK_INTERVAL_MS);
+        assert_eq!(reachability.next_check_delay(false), CHECK_INTERVAL_MS);
+    }
+
+    #[test]
+    fn an_open_stream_session_spaces_out_checks_of_an_answering_computer_only() {
+        let mut reachability = ComputerReachability::default();
+        assert_eq!(
+            reachability.next_check_delay(true),
+            CHECK_INTERVAL_STREAMING_MS
+        );
+        reachability.record(check(Unreachable, 0, 100));
+        assert_eq!(reachability.next_check_delay(true), RECHECK_DELAY_MS);
+        reachability.record(check(Paired, 2_100, 2_200));
+        assert_eq!(
+            reachability.next_check_delay(true),
+            CHECK_INTERVAL_STREAMING_MS
+        );
+        assert_eq!(reachability.next_check_delay(false), CHECK_INTERVAL_MS);
     }
 
     #[test]
@@ -366,16 +390,16 @@ mod tests {
     #[test]
     fn outage_rechecks_back_off_to_a_bound() {
         let mut reachability = ComputerReachability::unreachable();
-        assert_eq!(reachability.next_check_delay(), RECHECK_DELAY_MS);
+        assert_eq!(reachability.next_check_delay(false), RECHECK_DELAY_MS);
         assert_eq!(
             reachability.record(check(Unreachable, 1_000, 1_100)),
             ReachabilityVerdict::Unreachable
         );
-        let mut delays = vec![reachability.next_check_delay()];
+        let mut delays = vec![reachability.next_check_delay(false)];
         for index in 0..10 {
             let at = 70_000 + index * 1_000;
             reachability.record(check(Unreachable, at, at + 100));
-            delays.push(reachability.next_check_delay());
+            delays.push(reachability.next_check_delay(false));
         }
         assert_eq!(delays[..4], [2_000, 4_000, 8_000, 16_000]);
         assert!(

@@ -10,12 +10,36 @@ mod project_icon_catalog;
 mod shared {
     pub(crate) mod browser_storage;
     pub(crate) mod error;
+    pub(crate) mod field_errors;
     pub(crate) mod sequence;
     pub(crate) mod theme;
     pub(crate) mod toast;
     pub(crate) mod ui;
 }
 mod stories;
+#[allow(
+    dead_code,
+    reason = "the gallery renders Details' and the apps' presentational components without their feeds"
+)]
+#[path = "../src/views"]
+mod views {
+    pub(crate) mod agents {
+        pub(crate) mod agent_labels;
+        pub(crate) mod agent_row;
+        mod harness_mark;
+    }
+    pub(crate) mod apps {
+        pub(crate) mod app_frame_status;
+        pub(crate) mod app_mark;
+    }
+    pub(crate) mod details {
+        pub(crate) mod app_item_row;
+        pub(crate) mod details_app_buttons;
+        pub(crate) mod details_labels;
+        pub(crate) mod details_project;
+        pub(crate) mod details_row;
+    }
+}
 mod tab_rail_multi_option;
 mod xterm_preview;
 

@@ -91,6 +91,12 @@ impl SettingsState {
         self.generation = self.generation.wrapping_add(1);
         self.streaming = false;
     }
+
+    /// Stops trusting the stream without discarding a pending read, which a newer stream update
+    /// still supersedes.
+    fn stop_streaming(&mut self) {
+        self.streaming = false;
+    }
 }
 
 impl SystemSettingsContext {
@@ -117,6 +123,10 @@ impl SystemSettingsContext {
     fn disconnect(self) {
         self.state.update(SettingsState::disconnect);
         self.refresh();
+    }
+
+    fn stop_streaming(self) {
+        self.state.update(SettingsState::stop_streaming);
     }
 }
 
@@ -164,7 +174,7 @@ fn follow_settings_changes(grpc_client: MimuxClient, context: SystemSettingsCont
             return generation;
         }
         abort_stream(abort_handle);
-        context.disconnect();
+        context.stop_streaming();
         if generation.is_some() {
             let (handle, registration) = AbortHandle::new_pair();
             abort_handle.set(Some(handle));
@@ -187,28 +197,39 @@ fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
 }
 
 async fn watch_settings(grpc_client: MimuxClient, context: SystemSettingsContext) {
-    let mut reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+    let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
+        STREAM_RECONNECT_DELAY_INITIAL_MS,
+        STREAM_RECONNECT_DELAY_MAX_MS,
+    );
+    let mut fallback_read_requested = false;
     loop {
         let updates = Updates::<WatchSystemSettingsResponse>::open(
             grpc_client.clone(),
             mimux_wire::pb::stream_open::Request::SystemSettings(WatchSystemSettingsRequest {}),
         )
         .await;
-        match updates {
+        let open_ms = match updates {
             Ok(updates) => {
-                reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+                let opened_at = crate::shared::foreground::now_ms();
                 consume_settings_updates(updates, context).await;
                 context.disconnect();
+                fallback_read_requested = true;
+                Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
             }
-            Err(error) => log_warning(
-                "opening system settings stream failed",
-                RequestError::from(error),
-            ),
-        }
-        TimeoutFuture::new(reconnect_delay_ms).await;
-        reconnect_delay_ms = reconnect_delay_ms
-            .saturating_mul(2)
-            .min(STREAM_RECONNECT_DELAY_MAX_MS);
+            Err(error) => {
+                log_warning(
+                    "opening system settings stream failed",
+                    RequestError::from(error),
+                );
+                // A page without streams, such as one on plain LAN HTTP, reads once per return.
+                if !fallback_read_requested {
+                    context.refresh();
+                    fallback_read_requested = true;
+                }
+                None
+            }
+        };
+        TimeoutFuture::new(backoff.delay_after(open_ms)).await;
     }
 }
 
@@ -368,6 +389,22 @@ mod tests {
         let refresh = state.begin_read();
         assert_eq!(state.finish_read(refresh, Ok(snapshot(false))), Ok(()));
         assert_eq!(state.snapshot, Some(snapshot(false)));
+    }
+
+    #[test]
+    fn stopping_the_stream_keeps_a_pending_read_until_an_update_supersedes_it() {
+        let mut state = SettingsState::default();
+        let launch = state.begin_read();
+        state.stop_streaming();
+
+        assert_eq!(state.finish_read(launch, Ok(snapshot(false))), Ok(()));
+        assert_eq!(state.snapshot, Some(snapshot(false)));
+
+        let delayed = state.begin_read();
+        state.stop_streaming();
+        state.receive(snapshot(true));
+        assert_eq!(state.finish_read(delayed, Ok(snapshot(false))), Ok(()));
+        assert_eq!(state.snapshot, Some(snapshot(true)));
     }
 
     #[test]

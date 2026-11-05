@@ -142,28 +142,28 @@ impl GuiLaunches {
     }
 
     /// Opens `session` in mimux-gui for the server on `port`, announcing the launch for a click at
-    /// `time_ms`. Failures are logged.
+    /// `time_ms`, and reports whether the launch began. Failures are logged.
     pub(super) fn open(
         &mut self,
         session: &HostSession,
         port: ConfiguredServerPort,
         time_ms: Option<u32>,
         announcer: &impl StartupAnnouncer,
-    ) {
+    ) -> bool {
         if self.running.len() >= LAUNCHES_RUNNING_MAX {
             eprintln!(
                 "not opening session {} in mimux-gui: {} launches are still running",
                 session.key(),
                 self.running.len()
             );
-            return;
+            return false;
         }
         let Some(executable) = GuiSearch::from_environment().find(is_executable_file) else {
             eprintln!(
                 "could not open session {} in mimux-gui: no mimux-gui on PATH or in ~/.cargo/bin",
                 session.key()
             );
-            return;
+            return false;
         };
         let startup_id = time_ms.map(|time_ms| self.announce(time_ms, announcer));
         match self.spawn(&executable, port, session, startup_id.as_ref()) {
@@ -178,6 +178,7 @@ impl GuiLaunches {
                     session: session.key(),
                     startup_id,
                 });
+                true
             }
             Err(error) => {
                 eprintln!(
@@ -187,6 +188,7 @@ impl GuiLaunches {
                 if let Some(startup_id) = &startup_id {
                     withdraw(startup_id, announcer);
                 }
+                false
             }
         }
     }

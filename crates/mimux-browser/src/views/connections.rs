@@ -15,9 +15,11 @@ mod computer_switcher;
 pub(crate) mod computers;
 mod connections_tour;
 pub(crate) mod connections_view;
+mod contract_reload;
 mod pair_device;
 mod pairing_address;
 mod pairing_code;
+mod remote_ssh_hosts;
 mod secure_access_setup;
 
 /// Logs a failed connection request under `context` and presents it in `locale`.

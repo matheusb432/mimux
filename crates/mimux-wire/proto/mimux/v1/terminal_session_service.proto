@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/host_session.proto";
 import "mimux/v1/profile_service.proto";
 import "mimux/v1/terminal_catalog.proto";
 
@@ -29,9 +30,10 @@ message GetTerminalCatalogResponse {
   repeated RemoteHostSessions remote_hosts = 3;
 }
 
-// Schedules a fresh listing of every configured host, bypassing failure backoff while keeping
-// the server's minimum spacing. Repeated requests coalesce. Success acknowledges scheduling;
-// WatchRemoteHosts publishes changed results, and ordinary periodic listing continues.
+// Schedules fresh session listings and retries failed agent observers on configured hosts,
+// bypassing failure backoff while keeping the server's minimum spacing. Repeated requests
+// coalesce. Success acknowledges scheduling; WatchRemoteHosts and WatchAgents publish changed
+// results, and ordinary periodic observation continues.
 message RefreshRemoteHostsRequest {}
 
 message RefreshRemoteHostsResponse {}
@@ -65,6 +67,7 @@ message StartScratchTerminalSessionResponse {
   string session_name = 1;
 }
 
+// Listing also has the server list the configured hosts again soon, as RefreshRemoteHosts does.
 message ListTerminalSessionsRequest {}
 
 message ListTerminalSessionsResponse {
@@ -84,6 +87,7 @@ message RemoteHostSessions {
   // The last successful listing when unreachable; empty for pending or running listings.
   // These names are available for display and do not prove current session availability.
   repeated string last_known_session_names = 4;
+  RemoteHostConnection connection = 5;
 }
 
 message RemoteSessionNames {

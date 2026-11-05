@@ -1,6 +1,7 @@
 //! Shared HTTP, gRPC, WebTransport, and local desktop contracts.
 
 pub mod agents;
+pub mod apps;
 pub mod claude_usage;
 pub mod desktop_entry;
 pub mod file_preview;
@@ -12,6 +13,8 @@ mod grpc;
 #[cfg(feature = "grpc")]
 pub mod host_forward;
 
+#[cfg(feature = "grpc")]
+mod stream_deflate;
 #[cfg(feature = "grpc")]
 pub mod streaming;
 pub mod terminal;
@@ -43,3 +46,5 @@ pub use grpc::{
     decode_terminal_shell_lifecycle, decode_terminal_tab_title_mode,
     encode_project_update_warnings,
 };
+#[cfg(feature = "grpc")]
+pub use stream_deflate::DeflateStreamError;

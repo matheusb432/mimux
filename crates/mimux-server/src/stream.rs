@@ -15,9 +15,9 @@ use mimux_application::{
 use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
-    DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalServerFrame,
-    decode_terminal_client_frame, encode_terminal_server_frame,
-    quick_read::TerminalQuickReadIngestor,
+    DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalRecentFilesUpdate,
+    TerminalServerFrame, TerminalServerFrameEncoder, decode_terminal_client_frame,
+    encode_terminal_server_frame, quick_read::TerminalQuickReadIngestor,
 };
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
@@ -213,14 +213,28 @@ fn start_recent_file_detection(
     (worker, ingestor, candidates, updates)
 }
 
+/// What a bridge sends after the stream's handshake.
+pub(crate) struct BridgeOutput {
+    pub(crate) capture_label: String,
+    /// Continues the compression history of the frames the handshake sent.
+    pub(crate) encoder: TerminalServerFrameEncoder,
+    pub(crate) recent_files: Option<RecentFileBridge>,
+    /// The recent files the handshake sent, which later updates describe changes from.
+    pub(crate) recent_files_sent: RecentFiles,
+}
+
 pub(crate) async fn bridge(
     socket: StreamSocket,
     mut session: Box<dyn TerminalSession>,
-    capture_label: String,
-    recent_files: Option<RecentFileBridge>,
+    output: BridgeOutput,
     access_cancellation: crate::connections::ConnectionCancellation,
-    bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode,
 ) {
+    let BridgeOutput {
+        capture_label,
+        encoder,
+        recent_files,
+        mut recent_files_sent,
+    } = output;
     let working_directory = recent_files.as_ref().map(|_| session.working_directory());
     let visibility_control = session.visibility_control();
     let Some(io) = session.take_io() else {
@@ -253,7 +267,7 @@ pub(crate) async fn bridge(
         control_receiver,
         writer,
         stop.clone(),
-        bandwidth_mode,
+        encoder,
         capture_label,
     ));
 
@@ -280,8 +294,11 @@ pub(crate) async fn bridge(
             files = receive_recent_file_update(&mut recent_file_updates), if recent_file_updates.is_some() => {
                 match files {
                     Some(files) => {
-                        let files = TerminalServerFrame::RecentFiles(files);
-                        if control_sender.try_send(files).is_err() {
+                        let Some(update) = TerminalRecentFilesUpdate::between(&recent_files_sent, &files) else {
+                            continue;
+                        };
+                        recent_files_sent = files;
+                        if control_sender.try_send(TerminalServerFrame::RecentFiles(update)).is_err() {
                             break BridgeStop::ControlSaturated;
                         }
                     }
@@ -353,11 +370,6 @@ impl PeerState<'_> {
                     .is_err()
                     .then_some(BridgeStop::ControlSaturated)
             }
-            Ok(TerminalClientFrame::BandwidthMode(mode)) => self
-                .control
-                .try_send(TerminalServerFrame::BandwidthMode(mode))
-                .is_err()
-                .then_some(BridgeStop::ControlSaturated),
             Ok(TerminalClientFrame::Visibility(visibility)) => {
                 // Awaiting keeps successive changes in order; a failure leaves the stream open.
                 let control = Arc::clone(self.visibility_control);

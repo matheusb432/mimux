@@ -14,7 +14,8 @@ pub use path_token::{
     is_path_token_delimiter,
 };
 pub use remote_host::{
-    HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions,
+    HostSession, RemoteHost, RemoteHostConnection, RemoteHostConnectionError, RemoteHostError,
+    RemoteHostListing, RemoteHostSessions, RemoteHostTime,
 };
 pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use session_name::{SessionName, SessionNameError};

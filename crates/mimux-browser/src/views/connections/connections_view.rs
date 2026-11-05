@@ -13,6 +13,7 @@ use super::{
     connections_tour,
     pairing_address::{PairingAddress, pairing_addresses},
     pairing_code::PairingCode,
+    remote_ssh_hosts::RemoteSshHosts,
     secure_access_setup::SecureAccess,
 };
 use crate::shared::{
@@ -173,6 +174,7 @@ pub(crate) fn ConnectionsView(on_back: Callback<()>) -> impl IntoView {
                                 }
                             })
                     }}
+                    <RemoteSshHosts />
                     <ConnectionSettings controls />
                     <PairedBrowsers controls />
                 </Show>

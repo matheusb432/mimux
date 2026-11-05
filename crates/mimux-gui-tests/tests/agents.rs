@@ -19,12 +19,12 @@ use mimux_gui::window_shell::{
 use mimux_models::{
     HostSession, SessionName,
     agents::{
-        AgentAnswer, AgentConversationId, AgentEvent, AgentReport, AgentStep, AgentTaskIds,
-        AgentText, AgentToolName, SessionMark,
+        AgentAnswer, AgentConversationId, AgentEvent, AgentHarness, AgentReport, AgentStep,
+        AgentTaskIds, AgentText, AgentThreadKey, AgentToolName, SessionMark,
     },
     terminal_activity::TerminalPaneId,
 };
-use mimux_wire::{agents::AgentReportRequest, pb, usage_display::AccountsShown};
+use mimux_wire::{agents::AgentReportRequest, pb, usage_display::UsageDisplayChoices};
 use support::{
     desktop::{Fixture, keys, selected, tab},
     write_executable,
@@ -58,7 +58,10 @@ esac
 }
 
 fn panel(shell: &WindowShell) -> AgentsPanelView {
-    shell.agents_panel(agents::current_agent_time(), &AccountsShown::default())
+    shell.agents_panel(
+        agents::current_agent_time(),
+        &UsageDisplayChoices::default(),
+    )
 }
 
 fn alpha() -> HostSession {
@@ -78,12 +81,15 @@ async fn report(fixture: &Fixture, event: AgentEvent) {
     let request = AgentReportRequest {
         tmux_socket_path: fixture.server.tmux_socket(),
         report: AgentReport {
-            conversation: AgentConversationId::try_new("conversation-1".to_owned()).unwrap(),
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("conversation-1".to_owned()).unwrap(),
+            },
             pane: TerminalPaneId::new(5),
             observed_at: agents::current_agent_time(),
             tasks: AgentTaskIds::default(),
-            harness: mimux_models::agents::AgentHarness::ClaudeCode,
             claude_home: None,
+            working_directory: None,
             event,
         },
     };
@@ -112,11 +118,11 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
     fixture
         .window
         .until("showed the waiting agent's row", |shell| {
-            panel(shell).rows.iter().any(|row| row.ask.is_some())
+            panel(shell).rows().any(|row| row.ask.is_some())
         })
         .await;
     let view = panel(&fixture.window.shell);
-    let row = &view.rows[0];
+    let row = view.needing_owner[0].agent().unwrap();
     let ask = row.ask.as_ref().unwrap();
     let alpha = alpha();
     assert_eq!(row.session, alpha);
@@ -131,7 +137,7 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
         Some(SessionMark::NeedsOwner),
         "viewing the session leaves the request standing"
     );
-    assert_eq!(ask.detail, "$ just test");
+    assert_eq!(ask.detail, "just test");
     assert_eq!(fixture.window.shell.agents_needing_owner(), 1);
 
     let key = row.key.clone();
@@ -143,7 +149,7 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
         .window
         .until("showed the answered agent working", |shell| {
             let view = panel(shell);
-            view.rows
+            view.working
                 .first()
                 .is_some_and(|row| row.ask.is_none() && row.state == AgentState::Working)
         })
@@ -253,7 +259,7 @@ async fn status_line_usage_shows_as_a_chip_per_account_that_unfolds() {
     let usage = panel(&fixture.window.shell).usage;
     let fuller = |index: usize| {
         match &usage.accounts[index].usage {
-            UsageAccountState::Sampled { fuller, .. } => fuller.clone(),
+            UsageAccountState::Sampled { lead, .. } => lead.clone(),
             UsageAccountState::Pending | UsageAccountState::Unavailable(_) => None,
         }
         .unwrap()
@@ -262,5 +268,5 @@ async fn status_line_usage_shows_as_a_chip_per_account_that_unfolds() {
     assert_eq!(usage.accounts[0].name.as_deref(), Some("main"));
     assert_eq!(summary(fuller(0)), ("5h", 64, false));
     assert_eq!(usage.accounts[1].name.as_deref(), Some("claude-lab"));
-    assert_eq!(summary(fuller(1)), ("week", 91, true));
+    assert_eq!(summary(fuller(1)), ("wk", 91, true));
 }

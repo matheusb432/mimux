@@ -1,9 +1,9 @@
 //! Native Linux terminal application for Mimux.
 
 #[cfg(target_os = "linux")]
-mod agent_gauge;
 #[cfg(target_os = "linux")]
 mod agents_panel;
+mod agents_sidebar;
 #[cfg(target_os = "linux")]
 mod appearance_panel_widget;
 #[cfg(target_os = "linux")]
@@ -17,6 +17,7 @@ mod content_area;
 #[cfg(target_os = "linux")]
 mod desktop_bus;
 #[cfg(target_os = "linux")]
+mod dev_agents;
 mod dev_terminal;
 #[cfg(target_os = "linux")]
 mod empty_page;
@@ -31,7 +32,6 @@ mod gdk_environment;
 #[cfg(target_os = "linux")]
 mod harness_icon;
 #[cfg(target_os = "linux")]
-mod hover_card;
 #[cfg(target_os = "linux")]
 mod instance;
 #[cfg(target_os = "linux")]
@@ -44,6 +44,7 @@ mod launcher_entry;
 mod lost_server_panel;
 #[cfg(target_os = "linux")]
 mod motion;
+mod once_timer;
 #[cfg(target_os = "linux")]
 mod palette_keys;
 #[cfg(target_os = "linux")]
@@ -130,6 +131,13 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
 
     let invocation = invocation::Invocation::parse();
     let (role, server_command, session) = match invocation.command {
+        Some(Command::DevAgents(arguments)) => {
+            anyhow::ensure!(
+                invocation.port.is_none() && invocation.profile.is_none(),
+                "`--port` and `--profile` do not apply to `dev-agents`, which runs without a server"
+            );
+            return dev_agents::run(&arguments);
+        }
         Some(Command::DevTerminal(arguments)) => {
             anyhow::ensure!(
                 invocation.port.is_none() && invocation.profile.is_none(),

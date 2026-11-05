@@ -1,119 +1,66 @@
 use holt_book::{story, variant};
 use leptos::prelude::*;
-use leptos_forms_rs::{
-    FieldMetadata, Form, FormHandle, ValidationErrors,
-    core::types::{FieldType, FieldValue},
-    use_field_error, use_form,
-    validation::Validator,
-};
-use serde::{Deserialize, Serialize};
 
 use crate::{
     preview::ComponentPreview,
-    shared::ui::{
-        button::{Button, ButtonType},
-        field_label::FieldLabel,
-        select::{Select, SelectOption},
-        text_input::{TextInput, TextInputSurface, TextInputType},
+    shared::{
+        field_errors::FieldErrors,
+        ui::{
+            button::{Button, ButtonType},
+            field_label::FieldLabel,
+            select::{Select, SelectOption},
+            text_input::{TextInput, TextInputSurface, TextInputType},
+        },
     },
 };
 
 const PROJECT_NAME_FIELD: &str = "project_name";
 const WORKING_DIRECTORY_FIELD: &str = "working_directory";
 const PROJECT_STATUS_FIELD: &str = "project_status";
+const REQUIRED_MESSAGE: &str = "This field is required";
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StoryField {
+    ProjectName,
+    WorkingDirectory,
+    ProjectStatus,
+}
+
+type StoryFormErrors = FieldErrors<StoryField, &'static str>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
 struct TextInputStoryForm {
     project_name: String,
     working_directory: String,
     project_status: String,
 }
 
-impl Form for TextInputStoryForm {
-    fn field_metadata() -> Vec<FieldMetadata> {
-        vec![
-            required_text_field(PROJECT_NAME_FIELD),
-            required_text_field(WORKING_DIRECTORY_FIELD),
-            required_status_field(),
-        ]
-    }
-
-    fn validate(&self) -> Result<(), ValidationErrors> {
-        let mut errors = ValidationErrors::new();
-        add_whitespace_only_error(&mut errors, PROJECT_NAME_FIELD, &self.project_name);
-        add_whitespace_only_error(
+impl TextInputStoryForm {
+    fn validation_errors(&self) -> StoryFormErrors {
+        let mut errors = FieldErrors::new();
+        add_text_errors(&mut errors, StoryField::ProjectName, &self.project_name);
+        add_text_errors(
             &mut errors,
-            WORKING_DIRECTORY_FIELD,
+            StoryField::WorkingDirectory,
             &self.working_directory,
         );
-        if !self.project_status.is_empty()
-            && !matches!(self.project_status.as_str(), "active" | "paused")
-        {
-            errors.add_field_error(
-                PROJECT_STATUS_FIELD,
-                "Choose one of the available project statuses".to_owned(),
+        if self.project_status.is_empty() {
+            errors.add(StoryField::ProjectStatus, REQUIRED_MESSAGE);
+        } else if !matches!(self.project_status.as_str(), "active" | "paused") {
+            errors.add(
+                StoryField::ProjectStatus,
+                "Choose one of the available project statuses",
             );
         }
-
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
-    }
-
-    fn default_values() -> Self {
-        Self::default()
-    }
-
-    fn get_field_value(&self, field_name: &str) -> FieldValue {
-        match field_name {
-            PROJECT_NAME_FIELD => self.project_name.clone().into(),
-            WORKING_DIRECTORY_FIELD => self.working_directory.clone().into(),
-            PROJECT_STATUS_FIELD => self.project_status.clone().into(),
-            _ => FieldValue::Null,
-        }
-    }
-
-    fn set_field_value(&mut self, field_name: &str, value: FieldValue) {
-        let FieldValue::String(value) = value else {
-            return;
-        };
-        match field_name {
-            PROJECT_NAME_FIELD => self.project_name = value,
-            WORKING_DIRECTORY_FIELD => self.working_directory = value,
-            PROJECT_STATUS_FIELD => self.project_status = value,
-            _ => {}
-        }
+        errors
     }
 }
 
-fn add_whitespace_only_error(errors: &mut ValidationErrors, field_name: &str, value: &str) {
-    if !value.is_empty() && value.trim().is_empty() {
-        errors.add_field_error(field_name, "Whitespace is not a value".to_owned());
-    }
-}
-
-fn required_text_field(name: &str) -> FieldMetadata {
-    FieldMetadata {
-        name: name.to_owned(),
-        field_type: FieldType::Text,
-        is_required: true,
-        validators: vec![Validator::required()],
-        ..FieldMetadata::default()
-    }
-}
-
-fn required_status_field() -> FieldMetadata {
-    FieldMetadata {
-        name: PROJECT_STATUS_FIELD.to_owned(),
-        field_type: FieldType::Select(vec![
-            leptos_forms_rs::core::types::SelectOption::new("active", "Active"),
-            leptos_forms_rs::core::types::SelectOption::new("paused", "Paused"),
-        ]),
-        is_required: true,
-        validators: vec![Validator::required()],
-        ..FieldMetadata::default()
+fn add_text_errors(errors: &mut StoryFormErrors, field: StoryField, value: &str) {
+    if value.is_empty() {
+        errors.add(field, REQUIRED_MESSAGE);
+    } else if value.trim().is_empty() {
+        errors.add(field, "Whitespace is not a value");
     }
 }
 
@@ -127,62 +74,45 @@ fn status_options() -> Vec<SelectOption> {
 
 fn visible_field_error(
     submission_attempted: RwSignal<bool>,
-    field_errors: Memo<Vec<String>>,
+    errors: Memo<StoryFormErrors>,
+    field: StoryField,
 ) -> Signal<Option<String>> {
     Signal::derive(move || {
         if !submission_attempted.get() {
             return None;
         }
 
-        field_errors.with(|errors| errors.first().cloned())
+        errors.with(|errors| {
+            errors
+                .for_field(field)
+                .next()
+                .map(|&error| error.to_owned())
+        })
     })
-}
-
-fn set_form_field(form: &FormHandle<TextInputStoryForm>, field_name: &str, value: String) {
-    form.set_field_value(field_name, value.into());
-    let _ = form.validate();
 }
 
 #[variant]
 fn submission_validation() -> AnyView {
-    let (form, _, _) = use_form(TextInputStoryForm::default_values());
-    let project_name_values = form.values();
-    let project_name =
-        Signal::derive(move || project_name_values.with(|values| values.project_name.clone()));
-    let working_directory_values = form.values();
-    let working_directory = Signal::derive(move || {
-        working_directory_values.with(|values| values.working_directory.clone())
-    });
-    let project_status_values = form.values();
+    let values = RwSignal::new(TextInputStoryForm::default());
+    let errors = Memo::new(move |_| values.with(TextInputStoryForm::validation_errors));
+    let project_name = Signal::derive(move || values.with(|values| values.project_name.clone()));
+    let working_directory =
+        Signal::derive(move || values.with(|values| values.working_directory.clone()));
     let project_status =
-        Signal::derive(move || project_status_values.with(|values| values.project_status.clone()));
+        Signal::derive(move || values.with(|values| values.project_status.clone()));
     let submission_attempted = RwSignal::new(false);
     let submission_succeeded = RwSignal::new(false);
 
-    let project_name_error = visible_field_error(
-        submission_attempted,
-        use_field_error(&form, PROJECT_NAME_FIELD),
-    );
-    let working_directory_error = visible_field_error(
-        submission_attempted,
-        use_field_error(&form, WORKING_DIRECTORY_FIELD),
-    );
-    let project_status_error = visible_field_error(
-        submission_attempted,
-        use_field_error(&form, PROJECT_STATUS_FIELD),
-    );
+    let project_name_error =
+        visible_field_error(submission_attempted, errors, StoryField::ProjectName);
+    let working_directory_error =
+        visible_field_error(submission_attempted, errors, StoryField::WorkingDirectory);
+    let project_status_error =
+        visible_field_error(submission_attempted, errors, StoryField::ProjectStatus);
 
-    let form_for_project_name = form.clone();
-    let form_for_working_directory = form.clone();
-    let form_for_project_status = form.clone();
-    let form_for_submission = form.clone();
     let submit = Callback::new(move |()| {
         submission_attempted.set(true);
-        let succeeded = form_for_submission.submit().is_ok();
-        submission_succeeded.set(succeeded);
-        if succeeded {
-            form_for_submission.mark_not_submitting();
-        }
+        submission_succeeded.set(errors.with_untracked(StoryFormErrors::is_empty));
     });
     let submit_from_form = submit;
 
@@ -199,7 +129,7 @@ fn submission_validation() -> AnyView {
                 >
                     <h2 class="form-story-title">"Add a project"</h2>
                     <p class="form-story-description">
-                        "Every value is bound to leptos-forms-rs. Errors appear beside only the field that needs attention."
+                        "Every value is validated as one form. Errors appear beside only the field that needs attention."
                     </p>
 
                     <div class="form-story-fields">
@@ -219,11 +149,7 @@ fn submission_validation() -> AnyView {
                                 required=true
                                 on_input=Callback::new(move |value: String| {
                                     submission_succeeded.set(false);
-                                    set_form_field(
-                                        &form_for_project_name,
-                                        PROJECT_NAME_FIELD,
-                                        value,
-                                    );
+                                    values.update(|values| values.project_name = value);
                                 })
                             />
                         </div>
@@ -244,11 +170,7 @@ fn submission_validation() -> AnyView {
                                 required=true
                                 on_input=Callback::new(move |value: String| {
                                     submission_succeeded.set(false);
-                                    set_form_field(
-                                        &form_for_working_directory,
-                                        WORKING_DIRECTORY_FIELD,
-                                        value,
-                                    );
+                                    values.update(|values| values.working_directory = value);
                                 })
                             />
                         </div>
@@ -268,11 +190,7 @@ fn submission_validation() -> AnyView {
                                 required=true
                                 on_change=Callback::new(move |value: String| {
                                     submission_succeeded.set(false);
-                                    set_form_field(
-                                        &form_for_project_status,
-                                        PROJECT_STATUS_FIELD,
-                                        value,
-                                    );
+                                    values.update(|values| values.project_status = value);
                                 })
                             />
                         </div>
@@ -338,31 +256,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn form_adapter_reads_and_writes_every_control() {
-        let mut form = TextInputStoryForm::default_values();
-
-        form.set_field_value(PROJECT_NAME_FIELD, "Mimux".to_owned().into());
-        form.set_field_value(
-            WORKING_DIRECTORY_FIELD,
-            "/home/developer/projects/mimux".to_owned().into(),
-        );
-        form.set_field_value(PROJECT_STATUS_FIELD, "active".to_owned().into());
-
-        assert_eq!(
-            form.get_field_value(PROJECT_NAME_FIELD),
-            FieldValue::String("Mimux".to_owned())
-        );
-        assert_eq!(
-            form.get_field_value(WORKING_DIRECTORY_FIELD),
-            FieldValue::String("/home/developer/projects/mimux".to_owned())
-        );
-        assert_eq!(
-            form.get_field_value(PROJECT_STATUS_FIELD),
-            FieldValue::String("active".to_owned())
-        );
-    }
-
-    #[test]
     fn custom_validation_rejects_whitespace_and_unknown_statuses() {
         let form = TextInputStoryForm {
             project_name: "   ".to_owned(),
@@ -370,9 +263,15 @@ mod tests {
             project_status: "unknown".to_owned(),
         };
 
-        let errors = form.validate().unwrap_err();
-        assert!(errors.get_field_error(PROJECT_NAME_FIELD).is_some());
-        assert!(errors.get_field_error(PROJECT_STATUS_FIELD).is_some());
-        assert!(errors.get_field_error(WORKING_DIRECTORY_FIELD).is_none());
+        let errors = form.validation_errors();
+        assert!(errors.has(StoryField::ProjectName));
+        assert!(errors.has(StoryField::ProjectStatus));
+        assert!(!errors.has(StoryField::WorkingDirectory));
+        assert!(
+            TextInputStoryForm::default()
+                .validation_errors()
+                .has(StoryField::WorkingDirectory),
+            "empty fields are required"
+        );
     }
 }

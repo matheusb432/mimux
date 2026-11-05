@@ -42,12 +42,10 @@ pub(super) async fn mount(
         .file_operations
         .run(move || async move {
             open_file_preview::execute(
-                ReadFile {
-                    path: Some(
-                        mimux_models::files::AbsoluteFilePath::try_new(query.path)
-                            .map_err(read_file::Error::from)?,
-                    ),
-                },
+                ReadFile::whole(
+                    mimux_models::files::AbsoluteFilePath::try_new(query.path)
+                        .map_err(read_file::Error::from)?,
+                ),
                 &state.file_system,
             )
         })
@@ -151,18 +149,22 @@ pub(super) async fn read(
         .file_operations
         .run(move || async move {
             read_file::execute(
-                ReadFile {
-                    path: Some(
-                        mimux_models::files::AbsoluteFilePath::try_new(query.path)
-                            .map_err(read_file::Error::from)?,
-                    ),
-                },
+                ReadFile::whole(
+                    mimux_models::files::AbsoluteFilePath::try_new(query.path)
+                        .map_err(read_file::Error::from)?,
+                ),
                 &state.file_system,
             )
         })
         .await;
     match result {
-        Ok(Ok(file)) => isolated(byte_range::response(file, &headers, &method)),
+        Ok(Ok(read)) => match read.into_whole() {
+            Some(file) => isolated(byte_range::response(file, &headers, &method)),
+            None => error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The file could not be read.",
+            ),
+        },
         Ok(Err(error)) => read_error(&error),
         Err(error) => operation_error(error),
     }
@@ -233,9 +235,21 @@ fn viewer_response(status: StatusCode, source: &str, original: &str, message: &s
     } else {
         format!("<a href=\"{}\">Restore original</a>", escape_html(original))
     };
+    viewer_page(status, "File preview", &restore, &body)
+}
+
+/// Mimux's page around a sandboxed frame or a readable error, with a Return to Mimux control
+/// and `navigation` beside it; `title` and the HTML fragments must already be escaped.
+pub(crate) fn viewer_page(
+    status: StatusCode,
+    title: &str,
+    navigation: &str,
+    body: &str,
+) -> Response {
     let html = VIEWER_HTML
-        .replace("{{restore}}", &restore)
-        .replace("{{body}}", &body);
+        .replace("{{title}}", title)
+        .replace("{{restore}}", navigation)
+        .replace("{{body}}", body);
     let mut response = private_headers((status, Html(html)).into_response());
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
@@ -248,7 +262,7 @@ fn viewer_response(status: StatusCode, source: &str, original: &str, message: &s
     response
 }
 
-fn escape_html(value: &str) -> String {
+pub(crate) fn escape_html(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -265,7 +279,7 @@ fn isolated(mut response: Response) -> Response {
     private_headers(response)
 }
 
-fn private_headers(mut response: Response) -> Response {
+pub(crate) fn private_headers(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(

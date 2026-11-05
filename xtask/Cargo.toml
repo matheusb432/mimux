@@ -22,6 +22,8 @@ serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "process"] }
 grass = { version = "0.13.4", default-features = false }
 lightningcss = { version = "=1.0.0-alpha.71", default-features = false }
+brotli = "9.1.1"
+zstd = { version = "0.13.3", default-features = false }
 
 [dev-dependencies]
 assert_cmd = "2"

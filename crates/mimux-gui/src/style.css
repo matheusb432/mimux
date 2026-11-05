@@ -774,66 +774,87 @@ button.lost-server-disclosure:hover {
   color: #1e1e1e;
 }
 
-/* The Agents sidebar, after the MUX-0268, MUX-0325, and MUX-0330 picks: rows of one height on a
-   well darker than the header, each with a context ring that agent_gauge.rs draws in the ctx
-   colors, and Quiet motion, which fades rather than moves. */
+/* The Agents sidebar, after the MUX-0340 Lamp pick: a dark panel in which a lit shelf opens only
+   while agents need the owner. Sizes are relative to the system font, so they follow its scale. */
 
 .agents-panel {
-  border-right: 1px solid rgba(0, 0, 0, 0.45);
-  background-color: #1f1f23;
+  border-right: 1px solid rgba(0, 0, 0, 0.5);
+  color: #efeae2;
+  background-image: linear-gradient(180deg, #1c1a22, #131217);
 }
 
 .agents-notice,
 .agent-notice {
-  color: #ff8a8a;
+  color: #ff8a7a;
 }
 
 .agents-notice {
-  margin: 8px 16px 0 16px;
-}
-
-.agents-rows {
-  padding: 8px 6px;
+  margin: 8px 14px 0 14px;
 }
 
 .agents-empty,
 .agents-unreachable {
-  margin: 12px 16px;
-  color: alpha(white, 0.5);
+  margin: 12px 14px;
+  color: #98929c;
 }
 
-separator.agents-pinned-rule {
-  margin: 6px 12px;
-  background-color: alpha(white, 0.07);
+.agents-shelf-frame {
+  box-shadow: 0 1px 0 rgba(255, 181, 71, 0.24), 0 16px 26px -14px rgba(0, 0, 0, 0.8);
+}
+
+.agents-shelf {
+  padding: 13px 8px 6px 8px;
+  background-image:
+    radial-gradient(ellipse 130% 150px at 14% -24px, rgba(255, 190, 92, 0.46), transparent 74%),
+    linear-gradient(180deg, #302514, #1f1a15);
+}
+
+.agents-shelf.lit {
+  animation: agents-shelf-lit 700ms ease-out;
+}
+
+@keyframes agents-shelf-lit {
+  from {
+    filter: brightness(1.7);
+  }
+
+  to {
+    filter: brightness(1);
+  }
+}
+
+.agents-shelf-heading {
+  margin: 0 6px 11px 6px;
+  font-size: 1.09em;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  color: #ffcf88;
+}
+
+.agents-rest {
+  padding: 16px 14px 3px 14px;
+  font-size: 1.09em;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  color: #6f6a74;
+}
+
+.agents-zone-heading {
+  padding: 16px 14px 5px 14px;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: #98929c;
+}
+
+.agents-zone-working-dot {
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 50%;
+  background-color: #7fb2ec;
 }
 
 .agent-row {
-  margin-bottom: 4px;
-  padding: 0 10px;
-  border-radius: 9px;
-  transition: background-color 140ms ease, box-shadow 140ms ease, opacity 220ms ease;
-}
-
-.agent-row:hover {
-  background-color: #303035;
-}
-
-.agent-row.waiting {
-  background-color: rgba(255, 181, 71, 0.08);
-  box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.28);
-}
-
-.agent-row.waiting:hover {
-  background-color: rgba(255, 181, 71, 0.16);
-}
-
-.agent-row.errored {
-  background-color: rgba(255, 107, 107, 0.07);
-  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.25);
-}
-
-.agent-row.errored:hover {
-  background-color: rgba(255, 107, 107, 0.14);
+  transition: background-color 140ms ease, opacity 220ms ease;
 }
 
 .agent-row.hidden {
@@ -854,164 +875,201 @@ separator.agents-pinned-rule {
   }
 }
 
-/* Context and usage share a palette, with separate warning thresholds. */
-
-.agent-gauge {
-  transition: color 450ms ease;
+.agent-row.needs {
+  padding: 10px 6px 12px 6px;
+  border-top: 1px solid rgba(255, 214, 150, 0.11);
 }
 
-.ctx-low,
-.usage-low {
-  color: #2f9e44;
+.agent-row.needs:hover {
+  border-top-color: transparent;
+  border-radius: 9px;
+  background-color: rgba(255, 233, 196, 0.05);
 }
 
-.ctx-mid,
-.usage-mid {
-  color: #e8c547;
+.agent-row.calm,
+.agent-row.gone {
+  margin: 0 6px;
+  border-radius: 9px;
 }
 
-.ctx-high,
-.usage-high {
-  color: #f47700;
+.agent-row.calm {
+  padding: 7px 8px;
 }
 
-.agent-state {
-  min-width: 7px;
-  min-height: 7px;
-  margin: 0 -1px -1px 0;
-  border: 2px solid #1f1f23;
-  border-radius: 50%;
-  background-color: alpha(white, 0.4);
-  transition: border-color 140ms ease;
+.agent-row.gone {
+  padding: 5px 8px;
 }
 
-.agent-row:hover .agent-state {
-  border-color: #303035;
+.agent-row.calm:hover,
+.agent-row.gone:hover {
+  background-color: rgba(255, 255, 255, 0.055);
 }
 
-.agent-state.working {
-  background-color: #78aeed;
+.agent-mark {
+  margin-top: 2px;
 }
 
-.agent-state.waiting {
-  background-color: #ffb547;
-}
-
-.agent-state.errored {
-  background-color: #ff6b6b;
-}
-
-.agent-state.done {
-  background-color: #8ff0a4;
-}
-
-.agent-state.done.stopped {
-  background-color: #8a8a90;
+.agent-row.gone .agent-mark {
+  margin-top: 0;
+  opacity: 0.55;
 }
 
 .agent-session {
-  font-weight: 700;
+  font-size: 0.92em;
+  font-weight: 600;
 }
 
-.agent-row.done .agent-session {
-  color: alpha(white, 0.8);
-}
-
-.agent-elapsed,
-.agent-pin {
-  color: alpha(white, 0.52);
-}
-
+.agent-host,
 .agent-elapsed {
   font-size: 0.82em;
   font-feature-settings: "tnum";
+  color: #98929c;
 }
 
-.agent-headline {
-  padding: 1px 7px;
-  border-radius: 9px;
-  font-size: 0.75em;
-  font-weight: 800;
+.agent-maker,
+.agent-pin {
+  color: #6a646f;
+}
+
+.agent-row.needs .agent-elapsed {
+  color: #c9a879;
+}
+
+.agent-title {
+  margin-top: 1px;
+  font-size: 0.85em;
+  color: #98929c;
+}
+
+.agent-context-warning {
+  margin-top: 2px;
+  font-size: 0.82em;
+  color: #f49a4a;
+}
+
+.agent-details {
+  padding-top: 4px;
+  font-size: 0.82em;
+}
+
+.agent-activity {
+  color: #c7c2c9;
+}
+
+.agent-context {
+  color: #6a646f;
+}
+
+button.agent-task-link {
+  min-height: 0;
+  padding: 0;
+  font-weight: normal;
+  color: #6a646f;
+  background: none;
+}
+
+button.agent-task-link:hover {
+  color: #c7c2c9;
+}
+
+.agent-row.gone .agent-session {
+  font-size: 0.85em;
+  font-weight: 550;
+  color: #a9a4ad;
+}
+
+.agent-inline-title,
+.agent-row.gone .agent-elapsed {
+  font-size: 0.82em;
+  color: #6a646f;
+}
+
+.agent-ask-detail {
+  margin-top: 3px;
+  font-size: 0.89em;
+  color: #f4ece0;
+}
+
+.agent-ask-detail.command {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-family: monospace;
+  font-size: 0.82em;
+  background-color: rgba(0, 0, 0, 0.3);
+}
+
+.agent-row.errored .agent-ask-detail {
+  color: #ffb3a6;
+}
+
+.agent-notice {
+  margin-top: 4px;
+  font-size: 0.85em;
+}
+
+.agent-answers {
+  margin-top: 9px;
+}
+
+.agent-answers.answering {
+  opacity: 0.55;
+}
+
+.agent-answer-hint {
+  margin-top: 6px;
+  font-size: 0.85em;
+  color: #c9a879;
+}
+
+button.agent-answer,
+menubutton.agent-answer > button {
+  min-height: 0;
+  padding: 5px 11px;
+  border-radius: 7px;
+  font-size: 0.85em;
+  font-weight: 550;
+  color: #efeae2;
+  background-color: rgba(255, 233, 196, 0.1);
+}
+
+button.agent-answer:hover,
+menubutton.agent-answer > button:hover {
+  background-color: rgba(255, 233, 196, 0.18);
+}
+
+button.agent-answer.primary,
+menubutton.agent-answer.primary > button {
   color: #2a1d05;
   background-color: #ffb547;
 }
 
-.agent-headline.errored,
-.agent-row.errored .agent-headline {
-  color: #2a0b0b;
-  background-color: #ff6b6b;
+button.agent-answer.primary:hover,
+menubutton.agent-answer.primary > button:hover {
+  background-color: #ffc56e;
 }
 
-.agent-title {
-  font-size: 0.87em;
-  color: alpha(white, 0.55);
+.agent-row.errored button.agent-answer.primary {
+  color: #2b0d09;
+  background-color: #ff8a7a;
 }
 
-button.agent-task-tag {
-  min-height: 0;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 0.75em;
-  font-weight: 700;
-  color: alpha(white, 0.78);
-  background-color: alpha(white, 0.07);
-  box-shadow: inset 0 0 0 1px alpha(white, 0.06);
+.agent-row.errored button.agent-answer.primary:hover {
+  background-color: #ffa295;
 }
 
-button.agent-task-tag:hover {
-  background-color: alpha(white, 0.14);
+.agent-answer-options {
+  padding: 4px;
 }
 
-.agent-activity {
-  font-family: monospace;
-  font-size: 0.78em;
-  color: alpha(white, 0.34);
+.agent-answer-options button {
+  font-weight: normal;
 }
 
-.agent-row.waiting .agent-activity,
-.agent-row.errored .agent-activity {
-  color: alpha(white, 0.6);
-}
-
-/* A waiting agent's answers, after the MUX-0330 Callout pick, in the palette's look beside the
-   row, which keeps its hover plate while they show. */
-
-.hover-card {
-  padding: 14px 16px;
-  border-radius: 12px;
-  background-color: #38383d;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.agent-row.hover-card-anchor {
-  background-color: #303035;
-}
-
-.agent-row.waiting.hover-card-anchor {
-  background-color: rgba(255, 181, 71, 0.16);
-}
-
-.agent-row.errored.hover-card-anchor {
-  background-color: rgba(255, 107, 107, 0.14);
-}
-
-.agent-ask-session,
 .agent-task-status {
-  color: alpha(white, 0.5);
+  color: #98929c;
 }
 
-.agent-ask-session {
-  font-weight: 600;
-}
-
-.agent-detail {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background-color: rgba(0, 0, 0, 0.3);
-}
-
-.agent-detail.command,
 .agent-task-body {
   font-family: monospace;
   font-size: 0.92em;
@@ -1041,35 +1099,56 @@ button.agent-menu-item image {
   color: alpha(white, 0.55);
 }
 
-/* Claude and Codex usage at the sidebar's foot, after the MUX-0330 Numerals pick: one line of each
-   account's fuller share, in the context ring's colors, and both windows in a popover. */
+/* Each account's lead window at the sidebar's foot; clicking opens both windows beside it. */
 
-.usage {
-  min-height: 40px;
-  padding: 0 6px 0 14px;
-  border-top: 1px solid alpha(white, 0.07);
+menubutton.usage > button {
+  min-height: 0;
+  padding: 10px 14px 12px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: 0;
+  font-weight: normal;
+  background: none;
+}
+
+menubutton.usage > button:hover {
+  background-color: rgba(255, 255, 255, 0.03);
 }
 
 .usage-name {
-  font-size: 0.85em;
-  font-weight: 600;
-  color: alpha(white, 0.78);
+  font-size: 0.82em;
+  color: #98929c;
 }
 
 .usage-percent {
-  font-weight: 700;
+  font-size: 0.82em;
+  font-weight: 600;
   font-feature-settings: "tnum";
 }
 
-.usage-item .usage-percent {
-  font-size: 0.85em;
+.usage-kind {
+  font-size: 0.75em;
+  color: alpha(white, 0.45);
 }
 
-button.usage-details-button {
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0;
-  color: alpha(white, 0.55);
+.usage-beside {
+  opacity: 0.5;
+  margin-right: 3px;
+}
+
+.usage-percent.usage-low {
+  color: #efeae2;
+}
+
+.usage-low {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.usage-mid {
+  color: #e8c547;
+}
+
+.usage-high {
+  color: #f47700;
 }
 
 .usage-details {

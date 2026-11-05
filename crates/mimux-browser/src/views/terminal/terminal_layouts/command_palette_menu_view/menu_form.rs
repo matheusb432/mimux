@@ -1,22 +1,15 @@
-use std::collections::HashMap;
-
 use leptos::prelude::*;
-use leptos_forms_rs::{
-    FieldMetadata, Form, FormHandle, ValidationErrors,
-    core::types::{FieldType, FieldValue},
-    use_field_error, use_form,
-};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     CmdPaletteMenuTarget, TerminalAction, TerminalActionIcon, TerminalActionId, TerminalActionLabel,
 };
 use mimux_ui_contracts::test_ids;
-use serde::{Deserialize, Serialize};
 
 use super::CommandPaletteEditorState;
 use crate::{
     shared::{
+        field_errors::FieldErrors,
         grpc::RequestError,
         ui::{
             button::ButtonType,
@@ -37,24 +30,39 @@ use crate::{
     },
 };
 
-const LABEL_FIELD: &str = "label";
-const ICON_FIELD: &str = "icon_id";
-const FIRST_ENTRY_FIELD: &str = "first_entry";
-const FIRST_ENTRY_TARGET_PROPERTY: &str = "target";
-const FIRST_ENTRY_LABEL_PROPERTY: &str = "label";
-const INVALID_LABEL: &str = "invalid_label";
-const LABEL_TOO_LONG: &str = "label_too_long";
-const INVALID_ICON: &str = "invalid_icon";
-const MISSING_FIRST_ENTRY: &str = "missing_first_entry";
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MenuFormField {
+    Label,
+    Icon,
+    FirstEntry,
+}
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MenuFormError {
+    InvalidLabel,
+    LabelTooLong,
+    InvalidIcon,
+    MissingFirstEntry,
+}
+
+type MenuFormErrors = FieldErrors<MenuFormField, MenuFormError>;
+
+#[derive(Clone, Debug, PartialEq)]
 struct CommandPaletteMenuFormValues {
     label: String,
     icon_id: String,
-    first_entry: Option<CommandPaletteMenuFormFirstEntry>,
+    first_entry: Option<(TerminalActionId, String)>,
 }
 
 impl CommandPaletteMenuFormValues {
+    fn new() -> Self {
+        Self {
+            label: String::new(),
+            icon_id: "folder-tree".to_owned(),
+            first_entry: None,
+        }
+    }
+
     fn label_input(&self) -> &str {
         &self.label
     }
@@ -64,36 +72,35 @@ impl CommandPaletteMenuFormValues {
     }
 
     fn first_entry(&self) -> Option<(TerminalActionId, String)> {
-        self.first_entry
-            .as_ref()
-            .and_then(CommandPaletteMenuFormFirstEntry::selection)
+        self.first_entry.clone()
     }
 
-    fn validated(&self) -> Result<NewCommandPaletteMenu, ValidationErrors> {
-        let mut errors = ValidationErrors::new();
+    fn validated(&self) -> Result<NewCommandPaletteMenu, MenuFormErrors> {
+        let mut errors = FieldErrors::new();
         let item = match CommandPaletteItemConfiguration::try_new(
             self.label.clone(),
             self.icon_id.clone(),
         ) {
             Ok(item) => Some(item),
             Err(CommandPaletteItemConfigurationError::InvalidLabel) => {
-                errors.add_field_error(LABEL_FIELD, INVALID_LABEL.to_owned());
+                errors.add(MenuFormField::Label, MenuFormError::InvalidLabel);
                 None
             }
             Err(CommandPaletteItemConfigurationError::LabelTooLong) => {
-                errors.add_field_error(LABEL_FIELD, LABEL_TOO_LONG.to_owned());
+                errors.add(MenuFormField::Label, MenuFormError::LabelTooLong);
                 None
             }
             Err(CommandPaletteItemConfigurationError::InvalidIcon) => {
-                errors.add_field_error(ICON_FIELD, INVALID_ICON.to_owned());
+                errors.add(MenuFormField::Icon, MenuFormError::InvalidIcon);
                 None
             }
         };
         let first_target = self
-            .first_entry()
-            .map(|(target, _)| CmdPaletteMenuTarget::Action(target));
+            .first_entry
+            .as_ref()
+            .map(|(target, _)| CmdPaletteMenuTarget::Action(*target));
         if first_target.is_none() {
-            errors.add_field_error(FIRST_ENTRY_FIELD, MISSING_FIRST_ENTRY.to_owned());
+            errors.add(MenuFormField::FirstEntry, MenuFormError::MissingFirstEntry);
         }
 
         match (item, first_target) {
@@ -108,108 +115,9 @@ impl CommandPaletteMenuFormValues {
             _ => Err(errors),
         }
     }
-}
 
-impl Form for CommandPaletteMenuFormValues {
-    fn field_metadata() -> Vec<FieldMetadata> {
-        [
-            (LABEL_FIELD, FieldType::Text, true),
-            (ICON_FIELD, FieldType::Text, true),
-            (
-                FIRST_ENTRY_FIELD,
-                FieldType::Nested("CommandPaletteMenuFormFirstEntry".to_owned()),
-                true,
-            ),
-        ]
-        .into_iter()
-        .map(|(name, field_type, is_required)| FieldMetadata {
-            name: name.to_owned(),
-            field_type,
-            is_required,
-            ..FieldMetadata::default()
-        })
-        .collect()
-    }
-
-    fn validate(&self) -> Result<(), ValidationErrors> {
-        self.validated().map(|_| ())
-    }
-
-    fn default_values() -> Self {
-        Self {
-            label: String::new(),
-            icon_id: "folder-tree".to_owned(),
-            first_entry: None,
-        }
-    }
-
-    fn get_field_value(&self, field_name: &str) -> FieldValue {
-        match field_name {
-            LABEL_FIELD => self.label.clone().into(),
-            ICON_FIELD => self.icon_id.clone().into(),
-            FIRST_ENTRY_FIELD => self.first_entry.as_ref().map_or(
-                FieldValue::Null,
-                CommandPaletteMenuFormFirstEntry::field_value,
-            ),
-            _ => FieldValue::Null,
-        }
-    }
-
-    fn set_field_value(&mut self, field_name: &str, value: FieldValue) {
-        match (field_name, value) {
-            (LABEL_FIELD, FieldValue::String(value)) => self.label = value,
-            (ICON_FIELD, FieldValue::String(value)) => self.icon_id = value,
-            (FIRST_ENTRY_FIELD, value) => {
-                self.first_entry = CommandPaletteMenuFormFirstEntry::from_field_value(value);
-            }
-            _ => {}
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-struct CommandPaletteMenuFormFirstEntry {
-    target: String,
-    label: String,
-}
-
-impl CommandPaletteMenuFormFirstEntry {
-    fn new((target, label): (TerminalActionId, String)) -> Self {
-        Self {
-            target: target.to_string(),
-            label,
-        }
-    }
-
-    fn selection(&self) -> Option<(TerminalActionId, String)> {
-        let target = TerminalActionId::try_new(self.target.parse::<i64>().ok()?).ok()?;
-        Some((target, self.label.clone()))
-    }
-
-    fn field_value(&self) -> FieldValue {
-        FieldValue::Object(HashMap::from([
-            (
-                FIRST_ENTRY_TARGET_PROPERTY.to_owned(),
-                self.target.clone().into(),
-            ),
-            (
-                FIRST_ENTRY_LABEL_PROPERTY.to_owned(),
-                self.label.clone().into(),
-            ),
-        ]))
-    }
-
-    fn from_field_value(value: FieldValue) -> Option<Self> {
-        let FieldValue::Object(mut properties) = value else {
-            return None;
-        };
-        let FieldValue::String(target) = properties.remove(FIRST_ENTRY_TARGET_PROPERTY)? else {
-            return None;
-        };
-        let FieldValue::String(label) = properties.remove(FIRST_ENTRY_LABEL_PROPERTY)? else {
-            return None;
-        };
-        Some(Self { target, label })
+    fn validation_errors(&self) -> MenuFormErrors {
+        self.validated().err().unwrap_or_default()
     }
 }
 
@@ -242,44 +150,32 @@ pub(super) fn CommandPaletteMenuForm(
     on_submit: Callback<NewCommandPaletteMenu>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let (form, _, _) = use_form(CommandPaletteMenuFormValues::default_values());
-    let values = form.values();
-    let form_dirty =
-        Memo::new(move |_| values.get() != CommandPaletteMenuFormValues::default_values());
+    let values = RwSignal::new(CommandPaletteMenuFormValues::new());
+    let errors = Memo::new(move |_| values.with(CommandPaletteMenuFormValues::validation_errors));
+    let form_dirty = Memo::new(move |_| values.get() != CommandPaletteMenuFormValues::new());
     use_unsaved_changes(move || form_dirty.get());
     Effect::new(move |_| dirty.set(form_dirty.get()));
     on_cleanup(move || {
         dirty.try_set(false);
         submit_disabled.try_set(true);
     });
-    let _ = form.validate();
     let label = Signal::derive(move || values.with(|values| values.label_input().to_owned()));
     let icon_id = Signal::derive(move || values.with(|values| values.icon_id_input().to_owned()));
     let first_entry =
         Signal::derive(move || values.with(CommandPaletteMenuFormValues::first_entry));
     let locale = Signal::derive(move || i18n.get_locale());
-    let label_error =
-        submenu_label_error(state, use_field_error(&form, LABEL_FIELD), locale, label);
-    let form_valid = form.is_valid();
+    let label_error = submenu_label_error(state, errors, locale, label);
+    let form_valid = Memo::new(move |_| errors.with(MenuFormErrors::is_empty));
     Effect::new(move |_| {
         submit_disabled.set(!form_valid.get() || submenu_label_exists(state, &label.get()));
     });
-    let label_form = form.clone();
-    let icon_form = form.clone();
-    let first_entry_form = form.clone();
-    let submit_form = form.clone();
     let submit = Callback::new(move |()| {
         if submit_disabled.get_untracked() {
             return;
         }
-        let Ok(values) = submit_form.submit() else {
+        let Ok(menu) = values.with_untracked(CommandPaletteMenuFormValues::validated) else {
             return;
         };
-        let Ok(menu) = values.validated() else {
-            submit_form.mark_not_submitting();
-            return;
-        };
-        submit_form.mark_not_submitting();
         on_submit.run(menu);
     });
 
@@ -303,10 +199,10 @@ pub(super) fn CommandPaletteMenuForm(
                         label
                         icon_id
                         on_label_input=Callback::new(move |value| {
-                            set_menu_form_field(&label_form, LABEL_FIELD, value);
+                            values.update(|values| values.label = value);
                         })
                         on_icon_change=Callback::new(move |value| {
-                            set_menu_form_field(&icon_form, ICON_FIELD, value);
+                            values.update(|values| values.icon_id = value);
                         })
                         label_text=t_string!(i18n, command_palette.menu_label).to_owned()
                         label_placeholder=t_string!(i18n, command_palette.menu_label_placeholder)
@@ -330,7 +226,7 @@ pub(super) fn CommandPaletteMenuForm(
                             actions_resource
                             first_entry
                             on_select=Callback::new(move |selection| {
-                                set_menu_form_first_entry(&first_entry_form, selection);
+                                values.update(|values| values.first_entry = Some(selection));
                             })
                         />
                         <p class="terminal-menu-form-parent-hint">
@@ -363,15 +259,15 @@ pub(super) fn CommandPaletteMenuSubmit(disabled: RwSignal<bool>) -> impl IntoVie
 
 fn submenu_label_error(
     state: CommandPaletteEditorState,
-    field_errors: Memo<Vec<String>>,
+    errors: Memo<MenuFormErrors>,
     locale: Signal<Locale>,
     label: Signal<String>,
 ) -> Signal<Option<String>> {
     Signal::derive(move || {
         let value = label.get();
-        let validation_error = field_errors.with(|errors| {
-            errors.iter().find_map(|error| {
-                submenu_label_validation_error_message(locale.get(), &value, error)
+        let validation_error = errors.with(|errors| {
+            errors.for_field(MenuFormField::Label).find_map(|error| {
+                submenu_label_validation_error_message(locale.get(), &value, *error)
             })
         });
         if validation_error.is_some() {
@@ -385,34 +281,18 @@ fn submenu_label_error(
 fn submenu_label_validation_error_message(
     locale: Locale,
     value: &str,
-    error: &str,
+    error: MenuFormError,
 ) -> Option<String> {
     let message = match error {
-        INVALID_LABEL if !value.trim().is_empty() => {
+        MenuFormError::InvalidLabel if !value.trim().is_empty() => {
             td_string!(locale, command_palette.menu_label_invalid)
         }
-        LABEL_TOO_LONG => td_string!(locale, command_palette.menu_label_too_long),
-        _ => return None,
+        MenuFormError::LabelTooLong => td_string!(locale, command_palette.menu_label_too_long),
+        MenuFormError::InvalidLabel
+        | MenuFormError::InvalidIcon
+        | MenuFormError::MissingFirstEntry => return None,
     };
     Some(message.to_owned())
-}
-
-fn set_menu_form_field(
-    form: &FormHandle<CommandPaletteMenuFormValues>,
-    field_name: &str,
-    value: String,
-) {
-    form.set_field_value(field_name, value.into());
-    let _ = form.validate();
-}
-
-fn set_menu_form_first_entry(
-    form: &FormHandle<CommandPaletteMenuFormValues>,
-    selection: (TerminalActionId, String),
-) {
-    let entry = CommandPaletteMenuFormFirstEntry::new(selection);
-    form.set_field_value(FIRST_ENTRY_FIELD, entry.field_value());
-    let _ = form.validate();
 }
 
 fn submenu_label_exists(state: CommandPaletteEditorState, value: &str) -> bool {
@@ -502,40 +382,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn form_adapter_reads_and_writes_every_control() {
-        let selection = (
-            TerminalActionId::try_new(TerminalBuiltInAction::CycleTheme as i64 + 100).unwrap(),
-            "Cycle theme".to_owned(),
-        );
-        let mut form = CommandPaletteMenuFormValues::default_values();
-        for (field, value) in [
-            (LABEL_FIELD, FieldValue::from("Tools")),
-            (ICON_FIELD, FieldValue::from("folder-tree")),
-        ] {
-            form.set_field_value(field, value.clone());
-            assert_eq!(form.get_field_value(field), value);
-        }
-
-        let first_entry = CommandPaletteMenuFormFirstEntry::new(selection.clone()).field_value();
-        form.set_field_value(FIRST_ENTRY_FIELD, first_entry.clone());
-
-        assert_eq!(form.get_field_value(FIRST_ENTRY_FIELD), first_entry);
-        assert_eq!(form.first_entry(), Some(selection));
-    }
-
-    #[test]
     fn form_values_require_a_first_entry_and_build_a_valid_menu() {
         let mut form = CommandPaletteMenuFormValues {
             label: "Tools".to_owned(),
-            ..CommandPaletteMenuFormValues::default_values()
+            ..CommandPaletteMenuFormValues::new()
         };
         let errors = form.validated().unwrap_err();
-        assert!(errors.has_field_error(FIRST_ENTRY_FIELD));
+        assert!(errors.has(MenuFormField::FirstEntry));
 
-        form.first_entry = Some(CommandPaletteMenuFormFirstEntry::new((
+        form.first_entry = Some((
             TerminalActionId::try_new(TerminalBuiltInAction::CycleTheme as i64 + 100).unwrap(),
             "Cycle theme".to_owned(),
-        )));
+        ));
         let menu = form.validated().unwrap();
 
         assert_eq!(menu.label.as_ref(), "Tools");
@@ -545,6 +403,6 @@ mod tests {
         form.label = format!("  {label}  ");
         assert_eq!(form.validated().unwrap().label.as_ref(), label);
         form.label = "x".repeat(65);
-        assert!(form.validated().unwrap_err().has_field_error(LABEL_FIELD));
+        assert!(form.validated().unwrap_err().has(MenuFormField::Label));
     }
 }

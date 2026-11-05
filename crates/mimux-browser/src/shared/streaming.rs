@@ -24,14 +24,99 @@ use web_sys::ReadableStreamDefaultReader;
 
 use self::{
     bindings::{WebTransport, WebTransportBidirectionalStream},
+    reconnect_backoff::SessionOpenBackoff,
     session_cache::{SessionAttempt, SessionCache, SessionGeneration},
 };
+use crate::shared::foreground::now_ms;
 mod bindings;
+pub(crate) mod reconnect_backoff;
 mod session_cache;
 
 type SessionFuture = Shared<LocalBoxFuture<'static, Result<StreamSession, Status>>>;
 thread_local! {
     static SESSION: RefCell<SessionCache<SessionConnection>> = const { RefCell::new(SessionCache::new()) };
+    static OPEN_BACKOFF: Cell<SessionOpenBackoff> = Cell::new(SessionOpenBackoff::default());
+    /// The session whose transport is ready, and who waits for it to close.
+    static OPEN_SESSION: RefCell<OpenSession> = const { RefCell::new(OpenSession::new()) };
+}
+
+struct OpenSession {
+    generation: Option<SessionGeneration>,
+    closed: Vec<futures_channel::oneshot::Sender<()>>,
+}
+
+impl OpenSession {
+    const fn new() -> Self {
+        Self {
+            generation: None,
+            closed: Vec::new(),
+        }
+    }
+}
+
+fn update_open_backoff(update: impl FnOnce(&mut SessionOpenBackoff)) {
+    OPEN_BACKOFF.with(|cell| {
+        let mut backoff = cell.get();
+        update(&mut backoff);
+        cell.set(backoff);
+    });
+}
+
+/// Lets the next subscription try a failed session again at once, as when the page returns or the
+/// network comes back.
+pub(crate) fn retry_session_soon() {
+    update_open_backoff(SessionOpenBackoff::retry_now);
+}
+
+/// Whether a stream session to the computer is open, whose loss [`session_closed`] reports.
+pub(crate) fn is_session_open() -> bool {
+    OPEN_SESSION.with(|open| open.borrow().generation.is_some())
+}
+
+/// Resolves when the open session closes; without one, it never resolves.
+pub(crate) fn session_closed() -> impl std::future::Future<Output = ()> {
+    let (sender, receiver) = futures_channel::oneshot::channel();
+    let registered = OPEN_SESSION.with(|open| {
+        let mut open = open.borrow_mut();
+        if open.generation.is_none() {
+            return false;
+        }
+        open.closed.retain(|waiting| !waiting.is_canceled());
+        open.closed.push(sender);
+        true
+    });
+    async move {
+        if !registered || receiver.await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn mark_session_open(generation: SessionGeneration) {
+    OPEN_SESSION.with(|open| open.borrow_mut().generation = Some(generation));
+}
+
+fn mark_session_closed(generation: SessionGeneration) {
+    let waiting = OPEN_SESSION.with(|open| {
+        let mut open = open.borrow_mut();
+        if open.generation != Some(generation) {
+            return Vec::new();
+        }
+        open.generation = None;
+        std::mem::take(&mut open.closed)
+    });
+    for sender in waiting {
+        let _ = sender.send(());
+    }
+}
+
+/// Pages without WebTransport, such as plain LAN HTTP, cannot open a session, so they never ask
+/// the server for one.
+fn webtransport_available() -> bool {
+    web_sys::window().is_some_and(|window| {
+        window.is_secure_context()
+            && js_sys::Reflect::has(&window, &JsValue::from_str("WebTransport")).unwrap_or(false)
+    })
 }
 
 #[derive(Clone)]
@@ -52,15 +137,22 @@ impl SessionConnection {
         let opening_transport = Rc::clone(&transport);
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         let future = async move {
-            futures_util::future::Abortable::new(
+            let opened = futures_util::future::Abortable::new(
                 bounded(
                     open_session(client, generation, opening_transport),
                     STREAM_CONNECTION_OPEN_TIMEOUT_MS,
                 ),
                 registration,
             )
-            .await
-            .unwrap_or_else(|_| Err(Status::unavailable("The stream connection was replaced.")))
+            .await;
+            match &opened {
+                Ok(Ok(_)) => update_open_backoff(SessionOpenBackoff::record_success),
+                Ok(Err(_)) => update_open_backoff(|backoff| backoff.record_failure(now_ms())),
+                // A replaced attempt says nothing about the connection.
+                Err(_) => {}
+            }
+            opened
+                .unwrap_or_else(|_| Err(Status::unavailable("The stream connection was replaced.")))
         }
         .boxed_local()
         .shared();
@@ -87,13 +179,26 @@ impl SessionConnection {
 
 #[derive(Clone)]
 pub(crate) struct StreamConnectionAttempt {
-    attempt: SessionAttempt,
+    /// Absent while the shared session backs off, which fails the attempt without a request.
+    attempt: Option<SessionAttempt>,
     future: SessionFuture,
 }
 
 impl StreamConnectionAttempt {
+    fn unavailable(message: &'static str) -> Self {
+        Self {
+            attempt: None,
+            future: futures_util::future::ready(Err(Status::unavailable(message)))
+                .boxed_local()
+                .shared(),
+        }
+    }
+
     pub(crate) fn recover_if_unresponsive(&self) {
-        let retired = SESSION.with(|slot| slot.borrow_mut().retire_unresponsive(self.attempt));
+        let Some(attempt) = self.attempt else {
+            return;
+        };
+        let retired = SESSION.with(|slot| slot.borrow_mut().retire_unresponsive(attempt));
         if let Some(retired) = retired {
             retired.close();
         }
@@ -101,8 +206,10 @@ impl StreamConnectionAttempt {
 
     async fn session(&self) -> Result<StreamSession, Status> {
         let result = self.future.clone().await;
-        if result.is_err() {
-            forget_session(self.attempt.generation);
+        if result.is_err()
+            && let Some(attempt) = self.attempt
+        {
+            forget_session(attempt.generation);
         }
         result
     }
@@ -128,6 +235,7 @@ async fn bounded<T>(
 }
 
 fn forget_session(generation: SessionGeneration) {
+    mark_session_closed(generation);
     let retired = SESSION.with(|slot| slot.borrow_mut().retire(generation));
     if let Some(retired) = retired {
         retired.close();
@@ -139,15 +247,28 @@ pub(crate) fn shutdown() {
     if let Some(retired) = retired {
         retired.close();
     }
+    OPEN_SESSION.with(|open| *open.borrow_mut() = OpenSession::new());
 }
 
+/// Joins the shared session, starting it when none is open or opening and its backoff admits
+/// another attempt.
 pub(crate) fn stream_connection(client: MimuxClient) -> StreamConnectionAttempt {
+    if !webtransport_available() {
+        return StreamConnectionAttempt::unavailable(
+            "This page cannot open WebTransport sessions.",
+        );
+    }
     SESSION.with(|slot| {
         let mut cache = slot.borrow_mut();
+        if !cache.is_occupied() && !OPEN_BACKOFF.with(|backoff| backoff.get().admits(now_ms())) {
+            return StreamConnectionAttempt::unavailable(
+                "The stream connection is waiting to retry.",
+            );
+        }
         let (attempt, connection) =
             cache.get_or_insert_with(|generation| SessionConnection::start(client, generation));
         StreamConnectionAttempt {
-            attempt,
+            attempt: Some(attempt),
             future: connection.future.clone(),
         }
     })
@@ -190,6 +311,7 @@ async fn open_session(
     JsFuture::from(transport.ready())
         .await
         .map_err(network_error)?;
+    mark_session_open(generation);
     Ok(StreamSession {
         generation,
         transport,

@@ -1,6 +1,7 @@
 //! Browser adapter for the pure terminal connection state machine.
 //!
-//! It owns the current WebTransport stream, one reconnect timer, and a foreground subscription.
+//! It owns the current WebTransport stream, one reconnect timer, one release timer that detaches
+//! the stream after it stays out of view, and a foreground subscription.
 //! Browser closures hold weak references so [`TerminalConnection::shutdown`] can release the entire
 //! driver.
 
@@ -11,8 +12,10 @@ use std::{
 
 use bytes::Bytes;
 use mimux_client::MimuxClient;
-use mimux_transport::client::{
-    ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy,
+use mimux_transport::{
+    Millis,
+    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
+    pause::{StreamDemand, StreamVisibility},
 };
 use mimux_wire::{
     pb,
@@ -21,6 +24,7 @@ use mimux_wire::{
         encode_terminal_client_frame,
     },
 };
+use num_traits::ToPrimitive as _;
 use wasm_bindgen::{JsCast, prelude::Closure};
 
 use crate::shared::{
@@ -41,7 +45,8 @@ pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, Bytes)>;
 pub type TerminalOpenHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
 /// Reconciles browser renderer state after page resume layout settles.
 pub type TerminalResumeHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
-/// Reports whether this connection's terminal can resume in the current view.
+/// Reports whether this connection's terminal is the session in view, so it can resume and keeps
+/// its stream.
 pub type TerminalResumeEligibility = Box<dyn Fn() -> bool>;
 /// Observes connection-state changes.
 pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
@@ -66,18 +71,24 @@ struct TerminalConnectionInner {
     generation: Cell<u64>,
     timer: Cell<Option<i32>>,
     renderer_resume_timer: Cell<Option<i32>>,
+    /// Wall-clock visibility, since Apple's monotonic clock stops while the device sleeps.
+    visibility: Cell<StreamVisibility>,
+    release_timer: Cell<Option<i32>>,
     browser_resume_pending: Cell<bool>,
     resume_input: RefCell<Option<ResumeInput>>,
+    state_reported: Cell<ConnState>,
     /// Set during shutdown so late browser events cannot reconnect.
     suspended: Cell<bool>,
     handlers: TerminalConnectionHandlers,
     timeout_callback: RefCell<Option<TickClosure>>,
     renderer_resume_callback: RefCell<Option<TickClosure>>,
+    release_callback: RefCell<Option<TickClosure>>,
     foreground: ForegroundContext,
     foreground_subscription: RefCell<Option<ForegroundSubscription>>,
 }
 
-/// Input remains unsent until the foreground probe or replacement handshake succeeds.
+/// Input remains unsent until the foreground probe or replacement handshake succeeds, or until a
+/// paused session's fresh stream completes its handshake.
 #[derive(Default)]
 struct ResumeInput(Vec<u8>);
 
@@ -122,7 +133,10 @@ impl TerminalConnectionHandle {
         self.connection
             .core
             .borrow_mut()
-            .handle_input(ConnInput::ResumeProbeAcknowledged(nonce));
+            .handle_input(ConnInput::ResumeProbeAcknowledged {
+                nonce,
+                now: now_ms(),
+            });
     }
 
     #[must_use]
@@ -209,6 +223,11 @@ impl TerminalConnection {
             ConnInput::Connect(now_ms()),
             reconnect_policy_initial,
         );
+        let visibility = StreamVisibility::new(
+            resume_eligibility(),
+            foreground.is_visible_untracked(),
+            wall_clock_ms(),
+        );
         let connection = Rc::new(TerminalConnectionInner {
             core: RefCell::new(core),
             stream: RefCell::new(None),
@@ -217,8 +236,11 @@ impl TerminalConnection {
             generation: Cell::new(0),
             timer: Cell::new(None),
             renderer_resume_timer: Cell::new(None),
+            visibility: Cell::new(visibility),
+            release_timer: Cell::new(None),
             browser_resume_pending: Cell::new(!foreground.is_visible_untracked()),
             resume_input: RefCell::new(None),
+            state_reported: Cell::new(ConnState::New),
             suspended: Cell::new(false),
             handlers: TerminalConnectionHandlers {
                 client,
@@ -232,6 +254,7 @@ impl TerminalConnection {
             },
             timeout_callback: RefCell::new(None),
             renderer_resume_callback: RefCell::new(None),
+            release_callback: RefCell::new(None),
             foreground,
             foreground_subscription: RefCell::new(None),
         });
@@ -241,6 +264,7 @@ impl TerminalConnection {
 
         // The core produced the initial OpenSocket effect before browser callbacks were installed.
         apply_pending_effects(&connection);
+        reconcile_demand(&connection);
 
         Self { connection }
     }
@@ -283,16 +307,23 @@ impl TerminalConnection {
         resume_browser_connection_if_eligible(&self.connection);
     }
 
+    /// Applies a change to whether this terminal is the session in view.
+    pub fn reconcile_visibility(&self) {
+        reconcile_demand(&self.connection);
+    }
+
     /// Removes listeners and timers, closes the stream, and releases callbacks.
     pub fn shutdown(&self) {
         self.connection.suspended.set(true);
         clear_timer(&self.connection);
         clear_renderer_resume_timer(&self.connection);
+        clear_window_timeout(&self.connection.release_timer);
         self.connection.foreground_subscription.borrow_mut().take();
         detach_and_close(&self.connection);
         // All browser references are detached before callback storage is dropped.
         self.connection.timeout_callback.borrow_mut().take();
         self.connection.renderer_resume_callback.borrow_mut().take();
+        self.connection.release_callback.borrow_mut().take();
     }
 }
 
@@ -319,8 +350,12 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
                 schedule_renderer_resume(connection);
             }
             ConnEffect::StateChanged(state) => {
+                let previous = connection.state_reported.replace(state);
                 if state == ConnState::Failed {
                     connection.resume_input.borrow_mut().take();
+                } else if previous == ConnState::Paused && state == ConnState::Connecting {
+                    // Typing right after showing a paused session must reach its fresh stream.
+                    *connection.resume_input.borrow_mut() = Some(ResumeInput::default());
                 }
                 (connection.handlers.on_state)(state);
             }
@@ -555,6 +590,65 @@ fn handle_timeout(weak_connection: &Weak<TerminalConnectionInner>) {
     apply_pending_effects(&connection);
 }
 
+/// Detaches a stream that stayed out of view past its grace period, and stops reconnecting one
+/// that is out of view.
+fn reconcile_demand(connection: &Rc<TerminalConnectionInner>) {
+    if connection.suspended.get() {
+        return;
+    }
+    clear_window_timeout(&connection.release_timer);
+    let now = wall_clock_ms();
+    let mut visibility = connection.visibility.get();
+    visibility.set_tab_shown((connection.handlers.resume_eligibility)(), now);
+    visibility.set_page_shown(connection.foreground.is_visible_untracked(), now);
+    connection.visibility.set(visibility);
+    let demand = visibility.demand(now);
+    let reopened = {
+        let mut core = connection.core.borrow_mut();
+        let paused = core.state() == ConnState::Paused;
+        core.handle_input(ConnInput::DemandChanged(demand, now_ms()));
+        paused && core.state() != ConnState::Paused
+    };
+    if reopened {
+        // A fresh stream has nothing to verify after the page's return.
+        connection.browser_resume_pending.set(false);
+    }
+    apply_pending_effects(connection);
+    if demand == StreamDemand::Retained
+        && let Some(release_at) = visibility.release_at()
+    {
+        set_release_timer(connection, release_at.saturating_sub(now));
+    }
+}
+
+/// Unlike reconnect timers, this one runs while the page is hidden, which is when it matters.
+fn set_release_timer(connection: &TerminalConnectionInner, delay_ms: Millis) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let delay_ms = i32::try_from(delay_ms).unwrap_or(i32::MAX);
+    if let Some(callback) = connection.release_callback.borrow().as_ref()
+        && let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.as_ref().unchecked_ref(),
+            delay_ms,
+        )
+    {
+        connection.release_timer.set(Some(handle));
+    }
+}
+
+fn handle_release(weak_connection: &Weak<TerminalConnectionInner>) {
+    let Some(connection) = weak_connection.upgrade() else {
+        return;
+    };
+    connection.release_timer.set(None);
+    reconcile_demand(&connection);
+}
+
+fn wall_clock_ms() -> Millis {
+    js_sys::Date::now().to_u64().unwrap_or(0)
+}
+
 fn handle_renderer_resume(weak_connection: &Weak<TerminalConnectionInner>) {
     let Some(connection) = weak_connection.upgrade() else {
         return;
@@ -578,9 +672,16 @@ fn install_callbacks(connection: &Rc<TerminalConnectionInner>) {
             handle_renderer_resume(&weak_connection);
         }
     });
+    let release_callback = TickClosure::new({
+        let weak_connection = weak_connection.clone();
+        move || {
+            handle_release(&weak_connection);
+        }
+    });
 
     *connection.timeout_callback.borrow_mut() = Some(timeout_callback);
     *connection.renderer_resume_callback.borrow_mut() = Some(renderer_resume_callback);
+    *connection.release_callback.borrow_mut() = Some(release_callback);
 }
 
 fn subscribe_foreground(connection: &Rc<TerminalConnectionInner>) {
@@ -600,11 +701,10 @@ fn subscribe_foreground(connection: &Rc<TerminalConnectionInner>) {
             }
             ForegroundEvent::Resumed => {
                 resume_browser_connection_if_eligible(&connection);
-                // A deferred resume still retries a closed stream instead of waiting for
-                // activation.
                 apply_pending_effects(&connection);
             }
         }
+        reconcile_demand(&connection);
     });
     *connection.foreground_subscription.borrow_mut() = Some(subscription);
 }

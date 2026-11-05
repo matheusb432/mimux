@@ -46,3 +46,18 @@ pub struct TerminalImages {
     pub placements: Vec<ImagePlacement>,
     pub pixels: HashMap<u32, ImagePixels>,
 }
+
+impl TerminalImages {
+    /// Whether `other` places the same images in the same places at the same generations, so a
+    /// draw of one looks like a draw of the other.
+    pub(crate) fn draws_like(&self, other: &Self) -> bool {
+        self.placements == other.placements
+            && self.pixels.len() == other.pixels.len()
+            && self.pixels.iter().all(|(image, pixels)| {
+                other
+                    .pixels
+                    .get(image)
+                    .is_some_and(|others| others.generation == pixels.generation)
+            })
+    }
+}

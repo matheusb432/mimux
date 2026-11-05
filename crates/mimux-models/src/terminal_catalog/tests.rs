@@ -42,6 +42,7 @@ fn labels(rows: &[TerminalCatalogSession]) -> Vec<String> {
 fn host(name: &str, sessions: &[&str], listing: RemoteHostListing) -> RemoteHostSessions {
     let sessions = sessions.iter().map(|name| session(name)).collect();
     RemoteHostSessions {
+        connection: crate::RemoteHostConnection::default(),
         host: RemoteHost::try_new(name.to_owned()).unwrap(),
         listing: match listing {
             RemoteHostListing::Running(_) => RemoteHostListing::Running(sessions),
@@ -165,7 +166,7 @@ fn another_projects_canonical_name_is_neither_listed_nor_offered_as_an_index() {
 }
 
 #[test]
-fn projects_list_each_hosts_sessions_and_remote_tabs_then_one_offer_per_host() {
+fn projects_keep_last_known_sessions_and_saved_tabs_but_offer_only_running_hosts() {
     let mut sources = Sources::new();
     sources.projects.push(project("ALO", "alpha-1"));
     let hosts = [
@@ -195,21 +196,18 @@ fn projects_list_each_hosts_sessions_and_remote_tabs_then_one_offer_per_host() {
             "rig: alpha-2",
             "rig: alpha-7",
             "notebook: alpha-2",
-            "rig: alpha",
             "beta",
             "beta-1",
             "notebook: beta",
             "notebook: beta-1",
-            "rig: beta",
             "alpha-1",
             "alpha-1-1",
             "notebook: alpha-1",
             "notebook: alpha-1-1",
-            "rig: alpha-1",
         ]
     );
     assert_eq!(
-        rows[2..8]
+        rows[2..7]
             .iter()
             .map(|entry| (entry.live, entry.host_offer))
             .collect::<Vec<_>>(),
@@ -218,15 +216,14 @@ fn projects_list_each_hosts_sessions_and_remote_tabs_then_one_offer_per_host() {
             (true, false),
             (true, false),
             (false, false),
-            (false, true),
             (false, true)
         ]
     );
-    assert_eq!(rows[16].project.as_ref(), "ALO");
+    assert_eq!(rows[13].project.as_ref(), "ALO");
 }
 
 #[test]
-fn every_host_offers_the_canonical_session_unless_it_runs_or_has_a_tab_there() {
+fn reachable_hosts_offer_the_canonical_session_unless_it_runs_or_has_a_tab_there() {
     let sources = Sources::new();
     let saved = [remote_tab("notebook", "alpha-1")];
     let hosts = [
@@ -258,9 +255,25 @@ fn every_host_offers_the_canonical_session_unless_it_runs_or_has_a_tab_there() {
             ("notebook: alpha-1".to_owned(), false, false),
             ("notebook: alpha-2".to_owned(), true, false),
             ("notebook: alpha".to_owned(), false, true),
-            ("rig: alpha".to_owned(), false, true),
         ]
     );
+}
+
+#[test]
+fn pending_hosts_keep_saved_tabs_without_offering_new_sessions() {
+    let sources = Sources::new();
+    let hosts = [host("rig", &[], RemoteHostListing::Pending)];
+    let saved = [remote_tab("rig", "alpha-7")];
+    let catalog = sources.catalog(&hosts, &saved);
+    let remote = catalog
+        .sessions
+        .iter()
+        .filter(|entry| entry.session.host().is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(remote.len(), 1);
+    assert_eq!(remote[0].session.to_string(), "rig: alpha-7");
+    assert!(!remote[0].live);
+    assert!(!remote[0].host_offer);
 }
 
 #[test]

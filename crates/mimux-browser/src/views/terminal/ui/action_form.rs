@@ -1,16 +1,14 @@
 mod model;
 
 use leptos::prelude::*;
-use leptos_forms_rs::{FormHandle, core::types::FieldValue, use_field_error, use_form};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{TerminalActionConfiguration, TerminalActionDefinition};
 use mimux_ui_contracts::test_ids;
 
 use self::model::{
-    ActionDefinitionKind, ActionFormSetup, ActionFormValues, COLOR_FIELD, DEFINITION_KIND_FIELD,
-    ICON_FIELD, INVALID_LABEL, INVALID_TEXT, LABEL_FIELD, LABEL_TOO_LONG, SUBMIT_TEXT_FIELD,
-    TEXT_FIELD, TEXT_TOO_LONG, action_form_combination_field_values,
+    ActionConfigurationError, ActionDefinitionKind, ActionFormErrors, ActionFormField,
+    ActionFormSetup, ActionFormValues,
 };
 use super::item_fields::CommandPaletteItemFields;
 use crate::{
@@ -34,6 +32,7 @@ use crate::{
 };
 
 const ACTION_FORM_ID: &str = "terminal-action-form";
+const TEXT_INPUT_NAME: &str = "text";
 
 pub(crate) const LABEL_TOUR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("action-form-label");
 pub(crate) const INPUT_TOUR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("action-form-input");
@@ -60,8 +59,8 @@ pub(crate) fn TerminalActionForm(
     } = ActionFormSetup::new(initial, i18n.get_locale());
     let baseline = StoredValue::new(initial_values.clone());
     let preserved_definition = StoredValue::new(preserved_definition);
-    let (form, _, _) = use_form(initial_values);
-    let values = form.values();
+    let values = RwSignal::new(initial_values);
+    let errors = Memo::new(move |_| values.with(ActionFormValues::validation_errors));
     let unsaved = Memo::new(move |_| {
         saved.get().map_or_else(
             || values.get() != baseline.get_value(),
@@ -82,29 +81,23 @@ pub(crate) fn TerminalActionForm(
             dirty.try_set(false);
         });
     }
-    let _ = form.validate();
-    let form_valid = form.is_valid();
-    let label_errors = use_field_error(&form, LABEL_FIELD);
+    let form_valid = Memo::new(move |_| errors.with(ActionFormErrors::is_empty));
     let locale = Signal::derive(move || i18n.get_locale());
-    let label_error = localized_action_field_error(label_errors, locale);
+    let label_error = localized_action_field_error(errors, ActionFormField::Label, locale);
     Effect::new(move |_| submit_disabled.set(pending.get() || !form_valid.get() || !unsaved.get()));
     on_cleanup(move || {
         submit_disabled.try_set(true);
     });
-    let submit_form = form.clone();
     let submit = Callback::new(move |()| {
         if submit_disabled.get_untracked() {
             return;
         }
-        let Ok(values) = submit_form.submit() else {
-            return;
-        };
         let preserved_definition = preserved_definition.get_value();
-        let Ok(configuration) = values.configuration(preserved_definition.as_ref()) else {
-            submit_form.mark_not_submitting();
+        let Ok(configuration) =
+            values.with_untracked(|values| values.configuration(preserved_definition.as_ref()))
+        else {
             return;
         };
-        submit_form.mark_not_submitting();
         on_submit.run(configuration);
     });
 
@@ -120,7 +113,7 @@ pub(crate) fn TerminalActionForm(
         >
             <div class="ui-form-body">
                 <fieldset class="ui-form-panel" disabled=move || pending.get()>
-                    <ActionFormFields form=form.clone() preserved_definition label_error pending />
+                    <ActionFormFields values errors preserved_definition label_error pending />
                 </fieldset>
                 {children.map(|children| children())}
                 {reset_definition
@@ -150,23 +143,17 @@ pub(crate) fn TerminalActionForm(
 
 #[component]
 fn ActionFormFields(
-    form: FormHandle<ActionFormValues>,
+    values: RwSignal<ActionFormValues>,
+    errors: Memo<ActionFormErrors>,
     preserved_definition: StoredValue<Option<TerminalActionDefinition>>,
     label_error: Signal<Option<String>>,
     pending: Signal<bool>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let label_values = form.values();
-    let label = Signal::derive(move || label_values.with(|values| values.label_input().to_owned()));
-    let icon_values = form.values();
-    let icon_id =
-        Signal::derive(move || icon_values.with(|values| values.icon_id_input().to_owned()));
-    let color_values = form.values();
+    let label = Signal::derive(move || values.with(|values| values.label_input().to_owned()));
+    let icon_id = Signal::derive(move || values.with(|values| values.icon_id_input().to_owned()));
     let color =
-        Signal::derive(move || color_values.with(|values| values.validated_color().ok().flatten()));
-    let label_form = form.clone();
-    let icon_form = form.clone();
-    let appearance_form = form.clone();
+        Signal::derive(move || values.with(|values| values.validated_color().ok().flatten()));
 
     view! {
         <div class="terminal-action-form-description">
@@ -180,10 +167,10 @@ fn ActionFormFields(
                     icon_id
                     color
                     on_label_input=Callback::new(move |value: String| {
-                        set_action_form_field(&label_form, LABEL_FIELD, value.into());
+                        values.update(|values| values.set_label(value));
                     })
                     on_icon_change=Callback::new(move |value: String| {
-                        set_action_form_field(&icon_form, ICON_FIELD, value.into());
+                        values.update(|values| values.set_icon_id(value));
                     })
                     label_text=t_string!(i18n, command_palette.action_label).to_owned()
                     label_placeholder=t_string!(i18n, command_palette.action_label_placeholder)
@@ -213,9 +200,9 @@ fn ActionFormFields(
                     }
                 })}
             <Show when=move || preserved_definition.get_value().is_none()>
-                <ActionDefinitionFields form=form.clone() pending />
+                <ActionDefinitionFields values errors pending />
             </Show>
-            <ActionColorField form=appearance_form pending />
+            <ActionColorField values pending />
         </div>
     }
 }
@@ -254,12 +241,10 @@ pub(crate) fn TerminalActionFormSubmit(
 }
 
 #[component]
-fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -> impl IntoView {
+fn ActionColorField(values: RwSignal<ActionFormValues>, pending: Signal<bool>) -> impl IntoView {
     let i18n = use_i18n();
-    let values = form.values();
     let color =
         Signal::derive(move || values.with(|values| values.validated_color().ok().flatten()));
-    let color_form = form.clone();
     view! {
         <details class="ui-appearance-disclosure" data-tour=COLOR_TOUR_ANCHOR.value()>
             <summary>
@@ -286,7 +271,7 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
                 <ColorPicker
                     value=color
                     on_change=Callback::new(move |color: mimux_models::rgb_color::RgbColor| {
-                        set_action_form_field(&color_form, COLOR_FIELD, color.to_string().into());
+                        values.update(|values| values.set_color_override(color.to_string()));
                     })
                     input_id=test_ids::TERMINAL_ACTION_COLOR.value().to_owned()
                     input_test_id=test_ids::TERMINAL_ACTION_COLOR.value().to_owned()
@@ -300,7 +285,7 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
                         aria_label=t_string!(i18n, command_palette.theme_color)
                         selected=Signal::derive(move || color.get().is_none())
                         on_click=Callback::new(move |()| {
-                            set_action_form_field(&form, COLOR_FIELD, String::new().into());
+                            values.update(|values| values.set_color_override(String::new()));
                         })
                     >
                         {move || t_string!(i18n, command_palette.theme_color)}
@@ -313,22 +298,17 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
 
 #[component]
 fn ActionDefinitionFields(
-    form: FormHandle<ActionFormValues>,
+    values: RwSignal<ActionFormValues>,
+    errors: Memo<ActionFormErrors>,
     pending: Signal<bool>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let shortcut_values = form.values();
     let shortcut_selected = Signal::derive(move || {
-        shortcut_values.with(|values| values.definition_kind() == ActionDefinitionKind::Shortcut)
+        values.with(|values| values.definition_kind() == ActionDefinitionKind::Shortcut)
     });
-    let text_values = form.values();
     let text_selected = Signal::derive(move || {
-        text_values.with(|values| values.definition_kind() == ActionDefinitionKind::Text)
+        values.with(|values| values.definition_kind() == ActionDefinitionKind::Text)
     });
-    let definition_values = form.values();
-    let shortcut_form = form.clone();
-    let text_form = form.clone();
-    let field_form = form.clone();
 
     view! {
         <div class="terminal-action-form-section" data-tour=INPUT_TOUR_ANCHOR.value()>
@@ -340,11 +320,10 @@ fn ActionDefinitionFields(
                         disabled=pending
                         test_id=test_ids::TERMINAL_ACTION_TYPE_SHORTCUT.value()
                         on_click=Callback::new(move |()| {
-                            set_action_form_field(
-                                &shortcut_form,
-                                DEFINITION_KIND_FIELD,
-                                ActionDefinitionKind::Shortcut.as_str().into(),
-                            );
+                            values
+                                .update(|values| {
+                                    values.set_definition_kind(ActionDefinitionKind::Shortcut);
+                                });
                         })
                     >
                         {move || t_string!(i18n, command_palette.shortcut)}
@@ -354,11 +333,10 @@ fn ActionDefinitionFields(
                         disabled=pending
                         test_id=test_ids::TERMINAL_ACTION_TYPE_TEXT.value()
                         on_click=Callback::new(move |()| {
-                            set_action_form_field(
-                                &text_form,
-                                DEFINITION_KIND_FIELD,
-                                ActionDefinitionKind::Text.as_str().into(),
-                            );
+                            values
+                                .update(|values| {
+                                    values.set_definition_kind(ActionDefinitionKind::Text);
+                                });
                         })
                     >
                         {move || t_string!(i18n, command_palette.direct_text)}
@@ -367,12 +345,12 @@ fn ActionDefinitionFields(
             </div>
 
             {move || {
-                match definition_values.with(ActionFormValues::definition_kind) {
+                match values.with(ActionFormValues::definition_kind) {
                     ActionDefinitionKind::Shortcut => {
-                        view! { <ActionCombinationField form=field_form.clone() /> }.into_any()
+                        view! { <ActionCombinationField values /> }.into_any()
                     }
                     ActionDefinitionKind::Text => {
-                        view! { <ActionTextField form=field_form.clone() pending /> }.into_any()
+                        view! { <ActionTextField values errors pending /> }.into_any()
                     }
                 }
             }}
@@ -381,19 +359,17 @@ fn ActionDefinitionFields(
 }
 
 #[component]
-fn ActionTextField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -> impl IntoView {
+fn ActionTextField(
+    values: RwSignal<ActionFormValues>,
+    errors: Memo<ActionFormErrors>,
+    pending: Signal<bool>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let text_input_id = test_ids::TERMINAL_ACTION_TEXT.value().to_owned();
-    let text_errors = use_field_error(&form, TEXT_FIELD);
     let locale = Signal::derive(move || i18n.get_locale());
-    let text_error = localized_action_field_error(text_errors, locale);
-    let text_values = form.values();
-    let text = Signal::derive(move || text_values.with(|values| values.text_input().to_owned()));
-    let submit_text_values = form.values();
-    let submit_text =
-        Signal::derive(move || submit_text_values.with(ActionFormValues::submit_text));
-    let text_form = form.clone();
-    let submit_text_form = form.clone();
+    let text_error = localized_action_field_error(errors, ActionFormField::Text, locale);
+    let text = Signal::derive(move || values.with(|values| values.text_input().to_owned()));
+    let submit_text = Signal::derive(move || values.with(ActionFormValues::submit_text));
 
     view! {
         <div class="terminal-action-value-field">
@@ -403,11 +379,11 @@ fn ActionTextField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) ->
             />
             <TextInput
                 id=text_input_id.clone()
-                name=TEXT_FIELD
+                name=TEXT_INPUT_NAME
                 test_id=text_input_id
                 value=text
                 on_input=Callback::new(move |value: String| {
-                    set_action_form_field(&text_form, TEXT_FIELD, value.into());
+                    values.update(|values| values.set_text(value));
                 })
                 placeholder=t_string!(i18n, command_palette.terminal_text_placeholder)
                 aria_label=t_string!(i18n, command_palette.terminal_text)
@@ -424,7 +400,7 @@ fn ActionTextField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) ->
                 disabled=pending
                 aria_label=t_string!(i18n, command_palette.submit_text)
                 on_change=Callback::new(move |submit: bool| {
-                    set_action_form_field(&submit_text_form, SUBMIT_TEXT_FIELD, submit.into());
+                    values.update(|values| values.set_submit_text(submit));
                 })
             >
                 <ListItemText>
@@ -437,11 +413,9 @@ fn ActionTextField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) ->
 }
 
 #[component]
-fn ActionCombinationField(form: FormHandle<ActionFormValues>) -> impl IntoView {
+fn ActionCombinationField(values: RwSignal<ActionFormValues>) -> impl IntoView {
     let i18n = use_i18n();
-    let combination_values = form.values();
-    let combination =
-        Signal::derive(move || combination_values.with(ActionFormValues::combination));
+    let combination = Signal::derive(move || values.with(ActionFormValues::combination));
 
     view! {
         <div class="terminal-action-form-section">
@@ -451,7 +425,7 @@ fn ActionCombinationField(form: FormHandle<ActionFormValues>) -> impl IntoView {
             <KeyCombinationPicker
                 selected=combination
                 on_change=Callback::new(move |selected| {
-                    set_action_form_combination(&form, selected);
+                    values.update(|values| values.set_combination(selected));
                 })
                 labels=action_key_combination_labels(i18n.get_locale())
                 test_id=test_ids::TERMINAL_ACTION_KEY_COMBINATION.value()
@@ -463,36 +437,42 @@ fn ActionCombinationField(form: FormHandle<ActionFormValues>) -> impl IntoView {
     }
 }
 
-fn set_action_form_field(form: &FormHandle<ActionFormValues>, field_name: &str, value: FieldValue) {
-    form.set_field_value(field_name, value);
-    let _ = form.validate();
-}
-
-fn set_action_form_combination(form: &FormHandle<ActionFormValues>, combination: KeyCombination) {
-    form.set_multiple_field_values(action_form_combination_field_values(combination));
-    let _ = form.validate();
-}
-
 fn localized_action_field_error(
-    field_errors: Memo<Vec<String>>,
+    errors: Memo<ActionFormErrors>,
+    field: ActionFormField,
     locale: Signal<Locale>,
 ) -> Signal<Option<String>> {
     Signal::derive(move || {
-        field_errors.with(|errors| {
+        errors.with(|errors| {
             errors
-                .iter()
-                .find_map(|error| action_validation_error_message(locale.get(), error))
+                .for_field(field)
+                .find_map(|error| action_validation_error_message(locale.get(), *error))
         })
     })
 }
 
-fn action_validation_error_message(locale: Locale, error: &str) -> Option<String> {
+fn action_validation_error_message(
+    locale: Locale,
+    error: ActionConfigurationError,
+) -> Option<String> {
     let message = match error {
-        INVALID_LABEL => td_string!(locale, command_palette.action_label_invalid),
-        LABEL_TOO_LONG => td_string!(locale, command_palette.action_label_too_long),
-        INVALID_TEXT => td_string!(locale, command_palette.terminal_text_invalid),
-        TEXT_TOO_LONG => td_string!(locale, command_palette.terminal_text_too_long),
-        _ => return None,
+        ActionConfigurationError::InvalidLabel => {
+            td_string!(locale, command_palette.action_label_invalid)
+        }
+        ActionConfigurationError::LabelTooLong => {
+            td_string!(locale, command_palette.action_label_too_long)
+        }
+        ActionConfigurationError::InvalidText => {
+            td_string!(locale, command_palette.terminal_text_invalid)
+        }
+        ActionConfigurationError::TextTooLong => {
+            td_string!(locale, command_palette.terminal_text_too_long)
+        }
+        ActionConfigurationError::InvalidIcon
+        | ActionConfigurationError::InvalidColor
+        | ActionConfigurationError::MissingCombination
+        | ActionConfigurationError::MissingText
+        | ActionConfigurationError::MissingPreservedDefinition => return None,
     };
     Some(message.to_owned())
 }

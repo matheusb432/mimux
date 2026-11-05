@@ -304,9 +304,9 @@ mod linux {
 
         let mut clean = screen.frame.clone();
         clean.clear_damage();
-        criterion.bench_function("frame/upload-and-draw", |bench| {
+        criterion.bench_function("frame/draw-unchanged", |bench| {
             bench.iter(|| {
-                // A rebuild without damaged rows still makes the cells upload again.
+                // A rebuild without damaged rows leaves the uploaded cells current.
                 rebuild_cells(&mut cells, &mut builder, &mut grid, &clean, VIEW);
                 draw(&cells, &grid, &builder);
             });

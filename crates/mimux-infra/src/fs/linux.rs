@@ -1,14 +1,14 @@
 use std::{
     ffi::OsStr,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Read},
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
 
 use mimux_application::ports::{
-    FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind,
+    FileUploadStore, FileUploadStoreError,
     file_system::{
         BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
         FileSystemErrorKind, FileSystemProbe, OpenedPath,
@@ -66,41 +66,7 @@ impl FileUploadStore for LocalFileSystem {
         file_name: &str,
         bytes: &[u8],
     ) -> Result<PathBuf, FileUploadStoreError> {
-        let metadata = std::fs::metadata(directory)
-            .map_err(|error| upload_store_io_error(directory, &error))?;
-        if !metadata.is_dir() {
-            return Err(FileUploadStoreError::new(
-                FileUploadStoreErrorKind::NotDirectory,
-                directory,
-                "upload destination is not a directory",
-            ));
-        }
-
-        let target = directory.join(file_name);
-        match std::fs::symlink_metadata(&target) {
-            Ok(_) => {
-                return Err(FileUploadStoreError::new(
-                    FileUploadStoreErrorKind::AlreadyExists,
-                    &target,
-                    "upload destination already exists",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(upload_store_io_error(&target, &error)),
-        }
-
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".mimux-upload-")
-            .tempfile_in(directory)
-            .map_err(|error| upload_store_io_error(directory, &error))?;
-        temporary
-            .write_all(bytes)
-            .map_err(|error| upload_store_io_error(&target, &error))?;
-        temporary
-            .persist_noclobber(&target)
-            .map_err(|error| upload_store_io_error(&target, &error.error))?;
-
-        Ok(target)
+        super::project_upload::write_new(directory, file_name, bytes)
     }
 }
 
@@ -244,20 +210,13 @@ fn io_error(error: &io::Error) -> FileSystemError {
     FileSystemError::new(kind, error.to_string())
 }
 
-fn upload_store_io_error(path: &Path, error: &io::Error) -> FileUploadStoreError {
-    let kind = match error.kind() {
-        io::ErrorKind::NotFound => FileUploadStoreErrorKind::NotFound,
-        io::ErrorKind::NotADirectory => FileUploadStoreErrorKind::NotDirectory,
-        io::ErrorKind::PermissionDenied => FileUploadStoreErrorKind::PermissionDenied,
-        io::ErrorKind::AlreadyExists => FileUploadStoreErrorKind::AlreadyExists,
-        _ => FileUploadStoreErrorKind::Unexpected,
-    };
-    FileUploadStoreError::new(kind, path, error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{fs::OpenOptions, os::unix::fs::symlink, sync::mpsc, thread, time::Duration};
+    use std::{
+        fs::OpenOptions, io::Write as _, os::unix::fs::symlink, sync::mpsc, thread, time::Duration,
+    };
+
+    use mimux_application::ports::FileUploadStoreErrorKind;
 
     use super::*;
 

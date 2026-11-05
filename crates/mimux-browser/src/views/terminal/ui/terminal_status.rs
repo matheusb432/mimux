@@ -56,7 +56,9 @@ pub(in crate::views::terminal) fn TerminalSessionStatusGlyph(
     let activity = expect_context::<TerminalActivityContext>();
     move || {
         let status = status.get();
-        if let Some(status) = status.filter(|status| *status != TerminalStatus::Connected) {
+        if let Some(status) = status
+            .filter(|status| !matches!(status, TerminalStatus::Connected | TerminalStatus::Paused))
+        {
             return view! { <TerminalStatusGlyph status size show_attempt=true /> }.into_any();
         }
         if activity.has_pending(&names) {
@@ -104,6 +106,7 @@ pub(in crate::views::terminal) fn TerminalStatusGlyph(
         TerminalStatusKind::Connecting => icondata::LuLoaderCircle,
         TerminalStatusKind::Connected => icondata::LuCircleCheck,
         TerminalStatusKind::Reconnecting => icondata::LuRefreshCw,
+        TerminalStatusKind::Paused => icondata::LuCircle,
         TerminalStatusKind::Failed => icondata::LuCircleX,
     };
     let connecting = kind == TerminalStatusKind::Connecting;

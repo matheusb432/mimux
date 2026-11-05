@@ -26,13 +26,15 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 | Resource output and RPC error classification | [Output](../../crates/mimux-cli/src/output.rs) and [RPC adapter](../../crates/mimux-cli/src/rpc.rs) |
 | Profile membership, appearance, layouts, and saved tabs | [Profile commands](../../crates/mimux-cli/src/profile.rs) |
 | Terminal actions, layouts, keybars, menus, and controls | [Terminal commands](../../crates/mimux-cli/src/terminal.rs) |
-| Settings picker layout, mouse targets, key bindings, and requests | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), [request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs), [settings bus client](../../crates/mimux-cli/src/ghostty/desktop.rs), [mimux-gui launcher](../../crates/mimux-cli/src/ghostty/gui.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
+| Settings picker layout, mouse targets, key bindings, and requests | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), [usage account choices](../../crates/mimux-cli/src/ghostty/ui/usage.rs), [request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs), [settings bus client](../../crates/mimux-cli/src/ghostty/desktop.rs), [mimux-gui launcher](../../crates/mimux-cli/src/ghostty/gui.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
 | Persisted system settings and push subscriptions | [Settings](../../crates/mimux-cli/src/settings.rs) and [Push](../../crates/mimux-cli/src/push.rs) |
 | Ordinary and project uploads | [File commands](../../crates/mimux-cli/src/file.rs) |
 | Portable snapshots and handoff | [CLI sequencing](../../crates/mimux-cli/src/data.rs) and [server data operations](../../crates/mimux-server/src/data.rs) |
 | Agent reports and status-line usage reports, the agent stream for observing hosts, and answers | [Agent commands](../../crates/mimux-cli/src/agents.rs); [Agent status](terminal.md#agent-status) owns the contract |
+| Closing and reopening agent threads, syncing hosts, and listing threads and closed history with their resume commands | [Thread commands](../../crates/mimux-cli/src/agents/threads.rs); [Agent status](terminal.md#agent-status) owns the contract |
 | Hook registration in a Claude home's `settings.json` | [Hook installation](../../crates/mimux-cli/src/agents/install.rs), which owns the hook list and keeps other settings as written |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
+| Local app listing | [App commands](../../crates/mimux-cli/src/apps.rs); [Apps](apps.md) owns the contract |
 | Requests another machine's server relays to this one | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
 
 ## Implementation boundaries
@@ -49,6 +51,7 @@ Resource API commands use RPCs without starting the service or reading rows dire
 One-shot stream reads close and drain their connection before the CLI runtime exits, including failed reads.
 The [settings picker](../gui.md#settings-picker) reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
 It asks mimux-gui's session window over [the settings bus](../../crates/mimux-wire/src/ghostty/desktop_bus.rs) only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes.
+Its Usage section follows the server's usage stream for the tracked accounts and saves the sidebar windows and account visibility through [the shared usage display file](pet.md#shared-usage-display-choices), never through the pet.
 The picker requires terminal input and output; redirected invocations fail before loading catalogs or enabling terminal modes.
 Its request scheduler keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
 Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
@@ -88,7 +91,8 @@ Connection commands invoke the validated sibling `mimux-server connections` comm
 `connect` skips setup and lifecycle calls when the server is healthy.
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
-Exclude host credentials, machine/device identity, the active profile, `remote.hosts`, and saved tabs on other hosts from snapshots and retain the target's values on import; mimux-gui's window state under `gui/<port>/` stays outside snapshots.
+Exclude host credentials, machine/device identity, the active profile, `remote.name`, `remote.hosts`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import; mimux-gui's window state under `gui/<port>/` stays outside snapshots.
+Snapshots keep agent threads but not the agent store's identity or its peers' cursors, so an imported database starts another incarnation.
 Stage and forward-migrate imports before stopping the service; reject newer or diverging histories before mutation.
 Use the ordinary stop/start paths for the swap and restart only when previously active.
 

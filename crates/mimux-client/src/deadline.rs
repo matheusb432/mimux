@@ -1,0 +1,126 @@
+//! Enforces each browser request's `grpc-timeout`. The fetch transport ignores the deadline that
+//! [`crate::request`] sends, and Mimux's server does not enforce it either, so without this a
+//! request on a dead mobile link waits until the browser gives up. Native clients need no layer:
+//! tonic's channel already ends a request that gets no answer by its deadline.
+//!
+//! A fetch that has not received its whole answer by its deadline aborts and fails with
+//! `DEADLINE_EXCEEDED`. A request without a deadline is left unbounded.
+
+use std::time::Duration;
+
+const GRPC_TIMEOUT_HEADER: &str = "grpc-timeout";
+/// The gRPC protocol allows at most eight digits before the unit.
+const GRPC_TIMEOUT_DIGITS_MAX: usize = 8;
+
+/// Reads the deadline gRPC carries as one to eight digits and a unit: `H`, `M`, `S`, `m`
+/// (milliseconds), `u` (microseconds), or `n` (nanoseconds).
+fn grpc_timeout(headers: &tonic::codegen::http::HeaderMap) -> Option<Duration> {
+    let value = headers.get(GRPC_TIMEOUT_HEADER)?.to_str().ok()?;
+    let digits = value.get(..value.len().checked_sub(1)?)?;
+    if digits.is_empty()
+        || digits.len() > GRPC_TIMEOUT_DIGITS_MAX
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let amount: u64 = digits.parse().ok()?;
+    match value.get(digits.len()..)? {
+        "H" => Some(Duration::from_secs(amount * 60 * 60)),
+        "M" => Some(Duration::from_secs(amount * 60)),
+        "S" => Some(Duration::from_secs(amount)),
+        "m" => Some(Duration::from_millis(amount)),
+        "u" => Some(Duration::from_micros(amount)),
+        "n" => Some(Duration::from_nanos(amount)),
+        _ => None,
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
+pub use browser::Deadlines;
+
+#[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
+mod browser {
+    use std::task::{Context, Poll};
+
+    use tonic::codegen::{Service, http};
+    use tonic_web_wasm_client::{Client, Error, ResponseBody, options::FetchOptions};
+
+    use super::grpc_timeout;
+
+    /// A browser transport whose fetches abort at their `grpc-timeout`, including while their
+    /// answer's body arrives; the fetch transport reports the abort as `DEADLINE_EXCEEDED`.
+    #[derive(Clone, Debug)]
+    pub struct Deadlines {
+        endpoint: String,
+        options: FetchOptions,
+    }
+
+    impl Deadlines {
+        pub const fn new(endpoint: String, options: FetchOptions) -> Self {
+            Self { endpoint, options }
+        }
+    }
+
+    impl Service<http::Request<tonic::body::Body>> for Deadlines {
+        type Response = http::Response<ResponseBody>;
+        type Error = Error;
+        type Future = <Client as Service<http::Request<tonic::body::Body>>>::Future;
+
+        fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Error>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+            let options = match grpc_timeout(request.headers()) {
+                Some(timeout) => self.options.clone().timeout(timeout),
+                None => self.options.clone(),
+            };
+            Client::new_with_options(self.endpoint.clone(), options).call(request)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tonic::codegen::http::HeaderMap;
+
+    use super::*;
+
+    fn timeout(value: &str) -> Option<Duration> {
+        let mut headers = HeaderMap::new();
+        headers.insert(GRPC_TIMEOUT_HEADER, value.parse().unwrap());
+        grpc_timeout(&headers)
+    }
+
+    #[test]
+    fn deadlines_read_every_grpc_unit_and_refuse_malformed_values() {
+        assert_eq!(timeout("2H"), Some(Duration::from_hours(2)));
+        assert_eq!(timeout("3M"), Some(Duration::from_mins(3)));
+        assert_eq!(timeout("15S"), Some(Duration::from_secs(15)));
+        assert_eq!(timeout("15000m"), Some(Duration::from_secs(15)));
+        assert_eq!(
+            timeout("99999999u"),
+            Some(Duration::from_micros(99_999_999))
+        );
+        assert_eq!(timeout("7n"), Some(Duration::from_nanos(7)));
+        for malformed in ["", "S", "15", "15s", "123456789S", "-1S", "1.5S", " 1S"] {
+            assert_eq!(timeout(malformed), None, "{malformed:?}");
+        }
+        assert_eq!(grpc_timeout(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn deadlines_read_back_what_tonic_sends() {
+        for deadline in [
+            Duration::from_millis(250),
+            Duration::from_secs(15),
+            Duration::from_mins(26),
+            Duration::from_hours(1),
+        ] {
+            let mut request = tonic::Request::new(());
+            request.set_timeout(deadline);
+            let headers = request.metadata().clone().into_headers();
+            assert_eq!(grpc_timeout(&headers), Some(deadline));
+        }
+    }
+}

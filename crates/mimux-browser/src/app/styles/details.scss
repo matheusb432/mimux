@@ -1,0 +1,17 @@
+@use "../../views/details/app_item_row" as app-item-row;
+@use "../../views/details/details_app_buttons" as details-app-buttons;
+@use "../../views/details/details_project" as details-project;
+@use "../../views/details/details_row" as details-row;
+@use "../../views/details/details_view" as details-view;
+
+@layer components {
+  @include details-view.details-view-components;
+
+  @include details-project.details-project-components;
+
+  @include app-item-row.app-item-row-components;
+
+  @include details-app-buttons.details-app-buttons-components;
+
+  @include details-row.details-row-components;
+}

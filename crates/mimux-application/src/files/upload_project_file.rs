@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use mimux_models::{ProjectId, UploadDirectoryPath, UploadFileBytes, UploadFileName};
 
-use super::upload_file;
+use super::{upload_file, upload_sessions};
 use crate::{ports::FileUploadStore, projects::get_project};
 
 #[derive(Debug)]
@@ -36,21 +36,12 @@ pub async fn execute(
     database: &impl crate::ports::app_db::AppDb,
     store: &impl FileUploadStore,
 ) -> Result<PathBuf, UploadProjectFileError> {
-    let project = get_project::execute(
-        get_project::GetProject {
-            project_id: command.project_id,
-        },
+    let project = upload_sessions::current_project(
+        command.project_id,
+        command.confirmed_directory.as_ref(),
         database,
     )
     .await?;
-    if !project.is_active() {
-        return Err(UploadProjectFileError::ProjectPaused);
-    }
-    if let Some(confirmed) = &command.confirmed_directory
-        && project.upload_directory().resolve(project.path()) != confirmed.as_path()
-    {
-        return Err(UploadProjectFileError::DestinationChanged);
-    }
     let directory = store
         .prepare_project_directory(project.path(), project.upload_directory())
         .map_err(upload_file::store_error)?;

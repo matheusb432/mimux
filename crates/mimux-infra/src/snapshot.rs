@@ -16,14 +16,18 @@ const SNAPSHOT_WAIT_MAX: Duration = Duration::from_secs(60);
 const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// Each machine keeps its own pairing and push identity, its own active profile, and its tabs on
-/// other hosts, which name them by this machine's SSH aliases.
-const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 6] = [
+/// other hosts, which name them by this machine's SSH aliases. Agent threads stay, since each
+/// names its owner, but the agent store's identity and its peers' cursors go: a database that
+/// starts without them starts another incarnation, which its peers pull from the start.
+const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 8] = [
     "DELETE FROM pairing_grant",
     "DELETE FROM paired_device",
     "DELETE FROM push_subscription",
     "DELETE FROM push_vapid_key",
     "UPDATE profile_state SET active_profile_id = NULL",
     "DELETE FROM project_terminal_tab WHERE host IS NOT NULL",
+    "DELETE FROM agent_store",
+    "DELETE FROM agent_sync_peer",
 ];
 
 const MACHINE_STATE_COPY_STATEMENTS: [&str; 6] = [

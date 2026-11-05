@@ -4,12 +4,12 @@
 #[cfg(feature = "grpc-web")]
 mod browser;
 
-use std::marker::PhantomData;
+use std::{marker::PhantomData, time::Duration};
 
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use mimux_wire::pb::{
-    UploadFileRequest, UploadFileResponse, UploadProjectFileRequest, UploadProjectFileResponse,
-    file_service_server,
+    AppendUploadChunkRequest, AppendUploadChunkResponse, UploadFileRequest, UploadFileResponse,
+    UploadProjectFileRequest, UploadProjectFileResponse, file_service_server,
 };
 use prost::{
     Message,
@@ -17,12 +17,13 @@ use prost::{
 };
 use tonic::{Code, Status};
 
-use crate::RpcError;
+use crate::{RpcError, upload_chunk_request_timeout, upload_request_timeout};
 
 const FRAME_HEADER_SIZE_BYTES: usize = 5;
 const FRAME_FLAG_TRAILERS: u8 = 0x80;
 const UPLOAD_FILE_DATA_FIELD: u32 = 3;
 const UPLOAD_PROJECT_FILE_DATA_FIELD: u32 = 4;
+const APPEND_UPLOAD_CHUNK_DATA_FIELD: u32 = 3;
 
 /// A unary gRPC-Web request whose final `bytes` field is the [`Self::data_size_bytes`] bytes sent
 /// after [`Self::prefix`].
@@ -31,6 +32,7 @@ pub struct StreamedUpload<Response> {
     method_path: String,
     prefix: Vec<u8>,
     data_size_bytes: u64,
+    timeout: Duration,
     response: PhantomData<fn() -> Response>,
 }
 
@@ -56,6 +58,7 @@ impl StreamedUpload<UploadFileResponse> {
             &fields,
             UPLOAD_FILE_DATA_FIELD,
             data_size_bytes,
+            upload_request_timeout(data_size_bytes),
         )
     }
 }
@@ -81,6 +84,30 @@ impl StreamedUpload<UploadProjectFileResponse> {
             &fields,
             UPLOAD_PROJECT_FILE_DATA_FIELD,
             data_size_bytes,
+            upload_request_timeout(data_size_bytes),
+        )
+    }
+}
+
+impl StreamedUpload<AppendUploadChunkResponse> {
+    /// Sends `data_size_bytes` bytes of a resumable upload starting at `offset_bytes`, with a
+    /// timeout short enough to notice a stalled connection and resume.
+    pub fn append_upload_chunk(
+        upload_session_id: String,
+        offset_bytes: u64,
+        data_size_bytes: u64,
+    ) -> Result<Self, StreamedUploadTooLarge> {
+        let fields = AppendUploadChunkRequest {
+            upload_session_id,
+            offset_bytes,
+            data: Vec::new(),
+        };
+        Self::new(
+            "AppendUploadChunk",
+            &fields,
+            APPEND_UPLOAD_CHUNK_DATA_FIELD,
+            data_size_bytes,
+            upload_chunk_request_timeout(data_size_bytes),
         )
     }
 }
@@ -91,6 +118,7 @@ impl<Response: Message + Default> StreamedUpload<Response> {
         fields_without_data: &impl Message,
         data_field: u32,
         data_size_bytes: u64,
+        timeout: Duration,
     ) -> Result<Self, StreamedUploadTooLarge> {
         let mut message_prefix = fields_without_data.encode_to_vec();
         encode_key(data_field, WireType::LengthDelimited, &mut message_prefix);
@@ -108,6 +136,7 @@ impl<Response: Message + Default> StreamedUpload<Response> {
             method_path: format!("/{}/{method}", file_service_server::SERVICE_NAME),
             prefix,
             data_size_bytes,
+            timeout,
             response: PhantomData,
         })
     }
@@ -126,6 +155,12 @@ impl<Response: Message + Default> StreamedUpload<Response> {
     #[must_use]
     pub const fn data_size_bytes(&self) -> u64 {
         self.data_size_bytes
+    }
+
+    /// How long the request may take before the client abandons it.
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
     }
 }
 
@@ -239,6 +274,11 @@ impl UploadProgress {
         }
     }
 
+    #[must_use]
+    pub const fn sent_bytes(self) -> u64 {
+        self.sent_bytes
+    }
+
     /// Whole percent sent, rounded down so 100 means every byte was sent.
     #[must_use]
     pub fn percent(self) -> u8 {
@@ -319,6 +359,34 @@ mod tests {
                 host: None,
             }
         );
+    }
+
+    #[test]
+    fn chunk_prefixes_and_data_form_the_append_request() {
+        let data = b"\x00chunk\xff".repeat(100);
+        let upload = StreamedUpload::append_upload_chunk(
+            "ab".repeat(16),
+            4096,
+            u64::try_from(data.len()).unwrap(),
+        )
+        .unwrap();
+
+        let request =
+            AppendUploadChunkRequest::decode(unframed_message(&wire_body(&upload, &data))).unwrap();
+
+        assert_eq!(
+            upload.method_path(),
+            "/mimux.v1.FileService/AppendUploadChunk"
+        );
+        assert_eq!(
+            request,
+            AppendUploadChunkRequest {
+                upload_session_id: "ab".repeat(16),
+                offset_bytes: 4096,
+                data,
+            }
+        );
+        assert!(upload.timeout() < upload_request_timeout(1024 * 1024));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::{
             MARKDOWN_ANCHOR_ATTRIBUTE, MARKDOWN_FILE_ATTRIBUTE, MARKDOWN_IMAGE_ATTRIBUTE,
             MARKDOWN_TARGET_ATTRIBUTE, RenderedMarkdown,
         },
-        read_file,
+        read_file::{self, FileLocation, FileReadExtent},
     },
 };
 
@@ -25,6 +25,8 @@ const MARKDOWN_ZOOM_RANGE: ZoomRange = ZoomRange::new(0.5, 3.0, None);
 #[component]
 pub(super) fn MarkdownPreview(
     document: RenderedMarkdown,
+    /// The document's own file, whose machine its images are read from.
+    location: FileLocation,
     on_open_file: Callback<String>,
     zoom: RwSignal<ZoomScale>,
 ) -> impl IntoView {
@@ -59,14 +61,16 @@ pub(super) fn MarkdownPreview(
         {images
             .into_iter()
             .enumerate()
-            .map(|(index, path)| view! { <MarkdownImage pane index path /> })
+            .map(move |(index, path)| {
+                view! { <MarkdownImage pane index location=location.sibling(path) /> }
+            })
             .collect_view()}
     }
 }
 
 #[component]
-fn MarkdownImage(pane: NodeRef<html::Div>, index: usize, path: String) -> impl IntoView {
-    let content = read_file::use_read_file(path);
+fn MarkdownImage(pane: NodeRef<html::Div>, index: usize, location: FileLocation) -> impl IntoView {
+    let content = read_file::use_read_file(location, Signal::stored(FileReadExtent::Preview));
     let object_url = StoredValue::new(None::<ObjectUrl>);
     on_cleanup(move || drop(object_url.try_update_value(Option::take)));
     Effect::new(move |_| {

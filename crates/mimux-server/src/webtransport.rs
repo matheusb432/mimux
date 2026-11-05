@@ -17,6 +17,7 @@ use crate::{
 
 mod activity;
 mod agents;
+mod app_items;
 mod catalog_changes;
 mod claude_usage;
 mod remote_hosts;
@@ -64,7 +65,14 @@ fn identity() -> anyhow::Result<Identity> {
 /// Keeps idle connections open; one side's keep-alive is enough for QUIC.
 const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
 /// Closes a connection and every stream on it after this long without packets from the peer.
-const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+///
+/// A phone whose screen turns off stops answering keep-alives; a connection that outlives a short
+/// screen-off resumes without a new handshake or terminal redraws. QUIC uses the smaller of both
+/// peers' values: Chromium advertises 30 seconds, or 300 under its longer-timeout feature, and
+/// Safari keeps Network.framework's undocumented default. Terminal streams of a vanished peer,
+/// and their multiplexer clients, end this long after its last packet; a hidden page detaches
+/// its terminal streams sooner if its scripts still run.
+const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn configuration(address: SocketAddr, identity: Identity) -> anyhow::Result<ServerConfig> {
     let builder = ServerConfig::builder();
@@ -281,14 +289,17 @@ async fn dispatch(
         Some(pb::stream_open::Request::SystemSettings(_)) => {
             forward_updates(socket, crate::grpc::system_settings::watch(&state).await).await;
         }
-        Some(pb::stream_open::Request::CatalogChanges(_)) => {
-            forward_updates(socket, Ok(catalog_changes::watch(&state))).await;
+        Some(pb::stream_open::Request::CatalogChanges(request)) => {
+            forward_updates(socket, Ok(catalog_changes::watch(&state, &request))).await;
         }
         Some(pb::stream_open::Request::RemoteHosts(_)) => {
             forward_updates(socket, Ok(remote_hosts::watch(&state))).await;
         }
         Some(pb::stream_open::Request::Agents(request)) => {
-            forward_updates(socket, Ok(agents::watch(&state, request.local_only))).await;
+            forward_updates(socket, Ok(agents::watch(&state, request))).await;
+        }
+        Some(pb::stream_open::Request::AppItems(request)) => {
+            forward_updates(socket, Ok(app_items::watch(&state, request))).await;
         }
         Some(pb::stream_open::Request::Usage(_)) => {
             forward_updates(socket, Ok(claude_usage::watch(&state))).await;

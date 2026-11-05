@@ -11,20 +11,27 @@ use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::{self, ErrorReason};
 
 use super::{
-    computer_monitor::follow_computer_reachability, computers::ComputerSelection, pair_device,
+    computer_launch::LaunchReachability, computer_monitor::follow_computer_reachability,
+    computers::ComputerSelection, contract_reload::reload_for_contract, pair_device,
 };
-use crate::shared::{
-    browser_storage::{BrowserStorageKey, local_storage},
-    grpc::RequestError,
-    ui::{
-        button::{Button, ButtonType, ButtonVariant},
-        field_label::FieldLabel,
-        text_input::{TextInput, TextInputSurface},
+use crate::{
+    shared::{
+        browser_storage::{BrowserStorageKey, local_storage},
+        grpc::RequestError,
+        ui::{
+            button::{Button, ButtonType, ButtonVariant},
+            field_label::FieldLabel,
+            text_input::{TextInput, TextInputSurface},
+        },
+        unsaved_changes::use_guarded_navigate,
+        wire_contract::WireContractCheck,
     },
-    unsaved_changes::use_guarded_navigate,
+    views::files::upload_file::constraints::provide_reported_upload_limit,
 };
 
 const PAIRED_STORAGE_KEY: BrowserStorageKey<PairedMarker> = BrowserStorageKey::new("mimux.paired");
+/// The server contract this tab last reloaded for, in session storage.
+const CONTRACT_RELOAD_STORAGE_KEY: &str = "mimux.contractReload";
 
 /// Presence of a previous pairing; the marker is not a credential.
 struct PairedMarker;
@@ -153,6 +160,50 @@ fn remember_pairing(computer: &ComputerSelection, paired: bool) {
     }
 }
 
+type CheckedAuthentication = (u32, Result<AuthenticationCheck, RequestError>);
+
+fn reports_other_contract(authentication: LocalResource<CheckedAuthentication>) -> Signal<bool> {
+    Signal::derive(move || {
+        authentication.with(|checked| {
+            matches!(checked, Some((_, Ok(check))) if check.server_contract != mimux_wire::WIRE_CONTRACT)
+        })
+    })
+}
+
+/// Reloads a page whose own server now speaks another wire contract, at most once per contract.
+fn reload_for_checked_contract(
+    computer: &ComputerSelection,
+    result: &Result<AuthenticationCheck, RequestError>,
+) -> bool {
+    let (Some(window), Ok(check)) = (web_sys::window(), result) else {
+        return false;
+    };
+    let server_contract = check.server_contract.as_str();
+    let storage = window.session_storage().ok().flatten();
+    let reloaded_for = storage
+        .as_ref()
+        .and_then(|storage| storage.get_item(CONTRACT_RELOAD_STORAGE_KEY).ok().flatten());
+    if !reload_for_contract(
+        computer.is_page_computer(),
+        mimux_wire::WIRE_CONTRACT,
+        server_contract,
+        reloaded_for.as_deref(),
+    ) {
+        return false;
+    }
+    // Without a record the guard cannot stop a loop, so a page without storage does not reload.
+    let Some(storage) = storage else {
+        return false;
+    };
+    if storage
+        .set_item(CONTRACT_RELOAD_STORAGE_KEY, server_contract)
+        .is_err()
+    {
+        return false;
+    }
+    window.location().reload().is_ok()
+}
+
 fn restore_application(previous: AuthenticationState) {
     let Some(window) = web_sys::window() else {
         return;
@@ -192,14 +243,8 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let navigate = use_guarded_navigate();
     let first_check = StoredValue::new(true);
-    let authentication = LocalResource::new({
-        let client = client.clone();
-        move || {
-            let generation = refresh.get();
-            let authentication = authenticate(client.connections(), entry.get_value());
-            async move { (generation, authentication.await) }
-        }
-    });
+    let upload_limit = provide_reported_upload_limit();
+    let authentication = authentication_checks(client.clone(), refresh, entry);
     Effect::new(move || {
         let Some((generation, result)) = authentication.get() else {
             return;
@@ -208,8 +253,17 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
             return;
         }
         checked_generation.set(Some(generation));
+        if computer.with_value(|computer| reload_for_checked_contract(computer, &result)) {
+            return;
+        }
         let first = first_check.get_value();
         first_check.set_value(false);
+        upload_limit.report(
+            result
+                .as_ref()
+                .ok()
+                .and_then(|check| check.upload_size_bytes_max),
+        );
         match result.map(|check| check.device_id) {
             Ok(Some(device)) => {
                 install_first.set(false);
@@ -248,10 +302,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let session = ConnectionSession {
         state,
         device_id,
-        different_version: Signal::derive(move || {
-            authentication
-                .with(|checked| matches!(checked, Some((_, Ok(check))) if !check.same_contract))
-        }),
+        different_version: reports_other_contract(authentication),
         initial_grant,
         refresh,
         checking: Signal::derive(move || checked_generation.get() != Some(refresh.get())),
@@ -263,6 +314,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         pair,
     };
     provide_context(session);
+    provide_context(wire_contract_check(checked_generation, refresh));
     provide_context(follow_computer_reachability(session));
     view! {
         <Show when=move || ready.get() fallback=AuthenticationPending>
@@ -274,6 +326,18 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
 #[component]
 fn AuthenticationPending() -> impl IntoView {
     view! { <main id="app" data-testid="application-root" aria-busy="true"></main> }
+}
+
+/// Rechecks authentication on request; a check in flight already answers it.
+fn wire_contract_check(
+    checked_generation: RwSignal<Option<u32>>,
+    refresh: RwSignal<u32>,
+) -> WireContractCheck {
+    WireContractCheck::new(Callback::new(move |()| {
+        if checked_generation.get_untracked() == Some(refresh.get_untracked()) {
+            refresh.update(|value| *value = value.wrapping_add(1));
+        }
+    }))
 }
 
 /// Forgets a pairing the server rejected and returns the state `failure` proves.
@@ -331,24 +395,50 @@ fn pairing_callback(
     })
 }
 
+type AuthenticationChecks = LocalResource<(u32, Result<AuthenticationCheck, RequestError>)>;
+
+/// Checks this app's pairing whenever `refresh` changes, starting from the launch check's answer.
+fn authentication_checks(
+    client: MimuxClient,
+    refresh: RwSignal<u32>,
+    entry: StoredValue<Option<PairingEntry>>,
+) -> AuthenticationChecks {
+    let launch_answer = StoredValue::new(
+        use_context::<LaunchReachability>().and_then(|launch| launch.authentication),
+    );
+    LocalResource::new(move || {
+        let generation = refresh.get();
+        let launch_answer = launch_answer.try_update_value(Option::take).flatten();
+        let authentication = authenticate(client.connections(), entry.get_value(), launch_answer);
+        async move { (generation, authentication.await) }
+    })
+}
+
 #[derive(Clone)]
 struct AuthenticationCheck {
     device_id: Option<PairedDeviceId>,
-    same_contract: bool,
+    server_contract: String,
+    upload_size_bytes_max: Option<u64>,
 }
 
+/// Checks this app's pairing, starting from `launch_answer` when the launch check already asked.
 async fn authenticate(
     mut client: pb::connection_service_client::ConnectionServiceClient<
         mimux_client::ClientTransport,
     >,
     entry: Option<PairingEntry>,
+    launch_answer: Option<pb::GetConnectionAuthenticationResponse>,
 ) -> Result<AuthenticationCheck, RequestError> {
     let operation = async {
-        let authentication = client
-            .get_connection_authentication(request(pb::GetConnectionAuthenticationRequest {}))
-            .await?
-            .into_inner();
-        let same_contract = authentication.wire_contract == mimux_wire::WIRE_CONTRACT;
+        let authentication = match launch_answer {
+            Some(answer) => answer,
+            None => client
+                .get_connection_authentication(request(pb::GetConnectionAuthenticationRequest {}))
+                .await?
+                .into_inner(),
+        };
+        let upload_size_bytes_max = authentication.upload_size_bytes_max;
+        let server_contract = authentication.wire_contract;
         let device_id = if authentication.authenticated {
             authentication
                 .device_id
@@ -365,14 +455,16 @@ async fn authenticate(
         } else {
             return Ok(AuthenticationCheck {
                 device_id: None,
-                same_contract,
+                server_contract,
+                upload_size_bytes_max,
             });
         };
         let device_id =
             PairedDeviceId::parse(device_id).map_err(|_| RequestError::InvalidResponse)?;
         Ok(AuthenticationCheck {
             device_id: Some(device_id),
-            same_contract,
+            server_contract,
+            upload_size_bytes_max,
         })
     };
     let timeout = gloo_timers::future::TimeoutFuture::new(4_000);

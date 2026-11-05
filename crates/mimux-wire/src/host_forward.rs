@@ -101,7 +101,7 @@ mod tests {
         let response = ReadFileResponse {
             content_type: "text/plain".to_owned(),
             data: b"hello".to_vec(),
-            syntax_highlight: None,
+            ..ReadFileResponse::default()
         };
         let relayed = decode_host_forward_reply::<ReadFileResponse>(&encode_host_forward_reply(
             Ok(response.encode_to_vec()),

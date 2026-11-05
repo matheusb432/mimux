@@ -1,5 +1,3 @@
-use std::time::{Duration, Instant};
-
 use mimux_models::ghostty::{Appearance, PreviewOwner};
 
 use super::{
@@ -8,24 +6,11 @@ use super::{
     require_desktop_shader,
 };
 
-/// How long a preview an external picker abandons lasts.
-pub(super) const PREVIEW_RENEWAL_WINDOW: Duration = Duration::from_secs(15);
-
+/// Shows `appearance` without saving it. The preview lasts until its owner saves or reverts it,
+/// or the native controller ends it once the owner's process is gone.
 pub struct PreviewDesktopAppearance {
     pub appearance: Appearance,
     pub owner: PreviewOwner,
-    pub lease: PreviewLease,
-}
-
-/// How long a preview lasts without its owner saving or reverting it.
-#[derive(Clone, Copy, Debug)]
-pub enum PreviewLease {
-    /// Until 15 seconds after `now` unless the owner previews again. Pickers in other processes
-    /// renew their previews, so an interrupted picker's preview expires.
-    Renewable { now: Instant },
-    /// Until the owner saves or reverts it, or the desktop stops, for an owner that lives and
-    /// ends with the desktop's process.
-    Held,
 }
 
 #[cqrsy::command]
@@ -42,47 +27,38 @@ pub async fn execute(
     desktop.appearance = command.appearance;
     desktop.previewing = desktop.appearance != desktop.saved.appearance;
     desktop.preview_owner = desktop.previewing.then_some(command.owner);
-    desktop.preview_deadline = match command.lease {
-        PreviewLease::Renewable { now } if desktop.previewing => Some(now + PREVIEW_RENEWAL_WINDOW),
-        PreviewLease::Renewable { .. } | PreviewLease::Held => None,
-    };
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::atomic::Ordering,
-        time::{Duration, Instant},
-    };
+    use std::sync::atomic::Ordering;
 
     use mimux_models::ghostty::{Appearance, FontSize, PreviewOwner, ShaderPath, ShaderStack};
 
-    use super::{PreviewDesktopAppearance, PreviewLease};
+    use super::PreviewDesktopAppearance;
     use crate::ghostty::{
-        change_desktop_profile, expire_desktop_preview,
+        change_desktop_profile,
         ports::DesktopSettings,
-        preview_desktop_appearance, save_desktop_appearance,
+        preview_desktop_appearance, revert_desktop_appearance, save_desktop_appearance,
         test_support::{fixture, id},
     };
 
-    fn preview(now: Instant, owner: u32) -> PreviewDesktopAppearance {
+    fn preview(owner: u32) -> PreviewDesktopAppearance {
         PreviewDesktopAppearance {
             appearance: Appearance {
                 font_size: Some(FontSize::try_new(18).unwrap()),
                 ..Appearance::default()
             },
             owner: PreviewOwner::try_new(owner).unwrap(),
-            lease: PreviewLease::Renewable { now },
         }
     }
 
     #[tokio::test]
-    async fn preview_has_one_owner_and_renewal_extends_its_expiry() -> anyhow::Result<()> {
+    async fn preview_has_one_owner_who_can_preview_again() -> anyhow::Result<()> {
         let mut fixture = fixture().await?;
-        let now = Instant::now();
         preview_desktop_appearance::execute(
-            preview(now, 7),
+            preview(7),
             &mut fixture.desktop,
             &fixture.renderer,
             &fixture.settings,
@@ -90,7 +66,7 @@ mod tests {
         .await?;
         assert!(
             preview_desktop_appearance::execute(
-                preview(now, 8),
+                preview(8),
                 &mut fixture.desktop,
                 &fixture.renderer,
                 &fixture.settings
@@ -99,14 +75,7 @@ mod tests {
             .is_err()
         );
         preview_desktop_appearance::execute(
-            preview(now + Duration::from_secs(5), 7),
-            &mut fixture.desktop,
-            &fixture.renderer,
-            &fixture.settings,
-        )
-        .await?;
-        expire_desktop_preview::execute(
-            now + Duration::from_secs(15),
+            preview(7),
             &mut fixture.desktop,
             &fixture.renderer,
             &fixture.settings,
@@ -114,19 +83,6 @@ mod tests {
         .await?;
         assert!(fixture.desktop.state().previewing);
         assert_eq!(fixture.desktop.state().preview_owner, Some(7));
-        expire_desktop_preview::execute(
-            now + Duration::from_secs(20),
-            &mut fixture.desktop,
-            &fixture.renderer,
-            &fixture.settings,
-        )
-        .await?;
-        assert!(!fixture.desktop.state().previewing);
-        assert_eq!(fixture.desktop.state().preview_owner, None);
-        assert_eq!(
-            *fixture.settings.config.lock().unwrap(),
-            Appearance::default()
-        );
         Ok(())
     }
 
@@ -134,7 +90,7 @@ mod tests {
     async fn selecting_profile_keeps_preview_unsaved_until_explicit_save() -> anyhow::Result<()> {
         let mut fixture = fixture().await?;
         preview_desktop_appearance::execute(
-            preview(Instant::now(), 7),
+            preview(7),
             &mut fixture.desktop,
             &fixture.renderer,
             &fixture.settings,
@@ -169,12 +125,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_save_keeps_preview_owned_and_restores_saved_appearance_on_expiry()
-    -> anyhow::Result<()> {
+    async fn failed_save_keeps_preview_owned_until_its_owner_reverts_it() -> anyhow::Result<()> {
         let mut fixture = fixture().await?;
-        let now = Instant::now();
         preview_desktop_appearance::execute(
-            preview(now, 7),
+            preview(7),
             &mut fixture.desktop,
             &fixture.renderer,
             &fixture.settings,
@@ -191,8 +145,8 @@ mod tests {
         );
         assert_eq!(fixture.settings.load()?.appearance, Appearance::default());
         assert_eq!(fixture.desktop.state().preview_owner, Some(7));
-        expire_desktop_preview::execute(
-            now + Duration::from_secs(15),
+        revert_desktop_appearance::execute(
+            PreviewOwner::try_new(7)?,
             &mut fixture.desktop,
             &fixture.renderer,
             &fixture.settings,
@@ -222,9 +176,6 @@ mod tests {
                             ..Appearance::default()
                         },
                         owner: PreviewOwner::try_new(7)?,
-                        lease: PreviewLease::Renewable {
-                            now: Instant::now()
-                        }
                     },
                     &mut fixture.desktop,
                     &fixture.renderer,
@@ -255,9 +206,6 @@ mod tests {
                     ..Appearance::default()
                 },
                 owner: PreviewOwner::try_new(7)?,
-                lease: PreviewLease::Renewable {
-                    now: Instant::now(),
-                },
             },
             &mut fixture.desktop,
             &fixture.renderer,

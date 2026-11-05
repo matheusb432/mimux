@@ -53,6 +53,7 @@ mod tests {
                 session_name: session(name),
             },
             &[RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host: host(),
                 listing,
             }],

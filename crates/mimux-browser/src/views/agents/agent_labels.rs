@@ -5,7 +5,7 @@ use mimux_i18n::Locale;
 use mimux_models::agents::{AgentActivity, AgentElapsed, AgentPending, AgentStep, AgentTurnEnding};
 
 /// Such as `4m` or `1h 05m`.
-pub(super) fn elapsed_text(locale: Locale, elapsed: AgentElapsed) -> String {
+pub(crate) fn elapsed_text(locale: Locale, elapsed: AgentElapsed) -> String {
     match elapsed {
         AgentElapsed::UnderMinute => td_string!(locale, agents.elapsed_under_minute).to_owned(),
         AgentElapsed::Minutes(minutes) => {

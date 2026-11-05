@@ -1,8 +1,10 @@
+mod app_frame;
 mod bottom_shelf;
 mod button;
 mod checkbox;
 mod color_input;
 mod command_palette_editor;
+mod details;
 mod dialogs;
 mod dpad;
 mod floating_controls;

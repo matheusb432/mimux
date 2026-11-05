@@ -73,38 +73,7 @@ pub enum TerminalDataError {
 pub struct TerminalHello {
     pub target: TerminalTarget,
     pub dimensions: TerminalDimensions,
-    pub bandwidth_mode: TerminalBandwidthMode,
     pub visibility: TerminalVisibility,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum TerminalBandwidthMode {
-    #[default]
-    Standard,
-    Low,
-}
-
-impl TerminalBandwidthMode {
-    pub(super) fn from_compression(value: i32) -> Self {
-        if value == i32::from(pb::TerminalOutputCompression::Deflate) {
-            Self::Low
-        } else {
-            Self::Standard
-        }
-    }
-
-    pub(super) fn compression(self) -> i32 {
-        match self {
-            Self::Standard => pb::TerminalOutputCompression::Unspecified.into(),
-            Self::Low => pb::TerminalOutputCompression::Deflate.into(),
-        }
-    }
-
-    fn to_proto(self) -> pb::TerminalBandwidthMode {
-        pb::TerminalBandwidthMode {
-            output_compression: self.compression(),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -112,7 +81,6 @@ pub enum TerminalClientFrame {
     Input(TerminalData),
     Resize(TerminalDimensions),
     ResumeProbe(u64),
-    BandwidthMode(TerminalBandwidthMode),
     Visibility(TerminalVisibility),
 }
 
@@ -135,17 +103,42 @@ pub enum TerminalStreamState {
     Continued,
 }
 
+/// A change to the client's recent files for its session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TerminalRecentFilesUpdate {
+    Replaced(RecentFiles),
+    /// Paths, newest first, to record on top of the client's list.
+    Prepended(RecentFiles),
+}
+
+impl TerminalRecentFilesUpdate {
+    /// Describes `current` relative to `previous`, prepending when recording can produce it.
+    #[must_use]
+    pub fn between(previous: &RecentFiles, current: &RecentFiles) -> Option<Self> {
+        match current.recorded_since(previous) {
+            Some(recorded) if recorded.is_empty() => None,
+            Some(recorded) => Some(Self::Prepended(recorded)),
+            None => Some(Self::Replaced(current.clone())),
+        }
+    }
+
+    pub fn apply(self, files: &mut RecentFiles) {
+        match self {
+            Self::Replaced(replacement) => *files = replacement,
+            Self::Prepended(recorded) => files.record_newest_first(&recorded),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalServerFrame {
     Hello {
         reconnect_policy: TerminalReconnectPolicy,
         stream_state: TerminalStreamState,
-        bandwidth_mode: Option<TerminalBandwidthMode>,
     },
     Output(TerminalData),
-    RecentFiles(RecentFiles),
+    RecentFiles(TerminalRecentFilesUpdate),
     ResumeProbeAck(u64),
-    BandwidthMode(TerminalBandwidthMode),
     Rejected {
         error: TerminalRejection,
     },
@@ -174,10 +167,10 @@ pub enum DecodeTerminalFrameError {
     InvalidRecentFilePath,
     #[error("terminal recent-files frame is invalid")]
     InvalidRecentFiles,
-    #[error("terminal output compression was not negotiated or is unknown")]
-    OutputCompression,
-    #[error("terminal compressed output is malformed or exceeds its declared bound")]
-    CompressedOutput,
+    #[error(
+        "terminal compressed frame is malformed, nested, out of its stream, or exceeds the frame limit"
+    )]
+    CompressedFrame,
     #[error(transparent)]
     Dimensions(#[from] TerminalDimensionsError),
     #[error(transparent)]
@@ -210,11 +203,6 @@ pub fn decode_terminal_client_frame(
         pb::terminal_client_frame::Payload::ResumeProbe(probe) => {
             Ok(TerminalClientFrame::ResumeProbe(probe.nonce))
         }
-        pb::terminal_client_frame::Payload::BandwidthMode(mode) => {
-            Ok(TerminalClientFrame::BandwidthMode(
-                TerminalBandwidthMode::from_compression(mode.output_compression),
-            ))
-        }
         pb::terminal_client_frame::Payload::Visibility(change) => Ok(
             TerminalClientFrame::Visibility(decode_visibility(change.visibility)),
         ),
@@ -226,17 +214,19 @@ pub fn encode_terminal_server_frame(frame: &TerminalServerFrame) -> Vec<u8> {
     server_frame_to_proto(frame).encode_to_vec()
 }
 
+/// Decodes a frame sent without stream compression.
+///
+/// Stream clients decode through [`super::TerminalServerFrameDecoder`], which also accepts the
+/// compressed frames this function rejects.
 pub fn decode_terminal_server_frame(
     encoded: impl Buf,
 ) -> Result<TerminalServerFrame, DecodeTerminalFrameError> {
-    decode_terminal_server_frame_with_mode(encoded, TerminalBandwidthMode::Standard)
+    decode_server_frame_proto(pb::TerminalServerFrame::decode(encoded)?)
 }
 
-pub fn decode_terminal_server_frame_with_mode(
-    encoded: impl Buf,
-    mode: TerminalBandwidthMode,
+pub(super) fn decode_server_frame_proto(
+    frame: pb::TerminalServerFrame,
 ) -> Result<TerminalServerFrame, DecodeTerminalFrameError> {
-    let frame = pb::TerminalServerFrame::decode(encoded)?;
     let payload = frame
         .payload
         .ok_or(DecodeTerminalFrameError::MissingPayload)?;
@@ -248,12 +238,9 @@ pub fn decode_terminal_server_frame_with_mode(
             } else {
                 TerminalStreamState::Continued
             },
-            bandwidth_mode: hello
-                .bandwidth_mode
-                .map(|mode| TerminalBandwidthMode::from_compression(mode.output_compression)),
         }),
         pb::terminal_server_frame::Payload::Output(output) => Ok(TerminalServerFrame::Output(
-            super::compression::decode_output(output, mode)?,
+            TerminalData::try_new(output.data)?,
         )),
         pb::terminal_server_frame::Payload::RecentFiles(recent_files) => {
             let paths = recent_files
@@ -264,18 +251,21 @@ pub fn decode_terminal_server_frame_with_mode(
                         .map_err(|_| DecodeTerminalFrameError::InvalidRecentFilePath)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            let files = RecentFiles::try_new(paths)
+                .map_err(|_| DecodeTerminalFrameError::InvalidRecentFiles)?;
             Ok(TerminalServerFrame::RecentFiles(
-                RecentFiles::try_new(paths)
-                    .map_err(|_| DecodeTerminalFrameError::InvalidRecentFiles)?,
+                if recent_files.prepended {
+                    TerminalRecentFilesUpdate::Prepended(files)
+                } else {
+                    TerminalRecentFilesUpdate::Replaced(files)
+                },
             ))
         }
         pb::terminal_server_frame::Payload::ResumeProbeAck(probe) => {
             Ok(TerminalServerFrame::ResumeProbeAck(probe.nonce))
         }
-        pb::terminal_server_frame::Payload::BandwidthMode(mode) => {
-            Ok(TerminalServerFrame::BandwidthMode(
-                TerminalBandwidthMode::from_compression(mode.output_compression),
-            ))
+        pb::terminal_server_frame::Payload::Deflated(_) => {
+            Err(DecodeTerminalFrameError::CompressedFrame)
         }
         pb::terminal_server_frame::Payload::Rejected(rejected) => {
             Ok(TerminalServerFrame::Rejected {
@@ -299,7 +289,6 @@ fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame
         TerminalClientFrame::ResumeProbe(nonce) => {
             Payload::ResumeProbe(pb::TerminalResumeProbe { nonce: *nonce })
         }
-        TerminalClientFrame::BandwidthMode(mode) => Payload::BandwidthMode(mode.to_proto()),
         TerminalClientFrame::Visibility(visibility) => {
             Payload::Visibility(pb::TerminalVisibilityChange {
                 visibility: encode_visibility(*visibility).into(),
@@ -318,28 +307,29 @@ pub(super) fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::Terminal
         TerminalServerFrame::Hello {
             reconnect_policy,
             stream_state,
-            bandwidth_mode,
         } => Payload::Hello(pb::TerminalServerHello {
             reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
             fresh_screen: *stream_state == TerminalStreamState::Fresh,
-            bandwidth_mode: bandwidth_mode.map(TerminalBandwidthMode::to_proto),
         }),
         TerminalServerFrame::Output(data) => Payload::Output(pb::TerminalOutput {
             data: data.0.clone(),
-            ..Default::default()
         }),
-        TerminalServerFrame::RecentFiles(recent_files) => {
+        TerminalServerFrame::RecentFiles(update) => {
+            let (files, prepended) = match update {
+                TerminalRecentFilesUpdate::Replaced(files) => (files, false),
+                TerminalRecentFilesUpdate::Prepended(files) => (files, true),
+            };
             Payload::RecentFiles(pb::TerminalRecentFiles {
-                paths: recent_files
+                paths: files
                     .iter()
                     .map(|path| host_path::to_text(path.as_path()))
                     .collect(),
+                prepended,
             })
         }
         TerminalServerFrame::ResumeProbeAck(nonce) => {
             Payload::ResumeProbeAck(pb::TerminalResumeProbe { nonce: *nonce })
         }
-        TerminalServerFrame::BandwidthMode(mode) => Payload::BandwidthMode(mode.to_proto()),
         TerminalServerFrame::Rejected { error } => Payload::Rejected(rejection_to_proto(error)),
         TerminalServerFrame::Ended => Payload::Ended(pb::TerminalEnded {}),
     };
@@ -414,7 +404,6 @@ pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
             }
         }),
         dimensions: Some(dimensions_to_proto(hello.dimensions)),
-        output_compression: hello.bandwidth_mode.compression(),
         visibility: encode_visibility(hello.visibility).into(),
     }
 }
@@ -447,7 +436,6 @@ pub fn decode_terminal_hello(
     Ok(TerminalHello {
         target,
         dimensions,
-        bandwidth_mode: TerminalBandwidthMode::from_compression(hello.output_compression),
         visibility: decode_visibility(hello.visibility),
     })
 }
@@ -522,7 +510,6 @@ mod tests {
             let hello = TerminalHello {
                 target,
                 dimensions: dimensions(),
-                bandwidth_mode: TerminalBandwidthMode::Standard,
                 visibility,
             };
 
@@ -578,16 +565,19 @@ mod tests {
             TerminalServerFrame::Hello {
                 reconnect_policy: TerminalReconnectPolicy::Automatic,
                 stream_state: TerminalStreamState::Fresh,
-                bandwidth_mode: Some(TerminalBandwidthMode::Standard),
             },
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
-            TerminalServerFrame::RecentFiles(
+            TerminalServerFrame::RecentFiles(TerminalRecentFilesUpdate::Replaced(
                 RecentFiles::try_new(vec![
                     RecentFilePath::try_new("/srv/notes.md".into()).unwrap(),
                     RecentFilePath::try_new("/tmp/spec.md".into()).unwrap(),
                 ])
                 .unwrap(),
-            ),
+            )),
+            TerminalServerFrame::RecentFiles(TerminalRecentFilesUpdate::Prepended(
+                RecentFiles::try_new(vec![RecentFilePath::try_new("/srv/new.md".into()).unwrap()])
+                    .unwrap(),
+            )),
             TerminalServerFrame::ResumeProbeAck(u64::MAX),
             TerminalServerFrame::Rejected {
                 error: TerminalRejection::SessionNotFound {
@@ -645,7 +635,6 @@ mod tests {
                 pb::TerminalServerHello {
                     reconnect_policy: pb::TerminalReconnectPolicy::Unspecified.into(),
                     fresh_screen: false,
-                    ..Default::default()
                 },
             )),
         }
@@ -668,35 +657,31 @@ mod tests {
     }
 
     #[test]
-    fn old_hellos_and_unknown_compression_fall_back_to_standard() {
-        let mut hello = encode_terminal_hello(&TerminalHello {
-            target: TerminalTarget::Picker,
-            dimensions: dimensions(),
-            bandwidth_mode: TerminalBandwidthMode::Low,
-            visibility: TerminalVisibility::Shown,
-        });
-        for offered in [0, 99] {
-            hello.output_compression = offered;
-            assert_eq!(
-                decode_terminal_hello(hello.clone()).unwrap().bandwidth_mode,
-                TerminalBandwidthMode::Standard
-            );
-        }
-        let old = pb::TerminalServerFrame {
-            payload: Some(pb::terminal_server_frame::Payload::Hello(
-                pb::TerminalServerHello {
-                    reconnect_policy: pb::TerminalReconnectPolicy::Automatic.into(),
-                    ..Default::default()
-                },
-            )),
-        };
-        assert!(matches!(
-            decode_terminal_server_frame(old.encode_to_vec().as_slice()).unwrap(),
-            TerminalServerFrame::Hello {
-                bandwidth_mode: None,
-                ..
-            }
-        ));
+    fn recent_file_updates_prepend_only_what_recording_can_reproduce() {
+        let path = |name: &str| RecentFilePath::try_new(format!("/srv/{name}").into()).unwrap();
+        let files =
+            |names: &[&str]| RecentFiles::try_new(names.iter().map(|name| path(name)).collect());
+        let previous = files(&["b", "a"]).unwrap();
+
+        assert_eq!(
+            TerminalRecentFilesUpdate::between(&previous, &previous),
+            None
+        );
+        let gained = files(&["c", "b", "a"]).unwrap();
+        let update = TerminalRecentFilesUpdate::between(&previous, &gained).unwrap();
+        assert_eq!(
+            update,
+            TerminalRecentFilesUpdate::Prepended(files(&["c"]).unwrap())
+        );
+        let mut applied = previous.clone();
+        update.apply(&mut applied);
+        assert_eq!(applied, gained);
+
+        let pruned = files(&["a"]).unwrap();
+        assert_eq!(
+            TerminalRecentFilesUpdate::between(&previous, &pruned),
+            Some(TerminalRecentFilesUpdate::Replaced(pruned))
+        );
     }
 
     #[test]
@@ -704,7 +689,6 @@ mod tests {
         let mut hello = encode_terminal_hello(&TerminalHello {
             target: TerminalTarget::Picker,
             dimensions: dimensions(),
-            bandwidth_mode: TerminalBandwidthMode::Standard,
             visibility: TerminalVisibility::Hidden,
         });
         for offered in [0, 99] {

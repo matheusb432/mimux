@@ -1,6 +1,6 @@
 //! Claude and Codex usage pinned to the foot of the Agents screen, after the MUX-0325 One strip of
-//! chips pick: a chip per account with its fuller window, which unfold upward into a row per
-//! account with both windows.
+//! chips pick: a chip per account with its fuller window tagged with its kind, which unfold upward
+//! into a row per account with both windows.
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
@@ -16,7 +16,7 @@ use super::{agent_labels::elapsed_text, harness_mark::HarnessMark, usage_feed::u
 use crate::shared::ui::lucide_icon::LucideIcon;
 
 #[component]
-pub(super) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
+pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
     let i18n = use_i18n();
     let usage = use_usage_feed();
     let unfolded = RwSignal::new(false);
@@ -86,19 +86,18 @@ fn UsageChip(account: ClaudeAccountUsage, named: bool) -> impl IntoView {
         }
         .into_any(),
         ClaudeUsage::Sampled { windows, .. } => {
-            let fuller = windows.fuller();
-            let label = name
-                .or_else(|| fuller.map(|(kind, _)| short_kind_text(locale, kind).to_owned()))
-                .unwrap_or_else(|| td_string!(locale, agents.usage_title).to_owned());
+            let label = name.unwrap_or_else(|| td_string!(locale, agents.usage_title).to_owned());
             view! {
                 <span class="usage-chip">
                     <HarnessMark harness />
                     {label}
-                    {fuller
-                        .and_then(|(_, window)| window.used)
-                        .map(|used| {
+                    {windows
+                        .fuller()
+                        .and_then(|(kind, window)| Some((kind, window.used?)))
+                        .map(|(kind, used)| {
                             view! {
                                 <UsageMeter percent=used.whole() high=used.is_high() />
+                                <span class="usage-faint">{short_kind_text(locale, kind)}</span>
                                 <span class="usage-percent" data-high=used.is_high().to_string()>
                                     {format!("{}%", used.whole())}
                                 </span>

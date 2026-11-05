@@ -9,7 +9,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, Event, ProgressEvent, XmlHttpRequest, XmlHttpRequestResponseType};
 
 use super::{StreamedUpload, UploadProgress, decode_unary_response};
-use crate::{MimuxClient, RpcError, UPLOAD_REQUEST_TIMEOUT};
+use crate::{MimuxClient, RpcError};
 
 const GRPC_WEB_REQUEST_HEADERS: [(&str, &str); 3] = [
     ("content-type", "application/grpc-web+proto"),
@@ -32,7 +32,8 @@ impl MimuxClient {
             )));
         }
         let url = format!("{}{}", self.endpoint, upload.method_path());
-        let mut pending = PendingUpload::send(&url, upload.prefix(), data, on_progress)
+        let timeout = upload.timeout();
+        let mut pending = PendingUpload::send(&url, upload.prefix(), data, timeout, on_progress)
             .map_err(|_| unavailable())?;
         let outcome = JsFuture::from(pending.completion.clone()).await;
         pending.settled = true;
@@ -66,12 +67,13 @@ impl PendingUpload {
         url: &str,
         prefix: &[u8],
         data: &Blob,
+        timeout: std::time::Duration,
         mut on_progress: impl FnMut(UploadProgress) + 'static,
     ) -> Result<Self, JsValue> {
         let request = XmlHttpRequest::new()?;
         request.open_with_async("POST", url, true)?;
         request.set_with_credentials(true);
-        request.set_timeout(u32::try_from(UPLOAD_REQUEST_TIMEOUT.as_millis()).unwrap_or(u32::MAX));
+        request.set_timeout(u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX));
         request.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
         for (name, value) in GRPC_WEB_REQUEST_HEADERS {
             request.set_request_header(name, value)?;

@@ -198,7 +198,7 @@ impl AnswerPanel {
         };
         let reply = self.link.answer(AgentAnswerRequest {
             host: agent.host,
-            conversation: agent.conversation,
+            thread: agent.thread,
             revision: self.question.revision,
             answer,
         });

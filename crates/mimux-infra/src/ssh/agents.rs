@@ -1,31 +1,61 @@
 //! Another host's agents, observed and answered through its own Mimux.
 
-use std::{process::Stdio, time::Duration};
+use std::process::Stdio;
 
 use anyhow::Context as _;
 use mimux_application::ports::{RemoteAgentAnswerError, RemoteAgentClient};
 use mimux_models::{
     RemoteHost,
-    agents::{AgentActivityRevision, AgentAnswer, AgentConversationId},
+    agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentSyncCursor, AgentThreadKey},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt as _, BufReader},
+    io::BufReader,
     process::{Child, ChildStderr, ChildStdout},
 };
 
 use super::{
     CONNECT_TIMEOUT_SECONDS_ATTACH, MIMUX_CONFLICT_EXIT_CODE, MIMUX_NOT_FOUND_EXIT_CODE,
     SERVER_ALIVE_OPTIONS, SSH_FAILURE_EXIT_CODE, Ssh, SshRemoteHosts, UNSHARED_CONNECTION_OPTIONS,
+    frames::{EndedStream, ended_stream, read_frame},
     remote_command, shown_stderr,
 };
 
+/// Asks the host's `mimux agents watch` for changes after its first snapshot; a Mimux that
+/// predates them ignores the variable and keeps sending snapshots, which observers also follow.
+const AGENTS_WATCH_CHANGES_VARIABLE_ASSIGNMENT: &str = "MIMUX_AGENTS_WATCH_CHANGES=1";
+/// Asks for the host's rows after a cursor, as `<incarnation>:<sync_rev>` or `start`; a Mimux
+/// that predates replication ignores it and sends no announcement. Matches the variable the
+/// host's `mimux agents watch` reads.
+const AGENTS_WATCH_SYNC_VARIABLE: &str = "MIMUX_AGENTS_WATCH_SYNC";
+const AGENTS_WATCH_ROWS_ONLY_VARIABLE_ASSIGNMENT: &str = "MIMUX_AGENTS_WATCH_ROWS_ONLY=1";
+
+/// What an observer that replicates a host's threads asks its watcher for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AgentWatchSync {
+    /// Where the last pull of the host's rows stopped, or `None` to pull from the start.
+    pub cursor: Option<AgentSyncCursor>,
+    /// Rows without the host's live agents.
+    pub rows_only: bool,
+}
+
+impl AgentWatchSync {
+    fn assignments(self) -> Vec<String> {
+        let cursor = self.cursor.map_or_else(
+            || "start".to_owned(),
+            |cursor| format!("{}:{}", cursor.incarnation.get(), cursor.sync_rev.get()),
+        );
+        let mut assignments = vec![format!("{AGENTS_WATCH_SYNC_VARIABLE}={cursor}")];
+        if self.rows_only {
+            assignments.push(AGENTS_WATCH_ROWS_ONLY_VARIABLE_ASSIGNMENT.to_owned());
+        }
+        assignments
+    }
+}
 /// Bounds one snapshot frame, matching the stream frame bound of the host's Mimux.
 const AGENT_FRAME_BYTES_MAX: usize = 1024 * 1024;
-const STDERR_BYTES_READ_MAX: u64 = 4096;
-/// Bounds how long an ended observer waits for `ssh` to exit and explain why.
-const EXIT_WAIT_MAX: Duration = Duration::from_secs(2);
 
-/// Streams another host's agent snapshots, one length-prefixed `WatchAgentsResponse` per frame.
+/// Streams another host's agents, one length-prefixed `WatchAgentsResponse` per frame: a snapshot,
+/// then snapshots or changes to them.
 pub struct SshAgentsObserver {
     host: RemoteHost,
     child: Child,
@@ -36,7 +66,7 @@ pub struct SshAgentsObserver {
 impl SshAgentsObserver {
     /// The next snapshot frame. Fails with `ssh`'s explanation once the host's Mimux stops.
     pub async fn next_frame(&mut self) -> anyhow::Result<Vec<u8>> {
-        match read_frame(&mut self.output).await {
+        match read_frame(&mut self.output, AGENT_FRAME_BYTES_MAX, "agent").await {
             Ok(Some(frame)) => Ok(frame),
             Ok(None) => Err(self.exit_reason().await),
             Err(error) => {
@@ -48,53 +78,21 @@ impl SshAgentsObserver {
 
     async fn exit_reason(&mut self) -> anyhow::Error {
         let host = &self.host;
-        let status = tokio::time::timeout(EXIT_WAIT_MAX, self.child.wait()).await;
-        let mut stderr = Vec::new();
-        if let Some(errors) = self.errors.take() {
-            let _ = tokio::time::timeout(
-                EXIT_WAIT_MAX,
-                errors.take(STDERR_BYTES_READ_MAX).read_to_end(&mut stderr),
-            )
-            .await;
-        }
-        let stderr = shown_stderr(&stderr);
+        let EndedStream { status, stderr } =
+            ended_stream(&mut self.child, self.errors.take()).await;
         match status {
-            Ok(Ok(status)) if status.code() == Some(SSH_FAILURE_EXIT_CODE) => {
+            Some(Ok(status)) if status.code() == Some(SSH_FAILURE_EXIT_CODE) => {
                 anyhow::anyhow!("cannot reach {host}: {stderr}")
             }
-            Ok(Ok(status)) => {
+            Some(Ok(status)) => {
                 anyhow::anyhow!("the Mimux on {host} stopped reporting agents ({status}): {stderr}")
             }
-            Ok(Err(error)) => {
+            Some(Err(error)) => {
                 anyhow::Error::new(error).context(format!("waiting for ssh to {host}"))
             }
-            Err(_) => {
-                let _ = self.child.start_kill();
-                anyhow::anyhow!("{host} closed its agent stream: {stderr}")
-            }
+            None => anyhow::anyhow!("{host} closed its agent stream: {stderr}"),
         }
     }
-}
-
-/// Reads one frame, or `None` at the end of the output between frames.
-async fn read_frame(output: &mut (impl AsyncRead + Unpin)) -> anyhow::Result<Option<Vec<u8>>> {
-    let mut length = [0; 4];
-    match output.read_exact(&mut length).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error.into()),
-    }
-    let length = usize::try_from(u32::from_be_bytes(length))?;
-    anyhow::ensure!(
-        length <= AGENT_FRAME_BYTES_MAX,
-        "an agent frame of {length} bytes exceeds {AGENT_FRAME_BYTES_MAX}"
-    );
-    let mut frame = vec![0; length];
-    output
-        .read_exact(&mut frame)
-        .await
-        .context("the agent stream ended within a frame")?;
-    Ok(Some(frame))
 }
 
 /// A host on an earlier version rejects `--questions` as an unknown argument without typing.
@@ -112,9 +110,17 @@ fn answer_arguments(answer: &AgentAnswer) -> Vec<String> {
 
 impl Ssh {
     /// Runs `mimux agents watch` on the host on its own connection, without prompting for
-    /// credentials. The remote command ends when its input closes, so dropping the observer ends
-    /// it on the host.
-    fn watch_agents(&self, host: &RemoteHost) -> anyhow::Result<SshAgentsObserver> {
+    /// credentials, asking for its rows too when `sync` says how. The remote command ends when
+    /// its input closes, so dropping the observer ends it on the host.
+    fn watch_agents(
+        &self,
+        host: &RemoteHost,
+        sync: Option<AgentWatchSync>,
+    ) -> anyhow::Result<SshAgentsObserver> {
+        let sync_assignments = sync.map(AgentWatchSync::assignments).unwrap_or_default();
+        let mut remote = vec!["env", AGENTS_WATCH_CHANGES_VARIABLE_ASSIGNMENT];
+        remote.extend(sync_assignments.iter().map(String::as_str));
+        remote.extend(["mimux", "agents", "watch"]);
         let mut command = tokio::process::Command::new(self.executable);
         command
             .arg("-T")
@@ -124,7 +130,7 @@ impl Ssh {
             .args(SERVER_ALIVE_OPTIONS)
             .arg("--")
             .arg(host.as_ref())
-            .arg(remote_command(&["mimux", "agents", "watch"]))
+            .arg(remote_command(&remote))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -144,9 +150,13 @@ impl Ssh {
 }
 
 impl SshRemoteHosts {
-    /// Observes `host`'s agents through its own Mimux.
-    pub fn watch_agents(&self, host: &RemoteHost) -> anyhow::Result<SshAgentsObserver> {
-        self.ssh.watch_agents(host)
+    /// Observes `host`'s agents through its own Mimux, and its rows when `sync` asks for them.
+    pub fn watch_agents(
+        &self,
+        host: &RemoteHost,
+        sync: Option<AgentWatchSync>,
+    ) -> anyhow::Result<SshAgentsObserver> {
+        self.ssh.watch_agents(host, sync)
     }
 }
 
@@ -155,7 +165,7 @@ impl RemoteAgentClient for SshRemoteHosts {
     async fn answer_agent(
         &self,
         host: &RemoteHost,
-        conversation: &AgentConversationId,
+        thread: &AgentThreadKey,
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     ) -> Result<(), RemoteAgentAnswerError> {
@@ -164,10 +174,14 @@ impl RemoteAgentClient for SshRemoteHosts {
             "agents",
             "answer",
             "--conversation",
-            conversation.as_ref(),
+            thread.conversation.as_ref(),
             "--revision",
             &revision,
         ];
+        // Earlier versions take no harness and answer only Claude Code.
+        if thread.harness == AgentHarness::Codex {
+            arguments.push("--codex");
+        }
         let answer = answer_arguments(answer);
         arguments.extend(answer.iter().map(String::as_str));
         let output = self
@@ -195,7 +209,7 @@ impl RemoteAgentClient for SshRemoteHosts {
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
-    use mimux_models::agents::AgentQuestionAnswers;
+    use mimux_models::agents::{AgentConversationId, AgentQuestionAnswers};
 
     use super::*;
     use crate::multiplexer::tests::fixture_executable;
@@ -223,37 +237,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn frames_are_length_prefixed_and_bounded() {
-        let mut input: &[u8] = &[0, 0, 0, 2, 7, 8, 0, 0, 0, 0];
-        assert_eq!(read_frame(&mut input).await.unwrap(), Some(vec![7, 8]));
-        assert_eq!(read_frame(&mut input).await.unwrap(), Some(vec![]));
-        assert_eq!(read_frame(&mut input).await.unwrap(), None);
-        let mut truncated: &[u8] = &[0, 0, 0, 3, 1];
-        assert!(read_frame(&mut truncated).await.is_err());
-        let mut oversized: &[u8] = &u32::MAX.to_be_bytes();
-        assert!(read_frame(&mut oversized).await.is_err());
-    }
-
-    #[tokio::test]
     async fn observers_read_frames_then_explain_why_the_host_stopped() {
         let (directory, hosts) = remote_hosts(
             "printf '\\000\\000\\000\\001\\012'\necho 'Connection refused' >&2\nexit 255",
         );
-        let mut observer = hosts.watch_agents(&host()).unwrap();
+        let mut observer = hosts.watch_agents(&host(), None).unwrap();
         assert_eq!(observer.next_frame().await.unwrap(), [10]);
         let error = observer.next_frame().await.unwrap_err().to_string();
         assert_eq!(error, "cannot reach notebook: Connection refused");
         let arguments = arguments(&directory);
         assert_eq!(
             arguments[arguments.len() - 2..],
-            ["notebook", "'mimux' 'agents' 'watch'"]
+            [
+                "notebook",
+                "'env' 'MIMUX_AGENTS_WATCH_CHANGES=1' 'mimux' 'agents' 'watch'"
+            ]
         );
         assert!(arguments.contains(&"ControlPath=none".to_owned()));
     }
 
     #[tokio::test]
+    async fn a_replicating_observer_names_its_cursor_and_whether_it_wants_agents() {
+        let (directory, hosts) = remote_hosts("exit 255");
+        let cursor = AgentSyncCursor {
+            incarnation: mimux_models::agents::AgentStoreIncarnation::new(u64::MAX),
+            sync_rev: mimux_models::agents::AgentSyncRevision::new(12),
+        };
+        for (sync, command) in [
+            (
+                AgentWatchSync {
+                    cursor: Some(cursor),
+                    rows_only: true,
+                },
+                "'env' 'MIMUX_AGENTS_WATCH_CHANGES=1' \
+                 'MIMUX_AGENTS_WATCH_SYNC=18446744073709551615:12' \
+                 'MIMUX_AGENTS_WATCH_ROWS_ONLY=1' 'mimux' 'agents' 'watch'",
+            ),
+            (
+                AgentWatchSync {
+                    cursor: None,
+                    rows_only: false,
+                },
+                "'env' 'MIMUX_AGENTS_WATCH_CHANGES=1' 'MIMUX_AGENTS_WATCH_SYNC=start' \
+                 'mimux' 'agents' 'watch'",
+            ),
+        ] {
+            let mut observer = hosts.watch_agents(&host(), Some(sync)).unwrap();
+            assert!(observer.next_frame().await.is_err());
+            assert_eq!(
+                arguments(&directory).last().map(String::as_str),
+                Some(command)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn answers_run_the_hosts_mimux_and_map_its_refusals() {
-        let conversation = AgentConversationId::try_new("conv".to_owned()).unwrap();
+        let conversation = AgentThreadKey {
+            harness: AgentHarness::ClaudeCode,
+            conversation: AgentConversationId::try_new("conv".to_owned()).unwrap(),
+        };
         let revision = AgentActivityRevision::new(3);
         let (directory, hosts) = remote_hosts("exit 0");
         hosts
@@ -264,6 +307,20 @@ mod tests {
             arguments(&directory).last().map(String::as_str),
             Some(
                 "'mimux' 'agents' 'answer' '--conversation' 'conv' '--revision' '3' '--option' '1'"
+            )
+        );
+        let codex = AgentThreadKey {
+            harness: AgentHarness::Codex,
+            ..conversation.clone()
+        };
+        hosts
+            .answer_agent(&host(), &codex, revision, &AgentAnswer::Retry)
+            .await
+            .unwrap();
+        assert_eq!(
+            arguments(&directory).last().map(String::as_str),
+            Some(
+                "'mimux' 'agents' 'answer' '--conversation' 'conv' '--revision' '3' '--codex' '--retry'"
             )
         );
         let whole_call: AgentQuestionAnswers = "1;0,2:Peas%2C%20Ana%27s".parse().unwrap();

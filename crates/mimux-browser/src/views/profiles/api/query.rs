@@ -30,8 +30,8 @@ fn active_profile_query() -> QueryScopeLocal<(), Result<Option<Profile>, Request
     QueryScopeLocal::new(get_active_profile).with_options(
         QueryOptions::new()
             .with_gc_time(Duration::from_mins(30))
-            .with_stale_time(Duration::from_mins(30))
-            .with_refetch_interval(Duration::from_mins(30)),
+            // Catalog changes reload them, on a timer while their stream is down.
+            .with_stale_time(Duration::from_mins(30)),
     )
 }
 

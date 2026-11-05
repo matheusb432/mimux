@@ -35,6 +35,9 @@ message GetConnectionAuthenticationResponse {
   optional string device_id = 2;
   // The server's WIRE_CONTRACT fingerprint; empty from servers that predate it.
   string wire_contract = 3;
+  // The largest file an upload may send, as GetUploadFileConstraints reports it; absent from
+  // servers that predate it.
+  optional uint64 upload_size_bytes_max = 4;
 }
 message IssuePairingCredentialRequest {
   string origin = 1;

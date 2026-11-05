@@ -1,21 +1,27 @@
 //! Port-scoped appearance transactions shared by the main and quake processes. The lock covers
 //! only local files and appearance interactors with a no-op renderer; RPCs run outside it. Both
 //! windows watch the generated configuration, so replacing it reloads every live surface.
+//!
+//! A preview lasts while both its owner, whose process id names it, and the process that applied
+//! it run: a settings picker that stops without reverting, or a window that stops, leaves a
+//! preview that the next transaction in any process drops. Each task runs one when
+//! [the shared files change](super::change_watch) and once [`preview_ended`] finds a preview's
+//! processes gone, which it asks only while a preview shows.
 
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use anyhow::Context as _;
 use mimux_application::ghostty::{
-    Desktop, expire_desktop_preview,
+    Desktop,
     ports::{DesktopRenderer, DesktopSettings, NativeTab, NativeTabUpdate},
-    preview_desktop_appearance::{self, PreviewDesktopAppearance, PreviewLease},
+    preview_desktop_appearance::{self, PreviewDesktopAppearance},
     revert_desktop_appearance, save_desktop_appearance,
 };
-use mimux_models::ghostty::{ActivationToken, Appearance, PreviewOwner};
+use mimux_models::ghostty::{Appearance, PreviewOwner};
 use mimux_wire::ghostty::SavedSettings;
 use serde_json::{Value, json};
 
@@ -26,7 +32,6 @@ pub(in crate::desktop) enum Change {
     Preview {
         appearance: Appearance,
         owner: PreviewOwner,
-        held: bool,
     },
     Save {
         appearance: Option<Appearance>,
@@ -36,12 +41,16 @@ pub(in crate::desktop) enum Change {
     ReleaseProcess,
 }
 
+#[derive(Clone)]
 struct Preview {
     appearance: Appearance,
     owner: PreviewOwner,
+    /// When the owner's process started, so a process that later reuses its id does not own the
+    /// preview; `None` in a file from an earlier version, whose previews no longer apply.
+    owner_start: Option<String>,
+    /// The process that applied the preview.
     process: u32,
     process_start: String,
-    renewed_ms: Option<u64>,
 }
 
 /// A bounded wait rather than a blocking flock on another process that stopped mid-transaction.
@@ -71,6 +80,26 @@ fn preview_path(settings: &DesktopSettingsFile) -> PathBuf {
     settings.path.with_file_name("appearance-preview.json")
 }
 
+/// The files whose changes a transaction should follow; their directory exists on return.
+pub(in crate::desktop) fn watched_files(
+    settings: &DesktopSettingsFile,
+) -> anyhow::Result<Vec<PathBuf>> {
+    if let Some(directory) = settings.path.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    Ok(vec![
+        settings.path.clone(),
+        preview_path(settings),
+        settings.appearance_config.clone(),
+    ])
+}
+
+/// Whether the preview on file outlived its owner or the process that applied it, without taking
+/// the lock or reading the saved settings; a later transaction repairs it.
+pub(in crate::desktop) fn preview_ended(settings: &DesktopSettingsFile) -> bool {
+    read_preview(settings).is_ok_and(|preview| preview.is_some_and(|preview| !preview.alive()))
+}
+
 /// The caller holds the settings lock, including startup and profile persistence.
 pub(crate) fn effective(settings: &DesktopSettingsFile) -> anyhow::Result<Appearance> {
     Ok(match read_preview(settings)?.filter(Preview::alive) {
@@ -92,47 +121,23 @@ pub(in crate::desktop) async fn execute(
     let preview = previous.as_ref().map(|preview| PreviewDesktopAppearance {
         appearance: preview.appearance.clone(),
         owner: preview.owner,
-        lease: preview.renewed_ms.map_or(PreviewLease::Held, |renewed| {
-            let elapsed = Duration::from_millis(now_ms().saturating_sub(renewed));
-            PreviewLease::Renewable {
-                now: Instant::now()
-                    .checked_sub(elapsed)
-                    .unwrap_or_else(Instant::now),
-            }
-        }),
     });
     desktop.synchronize_appearance(saved.appearance, preview);
     let transaction = Transaction(settings.clone());
-    expire_desktop_preview::execute(Instant::now(), desktop, &ReloadFromFile, &transaction).await?;
-    let mut renewed_ms = previous.as_ref().and_then(|preview| preview.renewed_ms);
     let mut process = previous
         .as_ref()
         .map_or(std::process::id(), |preview| preview.process);
     let result = match change {
         Change::Read => Ok(()),
-        Change::Preview {
-            appearance,
-            owner,
-            held,
-        } => {
-            let now = Instant::now();
+        Change::Preview { appearance, owner } => {
             let result = preview_desktop_appearance::execute(
-                PreviewDesktopAppearance {
-                    appearance,
-                    owner,
-                    lease: if held {
-                        PreviewLease::Held
-                    } else {
-                        PreviewLease::Renewable { now }
-                    },
-                },
+                PreviewDesktopAppearance { appearance, owner },
                 desktop,
                 &ReloadFromFile,
                 &transaction,
             )
             .await;
             if result.is_ok() {
-                renewed_ms = (!held).then(now_ms);
                 process = std::process::id();
             }
             result
@@ -141,11 +146,7 @@ pub(in crate::desktop) async fn execute(
             let preview = match appearance {
                 Some(appearance) => {
                     preview_desktop_appearance::execute(
-                        PreviewDesktopAppearance {
-                            appearance,
-                            owner,
-                            lease: PreviewLease::Held,
-                        },
+                        PreviewDesktopAppearance { appearance, owner },
                         desktop,
                         &ReloadFromFile,
                         &transaction,
@@ -175,7 +176,7 @@ pub(in crate::desktop) async fn execute(
             None => Ok(()),
         },
     };
-    persist_preview(settings, &desktop.state(), process, renewed_ms)?;
+    persist_preview(settings, &desktop.state(), process)?;
     result
 }
 
@@ -183,7 +184,6 @@ fn persist_preview(
     settings: &DesktopSettingsFile,
     state: &mimux_wire::ghostty::State,
     process: u32,
-    renewed_ms: Option<u64>,
 ) -> anyhow::Result<()> {
     let path = preview_path(settings);
     if let Some(owner) = state.preview_owner {
@@ -191,13 +191,14 @@ fn persist_preview(
             profile: None,
             appearance: state.appearance.clone(),
         };
-        replace_file(
-            &path,
-            &serde_json::to_vec(&json!({
-                "appearance": appearance, "owner": owner, "process": process,
-                "process_start": process_start(process).unwrap_or_default(), "renewed_ms": renewed_ms,
-            }))?,
-        )?;
+        let preview = serde_json::to_vec(&json!({
+            "appearance": appearance, "owner": owner,
+            "owner_start": process_start(owner).unwrap_or_default(), "process": process,
+            "process_start": process_start(process).unwrap_or_default(),
+        }))?;
+        if fs::read(&path).ok().as_ref() != Some(&preview) {
+            replace_file(&path, &preview)?;
+        }
     } else {
         match fs::remove_file(path) {
             Ok(()) => (),
@@ -208,15 +209,6 @@ fn persist_preview(
     // Also repairs an abandoned preview after a process died, even if the read made no change.
     settings.write_appearance_config(&state.appearance)?;
     Ok(())
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
 }
 
 fn process_start(process: u32) -> Option<String> {
@@ -230,7 +222,13 @@ fn process_start(process: u32) -> Option<String> {
 
 impl Preview {
     fn alive(&self) -> bool {
-        process_start(self.process).is_some_and(|start| start == self.process_start)
+        let running =
+            |process, recorded: &str| process_start(process).is_some_and(|start| start == recorded);
+        running(self.process, &self.process_start)
+            && self
+                .owner_start
+                .as_deref()
+                .is_some_and(|start| running(*self.owner.as_ref(), start))
     }
 }
 
@@ -250,19 +248,12 @@ fn read_preview(settings: &DesktopSettingsFile) -> anyhow::Result<Option<Preview
     Ok(Some(Preview {
         appearance: appearance.appearance,
         owner: PreviewOwner::try_new(number("owner")?.try_into()?)?,
+        owner_start: value["owner_start"].as_str().map(str::to_owned),
         process: number("process")?.try_into()?,
         process_start: value["process_start"]
             .as_str()
             .context("invalid appearance preview process")?
             .to_owned(),
-        renewed_ms: match &value["renewed_ms"] {
-            Value::Null => None,
-            value => Some(
-                value
-                    .as_u64()
-                    .context("invalid appearance preview renewal")?,
-            ),
-        },
     }))
 }
 
@@ -305,9 +296,6 @@ impl DesktopRenderer for ReloadFromFile {
     fn focus_tab(&self, _: u64) -> impl Future<Output = anyhow::Result<()>> {
         std::future::ready(Err(anyhow::anyhow!("appearance does not manage tabs")))
     }
-    fn present(&self, _: Option<&ActivationToken>) -> impl Future<Output = anyhow::Result<()>> {
-        std::future::ready(Err(anyhow::anyhow!("appearance does not manage windows")))
-    }
     fn set_tab_title(&self, _: u64, _: &str) -> impl Future<Output = anyhow::Result<()>> {
         std::future::ready(Err(anyhow::anyhow!("appearance does not manage tabs")))
     }
@@ -344,10 +332,16 @@ mod tests {
         )
         .unwrap();
         let process = std::process::id();
-        replace_file(&preview_path(&settings), &serde_json::to_vec(&json!({
-            "appearance": SavedSettings { profile: None, appearance: size(22) },
-            "owner": 7, "process": process, "process_start": process_start(process).unwrap(), "renewed_ms": null,
-        })).unwrap()).unwrap();
+        let start = process_start(process).unwrap();
+        replace_file(
+            &preview_path(&settings),
+            &serde_json::to_vec(&json!({
+                "appearance": SavedSettings { profile: None, appearance: size(22) },
+                "owner": process, "owner_start": start, "process": process, "process_start": start,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
 
         let peer = DesktopSettingsFile::new(
             &directory.path().join("config.toml"),
@@ -381,17 +375,56 @@ mod tests {
     #[test]
     fn a_dead_or_reused_process_cannot_keep_its_preview_on_the_next_launch() {
         let process = std::process::id();
-        let mut preview = Preview {
+        let start = process_start(process).unwrap();
+        let alive = Preview {
             appearance: size(22),
-            owner: PreviewOwner::try_new(7).unwrap(),
+            owner: PreviewOwner::try_new(process).unwrap(),
+            owner_start: Some(start.clone()),
             process,
-            process_start: process_start(process).unwrap(),
-            renewed_ms: None,
+            process_start: start.clone(),
         };
-        assert!(preview.alive());
-        preview.process_start.push_str("-previous-process");
-        assert!(!preview.alive());
-        preview.process = u32::MAX;
-        assert!(!preview.alive());
+        assert!(alive.alive());
+        let reused = format!("{start}-previous-process");
+        for preview in [
+            Preview {
+                process_start: reused.clone(),
+                ..alive.clone()
+            },
+            Preview {
+                process: u32::MAX,
+                ..alive.clone()
+            },
+        ] {
+            assert!(!preview.alive());
+        }
+    }
+
+    #[test]
+    fn a_preview_ends_with_its_owner_or_without_a_recorded_owner() {
+        let process = std::process::id();
+        let start = process_start(process).unwrap();
+        let alive = Preview {
+            appearance: size(22),
+            owner: PreviewOwner::try_new(process).unwrap(),
+            owner_start: Some(start.clone()),
+            process,
+            process_start: start.clone(),
+        };
+        for preview in [
+            Preview {
+                owner: PreviewOwner::try_new(u32::MAX).unwrap(),
+                ..alive.clone()
+            },
+            Preview {
+                owner_start: Some(format!("{start}-previous-process")),
+                ..alive.clone()
+            },
+            Preview {
+                owner_start: None,
+                ..alive.clone()
+            },
+        ] {
+            assert!(!preview.alive());
+        }
     }
 }

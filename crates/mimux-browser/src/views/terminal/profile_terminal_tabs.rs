@@ -307,7 +307,10 @@ async fn watch_tabs(
     navigate_to_terminal: Callback<HostSession>,
     foreground_recovery: bool,
 ) {
-    let mut reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+    let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
+        STREAM_RECONNECT_DELAY_INITIAL_MS,
+        STREAM_RECONNECT_DELAY_MAX_MS,
+    );
     let mut open_timeout_ms = if foreground_recovery {
         FOREGROUND_RECOVERY_TIMEOUT_MS
     } else {
@@ -323,9 +326,9 @@ async fn watch_tabs(
         )
         .await;
         open_timeout_ms = STREAM_CONNECTION_OPEN_TIMEOUT_MS;
-        match response {
+        let open_ms = match response {
             Ok(response) => {
-                reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+                let opened_at = crate::shared::foreground::now_ms();
                 consume_tab_updates(
                     response,
                     profile_id,
@@ -335,17 +338,18 @@ async fn watch_tabs(
                     navigate_to_terminal,
                 )
                 .await;
+                Some(crate::shared::foreground::now_ms().saturating_sub(opened_at))
             }
-            Err(error) => log_warning(
-                "opening profile terminal tab stream failed",
-                RequestError::from(error),
-            ),
-        }
+            Err(error) => {
+                log_warning(
+                    "opening profile terminal tab stream failed",
+                    RequestError::from(error),
+                );
+                None
+            }
+        };
 
-        TimeoutFuture::new(reconnect_delay_ms).await;
-        reconnect_delay_ms = reconnect_delay_ms
-            .saturating_mul(2)
-            .min(STREAM_RECONNECT_DELAY_MAX_MS);
+        TimeoutFuture::new(backoff.delay_after(open_ms)).await;
     }
 }
 

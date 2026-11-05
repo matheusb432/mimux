@@ -169,6 +169,7 @@ fn open_activity_connection(
 ) -> TerminalConnection {
     let available_sessions =
         expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
+    let request_wire_contract_check = crate::shared::wire_contract::use_wire_contract_check();
     TerminalConnection::start(TerminalConnectionConfig {
         client: expect_context::<mimux_client::MimuxClient>(),
         foreground: expect_context(),
@@ -197,7 +198,11 @@ fn open_activity_connection(
             }
         }),
         on_frame: Box::new(move |connection, event| {
-            let Ok(snapshot) = terminal_activity::decode(&event) else {
+            let decoded = context
+                .snapshot
+                .with_untracked(|previous| terminal_activity::decode_following(previous, &event));
+            let Ok(snapshot) = decoded else {
+                request_wire_contract_check();
                 context.snapshot.set(TerminalActivitySnapshot::Unavailable);
                 connection.close_protocol();
                 return;

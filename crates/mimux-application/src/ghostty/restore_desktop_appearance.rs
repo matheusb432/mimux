@@ -9,7 +9,7 @@ pub enum RestoreDesktopAppearance {
     Shutdown,
 }
 
-/// Restores saved appearance after cancellation, expiry, or shutdown. A stopped renderer need
+/// Restores saved appearance after cancellation or shutdown. A stopped renderer need
 /// not be reloaded, but its configuration still needs restoring for the next launch.
 #[cqrsy::command]
 pub async fn execute(
@@ -26,6 +26,5 @@ pub async fn execute(
     desktop.appearance = desktop.saved.appearance.clone();
     desktop.previewing = false;
     desktop.preview_owner = None;
-    desktop.preview_deadline = None;
     Ok(())
 }

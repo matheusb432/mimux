@@ -23,7 +23,10 @@ use super::super::{
     },
     terminal_rail_gesture::TerminalRailGesture,
     terminal_state::{SessionGeneration, TerminalSessionsContext, TerminalWheelGesture},
-    ui::terminal_selection_interaction::TerminalSelectionInteraction,
+    ui::{
+        terminal_path_selection::TerminalPathSelection,
+        terminal_selection_interaction::TerminalSelectionInteraction,
+    },
 };
 use crate::shared::haptic_feedback::{HapticFeedback, use_haptic_feedback};
 
@@ -102,6 +105,7 @@ struct TerminalTouchInteraction {
     generation: SessionGeneration,
     terminal_sessions_ctx: TerminalSessionsContext,
     selection_interaction: TerminalSelectionInteraction,
+    path_selection: TerminalPathSelection,
     rail_gesture: TerminalRailGesture,
     haptic_feedback: HapticFeedback,
     navigate: Callback<TerminalTabDirection, Option<HostSession>>,
@@ -122,6 +126,7 @@ impl TerminalTouchInteraction {
             generation,
             terminal_sessions_ctx: expect_context::<TerminalSessionsContext>(),
             selection_interaction: expect_context::<TerminalSelectionInteraction>(),
+            path_selection: expect_context::<TerminalPathSelection>(),
             rail_gesture: expect_context::<TerminalRailGesture>(),
             haptic_feedback: use_haptic_feedback(),
             navigate,
@@ -309,6 +314,7 @@ impl TerminalTouchInteraction {
                     Some(focus) => {
                         self.selection_interaction
                             .finish_pointer_drag(pointer_id, focus);
+                        self.path_selection.hold_released();
                     }
                     None => {
                         self.selection_interaction.cancel_pointer_drag(pointer_id);
@@ -365,6 +371,7 @@ impl TerminalTouchInteraction {
             TerminalPointerOffset::default(),
             focus,
         );
+        self.path_selection.resolve_held(anchor);
     }
 
     fn adjust_selection(

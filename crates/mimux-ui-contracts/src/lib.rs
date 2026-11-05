@@ -46,6 +46,7 @@ pub mod test_ids {
     define_test_id!(APP_BAR, "app-bar");
     define_test_id!(APP_BAR_NAVIGATION, "app-bar-navigation");
     define_test_id!(APP_BAR_TITLE, "app-bar-title");
+    define_test_id!(APP_FRAME, "app-frame");
     define_test_id!(BOTTOM_SHELF, "bottom-shelf");
     define_test_id!(BOTTOM_SHELF_DRAG_SURFACE, "bottom-shelf-drag-surface");
     define_test_id!(TERMINAL_TAB_BUTTON, "terminal-tab-button");
@@ -119,6 +120,8 @@ pub mod test_ids {
     define_test_id!(MISSING_SESSION_CLOSE_TAB, "missing-session-close-tab");
     define_test_id!(PROJECT_SESSION_ACTIONS, "project-session-actions");
     define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
+    define_test_id!(WORKSPACE_PROJECT_SETTINGS, "workspace-project-settings");
+    define_test_id!(WORKSPACE_APP_MODE, "workspace-app-mode");
     define_test_id!(TERMINAL_PROFILE_SWITCHER, "terminal-profile-switcher");
     define_test_id!(PROFILE_APPEARANCE_SAVE, "profile-appearance-save");
     define_test_id!(PROFILE_APPEARANCE_ERROR, "profile-appearance-error");

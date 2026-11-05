@@ -11,6 +11,7 @@ struct InheritedAppearanceRaw {
     opacity_percent: u16,
     shader_names: Vec<String>,
     animate: bool,
+    shader_fps: String,
 }
 
 #[derive(Serialize)]
@@ -22,6 +23,7 @@ struct InheritedAppearanceRef<'a> {
     opacity_percent: u16,
     shader_names: &'a [String],
     animate: bool,
+    shader_fps: String,
 }
 
 pub(super) fn serialize<S>(
@@ -39,6 +41,7 @@ where
         opacity_percent: inherited.opacity_percent,
         shader_names: &inherited.shader_names,
         animate: inherited.animate,
+        shader_fps: inherited.shader_fps.to_string(),
     }
     .serialize(serializer)
 }
@@ -64,5 +67,6 @@ where
         opacity_percent: raw.opacity_percent,
         shader_names: raw.shader_names,
         animate: raw.animate,
+        shader_fps: raw.shader_fps.parse().map_err(D::Error::custom)?,
     })
 }

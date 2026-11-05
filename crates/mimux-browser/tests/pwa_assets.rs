@@ -197,6 +197,52 @@ fn maple_mono_assets_are_source_owned_and_available_offline() {
 }
 
 #[test]
+fn inter_is_self_hosted_with_its_license_and_available_offline() {
+    let index = read("index.html");
+    assert!(
+        !index.contains("fonts.googleapis.com") && !index.contains("fonts.gstatic.com"),
+        "the interface font must not need a third-party connection"
+    );
+
+    let foundation = read("src/app/styles/foundation.scss");
+    let face = foundation
+        .split_once("@font-face {")
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0;
+    for declaration in [
+        r#"font-family: "Inter";"#,
+        "font-weight: 400 700;",
+        "font-display: swap;",
+        r#"src: url("/fonts/inter-latin.woff2") format("woff2");"#,
+        "unicode-range: U+0000-00FF,",
+    ] {
+        assert!(
+            face.contains(declaration),
+            "the Inter face must declare {declaration}"
+        );
+    }
+    assert!(
+        foundation.contains(r#"--font-sans: "Inter", system-ui, -apple-system, sans-serif;"#),
+        "interface styles must prefer the self-hosted Inter family"
+    );
+
+    let worker = read("pwa/sw.js");
+    assert!(
+        worker.contains("'/fonts/inter-latin.woff2'"),
+        "Inter must be available offline"
+    );
+    assert!(read_bytes("src/app/assets/fonts/inter-latin.woff2").starts_with(b"wOF2"));
+    let provenance = read("src/app/assets/fonts/PROVENANCE");
+    assert!(provenance.contains("inter-latin.woff2") && provenance.contains("SHA-256"));
+    assert!(
+        read("src/app/assets/fonts/LICENSE-INTER").contains("SIL Open Font License, Version 1.1")
+    );
+}
+
+#[test]
 fn file_icons_are_source_owned_and_loaded_on_demand() {
     let index = read("index.html");
     assert!(
@@ -319,6 +365,8 @@ fn the_launch_shell_uses_the_shared_vector_mark() {
     for required in [
         "id=\"launch-splash\"",
         "src=\"/app-icon.svg\"",
+        // Declaring the icon stops browsers probing a missing /favicon.ico on every launch.
+        "rel=\"icon\" type=\"image/svg+xml\" href=\"/app-icon.svg\"",
         ">Mimux</div>",
         "data-trunk rel=\"copy-file\" href=\"src/app/assets/app-icon.svg\"",
     ] {

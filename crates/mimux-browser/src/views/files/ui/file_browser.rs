@@ -1,6 +1,8 @@
 //! Files directory listing, navigation, and presentation.
-use std::sync::Arc;
+use std::{pin::pin, sync::Arc};
 
+use futures_channel::oneshot;
+use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
@@ -303,26 +305,37 @@ fn use_server_search(
     let retry_generation = RwSignal::new(0_u64);
     let fetching = files_state.server_search_fetching();
     on_cleanup(move || fetching.set(false));
+    // Dropping a search's sender cancels it, which aborts its request, because a resource runs
+    // its next search only after the previous one finishes.
+    let in_flight = StoredValue::new_local(None::<(SearchFilesQuery, oneshot::Sender<()>)>);
     let resource = LocalResource::new(move || {
         let query = request.get();
         retry_generation.track();
+        let (cancel, cancelled) = oneshot::channel::<()>();
+        in_flight.set_value(query.clone().map(|query| (query, cancel)));
         async move {
-            let query = query?;
-            TimeoutFuture::new(FILE_SEARCH_DEBOUNCE_MS).await;
-            if request.try_get_untracked().flatten().as_ref() != Some(&query) {
-                return None;
+            let search = debounced_search(query?, request, fetching);
+            match select(pin!(search), cancelled).await {
+                Either::Left((result, _)) => result,
+                Either::Right(_) => None,
             }
-            fetching.set(true);
-            let result = search_files::search_files(query.clone()).await;
-            Some((query, result))
         }
     });
     let pending = files_state.server_search_pending();
     Effect::new(move |_| {
         retry_generation.track();
-        pending.set(request.get().is_some());
+        let current = request.get();
+        pending.set(current.is_some());
         fetching.set(false);
         failure.set(None);
+        in_flight.update_value(|in_flight| {
+            if in_flight
+                .as_ref()
+                .is_some_and(|(query, _)| current.as_ref() != Some(query))
+            {
+                *in_flight = None;
+            }
+        });
     });
     Effect::new(move |_| {
         let Some(Some((query, result))) = resource.get() else {
@@ -349,6 +362,23 @@ fn use_server_search(
             retry_generation.update(|value| *value = value.wrapping_add(1));
         }),
     }
+}
+
+async fn debounced_search(
+    query: SearchFilesQuery,
+    request: Memo<Option<SearchFilesQuery>>,
+    fetching: RwSignal<bool>,
+) -> Option<(
+    SearchFilesQuery,
+    Result<SearchFilesResult, crate::shared::grpc::RequestError>,
+)> {
+    TimeoutFuture::new(FILE_SEARCH_DEBOUNCE_MS).await;
+    if request.try_get_untracked().flatten().as_ref() != Some(&query) {
+        return None;
+    }
+    fetching.set(true);
+    let result = search_files::search_files(query.clone()).await;
+    Some((query, result))
 }
 
 fn server_search_query(

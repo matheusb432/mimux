@@ -114,7 +114,11 @@ fn fixture(config: &str, files: &[(&str, &str)]) -> UsageFixture {
     let claude = bin.join("claude");
     std::fs::write(&claude, CLAUDE_STUB).unwrap();
     std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::write(root.path().join("config.toml"), config).unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        support::named_config(config),
+    )
+    .unwrap();
     for (path, contents) in files {
         let path = root.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

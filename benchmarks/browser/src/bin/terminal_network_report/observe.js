@@ -20,8 +20,9 @@
               const length = new DataView(pending.buffer, pending.byteOffset).getUint32(0);
               if (pending.length < 4 + length) break;
               const frame = pending.slice(4, 4 + length);
-              // Terminal output is field 2, length delimited. Other streams use different payloads.
-              if (frame[0] === 18) frames.push(Array.from(frame));
+              // Terminal output is field 2 and a compressed terminal frame field 9, both length
+              // delimited. Other streams use different payloads.
+              if (frame[0] === 18 || frame[0] === 74) frames.push(Array.from(frame));
               pending = pending.slice(4 + length);
             }
           }
@@ -34,6 +35,15 @@
   };
   window.mimuxNetworkBenchmark = {
     takeFrames: () => frames.splice(0),
+    // Headless pages stay visible, so an app switch is simulated through the visibility API.
+    setHidden(hidden) {
+      if (hidden) {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      } else {
+        delete document.hidden;
+      }
+      document.dispatchEvent(new Event("visibilitychange"));
+    },
     measure(host, command, burst) {
       const marker = `ready ${command.slice(1).trim()}`;
       return new Promise((resolve, reject) => {

@@ -26,13 +26,12 @@ jobs:
       - uses: jdx/mise-action@v4
         with:
           version: 2026.8.8
-          install_args: rust just protoc cargo-binstall cargo:cargo-nextest cargo:trunk
-      - name: Cache Cargo dependencies and the pinned SQLx CLI
+          install_args: rust just protoc cargo-binstall cargo:cargo-nextest cargo:trunk cargo:sqlx-cli
+      - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
           cache-on-failure: true
-          cache-directories: .run/tools
       - name: Build and install from the source checkout
         id: install
         run: just cli update --root .artifacts/install

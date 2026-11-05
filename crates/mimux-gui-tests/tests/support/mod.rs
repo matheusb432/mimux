@@ -72,10 +72,11 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts a server whose `PATH` finds `executables` first, with `config` as its configuration.
+    /// Starts a server whose `PATH` finds `executables` first, with `config` as its configuration,
+    /// which names the machine `test-host` unless its `[remote]` table names it.
     pub fn start(executables: &Path, config: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("config.toml"), config).unwrap();
+        std::fs::write(root.path().join("config.toml"), named_config(config)).unwrap();
         migrate_data_home(&root.path().join("xdg-data"));
         let mut child = spawn(root.path(), executables, 0);
         let port = bound_port(&mut child);
@@ -95,6 +96,11 @@ impl Server {
 
     pub const fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The directory holding the server's configuration and its `xdg-*` homes.
+    pub fn root(&self) -> &Path {
+        self.root.path()
     }
 
     /// The default tmux server socket the server inspects, where agents report from.
@@ -134,6 +140,18 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// `config` with `[remote] name`, which a server refuses to start without, set to `test-host`.
+fn named_config(config: &str) -> String {
+    const NAMED: &str = "[remote]\nname = \"test-host\"\n";
+    if config.contains("[remote]\nname") {
+        config.to_owned()
+    } else if config.contains("[remote]\n") {
+        config.replacen("[remote]\n", NAMED, 1)
+    } else {
+        format!("{NAMED}\n{config}")
     }
 }
 

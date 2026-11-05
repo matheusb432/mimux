@@ -100,14 +100,10 @@ mod tests {
         let path = directory.path().join("index.html");
         std::fs::write(&path, "<h1>Index</h1>").unwrap();
         let scope = open_file_preview::execute(
-            ReadFile {
-                path: Some(
-                    mimux_models::files::AbsoluteFilePath::try_new(
-                        path.to_str().unwrap().to_owned(),
-                    )
+            ReadFile::whole(
+                mimux_models::files::AbsoluteFilePath::try_new(path.to_str().unwrap().to_owned())
                     .unwrap(),
-                ),
-            },
+            ),
             &LocalFileSystem,
         )
         .unwrap();

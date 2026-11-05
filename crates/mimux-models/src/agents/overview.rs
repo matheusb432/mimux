@@ -2,8 +2,8 @@
 //! panel and the phone's Agents screen present them.
 
 use super::{
-    AgentActivity, AgentConversationId, AgentHarness, AgentPending, AgentStatus, AgentText,
-    AgentTime, AgentsSnapshot, RemoteHostAgentsObservation,
+    AgentActivity, AgentHarness, AgentPending, AgentStatus, AgentText, AgentThreadKey, AgentTime,
+    AgentsSnapshot, RemoteHostAgentsObservation,
 };
 use crate::{HostSession, RemoteHost};
 
@@ -15,7 +15,7 @@ const MINUTES_PER_DAY: i64 = 24 * MINUTES_PER_HOUR;
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct AgentKey {
     pub host: Option<RemoteHost>,
-    pub conversation: AgentConversationId,
+    pub thread: AgentThreadKey,
 }
 
 /// An agent with the configured host that runs it, or none for this machine.
@@ -30,7 +30,7 @@ impl HostedAgent<'_> {
     pub fn key(self) -> AgentKey {
         AgentKey {
             host: self.host.cloned(),
-            conversation: self.status.conversation.clone(),
+            thread: self.status.thread.clone(),
         }
     }
 
@@ -174,7 +174,7 @@ impl AgentStatus {
     #[must_use]
     pub fn answer_choices(&self) -> Option<AgentAnswerChoices<'_>> {
         let choices = self.activity.answer_choices()?;
-        Some(match self.harness {
+        Some(match self.thread.harness {
             AgentHarness::ClaudeCode => choices,
             AgentHarness::Codex => AgentAnswerChoices::InSession,
         })
@@ -218,8 +218,8 @@ mod tests {
     use crate::{
         SessionName,
         agents::{
-            AgentFailure, AgentQuestion, AgentQuestions, AgentStatuses, AgentStep, AgentToolName,
-            RemoteHostAgents,
+            AgentConversationId, AgentFailure, AgentQuestion, AgentQuestions, AgentStatuses,
+            AgentStep, AgentToolName, RemoteHostAgents,
         },
         terminal_activity::TerminalPaneId,
     };
@@ -238,7 +238,10 @@ mod tests {
 
     fn agent(name: &str, activity: AgentActivity, changed_minute: i64) -> AgentStatus {
         AgentStatus {
-            conversation: AgentConversationId::try_new(format!("conversation-{name}")).unwrap(),
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new(format!("conversation-{name}")).unwrap(),
+            },
             session: SessionName::try_new(name.to_owned()).unwrap(),
             pane: TerminalPaneId::new(1),
             activity,
@@ -254,7 +257,6 @@ mod tests {
             prompt_cache: None,
             context_tokens: None,
             title: None,
-            harness: AgentHarness::ClaudeCode,
             claude_home: None,
         }
     }
@@ -312,6 +314,7 @@ mod tests {
             .unwrap(),
             remote_hosts: vec![
                 RemoteHostAgents {
+                    connection: crate::RemoteHostConnection::default(),
                     host: host("gus"),
                     observation: RemoteHostAgentsObservation::Observed(
                         AgentStatuses::try_new(vec![agent("lumen-2", questions(false), 30)])
@@ -319,10 +322,12 @@ mod tests {
                     ),
                 },
                 RemoteHostAgents {
+                    connection: crate::RemoteHostConnection::default(),
                     host: host("build"),
                     observation: RemoteHostAgentsObservation::Unreachable("refused".to_owned()),
                 },
                 RemoteHostAgents {
+                    connection: crate::RemoteHostConnection::default(),
                     host: host("spare"),
                     observation: RemoteHostAgentsObservation::Pending,
                 },
@@ -344,9 +349,10 @@ mod tests {
 
     #[test]
     fn a_codex_agent_answers_only_in_its_session() {
-        let codex = |activity| AgentStatus {
-            harness: AgentHarness::Codex,
-            ..agent("orchard", activity, 1)
+        let codex = |activity| {
+            let mut agent = agent("orchard", activity, 1);
+            agent.thread.harness = AgentHarness::Codex;
+            agent
         };
         assert_eq!(
             codex(permission()).answer_choices(),

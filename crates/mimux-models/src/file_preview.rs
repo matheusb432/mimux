@@ -4,6 +4,14 @@
 pub mod markdown;
 pub mod syntax_tokens;
 
+/// Text a phone preview loads before the reader asks for the whole file: tens of thousands of
+/// lines, several times what a source view renders without scrolling far.
+pub const PREVIEW_TEXT_BYTES_MAX: u64 = 1024 * 1024;
+
+/// The longer edge a phone preview receives images at: the iPhone 11's 1792 px screen and most
+/// phones' screens at native resolution, so only zooming in asks for the original.
+pub const PREVIEW_IMAGE_EDGE_PIXELS_MAX: u32 = 2048;
+
 /// How a client presents a file, chosen from its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilePreviewKind {

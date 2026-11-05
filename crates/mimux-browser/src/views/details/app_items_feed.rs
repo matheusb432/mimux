@@ -1,0 +1,334 @@
+//! Follows the configured apps' items while the page is visible: in detail while the Details
+//! screen shows them, and otherwise only each app's counts.
+
+use std::rc::Rc;
+
+use futures_util::future::{AbortHandle, Abortable};
+use gloo_timers::future::TimeoutFuture;
+use leptos::{prelude::*, task::spawn_local};
+use mimux_client::MimuxClient;
+use mimux_models::apps::items::{AppFeed, AppItemsSummary};
+use mimux_wire::{
+    DecodeModelError,
+    pb::{WatchAppItemsRequest, WatchAppItemsResponse, stream_open},
+};
+
+use crate::shared::{
+    error::log_warning,
+    foreground::{ForegroundContext, ForegroundGeneration, now_ms},
+    grpc::RequestError,
+    streaming::{Updates, reconnect_backoff::ReconnectBackoff},
+    wire_contract::use_wire_contract_check,
+};
+
+const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
+/// A server before apps refuses their stream, so reopening backs off this far.
+const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 30_000;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum AppItemsFeed {
+    #[default]
+    Loading,
+    /// Each configured app's items in configuration order, as far as they arrived.
+    Known(Vec<AppFeed>),
+    /// Each configured app's counts, while no screen shows their items.
+    Summarized(Vec<AppItemsSummary>),
+    /// The server offers no apps' items, or their stream failed; the items are unknown.
+    Unavailable,
+}
+
+impl AppItemsFeed {
+    /// Each app's counts; `None` while they are loading or unavailable.
+    fn summaries(&self) -> Option<Vec<AppItemsSummary>> {
+        match self {
+            Self::Known(feeds) => Some(feeds.iter().map(AppItemsSummary::new).collect()),
+            Self::Summarized(summaries) => Some(summaries.clone()),
+            Self::Loading | Self::Unavailable => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AppItemsContext {
+    feed: RwSignal<AppItemsFeed>,
+    summaries: Memo<Option<Vec<AppItemsSummary>>>,
+    /// How many mounted screens show each app's items.
+    detail_screens: RwSignal<usize>,
+}
+
+impl AppItemsContext {
+    pub(crate) fn feed(self) -> ReadSignal<AppItemsFeed> {
+        self.feed.read_only()
+    }
+
+    /// Follows every app's items while the calling component lives, instead of their counts.
+    pub(crate) fn show_details(self) {
+        self.detail_screens.update(|screens| *screens += 1);
+        on_cleanup(move || {
+            self.detail_screens
+                .try_update(|screens| *screens = screens.saturating_sub(1));
+        });
+    }
+
+    /// Each app's counts in configuration order; `None` while they are loading or unavailable.
+    pub(crate) fn summaries(self) -> Memo<Option<Vec<AppItemsSummary>>> {
+        self.summaries
+    }
+
+    /// Whether any app has an item that needs the user.
+    pub(crate) fn needs_you(self) -> bool {
+        self.summaries.with(|summaries| {
+            summaries.as_ref().is_some_and(|summaries| {
+                summaries.iter().any(|summary| summary.counts.needs_you > 0)
+            })
+        })
+    }
+}
+
+/// What the stream sends: each app's items, one app per response, or every app's counts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AppItemsDetail {
+    Details,
+    Summary,
+}
+
+impl AppItemsDetail {
+    const fn request(self) -> WatchAppItemsRequest {
+        WatchAppItemsRequest {
+            summary: matches!(self, Self::Summary),
+        }
+    }
+}
+
+pub(crate) fn provide_app_items_feed() {
+    let grpc_client = expect_context::<MimuxClient>();
+    let foreground = expect_context::<ForegroundContext>();
+    let request_wire_contract_check = use_wire_contract_check();
+    let feed = RwSignal::new(AppItemsFeed::Loading);
+    let summaries = Memo::new(move |_| feed.with(AppItemsFeed::summaries));
+    let detail_screens = RwSignal::new(0_usize);
+    provide_context(AppItemsContext {
+        feed,
+        summaries,
+        detail_screens,
+    });
+    let detail = Memo::new(move |_| {
+        if detail_screens.get() > 0 {
+            AppItemsDetail::Details
+        } else {
+            AppItemsDetail::Summary
+        }
+    });
+    let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
+    Effect::new(
+        move |previous: Option<(Option<ForegroundGeneration>, AppItemsDetail)>| {
+            let generation = foreground.is_visible().then(|| foreground.generation());
+            let detail = detail.get();
+            if previous == Some((generation, detail)) {
+                return (generation, detail);
+            }
+            abort_stream(abort_handle);
+            // Items change while the page is hidden, so what it showed is no longer known; a
+            // screen that only asks for more detail keeps the counts until the items arrive.
+            if previous.is_none_or(|(previous, _)| previous != generation) {
+                feed.set(AppItemsFeed::Loading);
+            }
+            if generation.is_some() {
+                let (handle, registration) = AbortHandle::new_pair();
+                abort_handle.set(Some(handle));
+                let stream = AppItemsStream {
+                    grpc_client: grpc_client.clone(),
+                    feed,
+                    detail,
+                    request_wire_contract_check: Rc::clone(&request_wire_contract_check),
+                };
+                spawn_local(async move {
+                    let _ = Abortable::new(stream.follow(), registration).await;
+                });
+            }
+            (generation, detail)
+        },
+    );
+    on_cleanup(move || abort_stream(abort_handle));
+}
+
+fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
+    abort_handle.update(|handle| {
+        if let Some(handle) = handle.take() {
+            handle.abort();
+        }
+    });
+}
+
+/// One stream's subscription, reopened with backoff until its owner aborts it.
+struct AppItemsStream {
+    grpc_client: MimuxClient,
+    feed: RwSignal<AppItemsFeed>,
+    detail: AppItemsDetail,
+    /// Asks whether the server was updated when a frame cannot be decoded, so a stale page
+    /// reloads instead of retrying forever.
+    request_wire_contract_check: Rc<dyn Fn()>,
+}
+
+impl AppItemsStream {
+    async fn follow(self) {
+        let mut backoff = ReconnectBackoff::new(
+            STREAM_RECONNECT_DELAY_INITIAL_MS,
+            STREAM_RECONNECT_DELAY_MAX_MS,
+        );
+        loop {
+            let updates = Updates::<WatchAppItemsResponse>::open(
+                self.grpc_client.clone(),
+                stream_open::Request::AppItems(self.detail.request()),
+            )
+            .await;
+            let open_ms = match updates {
+                Ok(updates) => {
+                    let opened_at = now_ms();
+                    self.consume(updates).await;
+                    Some(now_ms().saturating_sub(opened_at))
+                }
+                Err(error) => {
+                    self.check_contract_after(&error);
+                    log_warning("opening app items stream failed", RequestError::from(error));
+                    self.feed.set(AppItemsFeed::Unavailable);
+                    None
+                }
+            };
+            TimeoutFuture::new(backoff.delay_after(open_ms)).await;
+        }
+    }
+
+    async fn consume(&self, mut updates: Updates<WatchAppItemsResponse>) {
+        loop {
+            let response = match updates.message().await {
+                Ok(Some(response)) => response,
+                Ok(None) => break,
+                Err(error) => {
+                    self.check_contract_after(&error);
+                    log_warning("app items stream failed", RequestError::from(error));
+                    break;
+                }
+            };
+            let next = self
+                .feed
+                .with_untracked(|feed| receive(feed, self.detail, response));
+            match next {
+                Ok(next) => self.feed.set(next),
+                Err(error) => {
+                    (self.request_wire_contract_check)();
+                    log_warning("decoding app items failed", error);
+                    break;
+                }
+            }
+        }
+        self.feed.set(AppItemsFeed::Loading);
+    }
+
+    fn check_contract_after(&self, error: &tonic::Status) {
+        if error.code() == tonic::Code::DataLoss {
+            (self.request_wire_contract_check)();
+        }
+    }
+}
+
+/// The feed after `response` to a stream opened for `detail`, given the feed its earlier
+/// responses built: counts replace everything, and an app's items replace what the feed held of
+/// that app.
+fn receive(
+    feed: &AppItemsFeed,
+    detail: AppItemsDetail,
+    response: WatchAppItemsResponse,
+) -> Result<AppItemsFeed, DecodeModelError> {
+    if detail == AppItemsDetail::Summary {
+        return response
+            .summaries
+            .into_iter()
+            .map(AppItemsSummary::try_from)
+            .collect::<Result<_, _>>()
+            .map(AppItemsFeed::Summarized);
+    }
+    let mut feeds = match feed {
+        AppItemsFeed::Known(feeds) => feeds.clone(),
+        AppItemsFeed::Loading | AppItemsFeed::Summarized(_) | AppItemsFeed::Unavailable => {
+            Vec::new()
+        }
+    };
+    // Only a first response without apps comes without one, saying that none are configured.
+    if let Some(app) = response.app {
+        let app = AppFeed::try_from(app)?;
+        match feeds.iter_mut().find(|held| held.app == app.app) {
+            Some(held) => *held = app,
+            None => feeds.push(app),
+        }
+    }
+    Ok(AppItemsFeed::Known(feeds))
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::apps::{
+        AppId,
+        items::{AppFeedState, AppItems},
+    };
+
+    use super::*;
+
+    fn app(id: &str, state: AppFeedState) -> AppFeed {
+        AppFeed {
+            app: AppId::try_new(id.to_owned()).unwrap(),
+            state,
+            icon: None,
+            items: AppItems::new(None),
+        }
+    }
+
+    fn detail(feed: &AppFeed) -> WatchAppItemsResponse {
+        WatchAppItemsResponse {
+            app: Some(feed.into()),
+            summaries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn each_app_replaces_what_the_feed_held_of_it_in_configuration_order() {
+        let heron = app("heron", AppFeedState::Connecting);
+        let kestrel = app("kestrel", AppFeedState::Following);
+        let counts = AppItemsFeed::Summarized(vec![AppItemsSummary::new(&heron)]);
+        let first = receive(&counts, AppItemsDetail::Details, detail(&heron)).unwrap();
+        let both = receive(&first, AppItemsDetail::Details, detail(&kestrel)).unwrap();
+        let following = app("heron", AppFeedState::Following);
+        assert_eq!(
+            receive(&both, AppItemsDetail::Details, detail(&following)),
+            Ok(AppItemsFeed::Known(vec![following, kestrel]))
+        );
+        assert_eq!(
+            receive(
+                &AppItemsFeed::Loading,
+                AppItemsDetail::Details,
+                WatchAppItemsResponse::default()
+            ),
+            Ok(AppItemsFeed::Known(Vec::new())),
+            "a first response without apps says that none are configured"
+        );
+    }
+
+    #[test]
+    fn counts_replace_items() {
+        let heron = app("heron", AppFeedState::Following);
+        let counts = WatchAppItemsResponse {
+            app: None,
+            summaries: vec![(&heron).into()],
+        };
+        assert_eq!(
+            receive(
+                &AppItemsFeed::Known(vec![heron.clone()]),
+                AppItemsDetail::Summary,
+                counts
+            ),
+            Ok(AppItemsFeed::Summarized(vec![AppItemsSummary::new(
+                &heron
+            )]))
+        );
+    }
+}

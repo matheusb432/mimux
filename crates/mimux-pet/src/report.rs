@@ -5,23 +5,29 @@ use std::time::SystemTime;
 
 use mimux_models::{
     HostSession,
-    agents::{AgentConversationId, AgentHarness, AgentKey, ClaudeHome},
+    agents::{AgentConversationId, AgentHarness, AgentKey, AgentThreadKey, ClaudeHome},
 };
 
 use crate::question::PendingQuestion;
 
 /// Names one agent across the pet's processes: its conversation on this machine, or
-/// `<host>/<conversation>` on a configured host.
+/// `<host>/<conversation>` on a configured host, with `codex:` before a Codex conversation.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SessionId(String);
 
 const HOST_SEPARATOR: char = '/';
+const CODEX_PREFIX: &str = "codex:";
 
 impl SessionId {
     pub fn from_agent(agent: &AgentKey) -> Self {
+        let harness = match agent.thread.harness {
+            AgentHarness::ClaudeCode => "",
+            AgentHarness::Codex => CODEX_PREFIX,
+        };
+        let conversation = &agent.thread.conversation;
         match &agent.host {
-            Some(host) => Self(format!("{host}{HOST_SEPARATOR}{}", agent.conversation)),
-            None => Self(agent.conversation.to_string()),
+            Some(host) => Self(format!("{host}{HOST_SEPARATOR}{harness}{conversation}")),
+            None => Self(format!("{harness}{conversation}")),
         }
     }
 
@@ -42,9 +48,16 @@ impl SessionId {
             ),
             None => (None, text),
         };
+        let (harness, conversation) = match conversation.strip_prefix(CODEX_PREFIX) {
+            Some(conversation) => (AgentHarness::Codex, conversation),
+            None => (AgentHarness::ClaudeCode, conversation),
+        };
         Some(AgentKey {
             host,
-            conversation: AgentConversationId::try_new(conversation.to_owned()).ok()?,
+            thread: AgentThreadKey {
+                harness,
+                conversation: AgentConversationId::try_new(conversation.to_owned()).ok()?,
+            },
         })
     }
 
@@ -277,5 +290,34 @@ pub fn test_report(json: &serde_json::Value) -> Report {
             .as_str()
             .and_then(|home| ClaudeHome::try_new(home.to_owned()).ok()),
         harness: AgentHarness::ClaudeCode,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::RemoteHost;
+
+    use super::*;
+
+    #[test]
+    fn session_ids_name_the_agents_harness_and_host_and_read_back_as_their_agent() {
+        let agent = |host: Option<&str>, harness| AgentKey {
+            host: host.map(|host| RemoteHost::try_new(host.to_owned()).unwrap()),
+            thread: AgentThreadKey {
+                harness,
+                conversation: AgentConversationId::try_new("3f9c2a1e-garden".to_owned()).unwrap(),
+            },
+        };
+        for (key, text) in [
+            (agent(None, AgentHarness::ClaudeCode), "3f9c2a1e-garden"),
+            (
+                agent(Some("gus"), AgentHarness::Codex),
+                "gus/codex:3f9c2a1e-garden",
+            ),
+        ] {
+            let id = SessionId::from_agent(&key);
+            assert_eq!(id.as_str(), text);
+            assert_eq!(SessionId::parse(text).and_then(|id| id.agent()), Some(key));
+        }
     }
 }

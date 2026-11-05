@@ -5,7 +5,7 @@
 
 use std::{future::Future, ops::Range};
 
-use mimux_client::{MimuxClient, RpcError, request};
+use mimux_client::{MimuxClient, RpcError, host_request, read_file_request};
 use mimux_models::{
     HostSession,
     files::AbsoluteFilePath,
@@ -101,7 +101,7 @@ impl SessionFiles {
         let resolve = AbortOnDropHandle::new(self.runtime.spawn(async move {
             let response = client
                 .terminal_sessions()
-                .resolve_terminal_path(request(message))
+                .resolve_terminal_path(host_request(message))
                 .await
                 .map_err(|status| ResolveTerminalPathError::Rpc(RpcError::from(status)))?
                 .into_inner();
@@ -126,10 +126,15 @@ impl SessionFiles {
         let read = AbortOnDropHandle::new(self.runtime.spawn(async move {
             let response = client
                 .files()
-                .read_file(request(pb::ReadFileRequest {
-                    path: path.as_str().to_owned(),
-                    host,
-                }))
+                .read_file(read_file_request(
+                    pb::ReadFileRequest {
+                        path: path.as_str().to_owned(),
+                        host,
+                        preview: Some(crate::file_preview::READ_PREVIEW_BOUNDS),
+                        version_known: None,
+                    },
+                    None,
+                ))
                 .await
                 .map_err(|status| ReadFilePreviewError::from(RpcError::from(status)))?
                 .into_inner();
@@ -166,7 +171,7 @@ async fn list_pages(
     for _ in 0..FOLDER_PAGES_MAX {
         let directory = client
             .files()
-            .list_directory(request(pb::ListDirectoryRequest {
+            .list_directory(host_request(pb::ListDirectoryRequest {
                 target: Some(target.clone()),
                 page_size: FOLDER_PAGE_ENTRIES_MAX,
                 page_token: page_token.take(),

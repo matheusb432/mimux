@@ -16,10 +16,7 @@ pub(crate) mod server_updates;
 pub(crate) mod settings;
 pub(crate) mod uploads;
 
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{path::PathBuf, time::Duration};
 
 use anyhow::Context as _;
 use mimux_application::ghostty::{
@@ -36,7 +33,7 @@ use mimux_models::{
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
     terminal_catalog::TerminalCatalog,
 };
-use mimux_wire::ghostty::{Action, State};
+use mimux_wire::ghostty::State;
 use tokio::{
     sync::{mpsc, watch},
     task::JoinHandle,
@@ -44,11 +41,12 @@ use tokio::{
 
 use self::{
     appearance::{
-        AppearanceEditor, AppearanceRequest, AppearanceRequestKind, AppearanceRequests, shared,
+        AppearanceEditor, AppearanceRequest, AppearanceRequestKind, AppearanceRequests,
+        change_watch::SharedAppearanceWatch, shared,
     },
     client::RpcDesktopClient,
     renderer::ShellRenderer,
-    requests::{DesktopRequest, DesktopRequests},
+    requests::{DesktopRequest, DesktopRequests, PickerAction},
     server_updates::{Interests, ServerUpdate, follow_server_updates},
     settings::DesktopSettingsFile,
 };
@@ -65,8 +63,9 @@ use crate::{
 const UPDATE_CAPACITY: usize = 16;
 /// How long a stopping desktop lets its streams close before abandoning them.
 const UPDATES_STOP_TIMEOUT: Duration = Duration::from_secs(1);
-/// How often the desktop looks for an abandoned picker preview to expire.
-const PREVIEW_EXPIRY_INTERVAL: Duration = Duration::from_millis(200);
+/// How often a task checks that the preview it shows still has its processes, so that, with a
+/// window's reload settling after it, a preview whose owner stopped ends within a second.
+const PREVIEW_LIVENESS_INTERVAL: Duration = Duration::from_millis(250);
 
 /// What the desktop needs from the composition root.
 pub struct DesktopOptions {
@@ -190,12 +189,12 @@ impl DesktopTask {
         let mut sources = InputSources {
             events,
             updates,
-            preview_expiry: tokio::time::interval(PREVIEW_EXPIRY_INTERVAL),
+            shared_appearance: self.watch_shared_appearance().await?,
+            preview_liveness: preview_liveness_timer(),
         };
+        let shared = self.read_shared_appearance().await;
+        self.report(shared);
         loop {
-            let shared =
-                shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await;
-            self.report(shared);
             self.publish(&mut published, reply.take(), &renderer).await;
             let result = match self.next_input(&mut sources).await {
                 Input::Window(None | Some(ShellEvent::WindowClosing)) => break,
@@ -223,7 +222,9 @@ impl DesktopTask {
                     self.select_profile(profile).await
                 }
                 // The session window's palette starts sessions in projects only.
-                Input::Window(Some(ShellEvent::StartScratch(_))) | Input::PreviewExpiry => Ok(()),
+                Input::Window(Some(ShellEvent::StartScratch(_))) => Ok(()),
+                Input::SharedAppearanceChanged => self.read_shared_appearance().await,
+                Input::PreviewLiveness => self.end_preview_without_processes().await,
                 Input::Window(Some(ShellEvent::SummarizeProfiles)) => {
                     self.summarize_profiles(&mut summarizing, &summaries_commands);
                     Ok(())
@@ -280,14 +281,18 @@ impl DesktopTask {
                 activity: activity_interest,
                 agents: false,
                 usage: false,
+                app_items: false,
             },
             updates_sender,
         ));
-        let mut tick = tokio::time::interval(PREVIEW_EXPIRY_INTERVAL);
+        let shared_appearance = self.watch_shared_appearance().await?;
+        let mut preview_liveness = preview_liveness_timer();
+        self.read_shared_appearance().await?;
         loop {
-            shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await?;
+            let state = self.desktop.state();
+            let previewing = state.preview_owner.is_some();
             if let Some(appearance) = &self.appearance {
-                appearance.publish(&self.desktop.state(), self.desktop.saved_appearance());
+                appearance.publish(&state, self.desktop.saved_appearance());
             }
             tokio::select! {
                 () = stop.cancelled() => break,
@@ -295,7 +300,10 @@ impl DesktopTask {
                 Some(ServerUpdate::Desktop(DesktopEvent::TabTitleMode(mode))) = updates.recv() => {
                     self.desktop.synchronize_tab_title_mode(mode);
                 }
-                _ = tick.tick() => (),
+                () = shared_appearance.changed() => self.read_shared_appearance().await?,
+                _ = preview_liveness.tick(), if previewing => {
+                    self.end_preview_without_processes().await?;
+                }
             }
         }
         self.end_preview(&renderer).await;
@@ -304,13 +312,32 @@ impl DesktopTask {
         Ok(())
     }
 
+    async fn watch_shared_appearance(&self) -> anyhow::Result<SharedAppearanceWatch> {
+        SharedAppearanceWatch::start(shared::watched_files(&self.settings)?).await
+    }
+
+    async fn read_shared_appearance(&mut self) -> anyhow::Result<()> {
+        shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
+    }
+
+    /// Reads the shared appearance, which ends the preview, once its processes are gone.
+    async fn end_preview_without_processes(&mut self) -> anyhow::Result<()> {
+        if shared::preview_ended(&self.settings) {
+            self.read_shared_appearance().await
+        } else {
+            Ok(())
+        }
+    }
+
     async fn next_input(&mut self, sources: &mut InputSources) -> Input {
+        let previewing = self.desktop.state().preview_owner.is_some();
         tokio::select! {
             event = sources.events.recv() => Input::Window(event),
             Some(update) = sources.updates.recv() => Input::Server(update),
             Some(request) = next_request(&mut self.requests) => Input::Request(request),
             request = next_editor_request(&mut self.appearance) => Input::Editor(request),
-            _ = sources.preview_expiry.tick() => Input::PreviewExpiry,
+            () = sources.shared_appearance.changed() => Input::SharedAppearanceChanged,
+            _ = sources.preview_liveness.tick(), if previewing => Input::PreviewLiveness,
         }
     }
 
@@ -388,57 +415,43 @@ impl DesktopTask {
             self.desktop.set_inherited(inherited);
         }
         let result = match request.action {
-            Action::Preview { appearance, owner } => match PreviewOwner::try_new(owner) {
-                Ok(owner) => {
-                    shared::execute(
-                        &mut self.desktop,
-                        &self.settings,
-                        shared::Change::Preview {
-                            appearance,
-                            owner,
-                            held: false,
-                        },
-                    )
-                    .await
-                }
-                Err(error) => Err(error.into()),
-            },
-            Action::Save { owner } => match PreviewOwner::try_new(owner) {
-                Ok(owner) => {
-                    shared::execute(
-                        &mut self.desktop,
-                        &self.settings,
-                        shared::Change::Save {
-                            appearance: None,
-                            owner,
-                        },
-                    )
-                    .await
-                }
-                Err(error) => Err(error.into()),
-            },
-            Action::Revert { owner } => match PreviewOwner::try_new(owner) {
-                Ok(owner) => {
-                    shared::execute(
-                        &mut self.desktop,
-                        &self.settings,
-                        shared::Change::Revert(owner),
-                    )
-                    .await
-                }
-                Err(error) => Err(error.into()),
-            },
-            action => {
-                let synchronized =
-                    shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await;
-                match synchronized {
+            PickerAction::State => {
+                shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
+            }
+            PickerAction::Preview { appearance, owner } => {
+                shared::execute(
+                    &mut self.desktop,
+                    &self.settings,
+                    shared::Change::Preview { appearance, owner },
+                )
+                .await
+            }
+            PickerAction::Save(owner) => {
+                shared::execute(
+                    &mut self.desktop,
+                    &self.settings,
+                    shared::Change::Save {
+                        appearance: None,
+                        owner,
+                    },
+                )
+                .await
+            }
+            PickerAction::Revert(owner) => {
+                shared::execute(
+                    &mut self.desktop,
+                    &self.settings,
+                    shared::Change::Revert(owner),
+                )
+                .await
+            }
+            PickerAction::Desktop(action) => {
+                match shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
+                {
                     Err(error) => Err(error),
                     Ok(()) => {
                         execute_desktop_action::execute(
-                            ExecuteDesktopAction {
-                                action,
-                                now: Instant::now(),
-                            },
+                            action,
                             &mut self.desktop,
                             &mut self.client,
                             renderer,
@@ -493,11 +506,7 @@ impl DesktopTask {
                 shared::execute(
                     &mut self.desktop,
                     &self.settings,
-                    shared::Change::Preview {
-                        appearance,
-                        owner,
-                        held: true,
-                    },
+                    shared::Change::Preview { appearance, owner },
                 )
                 .await
             }
@@ -564,6 +573,14 @@ impl DesktopTask {
                 renderer.notify(ShellCommand::Usage(snapshot)).await;
                 Ok(())
             }
+            ServerUpdate::AppItems(feeds) => {
+                renderer.notify(ShellCommand::AppItems(feeds)).await;
+                Ok(())
+            }
+            ServerUpdate::AppNames(names) => {
+                renderer.notify(ShellCommand::AppNames(names)).await;
+                Ok(())
+            }
         }
     }
 
@@ -609,6 +626,15 @@ impl DesktopTask {
                     self.access.clone(),
                     request.id,
                     task,
+                    commands.clone(),
+                ));
+            }
+            AgentRequestKind::Reveal { app, link } => {
+                tokio::spawn(agents::reveal(
+                    self.access.clone(),
+                    request.id,
+                    app,
+                    link,
                     commands.clone(),
                 ));
             }
@@ -700,10 +726,7 @@ impl DesktopTask {
                     // The sessions follow the new members.
                     Ok(()) => done(
                         execute_desktop_action::execute(
-                            ExecuteDesktopAction {
-                                action: Action::Refresh,
-                                now: Instant::now(),
-                            },
+                            ExecuteDesktopAction::Refresh,
                             &mut self.desktop,
                             &mut self.client,
                             renderer,
@@ -739,20 +762,22 @@ struct Published {
 
 /// What the desktop waits on: the window's events, `None` once it dropped their sender, the
 /// server's updates, settings pickers' requests, the appearance editor's requests, `None` once
-/// it is dropped, and the preview expiry's ticks.
+/// it is dropped, and the time to read the shared appearance again.
 enum Input {
     Window(Option<ShellEvent>),
     Server(ServerUpdate),
     Request(DesktopRequest),
     Editor(Option<AppearanceRequest>),
-    PreviewExpiry,
+    SharedAppearanceChanged,
+    PreviewLiveness,
 }
 
-/// The window's events, the server's updates, and the preview expiry's ticks.
+/// The window's events, the server's updates, and when to read the shared appearance again.
 struct InputSources {
     events: mpsc::UnboundedReceiver<ShellEvent>,
     updates: mpsc::Receiver<ServerUpdate>,
-    preview_expiry: tokio::time::Interval,
+    shared_appearance: SharedAppearanceWatch,
+    preview_liveness: tokio::time::Interval,
 }
 
 /// Follows the selected profile's saved tabs, the activity of the sessions the window shows,
@@ -768,6 +793,7 @@ fn follow(
         activity,
         agents: true,
         usage: true,
+        app_items: true,
     };
     tokio::spawn(follow_server_updates(access.clone(), interests, updates))
 }
@@ -807,6 +833,12 @@ async fn read_inherited_appearance(
     tokio::task::spawn_blocking(read)
         .await
         .context("reading the appearance of the Ghostty configuration")
+}
+
+fn preview_liveness_timer() -> tokio::time::Interval {
+    let mut timer = tokio::time::interval(PREVIEW_LIVENESS_INTERVAL);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    timer
 }
 
 fn replace_if_changed<T: PartialEq>(sender: &watch::Sender<T>, next: T) {
@@ -878,6 +910,7 @@ mod tests {
                 opacity_percent: 100,
                 shader_names: Vec::new(),
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing: false,
             preview_owner: None,

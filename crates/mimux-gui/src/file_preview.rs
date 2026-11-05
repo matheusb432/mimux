@@ -23,6 +23,13 @@ use self::markdown::MarkdownDocument;
 /// their beginning.
 pub const PREVIEW_TEXT_BYTES_MAX: usize = 2 * 1024 * 1024;
 
+/// What a read sends for a preview: one byte of text past the shown bound, so the preview knows
+/// the text continues, and images whole. Archives, audio, and other content arrive without data.
+pub(crate) const READ_PREVIEW_BOUNDS: pb::ReadFilePreviewBounds = pb::ReadFilePreviewBounds {
+    text_bytes_max: PREVIEW_TEXT_BYTES_MAX as u64 + 1,
+    image_edge_pixels_max: 0,
+};
+
 /// One file and how the viewer shows it.
 #[derive(Debug)]
 pub struct FilePreview {
@@ -93,8 +100,12 @@ impl FilePreview {
             content_type,
             data,
             syntax_highlight,
+            size_bytes,
+            ..
         } = response;
-        let byte_length = data.len();
+        let byte_length = size_bytes
+            .and_then(|size_bytes| usize::try_from(size_bytes).ok())
+            .unwrap_or(data.len());
         let content = match FilePreviewKind::from_path(path.as_str()) {
             FilePreviewKind::Image => FilePreviewContent::Image(Bytes::from(data)),
             FilePreviewKind::Audio => FilePreviewContent::Unsupported,
@@ -228,7 +239,7 @@ mod tests {
         pb::ReadFileResponse {
             content_type: content_type.to_owned(),
             data: data.to_vec(),
-            syntax_highlight: None,
+            ..pb::ReadFileResponse::default()
         }
     }
 

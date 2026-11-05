@@ -34,10 +34,15 @@ mod server;
 #[path = "support/tray.rs"]
 mod tray;
 
-use mimux_models::agents::{
-    AgentCacheTtl, AgentContextTokens, AgentEvent, AgentPromptCache, AgentQuestion, AgentQuestions,
-    AgentStatusLine, AgentStep, AgentText, AgentTime, AgentToolName,
+use mimux_client::local_server::{pet_state::PetStateDirectory, usage_display};
+use mimux_models::{
+    agents::{
+        AgentCacheTtl, AgentContextTokens, AgentEvent, AgentPromptCache, AgentQuestion,
+        AgentQuestions, AgentStatusLine, AgentStep, AgentText, AgentTime, AgentToolName,
+    },
+    claude_usage::ClaudeAccountName,
 };
+use mimux_wire::usage_display::AccountVisibility;
 use server::MimuxServer;
 
 /// The menu's text color as a depth-32 window stores it, blue first.
@@ -907,6 +912,11 @@ impl Desktop {
     }
 
     fn restart(&mut self) -> anyhow::Result<()> {
+        self.stop()?;
+        self.start()
+    }
+
+    fn stop(&mut self) -> anyhow::Result<()> {
         self.pet.0.kill()?;
         self.pet.0.wait()?;
         // A killed pet cannot withdraw what it published, which would read as the new pet's.
@@ -916,11 +926,25 @@ impl Desktop {
         {
             return Err(error.into());
         }
+        Ok(())
+    }
+
+    fn start(&mut self) -> anyhow::Result<()> {
         self.pet = spawn_pet(
             &self.display,
             self.directory.path(),
             &self.path,
             self.mimux.port(),
+        )?;
+        Ok(())
+    }
+
+    /// Saves an account's choice as the settings picker does, beside whatever the pet saved.
+    fn save_account_choice(&self, name: &str, visibility: AccountVisibility) -> anyhow::Result<()> {
+        usage_display::save_account_visibility_in(
+            &PetStateDirectory::in_state_home(self.directory.path().to_owned()),
+            ClaudeAccountName::try_new(name.to_owned())?,
+            visibility,
         )?;
         Ok(())
     }
@@ -1037,7 +1061,7 @@ fn tool_started(tool: &str) -> anyhow::Result<AgentEvent> {
             summary: AgentText::from_text("a call"),
         },
         tool_use: None,
-        by_subagent: false,
+        subagent: None,
     })
 }
 
@@ -2468,6 +2492,16 @@ fn settle(desktop: &Desktop, session: &str) -> anyhow::Result<()> {
     desktop.mimux.report(session, AgentEvent::PromptSubmitted)
 }
 
+/// Ends the turn of `session`'s agent, leaving it done.
+fn finish_turn(desktop: &Desktop, session: &str) -> anyhow::Result<()> {
+    desktop.mimux.report(
+        session,
+        AgentEvent::TurnStopped {
+            background_subagents: None,
+        },
+    )
+}
+
 /// One run of the mimux-gui stand-in: its process, the startup ID it was handed, and its
 /// arguments.
 #[derive(Debug)]
@@ -2478,6 +2512,14 @@ struct GuiLaunch {
 }
 
 impl Desktop {
+    fn has_done_badge(&self, pet: Window) -> anyhow::Result<bool> {
+        Ok(self
+            .pixels(pet)?
+            .as_chunks::<4>()
+            .0
+            .contains(&DONE_BADGE_PIXEL))
+    }
+
     /// Every run of the mimux-gui stand-in so far.
     fn gui_launches(&self) -> anyhow::Result<Vec<GuiLaunch>> {
         let path = self
@@ -2933,35 +2975,83 @@ fn the_dashboard_marks_a_session_whose_cache_cools_with_clawds_hourglass() -> an
 
 #[test]
 #[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_the_dashboard()
+fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_it_in_mimux_gui()
 -> anyhow::Result<()> {
+    let desktop = Desktop::new()?;
+    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let plain_height = desktop.menu_height(pet)?;
+    settle(&desktop, "orchard")?;
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        !desktop.has_done_badge(pet)?,
+        "a working session wears no badge"
+    );
+    desktop.watch_startup_messages()?;
+
+    finish_turn(&desktop, "orchard")?;
+    wait_for("the finished session badges Clawd", || {
+        Ok(desktop.has_done_badge(pet)?.then_some(()))
+    })?;
+
+    ask(&desktop, "alpha")?;
+    desktop.wait_for_session_rows(pet, plain_height, 1)?;
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    let waiting = desktop.gui_launch(1)?;
+    assert_eq!(waiting.arguments, desktop.gui_open_arguments("alpha"));
+    settle(&desktop, "alpha")?;
+    wait_for("nothing waits any more", || {
+        Ok((desktop.menu_height(pet)? == plain_height).then_some(()))
+    })?;
+    assert!(
+        desktop.has_done_badge(pet)?,
+        "opening a waiting session leaves the done one counted"
+    );
+
+    let stand_in = desktop.directory.path().join(GUI_STAND_IN_NAME);
+    let stand_in_aside = stand_in.with_extension("aside");
+    fs::rename(&stand_in, &stand_in_aside)?;
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    thread::sleep(Duration::from_millis(500));
+    assert!(
+        desktop.has_done_badge(pet)?,
+        "a launch that never began leaves the done session counted"
+    );
+    fs::rename(&stand_in_aside, &stand_in)?;
+
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    let done = desktop.gui_launch(2)?;
+    assert_eq!(done.arguments, desktop.gui_open_arguments("orchard"));
+    assert_announced(&done, &desktop.startup_messages()?);
+    wait_for("opening the done session clears the badge", || {
+        Ok((!desktop.has_done_badge(pet)?).then_some(()))
+    })?;
+    desktop.quit_through_the_menu(pet)
+}
+
+#[test]
+#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+fn a_click_opens_the_dashboard_for_several_done_sessions_and_clears_the_badge() -> anyhow::Result<()>
+{
     let mut desktop = Desktop::new()?;
     desktop.pet.0.kill()?;
     desktop.pet.0.wait()?;
-    let state = desktop.directory.path().join("clawd-stage");
-    let log_path = state.join("desk.log");
+    let log_path = desktop.directory.path().join("clawd-stage/desk.log");
     desktop.show()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let has_badge = |desktop: &Desktop| -> anyhow::Result<bool> {
-        Ok(desktop
-            .pixels(pet)?
-            .as_chunks::<4>()
-            .0
-            .contains(&DONE_BADGE_PIXEL))
-    };
     settle(&desktop, "orchard")?;
+    settle(&desktop, "alpha")?;
     thread::sleep(Duration::from_millis(500));
-    assert!(!has_badge(&desktop)?, "a working session wears no badge");
-
-    desktop.mimux.report(
-        "orchard",
-        AgentEvent::TurnStopped {
-            background_subagents: None,
-        },
-    )?;
-    wait_for("the finished session badges Clawd", || {
-        Ok(has_badge(&desktop)?.then_some(()))
+    finish_turn(&desktop, "orchard")?;
+    finish_turn(&desktop, "alpha")?;
+    wait_for("the finished sessions badge Clawd", || {
+        Ok(desktop.has_done_badge(pet)?.then_some(()))
     })?;
+    // The badge shows with the first; the second must count before the click.
+    thread::sleep(Duration::from_millis(500));
+
     desktop.point_at_pet(pet)?;
     desktop.input(&["click", "1"])?;
     let opened = wait_for("a click opens the dashboard", || {
@@ -2969,20 +3059,63 @@ fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_the_dashboa
         Ok((!opened.is_empty()).then_some(opened))
     })?;
     let command_line = fs::read(format!("/proc/{}/cmdline", opened[0]))?;
-    assert!(
-        command_line
-            .split(|&byte| byte == 0)
-            .any(|argument| argument == b"--done=orchard-session"),
-        "the dashboard marks the done session"
-    );
+    for flag in [
+        b"--done=orchard-session".as_slice(),
+        b"--done=alpha-session",
+    ] {
+        assert!(
+            command_line
+                .split(|&byte| byte == 0)
+                .any(|argument| argument == flag),
+            "the dashboard marks every done session"
+        );
+    }
     wait_for("opening the dashboard clears the badge", || {
-        Ok((!has_badge(&desktop)?).then_some(()))
+        Ok((!desktop.has_done_badge(pet)?).then_some(()))
     })?;
+    assert!(
+        desktop.gui_launches()?.is_empty(),
+        "several done sessions open no session"
+    );
     desktop.quit_through_the_menu(pet)?;
     wait_for("quitting closes the dashboard the pet opened", || {
         Ok((!Path::new("/proc").join(opened[0].to_string()).exists()).then_some(()))
     })?;
     Ok(())
+}
+
+#[test]
+#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+fn a_click_opens_the_done_session_before_the_dashboard_for_its_cooling_cache() -> anyhow::Result<()>
+{
+    let desktop = Desktop::new()?;
+    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    settle(&desktop, "orchard")?;
+    thread::sleep(Duration::from_millis(500));
+    idle_with_cache(&desktop, 8)?;
+    wait_for("the finished session badges Clawd", || {
+        Ok(desktop.has_done_badge(pet)?.then_some(()))
+    })?;
+
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    let launch = desktop.gui_launch(1)?;
+    assert_eq!(launch.arguments, desktop.gui_open_arguments("orchard"));
+    wait_for("opening the done session clears the badge", || {
+        Ok((!desktop.has_done_badge(pet)?).then_some(()))
+    })?;
+    assert!(
+        desktop.window(b"Sessions")?.is_none(),
+        "the done session comes before the dashboard"
+    );
+
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    wait_for("the next click opens the dashboard", || {
+        desktop.window(b"Sessions")
+    })?;
+    assert_eq!(desktop.gui_launches()?.len(), 1);
+    desktop.quit_through_the_menu(pet)
 }
 
 #[test]
@@ -3038,7 +3171,7 @@ fn account_choices_hide_every_row_persist_and_return_when_usage_is_current() -> 
     };
     let choose = |visibility| {
         serde_json::json!({
-            "request": "set-usage-accounts", "accounts": accounts(visibility),
+            "request": "set-usage-account-visibility", "name": "main", "visibility": visibility,
         })
         .to_string()
     };
@@ -3072,6 +3205,55 @@ fn account_choices_hide_every_row_persist_and_return_when_usage_is_current() -> 
     })?;
     desktop.published("usageAccountsDrawn", &serde_json::json!(["main"]))?;
     desktop.published("isUsageVisible", &serde_json::json!(true))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+fn account_choices_saved_by_another_surface_reach_the_running_and_the_stopped_pet()
+-> anyhow::Result<()> {
+    let mut desktop = Desktop::new()?;
+    wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    desktop.mimux.report_usage(SystemTime::now())?;
+    desktop.published("usageAccountsDrawn", &serde_json::json!(["main"]))?;
+
+    desktop.save_account_choice("main", AccountVisibility::Hide)?;
+    desktop.published("usageAccountsDrawn", &serde_json::json!([]))?;
+    wait_for("the running pet hides the account", || {
+        Ok(desktop.window(b"Clawd usage")?.is_none().then_some(()))
+    })?;
+    desktop.request(r#"{"request":"set-usage-style","style":"card"}"#)?;
+    desktop.request(
+        r#"{"request":"set-usage-account-visibility","name":"alt","visibility":"only-when-current"}"#,
+    )?;
+    let both = serde_json::json!({
+        "mode_default": "show",
+        "accounts": {"alt": "only-when-current", "main": "hide"},
+    });
+    desktop.published("usageAccounts", &both)?;
+    desktop.published("usageStyle", &serde_json::json!("card"))?;
+    let saved_path = desktop.directory.path().join("mimux-pet/desk-usage.json");
+    let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&saved_path)?)?;
+    assert_eq!(
+        saved["accounts_shown"], both,
+        "the pet's saves keep both choices"
+    );
+    assert_eq!(saved["style"], "card");
+
+    desktop.stop()?;
+    desktop.save_account_choice("main", AccountVisibility::OnlyWhenCurrent)?;
+    desktop.start()?;
+    desktop.published(
+        "usageAccounts",
+        &serde_json::json!({
+            "mode_default": "show",
+            "accounts": {"alt": "only-when-current", "main": "only-when-current"},
+        }),
+    )?;
+    desktop.published("usageStyle", &serde_json::json!("card"))?;
+    wait_for("the current account returns after the restart", || {
+        desktop.window(b"Clawd usage")
+    })?;
     Ok(())
 }
 

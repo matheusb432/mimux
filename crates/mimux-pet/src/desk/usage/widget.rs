@@ -1,5 +1,6 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use mimux_client::local_server::{pet_state::PetStateDirectory, usage_display};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -12,7 +13,7 @@ use super::{
         window::{DeskInput, DeskWindow, monitor_layout, picker::BoundsPicker},
     },
     TrackedUsage, UsageMonitor,
-    accounts_shown::AccountsShown,
+    accounts_shown::{AccountVisibility, AccountsShown},
 };
 use crate::{FrameSize, accounts::AccountName, canvas::Canvas};
 
@@ -24,6 +25,9 @@ use scale::WidgetScale;
 use tag::{TagChrome, TagRow, WidgetStyle};
 
 const CLICK_TRAVEL_PX_MAX: u32 = 4;
+/// How often the line takes up account choices other settings surfaces saved. The desk's hidden
+/// check already wakes its loop more often than this.
+const SAVED_ACCOUNTS_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A press on the line, which becomes a drag once the pointer travels.
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +81,11 @@ pub(in super::super) struct WidgetPoll {
 pub(in super::super) struct UsageWidget {
     window: DeskWindow,
     placement: Placement,
+    /// Where the placement and the account choices are saved, if the environment names it.
+    state: Option<PetStateDirectory>,
+    /// The saved account choices, which other settings surfaces also change.
+    accounts_shown: AccountsShown,
+    next_saved_accounts_check: Instant,
     position_drawn: WindowPosition,
     press: Option<Press>,
     chrome: TagChrome,
@@ -97,6 +106,12 @@ impl UsageWidget {
         pet_scale: Scale,
     ) -> anyhow::Result<Self> {
         let saved = saved::load::<SavedPlacement>(saved::USAGE_WIDGET_FILE_NAME);
+        let state = saved::state_directory();
+        let accounts_shown = state
+            .as_ref()
+            .map(usage_display::read_accounts_shown)
+            .map(AccountsShown::from)
+            .unwrap_or_default();
         let layout = monitor_layout()?;
         let scale = saved
             .as_ref()
@@ -117,6 +132,9 @@ impl UsageWidget {
             window,
             position_drawn: placement.position,
             placement,
+            state,
+            accounts_shown,
+            next_saved_accounts_check: Instant::now() + SAVED_ACCOUNTS_CHECK_INTERVAL,
             press: None,
             chrome,
             canvas: Canvas::new(usize::from(size.width_px), usize::from(size.height_px)),
@@ -159,17 +177,52 @@ impl UsageWidget {
     }
 
     pub(in super::super) fn accounts_shown(&self) -> &AccountsShown {
-        &self.placement.accounts_shown
+        &self.accounts_shown
     }
 
     pub(in super::super) fn accounts_drawn(&self) -> &[AccountName] {
         &self.accounts_drawn
     }
 
-    pub(in super::super) fn set_accounts_shown(&mut self, accounts_shown: AccountsShown) {
-        self.placement.accounts_shown = accounts_shown;
-        self.is_present_forced = true;
-        self.save();
+    /// Saves one account's choice beside the choices other settings surfaces saved.
+    pub(in super::super) fn set_account_visibility(
+        &mut self,
+        name: AccountName,
+        visibility: AccountVisibility,
+    ) {
+        let Some(state) = &self.state else {
+            let accounts_shown = self.accounts_shown.with_visibility(name, visibility);
+            self.follow_accounts_shown(accounts_shown);
+            return;
+        };
+        match usage_display::save_account_visibility_in(state, name.into(), visibility) {
+            Ok(accounts_shown) => self.follow_accounts_shown(accounts_shown.into()),
+            Err(error) => eprintln!(
+                "could not save the usage widget's account choice: {:#}",
+                anyhow::Error::from(error)
+            ),
+        }
+    }
+
+    /// Takes up the account choices saved now, as another settings surface may have changed them,
+    /// once a check is due.
+    pub(in super::super) fn follow_saved_accounts(&mut self) {
+        let now = Instant::now();
+        if now < self.next_saved_accounts_check {
+            return;
+        }
+        self.next_saved_accounts_check = now + SAVED_ACCOUNTS_CHECK_INTERVAL;
+        if let Some(state) = &self.state {
+            let accounts_shown = usage_display::read_accounts_shown(state).into();
+            self.follow_accounts_shown(accounts_shown);
+        }
+    }
+
+    fn follow_accounts_shown(&mut self, accounts_shown: AccountsShown) {
+        if accounts_shown != self.accounts_shown {
+            self.accounts_shown = accounts_shown;
+            self.is_present_forced = true;
+        }
     }
 
     pub(in super::super) fn set_scale(&mut self, scale: WidgetScale) {
@@ -379,10 +432,10 @@ impl UsageWidget {
         anchor: Option<&PetAnchor>,
     ) -> anyhow::Result<()> {
         let usage = &monitor.view(std::time::SystemTime::now());
-        self.accounts_drawn = self.placement.accounts_shown.drawn(usage);
+        self.accounts_drawn = self.accounts_shown.drawn(usage);
         let rows = tag::tag_rows(
             usage,
-            &self.placement.accounts_shown,
+            &self.accounts_shown,
             self.placement.is_five_hour_shown,
         );
         if !self.is_visible() || rows.is_empty() {
@@ -445,8 +498,18 @@ impl UsageWidget {
         Ok(())
     }
 
-    fn save(&self) {
-        saved::save(saved::USAGE_WIDGET_FILE_NAME, &self.placement);
+    /// Saves the placement and takes up the account choices saved beside it.
+    fn save(&mut self) {
+        let Some(state) = &self.state else {
+            return;
+        };
+        match usage_display::save_placement(state, &self.placement) {
+            Ok(accounts_shown) => self.follow_accounts_shown(accounts_shown.into()),
+            Err(error) => eprintln!(
+                "could not save the usage widget's placement: {:#}",
+                anyhow::Error::from(error)
+            ),
+        }
     }
 }
 
@@ -496,7 +559,6 @@ struct Placement {
     is_five_hour_shown: bool,
     #[serde(rename = "scale_percent")]
     scale: WidgetScale,
-    accounts_shown: AccountsShown,
 }
 
 impl Placement {
@@ -530,7 +592,6 @@ impl Placement {
             attachment: Attachment::default(),
             is_five_hour_shown: false,
             scale: WidgetScale::default(),
-            accounts_shown: AccountsShown::default(),
         }
     }
 
@@ -569,8 +630,6 @@ enum SavedPlacement {
         /// retired size of the widget's own `scale`, which Clawd's size replaced.
         #[serde(rename = "scale_percent")]
         scale: Option<WidgetScale>,
-        #[serde(default)]
-        accounts_shown: AccountsShown,
     },
     Relative {
         offset_x_px: i32,
@@ -593,43 +652,39 @@ impl SavedPlacement {
         layout: &MonitorLayout,
         size: FrameSize,
     ) -> Placement {
-        let (position, is_visible, monitor, style, attachment, is_five_hour_shown, accounts_shown) =
-            match self {
-                Self::Absolute {
-                    position,
-                    is_visible,
-                    monitor,
-                    style,
-                    attachment,
-                    is_five_hour_shown,
-                    scale: _,
-                    accounts_shown,
-                } => (
-                    position,
-                    is_visible,
-                    monitor,
-                    style,
-                    attachment,
-                    is_five_hour_shown,
-                    accounts_shown,
-                ),
-                Self::Relative {
-                    offset_x_px,
-                    offset_y_px,
-                    is_visible,
-                } => (
-                    WindowPosition {
-                        x: pet_position.x.saturating_add(offset_x_px),
-                        y: pet_position.y.saturating_add(offset_y_px),
-                    },
-                    is_visible,
-                    None,
-                    WidgetStyle::default(),
-                    Attachment::default(),
-                    false,
-                    AccountsShown::default(),
-                ),
-            };
+        let (position, is_visible, monitor, style, attachment, is_five_hour_shown) = match self {
+            Self::Absolute {
+                position,
+                is_visible,
+                monitor,
+                style,
+                attachment,
+                is_five_hour_shown,
+                scale: _,
+            } => (
+                position,
+                is_visible,
+                monitor,
+                style,
+                attachment,
+                is_five_hour_shown,
+            ),
+            Self::Relative {
+                offset_x_px,
+                offset_y_px,
+                is_visible,
+            } => (
+                WindowPosition {
+                    x: pet_position.x.saturating_add(offset_x_px),
+                    y: pet_position.y.saturating_add(offset_y_px),
+                },
+                is_visible,
+                None,
+                WidgetStyle::default(),
+                Attachment::default(),
+                false,
+            ),
+        };
         let monitor = monitor.unwrap_or_else(|| {
             layout
                 .at(centre(
@@ -647,7 +702,6 @@ impl SavedPlacement {
             attachment,
             is_five_hour_shown,
             scale: WidgetScale::default(),
-            accounts_shown,
         }
     }
 }

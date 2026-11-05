@@ -2,9 +2,7 @@ use std::path::Path;
 
 use mimux_models::{
     HostSession, Profile, ProfileId, ProjectAppearance, ProjectId, ProjectName,
-    TerminalShellLifecycle,
-    ghostty::{ActivationToken, Appearance},
-    terminal_catalog::TerminalCatalog,
+    TerminalShellLifecycle, ghostty::Appearance, terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::SavedSettings;
 
@@ -102,11 +100,6 @@ pub trait DesktopRenderer: Send + Sync + 'static {
     fn create_picker_tab(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn close_tab(&self, id: u64) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn focus_tab(&self, id: u64) -> impl Future<Output = anyhow::Result<()>> + Send;
-    /// Raises the window without changing its selected tab.
-    fn present(
-        &self,
-        activation_token: Option<&ActivationToken>,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn set_tab_title(
         &self,
         id: u64,

@@ -1,10 +1,14 @@
 //! Server implementation shared by the `mimux-server` process root and integration tests.
 
 mod agents;
+mod app_items;
+mod apps;
+mod catalog_revisions;
 mod claude_usage;
 pub mod cli;
 mod connections;
 mod data;
+mod demand;
 mod file_operations;
 pub mod grpc;
 pub mod http;
@@ -16,6 +20,7 @@ pub mod picker;
 mod process_root;
 mod recent_files;
 mod remote_hosts;
+mod retry_delay;
 pub mod state;
 pub mod stream;
 mod terminal_activity;

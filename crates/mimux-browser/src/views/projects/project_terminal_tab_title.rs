@@ -27,9 +27,12 @@ pub(crate) fn ProjectTerminalTabTitleContent(
     session_name: HostSession,
     #[prop(optional, into)] title_mode: Signal<TerminalTabTitleMode>,
     #[prop(optional, into)] terminal_title: Signal<Option<TerminalTitle>>,
+    /// Hides the project's icon while another mark, such as an open app's, stands in for it.
+    #[prop(optional, into)]
+    icon_replaced: Signal<bool>,
 ) -> impl IntoView {
     let tab_title = Memo::new(move |_| appearance.with(ProjectAppearance::terminal_tab_title));
-    let show_icon = move || tab_title.get().shows_icon();
+    let show_icon = move || tab_title.get().shows_icon() && !icon_replaced.get();
     let text = Memo::new(move |_| {
         terminal_title.with(|terminal_title| {
             project_tab_text(

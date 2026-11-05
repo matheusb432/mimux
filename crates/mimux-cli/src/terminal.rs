@@ -4,6 +4,7 @@ use mimux_models::{SessionName, connections::ConfiguredServerPort};
 use crate::{error::Error, output::Outcome};
 
 mod action;
+mod activity;
 mod controls;
 mod keybar;
 mod layout;
@@ -32,6 +33,8 @@ enum TerminalCommand {
     Menu(menu::Arguments),
     /// Manage terminal control arrangements and opacity.
     Controls(controls::Arguments),
+    /// Follow this machine's terminal activity for another host's Mimux.
+    Activity(activity::Arguments),
     /// List live session names.
     List {
         #[arg(long)]
@@ -107,6 +110,7 @@ pub(crate) async fn run(
         TerminalCommand::Keybar(arguments) => keybar::run(port, arguments).await,
         TerminalCommand::Menu(arguments) => menu::run(port, arguments).await,
         TerminalCommand::Controls(arguments) => controls::run(port, arguments).await,
+        TerminalCommand::Activity(arguments) => activity::run(port, arguments).await,
         TerminalCommand::List { json } => {
             let client = crate::rpc::connect(port).await?;
             let sessions = client

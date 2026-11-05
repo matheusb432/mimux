@@ -41,6 +41,7 @@ pub fn unconfigured_ghostty() -> InheritedAppearance {
         opacity_percent: 100,
         shader_names: Vec::new(),
         animate: true,
+        shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Claude and Codex usage as the Agents sidebar shows it, after the MUX-0325 and MUX-0330 picks:
-//! one line at its foot with each account's fuller window, and both windows with their resets in
-//! a popover.
+//! one line at its foot with each account's fuller window, or its week with the 5-hour share faint
+//! beside it as [`SidebarUsageWindows`] chooses, and both windows with their resets in a popover.
 
 use mimux_models::{
     agents::{AgentElapsed, AgentHarness, AgentTime},
@@ -8,6 +8,7 @@ use mimux_models::{
         ClaudeUsage, ClaudeUsageSnapshot, UsageUnavailableReason, UsageWindow, UsageWindowKind,
     },
 };
+use mimux_wire::usage_display::{SidebarUsageWindows, UsageDisplayChoices};
 
 use super::elapsed_label;
 
@@ -33,8 +34,11 @@ pub enum UsageAccountState {
     /// Why it has no usage to show.
     Unavailable(&'static str),
     Sampled {
-        /// The window with the larger share, which the usage line shows.
-        fuller: Option<UsageWindowView>,
+        /// The window the usage line shows with its meter.
+        lead: Option<UsageWindowView>,
+        /// The 5-hour window, drawn faint before the lead's share when the line shows the week
+        /// with it.
+        beside: Option<UsageWindowView>,
         five_hour: Option<UsageWindowView>,
         seven_day: Option<UsageWindowView>,
     },
@@ -42,7 +46,7 @@ pub enum UsageAccountState {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UsageWindowView {
-    /// Such as `5h` or `week`, for an account without a name.
+    /// `5h` or `wk`, which tags its share.
     pub kind: &'static str,
     pub percent: u8,
     /// Close to its limit, so it draws as a warning.
@@ -56,10 +60,11 @@ impl UsageView {
     pub fn new(
         snapshot: &ClaudeUsageSnapshot,
         now: AgentTime,
-        shown: &mimux_wire::usage_display::AccountsShown,
+        choices: &UsageDisplayChoices,
     ) -> Self {
         let visible = |account: &&mimux_models::claude_usage::ClaudeAccountUsage| {
-            shown
+            choices
+                .accounts_shown
                 .visibility(&account.account.name)
                 .allows(matches!(account.usage, ClaudeUsage::Sampled { .. }))
         };
@@ -80,12 +85,27 @@ impl UsageView {
                         let window = |kind, window: Option<UsageWindow>| {
                             window.and_then(|window| window_view(kind, window, now))
                         };
+                        let five_hour = window(UsageWindowKind::FiveHour, windows.five_hour);
+                        let seven_day = window(UsageWindowKind::SevenDay, windows.seven_day);
+                        let (lead, beside) = match (choices.sidebar_windows, &seven_day) {
+                            (SidebarUsageWindows::Fuller, _) => (
+                                windows
+                                    .fuller()
+                                    .and_then(|(kind, fuller)| window_view(kind, fuller, now)),
+                                None,
+                            ),
+                            (SidebarUsageWindows::WeekWithFiveHour, Some(week)) => {
+                                (Some(week.clone()), five_hour.clone())
+                            }
+                            (SidebarUsageWindows::WeekWithFiveHour, None) => {
+                                (five_hour.clone(), None)
+                            }
+                        };
                         UsageAccountState::Sampled {
-                            fuller: windows
-                                .fuller()
-                                .and_then(|(kind, fuller)| window_view(kind, fuller, now)),
-                            five_hour: window(UsageWindowKind::FiveHour, windows.five_hour),
-                            seven_day: window(UsageWindowKind::SevenDay, windows.seven_day),
+                            lead,
+                            beside,
+                            five_hour,
+                            seven_day,
                         }
                     }
                 },
@@ -104,7 +124,7 @@ fn window_view(
     Some(UsageWindowView {
         kind: match kind {
             UsageWindowKind::FiveHour => "5h",
-            UsageWindowKind::SevenDay => "week",
+            UsageWindowKind::SevenDay => "wk",
         },
         percent: used.whole(),
         high: used.is_high(),
@@ -163,13 +183,37 @@ mod tests {
     }
 
     fn sampled(five_hour: f32, seven_day: f32) -> ClaudeUsage {
+        sampled_windows(Some(window(five_hour, 2)), Some(window(seven_day, 50)))
+    }
+
+    fn sampled_windows(
+        five_hour: Option<UsageWindow>,
+        seven_day: Option<UsageWindow>,
+    ) -> ClaudeUsage {
         ClaudeUsage::Sampled {
             windows: UsageWindows {
-                five_hour: Some(window(five_hour, 2)),
-                seven_day: Some(window(seven_day, 50)),
+                five_hour,
+                seven_day,
             },
             sampled_at: AgentTime::from_unix_micros(0),
         }
+    }
+
+    /// A usage line figure's kind and share.
+    type Figure = Option<(&'static str, u8)>;
+
+    /// Each account's lead and beside figures.
+    fn lines(view: &UsageView) -> Vec<(Figure, Figure)> {
+        let figure = |window: &Option<UsageWindowView>| {
+            window.as_ref().map(|window| (window.kind, window.percent))
+        };
+        view.accounts
+            .iter()
+            .map(|account| match &account.usage {
+                UsageAccountState::Sampled { lead, beside, .. } => (figure(lead), figure(beside)),
+                UsageAccountState::Pending | UsageAccountState::Unavailable(_) => (None, None),
+            })
+            .collect()
     }
 
     #[test]
@@ -187,11 +231,11 @@ mod tests {
         let view = UsageView::new(
             &snapshot,
             AgentTime::from_unix_micros(0),
-            &AccountsShown::default(),
+            &UsageDisplayChoices::default(),
         );
         let fuller = |index: usize| {
             match &view.accounts[index].usage {
-                UsageAccountState::Sampled { fuller, .. } => fuller.clone(),
+                UsageAccountState::Sampled { lead, .. } => lead.clone(),
                 UsageAccountState::Pending | UsageAccountState::Unavailable(_) => None,
             }
             .unwrap()
@@ -204,9 +248,13 @@ mod tests {
         assert_eq!(fuller(0).resets_in.as_deref(), Some("2h 00m"));
         assert_eq!(
             (fuller(1).kind, fuller(1).percent, fuller(1).high),
-            ("week", 91, true)
+            ("wk", 91, true)
         );
         assert_eq!(fuller(1).resets_in.as_deref(), Some("2d 2h"));
+        assert_eq!(
+            lines(&view)[..2],
+            [(Some(("5h", 64)), None), (Some(("wk", 91)), None)]
+        );
         assert_eq!(
             view.accounts[2].usage,
             UsageAccountState::Unavailable("Open Claude Code to renew the login")
@@ -221,11 +269,37 @@ mod tests {
         let view = UsageView::new(
             &snapshot,
             AgentTime::from_unix_micros(0),
-            &AccountsShown::default(),
+            &UsageDisplayChoices::default(),
         );
         assert_eq!(view.accounts[0].name, None);
         assert_eq!(view.accounts[0].usage, UsageAccountState::Pending);
     }
+    #[test]
+    fn the_week_choice_leads_with_the_week_and_puts_the_five_hour_share_beside_it() {
+        let snapshot = ClaudeUsageSnapshot {
+            accounts: vec![
+                account("main", sampled(15.0, 3.0)),
+                account("weekly", sampled_windows(None, Some(window(40.0, 50)))),
+                account("hourly", sampled_windows(Some(window(70.0, 2)), None)),
+            ],
+        };
+        let choices = UsageDisplayChoices {
+            sidebar_windows: SidebarUsageWindows::WeekWithFiveHour,
+            ..UsageDisplayChoices::default()
+        };
+
+        let view = UsageView::new(&snapshot, AgentTime::from_unix_micros(0), &choices);
+
+        assert_eq!(
+            lines(&view),
+            [
+                (Some(("wk", 3)), Some(("5h", 15))),
+                (Some(("wk", 40)), None),
+                (Some(("5h", 70)), None),
+            ]
+        );
+    }
+
     #[test]
     fn shared_choices_filter_accounts_and_keep_names_from_the_tracked_snapshot() {
         let snapshot = ClaudeUsageSnapshot {
@@ -242,13 +316,20 @@ mod tests {
             .with_visibility(name("main"), AccountVisibility::Hide)
             .with_visibility(name("lab"), AccountVisibility::OnlyWhenCurrent);
         let now = AgentTime::from_unix_micros(0);
-        let view = UsageView::new(&snapshot, now, &shown);
+        let view_with = |accounts_shown: &AccountsShown| {
+            let choices = UsageDisplayChoices {
+                accounts_shown: accounts_shown.clone(),
+                ..UsageDisplayChoices::default()
+            };
+            UsageView::new(&snapshot, now, &choices)
+        };
+        let view = view_with(&shown);
         assert_eq!(view.accounts.len(), 1);
         assert_eq!(view.accounts[0].name.as_deref(), Some("work"));
         assert_eq!(view.accounts[0].usage, UsageAccountState::Pending);
         let shown = shown.with_visibility(name("work"), AccountVisibility::OnlyWhenCurrent);
-        assert_eq!(UsageView::new(&snapshot, now, &shown).accounts, []);
+        assert_eq!(view_with(&shown).accounts, []);
         let shown = shown.with_visibility(name("main"), AccountVisibility::OnlyWhenCurrent);
-        assert_eq!(UsageView::new(&snapshot, now, &shown).accounts.len(), 1);
+        assert_eq!(view_with(&shown).accounts.len(), 1);
     }
 }

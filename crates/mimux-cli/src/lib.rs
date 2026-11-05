@@ -6,6 +6,7 @@ use clap::Parser as _;
 
 mod agents;
 mod app;
+mod apps;
 mod cli;
 mod config;
 mod connections;

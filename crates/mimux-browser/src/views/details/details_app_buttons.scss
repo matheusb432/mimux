@@ -1,0 +1,49 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin details-app-buttons-components {
+  .details-app-button {
+    display: flex;
+  }
+
+  .details-app-badge-anchor {
+    position: relative;
+    display: grid;
+    place-items: center;
+  }
+
+  .details-app-count {
+    position: absolute;
+    top: ui.space(-2.5);
+    right: ui.space(-3);
+    display: grid;
+    height: ui.space(4.5);
+    min-width: ui.space(4.5);
+    place-items: center;
+    border-radius: ui.$round-radius;
+    background-color: var(--warning);
+    padding-inline: ui.space(1.25);
+    box-shadow: 0 0 0 2px var(--bg);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-bold);
+    color: var(--bg);
+    font-variant-numeric: tabular-nums;
+
+    .details-apps-menu & {
+      position: static;
+      box-shadow: none;
+    }
+  }
+
+  .details-apps-menu {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .details-apps-menu-name {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

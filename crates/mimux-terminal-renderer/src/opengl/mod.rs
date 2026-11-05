@@ -7,7 +7,9 @@
 //! blending, then copies it into the framebuffer the caller bound. With
 //! [custom shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and
 //! the shaders draw into the target in turn. Kitty graphics images draw between those passes by
-//! layer, as Ghostty 1.4.0 draws them; background images are not drawn.
+//! layer, as Ghostty 1.4.0 draws them; background images are not drawn. The cell passes' output
+//! stays until something they read changes, so a frame that changes only what the shaders read
+//! runs only the shaders, and a frame without shaders only copies the target.
 //!
 //! # Context and lifetime
 //!
@@ -140,6 +142,14 @@ pub struct CellFrame<'a> {
     pub surface: SurfaceGeometry,
 }
 
+/// Everything the cell passes read that a frame can change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CellPassInputs {
+    cells: (u64, u64),
+    atlases: [Option<(FontGridId, u64)>; 2],
+    globals: Globals,
+}
+
 /// The `Globals` uniform block in std140 layout, Ghostty's `Uniforms`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -161,6 +171,12 @@ struct Globals {
 
 const _: () = assert!(size_of::<Globals>() == 144);
 
+impl PartialEq for Globals {
+    fn eq(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(self) == bytemuck::bytes_of(other)
+    }
+}
+
 /// A window's GPU state for drawing terminal cells; see the [module documentation](self) for
 /// its context and lifetime rules.
 pub struct CellRenderer {
@@ -174,6 +190,9 @@ pub struct CellRenderer {
     color: AtlasTexture,
     target: Option<Target>,
     uploaded: Option<UploadedCells>,
+    /// What the output of the cell passes, kept in the target or the shaders' cells texture,
+    /// shows.
+    cell_passes_drawn: Option<CellPassInputs>,
     custom_shaders: Option<custom_shaders::CustomShaderPasses>,
     cursor_motion: Option<CursorMotion>,
     images: images::ImagePass,
@@ -215,6 +234,7 @@ impl CellRenderer {
                 color: AtlasTexture::new(renderer_objects.color, AtlasKind::Color),
                 target: None,
                 uploaded: None,
+                cell_passes_drawn: None,
                 custom_shaders: None,
                 cursor_motion: None,
                 images,
@@ -291,6 +311,7 @@ impl CellRenderer {
         gl: &glow::Context,
         shaders: &[CustomShader],
     ) -> Result<(), CellRendererError> {
+        self.cell_passes_drawn = None;
         if let Some(passes) = self.custom_shaders.take() {
             passes.destroy(gl);
         }
@@ -347,8 +368,11 @@ impl CellRenderer {
             let saved = SavedState::read(gl);
             let result = self.draw_current(gl, frame, linear, saved.draw_framebuffer);
             saved.restore(gl);
-            result?;
-            first_gl_error(gl)
+            let result = result.and_then(|()| first_gl_error(gl));
+            if result.is_err() {
+                self.cell_passes_drawn = None;
+            }
+            result
         }
     }
 
@@ -369,17 +393,82 @@ impl CellRenderer {
             self.grayscale.sync(gl, frame.grid);
             self.color.sync(gl, frame.grid);
             let foreground_count = self.upload_cells(gl, frame.cells);
-            self.images.prepare(gl, frame.cells);
-            let globals = globals(frame, linear);
+            let inputs = CellPassInputs {
+                cells: frame.cells.upload_key(),
+                atlases: [self.grayscale.synced, self.color.synced],
+                globals: globals(frame, linear),
+            };
+            gl.viewport(0, 0, gl_length(width), gl_length(height));
+            if self.cell_passes_drawn != Some(inputs) {
+                self.cell_passes_drawn = None;
+                self.draw_cell_passes(
+                    gl,
+                    frame,
+                    &inputs.globals,
+                    target,
+                    linear,
+                    foreground_count,
+                )?;
+                self.cell_passes_drawn = Some(inputs);
+            }
+
+            if let Some(passes) = self.custom_shaders.as_mut() {
+                passes.draw(
+                    gl,
+                    frame,
+                    self.cursor_motion.as_mut(),
+                    target.framebuffer,
+                    self.full_screen_vertices,
+                );
+            }
+
+            // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
+            gl.disable(glow::FRAMEBUFFER_SRGB);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
+            let (width, height) = (gl_length(width), gl_length(height));
+            gl.blit_framebuffer(
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                width,
+                height,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
+            Ok(())
+        }
+    }
+
+    /// Draws the surface color, images, backgrounds, and text into the custom shaders' cells
+    /// texture, or into `target` without shaders.
+    ///
+    /// # Safety
+    ///
+    /// The renderer's context must be current, with this frame's cells uploaded.
+    unsafe fn draw_cell_passes(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CellFrame<'_>,
+        globals: &Globals,
+        target: Target,
+        linear: bool,
+        foreground_count: usize,
+    ) -> Result<(), CellRendererError> {
+        let SurfaceGeometry { width, height, .. } = frame.surface;
+        // SAFETY: guaranteed by the caller.
+        unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.globals));
-            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::bytes_of(&globals));
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::bytes_of(globals));
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
 
             match self.custom_shaders.as_mut() {
                 Some(passes) => passes.bind_cell_target(gl, width, height)?,
                 None => gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer)),
             }
-            gl.viewport(0, 0, gl_length(width), gl_length(height));
             // Ghostty keeps sRGB writes enabled throughout; only sRGB attachments, the linear
             // target and the custom shaders' textures, encode.
             if linear || self.custom_shaders.is_some() {
@@ -431,36 +520,8 @@ impl CellRenderer {
                 self.images
                     .draw(gl, self.programs.image, ImageLayer::AboveText);
             }
-
-            if let Some(passes) = self.custom_shaders.as_mut() {
-                passes.draw(
-                    gl,
-                    frame,
-                    self.cursor_motion.as_mut(),
-                    target.framebuffer,
-                    self.full_screen_vertices,
-                );
-            }
-
-            // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
-            gl.disable(glow::FRAMEBUFFER_SRGB);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
-            let (width, height) = (gl_length(width), gl_length(height));
-            gl.blit_framebuffer(
-                0,
-                0,
-                width,
-                height,
-                0,
-                0,
-                width,
-                height,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
-            Ok(())
         }
+        Ok(())
     }
 
     /// The offscreen target for this size and blending, recreated when either changed.
@@ -493,7 +554,8 @@ impl CellRenderer {
         }
     }
 
-    /// Uploads the cells unless they are the ones uploaded last; returns the text instances.
+    /// Uploads the cells and their images unless they are the ones uploaded last; returns the text
+    /// instances.
     ///
     /// # Safety
     ///
@@ -517,6 +579,7 @@ impl CellRenderer {
                     .iter()
                     .map(|list| bytemuck::cast_slice::<CellText, u8>(list)),
             );
+            self.images.prepare(gl, cells);
         }
         self.uploaded = Some(UploadedCells {
             key,

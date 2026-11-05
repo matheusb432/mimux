@@ -3,6 +3,8 @@
 
 mod codex_client;
 mod install;
+mod spool;
+mod threads;
 
 use std::{
     io::{Read as _, Seek as _},
@@ -12,11 +14,11 @@ use std::{
 
 use clap::{Args, Subcommand};
 use futures_util::StreamExt as _;
-use mimux_client::request;
+use mimux_client::{host_request, request};
 use mimux_models::{
     agents::{
         AgentActivityRevision, AgentAnswer, AgentConversationId, AgentEvent, AgentHarness,
-        AgentQuestionAnswers, AgentReport, AgentStatusLine, AgentTime,
+        AgentQuestionAnswers, AgentReport, AgentStatusLine, AgentThreadKey, AgentTime,
     },
     connections::ConfiguredServerPort,
 };
@@ -24,7 +26,7 @@ use mimux_wire::{
     agents::{
         AgentAnswerRequest, AgentReportRequest,
         claude_hook::{self, ClaudeHookReport},
-        codex_hook, session_environment,
+        codex_hook, session_environment, watch_environment,
     },
     claude_usage::ClaudeUsageReport,
     pb,
@@ -59,8 +61,8 @@ pub(crate) struct Arguments {
 #[derive(Debug, Subcommand)]
 enum AgentsCommand {
     /// Report a Claude Code hook's or status line's input, or a Codex hook's, to the local
-    /// server. Exits successfully without reporting while the server is down, and outside tmux
-    /// reports only the status line's usage.
+    /// server. Always exits successfully: while the server is down it spools the report for the
+    /// server to replay, and outside tmux it reports only the status line's usage.
     Report {
         /// Read the status line's input instead of a hook's.
         #[arg(long)]
@@ -70,8 +72,20 @@ enum AgentsCommand {
         codex: bool,
     },
     /// Stream this machine's agents as length-prefixed protobuf snapshots until input closes,
-    /// for the servers that observe this host over SSH.
+    /// for the servers that observe this host over SSH, with this machine's thread rows for
+    /// those that replicate them.
     Watch,
+    /// Close a thread, this machine's or another host's, until it is active again.
+    Close(threads::ThreadArguments),
+    /// Reopen a thread, so it neither stays closed nor counts as closed a week after its last
+    /// activity.
+    Reopen(threads::ThreadArguments),
+    /// Reconnect to every configured host now and pull the threads they changed.
+    Sync,
+    /// List the threads open or awaiting review on every host, and how each host syncs.
+    Threads,
+    /// List closed threads, latest first, with their directories and resume commands.
+    History(threads::HistoryArguments),
     /// Answer a waiting or failed agent on this machine.
     Answer(AnswerArguments),
     /// Register the hooks that report a Claude Code home's agents in its `settings.json`, keeping
@@ -87,6 +101,9 @@ enum AgentsCommand {
 struct AnswerArguments {
     #[arg(long, value_parser = parse_conversation)]
     conversation: AgentConversationId,
+    /// Answer the Codex conversation of that ID rather than Claude Code's.
+    #[arg(long)]
+    codex: bool,
     /// The activity revision the answer was chosen for.
     #[arg(long)]
     revision: u64,
@@ -155,6 +172,11 @@ pub(crate) async fn run(
             Ok(silent())
         }
         AgentsCommand::Watch => watch(port).await,
+        AgentsCommand::Close(thread) => threads::close(port, thread).await,
+        AgentsCommand::Reopen(thread) => threads::reopen(port, thread).await,
+        AgentsCommand::Sync => threads::sync(port).await,
+        AgentsCommand::Threads => threads::threads(port).await,
+        AgentsCommand::History(arguments) => threads::history(port, arguments).await,
         AgentsCommand::Install { home } => {
             let installed = install::install(&install::settings_path(home)?)?;
             Ok(Outcome {
@@ -167,13 +189,20 @@ pub(crate) async fn run(
             let client = rpc::connect(port).await?;
             let answer = AgentAnswerRequest {
                 host: None,
-                conversation: arguments.conversation.clone(),
+                thread: AgentThreadKey {
+                    harness: if arguments.codex {
+                        AgentHarness::Codex
+                    } else {
+                        AgentHarness::ClaudeCode
+                    },
+                    conversation: arguments.conversation.clone(),
+                },
                 revision: AgentActivityRevision::new(arguments.revision),
                 answer: arguments.choice.answer(),
             };
             client
                 .agents()
-                .answer_agent(request(pb::AnswerAgentRequest::from(&answer)))
+                .answer_agent(host_request(pb::AnswerAgentRequest::from(&answer)))
                 .await
                 .map_err(|status| rpc::error(&status))?;
             Ok(silent())
@@ -256,17 +285,21 @@ async fn report(
             (socket, pane),
             ClaudeHookReport {
                 conversation,
+                working_directory,
                 event,
             },
         )| AgentReportRequest {
             tmux_socket_path: socket,
             report: AgentReport {
-                conversation,
+                thread: AgentThreadKey {
+                    harness: AgentHarness::ClaudeCode,
+                    conversation,
+                },
                 pane,
                 observed_at,
                 tasks: pwf_session_tasks(&environment),
-                harness: AgentHarness::ClaudeCode,
                 claude_home: claude_home.clone(),
+                working_directory,
                 event,
             },
         },
@@ -279,41 +312,7 @@ async fn report(
     if agent.is_none() && usage.is_none() {
         return Ok(());
     }
-    tokio::time::timeout(REPORT_DURATION_MAX, async {
-        let client = rpc::connect(port).await?;
-        let agent_reported = async {
-            let Some(agent) = &agent else {
-                return Ok(());
-            };
-            client
-                .agents()
-                .report_agent_event(request(pb::ReportAgentEventRequest::from(agent)))
-                .await
-                .map(drop)
-                .map_err(|status| rpc::error(&status))
-        };
-        let usage_reported = async {
-            let Some(usage) = &usage else {
-                return Ok(());
-            };
-            match client
-                .usage()
-                .report_claude_usage(request(pb::ReportClaudeUsageRequest::from(usage)))
-                .await
-            {
-                // A server of the previous version keeps no usage.
-                Err(status) if status.code() != tonic::Code::Unimplemented => {
-                    Err(rpc::error(&status))
-                }
-                _ => Ok(()),
-            }
-        };
-        let (agent_reported, usage_reported) = tokio::join!(agent_reported, usage_reported);
-        agent_reported.and(usage_reported)
-    })
-    .await
-    .map_err(|_| Error::Unavailable("the server did not take the report in time".to_owned()))??;
-    Ok(())
+    send_reports(port, agent.as_slice(), usage.as_ref()).await
 }
 
 /// Reports a Codex hook's event, then the context use and title Codex recorded for the
@@ -328,7 +327,7 @@ async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Res
     let Some((socket, pane)) = tmux_target(&environment) else {
         return Ok(());
     };
-    let measured = if matches!(hook.event, Some(AgentEvent::SessionEnded)) {
+    let measured = if matches!(hook.event, Some(AgentEvent::SessionEnded(_))) {
         AgentStatusLine::default()
     } else {
         codex_status(&hook)
@@ -343,12 +342,15 @@ async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Res
         .map(|event| AgentReportRequest {
             tmux_socket_path: socket.clone(),
             report: AgentReport {
-                conversation: hook.conversation.clone(),
+                thread: AgentThreadKey {
+                    harness: AgentHarness::Codex,
+                    conversation: hook.conversation.clone(),
+                },
                 pane,
                 observed_at,
                 tasks: tasks.clone(),
-                harness: AgentHarness::Codex,
                 claude_home: None,
+                working_directory: hook.working_directory.clone(),
                 event,
             },
         })
@@ -356,19 +358,93 @@ async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Res
     if reports.is_empty() {
         return Ok(());
     }
-    tokio::time::timeout(REPORT_DURATION_MAX, async {
-        let client = rpc::connect(port).await?;
-        for report in &reports {
-            client
-                .agents()
-                .report_agent_event(request(pb::ReportAgentEventRequest::from(report)))
-                .await
-                .map_err(|status| rpc::error(&status))?;
+    send_reports(port, &reports, None).await
+}
+
+/// Why the server did not take a report.
+struct Undelivered {
+    /// Whether the server is down or did not answer, so it takes the report from its spool.
+    server_down: bool,
+    error: Error,
+}
+
+impl From<Error> for Undelivered {
+    fn from(error: Error) -> Self {
+        Self {
+            server_down: false,
+            error,
         }
-        Ok::<_, Error>(())
+    }
+}
+
+/// Sends `reports` in order, and `usage` beside them, within [`REPORT_DURATION_MAX`]. The agent
+/// reports a down or slow server did not take go to its spool, which it replays when it starts.
+async fn send_reports(
+    port: ConfiguredServerPort,
+    reports: &[AgentReportRequest],
+    usage: Option<&ClaudeUsageReport>,
+) -> Result<(), Error> {
+    let mut delivered = 0;
+    let sent = tokio::time::timeout(REPORT_DURATION_MAX, async {
+        let client = rpc::connect(port).await.map_err(|error| Undelivered {
+            server_down: true,
+            error,
+        })?;
+        let agents_reported = async {
+            for report in reports {
+                client
+                    .agents()
+                    .report_agent_event(request(pb::ReportAgentEventRequest::from(report)))
+                    .await
+                    .map_err(|status| Undelivered {
+                        server_down: matches!(
+                            status.code(),
+                            tonic::Code::Unavailable
+                                | tonic::Code::DeadlineExceeded
+                                | tonic::Code::Cancelled
+                        ),
+                        error: rpc::error(&status),
+                    })?;
+                delivered += 1;
+            }
+            Ok::<_, Undelivered>(())
+        };
+        let usage_reported = async {
+            let Some(usage) = usage else {
+                return Ok(());
+            };
+            match client
+                .usage()
+                .report_claude_usage(request(pb::ReportClaudeUsageRequest::from(usage)))
+                .await
+            {
+                // A server of the previous version keeps no usage.
+                Err(status) if status.code() != tonic::Code::Unimplemented => {
+                    Err(rpc::error(&status))
+                }
+                _ => Ok(()),
+            }
+        };
+        let (agents_reported, usage_reported) = tokio::join!(agents_reported, usage_reported);
+        agents_reported?;
+        usage_reported.map_err(Undelivered::from)
     })
     .await
-    .map_err(|_| Error::Unavailable("the server did not take the report in time".to_owned()))?
+    .unwrap_or_else(|_| {
+        Err(Undelivered {
+            server_down: true,
+            error: Error::Unavailable("the server did not take the report in time".to_owned()),
+        })
+    });
+    match sent {
+        Ok(()) => Ok(()),
+        Err(undelivered) if undelivered.server_down && delivered < reports.len() => {
+            let path = mimux_client::local_server::agent_report_spool_path()?;
+            spool::append(&path, &reports[delivered..])
+                .map_err(|error| Error::Unavailable(error.to_string()))
+        }
+        Err(undelivered) => Err(undelivered.error),
+    }
 }
 
 /// The environment of the client that shows the hook's conversation. A conversation whose
@@ -377,10 +453,10 @@ async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Res
 fn codex_client_environment(hook: &codex_hook::CodexHookReport) -> Option<ClientEnvironment> {
     let own = ClientEnvironment::current();
     let processes = codex_client::codex_processes();
-    let working_directory = hook
-        .working_directory
-        .as_deref()
-        .map(|directory| std::fs::canonicalize(directory).unwrap_or_else(|_| directory.into()));
+    let working_directory = hook.working_directory.as_ref().map(|directory| {
+        let directory = directory.as_ref();
+        std::fs::canonicalize(directory).unwrap_or_else(|_| directory.into())
+    });
     match codex_client::match_client(
         &processes,
         hook.conversation.as_ref(),
@@ -390,7 +466,7 @@ fn codex_client_environment(hook: &codex_hook::CodexHookReport) -> Option<Client
         ClientMatch::Client(environment) => Some(environment.clone()),
         ClientMatch::Unobserved => Some(own),
         ClientMatch::Unattended | ClientMatch::Unknown => {
-            matches!(hook.event, Some(AgentEvent::SessionEnded)).then_some(own)
+            matches!(hook.event, Some(AgentEvent::SessionEnded(_))).then_some(own)
         }
     }
 }
@@ -459,9 +535,9 @@ async fn watch(port: ConfiguredServerPort) -> Result<Outcome, Error> {
         .await
         .map_err(unavailable)?;
     let mut stream = connection
-        .open(pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
-            local_only: true,
-        }))
+        .open(pb::stream_open::Request::Agents(
+            watch_environment::watch_request(|name| std::env::var(name).ok()),
+        ))
         .await
         .map_err(unavailable)?;
     let mut input_closed = input_closure();
@@ -503,6 +579,18 @@ mod tests {
     fn parse(arguments: &[&str]) -> Result<AgentsCommand, clap::Error> {
         Command::try_parse_from(std::iter::once("agents").chain(arguments.iter().copied()))
             .map(|command| command.command)
+    }
+
+    #[test]
+    fn thread_verbs_name_a_thread_by_harness_and_conversation() {
+        assert!(matches!(
+            parse(&["close", "codex", "c-1"]),
+            Ok(AgentsCommand::Close(_))
+        ));
+        assert!(parse(&["reopen", "claude", "c-1"]).is_ok());
+        assert!(parse(&["close", "c-1"]).is_err());
+        assert!(parse(&["history", "--before", "1.claude.c-1", "--limit", "5"]).is_ok());
+        assert!(parse(&["history", "--limit", "51"]).is_err());
     }
 
     #[test]

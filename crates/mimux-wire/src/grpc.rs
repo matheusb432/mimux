@@ -1,4 +1,6 @@
+pub(crate) mod agent_threads;
 pub(crate) mod agents;
+mod apps;
 pub(crate) mod claude_usage;
 mod connections;
 mod remote_hosts;

@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use mimux_application::ghostty::ports::{DesktopRenderer, NativeTab, NativeTabUpdate};
-use mimux_models::ghostty::ActivationToken;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::window_shell::{RenderRequest, Reply, ShellCommand};
@@ -69,11 +68,6 @@ impl DesktopRenderer for ShellRenderer {
 
     async fn focus_tab(&self, id: u64) -> anyhow::Result<()> {
         self.call(|reply| RenderRequest::FocusTab(id, reply)).await
-    }
-
-    async fn present(&self, activation_token: Option<&ActivationToken>) -> anyhow::Result<()> {
-        self.call(|reply| RenderRequest::Present(activation_token.cloned(), reply))
-            .await
     }
 
     async fn set_tab_title(&self, id: u64, title: &str) -> anyhow::Result<()> {

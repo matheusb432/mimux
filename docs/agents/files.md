@@ -14,14 +14,15 @@ Use this map for browsing, search, previews, and uploads, then follow the releva
 | Browser sort preference and controls | [Sort policy](../../crates/mimux-browser/src/views/files/sort_order.rs), [preference](../../crates/mimux-browser/src/views/files/sort_order_storage.rs), and [sort dialog](../../crates/mimux-browser/src/views/files/ui/file_sort_dialog.rs) |
 | Listing order, cursors, and entry classification | [List directory](../../crates/mimux-application/src/files/list_directory.rs) and [Files vocabulary](../../crates/mimux-application/src/files.rs) |
 | Search traversal, ranking, and partial results | [Search operation](../../crates/mimux-application/src/files/search_files.rs) and [search model](../../crates/mimux-models/src/files.rs) |
-| Read and ordinary-upload constraints | [Read](../../crates/mimux-application/src/files/read_file.rs), [upload](../../crates/mimux-application/src/files/upload_file.rs), and [validated values](../../crates/mimux-models/src/files.rs) |
+| Read and ordinary-upload constraints | [Read](../../crates/mimux-application/src/files/read_file.rs), [preview images](../../crates/mimux-application/src/files/read_file/preview_image.rs), [upload](../../crates/mimux-application/src/files/upload_file.rs), and [validated values](../../crates/mimux-models/src/files.rs) |
 | Project destinations and collision handling | [Upload directory](../../crates/mimux-models/src/project/upload_directory.rs), [project upload](../../crates/mimux-application/src/files/upload_project_file.rs), and [storage](../../crates/mimux-infra/src/fs/project_upload.rs) |
 | Uploads into another host's project | [Remote project upload](../../crates/mimux-application/src/files/upload_remote_project_file.rs), [its port](../../crates/mimux-application/src/ports/remote_host_client.rs), and [the SSH forwarder](../../crates/mimux-infra/src/ssh.rs) |
 | Reads and terminal-session listings on another host | [The server's relay](../../crates/mimux-server/src/grpc/host_forward.rs), [its reply contract](../../crates/mimux-wire/src/host_forward.rs), [the SSH forwarder](../../crates/mimux-infra/src/ssh.rs), and [the host's `mimux forward`](../../crates/mimux-cli/src/forward.rs) |
 | Upload selection and confirmation | [Upload flow](../../crates/mimux-browser/src/views/files/upload_file.rs) and [terminal entry point](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_upload.rs) |
 | Native drops and picks | [Drop decisions and feedback](../../crates/mimux-gui/src/window_shell/uploads.rs) and [their uploads](../../crates/mimux-gui/src/desktop/uploads.rs) |
 | Pasted path escaping | [Shell-escaped paths](../../crates/mimux-models/src/terminal/pasted_path.rs), shared by the browser and mimux-gui |
-| Browser upload transport and progress | [Streamed upload](../../crates/mimux-client/src/streamed_upload.rs) and [its tonic-web contract test](../../crates/mimux-client/tests/streamed_upload.rs) |
+| Browser upload transport and progress | [Streamed upload](../../crates/mimux-client/src/streamed_upload.rs), [its tonic-web contract test](../../crates/mimux-client/tests/streamed_upload.rs), [the resumable upload steps and retries](../../crates/mimux-client/src/resumable_upload.rs), and [the browser's upload driver](../../crates/mimux-browser/src/views/files/upload_file/api.rs) |
+| Resumable upload sessions, their bounds, and staging | [Session table](../../crates/mimux-application/src/files/upload_sessions.rs), its create, append, get, commit, and delete operations beside it, [chunk and ID values](../../crates/mimux-models/src/files/upload_session.rs), [staging adapter](../../crates/mimux-infra/src/fs/upload_staging.rs), and [RPC translation](../../crates/mimux-server/src/grpc/files/upload_sessions.rs) |
 | Protocol, admission, and filesystem effects | [gRPC adapter](../../crates/mimux-server/src/grpc/files.rs), [admission](../../crates/mimux-server/src/file_operations.rs), and [filesystem adapters](../../crates/mimux-infra/src/fs.rs) |
 
 ## Browsing and uploads
@@ -44,8 +45,13 @@ Grouping applies before the selected order; unavailable timestamps follow dated 
 New pages are sorted with retained entries without changing requests or cursors; search retains relevance order and profile roots retain their configured order.
 Cursors bind the canonical directory and project settings without requiring the previous entry to remain present.
 Search does not descend into symlink directories and reports incomplete results when bounds or unavailable locations interrupt traversal.
+Search responses send each root once and entries only their root index, relative path, and kind; [the browser](../../crates/mimux-browser/src/views/files/api/search_files.rs) derives paths and names, and a changed query cancels the search in flight, aborting its request.
 
 Reads bound metadata size and bytes read.
+A read with [preview bounds](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) sends only what a preview shows: the start of longer text, raster images scaled down to the bound's edge, and no bytes of audio, archives, or other content no preview shows, so their size need not fit the whole-read cap.
+Names choose images and audio; [any other file](../../crates/mimux-application/src/files/read_file.rs) is text unless its name guesses otherwise and its first bytes hold a NUL, because guesses call text such as `.sql` or `.ts` binary.
+Every read reports the file's size and a version from its modification time and size; a request naming the version it holds is answered unchanged without data.
+A host whose Mimux predates preview bounds reads the whole file, and clients treat a response without a data kind as whole.
 [Absolute paths](../../crates/mimux-models/src/files.rs) enter read requests and working-directory ports as checked values; directory requests retain their owned UTF-8 path buffer.
 Uploads use validated paths, names, and bytes and require atomic creation without overwriting a file.
 Project uploads carry the project ID and, when the client showed the destination for confirmation, that destination; the application resolves the current setting and rejects a changed one.
@@ -61,13 +67,24 @@ A session's listing keeps subfolders and only the files its project's [quick-rea
 Files dropped on mimux-gui's terminals upload into the session's own machine, as [its guide](../gui.md#uploading-files) describes.
 Uploads under `.mimux` preserve existing `.gitignore` text and ensure its final rule is `*`.
 The project uploads route bypasses Git filtering within that destination.
-The browser sends the selected file behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the confirmation dialog shows send progress.
+The browser sends the selected file as [resumable upload session](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) chunks, each a `Blob` slice behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the confirmation dialog shows progress across chunks.
+A session checks its destination when created and again on commit, which keeps the ordinary upload's naming, overwrite, confirmation, and numbering rules.
+A chunk is written only where the staged bytes end and every append returns the staged length, so a chunk retried after a lost response is never written twice.
+After a lost connection the browser waits with backoff, cut short when the page returns to the foreground, asks the server how much it staged, and continues from there; [the shared steps](../../crates/mimux-client/src/resumable_upload.rs) own retry limits and which failures retry.
+Its Retry action continues the same session, and closing the dialog deletes it.
+A server whose Mimux predates sessions receives the file in one request, whose [timeout](../../crates/mimux-client/src/lib.rs) grows with its size.
+Sessions live in the server process and [stage their bytes](../../crates/mimux-infra/src/fs/upload_staging.rs) under its data root, which it empties on start; [the session table](../../crates/mimux-application/src/files/upload_sessions.rs) owns the per-device and server-wide bounds and the idle lifetime, sweeping expired sessions on each session request.
+Commit moves the durably written staged file into place by hard link, or by copy onto another filesystem, and keeps it when the destination refuses it.
+Sessions only target this machine; uploads into another host's project keep forwarding whole files.
 Upload constraint retries and failure completions must leave a disposed view untouched.
 The terminal's quick upload confirms with either Upload, which shows the uploaded path to copy, or Upload and paste path, which pastes it shell-escaped into the active terminal and focuses it.
 
 All mounted views share the listing generation.
 Changes to roots, filtering, upload destinations, or project availability discard retained pages and search results, including hidden contexts.
-[File-read queries](../../crates/mimux-browser/src/views/files/read_file.rs) are shared with terminal quick-read.
+[File-read queries](../../crates/mimux-browser/src/views/files/read_file.rs) are shared with terminal quick-read and keyed by host, path, and extent; paths opened from a terminal read on the session's machine, along with their Markdown images and links.
+Previews read with the [shared bounds](../../crates/mimux-models/src/file_preview.rs) and offer the whole file, or full resolution, only on request; Markdown images read the same previews.
+Refetches send the version of a bounded set of recent reads, so an unchanged file costs no bytes.
+Rendered HTML runs from this machine's preview server, so another host's HTML previews as source.
 Keep query identity, retained pages, and invalidation aligned.
 
 ## Preview zoom
@@ -81,6 +98,8 @@ Rendered HTML frames receive their own touches and do not zoom.
 ## Audio playback
 
 [Inline playback](../../crates/mimux-browser/src/views/files/audio_playback.rs) adds a separate play/pause action to playable audio in directory and search rows.
+The full-screen [audio viewer](../../crates/mimux-browser/src/views/files/ui/file_viewer.rs) plays this machine's files from the same range URL, so it loads only what the player requests; another host's audio is read whole.
+Unplayable audio falls back to the download offer, which loads the file only when asked.
 Start the media element from the tap handler before awaiting work, and fetch only the selected file.
 Keep one track active per listing and release it on navigation, filtering, preview opening, backgrounding, and unmount.
 The app sends origin-only referrers so native media requests use the existing paired preview authorization.
@@ -98,8 +117,9 @@ Preview responses disable caching and outgoing referrers.
 The authorization request sends only the app origin as Referer; that fallback applies only to preview GET and HEAD requests.
 Frame requests use random grants bound to the origin's authority and connection cancellation state, without requiring document cookies or referrers.
 Mounted responses allow opaque-origin scripts to fetch assets within their authorized directory, including Web Audio buffers.
-Both preview containers delegate playback and load [the audio-session setup](../../crates/mimux-browser/pwa/audio-session.js) in the outer page, because WebKit ignores playback-session changes inside opaque frames.
+Both preview containers, and [app frames](apps.md#places-and-frames), delegate playback through the same frame permissions and load [the audio-session setup](../../crates/mimux-browser/pwa/audio-session.js) in the outer page, because WebKit ignores playback-session changes inside opaque frames.
 Keep grants expiring, bounded, and invalidated by device or listener revocation; [grant storage](../../crates/mimux-server/src/connections/file_previews.rs) owns their current limits.
+[Local app frames](apps.md#grants-and-the-proxy) share this isolation and viewer page with grants of their own.
 Missing files or grants produce readable errors.
 Restore original file creates a fresh preview; new-window navigation retains Return to Mimux and Restore original controls.
 The [service worker](../../crates/mimux-browser/pwa/sw.js) forwards API navigation, destinations, and errors without substituting the offline shell.
@@ -114,6 +134,7 @@ Unavailable or excess images retain alt text.
 
 [File-read results](../../crates/mimux-browser/src/views/files/read_file.rs) retain one UTF-8 text buffer and its validated tokens, shared with [source documents](../../crates/mimux-browser/src/views/files/source_document.rs).
 Keep original bytes available for downloads, including when invalid UTF-8 needs lossy preview text.
+A preview of longer text shows its start with the shown and total sizes and a Load full file action.
 
 [Source layout](../../crates/mimux-browser/src/views/files/source_layout.rs) and [source preview](../../crates/mimux-browser/src/views/files/ui/source_preview.rs) own wrapping and virtualization.
 Wrap in Rust with fixed row heights and mount only nearby rows; measuring probes and rows must share typography.
@@ -127,12 +148,12 @@ Unsupported, oversized, or malformed highlighting falls back to plain text.
 
 ## Native previews
 
-[mimux-gui's session files](../../crates/mimux-gui/src/session_files.rs) read a file with `ReadFile` on the session's machine and the window's runtime, and [its previews](../../crates/mimux-gui/src/file_preview.rs) apply the shared [preview rules](../../crates/mimux-models/src/file_preview.rs): HTML shows as highlighted source, audio and other content without a text type has no preview, and text past its shown bound shows its beginning.
+[mimux-gui's session files](../../crates/mimux-gui/src/session_files.rs) read a file with `ReadFile` on the session's machine and the window's runtime, bounded to the text it shows and with images whole, and [its previews](../../crates/mimux-gui/src/file_preview.rs) apply the shared [preview rules](../../crates/mimux-models/src/file_preview.rs): HTML shows as highlighted source, audio and other content without a text type has no preview, and text past its shown bound shows its beginning.
 [Markdown runs](../../crates/mimux-gui/src/file_preview/markdown.rs) convert documents within the shared rendering bound into styled text with link targets and anchors, following the browser's raw-HTML and link rules.
 [The preview view](../../crates/mimux-gui/src/file_preview_view.rs) draws them without chrome; it scrolls to anchors itself and reports web and file links to its owner.
 
 ## Verification
 
 Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test directory_listing` for directory behavior.
-[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs) and preview tests verify process contracts; [remote host tests](../../crates/mimux-server/tests/remote_hosts.rs) verify forwarded uploads against a stubbed `ssh`, and [GUI file preview tests](../../crates/mimux-gui-tests/tests/file_preview.rs) read invented files through a real server into native previews.
+[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs), [upload session tests](../../crates/mimux-server/tests/upload_sessions.rs), and preview tests verify process contracts; `just bench-upload-resume` sends 100 MiB through the browser's dialog over a throttled uplink that drops twice and reports the bytes sent; [remote host tests](../../crates/mimux-server/tests/remote_hosts.rs) verify forwarded uploads against a stubbed `ssh`, and [GUI file preview tests](../../crates/mimux-gui-tests/tests/file_preview.rs) read invented files through a real server into native previews.
 Use [Verification](verification.md) for browser checks and [Terminal](terminal.md#activity-and-quick-read) for terminal-detected files.

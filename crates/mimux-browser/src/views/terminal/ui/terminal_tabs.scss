@@ -16,6 +16,7 @@
 
   .terminal-drawer-mode {
     display: flex;
+    min-width: 0;
     align-items: center;
     justify-content: center;
     gap: ui.space(2);
@@ -43,6 +44,13 @@
     &[data-selected="true"] {
       color: var(--accent);
     }
+  }
+
+  .terminal-drawer-mode-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .terminal-drawer-guide {
@@ -249,6 +257,13 @@
     display: inline-flex;
     flex-shrink: 0;
     color: #cf405d;
+  }
+
+  .terminal-tab-app-mark {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    color: var(--accent);
   }
 }
 

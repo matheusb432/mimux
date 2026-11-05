@@ -12,6 +12,11 @@ message TerminalActivityServerFrame {
     TerminalSessionActivities sessions = 1;
     bool unavailable = 2;
     bool unsupported = 3;
+    // Changes the sessions of the previous frame; only for clients that accept changes.
+    TerminalSessionActivityChanges changes = 5;
+    // Another frame of this message, compressed with the stream's raw DEFLATE history and a sync
+    // flush whose `00 00 FF FF` marker is left out. Only `mimux terminal activity watch` sends it.
+    bytes deflated = 6;
   }
 }
 
@@ -34,6 +39,12 @@ message TerminalActivitySubscriptions {
   repeated HostSessionName remote_sessions = 3;
   // The viewed session when it runs on a configured host; at most one viewed field is set.
   HostSessionName viewed_remote_session = 4;
+  // The client follows `changes` frames; servers that predate them ignore this and send whole
+  // snapshots, which such clients also follow.
+  bool accepts_changes = 5;
+  // Frames carry only the subscribed sessions on this machine, as another host's Mimux following
+  // them asks; servers that predate this send every session.
+  bool subscribed_sessions_only = 6;
 }
 
 message TerminalSessionActivities {
@@ -60,4 +71,15 @@ message RemoteTerminalSessionActivity {
 message TerminalAttentionVersion {
   uint64 generation = 1;
   uint64 revision = 2;
+}
+
+// The sessions that changed since the previous frame. A title-only change of a session the client
+// does not show may wait for a later frame.
+message TerminalSessionActivityChanges {
+  // This machine's sessions that appeared or changed.
+  repeated TerminalSessionActivity sessions = 1;
+  // Sessions on configured hosts that appeared or changed.
+  repeated RemoteTerminalSessionActivity remote_sessions = 2;
+  // Sessions that ended or left the subscription.
+  repeated HostSessionName removed_sessions = 3;
 }

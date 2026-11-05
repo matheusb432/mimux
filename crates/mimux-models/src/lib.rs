@@ -2,9 +2,11 @@
 
 pub mod agents;
 pub mod appearance_icons;
+pub mod apps;
 pub mod claude_usage;
 pub mod cmd_palette;
 pub mod connections;
+pub mod details;
 pub mod file_preview;
 pub mod files;
 pub mod ghostty;
@@ -70,9 +72,9 @@ pub use system_settings::{
     TerminalShellLifecycleError, TerminalTabTitleMode, TerminalTabTitleModeError,
 };
 pub use terminal::{
-    HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions,
-    ScratchSessionBase, ScratchSessionBaseError, SessionName, SessionNameError,
-    terminal_control_byte,
+    HostSession, RemoteHost, RemoteHostConnection, RemoteHostConnectionError, RemoteHostError,
+    RemoteHostListing, RemoteHostSessions, RemoteHostTime, ScratchSessionBase,
+    ScratchSessionBaseError, SessionName, SessionNameError, terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,

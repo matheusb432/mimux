@@ -1,23 +1,57 @@
 //! Claude Code and Codex agents running in this machine's tmux panes, as their hooks report them.
 
 mod answer;
+mod changes;
 mod harness_mark;
 mod overview;
 mod registry;
 mod session_mark;
+mod summary;
+mod thread;
+mod thread_history;
+mod thread_review;
+mod thread_sync;
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 pub use answer::{
     AGENT_FREE_ANSWER_CHARS_MAX, AgentAnswer, AgentAnswerError, AgentFreeAnswer,
     AgentFreeAnswerError, AgentInput, AgentInputTarget, AgentKeystroke, AgentQuestionAnswer,
     AgentQuestionAnswerError, AgentQuestionAnswers, AgentQuestionAnswersParseError,
 };
+pub use changes::{
+    AgentStatusesChanges, AgentsChangesError, AgentsSnapshotChanges, RemoteHostAgentsChange,
+    RemoteHostAgentsObservationChange,
+};
 pub use harness_mark::HarnessMark;
 pub use overview::{AgentAnswerChoices, AgentElapsed, AgentKey, AgentsOverview, HostedAgent};
-pub use registry::{AgentPaneObservation, AgentRegistry, AgentReportOutcome};
+pub use registry::{
+    AgentPaneObservation, AgentProcessLiveness, AgentRegistry, AgentReportOutcome,
+    ClaudeLiveSession, ClaudeSessionStatus,
+};
 pub use session_mark::SessionMark;
+pub use summary::{
+    AGENTS_SUMMARY_AGENTS_MAX, AgentSummary, AgentSummaryState, AgentsSummary, AgentsSummaryError,
+};
 use thiserror::Error;
+pub use thread::{
+    AgentHostName, AgentOwnerEpoch, AgentRowMerge, AgentStoreIncarnation, AgentSubagents,
+    AgentSyncRevision, AgentThread, AgentThreadAdoption, AgentThreadEnd, AgentThreadEndReason,
+    AgentThreadKey, AgentThreadOwnership, AgentThreadVersion,
+};
+pub use thread_history::{
+    AGENT_CLOSED_THREADS_PAGE_MAX, AGENT_THREADS_CLOSED_SHOWN, AGENT_THREADS_UNCLOSED_SHOWN_MAX,
+    AgentClosedThreadsCursor, AgentClosedThreadsPage, AgentHostSync, AgentThreadHistory,
+    AgentThreadHost, AgentThreadListing, AgentThreadPeers,
+};
+pub use thread_review::{
+    AGENT_THREAD_SETTLE_AFTER, AgentReviewEpoch, AgentThreadReview, AgentThreadReviewDecision,
+    AgentThreadReviewState,
+};
+pub use thread_sync::{
+    AgentSyncAnnouncement, AgentSyncCursor, AgentSyncRow, AgentSyncRowContent, AgentSyncRows,
+    AgentSyncRowsError,
+};
 
 use crate::{
     RemoteHost, SessionName,
@@ -34,7 +68,7 @@ pub const AGENT_QUESTION_OPTIONS_MAX: usize = 9;
 /// Bounds the subagents and background agents one agent tracks as running.
 pub const AGENT_SUBAGENTS_MAX: usize = 32;
 const AGENT_IDENTIFIER_BYTES_MAX: usize = 128;
-const CLAUDE_HOME_BYTES_MAX: usize = 4096;
+const AGENT_PATH_BYTES_MAX: usize = 4096;
 const AGENT_TASK_ID_BYTES_MAX: usize = 32;
 const AGENT_TOOL_NAME_CHARS_MAX: usize = 64;
 const AGENT_TEXT_CHARS_MAX: usize = 256;
@@ -156,12 +190,15 @@ impl AgentSubagentIds {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ClaudeHome(String);
 
+fn is_agent_path(value: &str) -> bool {
+    value.starts_with('/')
+        && value.len() <= AGENT_PATH_BYTES_MAX
+        && !value.chars().any(char::is_control)
+}
+
 impl ClaudeHome {
     pub fn try_new(value: String) -> Result<Self, ClaudeHomeError> {
-        let is_home = value.starts_with('/')
-            && value.len() <= CLAUDE_HOME_BYTES_MAX
-            && !value.chars().any(char::is_control);
-        if is_home {
+        if is_agent_path(&value) {
             Ok(Self(value))
         } else {
             Err(ClaudeHomeError)
@@ -185,8 +222,38 @@ impl fmt::Display for ClaudeHome {
 #[error("Claude homes are absolute paths of at most 4096 bytes without control characters")]
 pub struct ClaudeHomeError;
 
+/// The directory a conversation works in, as its hooks' `cwd` names it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct AgentWorkingDirectory(String);
+
+impl AgentWorkingDirectory {
+    pub fn try_new(value: String) -> Result<Self, AgentWorkingDirectoryError> {
+        if is_agent_path(&value) {
+            Ok(Self(value))
+        } else {
+            Err(AgentWorkingDirectoryError)
+        }
+    }
+}
+
+impl AsRef<str> for AgentWorkingDirectory {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for AgentWorkingDirectory {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("working directories are absolute paths of at most 4096 bytes without control characters")]
+pub struct AgentWorkingDirectoryError;
+
 /// The coding agent a conversation runs in, which clients mark with its maker's icon.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AgentHarness {
     #[default]
     ClaudeCode,
@@ -194,6 +261,8 @@ pub enum AgentHarness {
 }
 
 impl AgentHarness {
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::Codex];
+
     /// What notifications call the agent.
     #[must_use]
     pub const fn agent_name(self) -> &'static str {
@@ -610,18 +679,43 @@ impl AgentTime {
     pub const fn unix_micros(self) -> i64 {
         self.0
     }
+
+    #[must_use]
+    pub fn saturating_add(self, duration: Duration) -> Self {
+        let micros = i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
+        Self(self.0.saturating_add(micros))
+    }
+}
+
+/// How a session began, as its `SessionStart` hook's `source` says.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AgentSessionStartSource {
+    /// `/clear` replaced its pane's conversation with this one.
+    Clear,
+    /// A start, resume, or compaction, or a source this version does not read.
+    Other,
+}
+
+/// Why a session ended, as its `SessionEnd` hook's `reason` says.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AgentSessionEndReason {
+    /// `/clear` ended it, which closes its thread.
+    Clear,
+    /// An exit, logout, or a reason this version does not read.
+    Other,
 }
 
 /// What one hook or status line run reported.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentEvent {
-    SessionStarted,
+    SessionStarted(AgentSessionStartSource),
     PromptSubmitted,
     ToolStarted {
         step: AgentStep,
         tool_use: Option<AgentToolUseId>,
-        /// A subagent made the call, so the main thread's activity does not follow it.
-        by_subagent: bool,
+        /// The subagent that made the call, whose calls the main thread's activity does not
+        /// follow.
+        subagent: Option<AgentSubagentId>,
     },
     PermissionRequested(AgentStep),
     QuestionsAsked {
@@ -632,7 +726,7 @@ pub enum AgentEvent {
         tool_use: Option<AgentToolUseId>,
         /// The owner interrupted the call, which ends the turn.
         interrupted: bool,
-        by_subagent: bool,
+        subagent: Option<AgentSubagentId>,
     },
     /// The main thread started writing a message.
     AnswerStarted,
@@ -648,13 +742,14 @@ pub enum AgentEvent {
         background_subagents: Option<AgentSubagentIds>,
     },
     TurnFailed(AgentFailure),
-    SessionEnded,
+    SessionEnded(AgentSessionEndReason),
     StatusMeasured(AgentStatusLine),
 }
 
 impl AgentEvent {
     /// Whether the event proves the agent's activity, so it can register an unknown agent.
-    const fn registers(&self) -> bool {
+    #[must_use]
+    pub const fn registers(&self) -> bool {
         !matches!(
             self,
             Self::AnswerStarted
@@ -663,22 +758,33 @@ impl AgentEvent {
                 | Self::SubagentStopped(_)
                 | Self::Idle
                 | Self::InputRequested(_)
-                | Self::SessionEnded
+                | Self::SessionEnded(_)
                 | Self::StatusMeasured(_)
         )
+    }
+
+    /// The subagent whose tool call the event reports.
+    const fn calling_subagent(&self) -> Option<&AgentSubagentId> {
+        match self {
+            Self::ToolStarted { subagent, .. } | Self::ToolFinished { subagent, .. } => {
+                subagent.as_ref()
+            }
+            _ => None,
+        }
     }
 }
 
 /// One report from an agent in a pane of this machine's default tmux server.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentReport {
-    pub conversation: AgentConversationId,
+    pub thread: AgentThreadKey,
     pub pane: TerminalPaneId,
     pub observed_at: AgentTime,
     pub tasks: AgentTaskIds,
-    pub harness: AgentHarness,
     /// Absent for the default home and for Codex.
     pub claude_home: Option<ClaudeHome>,
+    /// Absent when the hook names none; the agent keeps the last one reported.
+    pub working_directory: Option<AgentWorkingDirectory>,
     pub event: AgentEvent,
 }
 
@@ -698,7 +804,7 @@ pub struct AgentTaskSummary {
 /// An agent as clients see it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentStatus {
-    pub conversation: AgentConversationId,
+    pub thread: AgentThreadKey,
     pub session: SessionName,
     pub pane: TerminalPaneId,
     pub activity: AgentActivity,
@@ -719,7 +825,6 @@ pub struct AgentStatus {
     pub context_tokens: Option<AgentContextTokens>,
     /// The conversation's title, which Claude generates and `/rename` replaces.
     pub title: Option<AgentText>,
-    pub harness: AgentHarness,
     /// Absent for the default home and for Codex.
     pub claude_home: Option<ClaudeHome>,
 }
@@ -765,19 +870,18 @@ impl AgentStatuses {
             return Err(AgentStatusesError::TooManyTasks);
         }
         let agents = Self::sorted(agents);
-        let mut conversations: Vec<_> = agents.0.iter().map(|agent| &agent.conversation).collect();
-        conversations.sort_unstable();
-        if conversations.windows(2).any(|pair| pair[0] == pair[1]) {
+        let mut threads: Vec<_> = agents.0.iter().map(|agent| &agent.thread).collect();
+        threads.sort_unstable();
+        if threads.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(AgentStatusesError::Repeated);
         }
         Ok(agents)
     }
 
-    /// Orders a registry's agents, which already holds each conversation once within the bounds.
+    /// Orders a registry's agents, which already holds each thread once within the bounds.
     fn sorted(mut agents: Vec<AgentStatus>) -> Self {
         agents.sort_by(|left, right| {
-            (left.session.as_ref(), &left.conversation)
-                .cmp(&(right.session.as_ref(), &right.conversation))
+            (left.session.as_ref(), &left.thread).cmp(&(right.session.as_ref(), &right.thread))
         });
         Self(agents)
     }
@@ -799,7 +903,7 @@ pub enum AgentStatusesError {
     TooMany,
     #[error("an agent links at most {AGENT_TASKS_MAX} tasks")]
     TooManyTasks,
-    #[error("a machine reports each conversation once")]
+    #[error("a machine reports each thread once")]
     Repeated,
 }
 
@@ -817,6 +921,7 @@ pub enum RemoteHostAgentsObservation {
 pub struct RemoteHostAgents {
     pub host: RemoteHost,
     pub observation: RemoteHostAgentsObservation,
+    pub connection: crate::RemoteHostConnection,
 }
 
 /// Every agent this machine knows: its own, then each configured host's in configuration order.
@@ -849,12 +954,17 @@ mod tests {
     }
 
     #[test]
-    fn claude_homes_are_absolute_printable_paths() {
+    fn claude_homes_and_working_directories_are_absolute_printable_paths() {
         assert!(ClaudeHome::try_new("/home/ana/.claude-work".to_owned()).is_ok());
+        assert!(AgentWorkingDirectory::try_new("/work/orchard".to_owned()).is_ok());
         for invalid in ["", "~/.claude", "relative/.claude", "/home/ana/\n.claude"] {
             assert_eq!(
                 ClaudeHome::try_new(invalid.to_owned()),
                 Err(ClaudeHomeError)
+            );
+            assert_eq!(
+                AgentWorkingDirectory::try_new(invalid.to_owned()),
+                Err(AgentWorkingDirectoryError)
             );
         }
         assert!(ClaudeHome::try_new(format!("/{}", "a".repeat(4096))).is_err());

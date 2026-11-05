@@ -554,13 +554,6 @@
     "create_session": "Create",
     "limit_reached": "Close a terminal before opening another (maximum {{ maximum }})",
     "open_tabs": "Open terminal tabs",
-    "low_bandwidth": "Low bandwidth",
-    "bandwidth_help": "Reduce terminal network traffic for all sessions on this device.",
-    "bandwidth_active": "Low bandwidth is active for connected sessions on this device.",
-    "bandwidth_waiting": "Waiting for terminal sessions to confirm.",
-    "bandwidth_unavailable": "Some sessions use the standard connection because their server does not support low bandwidth.",
-    "bandwidth_next_session": "New terminal sessions will use low bandwidth on this device.",
-    "bandwidth_persistence_failed": "The low bandwidth preference applies now, but Mimux could not save it on this device.",
     "workspace_controls": "Project controls",
     "open_tab": "Open terminal tab {{ name }}, {{ status }}",
     "close_tab": "Close terminal tab",
@@ -643,6 +636,11 @@
     "copy_unavailable": "Clipboard copy is unavailable in this browser",
     "access_denied": "Clipboard access was denied"
   },
+  "terminal_paths": {
+    "open": "Open",
+    "open_path": "Open the selected path",
+    "folder_truncated": "Only this folder's first entries are shown."
+  },
   "terminal_selection": {
     "select_first": "Select terminal text first",
     "copied": "Terminal selection copied"
@@ -696,6 +694,7 @@
     "upload_confirm": "Upload",
     "upload_and_paste_path": "Upload and paste path",
     "uploading": "Uploading…",
+    "upload_reconnecting": "Connection lost. Resuming…",
     "upload_success": "Uploaded \"{{ file_name }}\"",
     "upload_constraints_failed": "Upload limits could not be loaded. Try again.",
     "upload_invalid_file_name": "Choose a file with a valid name.",
@@ -718,6 +717,11 @@
     "audio_pause": "Pause {{ name }}",
     "audio_failed": "This audio could not be played. Try again or open the file to download it.",
     "markdown_too_large": "This Markdown file is too large to render. Switch to Source to read it.",
+    "preview_partial_text": "Showing the first {{ shown }} of {{ size }}.",
+    "load_full_file": "Load full file",
+    "preview_downscaled_image": "Scaled down for this screen.",
+    "load_full_resolution": "Load full resolution",
+    "load_file_for_download": "Load file ({{ size }})",
     "preview_truncated": "The preview ends at line {{ line }} of {{ total }}.",
     "no_uploads": "No uploads yet",
     "upload_complete": "Upload complete",
@@ -877,7 +881,9 @@
         "too_large": "The upload exceeds the {{ max_size }}-byte limit.",
         "busy": "The file service is busy. Try again.",
         "unexpected": "The file could not be uploaded. Try again.",
-        "destination_changed": "The upload folder changed. Select the file again."
+        "destination_changed": "The upload folder changed. Select the file again.",
+        "session_not_found": "The upload expired. Choose the file again.",
+        "sessions_exhausted": "Too many uploads are in progress. Try again later."
       },
       "get_command_palette_menu_graph": {
         "unexpected": "The command palette could not be loaded. Try again.",
@@ -1106,7 +1112,7 @@
     "calibrated": "Keyboard calibrated. Save to keep this size."
   },
   "workspace": {
-    "project": "Project",
+    "project_settings": "Project settings",
     "overview": "Profile overview",
     "projects": "Projects",
     "profile_settings": "Manage profile",
@@ -1124,16 +1130,9 @@
     "project_added": "The project will be added to the active profile."
   },
   "agents": {
-    "title": "Agents",
-    "summary_loading": "Checking agents…",
-    "summary_unavailable": "Unavailable on this computer",
-    "summary_none": "None running",
-    "summary_needs_owner": "{{ count }} need you",
+    "reconnecting": "Reconnecting to {{ host }}…",
     "summary_working": "{{ count }} working",
     "summary_done": "{{ count }} done",
-    "loading": "Loading agents…",
-    "unavailable": "This computer does not report Claude Code agents right now.",
-    "none": "No Claude Code agents are running.",
     "state_permission": "Wants permission",
     "state_question": "Asks a question",
     "state_input": "Needs input",
@@ -1150,8 +1149,7 @@
     "allow_once": "Allow once",
     "deny": "Deny",
     "retry_turn": "Retry turn",
-    "open": "Open",
-    "open_session": "Open session",
+    "answer_in_session": "Answer in its session",
     "unreachable": "{{ host }} can't be reached",
     "answer_refused": "The agent moved on before your answer arrived.",
     "answer_gone": "That agent is no longer running.",
@@ -1180,7 +1178,62 @@
     "usage_out_of_date": "Usage out of date",
     "usage_resets_in": "resets in {{ elapsed }}"
   },
+  "details": {
+    "title": "Details",
+    "summary_loading": "Checking…",
+    "summary_unavailable": "Unavailable on this computer",
+    "summary_none": "Nothing running",
+    "loading": "Loading details…",
+    "unavailable": "This computer does not report agents or apps right now.",
+    "none": "No agent is running, and no app has anything to show.",
+    "other": "Other",
+    "agents_one": "{{ count }} agent",
+    "agents_other": "{{ count }} agents",
+    "items_one": "{{ count }} item",
+    "items_other": "{{ count }} items",
+    "noun_count": "{{ count }} {{ noun }}",
+    "subjects_pair": "{{ first }} and {{ second }}",
+    "need_you_one": "{{ subjects }} needs you",
+    "need_you_other": "{{ subjects }} need you",
+    "waiting": "{{ subject }} waiting",
+    "agent_permission": "{{ session }} wants permission",
+    "agent_question": "{{ session }} asks a question",
+    "agent_input": "{{ session }} needs input",
+    "agent_failed": "{{ session }}'s turn failed",
+    "apps": "Apps",
+    "open_app": "Open {{ name }}",
+    "open_app_needs_you_one": "Open {{ name }}, {{ count }} needs you",
+    "open_app_needs_you_other": "Open {{ name }}, {{ count }} need you"
+  },
+  "apps": {
+    "opening": "Opening {{ name }}…",
+    "starting": "Starting {{ name }}…",
+    "reopening": "Opening {{ name }} again…",
+    "reopening_detail": "Its page expired while it was hidden.",
+    "start_failed": "{{ name }} did not start",
+    "start_failed_detail": "Its start command failed or ran too long; Mimux's service log has its output.",
+    "stopped": "{{ name }} is not running",
+    "stopped_detail": "Mimux has no start command for it, or started it less than a minute ago.",
+    "unreachable": "Mimux cannot reach {{ name }}",
+    "unreachable_detail": "Its socket refused Mimux, perhaps through its permissions or another user's program.",
+    "not_configured": "This computer has no app called {{ name }}",
+    "not_configured_detail": "Its configuration may have changed since this link was made.",
+    "project_unavailable": "This project is paused or no longer exists.",
+    "project_path_unusable": "This project's folder cannot scope an app.",
+    "request_failed": "Mimux could not open {{ name }}",
+    "mount_unexpected": "Mimux's log has the details."
+  },
   "connections": {
+    "remote_hosts": "Remote SSH hosts",
+    "remote_hosts_hint": "Hosts configured on this computer. Offline hosts return automatically when available.",
+    "host_available": "Available",
+    "host_checking": "Checking availability",
+    "host_offline": "Offline",
+    "host_never_seen": "No successful connection yet",
+    "host_last_seen": "Last seen: {{ time }}",
+    "host_retry": "Retry",
+    "host_agents_unavailable": "Agents unavailable",
+    "host_diagnostics": "Diagnostics",
     "title": "Connections",
     "connect_phone": "Connect phone",
     "settings_hint": "Pair over Wi-Fi or optional Tailscale HTTPS",
@@ -1321,7 +1374,7 @@
     "tabs_title": "Project tabs",
     "tabs_body": "Each open project has a tab. Swipe the terminal sideways or tap another tab to switch projects, tap the active tab to cycle its sessions, and tap Home to go back.",
     "drawer_title": "Project drawer",
-    "drawer_body": "Tap or pull down this handle to switch between Terminal, Files, and Project, or between up to three sessions of this project.",
+    "drawer_body": "Tap or pull down this handle to switch between Terminal and Files, or between up to three sessions of this project.",
     "terminal_title": "Terminal",
     "terminal_body": "Tap to type and drag up or down to scroll. Touch and hold, then drag, to select text you can copy.",
     "keybar_title": "Keybar",
@@ -1329,7 +1382,7 @@
     "palette_title": "Command palette",
     "palette_body": "The command palette button opens a radial menu of saved actions and commands. It is a floating control, like the D-pad and scroll joystick you can add to a layout.",
     "customize_title": "Make it yours",
-    "customize_body": "Open the drawer and choose Project to pick this project's terminal layout, then edit its keybar, command palette menu, and floating controls."
+    "customize_body": "Tap the gear to open this project's settings and pick its terminal layout, then edit its keybar, command palette menu, and floating controls."
   },
   "files_tour": {
     "path_title": "Where you are",
@@ -1385,13 +1438,17 @@
     "claim_title": "Move it into a project",
     "claim_body": "A project claims the session named by its multiplexer session name. Give a project this session's name, and the session opens in that project instead."
   },
-  "agents_tour": {
+  "details_tour": {
+    "projects_title": "Projects, most urgent first",
+    "projects_body": "Each project holds its agents and its apps' items, such as rounds waiting for your picks. The project that needs you most opens first; tap another to open it instead. Other holds what belongs to no project.",
     "needs_owner_title": "Agents that need you",
-    "needs_owner_body": "Claude Code agents waiting on a permission or question, or whose turn failed, come first, longest waiting first. Working agents follow, then done ones.",
+    "needs_owner_body": "Agents waiting on a permission or question, or whose turn failed, come first in their project, longest waiting first. Working agents follow, then done ones.",
     "answer_title": "Answer without the terminal",
-    "answer_body": "Tap an agent that needs you to show its request. Allow once, Deny, a single-choice option, and Retry turn answer it; anything else opens its session.",
-    "open_title": "Open its session",
-    "open_body": "Tap a working or done agent to open its session. Tap a linked task to read its status and description."
+    "answer_body": "An agent that needs you shows its request in place. Allow once, Deny, a single-choice option, and Retry turn answer it; tap anywhere else on its row to open its session.",
+    "open_title": "Open where it lives",
+    "open_body": "Tap any agent's row to open its session, and an app's item to open it in its project's tab for that app. Items outside your projects open on the app's own screen.",
+    "apps_title": "Each app's full list",
+    "apps_body": "An app's mark here opens everything it lists on its own screen; the yellow count says how many of its items need you."
   },
   "manage_profile_tour": {
     "layout_title": "Terminal layout",

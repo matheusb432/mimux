@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_client::{
-    MimuxClient, local_server, request,
+    MimuxClient, host_request, local_server, request,
     streaming::{ClientStream, StreamConnection},
 };
 use mimux_models::{
@@ -26,8 +26,6 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 const RECONNECT_DELAY_MIN: Duration = Duration::from_millis(500);
 const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(5);
-/// Bounds an answer, whose keys the server types one at a time.
-const ANSWER_DURATION_MAX: Duration = Duration::from_secs(30);
 const ANSWER_QUEUE_LENGTH_MAX: usize = 4;
 /// Bounds listing the projects, which holds up the link's other streams while it waits.
 const PROJECTS_LIST_DURATION_MAX: Duration = Duration::from_secs(5);
@@ -275,6 +273,10 @@ async fn follow_streams(
     let mut agents: ClientStream = connection
         .open(pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
             local_only: false,
+            changes: true,
+            summary: false,
+            sync: None,
+            threads: false,
         }))
         .await?;
     let mut usage: ClientStream = connection
@@ -296,19 +298,22 @@ async fn follow_streams(
         state.usage = Some(first_usage);
         state.port = Some(*port);
     });
-    // The first change names every catalog, so the projects are listed once the stream opens.
+    // Claiming no revisions has the first change name every catalog, so the projects are listed
+    // once the stream opens.
     let mut catalog_changes: ClientStream = connection
         .open(pb::stream_open::Request::CatalogChanges(
-            pb::WatchCatalogChangesRequest {},
+            pb::WatchCatalogChangesRequest::default(),
         ))
         .await?;
     let mut projects_retry_at: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
             message = agents.message::<pb::WatchAgentsResponse>() => {
-                let snapshot = AgentsSnapshot::try_from(
-                    message?.context("the server stopped streaming agents")?,
-                )?;
+                let response = message?.context("the server stopped streaming agents")?;
+                let snapshot = {
+                    let state = state.lock().unwrap_or_else(PoisonError::into_inner);
+                    mimux_wire::agents::follow_agents(Some(&state.agents), response)?
+                };
                 update(state, |state| state.agents = snapshot);
             }
             message = usage.message::<pb::WatchUsageResponse>() => {
@@ -369,12 +374,12 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
+/// Answers within the request's deadline, which leaves another host's answer longer.
 async fn answer(client: &MimuxClient, answer: &AgentAnswerRequest) -> Result<(), String> {
-    let mut agents = client.agents();
-    let sent = agents.answer_agent(request(pb::AnswerAgentRequest::from(answer)));
-    match tokio::time::timeout(ANSWER_DURATION_MAX, sent).await {
-        Ok(Ok(_)) => Ok(()),
-        Ok(Err(status)) => Err(status.message().to_owned()),
-        Err(_) => Err("the server did not take the answer in time".to_owned()),
-    }
+    client
+        .agents()
+        .answer_agent(host_request(pb::AnswerAgentRequest::from(answer)))
+        .await
+        .map(drop)
+        .map_err(|status| status.message().to_owned())
 }

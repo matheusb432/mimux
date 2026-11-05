@@ -33,6 +33,7 @@ fn state() -> AppearanceState {
             opacity_percent: 100,
             shader_names: vec!["comet.glsl".to_owned()],
             animate: true,
+            shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
         },
         preview: AppearancePreview::Saved,
         tab_title_mode: TerminalTabTitleMode::Name,
@@ -417,12 +418,19 @@ fn the_keyboard_walks_the_rows_and_the_stack_and_esc_collapses_before_closing() 
     panel.command(AppearanceCommand::Reset);
     assert_eq!(stack(&panel), Vec::<String>::new());
     assert_eq!(panel.view().keyboard_row, Some(AppearanceRow::AddShader));
-    for _ in 0..5 {
+    for _ in 0..6 {
         panel.command(AppearanceCommand::Down);
     }
     assert_eq!(panel.view().keyboard_row, Some(AppearanceRow::TabTitle));
     panel.command(AppearanceCommand::Right);
     assert_eq!(panel.view().tab_title, TerminalTabTitleMode::Terminal);
+
+    panel.command(AppearanceCommand::Up);
+    assert_eq!(panel.view().keyboard_row, Some(AppearanceRow::ShaderFps));
+    panel.command(AppearanceCommand::Right);
+    assert_eq!(panel.view().shader_fps.value, ShaderFrameRate::CHOICES[2]);
+    panel.command(AppearanceCommand::Reset);
+    assert_eq!(panel.view().shader_fps.value, ShaderFrameRate::default());
 
     panel.command(AppearanceCommand::Up);
     panel.command(AppearanceCommand::Up);

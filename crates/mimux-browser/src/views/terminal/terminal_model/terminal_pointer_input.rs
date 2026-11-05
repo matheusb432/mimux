@@ -137,10 +137,11 @@ pub fn grid_center(cols: u16, rows: u16) -> (u16, u16) {
     ((cols / 2).max(1), (rows / 2).max(1))
 }
 
-/// Encodes one wheel report targeting the grid center.
+/// Encodes one wheel report per tick targeting the grid center, so a gesture step is one write.
 pub fn wheel_report_bytes(ticks: WheelTicks, cols: u16, rows: u16) -> Vec<u8> {
     let (col, row) = grid_center(cols, rows);
-    sgr_mouse(ticks.button(), col, row, true)
+    let report_count = usize::try_from(ticks.magnitude()).unwrap_or(1);
+    sgr_mouse(ticks.button(), col, row, true).repeat(report_count)
 }
 
 #[cfg(test)]
@@ -250,6 +251,14 @@ mod tests {
         assert_eq!(
             wheel_report_bytes(WheelTicks(1), 120, 30),
             sgr_mouse(MouseButton::WheelDown, 60, 15, true)
+        );
+    }
+
+    #[test]
+    fn wheel_report_bytes_repeat_one_report_per_tick() {
+        assert_eq!(
+            wheel_report_bytes(WheelTicks(-3), 120, 30),
+            sgr_mouse(MouseButton::WheelUp, 60, 15, true).repeat(3)
         );
     }
 }

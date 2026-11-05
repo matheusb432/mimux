@@ -68,7 +68,7 @@ impl TabRailActionTone {
 
 /// Renders a compact, horizontally scrollable tab rail.
 ///
-/// The leading action stays outside the scrolling track.
+/// The leading and trailing actions stay outside the scrolling track.
 /// Other presentations keep `start_el` in the scrolling track.
 #[component]
 pub fn TabRail(
@@ -77,6 +77,9 @@ pub fn TabRail(
     #[prop(optional)] presentation: TabRailPresentation,
     #[prop(optional)] drawer: Option<drawer::TabRailDrawer>,
     #[prop(optional)] leading: Option<ViewFn>,
+    /// Sits at the end of the rail, in the space that balances `leading` in a centered rail.
+    #[prop(optional)]
+    trailing: Option<ViewFn>,
     /// Receives the index of the centered available tab when the user releases a preview drag.
     #[prop(optional)]
     on_centered_change: Option<Callback<usize>>,
@@ -100,6 +103,8 @@ pub fn TabRail(
         .then(|| view! { <div class="ui-tab-rail-start">{start_el.run()}</div> });
     let leading =
         leading.map(|leading| view! { <div class="ui-tab-rail-leading">{leading.run()}</div> });
+    let trailing =
+        trailing.map(|trailing| view! { <div class="ui-tab-rail-trailing">{trailing.run()}</div> });
     let scrolling_content = view! {
         <div
             node_ref=scrolling
@@ -134,6 +139,7 @@ pub fn TabRail(
             >
                 {leading}
                 {scrolling_content}
+                {trailing}
                 {drawer}
             </div>
         }
@@ -149,6 +155,7 @@ pub fn TabRail(
             >
                 {leading}
                 {scrolling_content}
+                {trailing}
                 {drawer}
             </nav>
         }
@@ -252,6 +259,10 @@ pub fn TabRailAction(
     #[prop(optional)] tone: TabRailActionTone,
     #[prop(optional, into)] test_id: Option<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
+    /// Makes the action a toggle that shows whether its destination is open.
+    #[prop(optional, into)]
+    pressed: Option<Signal<bool>>,
+    #[prop(optional)] tour_anchor: Option<GuidedTourAnchor>,
 ) -> impl IntoView {
     let class = format!(
         "{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-action {}",
@@ -262,6 +273,8 @@ pub fn TabRailAction(
         <button
             type="button"
             data-testid=test_id
+            data-tour=tour_anchor.map(GuidedTourAnchor::value)
+            aria-pressed=move || pressed.map(|pressed| pressed.get().to_string())
             aria-label=aria_label
             prop:disabled=move || disabled.get()
             class=class

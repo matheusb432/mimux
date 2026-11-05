@@ -17,10 +17,12 @@ use crate::shared::ui::status_state::StatusState;
 const LAUNCH_STATUS_DELAY_MS: u32 = 400;
 
 /// What the launch check showed about the chosen computer.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LaunchReachability {
     /// No paired computer answered, so the app starts disconnected on its first computer.
     pub(super) unanswered: bool,
+    /// The chosen computer's answer, which the authentication gate uses as its first check.
+    pub(super) authentication: Option<mimux_wire::pb::GetConnectionAuthenticationResponse>,
 }
 
 /// Renders `shell` with the computer the app calls, checking the paired computers first when
@@ -47,6 +49,7 @@ pub(crate) fn ComputerLaunchGate(
             .await;
         let reachability = LaunchReachability {
             unanswered: !computer.answered,
+            authentication: computer.authentication,
         };
         chosen.try_set(Some((
             selection.use_computer(&computer.origin),

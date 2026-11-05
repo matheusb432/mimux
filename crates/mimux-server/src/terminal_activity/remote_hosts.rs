@@ -1,78 +1,43 @@
-//! Scans the configured hosts whose sessions clients subscribe to, each in its own task, so a slow
-//! or failing host delays neither this machine's activity nor another host's.
+//! Follows the scans of the configured hosts whose sessions clients subscribe to. The host
+//! monitor runs each host's scan in its own task, so a slow or failing host delays neither this
+//! machine's activity nor another host's, and the same scan lists the host's sessions.
 
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
 };
 
 use mimux_application::{
-    ports::terminal_activity_client::TerminalActivityClient,
-    terminal::inspect_terminal_activity::{self, InspectTerminalActivity},
+    ports::terminal_activity_client::{HostActivityClient, TerminalActivityClient},
+    terminal::inspect_terminal_activity,
 };
 use mimux_models::{
-    RemoteHost, RemoteHostListing, RemoteHostSessions,
-    terminal_activity::{TerminalActivitySession, TerminalSessionScan, TerminalTitle},
+    HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions,
+    terminal_activity::{
+        TerminalActivitySession, TerminalActivitySubscriptions, TerminalSessionScan, TerminalTitle,
+    },
 };
-use tokio::{
-    sync::{Notify, watch},
-    task::{JoinHandle, JoinSet},
-};
-use tokio_util::sync::CancellationToken;
+use tokio::{sync::Notify, task::JoinHandle};
 
-/// Spaces a host's periodic scans, each an `ssh` connection unless the user's SSH configuration
-/// shares one.
-const SCAN_INTERVAL: Duration = Duration::from_secs(5);
-const SCAN_DELAY_MAX: Duration = Duration::from_mins(1);
-/// Spaces the rescans that observed title changes request, since a program may animate its title.
-const TITLE_SCAN_SPACING_MIN: Duration = Duration::from_secs(1);
+use super::host_feed::{HostFeed, RemoteSessionClient};
+use crate::remote_hosts::{HostPanes, HostScanFollower, RemoteHosts};
 
-/// The configured hosts' listings, which tell which hosts run, and the client reaching each.
+/// The configured hosts, whose monitor scans and lists them, and the client reaching each.
 pub(crate) struct RemoteActivitySources<F> {
-    pub(crate) listings: watch::Receiver<Vec<RemoteHostSessions>>,
+    pub(crate) hosts: RemoteHosts,
     pub(crate) clients: F,
 }
 
-/// Doubles a wait after each failed attempt, up to a cap, and returns to its initial wait after a
-/// success.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct RetryDelay {
-    initial: Duration,
-    max: Duration,
-    next: Duration,
-}
-
-impl RetryDelay {
-    pub(super) const fn new(initial: Duration, max: Duration) -> Self {
-        Self {
-            initial,
-            max,
-            next: initial,
-        }
-    }
-
-    /// How long to wait after an attempt.
-    pub(super) fn after(&mut self, succeeded: bool) -> Duration {
-        if succeeded {
-            self.next = self.initial;
-            return self.initial;
-        }
-        let delay = self.next;
-        self.next = self.next.saturating_mul(2).min(self.max);
-        delay
-    }
-}
-
-/// One host's scanning task and the client its sessions' observers use.
+/// One followed host's scans, its activity stream, and the client its sessions' observers use.
 pub(super) struct RemoteHostScanner<R> {
-    pub(super) client: Arc<R>,
+    pub(super) client: Arc<RemoteSessionClient<R>>,
+    feed: HostFeed,
     /// Observers report title updates here, so the host is rescanned soon after.
     pub(super) title_updates: Arc<Notify>,
-    cancellation: CancellationToken,
-    task: JoinHandle<()>,
-    scans: watch::Receiver<Option<TerminalSessionScan>>,
-    /// The host's latest successful scan.
+    follower: HostScanFollower,
+    /// Wakes the monitor for each of the host's scans.
+    forwarding: JoinHandle<()>,
+    /// The host's latest successful scan while its listing runs.
     latest: Option<TerminalSessionScan>,
 }
 
@@ -82,25 +47,27 @@ impl<R> RemoteHostScanner<R> {
     }
 }
 
-/// Scans each subscribed host that its latest listing shows running.
+/// Follows each subscribed host, and the scans of those whose latest listing runs.
 pub(super) struct RemoteActivity<F, R> {
     clients: F,
-    listings: watch::Receiver<Vec<RemoteHostSessions>>,
+    hosts: RemoteHosts,
+    listings: tokio::sync::watch::Receiver<Vec<RemoteHostSessions>>,
     listings_open: bool,
     scanners: HashMap<RemoteHost, RemoteHostScanner<R>>,
-    /// Scanning tasks report each successful scan here.
+    /// Each followed host's new scans are reported here.
     pub(super) scanned: Arc<Notify>,
 }
 
 impl<F, R> RemoteActivity<F, R>
 where
     F: Fn(RemoteHost) -> R,
-    R: TerminalActivityClient,
+    R: TerminalActivityClient + HostActivityClient,
 {
     pub(super) fn new(sources: RemoteActivitySources<F>) -> Self {
         Self {
             clients: sources.clients,
-            listings: sources.listings,
+            listings: sources.hosts.subscribe(),
+            hosts: sources.hosts,
             listings_open: true,
             scanners: HashMap::new(),
             scanned: Arc::new(Notify::new()),
@@ -129,35 +96,78 @@ where
             .is_some_and(|scan| scan.foregrounds(session.name()).is_some())
     }
 
+    /// The title the host's stream reports for the session, or else its latest scan's.
     pub(super) fn title(&self, session: &TerminalActivitySession) -> Option<TerminalTitle> {
-        let scan = self.scanners.get(session.host()?)?.latest()?;
-        scan.title(session.name()).cloned()
+        let scanner = self.scanners.get(session.host()?)?;
+        if let Some(activity) = scanner.feed.activity(session) {
+            return activity.title;
+        }
+        scanner.latest()?.title(session.name()).cloned()
     }
 
-    /// Scans exactly the subscribed hosts whose latest listing runs, and takes each scanner's
-    /// latest scan.
+    /// Has each host's stream follow its `desired` sessions, and one session a subscriber shows
+    /// there among `viewed`.
+    pub(super) fn follow_sessions<'a>(
+        &self,
+        desired: &HashSet<TerminalActivitySession>,
+        viewed: impl IntoIterator<Item = &'a TerminalActivitySession>,
+    ) {
+        let viewed: Vec<_> = viewed.into_iter().collect();
+        let name = |session: &HostSession| session.name().as_ref().to_owned();
+        for (host, scanner) in &self.scanners {
+            let on_host = |session: &&TerminalActivitySession| session.host() == Some(host);
+            let mut sessions: Vec<HostSession> = desired
+                .iter()
+                .filter(on_host)
+                .map(|session| session.on_its_host().as_host_session().clone())
+                .collect();
+            sessions.sort_by_key(name);
+            let shown = viewed
+                .iter()
+                .copied()
+                .filter(on_host)
+                .map(|session| session.on_its_host().as_host_session().clone())
+                .min_by_key(name);
+            scanner
+                .feed
+                .subscribe(TerminalActivitySubscriptions::from_sessions(
+                    &sessions,
+                    shown.as_ref(),
+                ));
+        }
+    }
+
+    /// Follows exactly the subscribed hosts, which keeps them scanned, and takes the latest scan
+    /// of each whose latest listing runs.
     pub(super) async fn sync_scanners<'a>(
         &mut self,
         subscribed: impl IntoIterator<Item = &'a RemoteHost>,
     ) {
-        let wanted = hosts_to_scan(&self.listings.borrow_and_update(), subscribed);
+        let subscribed: HashSet<&RemoteHost> = subscribed.into_iter().collect();
         let stopped: Vec<_> = self
             .scanners
             .keys()
-            .filter(|host| !wanted.contains(*host))
+            .filter(|host| !subscribed.contains(host))
             .cloned()
             .collect();
         stop_scanners(stopped.iter().filter_map(|host| self.scanners.remove(host))).await;
-        for host in wanted {
-            self.scanners
-                .entry(host)
-                .or_insert_with_key(|host| start_scanner(&self.clients, host, &self.scanned));
+        for host in &subscribed {
+            if self.scanners.contains_key(*host) {
+                continue;
+            }
+            if let Some(scanner) = start_scanner(&self.clients, &self.hosts, host, &self.scanned) {
+                self.scanners.insert((*host).clone(), scanner);
+            }
         }
-        for scanner in self.scanners.values_mut() {
-            if scanner.scans.has_changed().unwrap_or(false) {
-                scanner
-                    .latest
-                    .clone_from(&scanner.scans.borrow_and_update());
+        let running = hosts_to_scan(&self.listings.borrow_and_update(), subscribed);
+        for (host, scanner) in &mut self.scanners {
+            if !running.contains(host) {
+                scanner.latest = None;
+                continue;
+            }
+            if scanner.latest.is_none() || scanner.follower.panes.has_changed().unwrap_or(false) {
+                let panes = scanner.follower.panes.borrow_and_update().clone();
+                scanner.latest = panes.and_then(|panes| activity_scan(host, &panes));
             }
         }
     }
@@ -165,6 +175,13 @@ where
     pub(super) async fn stop(&mut self) {
         stop_scanners(self.scanners.drain().map(|(_, scanner)| scanner)).await;
     }
+}
+
+/// The activity of `host`'s panes; none when a session name exceeds the activity protocol's limit.
+fn activity_scan(host: &RemoteHost, panes: &HostPanes) -> Option<TerminalSessionScan> {
+    inspect_terminal_activity::scan_from_panes(panes.to_vec())
+        .inspect_err(|error| tracing::debug!(%host, %error, "remote panes have no activity scan"))
+        .ok()
 }
 
 /// The hosts with subscribed sessions whose latest listing succeeded; a host that stopped
@@ -184,85 +201,39 @@ fn hosts_to_scan<'a>(
         .collect()
 }
 
-fn start_scanner<R: TerminalActivityClient>(
+/// Follows `host`'s scans and activity stream, or `None` for a host that is not configured.
+fn start_scanner<R: TerminalActivityClient + HostActivityClient>(
     clients: &impl Fn(RemoteHost) -> R,
+    hosts: &RemoteHosts,
     host: &RemoteHost,
     scanned: &Arc<Notify>,
-) -> RemoteHostScanner<R> {
+) -> Option<RemoteHostScanner<R>> {
+    let follower = hosts.follow_scans(host)?;
+    let mut panes = follower.panes.clone();
+    let scanned = Arc::clone(scanned);
+    let forwarding = tokio::spawn(async move {
+        while panes.changed().await.is_ok() {
+            scanned.notify_one();
+        }
+    });
     let client = Arc::new(clients(host.clone()));
-    let cancellation = CancellationToken::new();
-    let title_updates = Arc::new(Notify::new());
-    let (scans_sender, scans) = watch::channel(None);
-    let task = tokio::spawn(scan_host(
-        client.clone(),
-        host.clone(),
-        scans_sender,
-        scanned.clone(),
-        title_updates.clone(),
-        cancellation.clone(),
-    ));
-    RemoteHostScanner {
-        client,
-        title_updates,
-        cancellation,
-        task,
-        scans,
+    let feed = HostFeed::start(Arc::clone(&client), host.clone());
+    Some(RemoteHostScanner {
+        client: Arc::new(feed.session_client(client)),
+        feed,
+        title_updates: Arc::clone(&follower.rescans),
+        follower,
+        forwarding,
         latest: None,
-    }
-}
-
-/// Publishes each successful scan of `host` until cancelled, backing off while scans fail.
-async fn scan_host(
-    client: Arc<impl TerminalActivityClient>,
-    host: RemoteHost,
-    scans: watch::Sender<Option<TerminalSessionScan>>,
-    scanned: Arc<Notify>,
-    title_updates: Arc<Notify>,
-    cancelled: CancellationToken,
-) {
-    let mut delays = RetryDelay::new(SCAN_INTERVAL, SCAN_DELAY_MAX);
-    let mut failing = false;
-    loop {
-        let result = tokio::select! {
-            () = cancelled.cancelled() => return,
-            result = inspect_terminal_activity::execute(InspectTerminalActivity, &*client) => result,
-        };
-        match result {
-            Ok(scan) => {
-                failing = false;
-                scans.send_replace(Some(scan));
-                scanned.notify_one();
-            }
-            Err(error) => {
-                if !failing {
-                    tracing::warn!(%host, %error, "remote terminal activity inspection failed");
-                }
-                failing = true;
-            }
-        }
-        let delay = delays.after(!failing);
-        tokio::select! {
-            () = cancelled.cancelled() => return,
-            () = tokio::time::sleep(delay) => {}
-            () = title_updates.notified(), if !failing => {
-                tokio::select! {
-                    () = cancelled.cancelled() => return,
-                    () = tokio::time::sleep(TITLE_SCAN_SPACING_MIN) => {}
-                }
-            }
-        }
-    }
+    })
 }
 
 async fn stop_scanners<R>(scanners: impl Iterator<Item = RemoteHostScanner<R>>) {
-    let mut stopping = JoinSet::new();
     for scanner in scanners {
-        scanner.cancellation.cancel();
-        stopping.spawn(async move {
-            let _ = scanner.task.await;
-        });
+        scanner.forwarding.abort();
+        let _ = scanner.forwarding.await;
+        scanner.feed.stop().await;
     }
-    while stopping.join_next().await.is_some() {}
 }
 
 #[cfg(test)]
@@ -280,6 +251,7 @@ mod tests {
         let listing = |name: &str, listing| RemoteHostSessions {
             host: host(name),
             listing,
+            connection: mimux_models::RemoteHostConnection::default(),
         };
         let listings = [
             listing(
@@ -306,16 +278,5 @@ mod tests {
             hosts_to_scan(&listings, &subscribed),
             HashSet::from([host("notebook")])
         );
-    }
-
-    #[test]
-    fn retries_back_off_until_a_success_and_stop_growing_at_their_cap() {
-        let seconds = Duration::from_secs;
-        let mut delays = RetryDelay::new(seconds(2), seconds(10));
-        let waits: Vec<_> = [false, false, false, false, true, false, true, true]
-            .into_iter()
-            .map(|succeeded| delays.after(succeeded).as_secs())
-            .collect();
-        assert_eq!(waits, [2, 4, 8, 10, 2, 2, 2, 2]);
     }
 }

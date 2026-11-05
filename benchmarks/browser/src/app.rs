@@ -2,7 +2,7 @@
 
 use std::{
     net::{TcpListener, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -43,6 +43,8 @@ pub struct ServerOptions {
     pub multiplexer: Option<MultiplexerFixture>,
     /// Seeds a profile over gRPC once the server is listening.
     pub profile: Option<ProfileSeed>,
+    /// The `config.toml` the server reads through `MIMUX_CONFIG`, such as its `[[apps]]`.
+    pub config: Option<String>,
 }
 
 impl ServerOptions {
@@ -310,6 +312,12 @@ impl ServerProcess {
         Ok(())
     }
 
+    /// The server's isolated data home.
+    #[must_use]
+    pub fn data_home(&self) -> &Path {
+        self.data_home.path()
+    }
+
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
@@ -362,7 +370,9 @@ pub fn built_app_missing_reason() -> Option<String> {
     if server_exe().is_none() {
         return Some("mimux-server executable is missing; run `just build --release` or correct MIMUX_SERVER_EXE".into());
     }
-    if !dist_dir().join("index.html").exists() {
+    // A client build leaves only its encodings; `trunk serve` leaves the shell uncompressed.
+    let dist = dist_dir();
+    if !dist.join("index.html").exists() && !dist.join("index.html.zst").exists() {
         return Some(
             "crates/mimux-server/browser-dist not built (run `just build --release`)".into(),
         );
@@ -422,6 +432,15 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
         .env("XDG_CONFIG_HOME", autostart.config_home())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+
+    // The server refuses to start without this machine's name; `options.config` holds tables.
+    let config = format!(
+        "[remote]\nname = \"benchmark-host\"\n\n{}",
+        options.config.as_deref().unwrap_or_default()
+    );
+    let config_path = data_home.path().join("config.toml");
+    std::fs::write(&config_path, config).context("writing the server's config.toml")?;
+    command.env("MIMUX_CONFIG", config_path);
 
     if let Some(path) = &options.log_path {
         let log = std::fs::File::create(path).context("creating the server log")?;

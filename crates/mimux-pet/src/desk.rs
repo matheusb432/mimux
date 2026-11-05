@@ -167,6 +167,7 @@ pub fn desk(size: FrameSize, look: Look, mut notify_ready: bool) -> anyhow::Resu
         if is_hidden {
             interaction.cancel_drag(&mut desk_window, &mut stage)?;
         }
+        usage_widget.follow_saved_accounts();
 
         if resize_canvases(desk_window.size_base(), &mut canvas, &mut last_presented) {
             next_frame = Instant::now();
@@ -376,14 +377,28 @@ impl Sessions {
     }
 
     /// Opens `session` in mimux-gui for the server Clawd follows, the window it opens answering
-    /// the user input at `time_ms`.
-    fn open_in_gui(&mut self, window: &DeskWindow, session: &HostSession, time_ms: Option<u32>) {
-        match self.port {
-            Some(port) => self.gui_launches.open(session, port, time_ms, window),
-            None => eprintln!(
+    /// the user input at `time_ms`, and reports whether the launch began.
+    fn open_in_gui(
+        &mut self,
+        window: &DeskWindow,
+        session: &HostSession,
+        time_ms: Option<u32>,
+    ) -> bool {
+        let Some(port) = self.port else {
+            eprintln!(
                 "not opening session {} in mimux-gui: Clawd has not reached Mimux's server",
                 session.key()
-            ),
+            );
+            return false;
+        };
+        self.gui_launches.open(session, port, time_ms, window)
+    }
+
+    /// Opens the only done session in mimux-gui as `open_in_gui` does; once the launch begins, the
+    /// user has looked, so it acknowledges the done sessions.
+    fn open_done_in_gui(&mut self, window: &DeskWindow, session: &HostSession, time_ms: u32) {
+        if self.open_in_gui(window, session, Some(time_ms)) {
+            self.crowd.acknowledge_done();
         }
     }
 
@@ -699,7 +714,9 @@ impl Interaction {
                 usage_widget.set_five_hour_shown(is_shown);
             }
             MenuAction::SetUsageScale(scale) => usage_widget.set_scale(scale),
-            MenuAction::SetUsageAccounts(accounts) => usage_widget.set_accounts_shown(accounts),
+            MenuAction::SetUsageAccountVisibility(name, visibility) => {
+                usage_widget.set_account_visibility(name, visibility);
+            }
             MenuAction::SetPetVisible(true) => control = PetControl::Show,
             MenuAction::SetPetVisible(false) => control = PetControl::Hide,
             MenuAction::ResetPetPosition => {
@@ -769,13 +786,16 @@ impl Interaction {
         if matches!(release, GrabRelease::Clicked) {
             let outcome = click::click_outcome(
                 &sessions.waiting,
-                sessions.crowd.done_session_count(),
+                &click::done_sessions(&sessions.crowd.done_session_ids(), sessions.reports()),
                 sessions.cache_alert(SystemTime::now()),
             );
             match outcome {
                 ClickOutcome::OpenSession(session) => {
                     self.hover.dismiss();
                     sessions.open_in_gui(window, &session, Some(time_ms));
+                }
+                ClickOutcome::OpenDoneSession(session) => {
+                    sessions.open_done_in_gui(window, &session, time_ms);
                 }
                 ClickOutcome::ShowCard => self.hover.show_now(),
                 ClickOutcome::OpenDashboard => {

@@ -1,13 +1,17 @@
 use mimux_models::{
-    RemoteHost, SessionName,
+    RemoteHost, RemoteHostConnection, SessionName,
     agents::{
-        AgentActivity, AgentActivityRevision, AgentAnswer, AgentCacheTtl, AgentContextTokens,
-        AgentContextUse, AgentConversationId, AgentEvent, AgentFailure, AgentFreeAnswer,
-        AgentHarness, AgentPending, AgentPromptCache, AgentQuestion, AgentQuestionAnswer,
-        AgentQuestionAnswers, AgentQuestions, AgentReport, AgentStatus, AgentStatusLine,
-        AgentStatuses, AgentStep, AgentSubagentId, AgentSubagentIds, AgentTask, AgentTaskId,
-        AgentTaskIds, AgentTaskSummary, AgentText, AgentTime, AgentToolName, AgentToolUseId,
-        AgentTurnEnding, AgentsSnapshot, ClaudeHome, RemoteHostAgents, RemoteHostAgentsObservation,
+        AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentAnswer, AgentCacheTtl,
+        AgentContextTokens, AgentContextUse, AgentConversationId, AgentEvent, AgentFailure,
+        AgentFreeAnswer, AgentHarness, AgentPending, AgentPromptCache, AgentQuestion,
+        AgentQuestionAnswer, AgentQuestionAnswers, AgentQuestions, AgentReport,
+        AgentSessionEndReason, AgentSessionStartSource, AgentStatus, AgentStatusLine,
+        AgentStatuses, AgentStatusesChanges, AgentStep, AgentSubagentId, AgentSubagentIds,
+        AgentSummary, AgentSummaryState, AgentTask, AgentTaskId, AgentTaskIds, AgentTaskSummary,
+        AgentText, AgentThreadKey, AgentTime, AgentToolName, AgentToolUseId, AgentTurnEnding,
+        AgentWorkingDirectory, AgentsSnapshot, AgentsSnapshotChanges, AgentsSummary, ClaudeHome,
+        RemoteHostAgents, RemoteHostAgentsChange, RemoteHostAgentsObservation,
+        RemoteHostAgentsObservationChange,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -26,7 +30,7 @@ pub struct AgentReportRequest {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentAnswerRequest {
     pub host: Option<RemoteHost>,
-    pub conversation: AgentConversationId,
+    pub thread: AgentThreadKey,
     pub revision: AgentActivityRevision,
     pub answer: AgentAnswer,
 }
@@ -35,7 +39,7 @@ fn text(value: String, field: &'static str) -> Result<AgentText, DecodeModelErro
     AgentText::try_new(value).map_err(|_| DecodeModelError::InvalidField(field))
 }
 
-fn optional_text(
+pub(super) fn optional_text(
     value: Option<String>,
     field: &'static str,
 ) -> Result<Option<AgentText>, DecodeModelError> {
@@ -49,20 +53,37 @@ fn tool_use(value: Option<String>) -> Result<Option<AgentToolUseId>, DecodeModel
         .map_err(|_| DecodeModelError::InvalidField("tool_use_id"))
 }
 
-fn conversation(value: String) -> Result<AgentConversationId, DecodeModelError> {
+pub(super) fn conversation(value: String) -> Result<AgentConversationId, DecodeModelError> {
     AgentConversationId::try_new(value)
         .map_err(|_| DecodeModelError::InvalidField("conversation_id"))
 }
 
-fn context(percent: u32) -> Result<AgentContextUse, DecodeModelError> {
+pub(super) fn context(percent: u32) -> Result<AgentContextUse, DecodeModelError> {
     u8::try_from(percent)
         .ok()
         .and_then(|percent| AgentContextUse::try_new(percent).ok())
         .ok_or(DecodeModelError::InvalidField("context_used_percent"))
 }
 
-fn subagent(value: String, field: &'static str) -> Result<AgentSubagentId, DecodeModelError> {
+pub(super) fn subagent(
+    value: String,
+    field: &'static str,
+) -> Result<AgentSubagentId, DecodeModelError> {
     AgentSubagentId::try_new(value).map_err(|_| DecodeModelError::InvalidField(field))
+}
+
+/// The subagent a tool call names. Earlier versions mark a subagent's call without naming it,
+/// which this version refuses rather than read as the main thread's.
+fn calling_subagent(
+    by_subagent: bool,
+    id: Option<String>,
+    field: &'static str,
+) -> Result<Option<AgentSubagentId>, DecodeModelError> {
+    match id {
+        Some(id) => subagent(id, field).map(Some),
+        None if by_subagent => Err(DecodeModelError::MissingField(field)),
+        None => Ok(None),
+    }
 }
 
 /// A harness this version does not know, and earlier versions' unspecified one, read as Claude
@@ -82,7 +103,7 @@ pub(super) fn encode_harness(harness: AgentHarness) -> i32 {
     .into()
 }
 
-fn claude_home(
+pub(super) fn claude_home(
     value: Option<String>,
     field: &'static str,
 ) -> Result<Option<ClaudeHome>, DecodeModelError> {
@@ -249,22 +270,45 @@ fn decode_failure(failure: pb::AgentFailure) -> Result<AgentFailure, DecodeModel
     })
 }
 
+impl From<pb::AgentSessionStarted> for AgentSessionStartSource {
+    fn from(started: pb::AgentSessionStarted) -> Self {
+        if started.after_clear {
+            Self::Clear
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl From<pb::AgentSessionEnded> for AgentSessionEndReason {
+    fn from(ended: pb::AgentSessionEnded) -> Self {
+        if ended.cleared {
+            Self::Clear
+        } else {
+            Self::Other
+        }
+    }
+}
+
 impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
     fn from(request: &AgentReportRequest) -> Self {
         use pb::report_agent_event_request::Event;
 
         let report = &request.report;
         let event = match &report.event {
-            AgentEvent::SessionStarted => Event::SessionStarted(pb::AgentSessionStarted {}),
+            AgentEvent::SessionStarted(source) => Event::SessionStarted(pb::AgentSessionStarted {
+                after_clear: *source == AgentSessionStartSource::Clear,
+            }),
             AgentEvent::PromptSubmitted => Event::PromptSubmitted(pb::AgentPromptSubmitted {}),
             AgentEvent::ToolStarted {
                 step,
                 tool_use,
-                by_subagent,
+                subagent,
             } => Event::ToolStarted(pb::AgentToolStarted {
                 step: Some(step.into()),
                 tool_use_id: tool_use.as_ref().map(|id| id.as_ref().to_owned()),
-                by_subagent: *by_subagent,
+                by_subagent: subagent.is_some(),
+                subagent_id: subagent.as_ref().map(|id| id.as_ref().to_owned()),
             }),
             AgentEvent::PermissionRequested(step) => Event::PermissionRequested(step.into()),
             AgentEvent::QuestionsAsked {
@@ -277,11 +321,12 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
             AgentEvent::ToolFinished {
                 tool_use,
                 interrupted,
-                by_subagent,
+                subagent,
             } => Event::ToolFinished(pb::AgentToolFinished {
                 tool_use_id: tool_use.as_ref().map(|id| id.as_ref().to_owned()),
                 interrupted: *interrupted,
-                by_subagent: *by_subagent,
+                by_subagent: subagent.is_some(),
+                subagent_id: subagent.as_ref().map(|id| id.as_ref().to_owned()),
             }),
             AgentEvent::AnswerStarted => Event::AnswerStarted(pb::AgentAnswerStarted {}),
             AgentEvent::AnswerFinished => Event::AnswerFinished(pb::AgentAnswerFinished {}),
@@ -300,11 +345,13 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
                 background_listed: background_subagents.is_some(),
             }),
             AgentEvent::TurnFailed(failure) => Event::TurnFailed(failure.into()),
-            AgentEvent::SessionEnded => Event::SessionEnded(pb::AgentSessionEnded {}),
+            AgentEvent::SessionEnded(reason) => Event::SessionEnded(pb::AgentSessionEnded {
+                cleared: *reason == AgentSessionEndReason::Clear,
+            }),
             AgentEvent::StatusMeasured(status_line) => Event::StatusLine(status_line.into()),
         };
         Self {
-            conversation_id: report.conversation.to_string(),
+            conversation_id: report.thread.conversation.to_string(),
             tmux_socket_path: request.tmux_socket_path.clone(),
             pane_id: report.pane.get(),
             observed_at_unix_micros: report.observed_at.unix_micros(),
@@ -315,7 +362,8 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
                 .map(ToString::to_string)
                 .collect(),
             claude_home: report.claude_home.as_ref().map(ToString::to_string),
-            harness: encode_harness(report.harness),
+            harness: encode_harness(report.thread.harness),
+            working_directory: report.working_directory.as_ref().map(ToString::to_string),
             event: Some(event),
         }
     }
@@ -331,12 +379,16 @@ impl TryFrom<pb::ReportAgentEventRequest> for AgentReportRequest {
             .event
             .ok_or(DecodeModelError::MissingField("event"))?
         {
-            Event::SessionStarted(_) => AgentEvent::SessionStarted,
+            Event::SessionStarted(started) => AgentEvent::SessionStarted(started.into()),
             Event::PromptSubmitted(_) => AgentEvent::PromptSubmitted,
             Event::ToolStarted(started) => AgentEvent::ToolStarted {
                 step: decode_step(started.step)?,
                 tool_use: tool_use(started.tool_use_id)?,
-                by_subagent: started.by_subagent,
+                subagent: calling_subagent(
+                    started.by_subagent,
+                    started.subagent_id,
+                    "tool_started.subagent_id",
+                )?,
             },
             Event::PermissionRequested(step) => {
                 AgentEvent::PermissionRequested(decode_step(Some(step))?)
@@ -348,7 +400,11 @@ impl TryFrom<pb::ReportAgentEventRequest> for AgentReportRequest {
             Event::ToolFinished(finished) => AgentEvent::ToolFinished {
                 tool_use: tool_use(finished.tool_use_id)?,
                 interrupted: finished.interrupted,
-                by_subagent: finished.by_subagent,
+                subagent: calling_subagent(
+                    finished.by_subagent,
+                    finished.subagent_id,
+                    "tool_finished.subagent_id",
+                )?,
             },
             Event::AnswerStarted(_) => AgentEvent::AnswerStarted,
             Event::AnswerFinished(_) => AgentEvent::AnswerFinished,
@@ -376,7 +432,7 @@ impl TryFrom<pb::ReportAgentEventRequest> for AgentReportRequest {
                     .transpose()?,
             },
             Event::TurnFailed(failure) => AgentEvent::TurnFailed(decode_failure(failure)?),
-            Event::SessionEnded(_) => AgentEvent::SessionEnded,
+            Event::SessionEnded(ended) => AgentEvent::SessionEnded(ended.into()),
             Event::ContextUsedPercent(percent) => AgentEvent::StatusMeasured(AgentStatusLine {
                 context: Some(context(percent)?),
                 ..AgentStatusLine::default()
@@ -396,43 +452,100 @@ impl TryFrom<pb::ReportAgentEventRequest> for AgentReportRequest {
         Ok(Self {
             tmux_socket_path: request.tmux_socket_path,
             report: AgentReport {
-                conversation: conversation(request.conversation_id)?,
+                thread: AgentThreadKey {
+                    harness: decode_harness(request.harness),
+                    conversation: conversation(request.conversation_id)?,
+                },
                 pane: TerminalPaneId::new(request.pane_id),
                 observed_at: AgentTime::from_unix_micros(request.observed_at_unix_micros),
                 tasks,
-                harness: decode_harness(request.harness),
                 claude_home: claude_home(request.claude_home, "claude_home")?,
+                working_directory: request
+                    .working_directory
+                    .map(AgentWorkingDirectory::try_new)
+                    .transpose()
+                    .map_err(|_| DecodeModelError::InvalidField("working_directory"))?,
                 event,
             },
         })
     }
 }
 
+/// An activity's message, whichever message's `activity` field carries it.
+pub(super) enum ActivityMessage {
+    Working(pb::AgentWorking),
+    Waiting(pb::AgentPending),
+    Done(pb::AgentDone),
+    Errored(pb::AgentFailure),
+}
+
+pub(super) fn encode_activity(activity: &AgentActivity) -> ActivityMessage {
+    use pb::agent_pending::Request;
+
+    match activity {
+        AgentActivity::Working => ActivityMessage::Working(pb::AgentWorking {}),
+        AgentActivity::Waiting(pending) => ActivityMessage::Waiting(pb::AgentPending {
+            request: Some(match pending {
+                AgentPending::Permission(step) => Request::Permission(step.into()),
+                AgentPending::Questions(questions) => Request::Questions(questions.into()),
+                AgentPending::Input(message) => Request::Input(message.to_string()),
+            }),
+        }),
+        AgentActivity::Done(ending) => ActivityMessage::Done(pb::AgentDone {
+            ending: match ending {
+                None => pb::AgentTurnEnding::Unspecified,
+                Some(AgentTurnEnding::Answered) => pb::AgentTurnEnding::Answered,
+                Some(AgentTurnEnding::Aborted) => pb::AgentTurnEnding::Aborted,
+            }
+            .into(),
+        }),
+        AgentActivity::Errored(failure) => ActivityMessage::Errored(failure.into()),
+    }
+}
+
+pub(super) fn decode_activity(
+    activity: ActivityMessage,
+) -> Result<AgentActivity, DecodeModelError> {
+    use pb::agent_pending::Request;
+
+    Ok(match activity {
+        ActivityMessage::Working(_) => AgentActivity::Working,
+        ActivityMessage::Waiting(pending) => AgentActivity::Waiting(
+            match pending
+                .request
+                .ok_or(DecodeModelError::MissingField("activity.waiting"))?
+            {
+                Request::Permission(step) => AgentPending::Permission(decode_step(Some(step))?),
+                Request::Questions(questions) => {
+                    AgentPending::Questions(decode_questions(Some(questions))?)
+                }
+                Request::Input(message) => AgentPending::Input(text(message, "activity.input")?),
+            },
+        ),
+        // An ending a later version names reads as none.
+        ActivityMessage::Done(done) => {
+            AgentActivity::Done(match pb::AgentTurnEnding::try_from(done.ending) {
+                Ok(pb::AgentTurnEnding::Answered) => Some(AgentTurnEnding::Answered),
+                Ok(pb::AgentTurnEnding::Aborted) => Some(AgentTurnEnding::Aborted),
+                Ok(pb::AgentTurnEnding::Unspecified) | Err(_) => None,
+            })
+        }
+        ActivityMessage::Errored(failure) => AgentActivity::Errored(decode_failure(failure)?),
+    })
+}
+
 impl From<&AgentStatus> for pb::Agent {
     fn from(agent: &AgentStatus) -> Self {
-        use pb::{agent::Activity, agent_pending::Request};
+        use pb::agent::Activity;
 
-        let activity = match &agent.activity {
-            AgentActivity::Working => Activity::Working(pb::AgentWorking {}),
-            AgentActivity::Waiting(pending) => Activity::Waiting(pb::AgentPending {
-                request: Some(match pending {
-                    AgentPending::Permission(step) => Request::Permission(step.into()),
-                    AgentPending::Questions(questions) => Request::Questions(questions.into()),
-                    AgentPending::Input(message) => Request::Input(message.to_string()),
-                }),
-            }),
-            AgentActivity::Done(ending) => Activity::Done(pb::AgentDone {
-                ending: match ending {
-                    None => pb::AgentTurnEnding::Unspecified,
-                    Some(AgentTurnEnding::Answered) => pb::AgentTurnEnding::Answered,
-                    Some(AgentTurnEnding::Aborted) => pb::AgentTurnEnding::Aborted,
-                }
-                .into(),
-            }),
-            AgentActivity::Errored(failure) => Activity::Errored(failure.into()),
+        let activity = match encode_activity(&agent.activity) {
+            ActivityMessage::Working(working) => Activity::Working(working),
+            ActivityMessage::Waiting(pending) => Activity::Waiting(pending),
+            ActivityMessage::Done(done) => Activity::Done(done),
+            ActivityMessage::Errored(failure) => Activity::Errored(failure),
         };
         Self {
-            conversation_id: agent.conversation.to_string(),
+            conversation_id: agent.thread.conversation.to_string(),
             session_name: agent.session.to_string(),
             pane_id: agent.pane.get(),
             activity_revision: agent.activity_revision.get(),
@@ -463,7 +576,7 @@ impl From<&AgentStatus> for pb::Agent {
             context_tokens: agent.context_tokens.map(AgentContextTokens::get),
             title: agent.title.as_ref().map(ToString::to_string),
             claude_home: agent.claude_home.as_ref().map(ToString::to_string),
-            harness: encode_harness(agent.harness),
+            harness: encode_harness(agent.thread.harness),
         }
     }
 }
@@ -472,35 +585,19 @@ impl TryFrom<pb::Agent> for AgentStatus {
     type Error = DecodeModelError;
 
     fn try_from(agent: pb::Agent) -> Result<Self, Self::Error> {
-        use pb::{agent::Activity, agent_pending::Request};
+        use pb::agent::Activity;
 
-        let activity = match agent
-            .activity
-            .ok_or(DecodeModelError::MissingField("agent.activity"))?
-        {
-            Activity::Working(_) => AgentActivity::Working,
-            Activity::Waiting(pending) => AgentActivity::Waiting(
-                match pending
-                    .request
-                    .ok_or(DecodeModelError::MissingField("agent.waiting"))?
-                {
-                    Request::Permission(step) => AgentPending::Permission(decode_step(Some(step))?),
-                    Request::Questions(questions) => {
-                        AgentPending::Questions(decode_questions(Some(questions))?)
-                    }
-                    Request::Input(message) => AgentPending::Input(text(message, "agent.input")?),
-                },
-            ),
-            // An ending a later version names reads as none.
-            Activity::Done(done) => {
-                AgentActivity::Done(match pb::AgentTurnEnding::try_from(done.ending) {
-                    Ok(pb::AgentTurnEnding::Answered) => Some(AgentTurnEnding::Answered),
-                    Ok(pb::AgentTurnEnding::Aborted) => Some(AgentTurnEnding::Aborted),
-                    Ok(pb::AgentTurnEnding::Unspecified) | Err(_) => None,
-                })
-            }
-            Activity::Errored(failure) => AgentActivity::Errored(decode_failure(failure)?),
-        };
+        let activity = decode_activity(
+            match agent
+                .activity
+                .ok_or(DecodeModelError::MissingField("agent.activity"))?
+            {
+                Activity::Working(working) => ActivityMessage::Working(working),
+                Activity::Waiting(pending) => ActivityMessage::Waiting(pending),
+                Activity::Done(done) => ActivityMessage::Done(done),
+                Activity::Errored(failure) => ActivityMessage::Errored(failure),
+            },
+        )?;
         let tasks = agent
             .tasks
             .into_iter()
@@ -521,7 +618,10 @@ impl TryFrom<pb::Agent> for AgentStatus {
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            conversation: conversation(agent.conversation_id)?,
+            thread: AgentThreadKey {
+                harness: decode_harness(agent.harness),
+                conversation: conversation(agent.conversation_id)?,
+            },
             session: SessionName::try_new(agent.session_name)
                 .map_err(|_| DecodeModelError::InvalidField("agent.session_name"))?,
             pane: TerminalPaneId::new(agent.pane_id),
@@ -546,7 +646,6 @@ impl TryFrom<pb::Agent> for AgentStatus {
             prompt_cache: decode_prompt_cache(agent.prompt_cache, "agent.prompt_cache")?,
             context_tokens: agent.context_tokens.map(AgentContextTokens::new),
             title: optional_text(agent.title, "agent.title")?,
-            harness: decode_harness(agent.harness),
             claude_home: claude_home(agent.claude_home, "agent.claude_home")?,
         })
     }
@@ -560,10 +659,26 @@ fn decode_statuses(agents: Vec<pb::Agent>) -> Result<AgentStatuses, DecodeModelE
     AgentStatuses::try_new(agents).map_err(|_| DecodeModelError::InvalidField("agents"))
 }
 
+fn encode_observation(
+    observation: &RemoteHostAgentsObservation,
+) -> Option<pb::remote_host_agents::Observation> {
+    use pb::remote_host_agents::Observation;
+
+    match observation {
+        RemoteHostAgentsObservation::Pending => None,
+        RemoteHostAgentsObservation::Observed(agents) => {
+            Some(Observation::Observed(pb::AgentList {
+                agents: agents.as_slice().iter().map(Into::into).collect(),
+            }))
+        }
+        RemoteHostAgentsObservation::Unreachable(reason) => {
+            Some(Observation::Unreachable(reason.clone()))
+        }
+    }
+}
+
 impl From<&AgentsSnapshot> for pb::WatchAgentsResponse {
     fn from(snapshot: &AgentsSnapshot) -> Self {
-        use pb::remote_host_agents::Observation;
-
         Self {
             agents: snapshot.local.as_slice().iter().map(Into::into).collect(),
             remote_hosts: snapshot
@@ -571,21 +686,194 @@ impl From<&AgentsSnapshot> for pb::WatchAgentsResponse {
                 .iter()
                 .map(|remote| pb::RemoteHostAgents {
                     host: remote.host.to_string(),
+                    connection: Some(remote.connection.into()),
+                    observation: encode_observation(&remote.observation),
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<&AgentThreadKey> for pb::AgentThreadKey {
+    fn from(thread: &AgentThreadKey) -> Self {
+        Self {
+            harness: encode_harness(thread.harness),
+            conversation_id: thread.conversation.to_string(),
+        }
+    }
+}
+
+/// The conversations of `removed`, as earlier versions read them.
+fn encode_removed_conversations(removed: &[AgentThreadKey]) -> Vec<String> {
+    removed
+        .iter()
+        .map(|thread| thread.conversation.to_string())
+        .collect()
+}
+
+impl From<&AgentsSnapshotChanges> for pb::WatchAgentsResponse {
+    fn from(changes: &AgentsSnapshotChanges) -> Self {
+        use pb::remote_host_agents::Observation;
+
+        Self {
+            agents: changes.local.upserted.iter().map(Into::into).collect(),
+            remote_hosts: changes
+                .remote_hosts
+                .iter()
+                .map(|remote| pb::RemoteHostAgents {
+                    host: remote.host.to_string(),
+                    connection: Some(remote.connection.into()),
                     observation: match &remote.observation {
-                        RemoteHostAgentsObservation::Pending => None,
-                        RemoteHostAgentsObservation::Observed(agents) => {
-                            Some(Observation::Observed(pb::AgentList {
-                                agents: agents.as_slice().iter().map(Into::into).collect(),
-                            }))
+                        RemoteHostAgentsObservationChange::Replaced(observation) => {
+                            encode_observation(observation)
                         }
-                        RemoteHostAgentsObservation::Unreachable(reason) => {
-                            Some(Observation::Unreachable(reason.clone()))
+                        RemoteHostAgentsObservationChange::Changed(agents) => {
+                            Some(Observation::Changed(pb::AgentListChanges {
+                                agents: agents.upserted.iter().map(Into::into).collect(),
+                                removed_conversation_ids: encode_removed_conversations(
+                                    &agents.removed,
+                                ),
+                                removed_threads: agents.removed.iter().map(Into::into).collect(),
+                            }))
                         }
                     },
                 })
                 .collect(),
+            changes: true,
+            removed_conversation_ids: encode_removed_conversations(&changes.local.removed),
+            removed_threads: changes.local.removed.iter().map(Into::into).collect(),
+            ..Self::default()
         }
     }
+}
+
+impl From<&AgentsSummary> for pb::WatchAgentsResponse {
+    fn from(summary: &AgentsSummary) -> Self {
+        Self {
+            summary: Some(pb::AgentsSummary {
+                agents: summary
+                    .agents()
+                    .iter()
+                    .map(|agent| pb::AgentSummary {
+                        host: agent.host.as_ref().map(ToString::to_string),
+                        session_name: agent.session.to_string(),
+                        state: pb::AgentSummaryState::from(agent.state).into(),
+                    })
+                    .collect(),
+                unreachable_hosts: summary
+                    .unreachable_hosts()
+                    .iter()
+                    .map(|(host, reason)| pb::UnreachableHostAgents {
+                        host: host.to_string(),
+                        reason: reason.clone(),
+                    })
+                    .collect(),
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<AgentSummaryState> for pb::AgentSummaryState {
+    fn from(state: AgentSummaryState) -> Self {
+        match state {
+            AgentSummaryState::Working => Self::Working,
+            AgentSummaryState::Delegating => Self::Delegating,
+            AgentSummaryState::Done => Self::Done,
+            AgentSummaryState::Waiting => Self::Waiting,
+            AgentSummaryState::Failed => Self::Failed,
+        }
+    }
+}
+
+impl TryFrom<pb::AgentsSummary> for AgentsSummary {
+    type Error = DecodeModelError;
+
+    fn try_from(summary: pb::AgentsSummary) -> Result<Self, Self::Error> {
+        let agents = summary
+            .agents
+            .into_iter()
+            .map(|agent| {
+                let state = match pb::AgentSummaryState::try_from(agent.state) {
+                    Ok(pb::AgentSummaryState::Working) => AgentSummaryState::Working,
+                    Ok(pb::AgentSummaryState::Delegating) => AgentSummaryState::Delegating,
+                    Ok(pb::AgentSummaryState::Done) => AgentSummaryState::Done,
+                    Ok(pb::AgentSummaryState::Waiting) => AgentSummaryState::Waiting,
+                    Ok(pb::AgentSummaryState::Failed) => AgentSummaryState::Failed,
+                    Ok(pb::AgentSummaryState::Unspecified) | Err(_) => {
+                        return Err(DecodeModelError::UnknownEnum("summary.agents.state"));
+                    }
+                };
+                Ok(AgentSummary {
+                    host: agent.host.map(decode_host).transpose()?,
+                    session: SessionName::try_new(agent.session_name)
+                        .map_err(|_| DecodeModelError::InvalidField("summary.agents.session"))?,
+                    state,
+                })
+            })
+            .collect::<Result<_, DecodeModelError>>()?;
+        let unreachable_hosts = summary
+            .unreachable_hosts
+            .into_iter()
+            .map(|unreachable| Ok((decode_host(unreachable.host)?, unreachable.reason)))
+            .collect::<Result<_, DecodeModelError>>()?;
+        AgentsSummary::try_new(agents, unreachable_hosts)
+            .map_err(|_| DecodeModelError::InvalidField("summary.agents"))
+    }
+}
+
+fn decode_host(host: String) -> Result<RemoteHost, DecodeModelError> {
+    RemoteHost::try_new(host).map_err(|_| DecodeModelError::InvalidField("remote_hosts.host"))
+}
+
+fn decode_connection(
+    connection: Option<pb::RemoteHostConnection>,
+) -> Result<RemoteHostConnection, DecodeModelError> {
+    Ok(connection
+        .map(RemoteHostConnection::try_from)
+        .transpose()?
+        .unwrap_or_default())
+}
+
+/// The threads that left. Earlier versions name only their conversations, which this version
+/// removes in every harness.
+fn decode_removed(
+    threads: Vec<pb::AgentThreadKey>,
+    conversations: Vec<String>,
+) -> Result<Vec<AgentThreadKey>, DecodeModelError> {
+    if threads.len() > AGENTS_MAX || conversations.len() > AGENTS_MAX {
+        return Err(DecodeModelError::InvalidField("removed_threads"));
+    }
+    if !threads.is_empty() {
+        return threads
+            .into_iter()
+            .map(|thread| {
+                Ok(AgentThreadKey {
+                    harness: decode_harness(thread.harness),
+                    conversation: AgentConversationId::try_new(thread.conversation_id)
+                        .map_err(|_| DecodeModelError::InvalidField("removed_threads"))?,
+                })
+            })
+            .collect();
+    }
+    let mut removed = Vec::new();
+    for conversation in conversations {
+        let conversation = AgentConversationId::try_new(conversation)
+            .map_err(|_| DecodeModelError::InvalidField("removed_conversation_ids"))?;
+        removed.extend(AgentHarness::ALL.map(|harness| AgentThreadKey {
+            harness,
+            conversation: conversation.clone(),
+        }));
+    }
+    Ok(removed)
+}
+
+fn decode_upserted(agents: Vec<pb::Agent>) -> Result<Vec<AgentStatus>, DecodeModelError> {
+    if agents.len() > AGENTS_MAX {
+        return Err(DecodeModelError::InvalidField("agents"));
+    }
+    agents.into_iter().map(AgentStatus::try_from).collect()
 }
 
 impl TryFrom<pb::WatchAgentsResponse> for AgentsSnapshot {
@@ -594,6 +882,9 @@ impl TryFrom<pb::WatchAgentsResponse> for AgentsSnapshot {
     fn try_from(response: pb::WatchAgentsResponse) -> Result<Self, Self::Error> {
         use pb::remote_host_agents::Observation;
 
+        if response.changes {
+            return Err(DecodeModelError::InvalidField("changes"));
+        }
         Ok(Self {
             local: decode_statuses(response.agents)?,
             remote_hosts: response
@@ -601,8 +892,8 @@ impl TryFrom<pb::WatchAgentsResponse> for AgentsSnapshot {
                 .into_iter()
                 .map(|remote| {
                     Ok(RemoteHostAgents {
-                        host: RemoteHost::try_new(remote.host)
-                            .map_err(|_| DecodeModelError::InvalidField("remote_hosts.host"))?,
+                        host: decode_host(remote.host)?,
+                        connection: decode_connection(remote.connection)?,
                         observation: match remote.observation {
                             None => RemoteHostAgentsObservation::Pending,
                             Some(Observation::Observed(list)) => {
@@ -611,12 +902,85 @@ impl TryFrom<pb::WatchAgentsResponse> for AgentsSnapshot {
                             Some(Observation::Unreachable(reason)) => {
                                 RemoteHostAgentsObservation::Unreachable(reason)
                             }
+                            Some(Observation::Changed(_)) => {
+                                return Err(DecodeModelError::InvalidField("remote_hosts.changed"));
+                            }
                         },
                     })
                 })
                 .collect::<Result<_, DecodeModelError>>()?,
         })
     }
+}
+
+impl TryFrom<pb::WatchAgentsResponse> for AgentsSnapshotChanges {
+    type Error = DecodeModelError;
+
+    fn try_from(response: pb::WatchAgentsResponse) -> Result<Self, Self::Error> {
+        use pb::remote_host_agents::Observation;
+
+        Ok(Self {
+            local: AgentStatusesChanges {
+                upserted: decode_upserted(response.agents)?,
+                removed: decode_removed(
+                    response.removed_threads,
+                    response.removed_conversation_ids,
+                )?,
+            },
+            remote_hosts: response
+                .remote_hosts
+                .into_iter()
+                .map(|remote| {
+                    let observation = match remote.observation {
+                        None => RemoteHostAgentsObservationChange::Replaced(
+                            RemoteHostAgentsObservation::Pending,
+                        ),
+                        Some(Observation::Observed(list)) => {
+                            RemoteHostAgentsObservationChange::Replaced(
+                                RemoteHostAgentsObservation::Observed(decode_statuses(
+                                    list.agents,
+                                )?),
+                            )
+                        }
+                        Some(Observation::Unreachable(reason)) => {
+                            RemoteHostAgentsObservationChange::Replaced(
+                                RemoteHostAgentsObservation::Unreachable(reason),
+                            )
+                        }
+                        Some(Observation::Changed(changes)) => {
+                            RemoteHostAgentsObservationChange::Changed(AgentStatusesChanges {
+                                upserted: decode_upserted(changes.agents)?,
+                                removed: decode_removed(
+                                    changes.removed_threads,
+                                    changes.removed_conversation_ids,
+                                )?,
+                            })
+                        }
+                    };
+                    Ok(RemoteHostAgentsChange {
+                        host: decode_host(remote.host)?,
+                        connection: decode_connection(remote.connection)?,
+                        observation,
+                    })
+                })
+                .collect::<Result<_, DecodeModelError>>()?,
+        })
+    }
+}
+
+/// The snapshot `response` leaves a follower holding `previous`, the snapshot its stream's
+/// earlier responses built: a complete response replaces it and a changes response changes it.
+pub fn follow_agents(
+    previous: Option<&AgentsSnapshot>,
+    response: pb::WatchAgentsResponse,
+) -> Result<AgentsSnapshot, DecodeModelError> {
+    if !response.changes {
+        return AgentsSnapshot::try_from(response);
+    }
+    let previous = previous.ok_or(DecodeModelError::InvalidField("changes"))?;
+    previous
+        .with_changes(AgentsSnapshotChanges::try_from(response)?)
+        .map_err(|_| DecodeModelError::InvalidField("changes"))
 }
 
 impl From<&AgentQuestionAnswers> for pb::AgentQuestionAnswers {
@@ -676,7 +1040,8 @@ impl From<&AgentAnswerRequest> for pb::AnswerAgentRequest {
         };
         Self {
             host: request.host.as_ref().map(ToString::to_string),
-            conversation_id: request.conversation.to_string(),
+            conversation_id: request.thread.conversation.to_string(),
+            harness: encode_harness(request.thread.harness),
             activity_revision: request.revision.get(),
             answer: Some(answer),
         }
@@ -712,7 +1077,10 @@ impl TryFrom<pb::AnswerAgentRequest> for AgentAnswerRequest {
                 .map(RemoteHost::try_new)
                 .transpose()
                 .map_err(|_| DecodeModelError::InvalidField("host"))?,
-            conversation: conversation(request.conversation_id)?,
+            thread: AgentThreadKey {
+                harness: decode_harness(request.harness),
+                conversation: conversation(request.conversation_id)?,
+            },
             revision: AgentActivityRevision::new(request.activity_revision),
             answer,
         })
@@ -734,13 +1102,16 @@ mod tests {
 
     fn report(at: i64, event: AgentEvent) -> AgentReport {
         AgentReport {
-            conversation: AgentConversationId::try_new("conversation".to_owned()).unwrap(),
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("conversation".to_owned()).unwrap(),
+            },
             pane: TerminalPaneId::new(4),
             observed_at: AgentTime::from_unix_micros(at),
             tasks: AgentTaskIds::try_new(vec![AgentTaskId::try_new("MUX-1".to_owned()).unwrap()])
                 .unwrap(),
-            harness: AgentHarness::ClaudeCode,
             claude_home: ClaudeHome::try_new("/home/ana/.claude-work".to_owned()).ok(),
+            working_directory: AgentWorkingDirectory::try_new("/work/orchard".to_owned()).ok(),
             event,
         }
     }
@@ -768,12 +1139,13 @@ mod tests {
         let tool_use = AgentToolUseId::try_new("toolu_1".to_owned()).ok();
         let subagent = AgentSubagentId::try_new("a1".to_owned()).unwrap();
         let events = [
-            AgentEvent::SessionStarted,
+            AgentEvent::SessionStarted(AgentSessionStartSource::Other),
+            AgentEvent::SessionStarted(AgentSessionStartSource::Clear),
             AgentEvent::PromptSubmitted,
             AgentEvent::ToolStarted {
                 step: step.clone(),
                 tool_use: tool_use.clone(),
-                by_subagent: true,
+                subagent: Some(subagent.clone()),
             },
             AgentEvent::PermissionRequested(step),
             AgentEvent::QuestionsAsked {
@@ -781,9 +1153,14 @@ mod tests {
                 tool_use: None,
             },
             AgentEvent::ToolFinished {
-                tool_use,
+                tool_use: tool_use.clone(),
                 interrupted: true,
-                by_subagent: false,
+                subagent: None,
+            },
+            AgentEvent::ToolFinished {
+                tool_use,
+                interrupted: false,
+                subagent: Some(subagent.clone()),
             },
             AgentEvent::AnswerStarted,
             AgentEvent::AnswerFinished,
@@ -804,7 +1181,8 @@ mod tests {
                 kind: agent_text("overloaded"),
                 message: None,
             }),
-            AgentEvent::SessionEnded,
+            AgentEvent::SessionEnded(AgentSessionEndReason::Other),
+            AgentEvent::SessionEnded(AgentSessionEndReason::Clear),
             AgentEvent::StatusMeasured(AgentStatusLine {
                 context: AgentContextUse::try_new(42).ok(),
                 context_tokens: Some(AgentContextTokens::new(150_000)),
@@ -830,7 +1208,10 @@ mod tests {
     fn reports_reject_invalid_fields() {
         let request = AgentReportRequest {
             tmux_socket_path: String::new(),
-            report: report(1, AgentEvent::SessionStarted),
+            report: report(
+                1,
+                AgentEvent::SessionStarted(AgentSessionStartSource::Other),
+            ),
         };
         let mut encoded = pb::ReportAgentEventRequest::from(&request);
         encoded.event = Some(pb::report_agent_event_request::Event::ContextUsedPercent(
@@ -850,13 +1231,68 @@ mod tests {
         ));
         encoded.task_ids = vec!["MUX-1".to_owned(), "MUX-1".to_owned()];
         assert_eq!(
-            AgentReportRequest::try_from(encoded),
+            AgentReportRequest::try_from(encoded.clone()),
             Err(DecodeModelError::InvalidField("task_ids"))
+        );
+        encoded.task_ids.clear();
+        encoded.working_directory = Some("relative".to_owned());
+        assert_eq!(
+            AgentReportRequest::try_from(encoded),
+            Err(DecodeModelError::InvalidField("working_directory"))
         );
     }
 
     #[test]
-    fn snapshots_round_trip_with_every_activity_and_host_observation() {
+    fn an_earlier_versions_unnamed_subagent_call_is_refused_rather_than_read_as_the_main_threads() {
+        let mut encoded = pb::ReportAgentEventRequest::from(&AgentReportRequest {
+            tmux_socket_path: String::new(),
+            report: report(1, AgentEvent::PromptSubmitted),
+        });
+        encoded.event = Some(pb::report_agent_event_request::Event::ToolFinished(
+            pb::AgentToolFinished {
+                tool_use_id: None,
+                interrupted: false,
+                by_subagent: true,
+                subagent_id: None,
+            },
+        ));
+        assert_eq!(
+            AgentReportRequest::try_from(encoded),
+            Err(DecodeModelError::MissingField("tool_finished.subagent_id"))
+        );
+    }
+
+    #[test]
+    fn an_earlier_versions_removed_conversations_leave_in_every_harness() {
+        let thread = |harness, raw: &str| AgentThreadKey {
+            harness,
+            conversation: AgentConversationId::try_new(raw.to_owned()).unwrap(),
+        };
+        let changes = AgentsSnapshotChanges {
+            local: AgentStatusesChanges {
+                upserted: Vec::new(),
+                removed: vec![thread(AgentHarness::Codex, "c")],
+            },
+            remote_hosts: Vec::new(),
+        };
+        let mut encoded = pb::WatchAgentsResponse::from(&changes);
+        assert_eq!(encoded.removed_conversation_ids, ["c"]);
+        assert_eq!(
+            AgentsSnapshotChanges::try_from(encoded.clone()),
+            Ok(changes)
+        );
+        encoded.removed_threads.clear();
+        assert_eq!(
+            AgentsSnapshotChanges::try_from(encoded).map(|changes| changes.local.removed),
+            Ok(vec![
+                thread(AgentHarness::ClaudeCode, "c"),
+                thread(AgentHarness::Codex, "c"),
+            ])
+        );
+    }
+
+    #[test]
+    fn snapshots_changes_and_summaries_round_trip_with_every_activity_and_host_observation() {
         let mut registry = AgentRegistry::default();
         registry.apply(report(1, AgentEvent::PromptSubmitted));
         registry.apply(report(
@@ -866,11 +1302,14 @@ mod tests {
                 tool_use: None,
             },
         ));
-        registry.observe_panes(&[AgentPaneObservation {
-            pane: TerminalPaneId::new(4),
-            session: SessionName::try_new("mimux".to_owned()).unwrap(),
-            foreground: TerminalForeground::from_process_name("claude"),
-        }]);
+        registry.observe_panes(
+            &[AgentPaneObservation {
+                pane: TerminalPaneId::new(4),
+                session: SessionName::try_new("mimux".to_owned()).unwrap(),
+                foreground: TerminalForeground::from_process_name("claude"),
+            }],
+            AgentTime::from_unix_micros(3),
+        );
         registry.set_task_summary(
             AgentTaskId::try_new("MUX-1".to_owned()).unwrap(),
             Some(AgentTaskSummary {
@@ -883,14 +1322,25 @@ mod tests {
             local: registry.statuses(),
             remote_hosts: vec![
                 RemoteHostAgents {
+                    connection: RemoteHostConnection::try_new(
+                        Some(mimux_models::RemoteHostTime::from_unix_millis(1_000)),
+                        None,
+                    )
+                    .unwrap(),
                     host: host("gus"),
                     observation: RemoteHostAgentsObservation::Observed(registry.statuses()),
                 },
                 RemoteHostAgents {
+                    connection: RemoteHostConnection::default(),
                     host: host("pending"),
                     observation: RemoteHostAgentsObservation::Pending,
                 },
                 RemoteHostAgents {
+                    connection: RemoteHostConnection::try_new(
+                        Some(mimux_models::RemoteHostTime::from_unix_millis(1_000)),
+                        Some(mimux_models::RemoteHostTime::from_unix_millis(2_000)),
+                    )
+                    .unwrap(),
                     host: host("gone"),
                     observation: RemoteHostAgentsObservation::Unreachable("timeout".to_owned()),
                 },
@@ -898,18 +1348,87 @@ mod tests {
         };
         assert_eq!(snapshot.local.as_slice().len(), 1);
         let encoded = pb::WatchAgentsResponse::from(&snapshot);
-        assert_eq!(AgentsSnapshot::try_from(encoded), Ok(snapshot));
+        assert_eq!(AgentsSnapshot::try_from(encoded), Ok(snapshot.clone()));
+
+        registry.apply(report(3, AgentEvent::PromptSubmitted));
+        let mut following = snapshot.clone();
+        following.local = registry.statuses();
+        following.remote_hosts[1].observation =
+            RemoteHostAgentsObservation::Observed(registry.statuses());
+        following.remote_hosts[0].observation =
+            RemoteHostAgentsObservation::Observed(AgentStatuses::default());
+        let changes = AgentsSnapshotChanges::between(&snapshot, &following);
+        let encoded = pb::WatchAgentsResponse::from(&changes);
+        assert!(encoded.changes);
+        assert_eq!(
+            encoded.remote_hosts.len(),
+            2,
+            "the unchanged host is left out"
+        );
+        assert_eq!(
+            follow_agents(Some(&snapshot), encoded.clone()),
+            Ok(following.clone())
+        );
+        assert!(
+            follow_agents(None, encoded.clone()).is_err(),
+            "changes need the snapshot they change"
+        );
+        assert!(AgentsSnapshot::try_from(encoded).is_err());
+        assert_eq!(
+            follow_agents(Some(&following), pb::WatchAgentsResponse::from(&snapshot)),
+            Ok(snapshot),
+            "a complete response replaces whatever the follower held"
+        );
+
+        let summary = AgentsSummary::new(&following);
+        let encoded = pb::WatchAgentsResponse::from(&summary);
+        assert_eq!(
+            AgentsSummary::try_from(encoded.summary.unwrap()),
+            Ok(summary)
+        );
+    }
+
+    #[test]
+    fn agent_hosts_decode_legacy_contact_and_reject_invalid_outage_history() {
+        let response = |connection| pb::WatchAgentsResponse {
+            agents: Vec::new(),
+            remote_hosts: vec![pb::RemoteHostAgents {
+                host: "gus".to_owned(),
+                connection,
+                observation: None,
+            }],
+            ..pb::WatchAgentsResponse::default()
+        };
+        let previous = AgentsSnapshot::try_from(response(None)).unwrap();
+        assert_eq!(
+            previous.remote_hosts[0].connection,
+            RemoteHostConnection::default()
+        );
+        for (last_seen_unix_millis, disconnected_since_unix_millis) in
+            [(None, Some(1)), (Some(2), Some(1))]
+        {
+            assert_eq!(
+                AgentsSnapshot::try_from(response(Some(pb::RemoteHostConnection {
+                    last_seen_unix_millis,
+                    disconnected_since_unix_millis
+                }))),
+                Err(DecodeModelError::InvalidField("remote_hosts.connection"))
+            );
+        }
     }
 
     #[test]
     fn agents_round_trip_their_signals_and_read_a_previous_versions_without_them() {
         let mut registry = AgentRegistry::default();
         registry.apply(report(1, AgentEvent::PromptSubmitted));
-        registry.observe_panes(&[AgentPaneObservation {
-            pane: TerminalPaneId::new(4),
-            session: SessionName::try_new("mimux".to_owned()).unwrap(),
-            foreground: TerminalForeground::from_process_name("claude"),
-        }]);
+        registry.observe_panes(
+            &[AgentPaneObservation {
+                pane: TerminalPaneId::new(4),
+                session: SessionName::try_new("mimux".to_owned()).unwrap(),
+                foreground: TerminalForeground::from_process_name("claude"),
+            }],
+            AgentTime::from_unix_micros(3),
+        );
         let mut agent = registry.statuses().into_vec().remove(0);
         agent.activity = AgentActivity::Done(Some(AgentTurnEnding::Aborted));
         agent.running_tool = AgentToolName::from_text("Agent");
@@ -921,7 +1440,7 @@ mod tests {
         });
         agent.context_tokens = Some(AgentContextTokens::new(150_000));
         agent.title = AgentText::from_text("orchard");
-        agent.harness = AgentHarness::Codex;
+        agent.thread.harness = AgentHarness::Codex;
         let encoded = pb::Agent::from(&agent);
         assert_eq!(AgentStatus::try_from(encoded.clone()), Ok(agent.clone()));
 
@@ -940,7 +1459,7 @@ mod tests {
         let read = AgentStatus::try_from(previous).unwrap();
         assert_eq!(read.activity, AgentActivity::Done(None));
         assert_eq!((read.running_tool, read.claude_home), (None, None));
-        assert_eq!(read.harness, AgentHarness::ClaudeCode);
+        assert_eq!(read.thread.harness, AgentHarness::ClaudeCode);
     }
 
     #[test]
@@ -979,7 +1498,10 @@ mod tests {
         ] {
             let request = AgentAnswerRequest {
                 host: RemoteHost::try_new("gus".to_owned()).ok(),
-                conversation: AgentConversationId::try_new("c".to_owned()).unwrap(),
+                thread: AgentThreadKey {
+                    harness: AgentHarness::Codex,
+                    conversation: AgentConversationId::try_new("c".to_owned()).unwrap(),
+                },
                 revision: AgentActivityRevision::new(9),
                 answer,
             };
@@ -989,6 +1511,7 @@ mod tests {
         let unknown = pb::AnswerAgentRequest {
             host: None,
             conversation_id: "c".to_owned(),
+            harness: pb::AgentHarness::Unspecified.into(),
             activity_revision: 0,
             answer: Some(pb::answer_agent_request::Answer::Permission(0)),
         };

@@ -6,8 +6,9 @@ use mimux_models::{
     agents::{
         AGENT_QUESTION_OPTIONS_MAX, AGENT_QUESTIONS_MAX, AgentCacheTtl, AgentContextTokens,
         AgentContextUse, AgentConversationId, AgentEvent, AgentFailure, AgentPromptCache,
-        AgentQuestion, AgentQuestions, AgentStatusLine, AgentStep, AgentSubagentId,
-        AgentSubagentIds, AgentText, AgentTime, AgentToolName, AgentToolUseId,
+        AgentQuestion, AgentQuestions, AgentSessionEndReason, AgentSessionStartSource,
+        AgentStatusLine, AgentStep, AgentSubagentId, AgentSubagentIdError, AgentSubagentIds,
+        AgentText, AgentTime, AgentToolName, AgentToolUseId, AgentWorkingDirectory,
     },
     claude_usage::{UsagePercent, UsageWindow, UsageWindows},
 };
@@ -21,6 +22,8 @@ pub(super) const HOOK_INPUT_BYTES_MAX: u64 = 16 * 1024 * 1024;
 const SUBAGENT_TASK_TYPE: &str = "subagent";
 const MICROS_PER_SECOND: i64 = 1_000_000;
 const QUESTION_TOOL_NAME: &str = "AskUserQuestion";
+/// The `SessionStart` source and `SessionEnd` reason of `/clear`, which Codex shares.
+const CLEAR: &str = "clear";
 const INPUT_REQUESTED_MESSAGE: &str = "Claude needs your input";
 /// The `tool_input` fields that best summarize a call, in order of preference.
 const STEP_SUMMARY_FIELDS: [&str; 10] = [
@@ -48,6 +51,8 @@ pub enum ClaudeHookError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClaudeHookReport {
     pub conversation: AgentConversationId,
+    /// The hook's `cwd`; the status line reports none.
+    pub working_directory: Option<AgentWorkingDirectory>,
     pub event: AgentEvent,
 }
 
@@ -55,6 +60,11 @@ pub struct ClaudeHookReport {
 struct HookInput {
     session_id: String,
     hook_event_name: String,
+    cwd: Option<String>,
+    /// `SessionStart`'s `startup`, `resume`, `clear`, or `compact`.
+    source: Option<String>,
+    /// `SessionEnd`'s `clear`, `logout`, `prompt_input_exit`, or `other`.
+    reason: Option<String>,
     tool_name: Option<String>,
     tool_input: Option<Value>,
     tool_use_id: Option<String>,
@@ -107,10 +117,43 @@ pub fn decode_hook(input: impl Read) -> Result<Option<ClaudeHookReport>, ClaudeH
         .map_err(ClaudeHookError::Unreadable)?;
     let conversation = AgentConversationId::try_new(input.session_id.clone())
         .map_err(|_| ClaudeHookError::InvalidConversation)?;
+    let working_directory = working_directory(input.cwd.clone());
     Ok(hook_event(&input).map(|event| ClaudeHookReport {
         conversation,
+        working_directory,
         event,
     }))
+}
+
+/// A hook's `cwd`, unless it is not an absolute path.
+pub(super) fn working_directory(cwd: Option<String>) -> Option<AgentWorkingDirectory> {
+    cwd.and_then(|cwd| AgentWorkingDirectory::try_new(cwd).ok())
+}
+
+/// The subagent a hook's `agent_id` names, none for the main thread. A call whose ID this version
+/// cannot read reports nothing rather than pass for the main thread's.
+pub(super) fn calling_subagent(
+    agent_id: Option<&str>,
+) -> Result<Option<AgentSubagentId>, AgentSubagentIdError> {
+    agent_id
+        .map(|id| AgentSubagentId::try_new(id.to_owned()))
+        .transpose()
+}
+
+pub(super) fn session_start_source(source: Option<&str>) -> AgentSessionStartSource {
+    if source == Some(CLEAR) {
+        AgentSessionStartSource::Clear
+    } else {
+        AgentSessionStartSource::Other
+    }
+}
+
+pub(super) fn session_end_reason(reason: Option<&str>) -> AgentSessionEndReason {
+    if reason == Some(CLEAR) {
+        AgentSessionEndReason::Clear
+    } else {
+        AgentSessionEndReason::Other
+    }
 }
 
 /// Reads the status line's input. Returns `None` until Claude reports something it measures.
@@ -136,6 +179,7 @@ pub fn decode_status_line(input: impl Read) -> Result<Option<ClaudeHookReport>, 
     }
     Ok(Some(ClaudeHookReport {
         conversation,
+        working_directory: None,
         event: AgentEvent::StatusMeasured(status_line),
     }))
 }
@@ -229,8 +273,8 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             .and_then(|id| AgentSubagentId::try_new(id).ok())
     };
     Some(match input.hook_event_name.as_str() {
-        "SessionStart" => AgentEvent::SessionStarted,
-        "SessionEnd" => AgentEvent::SessionEnded,
+        "SessionStart" => AgentEvent::SessionStarted(session_start_source(input.source.as_deref())),
+        "SessionEnd" => AgentEvent::SessionEnded(session_end_reason(input.reason.as_deref())),
         "UserPromptSubmit" => AgentEvent::PromptSubmitted,
         "PreToolUse" => match questions() {
             Some(questions) => AgentEvent::QuestionsAsked {
@@ -240,7 +284,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             None => AgentEvent::ToolStarted {
                 step: step(input)?,
                 tool_use: tool_use(),
-                by_subagent,
+                subagent: calling_subagent(input.agent_id.as_deref()).ok()?,
             },
         },
         "PermissionRequest" => match questions() {
@@ -253,12 +297,12 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
         "PostToolUse" => AgentEvent::ToolFinished {
             tool_use: tool_use(),
             interrupted: false,
-            by_subagent,
+            subagent: calling_subagent(input.agent_id.as_deref()).ok()?,
         },
         "PostToolUseFailure" => AgentEvent::ToolFinished {
             tool_use: tool_use(),
             interrupted: input.is_interrupt == Some(true),
-            by_subagent,
+            subagent: calling_subagent(input.agent_id.as_deref()).ok()?,
         },
         // Every flush runs the hook; only a main-thread message's first and last report.
         "MessageDisplay" if !by_subagent => match (input.index, input.final_flush) {
@@ -379,7 +423,11 @@ mod tests {
     fn lifecycle_events_map_to_reports() {
         assert_eq!(
             decode(&hook("SessionStart", r#","source":"startup""#)),
-            Some(AgentEvent::SessionStarted)
+            Some(AgentEvent::SessionStarted(AgentSessionStartSource::Other))
+        );
+        assert_eq!(
+            decode(&hook("SessionStart", r#","source":"clear""#)),
+            Some(AgentEvent::SessionStarted(AgentSessionStartSource::Clear))
         );
         assert_eq!(
             decode(&hook("UserPromptSubmit", r#","prompt":"go""#)),
@@ -393,11 +441,25 @@ mod tests {
         );
         assert_eq!(
             decode(&hook("SessionEnd", r#","reason":"clear""#)),
-            Some(AgentEvent::SessionEnded)
+            Some(AgentEvent::SessionEnded(AgentSessionEndReason::Clear))
+        );
+        assert_eq!(
+            decode(&hook("SessionEnd", r#","reason":"prompt_input_exit""#)),
+            Some(AgentEvent::SessionEnded(AgentSessionEndReason::Other))
         );
         assert_eq!(decode(&hook("PreCompact", "")), None);
         let report = decode_hook(hook("Stop", "").as_bytes()).unwrap().unwrap();
         assert_eq!(report.conversation.as_ref(), "conv-1");
+        assert_eq!(
+            report.working_directory.as_ref().map(AsRef::as_ref),
+            Some("/work")
+        );
+        let relative = decode_hook(
+            r#"{"session_id":"conv-1","cwd":"work","hook_event_name":"Stop"}"#.as_bytes(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(relative.working_directory, None);
     }
 
     #[test]
@@ -410,7 +472,7 @@ mod tests {
             Some(AgentEvent::ToolStarted {
                 step: step("Bash", Some("just test -p upload")),
                 tool_use: AgentToolUseId::try_new("toolu_1".to_owned()).ok(),
-                by_subagent: false,
+                subagent: None,
             })
         );
         assert_eq!(
@@ -431,7 +493,7 @@ mod tests {
             Some(AgentEvent::ToolStarted {
                 step: step("mcp__pwf__task_get", None),
                 tool_use: None,
-                by_subagent: false,
+                subagent: None,
             })
         );
         assert_eq!(
@@ -442,7 +504,7 @@ mod tests {
             Some(AgentEvent::ToolFinished {
                 tool_use: AgentToolUseId::try_new("toolu_1".to_owned()).ok(),
                 interrupted: true,
-                by_subagent: false,
+                subagent: None,
             })
         );
     }
@@ -692,8 +754,27 @@ mod tests {
             Some(AgentEvent::ToolStarted {
                 step: step("Grep", Some("fn")),
                 tool_use: None,
-                by_subagent: true,
+                subagent: Some(subagent("a2")),
             })
+        );
+        assert_eq!(
+            decode(&hook(
+                "PostToolUseFailure",
+                r#","agent_id":"a2","tool_name":"Grep","tool_use_id":"toolu_2","is_interrupt":false"#
+            )),
+            Some(AgentEvent::ToolFinished {
+                tool_use: AgentToolUseId::try_new("toolu_2".to_owned()).ok(),
+                interrupted: false,
+                subagent: Some(subagent("a2")),
+            })
+        );
+        // A subagent's call never passes for the main thread's.
+        assert_eq!(
+            decode(&hook(
+                "PostToolUse",
+                r#","agent_id":"not an id","tool_name":"Grep""#
+            )),
+            None
         );
     }
 }

@@ -4,8 +4,10 @@ use crate::{
     Millis,
     limits::{
         BACKOFF_BASE_MS, BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS,
-        FOREGROUND_RECOVERY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_MS, ReconnectAttempt,
+        FOREGROUND_RECOVERY_TIMEOUT_MS, ReconnectAttempt,
     },
+    pause::StreamDemand,
+    round_trip::RoundTripEstimate,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,7 +15,11 @@ pub enum ConnState {
     New,
     Connecting,
     Connected,
-    Reconnecting { attempt: ReconnectAttempt },
+    Reconnecting {
+        attempt: ReconnectAttempt,
+    },
+    /// Detached while out of view; showing the session opens a fresh stream.
+    Paused,
     Failed,
 }
 
@@ -32,8 +38,9 @@ pub enum ConnInput {
     Retry(Millis),
     HandshakeAccepted,
     SocketClosed(Millis),
-    ResumeProbeAcknowledged(u64),
+    ResumeProbeAcknowledged { nonce: u64, now: Millis },
     AutomaticReconnectChanged(bool),
+    DemandChanged(StreamDemand, Millis),
     Rejected,
     VisibilityResumed(Millis),
     Timeout(Millis),
@@ -67,11 +74,14 @@ pub struct ConnCore {
     resume_strategy: ResumeStrategy,
     resume_probe_sequence: u64,
     resume_probe: Option<ResumeProbe>,
+    round_trip: RoundTripEstimate,
+    demand: StreamDemand,
     pending: VecDeque<ConnEffect>,
 }
 
 struct ResumeProbe {
     nonce: u64,
+    sent_at: Millis,
     deadline: Millis,
 }
 
@@ -88,6 +98,8 @@ impl ConnCore {
             resume_strategy,
             resume_probe_sequence: 0,
             resume_probe: None,
+            round_trip: RoundTripEstimate::default(),
+            demand: StreamDemand::Shown,
             pending: VecDeque::new(),
         }
     }
@@ -132,13 +144,10 @@ impl ConnCore {
                     self.schedule_reconnect(now);
                 }
             }
-            ConnInput::ResumeProbeAcknowledged(nonce) => {
-                if self
-                    .resume_probe
-                    .as_ref()
-                    .is_some_and(|probe| probe.nonce == nonce)
-                {
-                    self.resume_probe = None;
+            ConnInput::ResumeProbeAcknowledged { nonce, now } => {
+                if let Some(probe) = self.resume_probe.take_if(|probe| probe.nonce == nonce) {
+                    self.round_trip
+                        .record_sample(now.saturating_sub(probe.sent_at));
                     self.foreground_recovery_deadline = None;
                     self.pending.push_back(ConnEffect::ResumeVerified);
                 }
@@ -150,6 +159,7 @@ impl ConnCore {
                     self.foreground_recovery_deadline = None;
                 }
             }
+            ConnInput::DemandChanged(demand, now) => self.change_demand(demand, now),
             ConnInput::Rejected => {
                 self.automatic_reconnect = false;
                 self.fail_connection();
@@ -178,7 +188,8 @@ impl ConnCore {
                 self.resume_probe_sequence = self.resume_probe_sequence.wrapping_add(1);
                 self.resume_probe = Some(ResumeProbe {
                     nonce: self.resume_probe_sequence,
-                    deadline: now.saturating_add(RESUME_PROBE_TIMEOUT_MS),
+                    sent_at: now,
+                    deadline: now.saturating_add(self.round_trip.probe_timeout_ms()),
                 });
                 self.pending
                     .push_back(ConnEffect::SendResumeProbe(self.resume_probe_sequence));
@@ -190,6 +201,44 @@ impl ConnCore {
         self.reopen_after_resume(now);
     }
 
+    /// Only a shown session reconnects; one out of view waits until it is shown again.
+    fn change_demand(&mut self, demand: StreamDemand, now: Millis) {
+        self.demand = demand;
+        match demand {
+            StreamDemand::Shown => {
+                if self.state == ConnState::Paused {
+                    self.reopen_after_resume(now);
+                }
+            }
+            StreamDemand::Retained => {
+                if matches!(self.state, ConnState::Reconnecting { .. }) {
+                    self.pause();
+                }
+            }
+            StreamDemand::Released => {
+                if self.automatic_reconnect
+                    && matches!(
+                        self.state,
+                        ConnState::Connecting
+                            | ConnState::Connected
+                            | ConnState::Reconnecting { .. }
+                    )
+                {
+                    self.pending.push_back(ConnEffect::CloseSocket);
+                    self.pause();
+                }
+            }
+        }
+    }
+
+    fn pause(&mut self) {
+        self.resume_probe = None;
+        self.reconnect_at = None;
+        self.connection_ready_deadline = None;
+        self.foreground_recovery_deadline = None;
+        self.transition(ConnState::Paused);
+    }
+
     fn reopen_after_resume(&mut self, now: Millis) {
         self.reconnect_at = None;
         self.transition(ConnState::Connecting);
@@ -199,6 +248,7 @@ impl ConnCore {
     fn on_tick(&mut self, now: Millis) {
         if let Some(probe) = &self.resume_probe {
             if now >= probe.deadline {
+                self.round_trip.record_timeout();
                 self.reopen_after_resume(now);
             }
             return;
@@ -223,6 +273,10 @@ impl ConnCore {
     fn schedule_reconnect(&mut self, now: Millis) {
         if !self.automatic_reconnect {
             self.fail_connection();
+            return;
+        }
+        if self.demand != StreamDemand::Shown {
+            self.pause();
             return;
         }
         let Some(attempt) = next_reconnect_attempt(self.state) else {
@@ -278,9 +332,11 @@ impl ConnCore {
 fn next_reconnect_attempt(state: ConnState) -> Option<ReconnectAttempt> {
     match state {
         ConnState::Reconnecting { attempt } => attempt.next(),
-        ConnState::New | ConnState::Connecting | ConnState::Connected | ConnState::Failed => {
-            Some(ReconnectAttempt::First)
-        }
+        ConnState::New
+        | ConnState::Connecting
+        | ConnState::Connected
+        | ConnState::Paused
+        | ConnState::Failed => Some(ReconnectAttempt::First),
     }
 }
 

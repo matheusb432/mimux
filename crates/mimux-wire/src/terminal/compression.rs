@@ -1,123 +1,170 @@
-use bytes::Bytes;
-use miniz_oxide::{
-    deflate::compress_to_vec,
-    inflate::{
-        TINFLStatus,
-        core::{DecompressorOxide, decompress, inflate_flags},
-    },
-};
+//! Stream-wide DEFLATE for terminal server frames, through [`crate::stream_deflate`].
+
+use bytes::{Buf, Bytes};
 use prost::Message as _;
 
 use super::{
-    DecodeTerminalFrameError, TERMINAL_DATA_BYTES_MAX, TerminalBandwidthMode, TerminalData,
-    TerminalServerFrame, protobuf::server_frame_to_proto,
+    DecodeTerminalFrameError, TerminalServerFrame,
+    protobuf::{decode_server_frame_proto, server_frame_to_proto},
 };
-use crate::pb;
+use crate::{
+    pb,
+    stream_deflate::{COMPRESSION_BYTES_MIN, DeflateStreamError, StreamDeflater, StreamInflater},
+    streaming::FRAME_BYTES_MAX,
+};
 
-const COMPRESSION_BYTES_MIN: usize = 256;
-const COMPRESSION_SAVING_BYTES_MIN: usize = 16;
-
-pub struct EncodedTerminalOutput {
-    pub bytes: Vec<u8>,
+pub struct EncodedTerminalFrame {
+    pub bytes: Bytes,
     pub compressed: bool,
 }
 
-/// Encodes an independent raw DEFLATE block only when the complete frame saves bytes.
-#[must_use]
-pub fn encode_terminal_output(
-    data: &TerminalData,
-    mode: TerminalBandwidthMode,
-) -> EncodedTerminalOutput {
-    let raw = server_frame_to_proto(&TerminalServerFrame::Output(data.clone()));
-    if mode == TerminalBandwidthMode::Standard || data.len() < COMPRESSION_BYTES_MIN {
-        return EncodedTerminalOutput {
-            bytes: raw.encode_to_vec(),
-            compressed: false,
+/// Encodes one stream's server frames, continuing its compression history across frames.
+#[derive(Default)]
+pub struct TerminalServerFrameEncoder {
+    deflater: StreamDeflater,
+}
+
+impl TerminalServerFrameEncoder {
+    /// Compresses frames of at least [`COMPRESSION_BYTES_MIN`] bytes.
+    ///
+    /// # Errors
+    ///
+    /// A failed compression leaves the stream's history unknown to its peer, so the stream must
+    /// end.
+    pub fn encode(
+        &mut self,
+        frame: &TerminalServerFrame,
+    ) -> Result<EncodedTerminalFrame, DeflateStreamError> {
+        let raw = server_frame_to_proto(frame).encode_to_vec();
+        if raw.len() < COMPRESSION_BYTES_MIN {
+            return Ok(EncodedTerminalFrame {
+                bytes: raw.into(),
+                compressed: false,
+            });
+        }
+        let deflated = self.deflater.deflate(&raw)?;
+        let compressed = pb::TerminalServerFrame {
+            payload: Some(pb::terminal_server_frame::Payload::Deflated(deflated)),
         };
-    }
-    let compressed = compress_to_vec(data.as_bytes(), 1);
-    let output = pb::TerminalOutput {
-        data: Bytes::from(compressed),
-        compression: pb::TerminalOutputCompression::Deflate.into(),
-        decoded_bytes: u32::try_from(data.len()).unwrap_or(u32::MAX),
-    };
-    let compressed = pb::TerminalServerFrame {
-        payload: Some(pb::terminal_server_frame::Payload::Output(output)),
-    };
-    if compressed.encoded_len() + COMPRESSION_SAVING_BYTES_MIN <= raw.encoded_len() {
-        EncodedTerminalOutput {
-            bytes: compressed.encode_to_vec(),
+        Ok(EncodedTerminalFrame {
+            bytes: compressed.encode_to_vec().into(),
             compressed: true,
-        }
-    } else {
-        EncodedTerminalOutput {
-            bytes: raw.encode_to_vec(),
-            compressed: false,
-        }
+        })
     }
 }
 
-pub(super) fn decode_output(
-    output: pb::TerminalOutput,
-    mode: TerminalBandwidthMode,
-) -> Result<TerminalData, DecodeTerminalFrameError> {
-    if output.compression == i32::from(pb::TerminalOutputCompression::Unspecified) {
-        if output.decoded_bytes != 0 {
-            return Err(DecodeTerminalFrameError::CompressedOutput);
-        }
-        return Ok(TerminalData::try_new(output.data)?);
+/// Decodes one stream's server frames, continuing its compression history across frames.
+///
+/// Create one per stream: a replacement stream starts a new history.
+#[derive(Default)]
+pub struct TerminalServerFrameDecoder {
+    inflater: StreamInflater,
+}
+
+impl TerminalServerFrameDecoder {
+    /// Decodes a compressed or uncompressed frame.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed frames, a compressed frame inside another, and a compressed frame that
+    /// expands past the stream frame limit. After an error the history is unusable, so the
+    /// stream must end.
+    pub fn decode(
+        &mut self,
+        encoded: impl Buf,
+    ) -> Result<TerminalServerFrame, DecodeTerminalFrameError> {
+        let frame = pb::TerminalServerFrame::decode(encoded)?;
+        let Some(pb::terminal_server_frame::Payload::Deflated(deflated)) = frame.payload else {
+            return decode_server_frame_proto(frame);
+        };
+        let inflated = self
+            .inflater
+            .inflate(&deflated, FRAME_BYTES_MAX)
+            .map_err(|_| DecodeTerminalFrameError::CompressedFrame)?;
+        decode_server_frame_proto(pb::TerminalServerFrame::decode(inflated.as_slice())?)
     }
-    if mode != TerminalBandwidthMode::Low
-        || output.compression != i32::from(pb::TerminalOutputCompression::Deflate)
-    {
-        return Err(DecodeTerminalFrameError::OutputCompression);
-    }
-    let size = usize::try_from(output.decoded_bytes)
-        .map_err(|_| DecodeTerminalFrameError::CompressedOutput)?;
-    if size == 0 || size > TERMINAL_DATA_BYTES_MAX || output.data.len() > TERMINAL_DATA_BYTES_MAX {
-        return Err(DecodeTerminalFrameError::CompressedOutput);
-    }
-    let mut decoded = vec![0; size];
-    let mut decompressor = Box::<DecompressorOxide>::default();
-    let (status, consumed, produced) = decompress(
-        &mut decompressor,
-        &output.data,
-        &mut decoded,
-        0,
-        inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
-    );
-    if status != TINFLStatus::Done || consumed != output.data.len() || produced != size {
-        return Err(DecodeTerminalFrameError::CompressedOutput);
-    }
-    Ok(TerminalData::try_new(decoded)?)
 }
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::{RecentFilePath, RecentFiles};
+
     use super::*;
-    use crate::terminal::{decode_terminal_server_frame, decode_terminal_server_frame_with_mode};
+    use crate::terminal::{
+        TerminalData, TerminalRecentFilesUpdate, decode_terminal_server_frame,
+        encode_terminal_server_frame,
+    };
+
+    fn output(bytes: impl Into<Bytes>) -> TerminalServerFrame {
+        TerminalServerFrame::Output(TerminalData::try_new(bytes).unwrap())
+    }
+
+    fn round_trip(
+        frames: &[TerminalServerFrame],
+    ) -> (Vec<EncodedTerminalFrame>, Vec<TerminalServerFrame>) {
+        let mut stream_encoder = TerminalServerFrameEncoder::default();
+        let mut stream_decoder = TerminalServerFrameDecoder::default();
+        let encoded = frames
+            .iter()
+            .map(|frame| stream_encoder.encode(frame).unwrap())
+            .collect::<Vec<_>>();
+        let decoded = encoded
+            .iter()
+            .map(|frame| stream_decoder.decode(frame.bytes.clone()).unwrap())
+            .collect();
+        (encoded, decoded)
+    }
 
     #[test]
-    fn output_compression_requires_negotiation_and_preserves_every_byte() {
-        let data = TerminalData::try_new(b"\x1b[2Jhello world\r\n".repeat(2048)).unwrap();
-        let encoded = encode_terminal_output(&data, TerminalBandwidthMode::Low);
-        assert!(encoded.compressed);
-        assert!(encoded.bytes.len() < data.len() / 4);
-        assert!(decode_terminal_server_frame(encoded.bytes.as_slice()).is_err());
-        assert_eq!(
-            decode_terminal_server_frame_with_mode(
-                encoded.bytes.as_slice(),
-                TerminalBandwidthMode::Low
-            )
+    fn frames_share_one_history_and_decode_exactly() {
+        let spinner = |index: usize| {
+            output(format!(
+                "\x1b[?2026h\x1b[12;1H\x1b[38;5;214m{} Compiling mimux-browser (crate {index} of 812)\x1b[0m\x1b[?2026l",
+                ["|", "/", "-", "\\"][index % 4]
+            ))
+        };
+        let recent_files = TerminalServerFrame::RecentFiles(TerminalRecentFilesUpdate::Replaced(
+            RecentFiles::try_new(vec![
+                RecentFilePath::try_new("/srv/project/notes.md".into()).unwrap(),
+            ])
             .unwrap(),
-            TerminalServerFrame::Output(data)
+        ));
+        let frames = (0..64)
+            .map(spinner)
+            .chain([recent_files, TerminalServerFrame::ResumeProbeAck(7)])
+            .chain((64..128).map(spinner))
+            .collect::<Vec<_>>();
+
+        let (encoded, decoded) = round_trip(&frames);
+
+        assert_eq!(decoded, frames);
+        let later = &encoded[100];
+        assert!(later.compressed);
+        let raw = encode_terminal_server_frame(&frames[100]).len();
+        assert!(
+            later.bytes.len() * 3 < raw,
+            "{} of {raw} bytes",
+            later.bytes.len()
         );
     }
 
     #[test]
-    fn small_and_incompressible_blocks_keep_the_original_frame() {
+    fn tiny_frames_stay_uncompressed_and_decode_without_history() {
+        let frame = TerminalServerFrame::ResumeProbeAck(1);
+        let (encoded, decoded) = round_trip(std::slice::from_ref(&frame));
+
+        assert!(!encoded[0].compressed);
+        assert_eq!(decoded, std::slice::from_ref(&frame));
+        assert_eq!(
+            decode_terminal_server_frame(encoded[0].bytes.clone()).unwrap(),
+            frame
+        );
+    }
+
+    #[test]
+    fn incompressible_and_maximal_output_round_trips() {
         let mut random = 42_u64;
-        let noise = (0..8192)
+        let noise = (0..crate::terminal::TERMINAL_DATA_BYTES_MAX)
             .map(|_| {
                 random ^= random << 13;
                 random ^= random >> 7;
@@ -125,39 +172,69 @@ mod tests {
                 random.to_le_bytes()[0]
             })
             .collect::<Vec<_>>();
-        for bytes in [b"x".to_vec(), noise] {
-            let data = TerminalData::try_new(bytes).unwrap();
-            let encoded = encode_terminal_output(&data, TerminalBandwidthMode::Low);
-            assert!(!encoded.compressed);
-            assert_eq!(
-                encoded.bytes,
-                encode_terminal_output(&data, TerminalBandwidthMode::Standard).bytes
-            );
-        }
+        let frames = [
+            output(noise),
+            output(vec![b'x'; crate::terminal::TERMINAL_DATA_BYTES_MAX]),
+        ];
+
+        let (encoded, decoded) = round_trip(&frames);
+
+        assert_eq!(decoded, frames);
+        assert!(encoded[1].bytes.len() < 1024);
     }
 
     #[test]
-    fn invalid_compressed_blocks_fail_before_unbounded_allocation() {
-        let original = pb::TerminalOutput {
-            data: compress_to_vec(&[b'x'; 1024], 1).into(),
-            compression: pb::TerminalOutputCompression::Deflate.into(),
-            decoded_bytes: 1024,
-        };
-        for size in [0, 1023, 1025, 65537, u32::MAX] {
-            let mut output = original.clone();
-            output.decoded_bytes = size;
-            assert!(decode_output(output, TerminalBandwidthMode::Low).is_err());
+    fn a_stateless_decoder_rejects_compressed_frames() {
+        let (encoded, _) = round_trip(&[output(vec![b'x'; 1024])]);
+
+        assert!(matches!(
+            decode_terminal_server_frame(encoded[0].bytes.clone()),
+            Err(DecodeTerminalFrameError::CompressedFrame)
+        ));
+    }
+
+    #[test]
+    fn a_frame_decoded_without_its_history_fails() {
+        let frames = [output(vec![b'a'; 4096]), output(vec![b'a'; 4096])];
+        let (encoded, _) = round_trip(&frames);
+
+        let mut decoder = TerminalServerFrameDecoder::default();
+        assert!(decoder.decode(encoded[1].bytes.clone()).is_err());
+    }
+
+    fn deflated_frame(deflated: Vec<u8>) -> Bytes {
+        pb::TerminalServerFrame {
+            payload: Some(pb::terminal_server_frame::Payload::Deflated(deflated)),
         }
-        let mut trailing = original.clone();
-        let mut bytes = trailing.data.to_vec();
-        bytes.push(0);
-        trailing.data = bytes.into();
-        assert!(decode_output(trailing, TerminalBandwidthMode::Low).is_err());
-        let mut truncated = original.clone();
-        truncated.data = truncated.data.slice(..truncated.data.len() - 1);
-        assert!(decode_output(truncated, TerminalBandwidthMode::Low).is_err());
-        let mut unknown = original;
-        unknown.compression = 99;
-        assert!(decode_output(unknown, TerminalBandwidthMode::Low).is_err());
+        .encode_to_vec()
+        .into()
+    }
+
+    #[test]
+    fn malformed_nested_and_oversized_frames_are_rejected() {
+        let mut encoder = TerminalServerFrameEncoder::default();
+        let nested = encoder
+            .encode(&output(vec![b'n'; 1024]))
+            .unwrap()
+            .bytes
+            .to_vec();
+        let mut nested_encoder = TerminalServerFrameEncoder::default();
+        let nested = nested_encoder.deflater.deflate(&nested).unwrap();
+
+        let mut bomb_encoder = TerminalServerFrameEncoder::default();
+        let bomb = bomb_encoder
+            .deflater
+            .deflate(&vec![0; FRAME_BYTES_MAX + 1])
+            .unwrap();
+
+        let finished = miniz_oxide::deflate::compress_to_vec(b"finished stream", 6);
+
+        for deflated in [vec![0xff; 64], nested, bomb, finished] {
+            let mut decoder = TerminalServerFrameDecoder::default();
+            assert!(
+                decoder.decode(deflated_frame(deflated)).is_err(),
+                "malformed frame decoded"
+            );
+        }
     }
 }

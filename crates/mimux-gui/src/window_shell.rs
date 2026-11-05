@@ -34,19 +34,20 @@ use std::{
     os::unix::process::ExitStatusExt as _,
     path::PathBuf,
     process::ExitStatus,
+    sync::Arc,
 };
 
 use mimux_application::ghostty::ports::{
     NativeTab, NativeTabCloseReason, NativeTabProject, NativeTabUpdate,
 };
 use mimux_models::{
-    HostSession, ProfileId, RemoteHost,
+    HostSession, ProfileId, ProjectAppearance, ProjectId, RemoteHost,
     agents::{
         AgentActivityRevision, AgentAnswer, AgentKey, AgentTaskId, AgentTime, AgentsSnapshot,
         SessionMark,
     },
+    apps::{AppId, AppLink, AppName, items::AppFeed},
     claude_usage::ClaudeUsageSnapshot,
-    ghostty::ActivationToken,
     terminal_activity::{TerminalSessionActivities, notices::TerminalActivityNotices},
     terminal_catalog::TerminalCatalog,
 };
@@ -55,7 +56,7 @@ use mimux_wire::terminal::{TerminalRejection, TerminalVisibility};
 use tokio::sync::{mpsc, oneshot};
 
 use self::{
-    agents::{AgentReply, AgentRequest, AgentsPanel, AgentsPanelView},
+    agents::{AgentReply, AgentRequest, AgentsPanel, AgentsPanelView, app_items::AppItemKey},
     lost_server::LostServerView,
     palette::{
         AppearanceOffer, Palette, PaletteCommand, PaletteContext, PaletteEffect, PalettePage,
@@ -92,7 +93,6 @@ pub enum RenderRequest {
     CreatePickerTab(Reply<()>),
     CloseTab(u64, Reply<()>),
     FocusTab(u64, Reply<()>),
-    Present(Option<ActivationToken>, Reply<()>),
     SetTabTitle(u64, String, Reply<()>),
     Reload(Reply<()>),
 }
@@ -126,6 +126,10 @@ pub enum ShellCommand {
     Agents(AgentsSnapshot),
     /// Every Claude account's usage, for the Agents panel.
     Usage(ClaudeUsageSnapshot),
+    /// Each configured app's items, in configuration order, for the Agents panel.
+    AppItems(Vec<Arc<AppFeed>>),
+    /// The configured apps' names, for their items' rows.
+    AppNames(Vec<(AppId, AppName)>),
     /// The desktop finished an Agents panel request.
     Agent(AgentReply),
     /// The desktop read an upload destination, or an upload batch moved on.
@@ -267,7 +271,6 @@ struct TabRuntime {
 /// What the window does that only the toolkit can.
 #[derive(Debug, Eq, PartialEq)]
 pub enum WindowEffect {
-    Present(Option<ActivationToken>),
     /// A tab's terminal asks for a clipboard; paste answers go to that tab's terminal.
     Clipboard(NativeTabId, ClipboardRequest),
     /// The desktop changed the appearance configuration, which the window loads at once rather
@@ -395,6 +398,8 @@ impl WindowShell {
             ShellCommand::ProfileSummaries(summaries) => self.profile_summaries = summaries,
             ShellCommand::Agents(snapshot) => self.agents.observe(snapshot),
             ShellCommand::Usage(snapshot) => self.agents.observe_usage(snapshot),
+            ShellCommand::AppItems(feeds) => self.agents.observe_app_items(feeds),
+            ShellCommand::AppNames(names) => self.agents.observe_app_names(names),
             ShellCommand::Agent(reply) => {
                 let open_failed = self.agents.reply(reply, agents::current_agent_time());
                 // Only the panel's notice says why.
@@ -426,12 +431,6 @@ impl WindowShell {
             }
             RenderRequest::FocusTab(id, reply) => {
                 let result = self.guard().map(|()| self.focus_requested(id));
-                let _ = reply.send(result);
-            }
-            RenderRequest::Present(token, reply) => {
-                let result = self
-                    .guard()
-                    .map(|()| self.effects.push(WindowEffect::Present(token)));
                 let _ = reply.send(result);
             }
             RenderRequest::SetTabTitle(id, title, reply) => {
@@ -765,6 +764,7 @@ impl WindowShell {
             AppearanceOffer::Closed
         };
         PaletteContext {
+            remote_agents: self.agents.remote_agents(),
             catalog: self.catalog.as_ref(),
             profile_id: self.status.profile_id,
             profile_bound: self.sessions == WindowSessions::ProfileTabs,
@@ -859,9 +859,11 @@ impl WindowShell {
         Some(
             match terminal.map(|terminal| terminal.attachment().borrow().clone()) {
                 Some(AttachmentState::Attached) => TerminalReadiness::Attached,
-                Some(AttachmentState::Connecting | AttachmentState::Disconnected { .. }) => {
-                    TerminalReadiness::Reconnecting
-                }
+                Some(
+                    AttachmentState::Connecting
+                    | AttachmentState::Disconnected { .. }
+                    | AttachmentState::Paused,
+                ) => TerminalReadiness::Reconnecting,
                 Some(AttachmentState::Ended(_)) | None => TerminalReadiness::Stopped,
             },
         )
@@ -1088,9 +1090,55 @@ impl WindowShell {
     pub fn agents_panel(
         &self,
         now: AgentTime,
-        shown: &mimux_wire::usage_display::AccountsShown,
+        usage_choices: &mimux_wire::usage_display::UsageDisplayChoices,
     ) -> AgentsPanelView {
-        self.agents.view(now, shown)
+        let mut view = self.agents.view(now, usage_choices);
+        for row in view.rows_mut() {
+            row.project = self.session_appearance(&row.session);
+        }
+        for item in view.items_mut() {
+            if let Some(project) = &item.project {
+                item.appearance = self.project_appearance(project);
+            }
+        }
+        view
+    }
+
+    /// The appearance of `project` as the latest catalog says; the default one when it lists
+    /// none of its sessions.
+    fn project_appearance(&self, project: &ProjectId) -> ProjectAppearance {
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| {
+                catalog
+                    .sessions
+                    .iter()
+                    .find(|entry| entry.project == *project)
+            })
+            .map(|entry| entry.appearance.clone())
+            .unwrap_or_default()
+    }
+
+    /// The appearance of the project that owns `session`, as its tab or else the latest catalog
+    /// says; the default one when no project does.
+    fn session_appearance(&self, session: &HostSession) -> ProjectAppearance {
+        let from_tab = self
+            .tabs
+            .sessions()
+            .iter()
+            .find(|tab| tab.session() == session)
+            .and_then(|tab| self.current_project(tab))
+            .map(|project| project.appearance);
+        from_tab
+            .or_else(|| {
+                let catalog = self.catalog.as_ref()?;
+                let entry = catalog
+                    .sessions
+                    .iter()
+                    .find(|entry| entry.session == *session)?;
+                Some(entry.appearance.clone())
+            })
+            .unwrap_or_default()
     }
 
     /// How many agents wait on the owner or failed.
@@ -1146,6 +1194,14 @@ impl WindowShell {
             self.open_agent_session(session);
         } else {
             self.session_awaiting_connection = Some(session);
+        }
+    }
+
+    /// Asks the item's app to show it at `link` in the app's own window.
+    pub fn reveal_app_item(&mut self, item: &AppItemKey, link: AppLink) {
+        if !self.closing {
+            let request = self.agents.reveal(item, link);
+            let _ = self.events.send(ShellEvent::Agent(request));
         }
     }
 

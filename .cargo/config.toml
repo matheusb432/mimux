@@ -4,6 +4,10 @@ incremental = true
 [profile.test]
 incremental = true
 
+# Leptos type-erases the browser's component views, which shrinks the release wasm by about 15%.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "erase_components"]
+
 [alias]
 # `cargo xtask <verb>` → run the embedded dev-automation harness (xtask/).
 xtask = "run -p xtask --"

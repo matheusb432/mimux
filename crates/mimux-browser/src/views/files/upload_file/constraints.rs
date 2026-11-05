@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use futures_channel::oneshot;
+use futures_util::{FutureExt as _, future::Shared};
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
@@ -57,8 +59,41 @@ pub(crate) async fn retry_upload_file_constraints(
     result
 }
 
+/// The upload limit the computer reported with the app's first authentication check, which spares
+/// the constraints a request of their own; `None` from a computer that predates the report or a
+/// failed check.
+#[derive(Clone)]
+struct ReportedUploadLimit(Shared<oneshot::Receiver<Option<u64>>>);
+
+/// Reports the limit to the constraints once.
+#[derive(Clone, Copy)]
+pub(crate) struct UploadLimitReport(StoredValue<Option<oneshot::Sender<Option<u64>>>>);
+
+impl UploadLimitReport {
+    pub(crate) fn report(self, size_bytes_max: Option<u64>) {
+        if let Some(sender) = self.0.try_update_value(Option::take).flatten() {
+            let _ = sender.send(size_bytes_max);
+        }
+    }
+}
+
+/// Lets the authentication gate's first check answer the upload constraints.
+pub(crate) fn provide_reported_upload_limit() -> UploadLimitReport {
+    let (sender, receiver) = oneshot::channel();
+    provide_context(ReportedUploadLimit(receiver.shared()));
+    UploadLimitReport(StoredValue::new(Some(sender)))
+}
+
 async fn fetch_upload_file_constraints() -> Result<UploadFileConstraints, RequestError> {
     let grpc_client = expect_context::<MimuxClient>();
+    let reported = use_context::<ReportedUploadLimit>();
+    if let Some(ReportedUploadLimit(reported)) = reported
+        && let Ok(Some(size_bytes_max)) = reported.await
+    {
+        return UploadFileConstraints::try_from(GetUploadFileConstraintsResponse {
+            size_bytes_max,
+        });
+    }
     fetch_upload_file_constraints_with_client(&grpc_client).await
 }
 

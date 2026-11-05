@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use mimux_application::ghostty::ports::DesktopClient;
-use mimux_client::{MimuxClient, request, streaming::StreamConnection};
+use mimux_client::{MimuxClient, host_request, request, streaming::StreamConnection};
 use mimux_models::{
     HostSession, Profile, ProfileId, Project, ProjectId, RemoteHost, ScratchSessionBase,
     SessionName, TerminalShellLifecycle, TerminalTabTitleMode, terminal_catalog::TerminalCatalog,
@@ -59,7 +59,7 @@ impl DesktopClient for RpcDesktopClient {
     async fn ensure_session(&self, session: &HostSession) -> anyhow::Result<()> {
         self.client
             .terminal_sessions()
-            .ensure_terminal_session(request(pb::EnsureTerminalSessionRequest {
+            .ensure_terminal_session(host_request(pb::EnsureTerminalSessionRequest {
                 session_name: session.name().to_string(),
                 host: session.host().map(ToString::to_string),
             }))
@@ -120,7 +120,7 @@ impl DesktopClient for RpcDesktopClient {
         let deleted = self
             .client
             .terminal_sessions()
-            .delete_terminal_session(request(pb::DeleteTerminalSessionRequest {
+            .delete_terminal_session(host_request(pb::DeleteTerminalSessionRequest {
                 session_name: session.name().to_string(),
                 host: session.host().map(ToString::to_string),
             }))
@@ -182,7 +182,7 @@ impl RpcDesktopClient {
         let session_name = self
             .client
             .terminal_sessions()
-            .start_scratch_terminal_session(request(pb::StartScratchTerminalSessionRequest {
+            .start_scratch_terminal_session(host_request(pb::StartScratchTerminalSessionRequest {
                 name_base: base.to_string(),
                 host: host.map(ToString::to_string),
             }))

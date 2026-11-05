@@ -27,6 +27,8 @@ use super::{
             TerminalCommandPaletteSurface, provide_terminal_command_palette,
         },
         terminal_keybar::TerminalKeybar,
+        terminal_path_selection::TerminalPathSelection,
+        terminal_path_viewer::{TerminalPathSurface, TerminalPathViewer},
         terminal_quick_read::{TerminalQuickReadSurface, provide_terminal_quick_read},
         terminal_selection_interaction::TerminalSelectionInteraction,
         terminal_selection_overlay::TerminalSelectionOverlay,
@@ -353,6 +355,8 @@ fn TerminalLayout(content: Callback<HostSession, AnyView>) -> impl IntoView {
         i18n.get_locale_untracked(),
     );
     provide_context(selection_interaction);
+    TerminalPathViewer::provide();
+    TerminalPathSelection::provide();
     let viewport = NodeRef::<leptos::html::Div>::new();
     let navigation = use_app_navigation();
     TerminalRailGesture::provide(
@@ -657,6 +661,7 @@ fn ActiveTerminalChrome() -> impl IntoView {
             </div>
             <TerminalCommandPaletteSurface />
             <TerminalQuickReadSurface />
+            <TerminalPathSurface />
         </>
     }
 }

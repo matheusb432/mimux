@@ -16,6 +16,7 @@ just test
 
 Focused Cargo commands do not replace these gates.
 Run `just setup` once in a fresh checkout or worktree: it creates the development database that SQL macros compile against and builds the client the server embeds, and the gates stop until it has.
+It then compiles what the gates compile, without running tests, so their first run starts warm.
 Use `just --list` and `just --list <module>` to discover recipes in the checkout.
 
 ## Rules
@@ -23,6 +24,9 @@ Use `just --list` and `just --list <module>` to discover recipes in the checkout
 - Never edit the [README](./README.md).
 - Run `just pet update` without asking once a verified change to mimux-pet is committed.
   It reinstalls the pet here and restarts a running Clawd on the new build, redrawing his windows on the live display; this rule permits that.
+- Write artifacts such as screenshots, logs, reports, and audition mockups with their media and scripts under `.artifacts/<topic>/` in the main checkout, the first path `git worktree list` prints, even from a worktree, so they outlive it.
+  Recipes and tools that write their own `.artifacts/` output keep writing it in the checkout that runs them.
+- Keep specifications and implementation plans in their pwf task's files, the plan beside the task and other documents in its docs folder, never in this repository.
 
 ### Git guidance
 
@@ -36,6 +40,7 @@ Use `just --list` and `just --list <module>` to discover recipes in the checkout
 Read the guide for the affected behavior and implementation boundary.
 
 - [Files](docs/agents/files.md): browsing, search, previews, and uploads.
+- [Apps](docs/agents/apps.md): configured local apps, their sockets, and how mimux fronts them.
 - [Terminal](docs/agents/terminal.md): sessions, streams, tabs, activity, quick-read, and terminal settings.
 - [Architecture](docs/agents/architecture.md): crate ownership and dependency direction.
 - [CLI](docs/agents/cli.md): installed commands, service lifecycle, health, and private access.
@@ -43,7 +48,6 @@ Read the guide for the affected behavior and implementation boundary.
 - [Client](docs/agents/client.md): workspace navigation and shared UI contracts.
 - [Desktop pet](docs/agents/pet.md): Clawd's recipes, server link, directories, and their legacy fallbacks.
 - [Verification](docs/agents/verification.md): test selection, runtime checks, and benchmarks.
-- [Planning](docs/agents/planning.md): product specifications and implementation plans.
 
 ## Maintaining agent docs
 

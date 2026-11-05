@@ -1,11 +1,10 @@
-use mimux_models::{HostSession, ghostty::ActivationToken};
+use mimux_models::HostSession;
 
 use super::{Desktop, is_picker_key, ports::DesktopRenderer};
 
 pub enum FocusDesktop {
     Picker,
     Session(HostSession),
-    Window(Option<ActivationToken>),
 }
 
 #[cqrsy::command]
@@ -29,9 +28,6 @@ pub async fn execute(
             if let Some(tab) = tabs.iter().find(|tab| tab.key == key) {
                 renderer.focus_tab(tab.id).await?;
             }
-        }
-        FocusDesktop::Window(activation_token) => {
-            renderer.present(activation_token.as_ref()).await?;
         }
     }
     Ok(())

@@ -10,6 +10,11 @@ service FileService {
   rpc GetUploadFileConstraints(GetUploadFileConstraintsRequest) returns (GetUploadFileConstraintsResponse);
   rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
   rpc UploadProjectFile(UploadProjectFileRequest) returns (UploadProjectFileResponse);
+  rpc CreateUploadSession(CreateUploadSessionRequest) returns (CreateUploadSessionResponse);
+  rpc AppendUploadChunk(AppendUploadChunkRequest) returns (AppendUploadChunkResponse);
+  rpc GetUploadSession(GetUploadSessionRequest) returns (GetUploadSessionResponse);
+  rpc CommitUploadSession(CommitUploadSessionRequest) returns (CommitUploadSessionResponse);
+  rpc DeleteUploadSession(DeleteUploadSessionRequest) returns (DeleteUploadSessionResponse);
 }
 
 message GetProfileFileScopeRequest {
@@ -118,14 +123,23 @@ message SearchFilesRequest {
 message SearchFilesResponse {
   repeated SearchFileEntry entries = 1;
   repeated SearchFilesIncompleteReason incomplete_reasons = 2;
+  // The directories entries are relative to, each once.
+  repeated SearchFileRoot roots = 3;
 }
 
-message SearchFileEntry {
+message SearchFileRoot {
   string path = 1;
-  string root_path = 2;
+  optional string project_id = 2;
+}
+
+// An entry's absolute path joins its root's path and `relative_path`, whose last `/`-separated
+// component is its name.
+message SearchFileEntry {
+  reserved 1, 2, 4, 5;
+  reserved "path", "root_path", "project_id", "name";
+  // Index into `SearchFilesResponse.roots`.
+  uint32 root_index = 7;
   string relative_path = 3;
-  optional string project_id = 4;
-  string name = 5;
   FileEntryKind kind = 6;
 }
 
@@ -144,13 +158,47 @@ message ReadFileRequest {
   // host returns UNAVAILABLE, and a host whose Mimux cannot read files for this machine returns
   // FAILED_PRECONDITION.
   optional string host = 2;
+  // Present to read only what a preview shows; absent reads the whole file within the server's
+  // read cap. A host whose Mimux predates it reads the whole file.
+  optional ReadFilePreviewBounds preview = 3;
+  // The `version` of an earlier response for the same request. A file that still has it answers
+  // READ_FILE_DATA_KIND_UNCHANGED without data.
+  optional string version_known = 4;
+}
+
+message ReadFilePreviewBounds {
+  // Text past this many bytes from the start is left out, at a UTF-8 character boundary
+  // (READ_FILE_DATA_KIND_START). The server caps it at its read cap.
+  uint64 text_bytes_max = 1;
+  // Raster images whose longer edge exceeds this many pixels arrive scaled down to it and
+  // re-encoded (READ_FILE_DATA_KIND_DOWNSCALED_IMAGE). Zero keeps images whole.
+  uint32 image_edge_pixels_max = 2;
 }
 
 message ReadFileResponse {
+  // The type `data` has; a downscaled image names its new encoding.
   string content_type = 1;
   bytes data = 2;
   // Present only for UTF-8 data in a supported language within the server's highlighting cap.
   SyntaxHighlight syntax_highlight = 3;
+  // Unspecified from servers that predate it, whose data is the whole file.
+  ReadFileDataKind data_kind = 4;
+  // The file's size when read; absent from servers that predate it.
+  optional uint64 size_bytes = 5;
+  // Opaque; absent when the file system reports no modification time.
+  optional string version = 6;
+}
+
+enum ReadFileDataKind {
+  READ_FILE_DATA_KIND_UNSPECIFIED = 0;
+  READ_FILE_DATA_KIND_WHOLE = 1;
+  // The start of a text file longer than the preview bound.
+  READ_FILE_DATA_KIND_START = 2;
+  // No data: a preview shows nothing of this file's content, such as an archive or audio.
+  READ_FILE_DATA_KIND_METADATA_ONLY = 3;
+  READ_FILE_DATA_KIND_DOWNSCALED_IMAGE = 4;
+  // No data: the file still has `version_known`.
+  READ_FILE_DATA_KIND_UNCHANGED = 5;
 }
 
 // Semantic token ranges over `ReadFileResponse.data`, ordered and disjoint.
@@ -218,3 +266,78 @@ message UploadFileResponse {
   string path = 1;
   uint64 size_bytes = 2;
 }
+
+// Starts a resumable upload into this machine: the client sends the file in chunks with
+// AppendUploadChunk, resumes from GetUploadSession after losing a connection, and stores it with
+// CommitUploadSession. The destination is checked as UploadFile or UploadProjectFile checks it,
+// before any bytes are sent and again on commit. A server already staging its share of uploads
+// returns RESOURCE_EXHAUSTED with UPLOAD_SESSIONS_EXHAUSTED. Sessions end with the server process,
+// and one left idle expires; a client whose session is gone starts a new one.
+message CreateUploadSessionRequest {
+  oneof destination {
+    // An existing folder; a taken file name returns ALREADY_EXISTS.
+    string directory_path = 1;
+    // An active project's upload destination, whose taken file names are numbered.
+    UploadSessionProjectDestination project = 2;
+  }
+  string file_name = 3;
+  uint64 size_bytes = 4;
+}
+
+message UploadSessionProjectDestination {
+  string project_id = 1;
+  // The destination the caller showed for confirmation, as in UploadProjectFileRequest. Absent
+  // uploads into the current destination.
+  optional string directory_path = 2;
+}
+
+message CreateUploadSessionResponse {
+  string upload_session_id = 1;
+  // The largest chunk AppendUploadChunk accepts.
+  uint64 chunk_size_bytes_max = 2;
+}
+
+// Writes `data` at `offset_bytes` only when that is where the staged bytes end, and returns the
+// staged length either way, so a chunk retried after a lost response is never written twice and
+// the client continues from the returned length. A chunk ending past the declared size returns
+// OUT_OF_RANGE; a session already writing a chunk returns RESOURCE_EXHAUSTED with BUSY; a missing
+// or expired session returns NOT_FOUND with UPLOAD_SESSION_NOT_FOUND.
+message AppendUploadChunkRequest {
+  string upload_session_id = 1;
+  uint64 offset_bytes = 2;
+  // The chunk's bytes; keep this field last, since browsers send them after an encoded prefix.
+  bytes data = 3;
+}
+
+message AppendUploadChunkResponse {
+  uint64 staged_size_bytes = 1;
+}
+
+message GetUploadSessionRequest {
+  string upload_session_id = 1;
+}
+
+message GetUploadSessionResponse {
+  uint64 staged_size_bytes = 1;
+  uint64 size_bytes = 2;
+}
+
+// Stores a session whose every byte has arrived, returning the path as the matching upload RPC
+// would, and the same path again for a retried commit. A session missing bytes returns
+// FAILED_PRECONDITION with UPLOAD_SESSION_INCOMPLETE and its staged size; a destination that
+// refuses the file returns that upload RPC's error and keeps the staged bytes.
+message CommitUploadSessionRequest {
+  string upload_session_id = 1;
+}
+
+message CommitUploadSessionResponse {
+  // The file's absolute path on this machine.
+  string path = 1;
+}
+
+// Abandons a session and deletes its staged bytes.
+message DeleteUploadSessionRequest {
+  string upload_session_id = 1;
+}
+
+message DeleteUploadSessionResponse {}

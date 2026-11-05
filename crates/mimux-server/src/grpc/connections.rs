@@ -1,10 +1,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mimux_application::connections::{
-    ConnectionError,
-    exchange_pairing::{self, ExchangePairing},
-    issue_pairing::{self, IssuePairing},
-    list_devices,
+use mimux_application::{
+    connections::{
+        ConnectionError,
+        exchange_pairing::{self, ExchangePairing},
+        issue_pairing::{self, IssuePairing},
+        list_devices,
+    },
+    files::get_upload_file_constraints::{self, GetUploadFileConstraints},
 };
 use mimux_infra::connections::{
     credential_hash, generate_credential, generate_pairing_credential, pairing_credential_hash,
@@ -144,6 +147,9 @@ impl ConnectionService for ConnectionApi {
             device_id: access
                 .and_then(|access| access.device.as_ref().map(|id| id.as_str().to_owned())),
             wire_contract: mimux_wire::WIRE_CONTRACT.to_owned(),
+            upload_size_bytes_max: Some(
+                get_upload_file_constraints::execute(GetUploadFileConstraints).size_bytes_max,
+            ),
         }))
     }
 

@@ -5,13 +5,14 @@ use std::io::Read;
 
 use mimux_models::agents::{
     AgentContextTokens, AgentConversationId, AgentEvent, AgentStatusLine, AgentStep,
-    AgentSubagentId, AgentText, AgentToolName, AgentToolUseId,
+    AgentSubagentId, AgentText, AgentToolName, AgentToolUseId, AgentWorkingDirectory,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::claude_hook::{
-    ClaudeHookError, HOOK_INPUT_BYTES_MAX, context_use, step_summary, text_of,
+    ClaudeHookError, HOOK_INPUT_BYTES_MAX, calling_subagent, context_use, session_end_reason,
+    session_start_source, step_summary, text_of, working_directory,
 };
 
 const PATCH_TOOL_NAME: &str = "apply_patch";
@@ -29,7 +30,7 @@ pub struct CodexHookReport {
     /// The session transcript, where Codex records its context use.
     pub transcript_path: Option<String>,
     /// The conversation's working directory, which its client's matches.
-    pub working_directory: Option<String>,
+    pub working_directory: Option<AgentWorkingDirectory>,
 }
 
 #[derive(Deserialize)]
@@ -38,6 +39,10 @@ struct HookInput {
     hook_event_name: String,
     transcript_path: Option<String>,
     cwd: Option<String>,
+    /// `SessionStart`'s `startup`, `resume`, or `clear`.
+    source: Option<String>,
+    /// `SessionEnd`'s reason, such as `clear`.
+    reason: Option<String>,
     tool_name: Option<String>,
     tool_input: Option<Value>,
     tool_use_id: Option<String>,
@@ -55,7 +60,7 @@ pub fn decode_hook(input: impl Read) -> Result<CodexHookReport, ClaudeHookError>
         conversation,
         event: hook_event(&input),
         transcript_path: input.transcript_path.filter(|path| !path.is_empty()),
-        working_directory: input.cwd.filter(|path| !path.is_empty()),
+        working_directory: working_directory(input.cwd),
     })
 }
 
@@ -67,6 +72,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             .and_then(|id| AgentToolUseId::try_new(id).ok())
     };
     let by_subagent = input.agent_id.is_some();
+    let calling = || calling_subagent(input.agent_id.as_deref()).ok();
     let subagent = || {
         input
             .agent_id
@@ -74,20 +80,20 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             .and_then(|id| AgentSubagentId::try_new(id).ok())
     };
     Some(match input.hook_event_name.as_str() {
-        "SessionStart" => AgentEvent::SessionStarted,
-        "SessionEnd" => AgentEvent::SessionEnded,
+        "SessionStart" => AgentEvent::SessionStarted(session_start_source(input.source.as_deref())),
+        "SessionEnd" => AgentEvent::SessionEnded(session_end_reason(input.reason.as_deref())),
         // A subagent's own prompt starts no turn of its parent.
         "UserPromptSubmit" if !by_subagent => AgentEvent::PromptSubmitted,
         "PreToolUse" => AgentEvent::ToolStarted {
             step: step(input)?,
             tool_use: tool_use(),
-            by_subagent,
+            subagent: calling()?,
         },
         "PermissionRequest" if !by_subagent => AgentEvent::PermissionRequested(step(input)?),
         "PostToolUse" => AgentEvent::ToolFinished {
             tool_use: tool_use(),
             interrupted: false,
-            by_subagent,
+            subagent: calling()?,
         },
         "SubagentStart" => AgentEvent::SubagentStarted(subagent()?),
         "SubagentStop" => AgentEvent::SubagentStopped(subagent()?),
@@ -216,7 +222,7 @@ pub fn session_index_title(tail: &[u8], conversation: &AgentConversationId) -> O
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::agents::AgentContextUse;
+    use mimux_models::agents::{AgentContextUse, AgentSessionEndReason, AgentSessionStartSource};
 
     use super::*;
 
@@ -241,12 +247,18 @@ mod tests {
     fn lifecycle_events_map_to_reports_and_name_the_transcript_and_directory() {
         let report = decode_hook(hook("SessionStart", r#","source":"resume""#).as_bytes()).unwrap();
         assert_eq!(report.conversation.as_ref(), "thread-1");
-        assert_eq!(report.event, Some(AgentEvent::SessionStarted));
+        assert_eq!(
+            report.event,
+            Some(AgentEvent::SessionStarted(AgentSessionStartSource::Other))
+        );
         assert_eq!(
             report.transcript_path.as_deref(),
             Some("/home/ana/.codex/sessions/rollout.jsonl")
         );
-        assert_eq!(report.working_directory.as_deref(), Some("/work"));
+        assert_eq!(
+            report.working_directory.as_ref().map(AsRef::as_ref),
+            Some("/work")
+        );
         assert_eq!(
             decode(&hook(
                 "UserPromptSubmit",
@@ -269,7 +281,11 @@ mod tests {
         );
         assert_eq!(
             decode(&hook("SessionEnd", r#","reason":"other""#)),
-            Some(AgentEvent::SessionEnded)
+            Some(AgentEvent::SessionEnded(AgentSessionEndReason::Other))
+        );
+        assert_eq!(
+            decode(&hook("SessionEnd", r#","reason":"clear""#)),
+            Some(AgentEvent::SessionEnded(AgentSessionEndReason::Clear))
         );
         assert_eq!(decode(&hook("PreCompact", "")), None);
     }
@@ -284,7 +300,7 @@ mod tests {
             Some(AgentEvent::ToolStarted {
                 step: step("Bash", Some("just test")),
                 tool_use: AgentToolUseId::try_new("call_1".to_owned()).ok(),
-                by_subagent: false,
+                subagent: None,
             })
         );
         assert_eq!(
@@ -295,7 +311,7 @@ mod tests {
             Some(AgentEvent::ToolStarted {
                 step: step("apply_patch", Some("src/lib.rs")),
                 tool_use: AgentToolUseId::try_new("call_2".to_owned()).ok(),
-                by_subagent: false,
+                subagent: None,
             })
         );
         assert_eq!(
@@ -316,7 +332,7 @@ mod tests {
             Some(AgentEvent::ToolFinished {
                 tool_use: AgentToolUseId::try_new("call_1".to_owned()).ok(),
                 interrupted: false,
-                by_subagent: false,
+                subagent: None,
             })
         );
     }
@@ -347,7 +363,18 @@ mod tests {
             Some(AgentEvent::ToolStarted {
                 step: step("Bash", Some("ls")),
                 tool_use: None,
-                by_subagent: true,
+                subagent: AgentSubagentId::try_new("agent-7".to_owned()).ok(),
+            })
+        );
+        assert_eq!(
+            decode(&hook(
+                "PostToolUse",
+                r#","agent_id":"agent-7","tool_name":"Bash","tool_use_id":"call_3""#
+            )),
+            Some(AgentEvent::ToolFinished {
+                tool_use: AgentToolUseId::try_new("call_3".to_owned()).ok(),
+                interrupted: false,
+                subagent: AgentSubagentId::try_new("agent-7".to_owned()).ok(),
             })
         );
         assert_eq!(

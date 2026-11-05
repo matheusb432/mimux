@@ -3,32 +3,181 @@ syntax = "proto3";
 package mimux.v1;
 
 import "mimux/v1/agent_service.proto";
+import "mimux/v1/host_session.proto";
 
 message WatchAgentsRequest {
   // Streams only this machine's agents, as `mimux agents watch` does for the hosts observing it.
   bool local_only = 1;
+  // Responses after the first carry only what changed, marked by `WatchAgentsResponse.changes`.
+  bool changes = 2;
+  // Responses carry only `WatchAgentsResponse.summary`, sent when it changes; outranks `changes`.
+  bool summary = 3;
+  // Set by a host that replicates this machine's threads, with `local_only`: the first response
+  // carries `WatchAgentsResponse.sync_announcement`, and later ones this machine's rows after the
+  // cursor in `WatchAgentsResponse.sync_rows`, then each batch of rows as it commits. Servers that
+  // predate replication ignore it and send no announcement.
+  AgentSyncRequest sync = 4;
+  // Responses carry `WatchAgentsResponse.threads` whenever it changes, beside the agents.
+  bool threads = 5;
 }
 
-// The server's latest complete snapshot. The first response is immediate; later responses
-// replace it when an agent or a host observation changes.
-message WatchAgentsResponse {
-  // This machine's agents.
-  repeated Agent agents = 1;
-  // Each configured host in configuration order; empty for `local_only`.
-  repeated RemoteHostAgents remote_hosts = 2;
+message AgentSyncRequest {
+  // Where the observer's last pull of this machine's rows stopped, absent before its first.
+  AgentSyncCursor cursor = 1;
+  // Responses carry rows and no agents, while nobody on the observing host follows every agent.
+  bool rows_only = 2;
 }
+
+message AgentSyncCursor {
+  // The incarnation of the store the rows came from; rows of another incarnation are pulled
+  // from its start.
+  fixed64 incarnation = 1;
+  // The observer holds every row of that incarnation through this revision.
+  uint64 sync_rev = 2;
+}
+
+// The server's latest snapshot. The first response is immediate and complete; later responses
+// follow when an agent or a host observation changes. Without `changes` in the request, each
+// replaces the previous snapshot; servers that predate `changes` always send such responses.
+message WatchAgentsResponse {
+  // This machine's agents; in a changes response, those that appeared or changed.
+  repeated Agent agents = 1;
+  // Each configured host in configuration order, empty for `local_only`; in a changes response,
+  // only the hosts whose connection or observation changed.
+  repeated RemoteHostAgents remote_hosts = 2;
+  // Marks a response that changes the previous snapshot instead of replacing it.
+  bool changes = 3;
+  // In a changes response, the conversations of this machine's agents that left, as earlier
+  // versions read them.
+  repeated string removed_conversation_ids = 4;
+  // In a changes response, the threads of this machine's agents that left; earlier versions send
+  // only `removed_conversation_ids`.
+  repeated AgentThreadKey removed_threads = 6;
+  // Set alone when the request asked for the summary.
+  AgentsSummary summary = 5;
+  // Set alone in the first response to a sync request.
+  AgentSyncAnnouncement sync_announcement = 7;
+  // Set alone in a sync response that carries rows rather than agents.
+  AgentSyncRows sync_rows = 8;
+  // When the request asked for threads: the threads this machine lists beside its agents, whole,
+  // in the first response and whenever they change; absent while they stay the same.
+  AgentThreads threads = 9;
+}
+
+// Names the host whose rows follow and the store they come from.
+message AgentSyncAnnouncement {
+  // The host's `[remote] name`, which must be the name the observer dialed.
+  string host = 1;
+  fixed64 incarnation = 2;
+  // The last sync revision the host's own rows took.
+  uint64 sync_rev = 3;
+}
+
+// A run of the host's own rows, threads it owns and reviews it wrote, in sync revision order.
+message AgentSyncRows {
+  repeated AgentSyncRow rows = 1;
+  // An observer that merged these holds every row of the host through this revision, its next
+  // cursor.
+  uint64 through_sync_rev = 2;
+}
+
+message AgentSyncRow {
+  // The host's sync revision of the row.
+  uint64 sync_rev = 1;
+  oneof row {
+    AgentThreadRow thread = 2;
+    AgentThreadReviewRow review = 3;
+  }
+}
+
+// Every host's threads this machine holds, its own and those it replicates, beside the live
+// agents. A client shows live agents from the agents and takes a thread that still runs from here
+// only while it is stale.
+message AgentThreads {
+  // Threads that still run or await review, most recently active first, at most 100. Both lists
+  // stop short where they would outgrow half a stream frame, this one first.
+  repeated AgentThreadListing unclosed = 1;
+  // The newest closed threads, newest first, at most 25; `ListClosedAgentThreads` pages the rest.
+  repeated AgentThreadListing closed = 2;
+  // This machine, then each configured host, then any other owner of a listed thread.
+  repeated AgentThreadHost hosts = 3;
+}
+
+message AgentThreadHost {
+  string host = 1;
+  // Whether it holds closed threads older than the newest 25, which `ListClosedAgentThreads`
+  // pages.
+  bool closed_unlisted = 2;
+  // How this machine replicates the host's threads, absent for this machine.
+  oneof sync {
+    // Not reached since this server started.
+    AgentHostSyncPending pending = 3;
+    // Connected: its rows arrive as it commits them.
+    AgentHostSynced synced = 4;
+    // Why it cannot be reached or was refused; its threads are stale.
+    string unreachable = 5;
+    // Its Mimux predates replication, so only its live agents are known.
+    AgentHostSyncUnsupported unsupported = 6;
+  }
+}
+
+message AgentHostSyncPending {}
+
+message AgentHostSynced {}
+
+message AgentHostSyncUnsupported {}
 
 message RemoteHostAgents {
   string host = 1;
+  RemoteHostConnection connection = 4;
   // Absent until the host's first observation finishes. An unreachable host's agents are unknown.
   oneof observation {
     AgentList observed = 2;
     string unreachable = 3;
+    // Only in a changes response: the host stays observed, with these changes to its agents.
+    AgentListChanges changed = 5;
   }
 }
 
 message AgentList {
   repeated Agent agents = 1;
+}
+
+message AgentListChanges {
+  // Agents that appeared or changed.
+  repeated Agent agents = 1;
+  // As in `WatchAgentsResponse`.
+  repeated string removed_conversation_ids = 2;
+  repeated AgentThreadKey removed_threads = 3;
+}
+
+// What counts agents and marks sessions, for a client outside its Agents screen.
+message AgentsSummary {
+  repeated AgentSummary agents = 1;
+  // Hosts whose agents are unknown.
+  repeated UnreachableHostAgents unreachable_hosts = 2;
+}
+
+message AgentSummary {
+  // The configured host that runs it, absent for this machine.
+  optional string host = 1;
+  string session_name = 2;
+  AgentSummaryState state = 3;
+}
+
+enum AgentSummaryState {
+  AGENT_SUMMARY_STATE_UNSPECIFIED = 0;
+  AGENT_SUMMARY_STATE_WORKING = 1;
+  // Done, with subagents still working for it.
+  AGENT_SUMMARY_STATE_DELEGATING = 2;
+  AGENT_SUMMARY_STATE_DONE = 3;
+  AGENT_SUMMARY_STATE_WAITING = 4;
+  AGENT_SUMMARY_STATE_FAILED = 5;
+}
+
+message UnreachableHostAgents {
+  string host = 1;
+  string reason = 2;
 }
 
 message Agent {
@@ -64,30 +213,6 @@ message Agent {
   // The absolute `CLAUDE_CONFIG_DIR` the agent runs under, absent for the default home.
   optional string claude_home = 20;
   AgentHarness harness = 21;
-}
-
-message AgentWorking {}
-
-message AgentDone {
-  // Unspecified until a turn ends after the agent registered, and from earlier versions.
-  AgentTurnEnding ending = 1;
-}
-
-enum AgentTurnEnding {
-  AGENT_TURN_ENDING_UNSPECIFIED = 0;
-  // Claude finished its answer.
-  AGENT_TURN_ENDING_ANSWERED = 1;
-  // The owner interrupted the turn or denied a call, or it stopped without a report.
-  AGENT_TURN_ENDING_ABORTED = 2;
-}
-
-message AgentPending {
-  oneof request {
-    AgentStep permission = 1;
-    AgentQuestions questions = 2;
-    // Claude's message for input it needs.
-    string input = 3;
-  }
 }
 
 // A linked pwf task; its title and status are both present when the agent's machine resolved it.

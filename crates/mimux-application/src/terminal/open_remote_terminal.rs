@@ -63,6 +63,7 @@ pub async fn execute(
             ));
         }
         Some(RemoteHostSessions {
+            connection: mimux_models::RemoteHostConnection::default(),
             host: command.host.clone(),
             listing: RemoteHostListing::Running(sessions),
         })
@@ -199,6 +200,7 @@ mod tests {
                 dimensions: TerminalDimensions::try_new(80, 24).unwrap(),
             },
             &[RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host: host(),
                 listing: RemoteHostListing::Running(
                     listed.iter().map(|name| session(name)).collect(),

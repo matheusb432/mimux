@@ -2,6 +2,15 @@
 
 lockfile_version = 3
 
+[[tools."cargo:sqlx-cli"]]
+version = "0.9.0"
+backend = "cargo:sqlx-cli"
+specifiers = ["0.9.0"]
+
+[tools."cargo:sqlx-cli".options]
+default-features = "false"
+features = "sqlite"
+
 [[tools.zig]]
 version = "0.17.0"
 backend = "core:zig"

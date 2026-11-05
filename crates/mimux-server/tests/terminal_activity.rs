@@ -18,7 +18,21 @@ use mimux_wire::terminal_activity::{self, TerminalActivityClientFrame};
 mod remote_hosts;
 mod support;
 
-type ActivitySocket = support::streaming::ClientStream;
+/// An activity stream and the snapshot its frames built, since a subscribed stream sends changes.
+struct ActivitySocket {
+    stream: support::streaming::ClientStream,
+    followed: TerminalActivitySnapshot,
+}
+
+impl ActivitySocket {
+    async fn send(&mut self, frame: bytes::Bytes) -> std::io::Result<()> {
+        self.stream.send(frame).await
+    }
+
+    async fn close(&mut self) -> std::io::Result<()> {
+        self.stream.close().await
+    }
+}
 
 fn fixture() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -70,7 +84,11 @@ fn spawn_server(port: u16, root: &Path, executable_directory: &Path, tmux: bool)
 }
 
 async fn connect(port: u16) -> ActivitySocket {
-    support::open_stream(port, mimux_wire::pb::stream_open::Request::Activity(true)).await
+    ActivitySocket {
+        stream: support::open_stream(port, mimux_wire::pb::stream_open::Request::Activity(true))
+            .await,
+        followed: TerminalActivitySnapshot::Unavailable,
+    }
 }
 
 async fn snapshot(socket: &mut ActivitySocket) -> TerminalActivitySnapshot {
@@ -78,12 +96,13 @@ async fn snapshot(socket: &mut ActivitySocket) -> TerminalActivitySnapshot {
 }
 
 async fn snapshot_within(socket: &mut ActivitySocket, limit: Duration) -> TerminalActivitySnapshot {
-    let bytes = tokio::time::timeout(limit, socket.next())
+    let bytes = tokio::time::timeout(limit, socket.stream.next())
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    terminal_activity::decode(&bytes).unwrap()
+    socket.followed = terminal_activity::decode_following(&socket.followed, &bytes).unwrap();
+    socket.followed.clone()
 }
 
 async fn subscribe(socket: &mut ActivitySocket, names: &[&str]) {
@@ -231,6 +250,36 @@ async fn wait_for_scans_to_stop(directory: &Path) {
             "tmux scans never stopped"
         );
     }
+}
+
+#[tokio::test]
+async fn another_hosts_mimux_hears_only_the_sessions_it_follows() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    let mut socket = connect(server.port()).await;
+    socket
+        .send(bytes::Bytes::from(
+            terminal_activity::encode_host_subscription(
+                &TerminalActivitySubscriptions::try_new(vec![activity_session("work")], None)
+                    .unwrap(),
+            ),
+        ))
+        .await
+        .unwrap();
+    let mut followed = None;
+    for _ in 0..10 {
+        let current = snapshot(&mut socket).await;
+        if activity_of(&current, "work").is_some_and(|activity| activity.attention.is_some()) {
+            followed = Some(current);
+            break;
+        }
+    }
+    assert!(
+        activity_of(&followed.unwrap(), "work-1").is_none(),
+        "this machine's other sessions stay out of the frames"
+    );
 }
 
 #[tokio::test]

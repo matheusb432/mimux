@@ -9,10 +9,11 @@
 //! comes back as a shell command. One request runs at a time; searching and moving stay
 //! available meanwhile.
 
+mod host_rows;
 mod profile_pages;
 mod session_rows;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mimux_models::{
     HostSession, PROFILE_PROJECTS_MAX, Profile, ProfileId, Project, ProjectColor, ProjectIcon,
@@ -20,6 +21,7 @@ use mimux_models::{
 };
 
 use self::{
+    host_rows::{host_rows, hosts_row},
     profile_pages::{ProjectsEditor, ProjectsPage, profile_name, profile_rows},
     session_rows::{appearance_row, kill_confirmation, session_rows, settings_row, upload_row},
 };
@@ -117,6 +119,8 @@ pub enum PaletteCommand {
     Dismiss,
     /// Asks the server for fresh host listings and sessions.
     Refresh,
+    /// Shows or hides the selected host’s connection diagnostics.
+    ToggleHostDiagnostics,
 }
 
 /// A page the palette can open on.
@@ -124,6 +128,7 @@ pub enum PaletteCommand {
 pub enum PalettePage {
     Sessions,
     Profiles,
+    Hosts,
     Projects(ProfileId),
 }
 
@@ -175,6 +180,7 @@ pub(super) enum UploadOffer {
 /// The catalog and tabs the palette reads.
 pub(super) struct PaletteContext<'a> {
     pub catalog: Option<&'a TerminalCatalog>,
+    pub remote_agents: &'a [mimux_models::agents::RemoteHostAgents],
     pub profile_id: Option<ProfileId>,
     /// Whether opening a session saves a profile tab, so projects outside the profile must join
     /// it first; otherwise every project's sessions open alike.
@@ -233,6 +239,7 @@ pub enum PaletteSection {
     Profiles,
     Members,
     Available,
+    Hosts,
 }
 
 impl PaletteSection {
@@ -245,6 +252,7 @@ impl PaletteSection {
             Self::Profiles => "Profiles",
             Self::Members => "In this profile",
             Self::Available => "Other active projects",
+            Self::Hosts => "Hosts",
         }
     }
 }
@@ -262,6 +270,7 @@ pub enum RowIcon {
     Upload,
     Settings,
     Appearance,
+    Host,
 }
 
 /// Identifies a row across updates, so the selection follows it.
@@ -273,6 +282,8 @@ pub enum RowKey {
     Upload,
     Settings,
     Appearance,
+    Hosts,
+    Host(RemoteHost),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -291,6 +302,8 @@ enum RowAction {
     OpenSettings,
     ToggleAppearance,
     PickUploads,
+    ShowHosts,
+    RetryHost,
     /// The tab behind the palette takes no files, for this reason.
     UploadRefused(String),
 }
@@ -368,6 +381,7 @@ impl PaletteView {
 enum Page {
     Sessions,
     Profiles,
+    Hosts,
     Projects(ProjectsPage),
 }
 
@@ -400,6 +414,7 @@ pub struct Palette {
     selected: Option<RowKey>,
     /// The host whose offer each project shows; it outlives the palette being shown.
     chosen_offer_hosts: HashMap<ProjectId, RemoteHost>,
+    diagnostics_expanded: HashSet<RemoteHost>,
     kill_pending: Option<HostSession>,
     pending: Option<Pending>,
     notice: Option<Notice>,
@@ -414,6 +429,7 @@ impl Default for Palette {
             filter: String::new(),
             selected: None,
             chosen_offer_hosts: HashMap::new(),
+            diagnostics_expanded: HashSet::new(),
             kill_pending: None,
             pending: None,
             notice: None,
@@ -456,6 +472,9 @@ impl Palette {
         }
         let rows = self.rows(context);
         match command {
+            PaletteCommand::ToggleHostDiagnostics => {
+                self.toggle_host_diagnostics(&rows.rows);
+            }
             PaletteCommand::SetText(text) => self.set_text(text, context),
             PaletteCommand::Up => self.step(&rows.rows, -1),
             PaletteCommand::Down => self.step(&rows.rows, 1),
@@ -466,7 +485,11 @@ impl Palette {
             PaletteCommand::Select(index) => self.select_index(&rows.rows, index),
             PaletteCommand::Activate if self.kill_pending.is_some() => return self.confirm_kill(),
             PaletteCommand::Activate => return self.activate(&rows.rows),
-            PaletteCommand::CycleHost { forward } => self.cycle_host(&rows.rows, forward),
+            PaletteCommand::CycleHost { forward } => {
+                if !self.toggle_host_diagnostics(&rows.rows) {
+                    self.cycle_host(&rows.rows, forward);
+                }
+            }
             PaletteCommand::Kill => self.request_kill(&rows.rows),
             PaletteCommand::ConfirmKill => return self.confirm_kill(),
             PaletteCommand::CancelKill => self.kill_pending = None,
@@ -562,6 +585,7 @@ impl Palette {
             placeholder: match self.page {
                 Page::Sessions => "Search sessions",
                 Page::Profiles => "Filter profiles",
+                Page::Hosts => "Filter hosts",
                 Page::Projects(_) => "Filter projects by name, ID, or path",
             },
             scope: self.scope(context),
@@ -587,6 +611,10 @@ impl Palette {
         match page {
             PalettePage::Sessions => {
                 self.page = Page::Sessions;
+                None
+            }
+            PalettePage::Hosts => {
+                self.page = Page::Hosts;
                 None
             }
             PalettePage::Profiles => {
@@ -617,6 +645,7 @@ impl Palette {
         match &self.page {
             Page::Sessions => PalettePage::Sessions,
             Page::Profiles => PalettePage::Profiles,
+            Page::Hosts => PalettePage::Hosts,
             Page::Projects(page) => PalettePage::Projects(page.profile_id),
         }
     }
@@ -624,7 +653,7 @@ impl Palette {
     fn text(&self) -> &str {
         match self.page {
             Page::Sessions => &self.query,
-            Page::Profiles | Page::Projects(_) => &self.filter,
+            Page::Profiles | Page::Hosts | Page::Projects(_) => &self.filter,
         }
     }
 
@@ -638,10 +667,21 @@ impl Palette {
                 |catalog| {
                     let mut rows =
                         session_rows(catalog, context, &self.query, &self.chosen_offer_hosts);
+                    for row in host_rows(
+                        catalog,
+                        context.remote_agents,
+                        &self.query,
+                        false,
+                        &self.diagnostics_expanded,
+                    ) {
+                        rows.closest = rows.closest.or(Some(rows.rows.len()));
+                        rows.rows.push(row);
+                    }
                     let commands = [
                         upload_row(&context.upload, &self.query, &rows.rows),
                         settings_row(context.settings, &self.query, &rows.rows),
                         appearance_row(context.appearance, &self.query, &rows.rows),
+                        hosts_row(catalog, &self.query, &rows.rows),
                     ];
                     for row in commands.into_iter().flatten() {
                         rows.closest = rows.closest.or(Some(rows.rows.len()));
@@ -650,6 +690,21 @@ impl Palette {
                     rows
                 },
             ),
+            Page::Hosts => PageRows {
+                rows: context
+                    .catalog
+                    .map(|catalog| {
+                        host_rows(
+                            catalog,
+                            context.remote_agents,
+                            &self.filter,
+                            true,
+                            &self.diagnostics_expanded,
+                        )
+                    })
+                    .unwrap_or_default(),
+                closest: Some(0),
+            },
             Page::Profiles => PageRows {
                 rows: profile_rows(context, &self.filter),
                 closest: Some(0),
@@ -673,6 +728,15 @@ impl Palette {
         self.selected
             .as_ref()
             .and_then(|key| rows.iter().position(|row| &row.key == key))
+            .or_else(|| {
+                let RowKey::Session(selected) = self.selected.as_ref()? else {
+                    return None;
+                };
+                selected.host()?;
+                rows.iter().position(|row| {
+                    matches!(&row.key, RowKey::Session(session) if session.host().is_none() && session.name() == selected.name())
+                })
+            })
             .or_else(|| {
                 rows.iter()
                     .position(|row| row.action == RowAction::CurrentProfile)
@@ -706,11 +770,11 @@ impl Palette {
         match self.page {
             Page::Sessions => self.query = text,
             // Clearing a filter keeps the selected profile or project.
-            Page::Profiles | Page::Projects(_) if cleared => {
+            Page::Profiles | Page::Hosts | Page::Projects(_) if cleared => {
                 self.filter.clear();
                 return;
             }
-            Page::Profiles | Page::Projects(_) => self.filter = text,
+            Page::Profiles | Page::Hosts | Page::Projects(_) => self.filter = text,
         }
         let rows = self.rows(context);
         self.selected = rows
@@ -726,7 +790,9 @@ impl Palette {
                     "No project sessions are available.".to_owned()
                 }
                 Page::Sessions => format!("No session matches “{}”.", self.query.trim()),
-                Page::Profiles | Page::Projects(_) => "Nothing matches the filter.".to_owned(),
+                Page::Profiles | Page::Hosts | Page::Projects(_) => {
+                    "Nothing matches the filter.".to_owned()
+                }
             }));
             return None;
         };
@@ -763,11 +829,29 @@ impl Palette {
             RowAction::OpenSettings => Some(PaletteEffect::OpenSettings),
             RowAction::ToggleAppearance => Some(PaletteEffect::ToggleAppearance),
             RowAction::PickUploads => Some(PaletteEffect::PickUploads),
+            RowAction::ShowHosts => self.show_page(PalettePage::Hosts),
+            RowAction::RetryHost => {
+                self.notice = Some(Notice::Hint("Retrying host connections…".to_owned()));
+                Some(PaletteEffect::Refresh)
+            }
             RowAction::UploadRefused(reason) => {
                 self.notice = Some(Notice::Failure(reason));
                 None
             }
         }
+    }
+
+    fn toggle_host_diagnostics(&mut self, rows: &[PaletteRow]) -> bool {
+        let Some(row) = self.selected_index(rows).and_then(|index| rows.get(index)) else {
+            return false;
+        };
+        let RowKey::Host(host) = &row.key else {
+            return false;
+        };
+        if !self.diagnostics_expanded.remove(host) {
+            self.diagnostics_expanded.insert(host.clone());
+        }
+        true
     }
 
     fn cycle_host(&mut self, rows: &[PaletteRow], forward: bool) {
@@ -852,7 +936,7 @@ impl Palette {
     fn next_page(&mut self) {
         let next = match self.page {
             Page::Sessions => PalettePage::Profiles,
-            Page::Profiles | Page::Projects(_) => PalettePage::Sessions,
+            Page::Profiles | Page::Hosts | Page::Projects(_) => PalettePage::Sessions,
         };
         if matches!(&self.page, Page::Projects(page) if page.editor.as_ref().is_some_and(ProjectsEditor::dirty))
         {
@@ -877,7 +961,7 @@ impl Palette {
     fn editor_mut(&mut self) -> Option<&mut ProjectsEditor> {
         match &mut self.page {
             Page::Projects(page) => page.editor.as_mut(),
-            Page::Sessions | Page::Profiles => None,
+            Page::Sessions | Page::Profiles | Page::Hosts => None,
         }
     }
 
@@ -947,7 +1031,7 @@ impl Palette {
                 self.selected = Some(profile);
                 None
             }
-            Page::Profiles => {
+            Page::Profiles | Page::Hosts => {
                 self.show_page(PalettePage::Sessions);
                 None
             }
@@ -978,6 +1062,7 @@ impl Palette {
         match &self.page {
             Page::Sessions => "Sessions, projects and hosts".to_owned(),
             Page::Profiles => "Profiles".to_owned(),
+            Page::Hosts => "Configured hosts".to_owned(),
             Page::Projects(page) => {
                 let name = page
                     .editor
@@ -1004,6 +1089,7 @@ impl Palette {
             }
             Page::Sessions => format!("No session matches “{}”.", self.query.trim()),
             Page::Profiles => "No profile matches the filter.".to_owned(),
+            Page::Hosts => "No configured host matches the filter.".to_owned(),
             Page::Projects(page) if page.editor.is_none() => "Loading projects…".to_owned(),
             Page::Projects(_) => "No project matches the filter.".to_owned(),
         }
@@ -1034,6 +1120,12 @@ impl Palette {
                 }
                 hints
             }
+            Page::Hosts => vec![
+                hint("Enter", "retry"),
+                hint("→", "diagnostics"),
+                hint("Tab", "sessions"),
+                hint("Esc", "back"),
+            ],
             Page::Profiles => vec![
                 hint("Enter", "use profile"),
                 hint("→", "edit projects"),
@@ -1061,6 +1153,7 @@ impl Palette {
 fn session_row_hints(row: &PaletteRow) -> Vec<FooterHint> {
     [
         Some(("Enter", row.verb.to_lowercase())),
+        matches!(row.key, RowKey::Host(_)).then(|| ("→", "diagnostics".to_owned())),
         (row.offer_hosts.len() > 1).then(|| ("← →", "host".to_owned())),
         row.killable
             .then(|| ("Ctrl Del", "kill session".to_owned())),

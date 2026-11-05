@@ -3,26 +3,27 @@ syntax = "proto3";
 package mimux.v1;
 
 message TerminalClientFrame {
-  reserved 1, 4;
-  reserved "hello", "heartbeat_ack";
+  reserved 1, 4, 6;
+  reserved "hello", "heartbeat_ack", "bandwidth_mode";
 
   oneof payload {
     TerminalInput input = 2;
     TerminalResize resize = 3;
     TerminalResumeProbe resume_probe = 5;
-    TerminalBandwidthMode bandwidth_mode = 6;
     TerminalVisibilityChange visibility = 7;
   }
 }
 
 message TerminalClientHello {
+  reserved 4;
+  reserved "output_compression";
+
   oneof target {
     string session_name = 1;
     TerminalPickerTarget picker = 2;
   }
 
   TerminalDimensions dimensions = 3;
-  TerminalOutputCompression output_compression = 4;
   TerminalVisibility visibility = 5;
   // A configured SSH host that runs the named session; absent for this machine.
   optional string host = 6;
@@ -54,8 +55,8 @@ message TerminalVisibilityChange {
 }
 
 message TerminalServerFrame {
-  reserved 3;
-  reserved "heartbeat";
+  reserved 3, 8;
+  reserved "heartbeat", "bandwidth_mode";
 
   oneof payload {
     TerminalServerHello hello = 1;
@@ -64,27 +65,19 @@ message TerminalServerFrame {
     TerminalEnded ended = 5;
     TerminalRecentFiles recent_files = 6;
     TerminalResumeProbe resume_probe_ack = 7;
-    TerminalBandwidthMode bandwidth_mode = 8;
+    // Another, uncompressed server frame as raw DEFLATE. Every compressed frame on a stream
+    // continues one shared compression context and ends with a sync flush whose final
+    // 00 00 FF FF marker is omitted.
+    bytes deflated = 9;
   }
 }
 
 message TerminalServerHello {
-  reserved 3;
-  reserved "resume_probe_supported";
+  reserved 3, 4;
+  reserved "resume_probe_supported", "bandwidth_mode";
 
   TerminalReconnectPolicy reconnect_policy = 1;
   bool fresh_screen = 2;
-  TerminalBandwidthMode bandwidth_mode = 4;
-}
-
-enum TerminalOutputCompression {
-  TERMINAL_OUTPUT_COMPRESSION_UNSPECIFIED = 0;
-  TERMINAL_OUTPUT_COMPRESSION_DEFLATE = 1;
-}
-
-// Presence in the server hello also advertises support for live mode changes.
-message TerminalBandwidthMode {
-  TerminalOutputCompression output_compression = 1;
 }
 
 enum TerminalReconnectPolicy {
@@ -94,14 +87,18 @@ enum TerminalReconnectPolicy {
 }
 
 message TerminalOutput {
+  reserved 2, 3;
+  reserved "compression", "decoded_bytes";
+
   bytes data = 1;
-  TerminalOutputCompression compression = 2;
-  // Required for compressed blocks; zero for ordinary output.
-  uint32 decoded_bytes = 3;
 }
 
+// Newest first. A stream's first list replaces the client's; later ones either replace it or,
+// when prepended, are recorded on top of it with older duplicates removed and the oldest dropped
+// past the session's limit.
 message TerminalRecentFiles {
   repeated string paths = 1;
+  bool prepended = 2;
 }
 
 message TerminalRejected {

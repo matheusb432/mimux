@@ -1,6 +1,11 @@
 //! Composition root for the running server's dependencies and stream state.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Instant,
+};
 
 use axum::extract::FromRef;
 use mimux_application::{
@@ -12,12 +17,16 @@ use mimux_infra::{
     pty::ChildSpec,
     tmux::Tmux,
 };
-use mimux_models::{ProfileId, RemoteHost, TerminalShellLifecycle};
+use mimux_models::{ProfileId, RemoteHost, TerminalShellLifecycle, apps::AppId};
 use tokio::sync::broadcast;
 
 use crate::{
-    agents::AgentMonitor, claude_usage::ClaudeUsageMonitor,
-    file_operations::FileOperationAdmission, remote_hosts::RemoteHosts,
+    agents::AgentMonitor,
+    app_items::{AppItemsMonitor, AppItemsTiming},
+    catalog_revisions::{Catalog, CatalogLedger},
+    claude_usage::ClaudeUsageMonitor,
+    file_operations::FileOperationAdmission,
+    remote_hosts::RemoteHosts,
 };
 
 pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
@@ -47,21 +56,46 @@ pub(crate) enum CommittedChange {
     TerminalConfiguration,
 }
 
+impl CommittedChange {
+    /// The catalog clients cache that the change moves, if any.
+    const fn catalog(self) -> Option<Catalog> {
+        match self {
+            Self::ProfileMembership(_) | Self::ProfileSettings => Some(Catalog::Profiles),
+            Self::ProjectCatalog => Some(Catalog::Projects),
+            Self::TerminalConfiguration => Some(Catalog::TerminalConfiguration),
+            Self::ProjectTerminalTabs | Self::PushSubscriptions | Self::SystemSettings => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CommittedChanges {
     sender: broadcast::Sender<CommittedChange>,
+    catalogs: Arc<Mutex<CatalogLedger>>,
 }
 
 impl Default for CommittedChanges {
     fn default() -> Self {
         let (sender, _) = broadcast::channel(COMMITTED_CHANGES_CAPACITY);
-        Self { sender }
+        Self {
+            sender,
+            catalogs: Arc::new(Mutex::new(CatalogLedger::start())),
+        }
     }
 }
 
 impl CommittedChanges {
+    /// Advances the catalog the change moves before announcing it, so a watcher woken by the
+    /// announcement reads the new revision.
     pub(crate) fn publish(&self, change: CommittedChange) {
+        if let Some(catalog) = change.catalog() {
+            self.catalogs().record(catalog, Instant::now());
+        }
         let _ = self.sender.send(change);
+    }
+
+    pub(crate) fn catalogs(&self) -> MutexGuard<'_, CatalogLedger> {
+        self.catalogs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<CommittedChange> {
@@ -105,6 +139,8 @@ pub struct AppState {
     pub(crate) file_system: LocalFileSystem,
     pub(crate) project_file_visibility: GitIgnoreFileVisibility<LocalFileSystem>,
     pub(crate) file_operations: FileOperationAdmission,
+    pub(crate) upload_sessions: mimux_application::files::upload_sessions::UploadSessions,
+    pub(crate) upload_staging: mimux_infra::fs::UploadStagingDirectory,
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) db: mimux_infra::app_db::SqliteAppDb,
     pub(crate) autostart: ConfiguredAutostartManager,
@@ -119,10 +155,22 @@ pub struct AppState {
     pub(crate) remote_hosts: RemoteHosts,
     pub(crate) agents: AgentMonitor,
     pub(crate) claude_usage: ClaudeUsageMonitor,
+    /// The local apps the configuration listed at startup.
+    pub(crate) apps: Arc<mimux_models::apps::LocalApps>,
+    pub(crate) app_sockets: mimux_infra::apps::LocalAppSocketClient,
+    pub(crate) app_starter: mimux_infra::apps::LocalAppProcesses,
+    pub(crate) app_starts: mimux_application::apps::app_starts::AppStarts,
+    /// Each app's in-flight frame requests, bounded apart from the shared RPC admission.
+    pub(crate) app_admissions: Arc<HashMap<AppId, Arc<tokio::sync::Semaphore>>>,
+    pub(crate) app_items: AppItemsMonitor,
 }
 
 impl AppState {
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the process root supplies each adapter the shared state composes"
+    )]
     pub fn new(
         database: sqlx::SqlitePool,
         autostart: ConfiguredAutostartManager,
@@ -131,6 +179,7 @@ impl AppState {
         terminal_activity_client: Option<Tmux>,
         terminal: DynTerminal,
         active_terminal_shell_lifecycle: TerminalShellLifecycle,
+        upload_staging: mimux_infra::fs::UploadStagingDirectory,
     ) -> Self {
         let file_system = LocalFileSystem;
         Self {
@@ -140,6 +189,8 @@ impl AppState {
             project_file_visibility: GitIgnoreFileVisibility::new(file_system),
             file_system,
             file_operations: FileOperationAdmission::default(),
+            upload_sessions: mimux_application::files::upload_sessions::UploadSessions::default(),
+            upload_staging,
             db: mimux_infra::app_db::SqliteAppDb::new(database.clone()),
             database,
             autostart,
@@ -153,13 +204,45 @@ impl AppState {
             remote_hosts: RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
             agents: AgentMonitor::new(
                 None,
-                Vec::new(),
-                mimux_infra::ssh::SshRemoteHosts::default(),
+                RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
                 mimux_infra::pwf::PwfTasks::default(),
                 None,
+                None,
+                mimux_infra::agent_processes::AgentHomes::default(),
             ),
             claude_usage: ClaudeUsageMonitor::new(Vec::new(), None, None),
+            apps: Arc::default(),
+            app_sockets: mimux_infra::apps::LocalAppSocketClient,
+            app_starter: mimux_infra::apps::LocalAppProcesses::direct(PathBuf::from("/")),
+            app_starts: mimux_application::apps::app_starts::AppStarts::default(),
+            app_admissions: Arc::default(),
+            app_items: AppItemsMonitor::new(Arc::default(), AppItemsTiming::CONTRACT),
         }
+    }
+
+    /// Fronts the configured local apps, starting them through `starter`.
+    #[must_use]
+    pub(crate) fn with_apps(
+        mut self,
+        apps: mimux_models::apps::LocalApps,
+        starter: mimux_infra::apps::LocalAppProcesses,
+    ) -> Self {
+        self.app_admissions = Arc::new(
+            apps.iter()
+                .map(|app| {
+                    (
+                        app.id.clone(),
+                        Arc::new(tokio::sync::Semaphore::new(
+                            crate::http::apps::APP_REQUESTS_IN_FLIGHT_MAX,
+                        )),
+                    )
+                })
+                .collect(),
+        );
+        self.apps = Arc::new(apps);
+        self.app_items = AppItemsMonitor::new(Arc::clone(&self.apps), AppItemsTiming::CONTRACT);
+        self.app_starter = starter;
+        self
     }
 
     /// Lists and attaches the sessions of the configured SSH hosts through `client`.
@@ -174,17 +257,32 @@ impl AppState {
     }
 
     /// Follows the agents in `tmux`'s panes and the configured hosts' agents, raising attention
-    /// through the terminal activity monitor. Call after [`Self::with_remote_hosts`].
+    /// through the terminal activity monitor, and keeps this host's threads in `store`, the
+    /// application database's agent store as it opened, replaying the reports spooled at
+    /// `report_spool`. Call after [`Self::with_remote_hosts`].
     #[must_use]
-    pub fn with_agents(mut self, tmux: Option<Tmux>, pwf: mimux_infra::pwf::PwfTasks) -> Self {
+    pub(crate) fn with_agents(
+        mut self,
+        tmux: Option<Tmux>,
+        pwf: mimux_infra::pwf::PwfTasks,
+        store: mimux_application::agents::open_agent_store::OpenedAgentStore,
+        report_spool: PathBuf,
+        homes: mimux_infra::agent_processes::AgentHomes,
+    ) -> Self {
         self.agents = AgentMonitor::new(
             tmux,
-            self.remote_hosts.configured().to_vec(),
-            self.remote_hosts.client.clone(),
+            self.remote_hosts.clone(),
             pwf,
             self.terminal_activity
                 .as_ref()
                 .map(crate::terminal_activity::TerminalActivityMonitor::agent_attention),
+            Some(crate::agents::AgentThreadsStore {
+                db: self.db.clone(),
+                identity: store.identity,
+                restored: store.threads,
+                report_spool,
+            }),
+            homes,
         );
         self
     }

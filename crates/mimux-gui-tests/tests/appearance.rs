@@ -179,3 +179,106 @@ async fn independent_editors_share_saved_choices_and_profile_saves_preserve_them
             .contains("font-size = 24")
     );
 }
+
+/// When `process` started, as the desktop records a preview's processes.
+fn process_start(process: u32) -> String {
+    let stat = fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
+    stat.rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preview_on_file_is_followed_at_once_and_ends_within_a_second_of_its_owner() {
+    let mut fixture = Fixture::start().await;
+    fixture.restored().await;
+    let mut editor = fixture.appearance.take().unwrap();
+    fixture
+        .window
+        .during(editor.save(font_size(18)))
+        .await
+        .unwrap();
+    let directory = port_directory(&fixture);
+    let config = directory.join("appearance.ghostty");
+
+    let mut owner = std::process::Command::new("sleep")
+        .arg("60")
+        .spawn()
+        .unwrap();
+    let preview = serde_json::json!({
+        "appearance": SavedSettings { profile: None, appearance: font_size(30) },
+        "owner": owner.id(),
+        "owner_start": process_start(owner.id()),
+        "process": std::process::id(),
+        "process_start": process_start(std::process::id()),
+    });
+    let temporary = directory.join("generated-preview.tmp");
+    fs::write(&temporary, serde_json::to_vec(&preview).unwrap()).unwrap();
+    fs::rename(temporary, directory.join("appearance-preview.json")).unwrap();
+
+    let state = published(&mut fixture, &mut editor, |state| {
+        state.preview == AppearancePreview::OtherEditor
+    })
+    .await;
+    assert_eq!(state.appearance, font_size(30));
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("font-size = 30")
+    );
+
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let killed = std::time::Instant::now();
+    fixture
+        .window
+        .until("restored the saved choices", |_| {
+            fs::read_to_string(&config).is_ok_and(|text| text.contains("font-size = 18"))
+        })
+        .await;
+    assert!(killed.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_preview_keeps_its_file_and_a_quiet_desktop_writes_nothing() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let mut fixture = Fixture::start().await;
+    fixture.restored().await;
+    let mut editor = fixture.appearance.take().unwrap();
+    let directory = port_directory(&fixture);
+    let identity = |name: &str| {
+        let metadata = fs::metadata(directory.join(name)).unwrap();
+        (metadata.ino(), metadata.mtime_nsec())
+    };
+    let quiet_for = std::time::Duration::from_millis(600);
+
+    fixture
+        .window
+        .during(editor.preview(font_size(18)))
+        .await
+        .unwrap();
+    published(&mut fixture, &mut editor, |state| {
+        state.preview == AppearancePreview::Editor
+    })
+    .await;
+    let preview = identity("appearance-preview.json");
+    let config = identity("appearance.ghostty");
+    fixture.window.during(tokio::time::sleep(quiet_for)).await;
+    assert_eq!(identity("appearance-preview.json"), preview);
+    assert_eq!(identity("appearance.ghostty"), config);
+
+    fixture.window.during(editor.revert()).await.unwrap();
+    published(&mut fixture, &mut editor, |state| {
+        state.preview == AppearancePreview::Saved
+    })
+    .await;
+    let config = identity("appearance.ghostty");
+    fixture.window.during(tokio::time::sleep(quiet_for)).await;
+    assert_eq!(identity("appearance.ghostty"), config);
+    assert!(!directory.join("appearance-preview.json").exists());
+}

@@ -1,6 +1,8 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
+use mimux_models::apps::{AppId, items::AppIcon};
+use mimux_ui_contracts::test_ids;
 
 use super::VisibleTerminalTab;
 use crate::{
@@ -10,10 +12,13 @@ use crate::{
         lucide_icon::LucideIcon,
     },
     views::{
+        apps::{
+            api::list_apps::{ListedApp, use_listed_apps},
+            app_mark::AppMark,
+        },
         files::files_tour::FILES_TOUR,
         projects::{
             api::query::use_list_projects,
-            project_settings_view::project_detail_tour::PROJECT_DETAIL_TOUR,
             workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
         },
         terminal::{terminal_state::TerminalSessionsContext, workspace_tour},
@@ -49,41 +54,47 @@ pub(super) fn TerminalDrawer(
             .unwrap_or_else(|| workspace.section.get())
     });
     let tours = SectionTours::new();
+    let apps = use_listed_apps();
 
     view! {
         <Show when=move || project.get().is_some()>
             <div class="terminal-drawer-modes">
                 <TerminalDrawerMode
                     section=ProjectSection::Terminal
-                    icon=icondata::LuSquareTerminal
                     label=Signal::derive(move || t_string!(i18n, navigation.terminal).to_owned())
                     active_section
-                    tour=tours.terminal
+                    tour=Some(tours.terminal)
                     controls
-                />
+                >
+                    <LucideIcon icon=icondata::LuSquareTerminal size=16 />
+                </TerminalDrawerMode>
                 <TerminalDrawerMode
                     section=ProjectSection::Files
-                    icon=icondata::LuFolder
                     label=Signal::derive(move || t_string!(i18n, navigation.files).to_owned())
                     active_section
-                    tour=tours.files
+                    tour=Some(tours.files)
                     controls
                     disabled=unavailable
-                />
-                <TerminalDrawerMode
-                    section=ProjectSection::Settings
-                    icon=icondata::LuFolderGit2
-                    label=Signal::derive(move || t_string!(i18n, workspace.project).to_owned())
-                    active_section
-                    tour=tours.project
-                    controls
-                    disabled=unavailable
-                />
+                >
+                    <LucideIcon icon=icondata::LuFolder size=16 />
+                </TerminalDrawerMode>
+                <For each=move || apps.get() key=|app| app.id.clone() let:app>
+                    <TerminalDrawerMode
+                        section=ProjectSection::App(app.id.clone())
+                        label=Signal::stored(app.name.to_string())
+                        active_section
+                        tour=None
+                        controls
+                        disabled=unavailable
+                        test_id=test_ids::WORKSPACE_APP_MODE.value()
+                    >
+                        <AppMark icon=listed_icon(apps, app.id) size=16 />
+                    </TerminalDrawerMode>
+                </For>
             </div>
         </Show>
         <GuidedTourOverlay control=tours.terminal />
         <GuidedTourOverlay control=tours.files />
-        <GuidedTourOverlay control=tours.project />
         {move || {
             project
                 .get()
@@ -105,11 +116,21 @@ pub(super) fn TerminalDrawer(
     }
 }
 
+/// The listed app's icon, following the listing as mounts refresh it.
+fn listed_icon(apps: Memo<Vec<ListedApp>>, app: AppId) -> Signal<Option<AppIcon>> {
+    Signal::derive(move || {
+        apps.with(|apps| {
+            apps.iter()
+                .find(|listed| listed.id == app)
+                .and_then(|listed| listed.icon.clone())
+        })
+    })
+}
+
 #[derive(Clone, Copy)]
 struct SectionTours {
     terminal: GuidedTourControl,
     files: GuidedTourControl,
-    project: GuidedTourControl,
 }
 
 impl SectionTours {
@@ -117,7 +138,6 @@ impl SectionTours {
         Self {
             terminal: GuidedTourControl::new(workspace_tour::WORKSPACE_TOUR),
             files: GuidedTourControl::new(FILES_TOUR),
-            project: GuidedTourControl::new(PROJECT_DETAIL_TOUR),
         }
     }
 }
@@ -125,47 +145,57 @@ impl SectionTours {
 #[component]
 fn TerminalDrawerMode(
     section: ProjectSection,
-    icon: icondata::Icon,
     label: Signal<String>,
     active_section: Memo<ProjectSection>,
-    tour: GuidedTourControl,
+    tour: Option<GuidedTourControl>,
     controls: Disclosure,
     #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional)] test_id: Option<&'static str>,
+    /// The mode's icon.
+    children: Children,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let workspace = expect_context::<ProjectWorkspaceNavigation>();
-    let selected = move || active_section.get() == section;
+    let selected_section = section.clone();
+    let selected = Memo::new(move |_| active_section.with(|active| active == &selected_section));
+    let section = StoredValue::new(section);
     view! {
         <div class="terminal-drawer-mode-cell">
             <button
                 type="button"
                 class="ui-tab-rail-control terminal-drawer-mode"
-                aria-pressed=move || selected().to_string()
-                data-selected=move || selected().to_string()
+                data-testid=test_id
+                aria-pressed=move || selected.get().to_string()
+                data-selected=move || selected.get().to_string()
                 prop:disabled=disabled
                 on:click=move |_| {
                     if !disabled.get_untracked() {
                         controls.close();
-                        workspace.select.run(section);
+                        workspace.select.run(section.get_value());
                     }
                 }
             >
-                <LucideIcon icon size=16 />
-                {move || label.get()}
+                {children()}
+                <span class="terminal-drawer-mode-label">{move || label.get()}</span>
             </button>
-            <Show when=selected>
-                <button
-                    type="button"
-                    class="ui-tab-rail-control terminal-drawer-guide"
-                    aria-label=move || t_string!(i18n, guided_tour.start)
-                    on:click=move |_| {
-                        controls.close();
-                        tour.start();
+            {tour
+                .map(|tour| {
+                    view! {
+                        <Show when=move || selected.get()>
+                            <button
+                                type="button"
+                                class="ui-tab-rail-control terminal-drawer-guide"
+                                aria-label=move || t_string!(i18n, guided_tour.start)
+                                on:click=move |_| {
+                                    controls.close();
+                                    tour.start();
+                                }
+                            >
+                                <GuidedTourIcon control=tour />
+                            </button>
+                        </Show>
                     }
-                >
-                    <GuidedTourIcon control=tour />
-                </button>
-            </Show>
+                })}
         </div>
     }
 }

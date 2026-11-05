@@ -283,6 +283,7 @@ mod tests {
 
         let snapshot = |observation| AgentsSnapshot {
             remote_hosts: vec![RemoteHostAgents {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host: RemoteHost::try_new("gus".to_owned()).unwrap(),
                 observation,
             }],

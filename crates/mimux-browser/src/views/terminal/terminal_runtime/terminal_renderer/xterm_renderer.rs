@@ -8,7 +8,7 @@ use std::{
 
 use gloo_timers::callback::Timeout;
 use js_sys::Uint8Array;
-use mimux_models::TerminalNamedKey;
+use mimux_models::{TerminalNamedKey, terminal::TerminalRowCells};
 use mimux_wire::terminal::{
     TerminalDimensions,
     input::{TerminalInput, TerminalKey},
@@ -19,6 +19,7 @@ use wasm_bindgen::prelude::*;
 use super::{
     super::super::terminal_model::{
         terminal_cursor_block::TerminalCursorBlock,
+        terminal_path::{TerminalScreenRow, row_cell_text},
         terminal_pointer_input::MouseTracking,
         terminal_selection::{
             TerminalBufferCell, TerminalSelectionEndpoints, TerminalSelectionRange,
@@ -184,6 +185,17 @@ extern "C" {
 
     #[wasm_bindgen(method, js_name = translateToString)]
     fn translate_to_string(this: &XtermBufferLine, trim_right: bool) -> String;
+
+    #[wasm_bindgen(method, js_name = getCell)]
+    fn get_cell(this: &XtermBufferLine, x: u32) -> Option<XtermBufferCell>;
+
+    type XtermBufferCell;
+
+    #[wasm_bindgen(method, js_name = getChars)]
+    fn get_chars(this: &XtermBufferCell) -> String;
+
+    #[wasm_bindgen(method, js_name = getWidth)]
+    fn get_width(this: &XtermBufferCell) -> u32;
 
     #[wasm_bindgen(method, js_name = scrollToBottom)]
     fn scroll_to_bottom(this: &Xterm);
@@ -858,6 +870,28 @@ impl TerminalRenderer for XtermRenderer {
 
     fn viewport_y(&self) -> u32 {
         self.state.terminal.buffer().active().viewport_y()
+    }
+
+    fn screen_row(&self, buffer_row: u32) -> Option<TerminalScreenRow> {
+        let terminal = &self.state.terminal;
+        let buffer = terminal.buffer().active();
+        let row = u16::try_from(buffer_row.checked_sub(buffer.base_y())?).ok()?;
+        if row >= terminal.rows() {
+            return None;
+        }
+        let line = buffer.get_line(buffer_row)?;
+        let cells = (0..u32::from(terminal.cols()))
+            .map(|column| {
+                line.get_cell(column).map_or_else(
+                    || " ".to_owned(),
+                    |cell| row_cell_text(cell.get_width(), cell.get_chars()),
+                )
+            })
+            .collect();
+        Some(TerminalScreenRow {
+            row,
+            cells: TerminalRowCells::try_new(cells).ok()?,
+        })
     }
 
     fn dispose(&self) {

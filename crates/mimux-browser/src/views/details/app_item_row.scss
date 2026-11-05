@@ -1,0 +1,77 @@
+@use "../../shared/styles/mixins" as ui;
+
+// Laid out as the agent rows beside it, so a project's entries read as one list.
+@mixin app-item-row-components {
+  .app-item-row {
+    --app-item-state-color: var(--faint);
+    border-bottom: 1px solid var(--line);
+
+    &:last-child {
+      border-bottom-width: 0px;
+    }
+
+    &[data-state="needs-you"] {
+      --app-item-state-color: var(--warning);
+    }
+
+    &[data-state="working"] {
+      --app-item-state-color: var(--syntax-type);
+    }
+  }
+
+  .app-item-row-dot {
+    height: ui.space(2);
+    width: ui.space(2);
+    flex: none;
+    border-radius: ui.$round-radius;
+    background-color: var(--app-item-state-color);
+  }
+
+  .app-item-row-done {
+    display: grid;
+    height: ui.space(3.5);
+    width: ui.space(3.5);
+    flex: none;
+    place-items: center;
+    margin-inline: ui.space(-0.75);
+    color: var(--success);
+  }
+
+  .app-item-row-main {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: ui.space(0.5);
+  }
+
+  .app-item-row-title {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: ui.space(2);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .app-item-row-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .app-item-row-detail {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(caption);
+    color: var(--dim);
+  }
+
+  .app-item-row-since {
+    flex: none;
+    @include ui.type(caption);
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+}

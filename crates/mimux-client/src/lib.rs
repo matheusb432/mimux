@@ -1,16 +1,23 @@
 //! Native gRPC and browser gRPC-Web clients for Mimux services.
 
+#[cfg(any(test, all(target_arch = "wasm32", feature = "grpc-web")))]
+mod deadline;
 #[cfg(all(not(target_arch = "wasm32"), feature = "local-server"))]
 pub mod local_server;
+pub mod resumable_upload;
 pub mod streamed_upload;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-streaming"))]
 pub mod streaming;
 
 use std::time::Duration;
 
+use mimux_models::file_preview::FilePreviewKind;
 use mimux_wire::pb::{
-    ErrorDetail, ErrorReason, GetActiveProfileRequest, Profile,
-    agent_service_client::AgentServiceClient, connection_service_client::ConnectionServiceClient,
+    AnswerAgentRequest, CreateProjectTerminalSessionsRequest, DeleteTerminalSessionRequest,
+    EnsureTerminalSessionRequest, ErrorDetail, ErrorReason, GetActiveProfileRequest,
+    ListDirectoryRequest, MountAppRequest, Profile, ReadFileRequest, ResolveTerminalPathRequest,
+    StartScratchTerminalSessionRequest, agent_service_client::AgentServiceClient,
+    app_service_client::AppServiceClient, connection_service_client::ConnectionServiceClient,
     file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
@@ -29,18 +36,49 @@ use tonic::{Code, Request, Status};
 #[cfg(not(target_arch = "wasm32"))]
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-const UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// Leaves a request that names another host time for that host's Mimux to answer, since the
+/// server allows the host's command 20 seconds, its SSH connection included.
+const HOST_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Leaves a mount time for the app's start command and the wait for its socket, after a start
+/// already running for it.
+const MOUNT_APP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+const _: () = assert!(
+    MOUNT_APP_REQUEST_TIMEOUT.as_secs()
+        > mimux_models::apps::APP_START_COMMAND_DURATION_MAX.as_secs()
+            + mimux_models::apps::APP_START_SOCKET_WAIT_MAX.as_secs()
+);
+/// Leaves an upload time to reach the server and answer, beyond sending its bytes.
+const UPLOAD_REQUEST_TIMEOUT_BASE: Duration = Duration::from_mins(5);
+/// The slowest rate a transfer still finishes at: a weak mobile link, about half a megabit per
+/// second, moves 100 MB in under half an hour.
+const TRANSFER_BYTES_PER_SECOND_MIN: u64 = 64 * 1024;
+const UPLOAD_REQUEST_TIMEOUT_MAX: Duration = Duration::from_hours(1);
+/// Leaves a resumable upload's chunk time to reach the server and answer; a chunk that takes
+/// longer is resent from where the server's staged bytes end.
+const UPLOAD_CHUNK_REQUEST_TIMEOUT_BASE: Duration = Duration::from_secs(30);
 const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
 const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const MAX_FILE_MESSAGE_SIZE: usize = 101 * 1024 * 1024;
+/// The most a whole file read of unknown size can return.
+const READ_FILE_BYTES_MAX: u64 = MAX_FILE_MESSAGE_SIZE as u64;
+const READ_FILE_REQUEST_TIMEOUT_MAX: Duration = Duration::from_hours(1);
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
-#[error("gRPC request failed ({code:?}): {message}")]
+#[error("gRPC request failed ({code:?}){}", message_suffix(.message))]
 pub struct RpcError {
     code: Code,
     message: String,
     detail: Option<Box<ErrorDetail>>,
     malformed_detail: bool,
+}
+
+/// `: message`, or nothing for a status without one, as tonic's own `UNIMPLEMENTED` is.
+fn message_suffix(message: &str) -> String {
+    if message.is_empty() {
+        String::new()
+    } else {
+        format!(": {message}")
+    }
 }
 
 impl RpcError {
@@ -121,9 +159,119 @@ pub fn request<T>(message: T) -> Request<T> {
     request_with_timeout(message, REQUEST_TIMEOUT)
 }
 
+/// A request that names the configured host whose own Mimux answers it, or none for this machine.
+pub trait HostRequest {
+    fn host(&self) -> Option<&str>;
+}
+
+macro_rules! host_requests {
+    ($($request:ty),+ $(,)?) => {
+        $(impl HostRequest for $request {
+            fn host(&self) -> Option<&str> {
+                self.host.as_deref()
+            }
+        })+
+    };
+}
+
+host_requests!(
+    AnswerAgentRequest,
+    CreateProjectTerminalSessionsRequest,
+    DeleteTerminalSessionRequest,
+    EnsureTerminalSessionRequest,
+    ResolveTerminalPathRequest,
+    StartScratchTerminalSessionRequest,
+);
+
+impl HostRequest for ListDirectoryRequest {
+    fn host(&self) -> Option<&str> {
+        match &self.target {
+            Some(mimux_wire::pb::list_directory_request::Target::TerminalSession(directory)) => {
+                directory.host.as_deref()
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Bounds a request that another host's Mimux answers by [`HOST_REQUEST_TIMEOUT`], and one for
+/// this machine as [`request`] does.
 #[must_use]
-pub fn upload_request<T>(message: T) -> Request<T> {
-    request_with_timeout(message, UPLOAD_REQUEST_TIMEOUT)
+pub fn host_request<T: HostRequest>(message: T) -> Request<T> {
+    let timeout = host_request_timeout(message.host());
+    request_with_timeout(message, timeout)
+}
+
+const fn host_request_timeout(host: Option<&str>) -> Duration {
+    match host {
+        Some(_) => HOST_REQUEST_TIMEOUT,
+        None => REQUEST_TIMEOUT,
+    }
+}
+
+/// Bounds a mount by the time the app takes to start when its socket does not answer.
+#[must_use]
+pub fn mount_app_request(message: MountAppRequest) -> Request<MountAppRequest> {
+    request_with_timeout(message, MOUNT_APP_REQUEST_TIMEOUT)
+}
+
+/// Bounds a file read by the time a slow link takes to bring what it can return: a preview of
+/// text its start, and any other read the whole file, which some image previews also return, no
+/// more than `file_size_bytes` when the caller knows the size.
+#[must_use]
+pub fn read_file_request(
+    message: ReadFileRequest,
+    file_size_bytes: Option<u64>,
+) -> Request<ReadFileRequest> {
+    let timeout = read_file_request_timeout(&message, file_size_bytes);
+    request_with_timeout(message, timeout)
+}
+
+#[must_use]
+pub fn read_file_request_timeout(
+    message: &ReadFileRequest,
+    file_size_bytes: Option<u64>,
+) -> Duration {
+    let returned_bytes_max = match message.preview {
+        Some(bounds) if FilePreviewKind::from_path(&message.path) != FilePreviewKind::Image => {
+            bounds.text_bytes_max
+        }
+        Some(_) | None => READ_FILE_BYTES_MAX,
+    };
+    let returned_bytes =
+        file_size_bytes.map_or(returned_bytes_max, |size| size.min(returned_bytes_max));
+    let transfer = Duration::from_secs(returned_bytes.div_ceil(TRANSFER_BYTES_PER_SECOND_MIN));
+    host_request_timeout(message.host.as_deref())
+        .saturating_add(transfer)
+        .min(READ_FILE_REQUEST_TIMEOUT_MAX)
+}
+
+/// Bounds an upload of `data_size_bytes` by the time a slow uplink takes to send it, since a
+/// request that times out cannot resume.
+#[must_use]
+pub fn upload_request<T>(message: T, data_size_bytes: u64) -> Request<T> {
+    request_with_timeout(message, upload_request_timeout(data_size_bytes))
+}
+
+#[must_use]
+pub fn upload_request_timeout(data_size_bytes: u64) -> Duration {
+    let send = Duration::from_secs(data_size_bytes.div_ceil(TRANSFER_BYTES_PER_SECOND_MIN));
+    UPLOAD_REQUEST_TIMEOUT_BASE
+        .saturating_add(send)
+        .min(UPLOAD_REQUEST_TIMEOUT_MAX)
+}
+
+/// Bounds one chunk of a resumable upload by the time a slow uplink takes to send it.
+#[must_use]
+pub fn upload_chunk_request_timeout(data_size_bytes: u64) -> Duration {
+    let send = Duration::from_secs(data_size_bytes.div_ceil(TRANSFER_BYTES_PER_SECOND_MIN));
+    UPLOAD_CHUNK_REQUEST_TIMEOUT_BASE.saturating_add(send)
+}
+
+/// Bounds a resumable upload chunk of `data_size_bytes` sent by a native client.
+#[must_use]
+pub fn upload_chunk_request<T>(message: T, data_size_bytes: u64) -> Request<T> {
+    request_with_timeout(message, upload_chunk_request_timeout(data_size_bytes))
 }
 
 fn request_with_timeout<T>(message: T, timeout: Duration) -> Request<T> {
@@ -132,6 +280,7 @@ fn request_with_timeout<T>(message: T, timeout: Duration) -> Request<T> {
     request
 }
 
+/// Tonic's channel ends a request that gets no answer by its `grpc-timeout`.
 #[cfg(not(target_arch = "wasm32"))]
 pub type ClientTransport =
     tonic::service::interceptor::InterceptedService<Channel, ClientAuthorization>;
@@ -153,7 +302,7 @@ impl tonic::service::Interceptor for ClientAuthorization {
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
-pub type ClientTransport = tonic_web_wasm_client::Client;
+pub type ClientTransport = deadline::Deadlines;
 
 #[cfg(any(
     not(target_arch = "wasm32"),
@@ -162,6 +311,7 @@ pub type ClientTransport = tonic_web_wasm_client::Client;
 #[derive(Clone)]
 pub struct MimuxClient {
     agents: AgentServiceClient<ClientTransport>,
+    apps: AppServiceClient<ClientTransport>,
     connections: ConnectionServiceClient<ClientTransport>,
     files: FileServiceClient<ClientTransport>,
     terminal_actions: TerminalActionServiceClient<ClientTransport>,
@@ -227,7 +377,7 @@ impl MimuxClient {
     #[must_use]
     pub fn connect_grpc_web(endpoint: String) -> Self {
         Self::new(
-            tonic_web_wasm_client::Client::new_with_options(
+            deadline::Deadlines::new(
                 endpoint.clone(),
                 tonic_web_wasm_client::options::FetchOptions::new()
                     .credentials(tonic_web_wasm_client::options::Credentials::Include),
@@ -245,6 +395,9 @@ impl MimuxClient {
     fn new(transport: ClientTransport, endpoint: String) -> Self {
         Self {
             agents: AgentServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            apps: AppServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             connections: ConnectionServiceClient::new(transport.clone())
@@ -284,6 +437,11 @@ impl MimuxClient {
     #[must_use]
     pub fn agents(&self) -> AgentServiceClient<ClientTransport> {
         self.agents.clone()
+    }
+
+    #[must_use]
+    pub fn apps(&self) -> AppServiceClient<ClientTransport> {
+        self.apps.clone()
     }
 
     #[must_use]
@@ -354,6 +512,118 @@ impl MimuxClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deadline<T>(
+        request: &Request<T>,
+    ) -> Option<tonic::metadata::MetadataValue<tonic::metadata::Ascii>> {
+        request.metadata().get("grpc-timeout").cloned()
+    }
+
+    #[test]
+    fn a_status_without_a_message_leaves_none_dangling() {
+        let bare = RpcError::from_status(&Status::unimplemented(""));
+        let described = RpcError::from_status(&Status::not_found("app was not found"));
+
+        assert_eq!(bare.to_string(), "gRPC request failed (Unimplemented)");
+        assert_eq!(
+            described.to_string(),
+            "gRPC request failed (NotFound): app was not found"
+        );
+    }
+
+    #[test]
+    fn requests_for_another_host_wait_for_its_command() {
+        let local = EnsureTerminalSessionRequest::default();
+        let remote = EnsureTerminalSessionRequest {
+            host: Some("notebook".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(deadline(&host_request(local)), deadline(&request(())));
+        assert_eq!(
+            deadline(&host_request(remote)),
+            deadline(&request_with_timeout((), HOST_REQUEST_TIMEOUT))
+        );
+        let folder = |host: Option<&str>| ListDirectoryRequest {
+            target: Some(
+                mimux_wire::pb::list_directory_request::Target::TerminalSession(
+                    mimux_wire::pb::TerminalSessionDirectory {
+                        host: host.map(str::to_owned),
+                        ..Default::default()
+                    },
+                ),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(folder(Some("notebook")).host(), Some("notebook"));
+        assert_eq!(folder(None).host(), None);
+        assert_eq!(ListDirectoryRequest::default().host(), None);
+    }
+
+    #[test]
+    fn file_reads_wait_for_what_they_can_return_on_a_slow_link() {
+        let bounds = Some(mimux_wire::pb::ReadFilePreviewBounds {
+            text_bytes_max: 1024 * 1024,
+            image_edge_pixels_max: 2048,
+        });
+        let preview = ReadFileRequest {
+            path: "/notes/log.txt".to_owned(),
+            preview: bounds,
+            ..Default::default()
+        };
+        let preview_transfer = Duration::from_secs(16);
+        assert_eq!(
+            read_file_request_timeout(&preview, None),
+            REQUEST_TIMEOUT + preview_transfer
+        );
+        assert_eq!(
+            read_file_request_timeout(&preview, Some(100 * 1024 * 1024)),
+            REQUEST_TIMEOUT + preview_transfer
+        );
+        assert_eq!(
+            read_file_request_timeout(&preview, Some(64 * 1024)),
+            REQUEST_TIMEOUT + Duration::from_secs(1)
+        );
+        let image = ReadFileRequest {
+            path: "/photos/animation.GIF".to_owned(),
+            preview: bounds,
+            ..Default::default()
+        };
+        assert_eq!(
+            read_file_request_timeout(&image, Some(4 * 1024 * 1024)),
+            REQUEST_TIMEOUT + Duration::from_secs(64)
+        );
+        let whole = ReadFileRequest::default();
+        assert_eq!(
+            read_file_request_timeout(&whole, Some(100 * 1024 * 1024)),
+            REQUEST_TIMEOUT + Duration::from_secs(1600)
+        );
+        assert_eq!(
+            read_file_request_timeout(&whole, None),
+            REQUEST_TIMEOUT + Duration::from_secs(1616)
+        );
+        let remote = ReadFileRequest {
+            host: Some("notebook".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            read_file_request_timeout(&remote, Some(0)),
+            HOST_REQUEST_TIMEOUT
+        );
+        assert_eq!(
+            read_file_request_timeout(&whole, Some(u64::MAX)),
+            REQUEST_TIMEOUT + Duration::from_secs(1616)
+        );
+    }
+
+    #[test]
+    fn upload_timeouts_grow_with_size_until_their_cap() {
+        assert_eq!(upload_request_timeout(0), UPLOAD_REQUEST_TIMEOUT_BASE);
+        assert_eq!(
+            upload_request_timeout(100 * 1024 * 1024),
+            UPLOAD_REQUEST_TIMEOUT_BASE + Duration::from_secs(1600)
+        );
+        assert_eq!(upload_request_timeout(u64::MAX), UPLOAD_REQUEST_TIMEOUT_MAX);
+    }
 
     #[test]
     fn typed_error_details_survive_the_tonic_status_boundary() {

@@ -1,4 +1,5 @@
 use crate::{
+    agents::agent_thread_store::{AgentThreadReadStore, AgentThreadWriteStore},
     profile_terminal_tabs::project_terminal_tab_store::ProjectTerminalTabStore,
     profiles::profile_project_store::ProfileProjectStore,
     projects::project_store::{ProjectReadStore, ProjectWriteStore},
@@ -13,12 +14,14 @@ pub trait AppDb: Send + Sync + Sized + 'static {
     type Profiles: ProfileProjectStore<Self::Transaction>;
     type TerminalTabs: ProjectTerminalTabStore<Self::Transaction>;
     type TerminalLayouts: TerminalLayoutStore<Self::Transaction>;
+    type AgentThreads: AgentThreadReadStore<Self> + AgentThreadWriteStore<Self::Transaction>;
 
     async fn begin_write(&self) -> anyhow::Result<Self::Transaction>;
     fn projects(&self) -> Self::Projects;
     fn profiles(&self) -> Self::Profiles;
     fn terminal_tabs(&self) -> Self::TerminalTabs;
     fn terminal_layouts(&self) -> Self::TerminalLayouts;
+    fn agent_threads(&self) -> Self::AgentThreads;
 }
 
 /// Commit completion includes cache invalidation, but never waits for cache refetching.

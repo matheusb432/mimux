@@ -4,7 +4,7 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::use_i18n;
 use mimux_models::{
-    HostSession, ProjectId, agents::SessionMark,
+    HostSession, ProjectId, agents::SessionMark, apps::items::AppIcon,
     project::terminal_tab_title::ProjectTerminalTabTitle,
 };
 use mimux_ui_contracts::test_ids;
@@ -39,10 +39,14 @@ use crate::{
     },
     views::{
         agents::agents_feed::AgentsContext,
+        apps::{api::list_apps::use_listed_apps, app_mark::AppMark},
+        details::app_items_feed::AppItemsContext,
         profiles::api::query::use_get_active_profile,
         projects::{
-            active_projects, api::query::use_list_projects,
+            active_projects,
+            api::query::use_list_projects,
             project_terminal_tab_title::ProjectTerminalTabTitleContent,
+            workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
         },
         settings::system_settings::SystemSettingsContext,
     },
@@ -92,6 +96,8 @@ pub(in crate::views::terminal) fn TerminalTabs(
     });
     let controls = expect_context::<WorkspaceDrawer>().0;
     let agents = expect_context::<AgentsContext>();
+    let app_items = expect_context::<AppItemsContext>();
+    let needs_you = Memo::new(move |_| agents.needs_owner() || app_items.needs_you());
     Effect::new(move |_| {
         terminal.active_terminal.track();
         controls.close();
@@ -116,12 +122,13 @@ pub(in crate::views::terminal) fn TerminalTabs(
                             <span
                                 class="terminal-home-agents-dot"
                                 aria-hidden="true"
-                                data-hidden=move || (!agents.needs_owner()).to_string()
+                                data-hidden=move || (!needs_you.get()).to_string()
                             ></span>
                         </span>
                     </TabRailAction>
                 }
             })
+            trailing=ViewFn::from(move || view! { <ProjectSettingsAction active_tab /> })
             on_centered_change=Callback::new(move |index: usize| {
                 if let Some(tab) = visible_terminal_tabs
                     .with_untracked(|tabs| tabs.get(index).cloned())
@@ -149,6 +156,35 @@ pub(in crate::views::terminal) fn TerminalTabs(
                 <drawer::TerminalDrawer active_tab controls />
             </TabRailDrawer>
         </TabRail>
+    }
+}
+
+/// Opens the active context's project settings, or leaves them while they show.
+#[component]
+fn ProjectSettingsAction(active_tab: Memo<Option<VisibleTerminalTab>>) -> impl IntoView {
+    let i18n = use_i18n();
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
+    let in_project =
+        move || active_tab.with(|tab| tab.as_ref().is_some_and(|tab| tab.project_id.is_some()));
+    let shown = Signal::derive(move || workspace.section.get() == ProjectSection::Settings);
+    view! {
+        <Show when=in_project>
+            <TabRailAction
+                aria_label=t_string!(i18n, workspace.project_settings)
+                test_id=test_ids::WORKSPACE_PROJECT_SETTINGS.value()
+                tour_anchor=super::super::workspace_tour::PROJECT_SETTINGS_ANCHOR
+                pressed=shown
+                on_click=Callback::new(move |()| {
+                    if shown.get_untracked() {
+                        workspace.leave_settings.run(());
+                    } else {
+                        workspace.open_settings.run(());
+                    }
+                })
+            >
+                <LucideIcon icon=icondata::LuSettings size=18 />
+            </TabRailAction>
+        </Show>
     }
 }
 
@@ -240,7 +276,11 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
 
 /// Labels a tab by its selected session, shaped by the shared title mode.
 #[component]
-fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: HostSession) -> impl IntoView {
+fn TerminalTabTitle(
+    project_id: Option<ProjectId>,
+    session_name: HostSession,
+    app_shown: Signal<bool>,
+) -> impl IntoView {
     let projects_resource = use_list_projects();
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
     let activity = expect_context::<TerminalActivityContext>();
@@ -282,6 +322,7 @@ fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: HostSession) ->
                                 session_name=session_name.clone()
                                 title_mode
                                 terminal_title
+                                icon_replaced=app_shown
                             />
                         }
                             .into_any()
@@ -341,6 +382,7 @@ fn TerminalTabTrigger(
     let accessible_name =
         use_terminal_tab_accessible_name(tab.project_id.clone(), tab.activation_name.clone());
     let accessible_fallback = tab.activation_name.clone();
+    let shown_app = use_shown_app_icon(tab.session_names.clone(), tab.activation_name.clone());
     let aria_label = Signal::derive(move || {
         let selected = terminal_sessions_ctx
             .active_terminal
@@ -408,9 +450,58 @@ fn TerminalTabTrigger(
                 app_navigation.terminal.terminal(target);
             })
         >
-            <TerminalTabTitle project_id=tab.project_id session_name=tab.activation_name />
+            <TerminalTabAppMark shown_app />
+            <TerminalTabTitle
+                project_id=tab.project_id
+                session_name=tab.activation_name
+                app_shown=Signal::derive(move || shown_app.with(Option::is_some))
+            />
             <TerminalTabNotice health mark />
         </TabRailItemTrigger>
+    }
+}
+
+/// The mark of an app a tab's shown context has open: its icon, or none for the generic mark.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShownAppMark(Option<AppIcon>);
+
+/// The mark of the app the tab's shown context has open, if it shows one.
+fn use_shown_app_icon(
+    session_names: Vec<HostSession>,
+    activation_name: HostSession,
+) -> Memo<Option<ShownAppMark>> {
+    let terminal = expect_context::<TerminalSessionsContext>();
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
+    let apps = use_listed_apps();
+    Memo::new(move |_| {
+        let shown = terminal
+            .active_terminal
+            .get()
+            .filter(|active| session_names.contains(active))
+            .unwrap_or_else(|| activation_name.clone());
+        let section = workspace.section_for.run(shown);
+        let app = section.app()?;
+        Some(ShownAppMark(apps.with(|apps| {
+            apps.iter()
+                .find(|listed| &listed.id == app)
+                .and_then(|listed| listed.icon.clone())
+        })))
+    })
+}
+
+/// Shows the mark of the app the tab's shown context has open in place of the project's icon, so
+/// the rail says where an app is.
+#[component]
+fn TerminalTabAppMark(shown_app: Memo<Option<ShownAppMark>>) -> impl IntoView {
+    view! {
+        <Show when=move || shown_app.with(Option::is_some)>
+            <span class="terminal-tab-app-mark">
+                <AppMark
+                    icon=Signal::derive(move || shown_app.get().and_then(|mark| mark.0))
+                    size=15
+                />
+            </span>
+        </Show>
     }
 }
 

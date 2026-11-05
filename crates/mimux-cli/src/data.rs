@@ -6,7 +6,7 @@ use std::{
 };
 
 use mimux_native_service::{MimuxService, ServiceStatus};
-use toml_edit::{DocumentMut, Item, Table};
+use toml_edit::{DocumentMut, Item, Table, TableLike};
 
 use crate::{
     cli::DataCommand,
@@ -17,9 +17,10 @@ use crate::{
 
 const SNAPSHOT_CONFIG_FILE_NAME: &str = "config.toml";
 
-/// Keys naming this machine's SSH aliases for other machines, which each machine keeps across
-/// handoffs.
-const MACHINE_LOCAL_CONFIG_KEYS: [(&str, &str); 1] = [("remote", "hosts")];
+/// Keys, as paths from the document's root, naming this machine, its SSH aliases for other
+/// machines, and its own local apps, which each machine keeps across handoffs.
+const MACHINE_LOCAL_CONFIG_KEYS: [&[&str]; 3] =
+    [&["remote", "name"], &["remote", "hosts"], &["apps"]];
 
 pub fn dispatch(command: DataCommand) -> Result<Outcome, Error> {
     match command {
@@ -172,8 +173,17 @@ fn read_config_document(path: &Path) -> Result<Option<DocumentMut>, Error> {
 }
 
 fn remove_machine_local_config(document: &mut DocumentMut) {
-    for (table, key) in MACHINE_LOCAL_CONFIG_KEYS {
-        if let Some(table) = document.get_mut(table).and_then(Item::as_table_like_mut) {
+    for path in MACHINE_LOCAL_CONFIG_KEYS {
+        let Some((key, tables)) = path.split_last() else {
+            continue;
+        };
+        let mut table: Option<&mut dyn TableLike> = Some(document.as_table_mut());
+        for name in tables {
+            table = table
+                .and_then(|table| table.get_mut(name))
+                .and_then(Item::as_table_like_mut);
+        }
+        if let Some(table) = table {
             table.remove(key);
         }
     }
@@ -181,14 +191,26 @@ fn remove_machine_local_config(document: &mut DocumentMut) {
 
 fn keep_machine_local_config(imported: &mut DocumentMut, local: Option<&DocumentMut>) {
     remove_machine_local_config(imported);
-    for (table, key) in MACHINE_LOCAL_CONFIG_KEYS {
-        let Some(value) = local.and_then(|local| local.get(table)?.get(key)) else {
+    for path in MACHINE_LOCAL_CONFIG_KEYS {
+        let Some((key, tables)) = path.split_last() else {
             continue;
         };
-        if imported.get(table).is_none() {
-            imported[table] = Item::Table(Table::new());
+        let Some(value) = local.and_then(|local| {
+            path.iter()
+                .try_fold(local.as_item(), |item, name| item.get(name))
+        }) else {
+            continue;
+        };
+        let mut table: Option<&mut dyn TableLike> = Some(imported.as_table_mut());
+        for name in tables {
+            table = table.and_then(|table| {
+                table
+                    .entry(name)
+                    .or_insert(Item::Table(Table::new()))
+                    .as_table_like_mut()
+            });
         }
-        if let Some(table) = imported[table].as_table_like_mut() {
+        if let Some(table) = table {
             table.insert(key, value.clone());
         }
     }
@@ -203,16 +225,20 @@ mod tests {
     }
 
     #[test]
-    fn exported_configuration_omits_the_hosts_only() {
+    fn exported_configuration_omits_the_machines_name_hosts_and_apps_only() {
         let mut exported = document(
             "[server]\nport = 7700\n\n[ghostty]\nshader_catalog = \"shaders.toml\"\n\n\
-             [ghostty.settings.keys]\nsave = \"f2\"\n\n[remote]\nhosts = [\"notebook\"]\n",
+             [ghostty.settings.keys]\nsave = \"f2\"\n\n[remote]\nname = \"tower\"\n\
+             hosts = [\"notebook\"]\n\n\
+             [[apps]]\nid = \"heron\"\nname = \"Heron\"\nsocket = \"/run/heron.sock\"\n",
         );
 
         remove_machine_local_config(&mut exported);
 
         assert_eq!(exported["server"]["port"].as_integer(), Some(7700));
+        assert!(exported["remote"].get("name").is_none());
         assert!(exported["remote"].get("hosts").is_none());
+        assert!(exported.get("apps").is_none());
         assert_eq!(
             exported["ghostty"]["shader_catalog"].as_str(),
             Some("shaders.toml")
@@ -224,12 +250,13 @@ mod tests {
     }
 
     #[test]
-    fn imported_configuration_keeps_this_machines_hosts() {
-        let imported_text =
-            "[ghostty]\nshader_catalog = \"a.toml\"\n\n[remote]\nhosts = [\"desk\"]\n";
+    fn imported_configuration_keeps_this_machines_name_and_hosts() {
+        let imported_text = "[ghostty]\nshader_catalog = \"a.toml\"\n\n[remote]\nname = \"desk\"\n\
+                             hosts = [\"desk\"]\n";
         let mut imported = document(imported_text);
-        let local = document("[remote]\nhosts = [\"notebook\", \"rig\"]\n");
+        let local = document("[remote]\nname = \"gus\"\nhosts = [\"notebook\", \"rig\"]\n");
         keep_machine_local_config(&mut imported, Some(&local));
+        assert_eq!(imported["remote"]["name"].as_str(), Some("gus"));
         assert_eq!(
             imported["remote"]["hosts"].to_string().trim(),
             "[\"notebook\", \"rig\"]"
@@ -253,5 +280,36 @@ mod tests {
         let mut imported = document(imported_text);
         keep_machine_local_config(&mut imported, None);
         assert!(imported["remote"].get("hosts").is_none());
+    }
+
+    #[test]
+    fn imported_configuration_keeps_this_machines_apps() {
+        let app = |id: &str| {
+            format!("[[apps]]\nid = \"{id}\"\nname = \"App\"\nsocket = \"/run/{id}.sock\"\n")
+        };
+        let app_ids = |document: &DocumentMut| -> Vec<String> {
+            document
+                .get("apps")
+                .and_then(Item::as_array_of_tables)
+                .map(|apps| {
+                    apps.iter()
+                        .filter_map(|app| app["id"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut imported = document(&format!("[server]\nport = 7700\n\n{}", app("desk")));
+        keep_machine_local_config(
+            &mut imported,
+            Some(&document(&(app("notes") + &app("heron")))),
+        );
+        assert_eq!(app_ids(&imported), ["notes", "heron"]);
+        assert_eq!(imported["server"]["port"].as_integer(), Some(7700));
+        let reparsed = document(&imported.to_string());
+        assert_eq!(app_ids(&reparsed), ["notes", "heron"]);
+
+        let mut imported = document(&app("desk"));
+        keep_machine_local_config(&mut imported, Some(&document("[server]\nport = 7700\n")));
+        assert!(imported.get("apps").is_none());
     }
 }

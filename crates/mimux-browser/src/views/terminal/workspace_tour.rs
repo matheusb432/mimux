@@ -8,6 +8,8 @@ pub(super) const WORKSPACE_TOUR: GuidedTour =
 
 pub(super) const TABS_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("workspace-tabs");
 pub(super) const DRAWER_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("workspace-drawer");
+pub(super) const PROJECT_SETTINGS_ANCHOR: GuidedTourAnchor =
+    GuidedTourAnchor::new("workspace-project-settings");
 pub(super) const TERMINAL_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("workspace-terminal");
 pub(super) const KEYBAR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("workspace-keybar");
 pub(super) const COMMAND_PALETTE_ANCHOR: GuidedTourAnchor =
@@ -41,7 +43,7 @@ fn workspace_tour_steps(locale: Locale) -> Vec<GuidedTourStep> {
             td_string!(locale, workspace_tour.palette_body),
         ),
         GuidedTourStep::new(
-            Some(DRAWER_ANCHOR),
+            Some(PROJECT_SETTINGS_ANCHOR),
             td_string!(locale, workspace_tour.customize_title),
             td_string!(locale, workspace_tour.customize_body),
         ),

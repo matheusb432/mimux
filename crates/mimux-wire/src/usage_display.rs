@@ -1,9 +1,66 @@
-//! Shared native account display preferences, persisted in the pet’s widget state.
+//! Shared native usage display preferences, persisted in the pet’s widget state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use mimux_models::claude_usage::{ClaudeAccountName, ClaudeAccountNameError};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+
+/// The saved field holding [`AccountsShown`].
+pub const ACCOUNTS_SHOWN_FIELD: &str = "accounts_shown";
+/// The saved field holding [`SidebarUsageWindows`].
+pub const SIDEBAR_WINDOWS_FIELD: &str = "sidebar_windows";
+/// The saved fields every surface shares, which a writer replacing its own fields keeps.
+pub const SHARED_FIELDS: [&str; 2] = [ACCOUNTS_SHOWN_FIELD, SIDEBAR_WINDOWS_FIELD];
+
+/// The display choices native surfaces share through the pet's usage widget file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsageDisplayChoices {
+    pub accounts_shown: AccountsShown,
+    pub sidebar_windows: SidebarUsageWindows,
+}
+
+impl UsageDisplayChoices {
+    /// Reads each choice from the saved fields; a missing or invalid one takes its default, so a
+    /// choice a newer surface saved never resets the others.
+    #[must_use]
+    pub fn from_saved_fields(fields: &Map<String, Value>) -> Self {
+        Self {
+            accounts_shown: saved_field(fields, ACCOUNTS_SHOWN_FIELD),
+            sidebar_windows: saved_field(fields, SIDEBAR_WINDOWS_FIELD),
+        }
+    }
+}
+
+fn saved_field<T: DeserializeOwned + Default>(fields: &Map<String, Value>, name: &str) -> T {
+    fields
+        .get(name)
+        .and_then(|value| T::deserialize(value).ok())
+        .unwrap_or_default()
+}
+
+/// Which windows the Agents sidebar's usage line shows for each account; its popover shows both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarUsageWindows {
+    /// The window closer to its limit, with its meter.
+    #[default]
+    Fuller,
+    /// The week with its meter, and the 5-hour share faint before it.
+    WeekWithFiveHour,
+}
+
+impl SidebarUsageWindows {
+    pub const ALL: [Self; 2] = [Self::Fuller, Self::WeekWithFiveHour];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fuller => "Fuller window",
+            Self::WeekWithFiveHour => "Week, 5h beside",
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -134,14 +191,13 @@ impl From<AccountsShown> for SavedAccountsShown {
     }
 }
 
-/// Reads the account choices from the pet's saved widget placement, including older files.
-pub fn decode_pet_accounts_shown(text: &str) -> Result<AccountsShown, serde_json::Error> {
-    #[derive(Deserialize)]
-    struct Placement {
-        #[serde(default)]
-        accounts_shown: AccountsShown,
-    }
-    serde_json::from_str::<Placement>(text).map(|placement| placement.accounts_shown)
+/// Reads the shared choices from the pet's saved widget file, including older files; an unreadable
+/// file takes every default.
+#[must_use]
+pub fn decode_pet_usage_display_choices(text: &str) -> UsageDisplayChoices {
+    serde_json::from_str::<Map<String, Value>>(text)
+        .map(|fields| UsageDisplayChoices::from_saved_fields(&fields))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -164,5 +220,32 @@ mod tests {
         .unwrap();
         let name = ClaudeAccountName::try_new("work_2-b".to_owned()).unwrap();
         assert_eq!(shown.visibility(&name), AccountVisibility::Hide);
+    }
+
+    #[test]
+    fn an_invalid_choice_takes_its_default_and_keeps_the_others() {
+        let name = ClaudeAccountName::try_new("work".to_owned()).unwrap();
+        let choices = decode_pet_usage_display_choices(
+            r#"{"accounts_shown":{"mode_default":"show","accounts":{"work":"hide"}},
+                "sidebar_windows":"from-a-newer-mimux"}"#,
+        );
+        assert_eq!(
+            choices.accounts_shown.visibility(&name),
+            AccountVisibility::Hide
+        );
+        assert_eq!(choices.sidebar_windows, SidebarUsageWindows::Fuller);
+
+        let choices = decode_pet_usage_display_choices(
+            r#"{"accounts_shown":{"kind":"unknown"},"sidebar_windows":"week-with-five-hour"}"#,
+        );
+        assert_eq!(choices.accounts_shown, AccountsShown::default());
+        assert_eq!(
+            choices.sidebar_windows,
+            SidebarUsageWindows::WeekWithFiveHour
+        );
+        assert_eq!(
+            decode_pet_usage_display_choices("not json"),
+            UsageDisplayChoices::default()
+        );
     }
 }

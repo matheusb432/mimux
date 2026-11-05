@@ -229,10 +229,14 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | `EnableTailscaleAccess`, `DisableTailscaleAccess` | Changes the external Tailscale Serve mapping; no Mimux database write. | `tailscale enable/disable` |
 | `ListTerminalSessions`, `CheckTerminalSession` | Reads the selected terminal lifecycle. | `terminal list --json`, `terminal check SESSION` |
 | `GetUploadFileConstraints` | Reads upload constraints. | `file constraints` |
+| `ListApps` | Reads the configured local apps and connects to each socket without starting it. | `apps list [--json]` |
+| `MountApp` | Creates an in-memory grant for the calling device and may run the app's start command; no database write. | Browser app frames; no CLI command, since a grant serves one frame. |
 | `GetProfileFileScope`, `ListDirectory`, `SearchFiles`, `ReadFile` | Reads file scope or the filesystem. | PWA RPCs; this mutation API does not add file browsing commands. |
 | `GetPairingStatus`, `GetConnectionAuthentication`, `OpenStreamConnection` | Reads pairing/authentication state or creates transient stream connection state. | Existing client/connection flows; tabs list uses stream bootstrap. |
-| Theme, hidden-files visibility, low bandwidth, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
+| Theme, hidden-files visibility, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
 | Terminal input, resize, activity, quick-read streams | PTY or in-memory stream state; terminal input can have shell-defined effects. | `terminal attach SESSION` on supported native platforms. |
+
+`apps list --json` returns a versioned report, `schema_version: 1`, whose `apps` hold each app's `id`, `name`, `state` (`ready`, `stopped`, `starting`, `start_failed`, or `unreachable`), and `start_command`, an argument array or `null`; [the CLI owner](../crates/mimux-cli/src/apps.rs) owns the record.
 
 A project upload given `--to` fails with a conflict when the project's destination no longer matches it; without `--to`, it uses the current destination.
 An upload `SOURCE` of `-` reads standard input and requires `--name`.

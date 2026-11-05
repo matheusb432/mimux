@@ -73,6 +73,20 @@
     color: var(--dim);
   }
 
+  .files-preview-partial {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(2);
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(1.5);
+    @include ui.type(xs);
+    color: var(--dim);
+  }
+
   .files-preview-actions {
     display: flex;
     flex-wrap: wrap;

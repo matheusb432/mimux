@@ -492,3 +492,150 @@ fn a_resized_grid_rebuilds_every_row() {
     // The first row keeps only the cells that still fit.
     assert_eq!(harness.row_instances(0).len(), 2);
 }
+
+#[test]
+fn only_a_rebuild_that_changed_the_cells_changes_the_upload_key() {
+    let Some(mut harness) = Harness::new(4, vec![text("abcd", SgrStyle::default()); 2]) else {
+        return;
+    };
+    let cursor = cursor_at(1, 0, CursorShape::Block);
+    harness.rebuild(cursor, &[]);
+    let built = harness.cells.upload_key();
+
+    harness.rebuild(cursor, &[]);
+    assert_eq!(harness.cells.upload_key(), built, "nothing damaged");
+    harness.rebuild(cursor, &[1]);
+    assert_eq!(harness.cells.upload_key(), built, "the same text redrawn");
+
+    harness.rows[1] = text("abcx", SgrStyle::default());
+    harness.rebuild(cursor, &[1]);
+    let edited = harness.cells.upload_key();
+    assert_ne!(edited, built, "a damaged row that changed");
+}
+
+#[test]
+fn the_cursor_changes_the_upload_key_without_damaged_rows() {
+    let Some(mut harness) = Harness::new(4, vec![text("abcd", SgrStyle::default()); 2]) else {
+        return;
+    };
+    let cursor = cursor_at(1, 0, CursorShape::Block);
+    harness.rebuild(cursor, &[]);
+    let mut seen = vec![harness.cells.upload_key()];
+    let mut assert_changed = |harness: &Harness, what: &str| {
+        let key = harness.cells.upload_key();
+        assert!(!seen.contains(&key), "{what} kept the upload key");
+        seen.push(key);
+    };
+
+    let moved = ScreenCursor {
+        blinking: true,
+        ..cursor_at(2, 1, CursorShape::Block)
+    };
+    harness.rebuild(moved, &[]);
+    assert_changed(&harness, "moving");
+    harness.rebuild_with(moved, &[], true, false);
+    assert_changed(&harness, "a hiding blink");
+    harness.rebuild_with(moved, &[], true, true);
+    assert_changed(&harness, "a showing blink");
+    harness.rebuild_with(moved, &[], false, true);
+    assert_changed(&harness, "losing focus");
+    harness.rebuild(cursor_at(2, 1, CursorShape::Bar), &[]);
+    assert_changed(&harness, "another shape");
+}
+
+#[test]
+fn a_composition_changes_the_upload_key_only_while_it_changes() {
+    let Some(mut harness) = Harness::new(4, vec![text("abcd", SgrStyle::default())]) else {
+        return;
+    };
+    let cursor = cursor_at(1, 0, CursorShape::Block);
+    harness.rebuild(cursor, &[]);
+    let built = harness.cells.upload_key();
+    let composing = Preedit::new(vec![PreeditCell {
+        character: 'x',
+        wide: false,
+    }]);
+
+    harness.cells.set_preedit(composing.as_ref());
+    harness.rebuild(cursor, &[]);
+    let started = harness.cells.upload_key();
+    assert_ne!(started, built);
+
+    harness.rebuild(cursor, &[]);
+    assert_eq!(harness.cells.upload_key(), started, "the same composition");
+
+    harness.rebuild(cursor_at(2, 0, CursorShape::Block), &[]);
+    let moved = harness.cells.upload_key();
+    assert_ne!(moved, started, "the composition follows the cursor");
+
+    harness.cells.set_preedit(None);
+    harness.rebuild(cursor_at(2, 0, CursorShape::Block), &[]);
+    assert_ne!(harness.cells.upload_key(), moved);
+}
+
+#[test]
+fn everything_that_replaces_every_row_changes_the_upload_key() {
+    let Some(mut harness) = Harness::new(4, vec![text("abcd", SgrStyle::default())]) else {
+        return;
+    };
+    let cursor = cursor_at(1, 0, CursorShape::Block);
+    harness.rebuild(cursor, &[]);
+    let built = harness.cells.upload_key();
+
+    let size = FontSize::new(12.0, 96, 96).unwrap();
+    harness.grid.set_size(size).unwrap();
+    assert_ne!(
+        harness.rebuild(cursor, &[]).rows_rebuilt,
+        0,
+        "a cleared atlas rebuilds"
+    );
+    let rotated = harness.cells.upload_key();
+    assert_ne!(rotated, built, "a cleared atlas");
+
+    harness.builder.set_settings(CellSettings::default());
+    harness.rebuild(cursor, &[]);
+    let settings = harness.cells.upload_key();
+    assert_ne!(settings, rotated, "new settings");
+
+    harness.columns = 3;
+    harness.rows[0] = text("abc", SgrStyle::default());
+    harness.rebuild(cursor, &[]);
+    assert_ne!(harness.cells.upload_key(), settings, "another grid size");
+}
+
+#[test]
+fn only_a_different_picture_changes_the_upload_key() {
+    let mut cells = TerminalCells::new();
+    let images = |generation: u64, column: i32| TerminalImages {
+        placements: vec![crate::images::ImagePlacement {
+            image: 1,
+            layer: crate::images::ImageLayer::AboveText,
+            cell: [column, 0],
+            cell_offset: [0, 0],
+            size: [8, 8],
+            source: [0, 0, 1, 1],
+        }],
+        pixels: std::collections::HashMap::from([(
+            1,
+            crate::images::ImagePixels {
+                generation,
+                width: 1,
+                height: 1,
+                rgba: std::sync::Arc::from([0_u8; 4]),
+            },
+        )]),
+    };
+
+    cells.set_images(images(1, 0));
+    let placed = cells.upload_key();
+    cells.set_images(images(1, 0));
+    assert_eq!(cells.upload_key(), placed, "the same images in a new frame");
+    cells.set_images(images(2, 0));
+    let replaced = cells.upload_key();
+    assert_ne!(replaced, placed, "new pixels, as a kitty animation shows");
+    cells.set_images(images(2, 3));
+    let moved = cells.upload_key();
+    assert_ne!(moved, replaced, "a moved placement");
+    cells.set_images(TerminalImages::default());
+    assert_ne!(cells.upload_key(), moved, "no images left");
+}

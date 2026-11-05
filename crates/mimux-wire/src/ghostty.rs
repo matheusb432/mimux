@@ -159,10 +159,6 @@ pub struct State {
 pub enum Action {
     State,
     Refresh,
-    Focus {
-        #[serde(default)]
-        activation_token: Option<String>,
-    },
     Profile {
         profile: i64,
     },
@@ -286,6 +282,7 @@ mod tests {
                 ShaderStack::try_new(vec![ShaderPath::try_new(shader().into()).unwrap()]).unwrap(),
             ),
             animate: Some(false),
+            shader_fps: Some(mimux_models::ghostty::config::ShaderFrameRate::default()),
         };
         let action = Action::Preview {
             appearance: appearance.clone(),
@@ -304,6 +301,7 @@ mod tests {
                     "opacity": 80,
                     "shaders": [shader()],
                     "animate": false,
+                    "shader_fps": "60",
                 },
                 "owner": 7,
             })
@@ -353,6 +351,7 @@ mod tests {
                 opacity_percent: 10,
                 shader_names: vec!["glow.glsl".to_owned()],
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing: false,
             preview_owner: None,
@@ -426,6 +425,7 @@ mod tests {
                 opacity_percent: 100,
                 shader_names: Vec::new(),
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing: false,
             preview_owner: None,

@@ -3,7 +3,10 @@ use std::{convert::Infallible, fmt, str::FromStr};
 use leptos::prelude::*;
 use mimux_models::{FileSearchQuery, Profile, ProfileFileFilter, ProfileId, ProfileName};
 
-use super::{api::list_directory::DirectoryTarget, directory_pages::DirectoryPageCache};
+use super::{
+    api::list_directory::DirectoryTarget, directory_pages::DirectoryPageCache,
+    read_file::FileLocation,
+};
 use crate::{
     shared::browser_storage::BrowserStorageKey, views::projects::api::query::use_list_projects,
 };
@@ -133,7 +136,7 @@ pub(super) struct FilesViewState {
     set_show_hidden_files: WriteSignal<bool>,
     server_search_pending: RwSignal<bool>,
     server_search_fetching: RwSignal<bool>,
-    viewing: RwSignal<Option<String>>,
+    viewing: RwSignal<Option<FileLocation>>,
     observed_profile_filter: RwSignal<ObservedProfileFileFilter>,
     listing_generation: RwSignal<u64>,
     directory_pages: RwSignal<DirectoryPageCache>,
@@ -211,7 +214,7 @@ impl FilesViewState {
         self.server_search_fetching
     }
 
-    pub(super) fn viewing(self) -> RwSignal<Option<String>> {
+    pub(super) fn viewing(self) -> RwSignal<Option<FileLocation>> {
         self.viewing
     }
 
@@ -230,7 +233,7 @@ impl FilesViewState {
 
     pub(super) fn open_file(self, path: String) {
         self.search_open.set(false);
-        self.viewing.set(Some(path));
+        self.viewing.set(Some(FileLocation::local(path)));
     }
 
     pub(super) fn clear_search(self) {

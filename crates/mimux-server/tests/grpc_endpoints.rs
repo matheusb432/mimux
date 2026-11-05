@@ -423,7 +423,7 @@ async fn hidden_file_visibility_binds_directory_pages_and_search_traversal() {
         .unwrap()
         .into_inner();
     assert_eq!(search.entries.len(), 1);
-    assert_eq!(search.entries[0].name, "needle.txt");
+    assert_eq!(search.entries[0].relative_path, "needle.txt");
     let read = client
         .read_file(ReadFileRequest {
             path: home
@@ -432,6 +432,7 @@ async fn hidden_file_visibility_binds_directory_pages_and_search_traversal() {
                 .to_string_lossy()
                 .into_owned(),
             host: None,
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -457,6 +458,7 @@ async fn read_file_highlights_only_supported_source() {
         .read_file(ReadFileRequest {
             path: source.to_string_lossy().into_owned(),
             host: None,
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -467,6 +469,7 @@ async fn read_file_highlights_only_supported_source() {
         .read_file(ReadFileRequest {
             path: plain.to_string_lossy().into_owned(),
             host: None,
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -727,6 +730,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .read_file(ReadFileRequest {
             path: uploaded.path,
             host: None,
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -749,6 +753,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .read_file(ReadFileRequest {
             path: "notes.txt".to_owned(),
             host: None,
+            ..Default::default()
         })
         .await
         .unwrap_err();
@@ -843,8 +848,9 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .unwrap()
         .into_inner();
     assert_eq!(recursive.entries.len(), 1);
-    assert_eq!(recursive.entries[0].name, "visible.rs");
-    assert_eq!(recursive.entries[0].project_id.as_deref(), Some("ONE"));
+    assert!(recursive.entries[0].relative_path.ends_with("visible.rs"));
+    let root = &recursive.roots[recursive.entries[0].root_index as usize];
+    assert_eq!(root.project_id.as_deref(), Some("ONE"));
     assert_eq!(recursive.incomplete_reasons, Vec::<i32>::new());
     for ignored_query in ["target", "hidden", "ignored.env"] {
         let ignored = files

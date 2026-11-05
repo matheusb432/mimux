@@ -11,14 +11,17 @@ use mimux_transport::{
     limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
 };
 use mimux_wire::terminal::{
-    TerminalBandwidthMode, TerminalDimensions, TerminalRejection, input::TerminalModifier,
+    TerminalDimensions, TerminalRecentFilesUpdate, TerminalRejection, input::TerminalModifier,
 };
 use thiserror::Error;
 
 use super::{
     terminal_grid::{TERMINAL_GRID_STORAGE_KEY, TerminalGrid},
-    terminal_model::terminal_selection::{
-        TerminalGridLayout, TerminalSelectionEndpoints, TerminalSelectionRange,
+    terminal_model::{
+        terminal_path::TerminalScreenRow,
+        terminal_selection::{
+            TerminalGridLayout, TerminalSelectionEndpoints, TerminalSelectionRange,
+        },
     },
     terminal_settings::terminal_settings_model::TerminalFontSize,
 };
@@ -74,6 +77,7 @@ pub(in crate::views::terminal) struct MountedTerminalCapabilities {
     pub paste: Rc<dyn Fn(&str)>,
     pub begin_wheel_gesture: BeginTerminalWheelGesture,
     pub grid_layout: Rc<dyn Fn() -> Option<TerminalGridLayout>>,
+    pub screen_row: Rc<dyn Fn(u32) -> Option<TerminalScreenRow>>,
     pub select: Rc<dyn Fn(TerminalSelectionEndpoints)>,
     pub selection_range: Rc<dyn Fn() -> Option<TerminalSelectionRange>>,
     pub selection_text: Rc<dyn Fn() -> String>,
@@ -94,6 +98,7 @@ pub(in crate::views::terminal) enum TerminalStatusKind {
     Connecting,
     Connected,
     Reconnecting,
+    Paused,
     Failed,
 }
 
@@ -101,7 +106,11 @@ pub(in crate::views::terminal) enum TerminalStatusKind {
 pub(in crate::views::terminal) enum TerminalStatus {
     Connecting,
     Connected,
-    Reconnecting { attempt: ReconnectAttempt },
+    Reconnecting {
+        attempt: ReconnectAttempt,
+    },
+    /// Detached while out of view; showing the session reattaches it.
+    Paused,
     Failed,
 }
 
@@ -112,6 +121,7 @@ impl TerminalStatus {
             Self::Connecting => TerminalStatusKind::Connecting,
             Self::Connected => TerminalStatusKind::Connected,
             Self::Reconnecting { .. } => TerminalStatusKind::Reconnecting,
+            Self::Paused => TerminalStatusKind::Paused,
             Self::Failed => TerminalStatusKind::Failed,
         }
     }
@@ -131,6 +141,7 @@ pub(in crate::views::terminal) fn terminal_status_label(
             attempt = attempt.number(),
             attempts_max = RECONNECT_ATTEMPTS_MAX
         ),
+        TerminalStatus::Paused => td_string!(locale, terminal_status.ready).to_owned(),
         TerminalStatus::Failed => td_string!(locale, terminal_status.failed).to_owned(),
     }
 }
@@ -158,7 +169,6 @@ pub(in crate::views::terminal) struct TerminalSession {
     pub connection: ConnState,
     pub failure: Option<TerminalFailure>,
     pub recent_files: RecentFiles,
-    pub bandwidth_accepted: Option<TerminalBandwidthMode>,
 }
 
 impl TerminalSession {
@@ -168,6 +178,7 @@ impl TerminalSession {
             ConnState::New | ConnState::Connecting => TerminalStatus::Connecting,
             ConnState::Connected => TerminalStatus::Connected,
             ConnState::Reconnecting { attempt } => TerminalStatus::Reconnecting { attempt },
+            ConnState::Paused => TerminalStatus::Paused,
             ConnState::Failed => TerminalStatus::Failed,
         }
     }
@@ -227,7 +238,6 @@ impl TerminalSessions {
             connection: ConnState::New,
             failure: None,
             recent_files: RecentFiles::default(),
-            bandwidth_accepted: None,
         });
         Ok(())
     }
@@ -263,20 +273,6 @@ impl TerminalSessions {
         self.sessions
             .iter_mut()
             .find(|session| &session.name == name)
-    }
-
-    pub fn set_bandwidth_accepted(
-        &mut self,
-        name: &HostSession,
-        generation: SessionGeneration,
-        mode: Option<TerminalBandwidthMode>,
-    ) {
-        if let Some(session) = self
-            .find_mut(name)
-            .filter(|session| session.generation == generation)
-        {
-            session.bandwidth_accepted = mode;
-        }
     }
 
     pub fn reconcile_profile_tabs(
@@ -391,16 +387,16 @@ impl TerminalSessions {
         true
     }
 
-    pub fn set_recent_files(
+    pub fn update_recent_files(
         &mut self,
         name: &HostSession,
         generation: SessionGeneration,
-        recent_files: RecentFiles,
+        update: TerminalRecentFilesUpdate,
     ) -> bool {
         let Some(session) = self.find_matching_mut(name, generation) else {
             return false;
         };
-        session.recent_files = recent_files;
+        update.apply(&mut session.recent_files);
         true
     }
 
@@ -832,6 +828,7 @@ mod tests {
             paste: Rc::new(|_: &str| {}),
             begin_wheel_gesture: Rc::new(inert_wheel_gesture),
             grid_layout: Rc::new(|| None),
+            screen_row: Rc::new(|_| None),
             select: Rc::new(|_| {}),
             selection_range: Rc::new(|| None),
             selection_text: Rc::new(String::new),
@@ -850,21 +847,39 @@ mod tests {
     }
 
     #[test]
-    fn bandwidth_acknowledgements_only_update_the_matching_session_generation() {
+    fn recent_file_updates_only_reach_the_matching_session_generation() {
         let name = self::name("work");
         let mut sessions = TerminalSessions::default();
         sessions.open(name.clone()).unwrap();
         let generation = sessions.find(&name).unwrap().generation;
-        sessions.set_bandwidth_accepted(
+        let files = |paths: &[&str]| {
+            RecentFiles::try_new(
+                paths
+                    .iter()
+                    .map(|path| mimux_models::RecentFilePath::try_new(path.into()).unwrap())
+                    .collect(),
+            )
+            .unwrap()
+        };
+
+        assert!(!sessions.update_recent_files(
             &name,
             SessionGeneration(999),
-            Some(TerminalBandwidthMode::Low),
-        );
-        assert_eq!(sessions.find(&name).unwrap().bandwidth_accepted, None);
-        sessions.set_bandwidth_accepted(&name, generation, Some(TerminalBandwidthMode::Low));
+            TerminalRecentFilesUpdate::Replaced(files(&["/srv/stale.md"])),
+        ));
+        assert!(sessions.update_recent_files(
+            &name,
+            generation,
+            TerminalRecentFilesUpdate::Replaced(files(&["/srv/a.md"])),
+        ));
+        assert!(sessions.update_recent_files(
+            &name,
+            generation,
+            TerminalRecentFilesUpdate::Prepended(files(&["/srv/b.md"])),
+        ));
         assert_eq!(
-            sessions.find(&name).unwrap().bandwidth_accepted,
-            Some(TerminalBandwidthMode::Low)
+            sessions.find(&name).unwrap().recent_files,
+            files(&["/srv/b.md", "/srv/a.md"])
         );
     }
 

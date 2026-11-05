@@ -12,6 +12,7 @@ use mimux_models::connections::{ConnectionCredential, ConnectionOrigin, PairedDe
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) mod app_grants;
 pub(crate) mod file_previews;
 
 #[derive(Clone)]
@@ -24,6 +25,7 @@ pub(crate) struct ConnectionSecurity {
     devices: Arc<Mutex<HashMap<PairedDeviceId, CancellationToken>>>,
     attempts: Arc<Mutex<(Instant, u32)>>,
     previews: Arc<Mutex<file_previews::FilePreviewGrants>>,
+    apps: Arc<Mutex<app_grants::AppGrants>>,
     pub(crate) pairing_changes: tokio::sync::watch::Sender<()>,
     pub(crate) pairing_watchers: Arc<tokio::sync::Semaphore>,
 }
@@ -112,6 +114,7 @@ impl ConnectionSecurity {
             devices: Arc::default(),
             attempts: Arc::new(Mutex::new((Instant::now(), 0))),
             previews: Arc::default(),
+            apps: Arc::default(),
             pairing_changes: tokio::sync::watch::channel(()).0,
             pairing_watchers: Arc::new(tokio::sync::Semaphore::new(8)),
         }
@@ -129,6 +132,28 @@ impl ConnectionSecurity {
             &credential,
             origin,
             file_previews::FilePreviewAccess { scope, connection },
+            Instant::now(),
+        );
+        Ok(url)
+    }
+
+    /// Grants the calling device's connection the mounted app, at `origin`'s authority.
+    pub(crate) async fn issue_app_grant(
+        &self,
+        mounted: mimux_application::apps::mount_app::MountedApp,
+        origin: ConnectionOrigin,
+        connection: ConnectionAccess,
+    ) -> anyhow::Result<String> {
+        let credential = mimux_infra::connections::generate_credential()?;
+        let url = mimux_wire::apps::mounted_url(&credential, &mounted.link);
+        self.apps.lock().await.insert(
+            &credential,
+            origin,
+            app_grants::AppGrantAccess {
+                app: mounted.app,
+                project_path: mounted.project_path,
+                connection,
+            },
             Instant::now(),
         );
         Ok(url)
@@ -220,11 +245,17 @@ enum ProtectedRoute {
     /// Native preview navigation; rejections are readable HTTP responses.
     FilePreview,
     MountedFilePreview,
+    /// Any request under an app grant; the grant is its only credential, and it holds none of
+    /// the shared admission permits.
+    MountedApp,
 }
 
 impl ProtectedRoute {
     /// Returns `None` for browser assets, which need no credential.
     fn classify(method: &Method, path: &str) -> Option<Self> {
+        if path.starts_with(mimux_wire::apps::MOUNT_PREFIX) {
+            return Some(Self::MountedApp);
+        }
         if matches!(*method, Method::GET | Method::HEAD) {
             if matches!(
                 path,
@@ -250,7 +281,9 @@ impl ProtectedRoute {
     fn reject(self, rejection: ProtectRejection) -> Response {
         match self {
             Self::PublicRpc | Self::Rpc => rejection.into_grpc_response(),
-            Self::FilePreview | Self::MountedFilePreview => rejection.into_preview_response(),
+            Self::FilePreview | Self::MountedFilePreview | Self::MountedApp => {
+                rejection.into_preview_response()
+            }
         }
     }
 }
@@ -338,6 +371,9 @@ pub(crate) async fn protect(
     let Some(route) = ProtectedRoute::classify(request.method(), request.uri().path()) else {
         return next.run(request).await;
     };
+    if route == ProtectedRoute::MountedApp {
+        return authorize_app_request(&security, request, next).await;
+    }
     let Ok(_admission) = security.admission.try_acquire() else {
         return route.reject(ProtectRejection::Overloaded);
     };
@@ -411,6 +447,46 @@ pub(crate) async fn protect(
     next.run(request).await
 }
 
+/// Answers an app frame's preflight, or passes a request its grant authorizes on with the grant;
+/// an unknown, expired or revoked grant, or one issued at another authority, is gone.
+async fn authorize_app_request(
+    security: &ConnectionSecurity,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if request.method() == Method::OPTIONS {
+        return crate::http::apps::preflight_response();
+    }
+    let credential = request
+        .uri()
+        .path()
+        .strip_prefix(mimux_wire::apps::MOUNT_PREFIX)
+        .and_then(|path| path.split_once('/'))
+        .and_then(|(credential, _)| ConnectionCredential::parse(credential.to_owned()).ok());
+    let authority = request_authority(request.uri(), request.headers()).map(str::to_owned);
+    let grant =
+        match credential {
+            Some(credential) => security.apps.lock().await.authorize(
+                &credential,
+                authority.as_deref(),
+                Instant::now(),
+            ),
+            None => None,
+        };
+    let Some(mut grant) = grant else {
+        return crate::http::apps::error_response(
+            StatusCode::GONE,
+            crate::http::apps::GRANT_GONE_MESSAGE,
+            request.headers(),
+        );
+    };
+    if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
+        grant.connection.cancellation.listener = listener.0.clone();
+    }
+    request.extensions_mut().insert(grant);
+    next.run(request).await
+}
+
 pub mod command;
 pub(crate) mod lan;
 
@@ -470,6 +546,21 @@ mod tests {
                 Method::POST,
                 "/grpc.health.v1.Health/Check",
                 Some(ProtectedRoute::Rpc),
+            ),
+            (
+                Method::GET,
+                "/api/apps/grant/rounds/",
+                Some(ProtectedRoute::MountedApp),
+            ),
+            (
+                Method::OPTIONS,
+                "/api/apps/grant/rounds/note",
+                Some(ProtectedRoute::MountedApp),
+            ),
+            (
+                Method::DELETE,
+                "/api/apps/grant/",
+                Some(ProtectedRoute::MountedApp),
             ),
         ] {
             assert_eq!(

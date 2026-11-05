@@ -44,7 +44,7 @@ use crate::{
         },
     },
     views::{
-        agents::agents_summary_row::AgentsSummaryRow,
+        details::details_summary_row::DetailsSummaryRow,
         profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
         projects::{
             active_projects,
@@ -138,7 +138,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 </div>
             </AppBar>
             <ScreenBody presentation=ScreenBodyPresentation::Picker>
-                <AgentsSummaryRow on_open=Callback::new(move |()| navigation.terminal.agents()) />
+                <DetailsSummaryRow on_open=Callback::new(move |()| navigation.terminal.details()) />
                 <Show when=loading>
                     <StatusState
                         message=t_string!(i18n, terminal.loading_sessions)

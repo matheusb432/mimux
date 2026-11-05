@@ -13,7 +13,7 @@ use mimux_application::{
     ports::{
         PushGateway,
         terminal_activity_client::{
-            TerminalActivityClient, TerminalOutputEvent, TerminalOutputObserver,
+            HostActivityClient, TerminalActivityClient, TerminalOutputEvent, TerminalOutputObserver,
         },
     },
     push_notifications::{
@@ -32,17 +32,18 @@ use mimux_models::{
     },
 };
 use push_gate::AttentionPushGate;
+use remote_hosts::RemoteActivity;
 pub(crate) use remote_hosts::RemoteActivitySources;
-use remote_hosts::{RemoteActivity, RetryDelay};
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch},
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{agents::AgentAttention, state::CommittedChange};
+use crate::{agents::AgentAttention, retry_delay::RetryDelay, state::CommittedChange};
 
 mod attention;
+mod host_feed;
 mod push_gate;
 mod remote_hosts;
 
@@ -229,7 +230,7 @@ impl TerminalActivityMonitor {
     ) where
         G: PushGateway + Clone,
         F: Fn(RemoteHost) -> R,
-        R: TerminalActivityClient,
+        R: TerminalActivityClient + HostActivityClient,
     {
         let client = Arc::new(client);
         let mut remote = RemoteActivity::new(remote);
@@ -391,6 +392,13 @@ impl TerminalActivityMonitor {
                     .filter_map(|session| workers.remove(&session)),
             )
             .await;
+            remote.follow_sessions(
+                &desired,
+                interests
+                    .borrow()
+                    .values()
+                    .filter_map(TerminalActivitySubscriptions::viewed),
+            );
             sync_workers(
                 &mut workers,
                 &desired,
@@ -415,7 +423,7 @@ impl TerminalActivityMonitor {
         remote: &RemoteActivity<F, R>,
     ) where
         F: Fn(RemoteHost) -> R,
-        R: TerminalActivityClient,
+        R: TerminalActivityClient + HostActivityClient,
     {
         let attention = |session: &TerminalActivitySession| {
             workers
@@ -499,7 +507,7 @@ fn sync_workers<F, R>(
     reports: &WorkerReports,
 ) where
     F: Fn(RemoteHost) -> R,
-    R: TerminalActivityClient,
+    R: TerminalActivityClient + HostActivityClient,
 {
     for session in desired {
         match session.host() {
@@ -710,31 +718,43 @@ async fn track_attention(
         foreground_updates,
         raised,
     } = inputs;
-    let mut commands = LongCommandTracker::new(
-        &foreground_updates.borrow_and_update(),
-        std::time::Instant::now(),
-    );
+    // A host that counts its own attention already counts its long commands and agents.
+    let host_counts_attention = observer.host_counts_attention();
+    let mut commands = (!host_counts_attention).then(|| {
+        LongCommandTracker::new(
+            &foreground_updates.borrow_and_update(),
+            std::time::Instant::now(),
+        )
+    });
     loop {
-        let reasons = tokio::select! {
+        // `None` advances the version for attention the session's host counted, without a reason.
+        let reasons: Vec<Option<TerminalAttentionReason>> = tokio::select! {
             () = cancelled.cancelled() => break,
             event = observer.next_event() => match event {
-                Ok(TerminalOutputEvent::Bell) => vec![TerminalAttentionReason::Bell],
+                Ok(TerminalOutputEvent::Bell) => vec![Some(TerminalAttentionReason::Bell)],
                 Ok(TerminalOutputEvent::Notification(notification)) => {
-                    vec![TerminalAttentionReason::Notification(notification)]
+                    vec![Some(TerminalAttentionReason::Notification(notification))]
                 }
+                Ok(TerminalOutputEvent::HostAttention) => vec![None],
                 Ok(TerminalOutputEvent::TitleSet) => {
                     reports.title_updates.notify_one();
                     Vec::new()
                 }
                 Ok(TerminalOutputEvent::Ready) | Err(_) => break,
             },
-            Some(reason) = raised.recv() => vec![reason],
+            Some(reason) = raised.recv() => {
+                if host_counts_attention { Vec::new() } else { vec![Some(reason)] }
+            }
             changed = foreground_updates.changed() => {
                 if changed.is_err() { break; }
-                commands.observe(
-                    &foreground_updates.borrow_and_update(),
-                    std::time::Instant::now(),
-                )
+                let foregrounds = foreground_updates.borrow_and_update();
+                commands.as_mut().map_or_else(Vec::new, |commands| {
+                    commands
+                        .observe(&foregrounds, std::time::Instant::now())
+                        .into_iter()
+                        .map(Some)
+                        .collect()
+                })
             }
         };
         for reason in reasons {
@@ -743,7 +763,7 @@ async fn track_attention(
             };
             current = next;
             updates.send_replace(Some(current));
-            if let Some(events) = &reports.attention_events {
+            if let (Some(events), Some(reason)) = (&reports.attention_events, reason) {
                 let _ = events.try_send(AttentionEvent {
                     session: session.name().clone(),
                     reason,

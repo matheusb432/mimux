@@ -1,4 +1,4 @@
-use mimux_client::{MimuxClient, request};
+use mimux_client::{MimuxClient, host_request};
 use mimux_models::HostSession;
 use mimux_wire::pb::DeleteTerminalSessionRequest;
 
@@ -10,7 +10,7 @@ pub(in crate::views::terminal) async fn delete_terminal_session(
 ) -> Result<(), RequestError> {
     client
         .terminal_sessions()
-        .delete_terminal_session(request(DeleteTerminalSessionRequest {
+        .delete_terminal_session(host_request(DeleteTerminalSessionRequest {
             session_name: session.name().to_string(),
             host: session.host().map(ToString::to_string),
         }))

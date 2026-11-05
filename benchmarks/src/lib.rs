@@ -67,7 +67,7 @@ pub enum BenchmarkCase {
     WireProtobufEncode64k,
     WireRawDecode64k,
     WireProtobufDecode64k,
-    WireOutputStandard64k,
+    WireOutputRedraw64b,
     WireOutputCompressed8k,
     WireOutputCompressed64k,
     WireOutputIncompressible64k,
@@ -111,7 +111,7 @@ impl BenchmarkCase {
         Self::WireProtobufEncode64k,
         Self::WireRawDecode64k,
         Self::WireProtobufDecode64k,
-        Self::WireOutputStandard64k,
+        Self::WireOutputRedraw64b,
         Self::WireOutputCompressed8k,
         Self::WireOutputCompressed64k,
         Self::WireOutputIncompressible64k,
@@ -161,10 +161,10 @@ impl BenchmarkCase {
             Self::WireProtobufEncode64k => "protobuf/encode/64k",
             Self::WireRawDecode64k => "raw/decode/64k",
             Self::WireProtobufDecode64k => "protobuf/decode/64k",
-            Self::WireOutputStandard64k => "protobuf/output/standard/64k",
-            Self::WireOutputCompressed8k => "protobuf/output/low/8k",
-            Self::WireOutputCompressed64k => "protobuf/output/low/64k",
-            Self::WireOutputIncompressible64k => "protobuf/output/low/incompressible-64k",
+            Self::WireOutputRedraw64b => "protobuf/output/stream/redraw-64b",
+            Self::WireOutputCompressed8k => "protobuf/output/stream/8k",
+            Self::WireOutputCompressed64k => "protobuf/output/stream/64k",
+            Self::WireOutputIncompressible64k => "protobuf/output/stream/incompressible-64k",
             Self::WireClientHelloEncode => "protobuf/client/encode/hello",
             Self::WireClientHelloDecode => "protobuf/client/decode/hello",
             Self::WireClientResizeEncode => "protobuf/client/encode/resize",
@@ -207,7 +207,7 @@ impl BenchmarkCase {
             | Self::WireProtobufEncode64k
             | Self::WireRawDecode64k
             | Self::WireProtobufDecode64k
-            | Self::WireOutputStandard64k
+            | Self::WireOutputRedraw64b
             | Self::WireOutputCompressed8k
             | Self::WireOutputCompressed64k
             | Self::WireOutputIncompressible64k

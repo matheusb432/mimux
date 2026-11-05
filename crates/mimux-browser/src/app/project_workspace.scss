@@ -2,6 +2,7 @@
 
 @mixin presentation-styles {
   .project-workspace-files,
+  .project-workspace-app,
   .project-workspace-settings {
     display: flex;
     min-height: 0;
@@ -9,7 +10,8 @@
     flex-direction: column;
   }
 
-  .project-workspace-files[data-inactive="true"] {
+  .project-workspace-files[data-inactive="true"],
+  .project-workspace-app[data-inactive="true"] {
     display: none;
   }
 

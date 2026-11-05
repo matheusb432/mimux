@@ -1,10 +1,11 @@
 //! Ghostty's custom shader passes: the cell passes draw into a texture, then each custom shader
 //! draws a full-screen triangle that reads the previous output as `iChannel0`, the last one into
-//! the frame's target.
+//! the frame's target. The cells' texture outlives the frame, so a frame whose cells did not change
+//! runs only the shaders.
 //!
 //! Ported from the custom shader steps of `drawFrame` and `CustomShaderState` in Ghostty
 //! 1.3.1's `src/renderer/generic.zig` and the texture, sampler, and pass options of
-//! `src/renderer/OpenGL.zig` and `src/renderer/opengl/` (see `LICENSE-GHOSTTY`). Both chain
+//! `src/renderer/OpenGL.zig` and `src/renderer/opengl/` (see `LICENSE-GHOSTTY`). The chain's
 //! textures are sRGB and every pass draws with `GL_FRAMEBUFFER_SRGB` enabled, as in Ghostty, so
 //! a shader samples linear colors when the cells blend linearly and gamma-encoded ones
 //! otherwise.
@@ -22,6 +23,8 @@ use crate::shadertoy::{
 
 /// The texture unit the prelude binds `iChannel0` to.
 const CHANNEL_UNIT: u32 = 0;
+/// Three or more shaders alternate between two textures: one read, one written.
+const INTERMEDIATES_MAX: usize = 2;
 
 /// Compiled custom shaders and the textures, sampler, and uniforms they draw with.
 pub(super) struct CustomShaderPasses {
@@ -29,7 +32,7 @@ pub(super) struct CustomShaderPasses {
     animated: bool,
     uniforms: glow::Buffer,
     sampler: glow::Sampler,
-    /// Attaches whichever chain texture a pass draws into.
+    /// Attaches the cells' texture or the chain texture a pass draws into.
     framebuffer: glow::Framebuffer,
     chain: Option<ChainTextures>,
     state: ShaderUniformState,
@@ -37,11 +40,14 @@ pub(super) struct CustomShaderPasses {
     screen_applied: Option<(u64, u64)>,
 }
 
-/// The textures passes draw into and read from, swapped after each pass.
-#[derive(Clone, Copy, Debug)]
+/// The textures passes read from and draw into.
+#[derive(Debug)]
 struct ChainTextures {
-    front: glow::Texture,
-    back: glow::Texture,
+    /// What the cell passes drew, which only they write.
+    cells: glow::Texture,
+    /// Holds the shaders' intermediate outputs in turn: none for one shader, whose output is the
+    /// target, one for two, and two for more, where a pass reads one and writes the other.
+    intermediates: Vec<glow::Texture>,
     width: u32,
     height: u32,
 }
@@ -123,7 +129,7 @@ impl CustomShaderPasses {
         self.animated
     }
 
-    /// Binds the framebuffer the cell passes draw into: the back chain texture, sized
+    /// Binds the framebuffer the cell passes draw into: the cells' texture, sized
     /// `width × height`.
     ///
     /// # Safety
@@ -137,13 +143,13 @@ impl CustomShaderPasses {
     ) -> Result<(), CellRendererError> {
         // SAFETY: guaranteed by the caller.
         unsafe {
-            let chain = self.chain_for(gl, width, height)?;
+            let cells = self.cells_texture_for(gl, width, height)?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
                 glow::COLOR_ATTACHMENT0,
                 glow::TEXTURE_2D,
-                Some(chain.back),
+                Some(cells),
                 0,
             );
             let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
@@ -156,13 +162,13 @@ impl CustomShaderPasses {
     }
 
     /// Updates the uniforms for `frame`, with the cursor `cursor_motion` moves in place of the
-    /// drawn one, and runs every shader over the cells drawn into the back texture, the last one
-    /// into `target`, with `full_screen_vertices` bound.
+    /// drawn one, and runs every shader over the cells' texture, the last one into `target`, with
+    /// `full_screen_vertices` bound.
     ///
     /// # Safety
     ///
-    /// The passes' context must be current, and [`Self::bind_cell_target`] must have run for
-    /// this frame's size.
+    /// The passes' context must be current, and the cell passes must have drawn into
+    /// [`Self::bind_cell_target`] at this frame's size.
     pub(super) unsafe fn draw(
         &mut self,
         gl: &glow::Context,
@@ -172,7 +178,7 @@ impl CustomShaderPasses {
         full_screen_vertices: glow::VertexArray,
     ) {
         self.update_uniforms(frame, cursor_motion);
-        let Some(mut chain) = self.chain else {
+        let Some(chain) = self.chain.as_ref() else {
             return;
         };
         let last = self.programs.len().saturating_sub(1);
@@ -193,30 +199,32 @@ impl CustomShaderPasses {
             gl.bind_buffer_base(glow::UNIFORM_BUFFER, BINDING_GLOBALS, Some(self.uniforms));
             gl.active_texture(glow::TEXTURE0 + CHANNEL_UNIT);
             gl.bind_sampler(CHANNEL_UNIT, Some(self.sampler));
+            let mut input = chain.cells;
             for (index, program) in self.programs.iter().enumerate() {
-                if index == last {
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
-                } else {
+                let output =
+                    (index != last).then(|| chain.intermediates[index % INTERMEDIATES_MAX]);
+                if let Some(output) = output {
                     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
                     gl.framebuffer_texture_2d(
                         glow::FRAMEBUFFER,
                         glow::COLOR_ATTACHMENT0,
                         glow::TEXTURE_2D,
-                        Some(chain.front),
+                        Some(output),
                         0,
                     );
+                } else {
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
                 }
                 gl.clear_color(0.0, 0.0, 0.0, 0.0);
                 gl.clear(glow::COLOR_BUFFER_BIT);
                 gl.use_program(Some(*program));
-                gl.bind_texture(glow::TEXTURE_2D, Some(chain.back));
+                gl.bind_texture(glow::TEXTURE_2D, Some(input));
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
-                std::mem::swap(&mut chain.front, &mut chain.back);
+                input = output.unwrap_or(input);
             }
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_sampler(CHANNEL_UNIT, None);
         }
-        self.chain = Some(chain);
     }
 
     fn update_uniforms(&mut self, frame: &CellFrame<'_>, cursor_motion: Option<&mut CursorMotion>) {
@@ -260,44 +268,33 @@ impl CustomShaderPasses {
         );
     }
 
-    /// The chain textures for this size, recreated when it changed.
+    /// The cells' texture for this size, with the rest of the chain, recreated when it changed.
     ///
     /// # Safety
     ///
     /// The passes' context must be current.
-    unsafe fn chain_for(
+    unsafe fn cells_texture_for(
         &mut self,
         gl: &glow::Context,
         width: u32,
         height: u32,
-    ) -> Result<ChainTextures, CellRendererError> {
-        if let Some(chain) = self.chain
+    ) -> Result<glow::Texture, CellRendererError> {
+        if let Some(chain) = &self.chain
             && chain.width == width
             && chain.height == height
         {
-            return Ok(chain);
+            return Ok(chain.cells);
         }
+        let intermediates = self.programs.len().saturating_sub(1).min(INTERMEDIATES_MAX);
         // SAFETY: guaranteed by the caller.
         unsafe {
             if let Some(chain) = self.chain.take() {
                 chain.destroy(gl);
             }
-            let front = chain_texture(gl, width, height)?;
-            let back = match chain_texture(gl, width, height) {
-                Ok(back) => back,
-                Err(error) => {
-                    gl.delete_texture(front);
-                    return Err(error);
-                }
-            };
-            let chain = ChainTextures {
-                front,
-                back,
-                width,
-                height,
-            };
+            let chain = ChainTextures::new(gl, width, height, intermediates)?;
+            let cells = chain.cells;
             self.chain = Some(chain);
-            Ok(chain)
+            Ok(cells)
         }
     }
 
@@ -319,12 +316,45 @@ impl CustomShaderPasses {
 impl ChainTextures {
     /// # Safety
     ///
+    /// A context must be current.
+    unsafe fn new(
+        gl: &glow::Context,
+        width: u32,
+        height: u32,
+        intermediates: usize,
+    ) -> Result<Self, CellRendererError> {
+        // SAFETY: guaranteed by the caller; textures made so far are freed on failure.
+        unsafe {
+            let cells = chain_texture(gl, width, height)?;
+            let mut chain = Self {
+                cells,
+                intermediates: Vec::with_capacity(intermediates),
+                width,
+                height,
+            };
+            for _ in 0..intermediates {
+                match chain_texture(gl, width, height) {
+                    Ok(texture) => chain.intermediates.push(texture),
+                    Err(error) => {
+                        chain.destroy(gl);
+                        return Err(error);
+                    }
+                }
+            }
+            Ok(chain)
+        }
+    }
+
+    /// # Safety
+    ///
     /// The textures' context must be current.
     unsafe fn destroy(self, gl: &glow::Context) {
         // SAFETY: guaranteed by the caller.
         unsafe {
-            gl.delete_texture(self.front);
-            gl.delete_texture(self.back);
+            gl.delete_texture(self.cells);
+            for texture in self.intermediates {
+                gl.delete_texture(texture);
+            }
         }
     }
 }

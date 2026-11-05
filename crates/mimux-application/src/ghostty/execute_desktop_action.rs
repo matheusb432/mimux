@@ -1,23 +1,20 @@
-use std::time::Instant;
-
-use mimux_models::{
-    HostSession, ProfileId, RemoteHost, SessionName,
-    ghostty::{ActivationToken, PreviewOwner},
-};
-use mimux_wire::ghostty::Action;
+use mimux_models::{HostSession, ProfileId};
 
 use super::{
-    Desktop, change_desktop_profile, close_desktop_session,
-    focus_desktop::{self, FocusDesktop},
-    kill_desktop_session, open_desktop_session,
+    Desktop, change_desktop_profile, close_desktop_session, kill_desktop_session,
+    open_desktop_session,
     ports::{DesktopClient, DesktopRenderer, DesktopSettings},
-    preview_desktop_appearance::{self, PreviewDesktopAppearance, PreviewLease},
-    revert_desktop_appearance, save_desktop_appearance,
 };
 
-pub struct ExecuteDesktopAction {
-    pub action: Action,
-    pub now: Instant,
+/// What a settings picker asks of the desktop's profile and sessions; the native controller
+/// answers appearance requests itself.
+pub enum ExecuteDesktopAction {
+    /// Reconnects and reads the selected profile's catalog and the other hosts again.
+    Refresh,
+    Profile(ProfileId),
+    Open(HostSession),
+    Close(HostSession),
+    Kill(HostSession),
 }
 
 #[cqrsy::command]
@@ -28,127 +25,24 @@ pub async fn execute(
     renderer: &impl DesktopRenderer,
     settings: &impl DesktopSettings,
 ) -> anyhow::Result<()> {
-    match command.action {
-        Action::State => {}
-        Action::Refresh => {
+    match command {
+        ExecuteDesktopAction::Refresh => {
             client.reconnect().await?;
             client.refresh_remote_hosts().await?;
             desktop.catalog = client.catalog(desktop.profile_id).await?;
         }
-        Action::Focus { activation_token } => {
-            let activation_token = activation_token.map(ActivationToken::try_new).transpose()?;
-            focus_desktop::execute(FocusDesktop::Window(activation_token), desktop, renderer)
-                .await?;
+        ExecuteDesktopAction::Profile(profile) => {
+            change_desktop_profile::execute(profile, desktop, client, settings).await?;
         }
-        Action::Profile { profile } => {
-            return change_desktop_profile::execute(
-                ProfileId::try_new(profile)?,
-                desktop,
-                client,
-                settings,
-            )
-            .await;
+        ExecuteDesktopAction::Open(session) => {
+            open_desktop_session::execute(session, desktop, client, renderer).await?;
         }
-        Action::Open { session, host } => {
-            open_desktop_session::execute(
-                decode_host_session(host, session)?,
-                desktop,
-                client,
-                renderer,
-            )
-            .await?;
+        ExecuteDesktopAction::Close(session) => {
+            close_desktop_session::execute(session, desktop, client, renderer).await?;
         }
-        Action::Close { session, host } => {
-            close_desktop_session::execute(
-                decode_host_session(host, session)?,
-                desktop,
-                client,
-                renderer,
-            )
-            .await?;
-        }
-        Action::Kill { session, host } => {
-            kill_desktop_session::execute(
-                decode_host_session(host, session)?,
-                desktop,
-                client,
-                renderer,
-            )
-            .await?;
-        }
-        Action::Preview { appearance, owner } => {
-            preview_desktop_appearance::execute(
-                PreviewDesktopAppearance {
-                    appearance,
-                    owner: PreviewOwner::try_new(owner)?,
-                    lease: PreviewLease::Renewable { now: command.now },
-                },
-                desktop,
-                renderer,
-                settings,
-            )
-            .await?;
-        }
-        Action::Save { owner } => {
-            save_desktop_appearance::execute(PreviewOwner::try_new(owner)?, desktop, settings)?;
-        }
-        Action::Revert { owner } => {
-            revert_desktop_appearance::execute(
-                PreviewOwner::try_new(owner)?,
-                desktop,
-                renderer,
-                settings,
-            )
-            .await?;
+        ExecuteDesktopAction::Kill(session) => {
+            kill_desktop_session::execute(session, desktop, client, renderer).await?;
         }
     }
     Ok(())
-}
-
-fn decode_session_name(raw: String) -> anyhow::Result<SessionName> {
-    let session = SessionName::try_new(raw)?;
-    Ok(session)
-}
-
-fn decode_host_session(host: Option<String>, session: String) -> anyhow::Result<HostSession> {
-    let session = decode_session_name(session)?;
-    Ok(match host {
-        Some(host) => HostSession::remote(RemoteHost::try_new(host)?, session),
-        None => HostSession::local(session),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Instant;
-
-    use mimux_wire::ghostty::Action;
-
-    use super::ExecuteDesktopAction;
-    use crate::ghostty::{execute_desktop_action, test_support::fixture};
-
-    #[tokio::test]
-    async fn focus_raises_the_window_with_the_launcher_token_and_keeps_its_tabs()
-    -> anyhow::Result<()> {
-        let mut fixture = fixture().await?;
-        for activation_token in [Some("launcher-token".to_owned()), None] {
-            execute_desktop_action::execute(
-                ExecuteDesktopAction {
-                    action: Action::Focus { activation_token },
-                    now: Instant::now(),
-                },
-                &mut fixture.desktop,
-                &mut fixture.client,
-                &fixture.renderer,
-                &fixture.settings,
-            )
-            .await?;
-        }
-        assert_eq!(
-            *fixture.renderer.presented_tokens.lock().unwrap(),
-            [Some("launcher-token".to_owned()), None]
-        );
-        assert_eq!(fixture.renderer.keys(), [""]);
-        Ok(())
-    }
 }

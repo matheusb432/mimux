@@ -21,6 +21,7 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 clap-cargo = "0.18.3"
 futures-util = { version = "0.3", features = ["sink"] }
+jiff = { workspace = true }
 mimux-client = { workspace = true, features = ["local-server", "native-streaming"] }
 mimux-models = { workspace = true }
 mimux-native-service = { workspace = true }

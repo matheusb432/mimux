@@ -1,0 +1,19 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin agent-list-components {
+  .agents-reconnecting {
+    display: flex;
+    align-items: flex-start;
+    gap: ui.space(2.5);
+    padding: ui.space(3) var(--spacing);
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+
+  .agents-reconnecting-text {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(0.5);
+  }
+}

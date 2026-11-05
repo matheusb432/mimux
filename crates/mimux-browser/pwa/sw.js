@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-10-10-audio-playback';
+const CACHE_VERSION = '2026-11-03-local-apps';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
 const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;
@@ -20,6 +20,7 @@ const STATIC_SHELL = [
   '/fonts/maple-mono-regular.woff2',
   '/fonts/maple-mono-medium.woff2',
   '/fonts/maple-mono-bold.woff2',
+  '/fonts/inter-latin.woff2',
 ];
 const NAVIGATION_TIMEOUT_MS = 3000;
 const SHELL_RECOVERY_INTERVAL_MS = 1000;
@@ -53,11 +54,34 @@ async function fetchShell() {
   return response;
 }
 
+function isContentHashedBuildAsset(pathname) {
+  return /^\/[^/]+-[0-9a-f]{16}(?:_bg)?\.(?:css|js|wasm)$/.test(pathname);
+}
+
+// rememberShell already stored the shell, and a content-hashed build never changes, so only the
+// rest is fetched; the server's ETags make an unchanged one a 304.
+async function cacheShellAssets(assets) {
+  const cache = await caches.open(SHELL_CACHE);
+  const fetched = [];
+  for (const asset of assets) {
+    if (asset === '/' || asset === '/index.html') continue;
+    if (!isContentHashedBuildAsset(asset)) {
+      fetched.push(asset);
+      continue;
+    }
+    if (await cache.match(asset)) continue;
+    const previous = await caches.match(asset);
+    if (previous) await cache.put(asset, previous);
+    else fetched.push(asset);
+  }
+  await cache.addAll(fetched);
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     fetchShell()
       .then(rememberShell)
-      .then((assets) => caches.open(SHELL_CACHE).then((cache) => cache.addAll(assets)))
+      .then(cacheShellAssets)
       .then(() => self.skipWaiting()),
   );
 });
@@ -164,15 +188,20 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  // File previews are navigations, but an API failure must not render the app inside the frame.
+  // File previews and app frames are navigations, but an API failure must not render the app
+  // inside the frame.
   if (url.pathname.startsWith('/api/')) {
-    if (url.pathname.startsWith('/api/files/preview/') && event.request.mode === 'navigate') {
+    const isFrame =
+      url.pathname.startsWith('/api/files/preview/') || url.pathname.startsWith('/api/apps/');
+    if (isFrame && event.request.mode === 'navigate') {
       // Forwarded fetches lose their navigation destination; preserve it for preview controls.
       const headers = new Headers(event.request.headers);
       headers.set('x-mimux-preview-destination', event.request.destination);
       event.respondWith(fetch(event.request, { headers }));
       return;
     }
+    // App event streams and media ranges go straight to the network, unbuffered and uncached.
+    if (url.pathname.startsWith('/api/apps/')) return;
     event.respondWith(fetch(event.request));
     return;
   }

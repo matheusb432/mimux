@@ -33,6 +33,7 @@ mimux-models = { workspace = true }
 mimux-native-service = { workspace = true }
 mimux-terminal-engine = { workspace = true }
 mimux-terminal-renderer = { workspace = true }
+mimux-transport = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 pulldown-cmark = { workspace = true }
 rustix = { workspace = true, features = ["process", "pty", "stdio", "termios"] }

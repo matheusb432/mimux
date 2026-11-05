@@ -976,6 +976,12 @@ pub fn upload_file_error_message(locale: Locale, error: &ErrorDetail) -> String 
             td_string!(locale, errors.api.upload_file.destination_changed).to_owned()
         }
         ErrorReason::Busy => td_string!(locale, errors.api.upload_file.busy).to_owned(),
+        ErrorReason::UploadSessionNotFound => {
+            td_string!(locale, errors.api.upload_file.session_not_found).to_owned()
+        }
+        ErrorReason::UploadSessionsExhausted => {
+            td_string!(locale, errors.api.upload_file.sessions_exhausted).to_owned()
+        }
         _ => td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
     }
 }

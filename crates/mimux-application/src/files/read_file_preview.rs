@@ -28,12 +28,9 @@ pub fn execute(
     let requested = query.scope.directory().join(query.path.as_str());
     let raw = requested.to_str().ok_or(Error::UnsupportedPath)?.to_owned();
     let (raw, opened) = read_file::open(
-        ReadFile {
-            path: Some(
-                mimux_models::files::AbsoluteFilePath::try_new(raw)
-                    .map_err(read_file::Error::from)?,
-            ),
-        },
+        ReadFile::whole(
+            mimux_models::files::AbsoluteFilePath::try_new(raw).map_err(read_file::Error::from)?,
+        ),
         file_system,
     )?;
     if !opened.path().starts_with(query.scope.directory()) {
@@ -61,19 +58,17 @@ mod tests {
         std::fs::write(directory.path().join("docs/chapter.html"), body).unwrap();
         let file_system = TempFileSystem::new(directory.path());
         let scope = open_file_preview::execute(
-            ReadFile {
-                path: Some(
-                    mimux_models::files::AbsoluteFilePath::try_new(
-                        directory
-                            .path()
-                            .join("index.html")
-                            .to_str()
-                            .unwrap()
-                            .to_owned(),
-                    )
-                    .unwrap(),
-                ),
-            },
+            ReadFile::whole(
+                mimux_models::files::AbsoluteFilePath::try_new(
+                    directory
+                        .path()
+                        .join("index.html")
+                        .to_str()
+                        .unwrap()
+                        .to_owned(),
+                )
+                .unwrap(),
+            ),
             &file_system,
         )
         .unwrap();
@@ -106,19 +101,17 @@ mod tests {
         .unwrap();
         let file_system = TempFileSystem::new(directory.path());
         let scope = open_file_preview::execute(
-            ReadFile {
-                path: Some(
-                    mimux_models::files::AbsoluteFilePath::try_new(
-                        directory
-                            .path()
-                            .join("index.html")
-                            .to_str()
-                            .unwrap()
-                            .to_owned(),
-                    )
-                    .unwrap(),
-                ),
-            },
+            ReadFile::whole(
+                mimux_models::files::AbsoluteFilePath::try_new(
+                    directory
+                        .path()
+                        .join("index.html")
+                        .to_str()
+                        .unwrap()
+                        .to_owned(),
+                )
+                .unwrap(),
+            ),
             &file_system,
         )
         .unwrap();

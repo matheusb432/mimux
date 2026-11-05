@@ -2,15 +2,33 @@ syntax = "proto3";
 
 package mimux.v1;
 
-message WatchCatalogChangesRequest {}
+// A client names what it holds, so the first response names only the catalogs that moved since.
+// A request with neither field, as from clients that predate them, has every catalog named.
+message WatchCatalogChangesRequest {
+  // The revisions of an earlier response whose named catalogs the client reloaded.
+  CatalogRevisions known = 1;
+  // Without known revisions: how long ago the client began reading the catalogs it holds, so
+  // only catalogs that changed within that time, or since a newer server started, are named.
+  optional uint64 held_for_ms = 2;
+}
 
 // Names the server-owned catalogs whose cached reads a client should reload. The first response
-// names every catalog, covering changes committed before the stream opened; later responses follow
-// committed changes from any client.
+// names the catalogs that changed since what the request says the client holds; later responses
+// follow committed changes from any client.
 message WatchCatalogChangesResponse {
   // Profile membership, settings, or the shared active profile.
   bool profiles = 1;
   bool projects = 2;
   // Terminal actions, layouts, keybars, command menus, or controls.
   bool terminal_configuration = 3;
+  // The revisions a client holds once it reloads what this response names.
+  CatalogRevisions revisions = 4;
+}
+
+message CatalogRevisions {
+  // Identifies the server process; revisions from another process are unknown to it.
+  uint64 epoch = 1;
+  uint64 profiles = 2;
+  uint64 projects = 3;
+  uint64 terminal_configuration = 4;
 }

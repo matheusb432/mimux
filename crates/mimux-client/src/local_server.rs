@@ -15,7 +15,10 @@ use toml_edit::DocumentMut;
 
 use crate::MimuxClient;
 
+#[cfg(target_os = "linux")]
+pub mod pet_state;
 pub mod shader_catalog;
+#[cfg(target_os = "linux")]
 pub mod usage_display;
 
 #[derive(Debug, Error)]
@@ -140,6 +143,15 @@ pub fn database_path() -> Result<PathBuf, LocalServerError> {
     BaseDirs::new()
         .map(|directories| directories.data_local_dir().join("mimux").join("mimux.db"))
         .ok_or(LocalServerError::DataDirectoryUnavailable)
+}
+
+/// The spool `mimux agents report` appends to while the server is down, which the server
+/// replays when it starts; like the host credential, it lives beside the selected database.
+pub fn agent_report_spool_path() -> Result<PathBuf, LocalServerError> {
+    Ok(database_path()?
+        .parent()
+        .ok_or(LocalServerError::DatabaseDirectoryUnavailable)?
+        .join(mimux_wire::agents::report_spool::AGENT_REPORT_SPOOL_FILE_NAME))
 }
 
 /// Reads the private host credential that the server keeps beside the selected database.

@@ -78,7 +78,9 @@ impl SurfaceStatus {
 
     pub(crate) fn show_attachment(&self, state: &AttachmentState) {
         match state {
-            AttachmentState::Connecting => self.show("Connecting…", None, None),
+            AttachmentState::Connecting | AttachmentState::Paused => {
+                self.show("Connecting…", None, None);
+            }
             AttachmentState::Disconnected { cause, .. } => self.show(
                 "Disconnected",
                 Some(&format!(

@@ -36,17 +36,14 @@ use crate::{
             toggle::Toggle,
         },
     },
-    views::{
-        settings::{
-            push_device::{self, PushDeviceError, PushDeviceState},
-            system_settings::{
-                SystemSettingsContext, set_autostart, set_file_icon_theme,
-                set_terminal_shell_lifecycle, set_terminal_tab_title_mode,
-            },
-            workspace_rail_storage::WorkspaceRailPreference,
-            workspace_resume_preference::WorkspaceResumePreference,
+    views::settings::{
+        push_device::{self, PushDeviceError, PushDeviceState},
+        system_settings::{
+            SystemSettingsContext, set_autostart, set_file_icon_theme,
+            set_terminal_shell_lifecycle, set_terminal_tab_title_mode,
         },
-        terminal::terminal_bandwidth_setting::TerminalBandwidthSetting,
+        workspace_rail_storage::WorkspaceRailPreference,
+        workspace_resume_preference::WorkspaceResumePreference,
     },
 };
 
@@ -796,7 +793,6 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                     <ApplicationLanguageSetting />
                     <WorkspaceRailSetting />
                     <WorkspaceResumeSetting />
-                    <TerminalBandwidthSetting />
                     <PushDeviceSetting />
                     <Eyebrow>{move || t_string!(i18n, system_settings.file_viewer)}</Eyebrow>
                     <file_sort_setting::FileSortSetting />

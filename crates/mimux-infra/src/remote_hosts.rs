@@ -1,5 +1,5 @@
 //! The other hosts this machine reaches over SSH, listed as `remote.hosts` in the user's
-//! `config.toml`.
+//! `config.toml`, and this machine's own name among them, `remote.name`.
 
 use std::{
     ffi::OsString,
@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mimux_models::RemoteHost;
+use mimux_models::{RemoteHost, agents::AgentHostName};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -22,6 +22,8 @@ pub enum RemoteHostsConfigError {
     Syntax { path: PathBuf, detail: String },
     #[error("`remote.hosts` in `{}` {detail}", path.display())]
     Invalid { path: PathBuf, detail: String },
+    #[error("`remote.name` in `{}` {detail}", path.display())]
+    InvalidName { path: PathBuf, detail: String },
     #[error(
         "`ghostty.hosts` in `{}` moved to `remote.hosts`; move the list under a `[remote]` table",
         path.display()
@@ -45,22 +47,9 @@ pub fn config_path(override_path: Option<OsString>) -> Result<PathBuf, RemoteHos
 /// list's former `ghostty.hosts` location is rejected rather than ignored, so hosts configured
 /// there cannot silently disappear.
 pub fn read(path: &Path) -> Result<Vec<RemoteHost>, RemoteHostsConfigError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(RemoteHostsConfigError::Read {
-                path: path.to_owned(),
-                source,
-            });
-        }
+    let Some(document) = read_document(path)? else {
+        return Ok(Vec::new());
     };
-    let document =
-        text.parse::<toml_edit::DocumentMut>()
-            .map_err(|error| RemoteHostsConfigError::Syntax {
-                path: path.to_owned(),
-                detail: error.to_string(),
-            })?;
     if document
         .get("ghostty")
         .and_then(|ghostty| ghostty.get("hosts"))
@@ -74,6 +63,49 @@ pub fn read(path: &Path) -> Result<Vec<RemoteHost>, RemoteHostsConfigError> {
         path: path.to_owned(),
         detail,
     })
+}
+
+/// Reads `remote.name`, the name this machine's peers' SSH aliases give it; a missing file or key
+/// names none.
+pub fn read_name(path: &Path) -> Result<Option<AgentHostName>, RemoteHostsConfigError> {
+    let Some(document) = read_document(path)? else {
+        return Ok(None);
+    };
+    parse_name(&document).map_err(|detail| RemoteHostsConfigError::InvalidName {
+        path: path.to_owned(),
+        detail,
+    })
+}
+
+fn read_document(path: &Path) -> Result<Option<toml_edit::DocumentMut>, RemoteHostsConfigError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(RemoteHostsConfigError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    text.parse::<toml_edit::DocumentMut>()
+        .map(Some)
+        .map_err(|error| RemoteHostsConfigError::Syntax {
+            path: path.to_owned(),
+            detail: error.to_string(),
+        })
+}
+
+fn parse_name(document: &toml_edit::DocumentMut) -> Result<Option<AgentHostName>, String> {
+    let Some(name) = document.get("remote").and_then(|remote| remote.get("name")) else {
+        return Ok(None);
+    };
+    let name = name
+        .as_str()
+        .ok_or_else(|| "must be this machine's name as a string, such as \"tower\"".to_owned())?;
+    AgentHostName::try_new(name.to_owned())
+        .map(Some)
+        .map_err(|error| format!("is `{name}`, but {error}"))
 }
 
 fn parse(document: &toml_edit::DocumentMut) -> Result<Vec<RemoteHost>, String> {
@@ -145,6 +177,22 @@ mod tests {
         }
         std::fs::write(&path, "[ghostty]\nbinary = \"ghostty\"\n").unwrap();
         assert_eq!(read(&path).unwrap(), []);
+    }
+
+    #[test]
+    fn the_machines_name_is_read_beside_its_hosts_and_rejected_when_malformed() {
+        let name = |text: &str| {
+            parse_name(&text.parse().unwrap()).map(|name| name.map(|name| name.to_string()))
+        };
+        assert_eq!(name("").unwrap(), None);
+        assert_eq!(name("[remote]\nhosts = [\"gus\"]\n").unwrap(), None);
+        assert_eq!(
+            name("[remote]\nname = \"tower\"\nhosts = [\"gus\"]\n").unwrap(),
+            Some("tower".to_owned())
+        );
+        for text in ["[remote]\nname = 7\n", "[remote]\nname = \"-tower\"\n"] {
+            assert!(name(text).is_err(), "{text}");
+        }
     }
 
     #[test]

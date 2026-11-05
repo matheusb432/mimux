@@ -115,7 +115,7 @@ impl SessionReports {
         for (host, status) in observed_agents(snapshot) {
             let key = AgentKey {
                 host: host.cloned(),
-                conversation: status.conversation.clone(),
+                thread: status.thread.clone(),
             };
             let ended_turn = ended_turn(status).or_else(|| self.ended_turns.get(&key).copied());
             if let Some(ended_turn) = ended_turn {
@@ -187,7 +187,7 @@ fn report(
     // Answers type into Claude Code's dialogs, so a Codex agent's questions stay in its session.
     let question = match &status.activity {
         AgentActivity::Waiting(AgentPending::Questions(questions))
-            if status.harness == AgentHarness::ClaudeCode =>
+            if status.thread.harness == AgentHarness::ClaudeCode =>
         {
             pending_question(&session_label, status, questions.as_slice())
         }
@@ -219,7 +219,7 @@ fn report(
         }),
         live_agent_count: status.live_subagents,
         claude_home: status.claude_home.clone(),
-        harness: status.harness,
+        harness: status.thread.harness,
     }
 }
 
@@ -273,7 +273,8 @@ mod tests {
         agents::{
             AgentActivityRevision, AgentCacheTtl, AgentContextTokens, AgentConversationId,
             AgentFailure, AgentPromptCache, AgentStatuses, AgentTask, AgentTaskId,
-            AgentTaskSummary, AgentText, AgentTime, AgentToolName, ClaudeHome, RemoteHostAgents,
+            AgentTaskSummary, AgentText, AgentThreadKey, AgentTime, AgentToolName, ClaudeHome,
+            RemoteHostAgents,
         },
         terminal_activity::TerminalPaneId,
     };
@@ -286,7 +287,10 @@ mod tests {
 
     fn agent(conversation: &str, activity: AgentActivity, revision: u64) -> AgentStatus {
         AgentStatus {
-            conversation: AgentConversationId::try_new(conversation.to_owned()).unwrap(),
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new(conversation.to_owned()).unwrap(),
+            },
             session: SessionName::try_new("garden".to_owned()).unwrap(),
             pane: TerminalPaneId::new(3),
             activity,
@@ -302,7 +306,6 @@ mod tests {
             prompt_cache: None,
             context_tokens: None,
             title: None,
-            harness: mimux_models::agents::AgentHarness::ClaudeCode,
             claude_home: None,
         }
     }
@@ -484,6 +487,7 @@ mod tests {
             ])
             .unwrap(),
             remote_hosts: vec![RemoteHostAgents {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host: RemoteHost::try_new("gus".to_owned()).unwrap(),
                 observation: RemoteHostAgentsObservation::Observed(
                     AgentStatuses::try_new(vec![agent_in(
@@ -534,6 +538,7 @@ mod tests {
         let snapshot = AgentsSnapshot {
             local: AgentStatuses::try_new(vec![local]).unwrap(),
             remote_hosts: vec![RemoteHostAgents {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host: RemoteHost::try_new("gus".to_owned()).unwrap(),
                 observation: RemoteHostAgentsObservation::Observed(
                     AgentStatuses::try_new(vec![remote]).unwrap(),

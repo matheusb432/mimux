@@ -24,10 +24,10 @@ portable-pty = "0.9"
 sqlx = { workspace = true }
 tempfile = { workspace = true }
 toml_edit = "0.25.13"
-tokio = { workspace = true, features = ["rt", "time", "process", "io-util", "macros"] }
+tokio = { workspace = true, features = ["rt", "time", "process", "io-util", "macros", "net"] }
 tracing = { workspace = true }
 http = "1.4.2"
-jiff = { version = "0.2.38", default-features = false, features = ["std"] }
+jiff = { workspace = true }
 reqwest = { workspace = true, features = ["rustls", "http2"] }
 serde_json = { workspace = true }
 serde = { workspace = true }

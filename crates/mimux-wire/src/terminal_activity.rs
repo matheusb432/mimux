@@ -6,13 +6,16 @@ use mimux_models::{
     terminal_activity::{
         TerminalActivitySession, TerminalActivitySessionName, TerminalActivitySnapshot,
         TerminalActivitySubscriptions, TerminalAttentionVersion, TerminalSessionActivities,
-        TerminalSessionActivity, TerminalTitle,
+        TerminalSessionActivitiesChanges, TerminalSessionActivity, TerminalTitle,
     },
 };
 use prost::Message as _;
 use thiserror::Error;
 
-use crate::pb;
+use crate::{
+    DeflateStreamError, pb,
+    stream_deflate::{COMPRESSION_BYTES_MIN, StreamDeflater, StreamInflater},
+};
 
 pub const TERMINAL_ACTIVITY_FRAME_BYTES_MAX: usize = 1024 * 1024;
 /// Fits the largest subscription: every tab on another host, with the longest host and name.
@@ -26,6 +29,33 @@ pub struct DecodeTerminalActivityError;
 pub enum TerminalActivityClientFrame {
     Refresh,
     Subscribe(TerminalActivitySubscriptions),
+}
+
+/// Asks another host's Mimux for its own `subscriptions` alone, as this machine follows that
+/// host's sessions through `mimux terminal activity watch`; sessions on other hosts are left out.
+#[must_use]
+pub fn encode_host_subscription(subscriptions: &TerminalActivitySubscriptions) -> Vec<u8> {
+    let local = |session: &&TerminalActivitySession| session.host().is_none();
+    pb::TerminalActivityClientFrame {
+        payload: Some(pb::terminal_activity_client_frame::Payload::Subscriptions(
+            pb::TerminalActivitySubscriptions {
+                session_names: subscriptions
+                    .sessions()
+                    .iter()
+                    .filter(local)
+                    .map(|session| session.name().to_string())
+                    .collect(),
+                viewed_session_name: subscriptions
+                    .viewed()
+                    .filter(local)
+                    .map(|viewed| viewed.name().to_string()),
+                accepts_changes: true,
+                subscribed_sessions_only: true,
+                ..pb::TerminalActivitySubscriptions::default()
+            },
+        )),
+    }
+    .encode_to_vec()
 }
 
 #[must_use]
@@ -53,6 +83,9 @@ pub fn encode_client(frame: TerminalActivityClientFrame) -> Vec<u8> {
                     viewed_remote_session: viewed
                         .filter(|viewed| viewed.host().is_some())
                         .map(|viewed| pb::HostSessionName::from(viewed.as_host_session())),
+                    // Every client of this version follows changes through `decode_following`.
+                    accepts_changes: true,
+                    subscribed_sessions_only: false,
                 },
             )
         }
@@ -69,12 +102,34 @@ pub fn encode_client(frame: TerminalActivityClientFrame) -> Vec<u8> {
 pub fn decode_client(
     encoded: &[u8],
 ) -> Result<TerminalActivityClientFrame, DecodeTerminalActivityError> {
+    decode_client_frame(encoded).map(|decoded| decoded.frame)
+}
+
+/// A client frame, whether a subscribing client follows changes frames, and whether it hears
+/// only the sessions it subscribes to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedClientFrame {
+    pub frame: TerminalActivityClientFrame,
+    pub accepts_changes: bool,
+    pub subscribed_sessions_only: bool,
+}
+
+pub fn decode_client_frame(
+    encoded: &[u8],
+) -> Result<DecodedClientFrame, DecodeTerminalActivityError> {
     if encoded.len() > TERMINAL_ACTIVITY_CLIENT_FRAME_BYTES_MAX {
         return Err(DecodeTerminalActivityError);
     }
     let frame = pb::TerminalActivityClientFrame::decode(encoded)
         .map_err(|_| DecodeTerminalActivityError)?;
-    match frame.payload {
+    let (accepts_changes, subscribed_sessions_only) = match &frame.payload {
+        Some(pb::terminal_activity_client_frame::Payload::Subscriptions(subscriptions)) => (
+            subscriptions.accepts_changes,
+            subscriptions.subscribed_sessions_only,
+        ),
+        _ => (false, false),
+    };
+    let frame = match frame.payload {
         Some(pb::terminal_activity_client_frame::Payload::Subscriptions(subscriptions)) => {
             let sessions = subscriptions
                 .session_names
@@ -105,6 +160,79 @@ pub fn decode_client(
             Ok(TerminalActivityClientFrame::Refresh)
         }
         _ => Err(DecodeTerminalActivityError),
+    }?;
+    Ok(DecodedClientFrame {
+        frame,
+        accepts_changes,
+        subscribed_sessions_only,
+    })
+}
+
+/// Compresses the server frames that `mimux terminal activity watch` relays to another host's
+/// Mimux, continuing one history across the stream's frames.
+#[derive(Default)]
+pub struct TerminalActivityFrameDeflater {
+    deflater: StreamDeflater,
+}
+
+impl TerminalActivityFrameDeflater {
+    /// Wraps an encoded server frame of at least [`COMPRESSION_BYTES_MIN`] bytes in a `deflated`
+    /// frame, and returns smaller ones as they are.
+    ///
+    /// # Errors
+    ///
+    /// A failed compression leaves the stream's history unknown to its peer, so the stream must
+    /// end.
+    pub fn deflate(&mut self, frame: Vec<u8>) -> Result<Vec<u8>, DeflateStreamError> {
+        if frame.len() < COMPRESSION_BYTES_MIN {
+            return Ok(frame);
+        }
+        let deflated = self.deflater.deflate(&frame)?;
+        Ok(pb::TerminalActivityServerFrame {
+            payload: Some(pb::terminal_activity_server_frame::Payload::Deflated(
+                deflated,
+            )),
+        }
+        .encode_to_vec())
+    }
+}
+
+/// Undoes [`TerminalActivityFrameDeflater`] for one stream; create one per stream.
+#[derive(Default)]
+pub struct TerminalActivityFrameInflater {
+    inflater: StreamInflater,
+}
+
+impl TerminalActivityFrameInflater {
+    /// The server frame a relayed frame carries, for [`decode_following`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed frames and compressed frames that expand past the frame bound or hold
+    /// another compressed frame. After an error the history is unusable, so the stream must end.
+    pub fn inflate(&mut self, frame: Vec<u8>) -> Result<Vec<u8>, DecodeTerminalActivityError> {
+        if frame.len() > TERMINAL_ACTIVITY_FRAME_BYTES_MAX {
+            return Err(DecodeTerminalActivityError);
+        }
+        let decoded = pb::TerminalActivityServerFrame::decode(frame.as_slice())
+            .map_err(|_| DecodeTerminalActivityError)?;
+        let Some(pb::terminal_activity_server_frame::Payload::Deflated(deflated)) = decoded.payload
+        else {
+            return Ok(frame);
+        };
+        let inflated = self
+            .inflater
+            .inflate(&deflated, TERMINAL_ACTIVITY_FRAME_BYTES_MAX)
+            .map_err(|_| DecodeTerminalActivityError)?;
+        let nested = pb::TerminalActivityServerFrame::decode(inflated.as_slice())
+            .map_err(|_| DecodeTerminalActivityError)?;
+        if matches!(
+            nested.payload,
+            Some(pb::terminal_activity_server_frame::Payload::Deflated(_))
+        ) {
+            return Err(DecodeTerminalActivityError);
+        }
+        Ok(inflated)
     }
 }
 
@@ -142,6 +270,79 @@ pub fn encode(snapshot: &TerminalActivitySnapshot) -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// A frame carrying `changes` to the previous frame's sessions, for clients that accept changes.
+#[must_use]
+pub fn encode_changes(changes: &TerminalSessionActivitiesChanges) -> Vec<u8> {
+    let mut sessions = Vec::new();
+    let mut remote_sessions = Vec::new();
+    for (session, activity) in &changes.upserted {
+        let activity = encode_activity(session, activity);
+        match session.host() {
+            None => sessions.push(activity),
+            Some(host) => remote_sessions.push(pb::RemoteTerminalSessionActivity {
+                host: host.to_string(),
+                activity: Some(activity),
+            }),
+        }
+    }
+    pb::TerminalActivityServerFrame {
+        payload: Some(pb::terminal_activity_server_frame::Payload::Changes(
+            pb::TerminalSessionActivityChanges {
+                sessions,
+                remote_sessions,
+                removed_sessions: changes
+                    .removed
+                    .iter()
+                    .map(|session| pb::HostSessionName::from(session.as_host_session()))
+                    .collect(),
+            },
+        )),
+    }
+    .encode_to_vec()
+}
+
+/// The snapshot a frame leaves a client that held `previous`: a snapshot frame replaces it, and a
+/// changes frame changes the sessions it knew.
+pub fn decode_following(
+    previous: &TerminalActivitySnapshot,
+    encoded: &[u8],
+) -> Result<TerminalActivitySnapshot, DecodeTerminalActivityError> {
+    if encoded.len() > TERMINAL_ACTIVITY_FRAME_BYTES_MAX {
+        return Err(DecodeTerminalActivityError);
+    }
+    let frame = pb::TerminalActivityServerFrame::decode(encoded)
+        .map_err(|_| DecodeTerminalActivityError)?;
+    let Some(pb::terminal_activity_server_frame::Payload::Changes(changes)) = frame.payload else {
+        return decode_frame(frame);
+    };
+    let TerminalActivitySnapshot::Known(activities) = previous else {
+        return Err(DecodeTerminalActivityError);
+    };
+    let local = changes
+        .sessions
+        .into_iter()
+        .map(|activity| decode_activity(None, activity));
+    let remote = changes.remote_sessions.into_iter().map(|remote| {
+        let host = RemoteHost::try_new(remote.host).map_err(|_| DecodeTerminalActivityError)?;
+        decode_activity(
+            Some(host),
+            remote.activity.ok_or(DecodeTerminalActivityError)?,
+        )
+    });
+    let changes = TerminalSessionActivitiesChanges {
+        upserted: local.chain(remote).collect::<Result<_, _>>()?,
+        removed: changes
+            .removed_sessions
+            .into_iter()
+            .map(decode_any_session)
+            .collect::<Result<_, _>>()?,
+    };
+    activities
+        .with_changes(changes)
+        .map(TerminalActivitySnapshot::Known)
+        .map_err(|_| DecodeTerminalActivityError)
+}
+
 fn encode_activity(
     session: &TerminalActivitySession,
     activity: &TerminalSessionActivity,
@@ -158,12 +359,19 @@ fn encode_activity(
     }
 }
 
+/// A snapshot frame; changes frames need [`decode_following`].
 pub fn decode(encoded: &[u8]) -> Result<TerminalActivitySnapshot, DecodeTerminalActivityError> {
     if encoded.len() > TERMINAL_ACTIVITY_FRAME_BYTES_MAX {
         return Err(DecodeTerminalActivityError);
     }
     let frame = pb::TerminalActivityServerFrame::decode(encoded)
         .map_err(|_| DecodeTerminalActivityError)?;
+    decode_frame(frame)
+}
+
+fn decode_frame(
+    frame: pb::TerminalActivityServerFrame,
+) -> Result<TerminalActivitySnapshot, DecodeTerminalActivityError> {
     let snapshot = match frame.payload.ok_or(DecodeTerminalActivityError)? {
         pb::terminal_activity_server_frame::Payload::Unsupported(true) => {
             TerminalActivitySnapshot::Unsupported
@@ -220,6 +428,17 @@ fn decode_local_session(
     raw: String,
 ) -> Result<TerminalActivitySession, DecodeTerminalActivityError> {
     decode_name(raw).map(TerminalActivitySession::local)
+}
+
+/// A session on this machine, or on the host it names.
+fn decode_any_session(
+    session: pb::HostSessionName,
+) -> Result<TerminalActivitySession, DecodeTerminalActivityError> {
+    if session.host.is_some() {
+        decode_remote_session(session)
+    } else {
+        decode_local_session(session.session_name)
+    }
 }
 
 /// A remote entry must name its host.
@@ -297,8 +516,163 @@ mod tests {
             ),
         ])
         .unwrap();
-        let snapshot = TerminalActivitySnapshot::Known(sessions);
+        let snapshot = TerminalActivitySnapshot::Known(sessions.clone());
         assert_eq!(decode(&encode(&snapshot)).unwrap(), snapshot);
+
+        let following = TerminalSessionActivities::try_new([
+            (
+                local("work"),
+                TerminalSessionActivity {
+                    attention: Some(TerminalAttentionVersion::new(19, 3)),
+                    title: TerminalTitle::from_text("\u{2733} Fix bug"),
+                },
+            ),
+            (local("work-1"), TerminalSessionActivity::default()),
+            (
+                remote("notebook", "notes"),
+                TerminalSessionActivity {
+                    attention: None,
+                    title: TerminalTitle::from_text("vim"),
+                },
+            ),
+        ])
+        .unwrap();
+        let changes = TerminalSessionActivitiesChanges::between(&sessions, &following);
+        let frame = encode_changes(&changes);
+        assert_eq!(
+            decode_following(&snapshot, &frame).unwrap(),
+            TerminalActivitySnapshot::Known(following.clone())
+        );
+        assert!(
+            decode_following(&TerminalActivitySnapshot::Unavailable, &frame).is_err(),
+            "changes need the sessions they change"
+        );
+        assert!(decode(&frame).is_err());
+        assert_eq!(
+            decode_following(
+                &TerminalActivitySnapshot::Known(following),
+                &encode(&snapshot)
+            )
+            .unwrap(),
+            snapshot,
+            "a snapshot frame replaces what the client held"
+        );
+    }
+
+    #[test]
+    fn subscriptions_ask_for_changes_and_frames_of_older_clients_do_not() {
+        let subscriptions =
+            TerminalActivitySubscriptions::try_new(vec![local("work")], None).unwrap();
+        let decoded = decode_client_frame(&encode_client(TerminalActivityClientFrame::Subscribe(
+            subscriptions.clone(),
+        )))
+        .unwrap();
+        assert!(decoded.accepts_changes);
+        let legacy = subscribe_frame(pb::TerminalActivitySubscriptions {
+            session_names: vec!["work".to_owned()],
+            ..pb::TerminalActivitySubscriptions::default()
+        });
+        let decoded = decode_client_frame(&legacy.encode_to_vec()).unwrap();
+        assert!(!decoded.accepts_changes);
+        assert_eq!(
+            decoded.frame,
+            TerminalActivityClientFrame::Subscribe(subscriptions)
+        );
+    }
+
+    #[test]
+    fn a_host_subscription_names_only_the_hosts_own_sessions_and_asks_for_them_alone() {
+        let subscriptions = TerminalActivitySubscriptions::try_new(
+            vec![local("work"), remote("studio", "lab"), local("notes")],
+            Some(local("notes")),
+        )
+        .unwrap();
+        let decoded = decode_client_frame(&encode_host_subscription(&subscriptions)).unwrap();
+        assert!(decoded.accepts_changes);
+        assert!(decoded.subscribed_sessions_only);
+        assert_eq!(
+            decoded.frame,
+            TerminalActivityClientFrame::Subscribe(
+                TerminalActivitySubscriptions::try_new(
+                    vec![local("work"), local("notes")],
+                    Some(local("notes"))
+                )
+                .unwrap()
+            )
+        );
+        let viewing_elsewhere = TerminalActivitySubscriptions::try_new(
+            vec![local("work"), remote("studio", "lab")],
+            Some(remote("studio", "lab")),
+        )
+        .unwrap();
+        let decoded = decode_client_frame(&encode_host_subscription(&viewing_elsewhere)).unwrap();
+        assert_eq!(
+            decoded.frame,
+            TerminalActivityClientFrame::Subscribe(
+                TerminalActivitySubscriptions::try_new(vec![local("work")], None).unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn relayed_frames_share_one_history_and_decode_as_sent() {
+        let snapshots = (0..32_u64).map(|revision| {
+            TerminalActivitySnapshot::Known(
+                TerminalSessionActivities::try_new([(
+                    local("work"),
+                    TerminalSessionActivity {
+                        attention: Some(TerminalAttentionVersion::new(7, revision)),
+                        title: TerminalTitle::from_text(&format!("cargo test ({revision} of 32)")),
+                    },
+                )])
+                .unwrap(),
+            )
+        });
+        let mut deflater = TerminalActivityFrameDeflater::default();
+        let mut inflater = TerminalActivityFrameInflater::default();
+        let mut previous = TerminalActivitySnapshot::Unavailable;
+        let mut relayed_bytes = Vec::new();
+        for snapshot in snapshots {
+            let raw = encode(&snapshot);
+            let relayed = deflater.deflate(raw.clone()).unwrap();
+            relayed_bytes.push((relayed.len(), raw.len()));
+            previous = decode_following(&previous, &inflater.inflate(relayed).unwrap()).unwrap();
+            assert_eq!(previous, snapshot);
+        }
+        let (relayed, raw) = relayed_bytes[31];
+        assert!(relayed * 2 < raw, "{relayed} of {raw} bytes");
+        let tiny = encode(&TerminalActivitySnapshot::Unavailable);
+        assert_eq!(deflater.deflate(tiny.clone()).unwrap(), tiny);
+    }
+
+    #[test]
+    fn relayed_frames_without_their_history_or_nested_are_rejected() {
+        let frame = encode(&TerminalActivitySnapshot::Known(
+            TerminalSessionActivities::try_new([(
+                local("work"),
+                TerminalSessionActivity {
+                    attention: Some(TerminalAttentionVersion::new(7, 1)),
+                    title: TerminalTitle::from_text("cargo test"),
+                },
+            )])
+            .unwrap(),
+        ));
+        let mut deflater = TerminalActivityFrameDeflater::default();
+        let first = deflater.deflate(frame.clone()).unwrap();
+        let second = deflater.deflate(frame).unwrap();
+        assert!(
+            TerminalActivityFrameInflater::default()
+                .inflate(second)
+                .is_err()
+        );
+        let nested = TerminalActivityFrameDeflater::default()
+            .deflate(first)
+            .unwrap();
+        assert!(
+            TerminalActivityFrameInflater::default()
+                .inflate(nested)
+                .is_err()
+        );
     }
 
     #[test]
@@ -425,6 +799,8 @@ mod tests {
                 viewed_session_name: Some("work".to_owned()),
                 remote_sessions: vec![remote_work.clone()],
                 viewed_remote_session: Some(remote_work),
+                accepts_changes: true,
+                subscribed_sessions_only: false,
             },
         ] {
             assert!(decode_client(&subscribe_frame(invalid).encode_to_vec()).is_err());

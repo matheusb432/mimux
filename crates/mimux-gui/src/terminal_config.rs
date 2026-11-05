@@ -347,6 +347,7 @@ fn inherited_from(config: &GhosttyConfig) -> InheritedAppearance {
             .take(INHERITED_SHADER_NAMES_MAX)
             .collect(),
         animate: config.custom_shader_animation != CustomShaderAnimation::Disabled,
+        shader_fps: config.custom_shader_fps,
     }
 }
 
@@ -581,6 +582,7 @@ mod tests {
                 opacity_percent: 85,
                 shader_names: vec!["ripple.glsl".to_owned(), "glow.glsl".to_owned()],
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             }
         );
 
@@ -606,6 +608,7 @@ mod tests {
                 opacity_percent: 100,
                 shader_names: Vec::new(),
                 animate: true,
+                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             }
         );
     }

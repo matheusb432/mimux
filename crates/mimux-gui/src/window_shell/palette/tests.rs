@@ -12,6 +12,7 @@ use super::*;
 /// `beta-1`; `notebook` runs `alpha` and `rig` does not answer.
 struct Fixture {
     catalog: TerminalCatalog,
+    remote_agents: Vec<mimux_models::agents::RemoteHostAgents>,
     tabs: Vec<(NativeTabId, HostSession, bool)>,
     palette: Palette,
     hideable: bool,
@@ -83,10 +84,12 @@ impl Fixture {
     fn new() -> Self {
         let hosts = vec![
             RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host: host("notebook"),
                 listing: RemoteHostListing::Running(vec![session("alpha")]),
             },
             RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
                 host: host("rig"),
                 listing: RemoteHostListing::Unreachable {
                     reason: "connection refused".to_owned(),
@@ -104,6 +107,7 @@ impl Fixture {
         );
         Self {
             catalog,
+            remote_agents: Vec::new(),
             tabs: Vec::new(),
             palette: Palette::default(),
             hideable: true,
@@ -117,6 +121,7 @@ impl Fixture {
 
     fn context(&self) -> PaletteContext<'_> {
         PaletteContext {
+            remote_agents: &self.remote_agents,
             catalog: Some(&self.catalog),
             profile_id: Some(self.profile_id),
             profile_bound: self.profile_bound,
@@ -141,6 +146,7 @@ impl Fixture {
         let catalog = self.catalog.clone();
         let tabs = self.tabs.clone();
         let context = PaletteContext {
+            remote_agents: &self.remote_agents,
             catalog: Some(&catalog),
             profile_id: Some(self.profile_id),
             profile_bound: self.profile_bound,
@@ -272,10 +278,11 @@ fn the_settings_row_follows_the_sessions_and_opens_the_settings_tab() {
     let mut fixture = Fixture::new();
     let rows = fixture.labeled_rows();
     assert_eq!(
-        rows[rows.len() - 2..],
+        rows[rows.len() - 3..],
         [
             "Commands: Settings -> Open settings",
             "Commands: Appearance -> Show appearance",
+            "Commands: Hosts -> Inspect hosts",
         ]
     );
     assert_eq!(fixture.selected().as_deref(), Some("alpha"));
@@ -342,11 +349,12 @@ fn the_upload_row_precedes_settings_and_picks_files_or_says_why_it_cannot() {
     fixture.upload = UploadOffer::Available("Pastes their paths into notes".to_owned());
     let rows = fixture.labeled_rows();
     assert_eq!(
-        rows[rows.len() - 3..],
+        rows[rows.len() - 4..],
         [
             "Commands: Upload files… -> Choose files",
             "Commands: Settings -> Open settings",
             "Commands: Appearance -> Show appearance",
+            "Commands: Hosts -> Inspect hosts",
         ]
     );
 
@@ -404,31 +412,123 @@ fn a_window_with_its_own_sessions_opens_every_projects_sessions_alike() {
 }
 
 #[test]
-fn a_stopped_tab_reattaches_and_an_offer_on_an_offline_host_reports_it() {
+fn a_stopped_tab_reattaches_while_dormant_host_offers_stay_hidden() {
     let mut fixture = Fixture::new();
     fixture.tabs = vec![(tab(7), local("alpha"), true)];
-    let mut chosen = HashMap::new();
-    chosen.insert(project_id("ALP"), host("rig"));
-    fixture.palette.chosen_offer_hosts = chosen;
-
-    let rows = fixture.rows();
-    assert_eq!(rows[0], "Sessions: alpha -> Reattach");
-    assert!(
-        rows.contains(&"Start new: New alpha (rig, offline) -> Offline".to_owned()),
-        "{rows:#?}"
-    );
-
-    fixture.select("New alpha");
-    assert_eq!(fixture.command(PaletteCommand::Activate), None);
-    assert_eq!(
-        fixture.view().notice,
-        Some(Notice::Failure(
-            "rig is unreachable: connection refused".to_owned()
-        ))
-    );
+    fixture
+        .palette
+        .chosen_offer_hosts
+        .insert(project_id("ALP"), host("rig"));
+    assert_eq!(fixture.rows()[0], "Sessions: alpha -> Reattach");
+    assert!(fixture.view().rows.iter().all(
+        |row| !matches!(&row.host, Some(HostChip::Remote { host, .. }) if host.text == "rig")
+    ));
     fixture.select("alpha");
     let request = fixture.request(PaletteCommand::Activate);
     assert_eq!(request.kind, PaletteRequestKind::Open(local("alpha")));
+}
+
+#[test]
+fn searching_a_dormant_host_exposes_status_retry_and_explicit_diagnostics() {
+    let mut fixture = Fixture::new();
+    fixture.search("rig");
+    let row = fixture.view().selected_row().unwrap().clone();
+    assert_eq!(row.key, RowKey::Host(host("rig")));
+    assert_eq!(row.verb, "Retry");
+    assert_eq!(row.detail.text, "Offline · Last seen: never");
+    assert!(!row.detail.text.contains("connection refused"));
+    fixture.command(PaletteCommand::ToggleHostDiagnostics);
+    assert!(
+        fixture
+            .view()
+            .selected_row()
+            .unwrap()
+            .detail
+            .text
+            .ends_with("connection refused")
+    );
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::Refresh)
+    );
+}
+
+#[test]
+fn dormant_host_inspection_requires_its_name_or_the_hosts_view() {
+    let mut fixture = Fixture::new();
+    fixture.search("ri");
+    assert!(
+        fixture
+            .view()
+            .rows
+            .iter()
+            .all(|row| row.section != PaletteSection::Hosts)
+    );
+    fixture.palette.open(PalettePage::Hosts);
+    fixture.search("ri");
+    assert_eq!(fixture.view().rows.len(), 1);
+    assert_eq!(fixture.view().rows[0].key, RowKey::Host(host("rig")));
+}
+
+#[test]
+fn offline_sessions_stay_in_open_tabs_and_out_of_generic_results() {
+    let mut fixture = Fixture::new();
+    let mut entry = fixture.catalog.sessions[0].clone();
+    entry.session = remote("rig", "alpha");
+    entry.live = true;
+    fixture.catalog.sessions.push(entry);
+    fixture.search("alpha");
+    assert!(
+        fixture
+            .view()
+            .rows
+            .iter()
+            .all(|row| row.key != RowKey::Session(remote("rig", "alpha")))
+    );
+    fixture.tabs.push((tab(8), remote("rig", "alpha"), false));
+    let row = fixture
+        .view()
+        .rows
+        .into_iter()
+        .find(|row| row.key == RowKey::Session(remote("rig", "alpha")))
+        .unwrap();
+    assert_eq!(row.verb, "Switch to tab");
+    assert_eq!(row.tab, Some(tab(8)));
+    assert!(matches!(
+        row.host,
+        Some(HostChip::Remote { offline: true, .. })
+    ));
+}
+
+#[test]
+fn host_diagnostics_separate_agent_watch_failures_from_session_availability() {
+    let mut fixture = Fixture::new();
+    fixture
+        .remote_agents
+        .push(mimux_models::agents::RemoteHostAgents {
+            host: host("notebook"),
+            connection: mimux_models::RemoteHostConnection::default(),
+            observation: mimux_models::agents::RemoteHostAgentsObservation::Unreachable(
+                "watch failed".to_owned(),
+            ),
+        });
+    fixture.palette.open(PalettePage::Hosts);
+    fixture.command(PaletteCommand::ToggleHostDiagnostics);
+    let row = &fixture.view().rows[0];
+    assert!(row.detail.text.starts_with("Online"));
+    assert!(row.detail.text.contains("Sessions: Host is responding."));
+    assert!(row.detail.text.contains("Agents: watch failed"));
+}
+
+#[test]
+fn hosts_command_opens_every_configured_hosts_status() {
+    let mut fixture = Fixture::new();
+    fixture.search("Hosts");
+    assert_eq!(fixture.command(PaletteCommand::Activate), None);
+    assert_eq!(fixture.view().page, PalettePage::Hosts);
+    assert_eq!(fixture.view().rows.len(), 2);
+    assert_eq!(fixture.command(PaletteCommand::Dismiss), None);
+    assert_eq!(fixture.view().page, PalettePage::Sessions);
 }
 
 #[test]
@@ -566,29 +666,48 @@ fn closing_a_row_closes_only_its_tab() {
 }
 
 #[test]
-fn an_offer_moves_between_hosts_and_the_choice_stays_with_its_project() {
+fn offers_do_not_cycle_to_dormant_hosts() {
     let mut fixture = Fixture::new();
     fixture.select("New beta");
     fixture.command(PaletteCommand::Down);
     fixture.command(PaletteCommand::Down);
-    assert_eq!(fixture.selected().as_deref(), Some("New beta"));
-    let offer = fixture.view().selected_row().unwrap().clone();
-    assert!(matches!(
-        offer.host,
-        Some(HostChip::Remote { cycles: true, .. })
-    ));
-
-    fixture.command(PaletteCommand::CycleHost { forward: true });
-
     let row = fixture.view().selected_row().unwrap().clone();
-    assert_eq!(row.key, RowKey::Session(remote("rig", "beta")));
-    assert_eq!(row.verb, "Offline");
-    fixture.palette.reset();
-    assert!(
-        fixture
-            .rows()
-            .contains(&"Start new: New beta (rig, offline) -> Offline".to_owned())
+    assert_eq!(row.key, RowKey::Session(remote("notebook", "beta")));
+    assert!(matches!(
+        row.host,
+        Some(HostChip::Remote { cycles: false, .. })
+    ));
+    fixture.command(PaletteCommand::CycleHost { forward: true });
+    assert_eq!(fixture.view().selected_row().unwrap().key, row.key);
+}
+
+#[test]
+fn filtering_the_best_offline_match_selects_the_next_closest_available_result() {
+    let mut fixture = Fixture::new();
+    let mut stale = fixture.catalog.sessions[0].clone();
+    stale.session = remote("rig", "bet");
+    stale.project = project_id("BET");
+    stale.project_name = ProjectName::try_new("beta project".to_owned()).unwrap();
+    fixture.catalog.sessions.push(stale);
+    fixture.search("bet");
+    assert_eq!(fixture.view().rows[0].key, RowKey::Session(local("beta-1")));
+    assert_eq!(
+        fixture.view().selected_row().unwrap().key,
+        RowKey::Session(local("beta"))
     );
+}
+
+#[test]
+fn a_disappearing_host_offer_selects_the_matching_local_session() {
+    let mut fixture = Fixture::new();
+    fixture.palette.selected = Some(RowKey::Session(remote("notebook", "beta")));
+    fixture
+        .catalog
+        .sessions
+        .retain(|entry| entry.session.host() != Some(&host("notebook")));
+    let row = fixture.view().selected_row().unwrap().clone();
+    assert_eq!(row.key, RowKey::Session(local("beta")));
+    assert_eq!(row.verb, "Start session");
 }
 
 #[test]

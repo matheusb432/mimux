@@ -3,7 +3,7 @@ use mimux_models::{FileSearchQuery, ProfileId, ProjectId};
 use mimux_wire::pb::{self, HomeDirectory, SearchFilesRequest, search_files_request};
 
 use super::list_directory::{DirectoryTarget, FileEntryKind};
-use crate::shared::grpc::RequestError;
+use crate::shared::{grpc::RequestError, ui::file_system_browser::join_directory_path};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::files) enum SearchFilesTarget {
@@ -94,10 +94,19 @@ fn encode_target(target: SearchFilesTarget) -> search_files_request::Target {
 }
 
 fn decode_result(response: pb::SearchFilesResponse) -> Result<SearchFilesResult, RequestError> {
+    let roots = response
+        .roots
+        .into_iter()
+        .map(|root| {
+            let project_id = root.project_id.map(ProjectId::try_new).transpose().ok()?;
+            Some((root.path, project_id))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(RequestError::invalid_response)?;
     let entries = response
         .entries
         .into_iter()
-        .map(decode_entry)
+        .map(|entry| decode_entry(&roots, entry))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(RequestError::invalid_response)?;
     let incomplete_reasons = response
@@ -112,15 +121,24 @@ fn decode_result(response: pb::SearchFilesResponse) -> Result<SearchFilesResult,
     })
 }
 
-fn decode_entry(entry: pb::SearchFileEntry) -> Option<SearchFileEntry> {
+fn decode_entry(
+    roots: &[(String, Option<ProjectId>)],
+    entry: pb::SearchFileEntry,
+) -> Option<SearchFileEntry> {
     let kind = FileEntryKind::decode(entry.kind)?;
-    let project_id = entry.project_id.map(ProjectId::try_new).transpose().ok()?;
+    let (root_path, project_id) = roots.get(usize::try_from(entry.root_index).ok()?)?;
+    let name = entry
+        .relative_path
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())?
+        .to_owned();
     Some(SearchFileEntry {
-        path: entry.path,
-        root_path: entry.root_path,
+        path: join_directory_path(root_path, &entry.relative_path),
+        root_path: root_path.clone(),
         relative_path: entry.relative_path,
-        project_id,
-        name: entry.name,
+        project_id: project_id.clone(),
+        name,
         kind,
     })
 }
@@ -147,6 +165,72 @@ fn decode_incomplete_reason(value: i32) -> Option<SearchFilesIncompleteReason> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entries_derive_paths_and_names_from_their_shared_root() {
+        let result = decode_result(pb::SearchFilesResponse {
+            roots: vec![
+                pb::SearchFileRoot {
+                    path: "/work/".to_owned(),
+                    project_id: Some("WORK".to_owned()),
+                },
+                pb::SearchFileRoot {
+                    path: "/".to_owned(),
+                    project_id: None,
+                },
+            ],
+            entries: vec![
+                pb::SearchFileEntry {
+                    root_index: 0,
+                    relative_path: "src/main.rs".to_owned(),
+                    kind: pb::FileEntryKind::File.into(),
+                },
+                pb::SearchFileEntry {
+                    root_index: 1,
+                    relative_path: "etc".to_owned(),
+                    kind: pb::FileEntryKind::Directory.into(),
+                },
+            ],
+            incomplete_reasons: Vec::new(),
+        })
+        .unwrap();
+
+        assert_eq!(
+            result.entries,
+            [
+                SearchFileEntry {
+                    path: "/work/src/main.rs".to_owned(),
+                    root_path: "/work/".to_owned(),
+                    relative_path: "src/main.rs".to_owned(),
+                    project_id: Some(ProjectId::try_new("WORK".to_owned()).unwrap()),
+                    name: "main.rs".to_owned(),
+                    kind: FileEntryKind::File,
+                },
+                SearchFileEntry {
+                    path: "/etc".to_owned(),
+                    root_path: "/".to_owned(),
+                    relative_path: "etc".to_owned(),
+                    project_id: None,
+                    name: "etc".to_owned(),
+                    kind: FileEntryKind::Directory,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn entries_naming_a_missing_root_are_invalid() {
+        let response = pb::SearchFilesResponse {
+            entries: vec![pb::SearchFileEntry {
+                root_index: 1,
+                relative_path: "a".to_owned(),
+                kind: pb::FileEntryKind::File.into(),
+            }],
+            ..pb::SearchFilesResponse::default()
+        };
+
+        assert!(decode_result(response).is_err());
+    }
 
     #[test]
     fn derives_relative_parent_location() {

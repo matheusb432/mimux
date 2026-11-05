@@ -592,6 +592,10 @@ body:has(.ui-dialog[open]) {
 [data-centered-rail-story] { display: flex; min-height: 34rem; flex-direction: column; background: var(--bg); }
 [data-story-id="tab-rail-centered"] { padding: 0; }
 .centered-rail-story-body { min-width: 0; flex: 1; }
+.centered-rail-story-app { display: grid; min-height: 30rem; place-content: center; gap: 0.25rem; padding: 2rem 1rem; background-image: repeating-linear-gradient(135deg, transparent 0 1.25rem, rgb(255 255 255 / 3%) 1.25rem 2.5rem); color: var(--dim); text-align: center; font-size: 0.875rem; }
+.centered-rail-story-app p:first-child { color: var(--text); font-weight: 600; }
+[data-details-story] { display: flex; min-height: 34rem; flex-direction: column; background: var(--bg); }
+[data-app-frame-story] { display: flex; min-height: 34rem; flex-direction: column; background: var(--bg); }
 .centered-rail-story-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .centered-rail-story-mode { display: flex; min-height: 2.75rem; align-items: center; justify-content: center; gap: 0.5rem; color: var(--dim); font-size: 0.75rem; font-weight: 600; }
 .centered-rail-story-mode[aria-pressed="true"] { color: var(--accent); }

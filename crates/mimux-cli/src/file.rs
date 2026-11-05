@@ -116,11 +116,14 @@ async fn upload(client: &MimuxClient, arguments: UploadArguments) -> Result<Outc
     let size_bytes = data.size_bytes_u64();
     let path = client
         .files()
-        .upload_file(upload_request(pb::UploadFileRequest {
-            directory_path: host_path::to_text(arguments.to.as_path()),
-            file_name: name.as_str().to_owned(),
-            data: data.into_inner(),
-        }))
+        .upload_file(upload_request(
+            pb::UploadFileRequest {
+                directory_path: host_path::to_text(arguments.to.as_path()),
+                file_name: name.as_str().to_owned(),
+                data: data.into_inner(),
+            },
+            size_bytes,
+        ))
         .await
         .map_err(|status| rpc::error(&status))?
         .into_inner()
@@ -136,15 +139,18 @@ pub(crate) async fn upload_project(
     let size_bytes = data.size_bytes_u64();
     let path = client
         .files()
-        .upload_project_file(upload_request(pb::UploadProjectFileRequest {
-            project_id: arguments.project_id.to_string(),
-            directory_path: arguments
-                .to
-                .map(|directory| host_path::to_text(directory.as_path())),
-            file_name: name.as_str().to_owned(),
-            data: data.into_inner(),
-            host: None,
-        }))
+        .upload_project_file(upload_request(
+            pb::UploadProjectFileRequest {
+                project_id: arguments.project_id.to_string(),
+                directory_path: arguments
+                    .to
+                    .map(|directory| host_path::to_text(directory.as_path())),
+                file_name: name.as_str().to_owned(),
+                data: data.into_inner(),
+                host: None,
+            },
+            size_bytes,
+        ))
         .await
         .map_err(|status| rpc::error(&status))?
         .into_inner()

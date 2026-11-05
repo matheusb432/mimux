@@ -8,7 +8,9 @@ use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, terminal_rejection_message, use_i18n};
 use mimux_models::{
     CmdPaletteMenuId, HostSession, ProfileId, ProjectId, TerminalActionId,
-    terminal_keybar::TerminalKeybarId, terminal_layout::TerminalLayoutId,
+    apps::{AppId, AppLink},
+    terminal_keybar::TerminalKeybarId,
+    terminal_layout::TerminalLayoutId,
 };
 use mimux_wire::terminal::TerminalRejection;
 use wasm_bindgen::JsValue;
@@ -32,9 +34,29 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) struct AppNavigation {
+    pub(crate) apps: AppsNavigation,
     pub(crate) files: FilesNavigation,
     pub(crate) settings: SettingsNavigation,
     pub(crate) terminal: TerminalNavigation,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AppsNavigation {
+    screen: Callback<(AppId, AppLink)>,
+    item: Callback<(Option<ProjectId>, AppId, AppLink)>,
+}
+
+impl AppsNavigation {
+    /// Opens the app's standalone screen at `link`, whose back returns here.
+    pub(crate) fn screen(self, app: AppId, link: AppLink) {
+        self.screen.run((app, link));
+    }
+
+    /// Opens an app's item: in the workspace of the project it matched, on the app's section at
+    /// its link, or on the app's screen when no project holds it.
+    pub(crate) fn item(self, project: Option<ProjectId>, app: AppId, link: AppLink) {
+        self.item.run((project, app, link));
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -159,7 +181,7 @@ impl SettingsNavigation {
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalNavigation {
     other_sessions: Callback<()>,
-    agents: Callback<()>,
+    details: Callback<()>,
     cancel_pending: Callback<()>,
     picker: Callback<()>,
     settings: Callback<()>,
@@ -171,9 +193,10 @@ impl TerminalNavigation {
         self.other_sessions.run(());
     }
 
-    pub(crate) fn agents(self) {
-        self.agents.run(());
+    pub(crate) fn details(self) {
+        self.details.run(());
     }
+
     pub(crate) fn cancel_pending(self) {
         self.cancel_pending.run(());
     }
@@ -329,11 +352,58 @@ pub(crate) fn use_app_navigation() -> AppNavigation {
     let navigate = use_guarded_navigate();
     let location = use_location();
 
+    let terminal = expect_context::<TerminalNavigation>();
     AppNavigation {
+        apps: apps_navigation(navigate.clone(), &location, terminal),
         files: files_navigation(navigate.clone(), &location),
         settings: settings_navigation(navigate.clone(), &location),
-        terminal: expect_context::<TerminalNavigation>(),
+        terminal,
     }
+}
+
+fn apps_navigation<N>(
+    navigate: N,
+    location: &Location,
+    terminal: TerminalNavigation,
+) -> AppsNavigation
+where
+    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+{
+    let workspace = expect_context::<super::project_workspace::WorkspaceRoutes>();
+    let open_screen = {
+        let navigate = navigate.clone();
+        let location = location.clone();
+        move |app: &AppId, link: &AppLink| {
+            navigate(
+                &crate::views::apps::app_screen_view::app_screen_url(app, link),
+                NavigateOptions {
+                    state: State::new(Some(JsValue::from_str(&current_url(&location)))),
+                    ..NavigateOptions::default()
+                },
+            );
+        }
+    };
+    let screen = Callback::new({
+        let open_screen = open_screen.clone();
+        move |(app, link): (AppId, AppLink)| open_screen(&app, &link)
+    });
+    let item = Callback::new(
+        move |(project, app, link): (Option<ProjectId>, AppId, AppLink)| match workspace
+            .app_item_destination(project.as_ref(), app, link)
+        {
+            super::project_workspace::AppItemDestination::Screen { app, link } => {
+                open_screen(&app, &link);
+            }
+            super::project_workspace::AppItemDestination::Workspace(route) => {
+                let url = route.url();
+                match workspace.remember(route) {
+                    Some((_, true)) | None => navigate(&url, NavigateOptions::default()),
+                    Some((session, false)) => terminal.terminal(session),
+                }
+            }
+        },
+    );
+    AppsNavigation { screen, item }
 }
 
 pub(crate) fn provide_terminal_navigation() {
@@ -515,7 +585,7 @@ where
     let terminal_location = location.clone();
     TerminalNavigation {
         other_sessions: route_navigation(&navigate, AppRoute::OtherSessions),
-        agents: route_navigation(&navigate, AppRoute::Agents),
+        details: route_navigation(&navigate, AppRoute::Details),
         cancel_pending: Callback::new(move |()| healthcheck_request.set(None)),
         picker: Callback::new({
             let navigate = navigate.clone();

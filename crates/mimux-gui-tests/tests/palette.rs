@@ -249,7 +249,7 @@ async fn the_palette_saves_project_membership_and_switches_profiles() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_offer_on_an_unreachable_host_reports_why_instead_of_starting() {
+async fn a_dormant_host_stays_out_of_offers_and_is_inspectable_by_name() {
     let mut fixture = Fixture::start_with(
         |executables| {
             write_executable(
@@ -263,23 +263,36 @@ async fn an_offer_on_an_unreachable_host_reports_why_instead_of_starting() {
     .await;
     fixture.restored().await;
     open_palette(&mut fixture, PalettePage::Sessions).await;
-    search(&mut fixture, "alpha");
-    let offline_offer = |row: &PaletteRow| matches!(&row.host, Some(HostChip::Remote { host, offline: true, .. }) if host.text == "rig");
+    search(&mut fixture, "rig");
     fixture
         .window
         .until("listed rig as offline", |shell| {
-            view(shell).rows.iter().any(offline_offer)
+            view(shell).rows.iter().any(|row| {
+                row.section == mimux_gui::window_shell::palette::PaletteSection::Hosts
+                    && row.detail.text.starts_with("Offline")
+            })
         })
         .await;
-    select(&mut fixture, offline_offer);
-    assert_eq!(selected_row(&fixture.window.shell).verb, "Offline");
-
-    command(&mut fixture, PaletteCommand::Activate);
-
-    let failure = notice(&fixture.window.shell);
+    let row = selected_row(&fixture.window.shell);
+    assert_eq!(row.title.text, "rig");
+    assert_eq!(row.verb, "Retry");
+    assert_eq!(row.detail.text, "Offline · Last seen: never");
+    search(&mut fixture, "alpha");
     assert!(
-        matches!(&failure, Some(Notice::Failure(message)) if message.starts_with("rig is unreachable:")),
-        "{failure:?}"
+        view(&fixture.window.shell)
+            .rows
+            .iter()
+            .all(|row| !matches!(&row.host,
+        Some(HostChip::Remote { host, .. }) if host.text == "rig"))
     );
+    search(&mut fixture, "rig");
+    command(&mut fixture, PaletteCommand::ToggleHostDiagnostics);
+    assert!(
+        selected_row(&fixture.window.shell)
+            .detail
+            .text
+            .contains("Connection refused")
+    );
+    command(&mut fixture, PaletteCommand::Activate);
     assert!(!view(&fixture.window.shell).pending);
 }

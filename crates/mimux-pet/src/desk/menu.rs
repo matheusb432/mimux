@@ -4,7 +4,7 @@ use super::{
     scale::Scale,
     usage::{
         TrackedUsage, UsageView, Utilization, WindowView,
-        accounts_shown::AccountsShown,
+        accounts_shown::AccountVisibility,
         widget::{attachment::Attachment, scale::WidgetScale, tag::WidgetStyle},
     },
     waiting::WaitingRow,
@@ -26,7 +26,7 @@ pub(super) enum MenuAction {
     SetUsageAttachment(Attachment),
     SetUsageFiveHourShown(bool),
     SetUsageScale(WidgetScale),
-    SetUsageAccounts(AccountsShown),
+    SetUsageAccountVisibility(AccountName, AccountVisibility),
     ResetPetPosition,
     ResetUsagePosition,
     SetScale(Scale),

@@ -532,7 +532,7 @@ mod common {
     }
 }
 
-type TestWebTransport = support::streaming::ClientStream;
+type TestWebTransport = support::streaming::TerminalClientStream;
 
 fn terminal_dimensions() -> TerminalDimensions {
     TerminalDimensions::try_new(120, 40).unwrap()
@@ -546,13 +546,12 @@ fn terminal_open_request(target: TerminalTarget) -> mimux_wire::pb::stream_open:
     mimux_wire::pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
         target,
         dimensions: terminal_dimensions(),
-        bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,
         visibility: TerminalVisibility::Shown,
     }))
 }
 
 async fn open_terminal(port: u16, target: TerminalTarget) -> TestWebTransport {
-    support::open_stream(port, terminal_open_request(target)).await
+    TestWebTransport::new(support::open_stream(port, terminal_open_request(target)).await)
 }
 
 async fn open_named_terminal(port: u16, name: &str) -> TestWebTransport {
@@ -583,13 +582,16 @@ async fn next_recent_files(ws: &mut TestWebTransport) -> RecentFiles {
 async fn wait_for_recent_files(ws: &mut TestWebTransport) -> RecentFiles {
     loop {
         let frame = next_server_frame(ws).await;
-        if let TerminalServerFrame::RecentFiles(files) = frame {
-            return files;
+        if let TerminalServerFrame::RecentFiles(_) = frame {
+            return ws.recent_files().clone();
         }
     }
 }
 
-async fn assert_protocol_reset(ws: &mut TestWebTransport) {
+async fn assert_protocol_reset<S>(ws: &mut S)
+where
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
+{
     let error = ws.next().await.unwrap().unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset, "{error}");
 }
@@ -622,7 +624,6 @@ async fn picker_target_completes_the_in_band_handshake() {
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     let _ = ws.close().await;
@@ -1058,7 +1059,6 @@ async fn assert_direct_shell_reconnect_preserves_state(
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
-            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     assert_direct_shell_directory(&mut ws, project_directory).await;
@@ -1092,7 +1092,6 @@ async fn assert_direct_shell_reconnect_preserves_state(
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
-            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     send_terminal_input(
@@ -1477,7 +1476,7 @@ async fn shared_deletion_tabs(
     port: u16,
     channel: Channel,
     directory: &Path,
-) -> (i64, Vec<TestWebTransport>) {
+) -> (i64, Vec<support::streaming::ClientStream>) {
     use mimux_wire::pb::{self, profile_service_client::ProfileServiceClient};
 
     ProjectServiceClient::new(channel.clone())
@@ -1536,7 +1535,7 @@ async fn shared_deletion_tabs(
     (profile_ids[0], streams)
 }
 
-async fn next_saved_tab_names(stream: &mut TestWebTransport) -> Vec<String> {
+async fn next_saved_tab_names(stream: &mut support::streaming::ClientStream) -> Vec<String> {
     let bytes = tokio::time::timeout(Duration::from_secs(3), stream.next())
         .await
         .unwrap()
@@ -1566,7 +1565,6 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
 
@@ -1605,7 +1603,6 @@ async fn zellij_named_session_bridges_the_real_server_boundary() {
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     send_terminal_input(&mut ws, b"hello\n".to_vec()).await;
@@ -2112,12 +2109,14 @@ async fn echo_term_teardown_survives_nondraining_client() {
     let server_pid = server.pid();
     // The connection outlives the stream, as a browser tab's shared session does.
     let connection = support::stream_connection(server.port()).await;
-    let mut ws = connection
-        .open(terminal_open_request(TerminalTarget::Named(
-            mimux_models::HostSession::local(session_name(mimux_server::ECHO_TERM)),
-        )))
-        .await
-        .unwrap();
+    let mut ws = TestWebTransport::new(
+        connection
+            .open(terminal_open_request(TerminalTarget::Named(
+                mimux_models::HostSession::local(session_name(mimux_server::ECHO_TERM)),
+            )))
+            .await
+            .unwrap(),
+    );
     assert!(matches!(
         next_server_frame(&mut ws).await,
         TerminalServerFrame::Hello { .. }
@@ -2258,7 +2257,6 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
         != (TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         })
     {
         return Err(format!("unexpected handshake response: {handshake:?}"));
@@ -2467,153 +2465,66 @@ fn direct_shell_state(output: &[u8], project: &std::path::Path) -> Option<String
 }
 
 #[tokio::test]
-#[allow(clippy::panic, reason = "unexpected protocol frames fail the test")]
-async fn low_bandwidth_compresses_output_and_switches_modes_on_the_existing_stream() {
-    use mimux_wire::terminal::TerminalBandwidthMode;
-
+async fn terminal_frames_share_one_compression_history() {
     let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
-    let hello = TerminalHello {
-        target: TerminalTarget::Named(mimux_models::HostSession::local(session_name(
-            mimux_server::ECHO_TERM,
-        ))),
-        dimensions: terminal_dimensions(),
-        bandwidth_mode: TerminalBandwidthMode::Low,
-        visibility: TerminalVisibility::Shown,
-    };
     let mut stream = support::open_stream(
         server.port(),
-        mimux_wire::pb::stream_open::Request::Terminal(encode_terminal_hello(&hello)),
+        terminal_open_request(TerminalTarget::Named(mimux_models::HostSession::local(
+            session_name(mimux_server::ECHO_TERM),
+        ))),
     )
     .await;
-    assert!(matches!(
-        next_server_frame(&mut stream).await,
-        TerminalServerFrame::Hello {
-            bandwidth_mode: Some(TerminalBandwidthMode::Low),
-            ..
-        }
-    ));
-    let input = b"\x1b[32mterminal traffic\x1b[0m\r\n".repeat(1024);
-    send_terminal_input(&mut stream, input.clone()).await;
-    let received = tokio::time::timeout(
-        Duration::from_secs(5),
-        collect_compressed_output(&mut stream, input.len()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(received, input);
-
-    send_client_frame(
-        &mut stream,
-        &TerminalClientFrame::BandwidthMode(TerminalBandwidthMode::Standard),
-    )
-    .await;
-    send_terminal_input(&mut stream, b"mode changed\n".to_vec()).await;
-    let output = tokio::time::timeout(
-        Duration::from_secs(5),
-        collect_standard_output_after_mode_change(&mut stream, b"mode changed\n".len()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(output, b"mode changed\n");
-    send_client_frame(&mut stream, &TerminalClientFrame::ResumeProbe(226)).await;
-    assert_eq!(
-        next_server_frame(&mut stream).await,
-        TerminalServerFrame::ResumeProbeAck(226)
+    let mut decoder = mimux_wire::terminal::TerminalServerFrameDecoder::default();
+    let hello = decoder
+        .decode(stream.next().await.unwrap().unwrap())
+        .unwrap();
+    assert!(matches!(hello, TerminalServerFrame::Hello { .. }));
+    // Distinct lines compress poorly on their own, so a cheap repeat must reuse the history.
+    let lines = (0..64_u64)
+        .map(|line| format!("{:016x}", line.wrapping_mul(0x9e37_79b9_7f4a_7c15)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut round_bytes = Vec::new();
+    for round in 0..2 {
+        let marker = format!("round {round} done");
+        let input = TerminalData::try_new(format!("{lines}\n{marker}\n").into_bytes()).unwrap();
+        stream
+            .send(Bytes::from(encode_terminal_client_frame(
+                &TerminalClientFrame::Input(input),
+            )))
+            .await
+            .unwrap();
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(5),
+            receive_echoed_lines(&mut stream, &mut decoder, &marker),
+        )
+        .await
+        .unwrap();
+        round_bytes.push(bytes);
+    }
+    assert!(
+        round_bytes[1] * 4 < round_bytes[0],
+        "repeated output took {round_bytes:?} bytes"
     );
 }
 
-#[tokio::test]
-async fn an_unknown_compression_offer_gets_a_usable_standard_stream() {
-    use mimux_wire::terminal::TerminalBandwidthMode;
-
-    let tmp = tempfile::tempdir().unwrap();
-    let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
-    });
-    let mut hello = encode_terminal_hello(&TerminalHello {
-        target: TerminalTarget::Named(mimux_models::HostSession::local(session_name(
-            mimux_server::ECHO_TERM,
-        ))),
-        dimensions: terminal_dimensions(),
-        bandwidth_mode: TerminalBandwidthMode::Standard,
-        visibility: TerminalVisibility::Shown,
-    });
-    hello.output_compression = 99;
-    let mut stream = support::open_stream(
-        server.port(),
-        mimux_wire::pb::stream_open::Request::Terminal(hello),
-    )
-    .await;
-    assert!(matches!(
-        next_server_frame(&mut stream).await,
-        TerminalServerFrame::Hello {
-            bandwidth_mode: Some(TerminalBandwidthMode::Standard),
-            ..
-        }
-    ));
-    send_terminal_input(&mut stream, b"fallback\n".to_vec()).await;
-    let output = collect_terminal_output(
-        &mut stream,
-        Duration::from_secs(5),
-        Duration::from_millis(500),
-        TimeoutAction::Continue,
-        |output| output.len() >= 9,
-    )
-    .await;
-    assert_eq!(output, b"fallback\n");
-}
-
-async fn collect_compressed_output(stream: &mut TestWebTransport, length: usize) -> Vec<u8> {
-    use mimux_wire::terminal::{TerminalBandwidthMode, decode_terminal_server_frame_with_mode};
-    let mut received = Vec::new();
-    let mut compressed = false;
-    while received.len() < length {
+/// Receives output until `cat` printed the marker, returning the bytes on the wire.
+async fn receive_echoed_lines(
+    stream: &mut support::streaming::ClientStream,
+    decoder: &mut mimux_wire::terminal::TerminalServerFrameDecoder,
+    marker: &str,
+) -> usize {
+    let mut output = String::new();
+    let mut bytes = 0;
+    while !output.contains(marker) {
         let encoded = stream.next().await.unwrap().unwrap();
-        if let Some(mimux_wire::pb::terminal_server_frame::Payload::Output(output)) =
-            mimux_wire::pb::TerminalServerFrame::decode(encoded.clone())
-                .unwrap()
-                .payload
-        {
-            compressed |=
-                output.compression == i32::from(mimux_wire::pb::TerminalOutputCompression::Deflate);
-        }
-        if let TerminalServerFrame::Output(data) =
-            decode_terminal_server_frame_with_mode(encoded, TerminalBandwidthMode::Low).unwrap()
-        {
-            received.extend_from_slice(data.as_bytes());
+        bytes += encoded.len();
+        if let TerminalServerFrame::Output(data) = decoder.decode(encoded).unwrap() {
+            output.push_str(&String::from_utf8_lossy(data.as_bytes()));
         }
     }
-    assert!(compressed, "server never compressed the repetitive output");
-    received
-}
-
-#[allow(clippy::panic, reason = "unexpected protocol frames fail the test")]
-async fn collect_standard_output_after_mode_change(
-    stream: &mut TestWebTransport,
-    length: usize,
-) -> Vec<u8> {
-    use mimux_wire::terminal::TerminalBandwidthMode;
-    let mut acknowledged = false;
-    let mut output = Vec::new();
-    while output.len() < length {
-        let encoded = stream.next().await.unwrap().unwrap();
-        let frame = decode_terminal_server_frame(encoded).unwrap();
-        match frame {
-            TerminalServerFrame::BandwidthMode(TerminalBandwidthMode::Standard) => {
-                acknowledged = true;
-            }
-            TerminalServerFrame::Output(data) => {
-                assert!(
-                    acknowledged,
-                    "new-mode output arrived before its acknowledgement"
-                );
-                output.extend_from_slice(data.as_bytes());
-            }
-            other => panic!("unexpected frame after mode change: {other:?}"),
-        }
-    }
-    output
+    bytes
 }

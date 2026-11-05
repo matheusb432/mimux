@@ -20,7 +20,7 @@ use mimux_gui::window_shell::{
     host_monogram::HostMonograms,
     palette::{
         FooterHint, Highlighted, HostChip, KillConfirmation, Notice, PaletteCommand, PaletteRow,
-        PaletteSection, PaletteView, RowIcon,
+        PaletteSection, PaletteView, RowIcon, RowKey,
     },
 };
 
@@ -473,6 +473,18 @@ impl SessionPalette {
                 close.add_css_class("palette-close");
                 widget.append(&close);
             }
+            PaletteSection::Hosts => {
+                if matches!(row.key, RowKey::Host(_)) {
+                    widget.append(&self.row_button(
+                        "dialog-information-symbolic",
+                        "Show or hide connection diagnostics",
+                        vec![
+                            PaletteCommand::Select(index),
+                            PaletteCommand::ToggleHostDiagnostics,
+                        ],
+                    ));
+                }
+            }
             PaletteSection::Profiles => {
                 widget.append(&self.row_button(
                     "document-edit-symbolic",
@@ -546,6 +558,11 @@ impl SessionPalette {
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["palette-detail"])
             .build();
+        if row.section == PaletteSection::Hosts {
+            detail.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+            detail.set_wrap(true);
+            detail.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        }
         let text = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .valign(gtk4::Align::Center)
@@ -730,6 +747,7 @@ fn row_icon(row: &PaletteRow) -> gtk4::Box {
         RowIcon::Upload => named_icon("document-send-symbolic"),
         RowIcon::Settings => named_icon("emblem-system-symbolic"),
         RowIcon::Appearance => named_icon("applications-graphics-symbolic"),
+        RowIcon::Host => named_icon("network-server-symbolic"),
     });
     set_class(&tile, "new", row.section == PaletteSection::StartNew);
     tile

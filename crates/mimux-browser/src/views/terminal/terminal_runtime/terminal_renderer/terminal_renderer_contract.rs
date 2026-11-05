@@ -3,6 +3,7 @@
 use mimux_wire::terminal::{TerminalDimensions, input::TerminalInput};
 
 use super::super::super::terminal_model::{
+    terminal_path::TerminalScreenRow,
     terminal_pointer_input::MouseTracking,
     terminal_selection::{TerminalSelectionEndpoints, TerminalSelectionRange},
 };
@@ -152,6 +153,8 @@ pub trait TerminalRenderer {
     fn clear_selection(&self);
     /// Returns the zero-based row at the top of the active viewport.
     fn viewport_y(&self) -> u32;
+    /// Returns the live screen's row at a buffer row, or none for local history above it.
+    fn screen_row(&self, buffer_row: u32) -> Option<TerminalScreenRow>;
     /// Tear down the terminal and release resources.
     fn dispose(&self);
 }

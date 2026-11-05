@@ -339,15 +339,6 @@
     white-space: nowrap;
     @include ui.type(caption);
     color: var(--faint);
-
-    &[data-unreachable="true"] {
-      display: -webkit-box;
-      -webkit-box-orient: vertical;
-      -webkit-line-clamp: 3;
-      white-space: normal;
-      overflow-wrap: anywhere;
-      color: var(--danger);
-    }
   }
 }
 

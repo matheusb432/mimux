@@ -28,7 +28,10 @@ impl StatusCardAction {
         match attachment {
             Some(AttachmentState::Disconnected { .. }) => Some(Self::Retry),
             Some(
-                AttachmentState::Connecting | AttachmentState::Attached | AttachmentState::Ended(_),
+                AttachmentState::Connecting
+                | AttachmentState::Paused
+                | AttachmentState::Attached
+                | AttachmentState::Ended(_),
             )
             | None => None,
         }

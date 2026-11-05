@@ -1,27 +1,92 @@
-//! Serves embedded client assets with optional zstd content encoding.
+//! Serves embedded client assets in the brotli or zstd encoding the client build precompressed.
+//!
+//! The client build replaces each compressible file with `<file>.br` and `<file>.zst`, so the
+//! binary carries no identity copy; the rare client that accepts neither gets the zstd copy
+//! decoded. A client served by `trunk serve` has only identity files, which are served as they
+//! are.
+//!
+//! Content-hashed build outputs and versioned file icons are immutable; every other asset is
+//! revalidated against its content entity tag, so an unchanged one costs a `304`, not its body.
 
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use rust_embed::RustEmbed;
+use rust_embed::{EmbeddedFile, RustEmbed};
+
+use self::encoding::ContentCoding;
 
 mod encoding;
 
 #[derive(RustEmbed)]
 #[folder = "browser-dist"]
-#[compression = "zstd"]
 pub(crate) struct Asset;
+
+const BROTLI_SUFFIX: &str = ".br";
+const ZSTD_SUFFIX: &str = ".zst";
+
+/// The embedded representations of one client path.
+enum ClientAsset {
+    /// A file the build left as it is.
+    Identity(EmbeddedFile),
+    /// A compressible file the build replaced with its encodings.
+    Precompressed {
+        brotli: EmbeddedFile,
+        zstd: EmbeddedFile,
+    },
+}
+
+impl ClientAsset {
+    fn find(path: &str) -> Option<Self> {
+        if path.ends_with(BROTLI_SUFFIX) || path.ends_with(ZSTD_SUFFIX) {
+            return None;
+        }
+        if let Some(identity) = Asset::get(path) {
+            return Some(Self::Identity(identity));
+        }
+        Some(Self::Precompressed {
+            brotli: Asset::get(&format!("{path}{BROTLI_SUFFIX}"))?,
+            zstd: Asset::get(&format!("{path}{ZSTD_SUFFIX}"))?,
+        })
+    }
+
+    const fn has(&self, coding: ContentCoding) -> bool {
+        matches!(
+            (self, coding),
+            (Self::Precompressed { .. }, _) | (Self::Identity(_), ContentCoding::Identity)
+        )
+    }
+
+    /// A precompressed asset's zstd file stands for its content, which every encoding shares.
+    fn content_sha256(&self) -> [u8; 32] {
+        match self {
+            Self::Identity(file) | Self::Precompressed { zstd: file, .. } => {
+                file.metadata.sha256_hash()
+            }
+        }
+    }
+
+    fn body(self, coding: ContentCoding) -> std::io::Result<Cow<'static, [u8]>> {
+        match (self, coding) {
+            (Self::Identity(file), _) => Ok(file.data),
+            (Self::Precompressed { brotli, .. }, ContentCoding::Brotli) => Ok(brotli.data),
+            (Self::Precompressed { zstd, .. }, ContentCoding::Zstd) => Ok(zstd.data),
+            (Self::Precompressed { zstd, .. }, ContentCoding::Identity) => {
+                zstd::decode_all(zstd.data.as_ref()).map(Cow::Owned)
+            }
+        }
+    }
+}
 
 pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
     let raw = uri.path().trim_start_matches('/');
     let requested_path = if raw.is_empty() { "index.html" } else { raw };
-    let (path, file) = if let Some(file) = Asset::get(requested_path) {
-        (requested_path, file)
+    let (path, asset) = if let Some(asset) = ClientAsset::find(requested_path) {
+        (requested_path, asset)
     } else if is_client_navigation(&headers, requested_path) {
-        let Some(index) = Asset::get("index.html") else {
+        let Some(index) = ClientAsset::find("index.html") else {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "client index unavailable",
@@ -32,42 +97,107 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
     } else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
+    let entity_tag = entity_tag(&asset.content_sha256());
+    let cache_control = asset_cache_control(path);
+    if let Some(entity_tag) = &entity_tag
+        && headers
+            .get(header::IF_NONE_MATCH)
+            .is_some_and(|value| entity_tag_matches(value, entity_tag))
+    {
+        return (
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::ETAG, entity_tag.clone()),
+                (header::CACHE_CONTROL, cache_control),
+                (header::VARY, HeaderValue::from_static("Accept-Encoding")),
+            ],
+        )
+            .into_response();
+    }
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    let accepts_zstd = headers
-        .get(header::ACCEPT_ENCODING)
-        .is_some_and(|value| encoding::accepts(value, "zstd"));
-
-    let mut response = if accepts_zstd && let Some(compressed) = Asset::compressed(path) {
-        (
-            [
-                (header::CONTENT_TYPE, mime.as_ref()),
-                (header::CONTENT_ENCODING, compressed.content_encoding()),
-                (header::VARY, "Accept-Encoding"),
-            ],
-            compressed.data.compressed().to_vec(),
+    let coding = encoding::negotiate(headers.get(header::ACCEPT_ENCODING), |coding| {
+        asset.has(coding)
+    });
+    let Ok(body) = asset.body(coding) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "embedded asset is corrupt",
         )
-            .into_response()
-    } else {
-        (
-            [
-                (header::CONTENT_TYPE, mime.as_ref()),
-                (header::VARY, "Accept-Encoding"),
-            ],
-            file.data.into_owned(),
-        )
-            .into_response()
+            .into_response();
     };
-    if let Some(cache_control) = asset_cache_control(path) {
-        response
-            .headers_mut()
-            .insert(header::CACHE_CONTROL, cache_control);
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, mime.as_ref()),
+            (header::VARY, "Accept-Encoding"),
+        ],
+        body,
+    )
+        .into_response();
+    let response_headers = response.headers_mut();
+    if let Some(content_encoding) = coding.header_value() {
+        response_headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static(content_encoding),
+        );
+    }
+    response_headers.insert(header::CACHE_CONTROL, cache_control);
+    if let Some(entity_tag) = entity_tag {
+        response_headers.insert(header::ETAG, entity_tag);
     }
     response
 }
 
-fn asset_cache_control(path: &str) -> Option<HeaderValue> {
-    path.starts_with("file-icons/")
-        .then(|| HeaderValue::from_static("public, max-age=31536000, immutable"))
+fn asset_cache_control(path: &str) -> HeaderValue {
+    if path.starts_with("file-icons/") || is_content_hashed_build_asset(path) {
+        HeaderValue::from_static("public, max-age=31536000, immutable")
+    } else {
+        HeaderValue::from_static("no-cache")
+    }
+}
+
+/// Trunk names build outputs `<name>-<16 hex digits>[_bg].<extension>` from their content.
+fn is_content_hashed_build_asset(path: &str) -> bool {
+    let Some((stem, extension)) = path.rsplit_once('.') else {
+        return false;
+    };
+    if path.contains('/') || !matches!(extension, "css" | "js" | "wasm") {
+        return false;
+    }
+    let stem = stem.strip_suffix("_bg").unwrap_or(stem);
+    stem.rsplit_once('-').is_some_and(|(name, hash)| {
+        !name.is_empty()
+            && hash.len() == 16
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Weak, because every encoding of the content shares one tag.
+fn entity_tag(content_sha256: &[u8; 32]) -> Option<HeaderValue> {
+    use std::fmt::Write as _;
+
+    let mut tag = String::with_capacity(4 + content_sha256.len() * 2);
+    tag.push_str("W/\"");
+    for byte in &content_sha256[..16] {
+        let _ = write!(tag, "{byte:02x}");
+    }
+    tag.push('"');
+    HeaderValue::try_from(tag).ok()
+}
+
+fn entity_tag_matches(if_none_match: &HeaderValue, entity_tag: &HeaderValue) -> bool {
+    fn opaque_tag(tag: &str) -> &str {
+        tag.trim().trim_start_matches("W/")
+    }
+
+    let (Ok(candidates), Ok(current)) = (if_none_match.to_str(), entity_tag.to_str()) else {
+        return false;
+    };
+    let current = opaque_tag(current);
+    candidates
+        .split(',')
+        .any(|candidate| candidate.trim() == "*" || opaque_tag(candidate) == current)
 }
 
 fn is_client_navigation(headers: &HeaderMap, path: &str) -> bool {
@@ -99,32 +229,143 @@ mod navigation_tests {
     }
 
     #[test]
-    fn versioned_file_icon_assets_are_immutable() {
-        assert_eq!(
-            asset_cache_control("file-icons/catppuccin-v1.26.0/catalog.tsv")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "public, max-age=31536000, immutable"
-        );
-        assert!(asset_cache_control("index.html").is_none());
+    fn versioned_and_content_hashed_assets_are_immutable() {
+        for path in [
+            "file-icons/catppuccin-v1.26.0/catalog.tsv",
+            "mimux-browser-59ee484213d97513.js",
+            "mimux-browser-d207d431649dc376_bg.wasm",
+            "generated-43f232114436bc8a.css",
+        ] {
+            assert_eq!(
+                asset_cache_control(path),
+                "public, max-age=31536000, immutable",
+                "{path}"
+            );
+        }
     }
-}
-
-#[cfg(all(test, not(debug_assertions)))]
-mod tests {
-    use super::*;
 
     #[test]
-    fn compressed_index_decodes_to_smaller_identical_content() {
-        let original = Asset::get("index.html").unwrap();
-        let compressed = Asset::compressed("index.html").unwrap();
-        assert_eq!(compressed.data.decoded(), original.data.as_ref());
-        assert!(compressed.data.compressed().len() < original.data.len());
-        eprintln!(
-            "index.html original={} compressed={}",
-            original.data.len(),
-            compressed.data.compressed().len()
+    fn unversioned_assets_revalidate() {
+        for path in [
+            "index.html",
+            "sw.js",
+            "pwa-register.js",
+            "manifest.webmanifest",
+            "fonts/maple-mono-regular.woff2",
+            "xterm/xterm.js",
+            "mimux-browser-59ee484213d9751.js",
+            "mimux-browser-59EE484213D97513.js",
+            "nested/mimux-browser-59ee484213d97513.js",
+        ] {
+            assert_eq!(asset_cache_control(path), "no-cache", "{path}");
+        }
+    }
+
+    #[test]
+    fn if_none_match_accepts_weak_strong_listed_and_wildcard_tags() {
+        let tag = entity_tag(&[0xab; 32]).unwrap();
+        let current = tag.to_str().unwrap().to_owned();
+        let strong = current.trim_start_matches("W/").to_owned();
+        for header in [
+            current.clone(),
+            strong,
+            format!("W/\"other\", {current}"),
+            "*".to_owned(),
+        ] {
+            assert!(
+                entity_tag_matches(&HeaderValue::try_from(header.as_str()).unwrap(), &tag),
+                "{header}"
+            );
+        }
+        assert!(!entity_tag_matches(
+            &HeaderValue::from_static("W/\"other\""),
+            &tag
+        ));
+    }
+
+    #[tokio::test]
+    async fn matching_validator_answers_not_modified_without_a_body() {
+        let shell = static_handler(HeaderMap::new(), Uri::from_static("/index.html")).await;
+        let entity_tag = shell.headers().get(header::ETAG).unwrap().clone();
+        let headers = HeaderMap::from_iter([(header::IF_NONE_MATCH, entity_tag.clone())]);
+
+        let revalidated = static_handler(headers, Uri::from_static("/index.html")).await;
+
+        assert_eq!(revalidated.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(revalidated.headers().get(header::ETAG), Some(&entity_tag));
+        assert_eq!(
+            revalidated.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-cache"
         );
+        let body = axum::body::to_bytes(revalidated.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(body.is_empty());
+    }
+
+    async fn shell_response(
+        accept_encoding: Option<&'static str>,
+    ) -> (Option<String>, HeaderValue, Vec<u8>) {
+        let headers = HeaderMap::from_iter(
+            accept_encoding.map(|value| (header::ACCEPT_ENCODING, HeaderValue::from_static(value))),
+        );
+        let response = static_handler(headers, Uri::from_static("/index.html")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::VARY).unwrap(),
+            "Accept-Encoding"
+        );
+        let content_encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .map(|value| value.to_str().unwrap().to_owned());
+        let entity_tag = response.headers().get(header::ETAG).unwrap().clone();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (content_encoding, entity_tag, body.to_vec())
+    }
+
+    fn decode(content_encoding: Option<&str>, body: &[u8]) -> std::io::Result<Vec<u8>> {
+        match content_encoding {
+            None => Ok(body.to_vec()),
+            Some("zstd") => zstd::decode_all(body),
+            Some("br") => {
+                let mut decoded = Vec::new();
+                brotli_decompressor::BrotliDecompress(&mut &*body, &mut decoded)?;
+                Ok(decoded)
+            }
+            Some(other) => Err(std::io::Error::other(format!(
+                "unexpected encoding {other}"
+            ))),
+        }
+    }
+
+    /// The checkout's client may be a precompressed build or `trunk serve` output, so whichever
+    /// encoding answers must decode to the identity shell under the same tag.
+    #[tokio::test]
+    async fn every_negotiated_encoding_carries_the_identity_shell() {
+        let (identity_encoding, identity_tag, identity) = shell_response(None).await;
+        assert_eq!(identity_encoding, None);
+
+        for accept_encoding in ["gzip, deflate, br, zstd", "zstd", "br;q=0, zstd", "gzip"] {
+            let (content_encoding, entity_tag, body) = shell_response(Some(accept_encoding)).await;
+            let decoded = decode(content_encoding.as_deref(), &body);
+            assert_eq!(decoded.unwrap(), identity, "{accept_encoding}");
+            assert_eq!(entity_tag, identity_tag, "{accept_encoding}");
+        }
+        assert_eq!(shell_response(Some("gzip")).await.0, None);
+        assert_ne!(
+            shell_response(Some("br;q=0, zstd")).await.0.as_deref(),
+            Some("br")
+        );
+    }
+
+    #[tokio::test]
+    async fn precompressed_files_are_not_addressable() {
+        for path in ["/index.html.br", "/index.html.zst"] {
+            let response = static_handler(HeaderMap::new(), Uri::from_static(path)).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
     }
 }

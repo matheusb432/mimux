@@ -49,12 +49,19 @@ fn remote_ssh(directory: &Path) {
         &format!(
             r#"#!/bin/bash
 for argument in "$@"; do remote="$argument"; done
-test -f "$(dirname "$0")/offline" && {{ printf 'ssh: host unreachable\n' >&2; exit 255; }}
+test -f "$(dirname "$0")/offline" && {{
+  if [[ "$remote" == *mimux-ssh-ready* ]]; then
+    printf 'failed\n' >> "$(dirname "$0")/failed-connections"
+  fi
+  printf 'ssh: host unreachable\n' >&2
+  exit 255
+}}
 case "$remote" in
   *"'list-sessions'"*) printf 'alpha\n' ;;
   *"'list-panes'"*) ;;
   *"'-C' 'attach-session'"*) exit 255 ;;
   *"'attach-session'"*)
+    printf '\036mimux-ssh-ready\037'
     ATTACHED=REMOTE_ATTACHED
     {ATTACHED_PROGRAM} ;;
   *) exit 64 ;;
@@ -243,15 +250,27 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
         matches!(state, AttachmentState::Disconnected { .. })
     })
     .await;
-    // Each attempt starts from a blank screen and shows why the host refused it.
-    wait_for_screen(&tab, "ssh: host unreachable").await;
-    assert!(!screen(&tab).contains("ECHO first"), "{}", screen(&tab));
+    let attempts = executables.path().join("failed-connections");
+    wait_for_file(&attempts, "failed\nfailed").await;
+    wait_for_attachment(&tab, |state| {
+        matches!(state, AttachmentState::Disconnected { .. })
+    })
+    .await;
+    assert!(screen(&tab).contains("ECHO first"), "{}", screen(&tab));
+    assert!(
+        !screen(&tab).contains("ssh: host unreachable"),
+        "{}",
+        screen(&tab)
+    );
     std::fs::remove_file(&offline).unwrap();
-    tab.retry_now();
+    wait_for_attachment(&tab, |state| matches!(state, AttachmentState::Attached)).await;
     wait_for_screen(&tab, "REMOTE_ATTACHED 24 80").await;
     tab.send_input(input("second\n")).unwrap();
     wait_for_screen(&tab, "ECHO second").await;
 
     tab.send_input(input("detach\n")).unwrap();
-    assert!(matches!(tab.finished().await, TabTerminalEnd::SessionEnded));
+    let ended = tokio::time::timeout(support::WAIT_MAX, tab.finished())
+        .await
+        .unwrap();
+    assert!(matches!(ended, TabTerminalEnd::SessionEnded));
 }

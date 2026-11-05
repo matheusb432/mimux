@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use leptos_router::{
-    AsPath, MatchNestedRoutes, ParamSegment, StaticSegment, WildcardSegment,
+    AsPath, NavigateOptions, ParamSegment, StaticSegment, WildcardSegment,
     components::{Outlet, ParentRoute, Redirect, Route, Routes},
 };
 use mimux_i18n::use_i18n;
@@ -22,11 +22,15 @@ use super::{
 use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
     views::{
-        agents::agents_view::AgentsView,
+        apps::app_screen_view::{APP_PARAMETER, APPS_SEGMENT, AppScreenView},
+        details::details_view::DetailsView,
         profiles::profile_settings_view::{ProfileSettingsView, profile_detail::ProfileDetailView},
-        projects::project_settings_view::{
-            ProjectSettingsView, project_create_view::ProjectCreateView,
-            project_detail_view::ProjectDetailView, project_overview::ProjectOverview,
+        projects::{
+            project_settings_view::{
+                ProjectSettingsView, project_create_view::ProjectCreateView,
+                project_detail_view::ProjectDetailView, project_overview::ProjectOverview,
+            },
+            workspace_navigation::ProjectSection,
         },
         settings::{
             application_settings_view::ApplicationSettingsView,
@@ -55,7 +59,7 @@ use crate::{
 pub(super) enum AppRoute {
     TerminalPicker,
     OtherSessions,
-    Agents,
+    Details,
     TerminalSession,
     Files,
     ApplicationSettings,
@@ -78,12 +82,14 @@ pub(super) enum AppRoute {
 
 impl AppRoute {
     const TERMINAL_ACTION_PLACEMENTS_SEGMENT: &'static str = "placements";
+    /// Where Details lived when it was the Agents screen, which redirects to it.
+    const AGENTS_SEGMENT: &'static str = "agents";
 
     pub(super) const fn path(self) -> &'static str {
         match self {
             Self::TerminalPicker => "/",
             Self::OtherSessions => "/sessions",
-            Self::Agents => "/agents",
+            Self::Details => "/details",
             Self::TerminalSession => "/terminal",
             Self::Files => "/files",
             Self::ApplicationSettings => "/settings",
@@ -162,7 +168,25 @@ pub(super) fn AppRoutes() -> impl IntoView {
             <ParentRoute path=StaticSegment(AppRoute::TerminalPicker) view=AppLayout>
                 <Route path=() view=TerminalPickerView />
                 <Route path=StaticSegment(AppRoute::OtherSessions) view=OtherSessionsView />
-                <Route path=StaticSegment(AppRoute::Agents) view=AgentsView />
+                <Route path=StaticSegment(AppRoute::Details) view=DetailsView />
+                <Route
+                    path=StaticSegment(AppRoute::AGENTS_SEGMENT)
+                    view=|| {
+                        view! {
+                            <Redirect
+                                path=AppRoute::Details.path()
+                                options=NavigateOptions {
+                                    replace: true,
+                                    ..NavigateOptions::default()
+                                }
+                            />
+                        }
+                    }
+                />
+                <Route
+                    path=(StaticSegment(APPS_SEGMENT), ParamSegment(APP_PARAMETER))
+                    view=AppScreenView
+                />
                 <Route path=StaticSegment(AppRoute::Files) view=FilesRouteView />
                 <Route
                     path=(
@@ -225,6 +249,17 @@ pub(super) fn AppRoutes() -> impl IntoView {
                 )
                 view=WorkspaceRouteView
             />
+            <Route
+                path=(
+                    StaticSegment(WORKSPACES_SEGMENT),
+                    StaticSegment(PROJECTS_SEGMENT),
+                    ParamSegment(PROJECT_PARAMETER),
+                    ParamSegment(SLOT_PARAMETER),
+                    StaticSegment(ProjectSection::APPS),
+                    ParamSegment(APP_PARAMETER),
+                )
+                view=WorkspaceRouteView
+            />
         </Routes>
     }
 }
@@ -248,7 +283,7 @@ fn WorkspaceRouteView() -> impl IntoView {
 }
 
 #[component(transparent)]
-fn TerminalLayoutRoutes() -> impl MatchNestedRoutes + Clone + Send {
+fn TerminalLayoutRoutes() -> impl leptos_router::MatchNestedRoutes + Clone + Send {
     view! {
         <ParentRoute path=StaticSegment(AppRoute::TerminalLayoutSettings) view=Outlet>
             <Route path=() view=TerminalLayoutSettingsView />

@@ -5,7 +5,10 @@ use leptos_router::{
     NavigateOptions,
     hooks::{use_location, use_query_map},
 };
-use mimux_models::{HostSession, ProjectId};
+use mimux_models::{
+    HostSession, ProjectId,
+    apps::{AppId, AppLink},
+};
 
 use super::{
     application_router::AppRoute,
@@ -21,6 +24,12 @@ use crate::{
         unsaved_changes::use_guarded_navigate,
     },
     views::{
+        apps::{
+            api::list_apps::{use_listed_apps, use_listed_apps_loaded},
+            app_frame::AppFrame,
+            app_frame_status::{AppFrameNotice, AppFrameStatus},
+            app_frames::{AppFrameKey, AppFrames},
+        },
         files::{
             files_route::{FilesDirectory, FilesRoute, FilesRouteContext},
             files_view::FilesView,
@@ -75,6 +84,96 @@ impl fmt::Display for SavedWorkspaceContexts {
     }
 }
 
+/// How leaving a context's project settings returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SettingsExit {
+    /// The gear pushed the settings shown, so going back in history returns to the route it left.
+    History,
+    Navigate(WorkspaceRoute),
+}
+
+/// The route each context showed before its project settings opened, kept for this page only.
+#[derive(Clone, Debug, Default)]
+struct SettingsReturns {
+    before: Vec<WorkspaceRoute>,
+    /// The settings route the gear pushed, while it is the route shown.
+    pushed: Option<WorkspaceRoute>,
+}
+
+impl SettingsReturns {
+    /// Remembers `from` and returns its context's settings route for the gear to push.
+    fn open(&mut self, from: &WorkspaceRoute) -> WorkspaceRoute {
+        self.before.retain(|before| !before.same_context(from));
+        self.before.insert(0, from.clone());
+        self.before.truncate(CONTEXTS_MAX);
+        let mut settings = from.clone();
+        settings.section = ProjectSection::Settings;
+        // Settings URLs carry no app link, so the pushed route must not either to match the route
+        // shown.
+        settings.link = AppLink::default();
+        self.pushed = Some(settings.clone());
+        settings
+    }
+
+    /// Notes the workspace route now shown, if any: once it is not the pushed settings, history
+    /// no longer leads back from them to the route they opened from.
+    fn observe(&mut self, current: Option<&WorkspaceRoute>) {
+        if self.pushed.as_ref() != current {
+            self.pushed = None;
+        }
+    }
+
+    fn leave(&self, settings: &WorkspaceRoute) -> SettingsExit {
+        if self.pushed.as_ref() == Some(settings) {
+            return SettingsExit::History;
+        }
+        let route = self
+            .before
+            .iter()
+            .find(|before| before.same_context(settings))
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut terminal = settings.clone();
+                terminal.section = ProjectSection::Terminal;
+                terminal
+            });
+        SettingsExit::Navigate(route)
+    }
+}
+
+/// Where opening an app's item leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AppItemDestination {
+    /// The item's project's workspace, on the app's section at the item's link.
+    Workspace(WorkspaceRoute),
+    /// The app's standalone screen at the item's link, for an item no project holds.
+    Screen { app: AppId, link: AppLink },
+}
+
+/// Opens an item matched to `project` in that project's most recently shown context, `saved`
+/// being the most recent first, or else in its first session, and an unmatched item on the app's
+/// screen.
+fn app_item_destination(
+    project: Option<&ProjectId>,
+    saved: &[WorkspaceRoute],
+    app: AppId,
+    link: AppLink,
+) -> AppItemDestination {
+    let Some(project) = project else {
+        return AppItemDestination::Screen { app, link };
+    };
+    let mut route = saved
+        .iter()
+        .find(|saved| &saved.project == project)
+        .cloned()
+        .unwrap_or_else(|| {
+            WorkspaceRoute::first_session(project.clone(), ProjectSection::Terminal)
+        });
+    route.section = ProjectSection::App(app);
+    route.link = link;
+    AppItemDestination::Workspace(route)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct WorkspaceRoutes {
     current: Memo<Option<(HostSession, WorkspaceRoute)>>,
@@ -116,6 +215,68 @@ impl WorkspaceRoutes {
                     .cloned()
             })
             .or(Some(route))
+    }
+
+    pub(super) fn app_item_destination(
+        self,
+        project: Option<&ProjectId>,
+        app: AppId,
+        link: AppLink,
+    ) -> AppItemDestination {
+        self.saved
+            .with_untracked(|saved| app_item_destination(project, saved, app, link))
+    }
+
+    /// Makes `route` its context's remembered route, which opening the context shows, and returns
+    /// its session and whether that context shows now.
+    pub(super) fn remember(self, route: WorkspaceRoute) -> Option<(HostSession, bool)> {
+        let session = self
+            .projects
+            .with_untracked(|projects| route.session(projects.as_ref()?.as_ref().ok()?))?;
+        let shown = self.current.with_untracked(|current| {
+            current
+                .as_ref()
+                .is_some_and(|(_, current)| current.same_context(&route))
+        });
+        self.saved.update(|saved| {
+            saved.retain(|saved| !saved.same_context(&route));
+            saved.insert(0, route);
+            saved.truncate(CONTEXTS_MAX);
+        });
+        Some((session, shown))
+    }
+
+    /// Keeps where `context`'s frame of `app` reported it is: returns the route to show when that
+    /// frame shows now, and otherwise updates the context's remembered route, so opening the
+    /// context again leaves the frame where it is.
+    fn note_app_link(
+        self,
+        context: &HostSession,
+        app: &AppId,
+        link: AppLink,
+    ) -> Option<WorkspaceRoute> {
+        let shown = self.current.with_untracked(|current| {
+            current
+                .as_ref()
+                .filter(|(name, route)| name == context && route.section.app() == Some(app))
+                .map(|(_, route)| route.clone())
+        });
+        if let Some(mut route) = shown {
+            return (route.link != link).then(|| {
+                route.link = link;
+                route
+            });
+        }
+        let remembered = self.for_session(context)?;
+        self.saved.update(|saved| {
+            if let Some(route) = saved
+                .iter_mut()
+                .find(|saved| saved.same_context(&remembered) && saved.section.app() == Some(app))
+            {
+                route.link = link;
+            }
+        });
+        None
     }
 
     pub(crate) fn url(self, name: &HostSession) -> String {
@@ -192,26 +353,17 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
         current.with(|current| {
             current
                 .as_ref()
-                .map_or(ProjectSection::Terminal, |(_, route)| route.section)
+                .map_or(ProjectSection::Terminal, |(_, route)| route.section.clone())
         })
     });
-    let navigate = use_guarded_navigate();
-    let select = Callback::new(move |section| {
-        if let Some((_, mut route)) = current.get_untracked() {
-            route.section = section;
-            navigate(
-                &route.url(),
-                NavigateOptions {
-                    replace: true,
-                    ..NavigateOptions::default()
-                },
-            );
-        }
-    });
+    let select = section_selection(current);
+    let (open_settings, leave_settings) = settings_navigation(current);
     let context = ProjectWorkspaceNavigation {
         section,
         project,
         select,
+        open_settings,
+        leave_settings,
         target,
         section_for: Callback::new(move |name: HostSession| {
             routes
@@ -223,11 +375,93 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
     context
 }
 
+/// Shows a section of the current context, an app's at the link its frame last reported.
+fn section_selection(
+    current: Memo<Option<(HostSession, WorkspaceRoute)>>,
+) -> Callback<ProjectSection> {
+    let navigate = use_guarded_navigate();
+    let frames = AppFrames::expect();
+    Callback::new(move |section: ProjectSection| {
+        let Some((name, mut route)) = current.get_untracked() else {
+            return;
+        };
+        route.link = section
+            .app()
+            .and_then(|app| {
+                frames.link(&AppFrameKey::Workspace {
+                    context: name,
+                    app: app.clone(),
+                })
+            })
+            .unwrap_or_default();
+        route.section = section;
+        navigate(
+            &route.url(),
+            NavigateOptions {
+                replace: true,
+                ..NavigateOptions::default()
+            },
+        );
+    })
+}
+
+/// Opens the current context's project settings from the gear, and leaves them.
+fn settings_navigation(
+    current: Memo<Option<(HostSession, WorkspaceRoute)>>,
+) -> (Callback<()>, Callback<()>) {
+    let navigate = use_guarded_navigate();
+    let settings_returns = StoredValue::new(SettingsReturns::default());
+    Effect::new(move |_| {
+        current.with(|current| {
+            let route = current.as_ref().map(|(_, route)| route);
+            settings_returns.update_value(|returns| returns.observe(route));
+        });
+    });
+    let open_settings = Callback::new({
+        let navigate = navigate.clone();
+        move |()| {
+            let Some((_, route)) = current
+                .get_untracked()
+                .filter(|(_, route)| route.section != ProjectSection::Settings)
+            else {
+                return;
+            };
+            let mut settings = None;
+            settings_returns.update_value(|returns| settings = Some(returns.open(&route)));
+            if let Some(settings) = settings {
+                navigate(&settings.url(), NavigateOptions::default());
+            }
+        }
+    });
+    let leave_settings = Callback::new(move |()| {
+        let Some((_, route)) = current
+            .get_untracked()
+            .filter(|(_, route)| route.section == ProjectSection::Settings)
+        else {
+            return;
+        };
+        match settings_returns.with_value(|returns| returns.leave(&route)) {
+            SettingsExit::History => {
+                let _ = window().history().and_then(|history| history.back());
+            }
+            SettingsExit::Navigate(route) => navigate(
+                &route.url(),
+                NavigateOptions {
+                    replace: true,
+                    ..NavigateOptions::default()
+                },
+            ),
+        }
+    });
+    (open_settings, leave_settings)
+}
+
 #[component]
 pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
     let routes = expect_context::<WorkspaceRoutes>();
     let shown =
         expect_context::<crate::views::projects::workspace_navigation::WorkspacePanelVisible>().0;
+    let context = name.clone();
     let route = Memo::new(move |_| routes.for_session(&name));
     let projects = use_list_projects();
     let project = Memo::new(move |_| {
@@ -245,7 +479,7 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
         route.with(|route| {
             route
                 .as_ref()
-                .map_or(ProjectSection::Terminal, |route| route.section)
+                .map_or(ProjectSection::Terminal, |route| route.section.clone())
         })
     });
     let files_visited = RwSignal::new(false);
@@ -305,6 +539,135 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
                 project_id.get().map(|project_id| view! { <ProjectSettings project_id /> })
             }}
         </Show>
+        {move || {
+            project_id
+                .get()
+                .map(|project_id| {
+                    view! {
+                        <WorkspaceAppFrames
+                            context=context.clone()
+                            project_id
+                            route
+                            section
+                            panel_shown=shown
+                        />
+                    }
+                })
+        }}
+    }
+}
+
+/// The context's frame for each configured app.
+#[component]
+fn WorkspaceAppFrames(
+    context: HostSession,
+    project_id: ProjectId,
+    route: Memo<Option<WorkspaceRoute>>,
+    section: Memo<ProjectSection>,
+    panel_shown: Memo<bool>,
+) -> impl IntoView {
+    let apps = use_listed_apps();
+    let loaded = use_listed_apps_loaded();
+    // A route can name an app the configuration no longer lists, which has no frame to show.
+    let unlisted = Memo::new(move |_| {
+        let app = section.with(|section| section.app().cloned())?;
+        let listed = apps.with(|apps| apps.iter().any(|listed| listed.id == app));
+        (loaded.get() && !listed).then_some(app)
+    });
+    view! {
+        {move || {
+            unlisted
+                .get()
+                .map(|app| {
+                    view! {
+                        <div class="project-workspace-app">
+                            <div class="app-frame">
+                                <AppFrameStatus
+                                    app_name=app.to_string()
+                                    notice=AppFrameNotice::NotConfigured
+                                />
+                            </div>
+                        </div>
+                    }
+                })
+        }}
+        <For each=move || apps.get() key=|app| app.id.clone() let:app>
+            <WorkspaceAppFrame
+                app=app.id
+                context=context.clone()
+                project_id=project_id.clone()
+                route
+                section
+                panel_shown
+            />
+        </For>
+    }
+}
+
+/// An app's frame in one context, mounted on its tab's first visit and kept, hidden, while the
+/// page-wide bound on mounted frames allows.
+#[component]
+fn WorkspaceAppFrame(
+    app: AppId,
+    context: HostSession,
+    project_id: ProjectId,
+    route: Memo<Option<WorkspaceRoute>>,
+    section: Memo<ProjectSection>,
+    panel_shown: Memo<bool>,
+) -> impl IntoView {
+    let frames = AppFrames::expect();
+    let key = AppFrameKey::Workspace {
+        context: context.clone(),
+        app: app.clone(),
+    };
+    let selected_app = app.clone();
+    let selected = Memo::new(move |_| section.with(|section| section.app() == Some(&selected_app)));
+    let shown = Memo::new(move |_| panel_shown.get() && selected.get());
+    let shown_key = key.clone();
+    Effect::new(move |_| {
+        if shown.get() {
+            frames.show(&shown_key);
+        }
+    });
+    let mounted_key = key.clone();
+    let mounted = Memo::new(move |_| frames.is_mounted(&mounted_key));
+    let cleanup_key = key.clone();
+    on_cleanup(move || frames.unmount(&cleanup_key));
+    let link = Signal::derive(move || {
+        selected
+            .get()
+            .then(|| route.with(|route| route.as_ref().map(|route| route.link.clone())))
+            .flatten()
+    });
+    let routes = expect_context::<WorkspaceRoutes>();
+    let navigate = use_guarded_navigate();
+    let location_app = app.clone();
+    let on_location = Callback::new(move |reported: AppLink| {
+        let Some(route) = routes.note_app_link(&context, &location_app, reported) else {
+            return;
+        };
+        navigate(
+            &route.url(),
+            NavigateOptions {
+                replace: true,
+                scroll: false,
+                ..NavigateOptions::default()
+            },
+        );
+    });
+    view! {
+        <Show when=move || mounted.get()>
+            <div class="project-workspace-app" data-inactive=move || (!selected.get()).to_string()>
+                <AppFrame
+                    app=app.clone()
+                    project=Some(project_id.clone())
+                    key=key.clone()
+                    shown
+                    link
+                    on_location
+                />
+            </div>
+        </Show>
     }
 }
 
@@ -317,9 +680,13 @@ fn ProjectFiles(navigation: FilesRouteContext) -> impl IntoView {
 #[component]
 fn ProjectSettings(project_id: ProjectId) -> impl IntoView {
     let app_bar = RoutedAppBarController::provide();
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
+    let guide = Memo::new(move |_| app_bar.guide());
     view! {
         <div class="project-workspace-settings">
-            <AppBar title=app_bar.title()>{move || app_bar.action()}</AppBar>
+            <AppBar title=app_bar.title() guide on_back=workspace.leave_settings>
+                {move || app_bar.action()}
+            </AppBar>
             <ProjectDetail project_id />
         </div>
     }
@@ -339,9 +706,109 @@ fn restore_contexts() -> Vec<WorkspaceRoute> {
 mod tests {
     use super::*;
 
+    fn route(url: &str) -> WorkspaceRoute {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        WorkspaceRoute::parse(path, query).unwrap()
+    }
+
+    #[test]
+    fn settings_return_to_the_section_they_opened_from() {
+        let files = route("/workspaces/projects/MUX/2/files?directory=%2Fwork");
+        let mut returns = SettingsReturns::default();
+        let settings = returns.open(&files);
+        assert_eq!(settings.section, ProjectSection::Settings);
+        assert_eq!(
+            route(&settings.url()),
+            settings,
+            "settings still parse as a route"
+        );
+        returns.observe(Some(&settings));
+        assert_eq!(returns.leave(&settings), SettingsExit::History);
+
+        let other = route("/workspaces/projects/MUX/1/terminal");
+        returns.observe(Some(&other));
+        returns.observe(Some(&settings));
+        assert_eq!(
+            returns.leave(&settings),
+            SettingsExit::Navigate(files.clone())
+        );
+
+        returns.open(&files);
+        returns.observe(Some(&settings));
+        returns.observe(None);
+        returns.observe(Some(&settings));
+        assert_eq!(
+            returns.leave(&settings),
+            SettingsExit::Navigate(files),
+            "going Home leaves history no way back to Files"
+        );
+    }
+
+    #[test]
+    fn settings_opened_from_an_app_go_back_in_history_to_its_link() {
+        let app = route("/workspaces/projects/MUX/1/apps/heron?link=rounds%2Fa%2F");
+        let mut returns = SettingsReturns::default();
+        let settings = returns.open(&app);
+        let shown = route(&settings.url());
+        returns.observe(Some(&shown));
+        assert_eq!(returns.leave(&shown), SettingsExit::History);
+        returns.observe(Some(&route("/workspaces/projects/MUX/1/terminal")));
+        returns.observe(Some(&shown));
+        assert_eq!(returns.leave(&shown), SettingsExit::Navigate(app));
+    }
+
+    #[test]
+    fn settings_reached_without_the_gear_return_to_terminal() {
+        let settings = route("/workspaces/projects/MUX/2/settings");
+        let mut returns = SettingsReturns::default();
+        returns.observe(Some(&settings));
+        assert_eq!(
+            returns.leave(&settings),
+            SettingsExit::Navigate(route("/workspaces/projects/MUX/2/terminal"))
+        );
+    }
+
+    #[test]
+    fn items_open_in_their_projects_latest_context_on_the_apps_section() {
+        let heron = AppId::try_new("heron".to_owned()).unwrap();
+        let link = AppLink::try_new("rounds/dawn/2/".to_owned()).unwrap();
+        let mux = ProjectId::try_new("MUX".to_owned()).unwrap();
+        let saved = [
+            route("/workspaces/projects/OTH/1/terminal"),
+            route("/workspaces/projects/MUX/rig:3/files?directory=%2Fwork"),
+            route("/workspaces/projects/MUX/2/terminal"),
+        ];
+        let destination = |project: Option<&ProjectId>, saved: &[WorkspaceRoute]| {
+            app_item_destination(project, saved, heron.clone(), link.clone())
+        };
+        assert_eq!(
+            destination(Some(&mux), &saved),
+            AppItemDestination::Workspace(route(
+                "/workspaces/projects/MUX/rig:3/apps/heron?directory=%2Fwork&link=rounds%2Fdawn%2F2%2F"
+            ))
+        );
+        assert_eq!(
+            destination(Some(&mux), &saved[..1]),
+            AppItemDestination::Workspace(route(
+                "/workspaces/projects/MUX/1/apps/heron?link=rounds%2Fdawn%2F2%2F"
+            )),
+            "a project without a saved context opens its first session"
+        );
+        assert_eq!(
+            destination(None, &saved),
+            AppItemDestination::Screen {
+                app: heron.clone(),
+                link: link.clone()
+            }
+        );
+    }
+
     #[test]
     fn saved_workspace_contexts_preserve_valid_routes_and_bound_recovery() {
         let route = "/workspaces/projects/mux/2/files?directory=%2Fwork";
+        let app = "/workspaces/projects/mux/3/apps/heron?link=rounds%2Fdawn%2F2%2F";
+        let decoded = app.parse::<SavedWorkspaceContexts>().unwrap();
+        assert_eq!(decoded.to_string(), app, "app sections keep their link");
         let stored = std::iter::repeat_n(route, CONTEXTS_MAX + 1)
             .chain(std::iter::once("invalid"))
             .collect::<Vec<_>>()

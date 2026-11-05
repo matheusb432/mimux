@@ -27,11 +27,14 @@ use mimux_gui::{
     appearance_panel::{
         AppearanceCommand, AppearanceField, AppearancePanel, AppearancePanelView, AppearanceRow,
         EditorRequest, ExpandedView, FieldMarks, PREVIEW_DEBOUNCE, PanelEffect, PanelNotice,
-        animation_label,
+        animation_label, shader_fps_label,
     },
     desktop::appearance::{AppearanceEditError, AppearanceEditor},
 };
-use mimux_models::{TerminalTabTitleMode, ghostty::Opacity};
+use mimux_models::{
+    TerminalTabTitleMode,
+    ghostty::{Opacity, config::ShaderFrameRate},
+};
 
 use self::{choice_list::ChoiceList, shader_list::ShaderList, swatch::theme_swatch};
 use crate::{side_panel_view::SlotPanel, widget_parts::set_class};
@@ -103,6 +106,8 @@ struct Rows {
     shaders: ValueRow,
     animation: ValueRow,
     animation_choice: gtk4::DropDown,
+    shader_fps: ValueRow,
+    shader_fps_choice: gtk4::DropDown,
     tab_title: ValueRow,
     tab_title_choices: Vec<(TerminalTabTitleMode, gtk4::ToggleButton)>,
 }
@@ -174,6 +179,7 @@ impl AppearancePanelWidget {
                 rows.shaders.root.upcast_ref(),
                 shaders.widget().upcast_ref(),
                 rows.animation.root.upcast_ref(),
+                rows.shader_fps.root.upcast_ref(),
             ]));
             body.append(&group_title("Tabs", Some("Applies at once")));
             body.append(&group([rows.tab_title.root.upcast_ref()]));
@@ -458,6 +464,20 @@ impl AppearancePanelWidget {
         if rows.animation_choice.selected() != animation {
             rows.animation_choice.set_selected(animation);
         }
+        rows.shader_fps.show_marks(
+            view.shader_fps.marks,
+            keyboard == Some(AppearanceRow::ShaderFps),
+        );
+        rows.shader_fps.chip_tooltip(&view.shader_fps.inherited);
+        // A rate the configuration names outside the choices shows no choice.
+        let shader_fps = ShaderFrameRate::CHOICES
+            .iter()
+            .position(|choice| *choice == view.shader_fps.value)
+            .and_then(|position| u32::try_from(position).ok())
+            .unwrap_or(gtk4::INVALID_LIST_POSITION);
+        if rows.shader_fps_choice.selected() != shader_fps {
+            rows.shader_fps_choice.set_selected(shader_fps);
+        }
         rows.tab_title.show_marks(
             FieldMarks::default(),
             keyboard == Some(AppearanceRow::TabTitle),
@@ -552,6 +572,7 @@ impl AppearancePanelWidget {
             AppearanceRow::Opacity => &rows.opacity.root,
             AppearanceRow::Shaders => &rows.shaders.root,
             AppearanceRow::Animation => &rows.animation.root,
+            AppearanceRow::ShaderFps => &rows.shader_fps.root,
             AppearanceRow::TabTitle => &rows.tab_title.root,
             AppearanceRow::Shader(_) | AppearanceRow::AddShader => return None,
         })
@@ -604,6 +625,8 @@ impl Rows {
         let shaders = ValueRow::new("Shaders").with_chip(send, AppearanceField::Shaders);
         let animation = ValueRow::new("Animation").with_chip(send, AppearanceField::Animation);
         let animation_choice = animation_control(&animation.end, send);
+        let shader_fps = ValueRow::new("Shader rate").with_chip(send, AppearanceField::ShaderFps);
+        let shader_fps_choice = shader_fps_control(&shader_fps.end, send);
         let tab_title = ValueRow::new("Tab title");
         let tab_title_choices = tab_title_control(&tab_title.end, send);
         Self {
@@ -620,6 +643,8 @@ impl Rows {
             shaders,
             animation,
             animation_choice,
+            shader_fps,
+            shader_fps_choice,
             tab_title,
             tab_title_choices,
         }
@@ -714,6 +739,27 @@ fn animation_control(parent: &gtk4::Box, send: &CommandSender) -> gtk4::DropDown
     });
     parent.append(&animation_choice);
     animation_choice
+}
+
+fn shader_fps_control(parent: &gtk4::Box, send: &CommandSender) -> gtk4::DropDown {
+    let labels: Vec<String> = ShaderFrameRate::CHOICES.map(shader_fps_label).to_vec();
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let choice = gtk4::DropDown::from_strings(&labels);
+    choice.set_focus_on_click(false);
+    choice.add_css_class("appearance-dropdown");
+    choice.connect_selected_notify({
+        let send = Rc::clone(send);
+        move |dropdown| {
+            let chosen = usize::try_from(dropdown.selected())
+                .ok()
+                .and_then(|position| ShaderFrameRate::CHOICES.get(position));
+            if let Some(rate) = chosen {
+                send(AppearanceCommand::SetShaderFps(*rate));
+            }
+        }
+    });
+    parent.append(&choice);
+    choice
 }
 
 fn tab_title_control(

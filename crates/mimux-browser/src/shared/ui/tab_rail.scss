@@ -84,6 +84,9 @@
     @include ui.hover {
       color: var(--text);
     }
+    &[aria-pressed="true"] {
+      color: var(--accent);
+    }
     @media (hover: hover) {
       &:disabled:hover {
         color: var(--dim);
@@ -169,7 +172,7 @@
     background-color: var(--bg2);
     padding-inline: 0;
 
-    &:has(> .ui-tab-rail-leading) {
+    &:has(> .ui-tab-rail-leading):not(:has(> .ui-tab-rail-trailing)) {
       padding-inline-end: var(--spacing-touch-target);
     }
   }
@@ -191,7 +194,7 @@
     }
   }
 
-  .ui-tab-rail-leading {
+  .ui-tab-rail-leading, .ui-tab-rail-trailing {
     display: flex;
     height: var(--spacing-touch-target);
     width: var(--spacing-touch-target);

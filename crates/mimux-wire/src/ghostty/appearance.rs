@@ -21,6 +21,7 @@ struct AppearanceRaw {
     /// Settings saved before stacks name at most one shader.
     shader: Option<LegacyShaderRaw>,
     animate: Option<bool>,
+    shader_fps: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -46,6 +47,8 @@ struct AppearanceRef<'a> {
     shaders: Option<Vec<&'a Path>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     animate: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shader_fps: Option<String>,
 }
 
 /// The Ghostty configuration lines that apply `appearance`'s choices after a user's own
@@ -90,6 +93,9 @@ fn write_appearance(text: &mut String, appearance: &Appearance) -> std::fmt::Res
     if let Some(animate) = appearance.animate {
         writeln!(text, "custom-shader-animation = {animate}")?;
     }
+    if let Some(rate) = appearance.shader_fps {
+        writeln!(text, "custom-shader-fps = {rate}")?;
+    }
     Ok(())
 }
 
@@ -108,6 +114,7 @@ where
             .as_ref()
             .map(|stack| stack.paths().iter().map(AsRef::as_ref).collect()),
         animate: appearance.animate,
+        shader_fps: appearance.shader_fps.map(|rate| rate.to_string()),
     }
     .serialize(serializer)
 }
@@ -156,6 +163,10 @@ fn decode(raw: AppearanceRaw) -> Result<Appearance, AppearanceError> {
             })
             .transpose()?,
         animate: raw.animate,
+        shader_fps: raw
+            .shader_fps
+            .map(|rate| rate.parse().map_err(|_| AppearanceError::ShaderFrameRate))
+            .transpose()?,
     })
 }
 
@@ -181,6 +192,7 @@ mod tests {
                 .unwrap(),
             ),
             animate: Some(false),
+            shader_fps: Some(mimux_models::ghostty::config::ShaderFrameRate::Uncapped),
         };
         assert_eq!(
             appearance_config_text(&chosen).lines().collect::<Vec<_>>(),
@@ -196,6 +208,7 @@ mod tests {
                 format!("custom-shader = {}", shader.display()),
                 format!("custom-shader = {}", trail.display()),
                 "custom-shader-animation = false".to_owned(),
+                "custom-shader-fps = off".to_owned(),
             ]
         );
         assert_eq!(appearance_config_text(&Appearance::default()), "");

@@ -1,0 +1,16 @@
+@mixin app-mark-components {
+  .app-mark {
+    display: block;
+    width: var(--app-mark-size);
+    height: var(--app-mark-size);
+    flex: none;
+    border-radius: calc(var(--app-mark-size) / 4);
+    object-fit: contain;
+  }
+
+  .app-mark-generic {
+    display: grid;
+    place-items: center;
+    border-radius: 0;
+  }
+}

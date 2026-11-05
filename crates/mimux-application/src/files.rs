@@ -1,5 +1,10 @@
+pub mod append_upload_chunk;
+pub mod commit_upload_session;
+pub mod create_upload_session;
+pub mod delete_upload_session;
 pub mod get_profile_file_scope;
 pub mod get_upload_file_constraints;
+pub mod get_upload_session;
 pub mod list_directory;
 pub mod open_file_preview;
 pub mod read_file;
@@ -8,6 +13,7 @@ pub mod search_files;
 pub mod upload_file;
 pub mod upload_project_file;
 pub mod upload_remote_project_file;
+pub mod upload_sessions;
 
 mod profile_file_scope;
 

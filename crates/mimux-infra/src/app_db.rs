@@ -12,6 +12,7 @@ use tokio::{
 };
 
 use crate::{
+    agent_threads::agent_thread_store::SqliteAgentThreadStore,
     profile_terminal_tabs::project_terminal_tab_store::SqliteTerminalTabStore,
     profiles::profile_project_store::SqliteProfileStore,
     projects::{project_cache::ProjectCache, project_store::SqliteProjectStore},
@@ -102,6 +103,7 @@ impl AppDb for SqliteAppDb {
     type Profiles = SqliteProfileStore;
     type TerminalTabs = SqliteTerminalTabStore;
     type TerminalLayouts = SqliteTerminalLayoutStore;
+    type AgentThreads = SqliteAgentThreadStore;
 
     async fn begin_write(&self) -> anyhow::Result<Self::Transaction> {
         let writer = tokio::time::timeout(
@@ -135,6 +137,9 @@ impl AppDb for SqliteAppDb {
     }
     fn terminal_layouts(&self) -> Self::TerminalLayouts {
         SqliteTerminalLayoutStore
+    }
+    fn agent_threads(&self) -> Self::AgentThreads {
+        SqliteAgentThreadStore
     }
 }
 

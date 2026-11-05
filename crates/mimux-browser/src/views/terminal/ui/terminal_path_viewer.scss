@@ -1,0 +1,92 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-folder-tree-components {
+  .terminal-folder-tree {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-inline: ui.space(2);
+    padding-bottom: ui.space(6);
+
+    ul {
+      list-style: none;
+    }
+  }
+
+  .terminal-folder-location {
+    padding-inline: ui.space(2);
+    padding-block: ui.space(3);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    overflow-wrap: anywhere;
+    color: var(--faint);
+  }
+
+  .terminal-folder-row {
+    display: flex;
+    width: 100%;
+    min-height: var(--spacing-touch-target);
+    align-items: center;
+    gap: ui.space(2);
+    padding-left: calc(var(--terminal-folder-depth, 0) * #{ui.space(5)} + #{ui.space(1)});
+    padding-right: ui.space(2);
+    border-radius: var(--radius-lg);
+    color: var(--text);
+    text-align: start;
+    cursor: pointer;
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+
+    @include ui.hover {
+      background-color: var(--surface2);
+    }
+
+    &:active {
+      background-color: var(--surface2);
+    }
+  }
+
+  .terminal-folder-twisty {
+    display: grid;
+    width: ui.space(4);
+    flex: none;
+    place-items: center;
+    color: var(--faint);
+  }
+
+  .terminal-folder-icon {
+    display: grid;
+    flex: none;
+    color: var(--dim);
+
+    &[data-kind="directory"] {
+      color: var(--accent2);
+    }
+  }
+
+  .terminal-folder-name {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(sm);
+  }
+
+  .terminal-folder-size {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+
+  .terminal-folder-note {
+    padding-left: calc(var(--terminal-folder-depth, 0) * #{ui.space(5)});
+  }
+}

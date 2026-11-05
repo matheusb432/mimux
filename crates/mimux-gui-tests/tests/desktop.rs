@@ -277,6 +277,7 @@ case "$remote" in
     touch "$directory/remote-observing"
     exec tail -n 0 -f "$directory/remote-output" ;;
   *"'attach-session'"*)
+    printf '\036mimux-ssh-ready\037'
     ATTACHED=REMOTE_ATTACHED
     {ATTACHED_PROGRAM} ;;
   *) exit 64 ;;

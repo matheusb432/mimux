@@ -1,6 +1,8 @@
 //! Infrastructure adapters for the application database, external processes,
 //! PTYs, and the local filesystem.
 
+pub mod agent_processes;
+pub mod apps;
 pub mod autostart;
 mod child_process_log;
 pub mod claude_usage;
@@ -19,6 +21,7 @@ pub mod tmux;
 pub mod web_push;
 pub mod zellij;
 
+pub mod agent_threads;
 pub mod app_db;
 pub mod profile_terminal_tabs;
 pub mod profiles;

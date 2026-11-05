@@ -37,8 +37,8 @@ fn profile_file_scope_query()
     QueryScopeLocal::new(get_profile_file_scope).with_options(
         QueryOptions::new()
             .with_gc_time(Duration::from_mins(30))
-            .with_stale_time(Duration::from_mins(30))
-            .with_refetch_interval(Duration::from_mins(30)),
+            // Catalog changes reload them, on a timer while their stream is down.
+            .with_stale_time(Duration::from_mins(30)),
     )
 }
 

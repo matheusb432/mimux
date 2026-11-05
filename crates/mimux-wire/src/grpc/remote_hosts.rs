@@ -1,7 +1,37 @@
-use mimux_models::{RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName};
+use mimux_models::{
+    RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions, RemoteHostTime,
+    SessionName,
+};
 
 use super::DecodeModelError;
 use crate::pb;
+
+impl From<RemoteHostConnection> for pb::RemoteHostConnection {
+    fn from(connection: RemoteHostConnection) -> Self {
+        Self {
+            last_seen_unix_millis: connection.last_seen().map(RemoteHostTime::unix_millis),
+            disconnected_since_unix_millis: connection
+                .disconnected_since()
+                .map(RemoteHostTime::unix_millis),
+        }
+    }
+}
+
+impl TryFrom<pb::RemoteHostConnection> for RemoteHostConnection {
+    type Error = DecodeModelError;
+
+    fn try_from(connection: pb::RemoteHostConnection) -> Result<Self, Self::Error> {
+        Self::try_new(
+            connection
+                .last_seen_unix_millis
+                .map(RemoteHostTime::from_unix_millis),
+            connection
+                .disconnected_since_unix_millis
+                .map(RemoteHostTime::from_unix_millis),
+        )
+        .map_err(|_| DecodeModelError::InvalidField("remote_hosts.connection"))
+    }
+}
 
 impl From<RemoteHostSessions> for pb::RemoteHostSessions {
     fn from(state: RemoteHostSessions) -> Self {
@@ -19,6 +49,7 @@ impl From<RemoteHostSessions> for pb::RemoteHostSessions {
         };
         Self {
             host: state.host.to_string(),
+            connection: Some(state.connection.into()),
             last_known_session_names,
             listing: match state.listing {
                 RemoteHostListing::Pending => None,
@@ -70,13 +101,67 @@ impl TryFrom<pb::RemoteHostSessions> for RemoteHostSessions {
                     })?,
             },
         };
-        Ok(Self { host, listing })
+        Ok(Self {
+            host,
+            listing,
+            connection: state
+                .connection
+                .map(RemoteHostConnection::try_from)
+                .transpose()?
+                .unwrap_or_default(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_history_round_trips_and_rejects_invalid_timestamps() {
+        for (last_seen, disconnected_since) in
+            [(None, None), (Some(-10), None), (Some(10), Some(20))]
+        {
+            let connection = RemoteHostConnection::try_new(
+                last_seen.map(RemoteHostTime::from_unix_millis),
+                disconnected_since.map(RemoteHostTime::from_unix_millis),
+            )
+            .unwrap();
+            let state = RemoteHostSessions {
+                host: RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                listing: RemoteHostListing::Unreachable {
+                    reason: "offline".to_owned(),
+                    last_known_sessions: Vec::new(),
+                },
+                connection,
+            };
+            assert_eq!(
+                RemoteHostSessions::try_from(pb::RemoteHostSessions::from(state.clone())),
+                Ok(state)
+            );
+        }
+        for (last_seen_unix_millis, disconnected_since_unix_millis) in
+            [(None, Some(1)), (Some(2), Some(1))]
+        {
+            assert_eq!(
+                RemoteHostSessions::try_from(pb::RemoteHostSessions {
+                    host: "notebook".to_owned(),
+                    connection: Some(pb::RemoteHostConnection {
+                        last_seen_unix_millis,
+                        disconnected_since_unix_millis
+                    }),
+                    ..pb::RemoteHostSessions::default()
+                }),
+                Err(DecodeModelError::InvalidField("remote_hosts.connection"))
+            );
+        }
+        let previous = RemoteHostSessions::try_from(pb::RemoteHostSessions {
+            host: "notebook".to_owned(),
+            ..pb::RemoteHostSessions::default()
+        })
+        .unwrap();
+        assert_eq!(previous.connection, RemoteHostConnection::default());
+    }
 
     #[test]
     fn remote_listings_preserve_unknown_availability_and_reject_invalid_identities() {
@@ -90,6 +175,7 @@ mod tests {
             },
         ] {
             let state = RemoteHostSessions {
+                connection: RemoteHostConnection::default(),
                 host: RemoteHost::try_new("notebook".to_owned()).unwrap(),
                 listing,
             };
@@ -100,6 +186,7 @@ mod tests {
         }
         assert_eq!(
             RemoteHostSessions::try_from(pb::RemoteHostSessions {
+                connection: None,
                 host: "-option".to_owned(),
                 listing: None,
                 last_known_session_names: Vec::new(),
@@ -108,6 +195,7 @@ mod tests {
         );
         assert_eq!(
             RemoteHostSessions::try_from(pb::RemoteHostSessions {
+                connection: None,
                 host: "notebook".to_owned(),
                 listing: Some(pb::remote_host_sessions::Listing::Running(
                     pb::RemoteSessionNames {
@@ -128,6 +216,7 @@ mod tests {
         ] {
             assert_eq!(
                 RemoteHostSessions::try_from(pb::RemoteHostSessions {
+                    connection: None,
                     host: "notebook".to_owned(),
                     listing,
                     last_known_session_names: vec!["alpha".to_owned()],

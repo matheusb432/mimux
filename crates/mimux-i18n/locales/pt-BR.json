@@ -554,13 +554,6 @@
     "create_session": "Criar",
     "limit_reached": "Feche um terminal antes de abrir outro (máximo de {{ maximum }})",
     "open_tabs": "Abas de terminal abertas",
-    "low_bandwidth": "Baixo consumo de rede",
-    "bandwidth_help": "Reduza o tráfego de rede dos terminais em todas as sessões deste dispositivo.",
-    "bandwidth_active": "Baixo consumo de rede ativo nas sessões conectadas deste dispositivo.",
-    "bandwidth_waiting": "Aguardando a confirmação das sessões de terminal.",
-    "bandwidth_unavailable": "Algumas sessões usam a conexão padrão porque o servidor não oferece suporte ao baixo consumo de rede.",
-    "bandwidth_next_session": "Novas sessões de terminal usarão baixo consumo de rede neste dispositivo.",
-    "bandwidth_persistence_failed": "A preferência de baixo consumo de rede está ativa, mas o Mimux não conseguiu salvá-la neste dispositivo.",
     "workspace_controls": "Controles do projeto",
     "open_tab": "Abrir aba do terminal {{ name }}, {{ status }}",
     "close_tab": "Fechar aba do terminal",
@@ -643,6 +636,11 @@
     "copy_unavailable": "Não é possível copiar para a área de transferência neste navegador",
     "access_denied": "O acesso à área de transferência foi negado"
   },
+  "terminal_paths": {
+    "open": "Abrir",
+    "open_path": "Abrir o caminho selecionado",
+    "folder_truncated": "Só as primeiras entradas desta pasta aparecem."
+  },
   "terminal_selection": {
     "select_first": "Selecione primeiro o texto do terminal",
     "copied": "Seleção do terminal copiada"
@@ -686,6 +684,7 @@
     "upload_confirm": "Enviar",
     "upload_and_paste_path": "Enviar e colar caminho",
     "uploading": "Enviando…",
+    "upload_reconnecting": "Conexão perdida. Retomando…",
     "upload_success": "Arquivo \"{{ file_name }}\" enviado",
     "upload_constraints_failed": "Não foi possível carregar os limites de envio. Tente novamente.",
     "upload_invalid_file_name": "Escolha um arquivo com um nome válido.",
@@ -718,6 +717,11 @@
     "download": "Baixar",
     "binary_preview_help": "Este arquivo não pode ser exibido aqui. Baixe para abrir em outro aplicativo ou copie o caminho.",
     "markdown_too_large": "Este arquivo Markdown é grande demais para renderizar. Mude para Código-fonte para lê-lo.",
+    "preview_partial_text": "Mostrando os primeiros {{ shown }} de {{ size }}.",
+    "load_full_file": "Carregar arquivo completo",
+    "preview_downscaled_image": "Reduzida para esta tela.",
+    "load_full_resolution": "Carregar resolução completa",
+    "load_file_for_download": "Carregar arquivo ({{ size }})",
     "preview_truncated": "A pré-visualização termina na linha {{ line }} de {{ total }}.",
     "no_uploads": "Nenhum upload ainda",
     "upload_complete": "Upload concluído",
@@ -877,7 +881,9 @@
         "too_large": "O envio ultrapassa o limite de {{ max_size }} bytes.",
         "busy": "O serviço de arquivos está ocupado. Tente novamente.",
         "unexpected": "Não foi possível enviar o arquivo. Tente novamente.",
-        "destination_changed": "A pasta de upload mudou. Selecione o arquivo novamente."
+        "destination_changed": "A pasta de upload mudou. Selecione o arquivo novamente.",
+        "session_not_found": "O envio expirou. Escolha o arquivo novamente.",
+        "sessions_exhausted": "Há envios demais em andamento. Tente novamente mais tarde."
       },
       "get_command_palette_menu_graph": {
         "unexpected": "Não foi possível carregar a paleta de comandos. Tente novamente.",
@@ -1106,7 +1112,7 @@
     "calibrated": "Teclado calibrado. Salve para manter este tamanho."
   },
   "workspace": {
-    "project": "Projeto",
+    "project_settings": "Configurações do projeto",
     "overview": "Visão geral do perfil",
     "projects": "Projetos",
     "profile_settings": "Gerenciar perfil",
@@ -1124,16 +1130,9 @@
     "project_added": "O projeto será adicionado ao perfil ativo."
   },
   "agents": {
-    "title": "Agentes",
-    "summary_loading": "Verificando agentes…",
-    "summary_unavailable": "Indisponível neste computador",
-    "summary_none": "Nenhum em execução",
-    "summary_needs_owner": "{{ count }} precisam de você",
+    "reconnecting": "Reconectando a {{ host }}…",
     "summary_working": "{{ count }} trabalhando",
     "summary_done": "{{ count }} concluídos",
-    "loading": "Carregando agentes…",
-    "unavailable": "Este computador não está informando agentes do Claude Code agora.",
-    "none": "Nenhum agente do Claude Code está em execução.",
     "state_permission": "Pede permissão",
     "state_question": "Faz uma pergunta",
     "state_input": "Precisa de resposta",
@@ -1150,8 +1149,7 @@
     "allow_once": "Permitir uma vez",
     "deny": "Negar",
     "retry_turn": "Repetir turno",
-    "open": "Abrir",
-    "open_session": "Abrir sessão",
+    "answer_in_session": "Responda na sessão",
     "unreachable": "{{ host }} está inacessível",
     "answer_refused": "O agente mudou de estado antes de sua resposta chegar.",
     "answer_gone": "Esse agente não está mais em execução.",
@@ -1180,7 +1178,62 @@
     "usage_out_of_date": "Uso desatualizado",
     "usage_resets_in": "reinicia em {{ elapsed }}"
   },
+  "details": {
+    "title": "Detalhes",
+    "summary_loading": "Verificando…",
+    "summary_unavailable": "Indisponível neste computador",
+    "summary_none": "Nada em execução",
+    "loading": "Carregando detalhes…",
+    "unavailable": "Este computador não está informando agentes nem apps agora.",
+    "none": "Nenhum agente está em execução, e nenhum app tem algo a mostrar.",
+    "other": "Outros",
+    "agents_one": "{{ count }} agente",
+    "agents_other": "{{ count }} agentes",
+    "items_one": "{{ count }} item",
+    "items_other": "{{ count }} itens",
+    "noun_count": "{{ count }} {{ noun }}",
+    "subjects_pair": "{{ first }} e {{ second }}",
+    "need_you_one": "{{ subjects }} precisa de você",
+    "need_you_other": "{{ subjects }} precisam de você",
+    "waiting": "{{ subject }} esperando",
+    "agent_permission": "{{ session }} pede permissão",
+    "agent_question": "{{ session }} faz uma pergunta",
+    "agent_input": "{{ session }} precisa de resposta",
+    "agent_failed": "O turno de {{ session }} falhou",
+    "apps": "Apps",
+    "open_app": "Abrir {{ name }}",
+    "open_app_needs_you_one": "Abrir {{ name }}, {{ count }} precisa de você",
+    "open_app_needs_you_other": "Abrir {{ name }}, {{ count }} precisam de você"
+  },
+  "apps": {
+    "opening": "Abrindo {{ name }}…",
+    "starting": "Iniciando {{ name }}…",
+    "reopening": "Abrindo {{ name }} de novo…",
+    "reopening_detail": "A página expirou enquanto estava oculta.",
+    "start_failed": "{{ name }} não iniciou",
+    "start_failed_detail": "O comando de início falhou ou demorou demais; o log do serviço do Mimux tem a saída dele.",
+    "stopped": "{{ name }} não está em execução",
+    "stopped_detail": "O Mimux não tem um comando de início para ele, ou o iniciou há menos de um minuto.",
+    "unreachable": "O Mimux não consegue acessar {{ name }}",
+    "unreachable_detail": "O socket recusou o Mimux, talvez por permissões ou por pertencer ao programa de outro usuário.",
+    "not_configured": "Este computador não tem um app chamado {{ name }}",
+    "not_configured_detail": "A configuração pode ter mudado desde que este link foi criado.",
+    "project_unavailable": "Este projeto está pausado ou não existe mais.",
+    "project_path_unusable": "A pasta deste projeto não pode delimitar um app.",
+    "request_failed": "O Mimux não conseguiu abrir {{ name }}",
+    "mount_unexpected": "O log do Mimux tem os detalhes."
+  },
   "connections": {
+    "remote_hosts": "Hosts SSH remotos",
+    "remote_hosts_hint": "Hosts configurados neste computador. Hosts offline voltam automaticamente quando disponíveis.",
+    "host_available": "Disponível",
+    "host_checking": "Verificando disponibilidade",
+    "host_offline": "Offline",
+    "host_never_seen": "Nenhuma conexão bem-sucedida ainda",
+    "host_last_seen": "Visto por último: {{ time }}",
+    "host_retry": "Tentar novamente",
+    "host_agents_unavailable": "Agentes indisponíveis",
+    "host_diagnostics": "Diagnóstico",
     "title": "Conexões",
     "connect_phone": "Conectar celular",
     "settings_hint": "Pareie por Wi-Fi ou HTTPS via Tailscale",
@@ -1321,7 +1374,7 @@
     "tabs_title": "Abas de projeto",
     "tabs_body": "Cada projeto aberto tem uma aba. Deslize o terminal para os lados ou toque em outra aba para trocar de projeto, toque na aba ativa para alternar entre as sessões e toque em Início para voltar.",
     "drawer_title": "Gaveta do projeto",
-    "drawer_body": "Toque ou puxe esta alça para baixo para alternar entre Terminal, Arquivos e Projeto, ou entre até três sessões deste projeto.",
+    "drawer_body": "Toque ou puxe esta alça para baixo para alternar entre Terminal e Arquivos, ou entre até três sessões deste projeto.",
     "terminal_title": "Terminal",
     "terminal_body": "Toque para digitar e arraste para cima ou para baixo para rolar. Toque e segure, depois arraste, para selecionar texto e copiá-lo.",
     "keybar_title": "Barra de teclas",
@@ -1329,7 +1382,7 @@
     "palette_title": "Paleta de comandos",
     "palette_body": "O botão da paleta de comandos abre um menu radial com ações e comandos salvos. Ele é um controle flutuante, como o D-pad e o joystick de rolagem que você pode adicionar a um layout.",
     "customize_title": "Personalize",
-    "customize_body": "Abra a gaveta e escolha Projeto para definir o layout de terminal deste projeto e editar a barra de teclas, o menu da paleta de comandos e os controles flutuantes."
+    "customize_body": "Toque na engrenagem para abrir as configurações deste projeto e definir seu layout de terminal, depois edite a barra de teclas, o menu da paleta de comandos e os controles flutuantes."
   },
   "files_tour": {
     "path_title": "Onde você está",
@@ -1385,13 +1438,17 @@
     "claim_title": "Levar para um projeto",
     "claim_body": "Um projeto assume a sessão com o nome definido em seu nome de sessão do multiplexador. Dê a um projeto o nome desta sessão, e ela passa a abrir nesse projeto."
   },
-  "agents_tour": {
+  "details_tour": {
+    "projects_title": "Projetos, o mais urgente primeiro",
+    "projects_body": "Cada projeto reúne seus agentes e os itens dos seus apps, como rodadas esperando suas escolhas. O projeto que mais precisa de você abre primeiro; toque em outro para abri-lo no lugar. Outros reúne o que não pertence a nenhum projeto.",
     "needs_owner_title": "Agentes que precisam de você",
-    "needs_owner_body": "Agentes do Claude Code esperando uma permissão ou pergunta, ou cujo turno falhou, aparecem primeiro, do que espera há mais tempo. Depois vêm os que trabalham e os concluídos.",
+    "needs_owner_body": "Agentes esperando uma permissão ou pergunta, ou cujo turno falhou, aparecem primeiro no projeto, do que espera há mais tempo. Depois vêm os que trabalham e os concluídos.",
     "answer_title": "Responda sem o terminal",
-    "answer_body": "Toque em um agente que precisa de você para ver o pedido. Permitir uma vez, Negar, uma opção de escolha única e Repetir turno respondem; o resto abre a sessão.",
-    "open_title": "Abra a sessão",
-    "open_body": "Toque em um agente trabalhando ou concluído para abrir a sessão. Toque em uma tarefa vinculada para ler o status e a descrição."
+    "answer_body": "Um agente que precisa de você mostra o pedido ali mesmo. Permitir uma vez, Negar, uma opção de escolha única e Repetir turno respondem; toque em qualquer outro ponto da linha para abrir a sessão.",
+    "open_title": "Abra onde está",
+    "open_body": "Toque na linha de qualquer agente para abrir a sessão, e em um item de app para abri-lo na aba desse app no projeto. Itens fora dos seus projetos abrem na tela do próprio app.",
+    "apps_title": "A lista completa de cada app",
+    "apps_body": "A marca de um app aqui abre tudo o que ele lista em uma tela própria; a contagem amarela diz quantos itens dele precisam de você."
   },
   "manage_profile_tour": {
     "layout_title": "Layout do terminal",

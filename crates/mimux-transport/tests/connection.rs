@@ -4,8 +4,10 @@ use mimux_transport::{
     Millis,
     client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
     limits::{
-        BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_MS, ReconnectAttempt,
+        BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_UNMEASURED_MS,
+        ReconnectAttempt,
     },
+    pause::StreamDemand,
 };
 
 const RECONNECT_ATTEMPTS: [ReconnectAttempt; 5] = [
@@ -298,8 +300,13 @@ fn acknowledged_foreground_probe_keeps_the_stream_after_short_or_long_background
     for resumed_at in [2, 60_000] {
         let mut client = connected_with_resume_probe();
         let nonce = resume_probe(&mut client, resumed_at);
-        client.handle_input(ConnInput::ResumeProbeAcknowledged(nonce));
-        client.handle_input(ConnInput::Timeout(resumed_at + RESUME_PROBE_TIMEOUT_MS));
+        client.handle_input(ConnInput::ResumeProbeAcknowledged {
+            nonce,
+            now: resumed_at + 1,
+        });
+        client.handle_input(ConnInput::Timeout(
+            resumed_at + RESUME_PROBE_TIMEOUT_UNMEASURED_MS,
+        ));
         let effects = drain_client(&mut client);
         assert_eq!(client.state(), ConnState::Connected);
         assert!(!effects.contains(&ConnEffect::OpenSocket));
@@ -318,7 +325,9 @@ fn foreground_replacement_deadline_includes_the_probe_wait() {
     let mut client = connected_with_resume_probe();
     let resumed_at = 60_000;
     let _ = resume_probe(&mut client, resumed_at);
-    client.handle_input(ConnInput::Timeout(resumed_at + RESUME_PROBE_TIMEOUT_MS));
+    client.handle_input(ConnInput::Timeout(
+        resumed_at + RESUME_PROBE_TIMEOUT_UNMEASURED_MS,
+    ));
     assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
     assert_eq!(active_deadline(&client.poll_effect()), resumed_at + 2_000);
 
@@ -374,22 +383,32 @@ fn foreground_restarts_an_exhausted_transient_cycle() {
 fn queued_frames_old_acknowledgements_and_duplicate_resume_do_not_extend_the_probe() {
     let mut client = connected_with_resume_probe();
     let old_nonce = resume_probe(&mut client, 10);
-    client.handle_input(ConnInput::ResumeProbeAcknowledged(old_nonce));
+    client.handle_input(ConnInput::ResumeProbeAcknowledged {
+        nonce: old_nonce,
+        now: 110,
+    });
     let nonce = resume_probe(&mut client, 100);
     assert_ne!(nonce, old_nonce);
-    client.handle_input(ConnInput::ResumeProbeAcknowledged(old_nonce));
+    client.handle_input(ConnInput::ResumeProbeAcknowledged {
+        nonce: old_nonce,
+        now: 150,
+    });
     client.handle_input(ConnInput::VisibilityResumed(200));
     assert!(
         !drain_client(&mut client)
             .iter()
             .any(|effect| matches!(effect, ConnEffect::SendResumeProbe(_)))
     );
-    let deadline = 100 + RESUME_PROBE_TIMEOUT_MS;
+    // The first probe's 100 ms round trip sets this one's deadline.
+    let deadline = 100 + 300;
     assert_eq!(active_deadline(&client.poll_effect()), deadline);
     client.handle_input(ConnInput::Timeout(deadline));
     assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
     assert_eq!(client.state(), ConnState::Connecting);
-    client.handle_input(ConnInput::ResumeProbeAcknowledged(nonce));
+    client.handle_input(ConnInput::ResumeProbeAcknowledged {
+        nonce,
+        now: deadline + 1,
+    });
     assert_eq!(client.state(), ConnState::Connecting);
     assert!(!drain_client(&mut client).contains(&ConnEffect::ResumeVerified));
 }
@@ -409,7 +428,7 @@ fn ending_the_terminal_during_a_probe_does_not_reopen_it() {
     let _ = resume_probe(&mut client, 10);
     client.handle_input(ConnInput::AutomaticReconnectChanged(false));
     client.handle_input(ConnInput::SocketClosed(11));
-    client.handle_input(ConnInput::Timeout(10 + RESUME_PROBE_TIMEOUT_MS));
+    client.handle_input(ConnInput::Timeout(10 + RESUME_PROBE_TIMEOUT_UNMEASURED_MS));
     assert!(!drain_client(&mut client).contains(&ConnEffect::OpenSocket));
     assert_eq!(client.state(), ConnState::Failed);
 }
@@ -460,4 +479,100 @@ fn visibility_resume_reconciles_renderer_without_replacing_a_nonresumable_connec
 
     assert_eq!(client.state(), ConnState::Connected);
     assert_eq!(effects, [ConnEffect::ReconcileRendererAfterResume]);
+}
+
+#[test]
+fn a_slow_probe_round_trip_extends_the_next_probe_deadline() {
+    let mut client = connected_with_resume_probe();
+    let nonce = resume_probe(&mut client, 1_000);
+    client.handle_input(ConnInput::ResumeProbeAcknowledged { nonce, now: 1_300 });
+    let _ = drain_client(&mut client);
+
+    let _ = resume_probe(&mut client, 10_000);
+
+    assert_eq!(active_deadline(&client.poll_effect()), 10_000 + 900);
+}
+
+#[test]
+fn a_session_out_of_view_waits_to_reconnect_until_it_is_shown() {
+    let mut client = connected_with_resume_probe();
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Retained, 5));
+    assert_eq!(drain_client(&mut client), []);
+
+    client.handle_input(ConnInput::SocketClosed(10));
+    let effects = drain_client(&mut client);
+    assert_eq!(effects, [ConnEffect::StateChanged(ConnState::Paused)]);
+    assert_eq!(
+        client.poll_effect(),
+        ConnEffect::Deadline(ConnectionDeadline::Inactive)
+    );
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Shown, 60_000));
+    let effects = drain_client(&mut client);
+    assert!(effects.contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
+}
+
+#[test]
+fn hiding_a_reconnecting_session_stops_its_retries() {
+    let mut client = connected_with_resume_probe();
+    client.handle_input(ConnInput::SocketClosed(10));
+    let _ = drain_client(&mut client);
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Retained, 11));
+    assert_eq!(
+        drain_client(&mut client),
+        [ConnEffect::StateChanged(ConnState::Paused)]
+    );
+    assert_eq!(
+        client.poll_effect(),
+        ConnEffect::Deadline(ConnectionDeadline::Inactive)
+    );
+}
+
+#[test]
+fn a_released_session_detaches_and_reattaches_fresh_when_shown() {
+    let mut client = connected_with_resume_probe();
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Released, 30_000));
+    let effects = drain_client(&mut client);
+    assert_eq!(
+        effects,
+        [
+            ConnEffect::CloseSocket,
+            ConnEffect::StateChanged(ConnState::Paused)
+        ]
+    );
+
+    client.handle_input(ConnInput::Timeout(u64::MAX));
+    assert_eq!(drain_client(&mut client), []);
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Shown, 40_000));
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(
+        active_deadline(&client.poll_effect()),
+        40_000 + CONNECTION_READY_TIMEOUT_MS
+    );
+}
+
+#[test]
+fn releasing_keeps_streams_that_cannot_reconnect() {
+    let mut client = connected_with_resume_probe();
+    client.handle_input(ConnInput::AutomaticReconnectChanged(false));
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Released, 30_000));
+
+    assert_eq!(drain_client(&mut client), []);
+    assert_eq!(client.state(), ConnState::Connected);
+}
+
+#[test]
+fn foreground_return_reopens_a_paused_session() {
+    let mut client = connected_with_resume_probe();
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Released, 20_000));
+    let _ = drain_client(&mut client);
+
+    client.handle_input(ConnInput::VisibilityResumed(60_000));
+
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
 }

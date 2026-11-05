@@ -15,7 +15,7 @@ use crate::shared::{
 
 /// Shows a linked task's status and description from the server's pwf.
 #[component]
-pub(super) fn AgentTaskDialog(
+pub(crate) fn AgentTaskDialog(
     task: RwSignal<Option<AgentTaskId>>,
     open: RwSignal<bool>,
 ) -> impl IntoView {

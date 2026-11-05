@@ -27,22 +27,18 @@ pub async fn execute(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::atomic::Ordering,
-        time::{Duration, Instant},
-    };
+    use std::sync::atomic::Ordering;
 
     use mimux_models::ghostty::{Appearance, FontSize, PreviewOwner};
 
     use crate::ghostty::{
-        expire_desktop_preview,
-        preview_desktop_appearance::{self, PreviewDesktopAppearance, PreviewLease},
+        preview_desktop_appearance::{self, PreviewDesktopAppearance},
         revert_desktop_appearance,
         test_support::fixture,
     };
 
     #[tokio::test]
-    async fn a_held_preview_outlasts_expiry_until_its_owner_reverts_it() -> anyhow::Result<()> {
+    async fn only_the_previews_owner_reverts_it() -> anyhow::Result<()> {
         let mut fixture = fixture().await?;
         let owner = PreviewOwner::try_new(7)?;
         let appearance = Appearance {
@@ -53,15 +49,7 @@ mod tests {
             PreviewDesktopAppearance {
                 appearance: appearance.clone(),
                 owner: PreviewOwner::try_new(7)?,
-                lease: PreviewLease::Held,
             },
-            &mut fixture.desktop,
-            &fixture.renderer,
-            &fixture.settings,
-        )
-        .await?;
-        expire_desktop_preview::execute(
-            Instant::now() + Duration::from_secs(3600),
             &mut fixture.desktop,
             &fixture.renderer,
             &fixture.settings,

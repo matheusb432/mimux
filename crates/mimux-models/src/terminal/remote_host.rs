@@ -17,7 +17,7 @@ const REMOTE_HOST_BYTES_MAX: usize = 253;
 /// It holds only ASCII letters, digits, `.`, `_`, `-`, and `@`, and never starts with `-`, so
 /// `ssh` cannot read it as an option and it cannot contain the `:` that separates it from a
 /// session in labels and keys.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RemoteHost(String);
 
 impl RemoteHost {
@@ -152,11 +152,107 @@ impl RemoteHostListing {
     }
 }
 
+/// An observation timestamp on the observing server's clock, in Unix milliseconds.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct RemoteHostTime(i64);
+
+impl RemoteHostTime {
+    #[must_use]
+    pub const fn from_unix_millis(value: i64) -> Self {
+        Self(value)
+    }
+
+    #[must_use]
+    pub const fn unix_millis(self) -> i64 {
+        self.0
+    }
+}
+
+/// Successful contact and the first failure of the current outage, independently of capability.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RemoteHostConnection {
+    last_seen: Option<RemoteHostTime>,
+    disconnected_since: Option<RemoteHostTime>,
+}
+
+impl RemoteHostConnection {
+    pub fn try_new(
+        last_seen: Option<RemoteHostTime>,
+        disconnected_since: Option<RemoteHostTime>,
+    ) -> Result<Self, RemoteHostConnectionError> {
+        if let Some(disconnected_since) = disconnected_since {
+            let last_seen = last_seen.ok_or(RemoteHostConnectionError::NeverSeen)?;
+            if disconnected_since < last_seen {
+                return Err(RemoteHostConnectionError::DisconnectedBeforeLastSeen);
+            }
+        }
+        Ok(Self {
+            last_seen,
+            disconnected_since,
+        })
+    }
+
+    #[must_use]
+    pub const fn last_seen(self) -> Option<RemoteHostTime> {
+        self.last_seen
+    }
+
+    #[must_use]
+    pub const fn disconnected_since(self) -> Option<RemoteHostTime> {
+        self.disconnected_since
+    }
+
+    pub fn observe_success(&mut self, now: RemoteHostTime) {
+        self.last_seen = Some(self.observation_time(now));
+        self.disconnected_since = None;
+    }
+
+    pub fn observe_failure(&mut self, now: RemoteHostTime) {
+        if self.last_seen.is_some() && self.disconnected_since.is_none() {
+            self.disconnected_since = Some(self.observation_time(now));
+        }
+    }
+
+    /// Whether clients learn something from this connection that `previous` did not tell them:
+    /// the first contact, or an outage starting or ending. A later `last_seen` alone tells them
+    /// nothing, since they show it only for hosts that are not answering, whose `last_seen` stays.
+    #[must_use]
+    pub fn differs_visibly_from(self, previous: Self) -> bool {
+        self.disconnected_since != previous.disconnected_since
+            || self.last_seen.is_some() != previous.last_seen.is_some()
+    }
+
+    /// Keeps a previously reachable host visible briefly; retries do not extend this period.
+    #[must_use]
+    pub fn disconnected_recently(self, now: RemoteHostTime) -> bool {
+        const DISCONNECTED_VISIBLE_MILLIS: i64 = 8_000;
+        self.disconnected_since.is_some_and(|disconnected| {
+            now.0.saturating_sub(disconnected.0).max(0) < DISCONNECTED_VISIBLE_MILLIS
+        })
+    }
+
+    fn observation_time(self, now: RemoteHostTime) -> RemoteHostTime {
+        self.last_seen
+            .into_iter()
+            .chain(self.disconnected_since)
+            .fold(now, RemoteHostTime::max)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
+pub enum RemoteHostConnectionError {
+    #[error("a remote host cannot disconnect before successful contact")]
+    NeverSeen,
+    #[error("a remote host cannot disconnect before its last successful contact")]
+    DisconnectedBeforeLastSeen,
+}
+
 /// A configured host with its latest listing.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoteHostSessions {
     pub host: RemoteHost,
     pub listing: RemoteHostListing,
+    pub connection: RemoteHostConnection,
 }
 
 /// Labels a remote session with its host, as `host: name`.
@@ -172,6 +268,88 @@ impl Display for HostSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn time(millis: i64) -> RemoteHostTime {
+        RemoteHostTime::from_unix_millis(millis)
+    }
+
+    #[test]
+    fn initial_failures_have_no_disconnect_history() {
+        let mut connection = RemoteHostConnection::default();
+        connection.observe_failure(time(1_000));
+        connection.observe_failure(time(2_000));
+        assert_eq!(connection.last_seen(), None);
+        assert_eq!(connection.disconnected_since(), None);
+        assert!(!connection.disconnected_recently(time(2_000)));
+    }
+
+    #[test]
+    fn retries_do_not_extend_an_outage_and_recovery_starts_a_new_one() {
+        let mut connection = RemoteHostConnection::default();
+        connection.observe_success(time(1_000));
+        connection.observe_failure(time(2_000));
+        connection.observe_failure(time(9_000));
+        assert_eq!(connection.last_seen(), Some(time(1_000)));
+        assert_eq!(connection.disconnected_since(), Some(time(2_000)));
+        assert!(connection.disconnected_recently(time(9_999)));
+        assert!(!connection.disconnected_recently(time(10_000)));
+
+        connection.observe_success(time(11_000));
+        assert_eq!(connection.last_seen(), Some(time(11_000)));
+        assert_eq!(connection.disconnected_since(), None);
+        assert!(!connection.disconnected_recently(time(11_000)));
+        connection.observe_failure(time(12_000));
+        assert_eq!(connection.disconnected_since(), Some(time(12_000)));
+        assert!(connection.disconnected_recently(time(12_000)));
+    }
+
+    #[test]
+    fn only_first_contact_and_outages_change_what_clients_show() {
+        let never_seen = RemoteHostConnection::default();
+        let mut connection = never_seen;
+        connection.observe_success(time(1_000));
+        assert!(connection.differs_visibly_from(never_seen));
+        let seen = connection;
+        connection.observe_success(time(16_000));
+        assert!(!connection.differs_visibly_from(seen));
+        let still_seen = connection;
+        connection.observe_failure(time(31_000));
+        assert!(connection.differs_visibly_from(still_seen));
+        let failing = connection;
+        connection.observe_failure(time(61_000));
+        assert!(!connection.differs_visibly_from(failing));
+        connection.observe_success(time(91_000));
+        assert!(connection.differs_visibly_from(failing));
+    }
+
+    #[test]
+    fn backward_clocks_preserve_order_and_extreme_timestamps_do_not_overflow() {
+        let mut connection = RemoteHostConnection::default();
+        connection.observe_success(time(1_000));
+        connection.observe_failure(time(500));
+        assert_eq!(connection.disconnected_since(), Some(time(1_000)));
+        assert!(connection.disconnected_recently(time(0)));
+        connection.observe_success(time(250));
+        assert_eq!(connection.last_seen(), Some(time(1_000)));
+        assert_eq!(connection.disconnected_since(), None);
+
+        let connection =
+            RemoteHostConnection::try_new(Some(time(i64::MIN)), Some(time(i64::MIN))).unwrap();
+        assert!(!connection.disconnected_recently(time(i64::MAX)));
+    }
+
+    #[test]
+    fn connection_construction_rejects_impossible_outages() {
+        assert_eq!(
+            RemoteHostConnection::try_new(None, Some(time(10))),
+            Err(RemoteHostConnectionError::NeverSeen)
+        );
+        assert_eq!(
+            RemoteHostConnection::try_new(Some(time(10)), Some(time(9))),
+            Err(RemoteHostConnectionError::DisconnectedBeforeLastSeen)
+        );
+        assert!(RemoteHostConnection::try_new(Some(time(10)), Some(time(10))).is_ok());
+    }
 
     #[test]
     fn hosts_accept_ssh_aliases_and_reject_option_like_or_separator_text() {

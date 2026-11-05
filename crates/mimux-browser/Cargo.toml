@@ -20,7 +20,6 @@ qrcode = { workspace = true }
 anyhow = { workspace = true }
 bytes = { workspace = true }
 holt-book = { version = "0.2.1", optional = true }
-leptos-forms-rs = { version = "1.3.0", default-features = false, features = ["csr"] }
 mimux-models = { workspace = true }
 mimux-client = { workspace = true, features = ["grpc-web"] }
 mimux-i18n = { workspace = true }
@@ -65,11 +64,11 @@ pulldown-cmark = { workspace = true, features = ["html"] }
 workspace = true
 features = [
   "Blob", "BlobPropertyBag", "File", "FileList", "HtmlImageElement", "HtmlInputElement", "Url",
-  "HtmlAudioElement", "HtmlMediaElement",
+  "HtmlAudioElement", "HtmlMediaElement", "HtmlIFrameElement", "MessageEvent",
   "Window", "Location", "History", "Document", "HtmlElement", "CssStyleDeclaration",
   "UrlSearchParams", "Element", "NodeList", "DomRect", "Performance",
   "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent",
-  "FontFaceSet", "HtmlDialogElement",
+  "FontFaceSet", "HtmlDialogElement", "Selection",
   "Navigator", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
   "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "Touch", "TouchEvent", "TouchList", "HtmlTextAreaElement",
   "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "WheelEvent",

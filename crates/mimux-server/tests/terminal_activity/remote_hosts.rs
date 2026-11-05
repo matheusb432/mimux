@@ -7,7 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::SinkExt as _;
 use mimux_models::terminal_activity::{
     TerminalActivitySnapshot, TerminalAttentionVersion, TerminalTitle,
 };
@@ -22,14 +21,19 @@ use super::{
     observed, snapshot, subscribe, support, titled, wait_for_scans,
 };
 
-/// Answers as `notebook` does: its listing and pane scans read `remote-panes`, and an observer
-/// of a session follows `remote-output-<session>`. `remote-scan-hangs` stalls scans, and
-/// `remote-observer-fails` fails observers as a host that stopped answering does.
+/// Answers as `notebook` does: its pane scans, which also list its sessions, read `remote-panes`,
+/// a separate session listing is counted in `remote-listings`, and an observer of a session
+/// follows `remote-output-<session>`. `remote-scan-hangs` stalls scans, and
+/// `remote-observer-fails` fails observers as a host that stopped answering does. Its Mimux
+/// streams activity only while `remote-watch-frames` exists, replaying that file's frames and
+/// recording its input in `remote-watch-input`; otherwise its server is not running.
 const REMOTE_SSH: &str = r#"
 root=$(dirname "$0")
 for argument in "$@"; do remote="$argument"; done
 case "$remote" in
-  *"'list-sessions'"*) cut -f 2 "$root/remote-panes" | sort -u ;;
+  *"'list-sessions'"*)
+    printf 'listing\n' >> "$root/remote-listings"
+    cut -f 2 "$root/remote-panes" | sort -u ;;
   *"'list-panes'"*)
     printf 'scan\n' >> "$root/remote-scans"
     [ -f "$root/remote-scan-hangs" ] && exec sleep 30
@@ -46,6 +50,17 @@ case "$remote" in
     read -r command
     printf 'mimux-output-observer-ready\n%%end 1 1 0\n'
     exec tail -n 0 -f "$root/remote-output-$name" ;;
+  *"'mimux' 'terminal' 'activity' 'watch'"*)
+    printf 'watch\n' >> "$root/remote-watches"
+    if [ ! -f "$root/remote-watch-frames" ]; then
+      printf 'mimux: the server is not running\n' >&2
+      exit 5
+    fi
+    printf '%s\n' "$$" > "$root/remote-watch-pid"
+    # A background command reads /dev/null unless given another descriptor of the input.
+    exec 3<&0
+    cat <&3 >> "$root/remote-watch-input" &
+    exec tail -c +1 -f "$root/remote-watch-frames" ;;
   *) printf 'unexpected ssh command: %s\n' "$remote" >&2; exit 64 ;;
 esac
 "#;
@@ -87,7 +102,11 @@ fn line_count(path: PathBuf) -> usize {
 fn spawn_server(port: u16, root: &Path, executable_directory: &Path) -> Child {
     support::migrate_data_home(&root.join("xdg-data"));
     let config = root.join("config.toml");
-    std::fs::write(&config, "[remote]\nhosts = [\"notebook\"]\n").unwrap();
+    std::fs::write(
+        &config,
+        "[remote]\nname = \"test-host\"\nhosts = [\"notebook\"]\n",
+    )
+    .unwrap();
     support::server_command(root, &[executable_directory])
         .args([
             "--port",
@@ -104,7 +123,11 @@ fn spawn_server(port: u16, root: &Path, executable_directory: &Path) -> Child {
 }
 
 async fn wait_for_lines(path: PathBuf, count: usize, what: &str) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    wait_for_lines_within(path, count, what, Duration::from_secs(8)).await;
+}
+
+async fn wait_for_lines_within(path: PathBuf, count: usize, what: &str, limit: Duration) {
+    let deadline = tokio::time::Instant::now() + limit;
     while line_count(path.clone()) < count {
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -184,9 +207,6 @@ async fn a_remote_tabs_title_and_attention_reach_the_stream_apart_from_its_names
     let current = until_snapshot(&mut socket, Duration::from_secs(2), |_| true).await;
     assert_eq!(attention(&current, "work"), Some(local));
 
-    let scans = fixture.path().join("remote-scans");
-    let scanned = line_count(scans.clone());
-    wait_for_lines(scans, scanned + 1, "remote scans").await;
     write_remote_panes(fixture.path(), "%5\twork\t1\tclaude\t\u{2736} Fix bug\n");
     emit_remote_output(
         fixture.path(),
@@ -194,7 +214,8 @@ async fn a_remote_tabs_title_and_attention_reach_the_stream_apart_from_its_names
         "%output %5 \\033]2;\u{2736} Fix bug\\007",
     );
     let title = TerminalTitle::from_text("\u{2736} Fix bug");
-    // Well within the five seconds until the host's next periodic scan.
+    // The host's first scan ran when the tab subscribed, well within the fifteen seconds until its
+    // next periodic scan.
     let retitled = until_snapshot(&mut socket, Duration::from_secs(3), |snapshot| {
         titled(snapshot, "notebook:work") == title
     })
@@ -204,6 +225,149 @@ async fn a_remote_tabs_title_and_attention_reach_the_stream_apart_from_its_names
         Some(rang),
         "titles leave attention alone"
     );
+}
+
+/// Appends a frame of the host's activity stream as its `mimux terminal activity watch` relays
+/// it.
+fn relay_remote_activity(directory: &Path, sessions: &[(&str, u64, &str)]) {
+    use std::io::Write as _;
+    let activities = sessions.iter().map(|(name, revision, title)| {
+        (
+            super::activity_session(name),
+            mimux_models::terminal_activity::TerminalSessionActivity {
+                attention: Some(TerminalAttentionVersion::new(41, *revision)),
+                title: TerminalTitle::from_text(title),
+            },
+        )
+    });
+    let frame = terminal_activity::encode(&TerminalActivitySnapshot::Known(
+        mimux_models::terminal_activity::TerminalSessionActivities::try_new(activities).unwrap(),
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(directory.join("remote-watch-frames"))
+        .unwrap();
+    file.write_all(&u32::try_from(frame.len()).unwrap().to_be_bytes())
+        .unwrap();
+    file.write_all(&frame).unwrap();
+}
+
+/// The subscriptions the host's Mimux read, in order.
+fn remote_watch_subscriptions(directory: &Path) -> Vec<terminal_activity::DecodedClientFrame> {
+    let input = std::fs::read(directory.join("remote-watch-input")).unwrap_or_default();
+    let mut input = input.as_slice();
+    let mut frames = Vec::new();
+    while let Some((length, rest)) = input.split_first_chunk::<4>() {
+        let length = u32::from_be_bytes(*length) as usize;
+        if rest.len() < length {
+            break;
+        }
+        let (frame, rest) = rest.split_at(length);
+        frames.push(terminal_activity::decode_client_frame(frame).unwrap());
+        input = rest;
+    }
+    frames
+}
+
+#[tokio::test]
+async fn a_hosts_own_activity_stream_replaces_its_tmux_observers_while_it_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = remote_fixture();
+    std::fs::write(fixture.path().join("remote-watch-frames"), b"").unwrap();
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+    let mut socket = connect(server.port()).await;
+    super::subscribe_viewing(
+        &mut socket,
+        &["work", "notebook:work"],
+        Some("notebook:work"),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while remote_watch_subscriptions(fixture.path()).is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let subscription = remote_watch_subscriptions(fixture.path()).remove(0);
+    assert!(subscription.subscribed_sessions_only);
+    assert_eq!(
+        subscription.frame,
+        TerminalActivityClientFrame::Subscribe(
+            mimux_models::terminal_activity::TerminalActivitySubscriptions::try_new(
+                vec![super::activity_session("work")],
+                Some(super::activity_session("work")),
+            )
+            .unwrap()
+        ),
+        "the host hears its own name for the session and that this machine shows it"
+    );
+
+    relay_remote_activity(fixture.path(), &[("work", 3, "peer: notes.md")]);
+    let streamed = until_snapshot(&mut socket, Duration::from_secs(4), |snapshot| {
+        attention(snapshot, "notebook:work").is_some()
+            && titled(snapshot, "notebook:work") == TerminalTitle::from_text("peer: notes.md")
+    })
+    .await;
+    let first = attention(&streamed, "notebook:work").unwrap();
+    assert_eq!(
+        first.revision(),
+        0,
+        "the host's first version is a baseline"
+    );
+    relay_remote_activity(fixture.path(), &[("work", 4, "peer: notes.md")]);
+    advanced_within(&mut socket, "notebook:work", first, Duration::from_secs(4)).await;
+    assert_eq!(
+        line_count(fixture.path().join("remote-observers")),
+        0,
+        "no tmux observer runs beside the stream"
+    );
+
+    std::fs::remove_file(fixture.path().join("remote-watch-frames")).unwrap();
+    let pid = std::fs::read_to_string(fixture.path().join("remote-watch-pid")).unwrap();
+    std::process::Command::new("kill")
+        .arg(pid.trim())
+        .status()
+        .unwrap();
+    wait_for_lines(
+        fixture.path().join("remote-observers"),
+        1,
+        "observers after the host's Mimux stopped",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn one_scan_serves_a_hosts_listing_and_its_sessions_activity() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = remote_fixture();
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
+    let mut hosts = support::open_stream(
+        server.port(),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {}),
+    )
+    .await;
+    let mut socket = connect(server.port()).await;
+    subscribe(&mut socket, &["notebook:work"]).await;
+    until_snapshot(&mut socket, Duration::from_secs(6), |snapshot| {
+        titled(snapshot, "notebook:work") == TerminalTitle::from_text("notes.md")
+    })
+    .await;
+    let running = |response: &pb::WatchRemoteHostsResponse| {
+        matches!(
+            response.remote_hosts[0].listing,
+            Some(pb::remote_host_sessions::Listing::Running(_))
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !running(&hosts.message().await.unwrap().unwrap()) {}
+    })
+    .await
+    .unwrap();
+    assert_eq!(line_count(fixture.path().join("remote-scans")), 1);
+    assert_eq!(line_count(fixture.path().join("remote-listings")), 0);
 }
 
 #[tokio::test]
@@ -256,18 +420,19 @@ async fn a_failing_host_backs_off_without_delaying_this_machines_activity() {
     wait_for_lines(observers.clone(), 1, "remote observer attempts").await;
     let first_attempt = Instant::now();
 
-    std::fs::write(fixture.path().join("remote-scan-hangs"), "").unwrap();
-    let scans = fixture.path().join("remote-scans");
-    let scanned = line_count(scans.clone());
-    wait_for_lines(scans, scanned + 1, "remote scans").await;
-    emit_output(fixture.path(), "work", "%output %1 ring\\007");
-    advanced_within(&mut socket, "work", local, Duration::from_secs(2)).await;
-
     // Retries wait two, then four, then eight seconds; without backing off, a failing observer
     // would retry every two seconds.
     tokio::time::sleep(Duration::from_secs(10).saturating_sub(first_attempt.elapsed())).await;
     let attempts = line_count(observers);
     assert!((2..=3).contains(&attempts), "{attempts} observer attempts");
+
+    std::fs::write(fixture.path().join("remote-scan-hangs"), "").unwrap();
+    let scans = fixture.path().join("remote-scans");
+    let scanned = line_count(scans.clone());
+    // The host's next periodic scan, at most fifteen seconds after its last.
+    wait_for_lines_within(scans, scanned + 1, "remote scans", Duration::from_secs(17)).await;
+    emit_output(fixture.path(), "work", "%output %1 ring\\007");
+    advanced_within(&mut socket, "work", local, Duration::from_secs(2)).await;
 }
 
 #[cfg(target_os = "linux")]
@@ -299,7 +464,7 @@ async fn closing_a_remote_tab_stops_its_observer_and_its_hosts_scans() {
     .await;
     let scans = fixture.path().join("remote-scans");
     let scanned = line_count(scans.clone());
-    // Longer than the five seconds between a host's scans.
-    tokio::time::sleep(Duration::from_millis(5500)).await;
+    // Longer than the fifteen seconds between a host's scans.
+    tokio::time::sleep(Duration::from_millis(15_500)).await;
     assert_eq!(line_count(scans), scanned);
 }

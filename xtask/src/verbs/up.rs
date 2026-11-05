@@ -20,6 +20,11 @@ const DEV_SERVER_PORT: u16 = 7682;
 const BACKEND_SERVER_PORT: u16 = 7683;
 const BACKEND_STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// The development server's configuration, which a hermetic server reads only through
+/// `MIMUX_CONFIG`, beside its data.
+const DEV_CONFIG_PATH: &str = ".run/dev-state/config.toml";
+/// The development server refuses to start without this machine's name.
+const DEV_CONFIG_DEFAULT: &str = "[remote]\nname = \"mimux-dev\"\n";
 
 struct UpPlan {
     build_backend: Step,
@@ -46,7 +51,7 @@ impl Drop for RunningChild {
     }
 }
 
-fn plan(_root: &Path, release: bool) -> UpPlan {
+fn plan(root: &Path, release: bool) -> UpPlan {
     let mut build_args = vec![
         "build".to_owned(),
         "--quiet".to_owned(),
@@ -72,7 +77,10 @@ fn plan(_root: &Path, release: bool) -> UpPlan {
                 "--port".to_owned(),
                 BACKEND_SERVER_PORT.to_string(),
             ],
-            env_overrides: vec![],
+            env_overrides: vec![(
+                "MIMUX_CONFIG",
+                root.join(DEV_CONFIG_PATH).display().to_string(),
+            )],
         },
         serve_client: client::serve_step(release, DEV_SERVER_PORT),
     }
@@ -86,6 +94,11 @@ pub fn exec(root: &Path, args: &crate::cli::UpArgs) -> Result<()> {
     }
 
     database::setup_development(root)?;
+    let config = root.join(DEV_CONFIG_PATH);
+    if !config.exists() {
+        std::fs::write(&config, DEV_CONFIG_DEFAULT)
+            .with_context(|| format!("writing {}", config.display()))?;
+    }
     let plan = plan(root, args.release);
     task::run(&plan.build_backend, root)?;
 
@@ -189,6 +202,13 @@ mod tests {
             Path::new("target/debug/mimux-server")
         );
         assert_eq!(plan.run_backend.args, ["--hermetic", "--port", "7683"]);
+        assert_eq!(
+            plan.run_backend.env_overrides,
+            [(
+                "MIMUX_CONFIG",
+                "/workspace/mimux/.run/dev-state/config.toml".to_owned()
+            )]
+        );
         assert_eq!(plan.serve_client.program, Path::new("trunk"));
         assert_eq!(
             plan.serve_client.args,

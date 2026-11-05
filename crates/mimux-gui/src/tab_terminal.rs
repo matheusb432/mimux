@@ -9,7 +9,8 @@
 //! [`TabTerminal::start_program`] replaces the stream with a local program on a pseudo-terminal,
 //! for development windows that run without a server and for the Settings tab's picker.
 //!
-//! A transport loss keeps the tab terminal and reattaches after a bounded backoff; a session end,
+//! A transport loss keeps the tab terminal and reattaches after a bounded backoff, and a tab on
+//! another host that stays hidden detaches until shown; a session end,
 //! a rejection, or [`TabTerminal::close`] ends it with a [`TabTerminalEnd`]. The engine is dropped
 //! only after the stream task stops, and [`AttachmentState::Ended`] is published only after both
 //! workers stopped.
@@ -105,11 +106,15 @@ pub enum AttachmentState {
     Connecting,
     Attached,
     /// The transport failed; the tab terminal reattaches at `retry_at` or on
-    /// [`TabTerminal::retry_now`].
+    /// [`TabTerminal::retry_now`]. A tab on another host also waits until the server reaches that
+    /// host and, while hidden, until it shows.
     Disconnected {
         cause: Arc<AttachError>,
         retry_at: Instant,
     },
+    /// A tab on another host stayed hidden past its grace period, so the attachment let its
+    /// session go; showing the tab attaches it afresh.
+    Paused,
     /// Both workers stopped; the tab terminal does nothing further.
     Ended(TabTerminalEnd),
 }

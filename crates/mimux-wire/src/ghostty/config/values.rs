@@ -50,6 +50,7 @@ pub(super) const SUPPORTED_KEYS: &[&str] = &[
     "cursor-style-blink",
     "custom-shader",
     "custom-shader-animation",
+    "custom-shader-fps",
     "keybind",
     "copy-on-select",
     "clipboard-paste-protection",
@@ -59,6 +60,10 @@ pub(super) const SUPPORTED_KEYS: &[&str] = &[
     "image-storage-limit",
     "config-file",
 ];
+
+/// Keys Mimux adds to Ghostty's, among [`SUPPORTED_KEYS`].
+#[cfg(test)]
+pub(super) const MIMUX_ONLY_KEYS: &[&str] = &["custom-shader-fps"];
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum EntryError {
@@ -137,6 +142,7 @@ fn reset(config: &mut GhosttyConfig, key: &str) -> Result<(), EntryError> {
         "custom-shader-animation" => {
             config.custom_shader_animation = defaults.custom_shader_animation;
         }
+        "custom-shader-fps" => config.custom_shader_fps = defaults.custom_shader_fps,
         "keybind" => config.keybinds.clear(),
         "copy-on-select" => config.copy_on_select = defaults.copy_on_select,
         "clipboard-paste-protection" => {
@@ -250,6 +256,9 @@ fn apply_value(
                     ("always", CustomShaderAnimation::Always),
                 ],
             )?;
+        }
+        "custom-shader-fps" => {
+            config.custom_shader_fps = value.parse().map_err(|error| format!("{error}"))?;
         }
         "keybind" => config.keybinds.push(keybind::decode(value)?),
         "config-file" => {}
@@ -663,6 +672,7 @@ mod tests {
             ("cursor-style", Some("block_hollow")),
             ("cursor-style-blink", Some("false")),
             ("custom-shader-animation", Some("always")),
+            ("custom-shader-fps", Some("off")),
             ("copy-on-select", Some("clipboard")),
             ("clipboard-paste-protection", Some("false")),
             ("click-repeat-interval", Some("250")),

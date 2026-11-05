@@ -2,9 +2,9 @@
 
 This directory is `crates/libghostty-vt` from upstream
 [libghostty-rs](https://github.com/uzaaft/libghostty-rs) master at commit
-`0ef80413de1326685743378efbfa06d849e041a7`, applied through `[patch.crates-io]` in the workspace
-manifest. Upstream master still declares 0.2.1, so `mimux-terminal-engine` requires exactly that
-version and the patch replaces it. `LICENSE` is the crate's MIT license.
+`0ef80413de1326685743378efbfa06d849e041a7`, which still declares 0.2.1. `mimux-terminal-engine`
+depends on it by path rather than through `[patch.crates-io]`, because `cargo install` of a member
+outside the engine's graph warns about every unused patch. `LICENSE` is the crate's MIT license.
 
 ## Problem
 
@@ -34,7 +34,7 @@ since changed.
 ## Upgrading
 
 Once a published release binds a Ghostty commit at least as new as the pin, delete this directory,
-depend on that release, and point the `[patch.crates-io]` entry at `vendor/libghostty-vt-sys`
-instead, so the offline build stays. Until then, copy `src/` and
+depend on that release, and add a `[patch.crates-io]` entry that points `libghostty-vt-sys` at
+`vendor/libghostty-vt-sys`, so the offline build stays. Until then, copy `src/` and
 `README.md` from a newer upstream master, reapply the change above if still needed, and upgrade
 `libghostty-vt-sys` with it.

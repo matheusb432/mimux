@@ -73,6 +73,10 @@ impl ServerProcess {
         let port = reserve_loopback_port()?;
         let log_path = state_directory.path().join("server.log");
         let log = File::create(&log_path).context("creating the benchmark server log")?;
+        // A hermetic server reads this machine's name only from `MIMUX_CONFIG`.
+        let config_path = state_directory.path().join("config.toml");
+        std::fs::write(&config_path, "[remote]\nname = \"benchmark-host\"\n")
+            .context("writing the benchmark server's configuration")?;
         let child = Command::new(executable)
             .args([
                 "--hermetic",
@@ -82,6 +86,7 @@ impl ServerProcess {
                 &port.to_string(),
             ])
             .env("HOME", home_directory.path())
+            .env("MIMUX_CONFIG", config_path)
             .current_dir(state_directory.path())
             .stdout(Stdio::from(
                 log.try_clone().context("cloning the server log handle")?,

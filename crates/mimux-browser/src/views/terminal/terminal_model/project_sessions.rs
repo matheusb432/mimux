@@ -100,21 +100,10 @@ pub(in crate::views::terminal) fn next_project_session_name(
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::terminal) struct RemoteSessionOffer {
     pub host: RemoteHost,
-    pub availability: RemoteSessionOfferAvailability,
+    pub session: HostSession,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(in crate::views::terminal) enum RemoteSessionOfferAvailability {
-    /// The host's latest listing succeeded, so it can start this session.
-    Ready(HostSession),
-    /// No listing of the host has finished yet.
-    Pending,
-    Unreachable {
-        reason: String,
-    },
-}
-
-/// Offers each configured host in configuration order: the project's canonical session there
+/// Offers each available host in configuration order: the project's canonical session there
 /// unless a shown session already has it, else its lowest free indexed session there.
 pub(in crate::views::terminal) fn remote_session_offers(
     project: &Project,
@@ -125,29 +114,21 @@ pub(in crate::views::terminal) fn remote_session_offers(
     remote_hosts
         .iter()
         .filter_map(|state| {
-            let availability = match &state.listing {
-                RemoteHostListing::Pending => RemoteSessionOfferAvailability::Pending,
-                RemoteHostListing::Unreachable { reason, .. } => {
-                    RemoteSessionOfferAvailability::Unreachable {
-                        reason: reason.clone(),
-                    }
-                }
-                RemoteHostListing::Running(_) => {
-                    let canonical = HostSession::remote(
-                        state.host.clone(),
-                        SessionName::from(project.mux_session_name().clone()),
-                    );
-                    let session = if shown.contains(&canonical) {
-                        next_project_session_name(project, projects, shown, Some(&state.host))?
-                    } else {
-                        canonical
-                    };
-                    RemoteSessionOfferAvailability::Ready(session)
-                }
+            if !matches!(state.listing, RemoteHostListing::Running(_)) {
+                return None;
+            }
+            let canonical = HostSession::remote(
+                state.host.clone(),
+                SessionName::from(project.mux_session_name().clone()),
+            );
+            let session = if shown.contains(&canonical) {
+                next_project_session_name(project, projects, shown, Some(&state.host))?
+            } else {
+                canonical
             };
             Some(RemoteSessionOffer {
                 host: state.host.clone(),
-                availability,
+                session,
             })
         })
         .collect()
@@ -271,6 +252,7 @@ mod tests {
         let host = |name: &str, listing| RemoteHostSessions {
             host: RemoteHost::try_new(name.to_owned()).unwrap(),
             listing,
+            connection: mimux_models::RemoteHostConnection::default(),
         };
         let hosts = [
             host("notebook", RemoteHostListing::Running(Vec::new())),
@@ -292,16 +274,9 @@ mod tests {
         assert_eq!(
             remote_session_offers(&projects[0], &projects, &shown, &hosts)
                 .into_iter()
-                .map(|offer| offer.availability)
+                .map(|offer| offer.session)
                 .collect::<Vec<_>>(),
-            [
-                RemoteSessionOfferAvailability::Ready(remote("notebook", "mux")),
-                RemoteSessionOfferAvailability::Ready(remote("rig", "mux-3")),
-                RemoteSessionOfferAvailability::Pending,
-                RemoteSessionOfferAvailability::Unreachable {
-                    reason: "cannot reach lab".to_owned()
-                },
-            ]
+            [remote("notebook", "mux"), remote("rig", "mux-3"),]
         );
     }
 

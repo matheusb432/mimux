@@ -1240,8 +1240,26 @@ impl Drop for RunningServer {
 }
 
 impl Fixture {
+    /// Names the machine under `[remote]`, which the server refuses to start without.
+    fn name_machine(&self) -> TestResult {
+        let config = match fs::read_to_string(&self.config) {
+            Ok(config) => config,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        if !config.contains("[remote]") {
+            fs::create_dir_all(self.config.parent().ok_or("config has no parent")?)?;
+            fs::write(
+                &self.config,
+                format!("[remote]\nname = \"test-host\"\n\n{config}"),
+            )?;
+        }
+        Ok(())
+    }
+
     fn start_server(&self) -> TestResult<RunningServer> {
         use std::io::{BufRead as _, Read as _};
+        self.name_machine()?;
         let child = self
             .command(Path::new(env!("CARGO_BIN_EXE_mimux-server")))?
             .args(["--port", "0"])
@@ -1275,6 +1293,44 @@ impl Fixture {
         server.port = address.port();
         Ok(server)
     }
+}
+
+#[test]
+fn apps_list_reports_each_configured_app_through_the_running_server() -> TestResult {
+    let fixture = Fixture::new()?;
+    let ready = fixture.directory.path().join("ready.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&ready)?;
+    fs::create_dir_all(fixture.config.parent().ok_or("config has no parent")?)?;
+    fs::write(
+        &fixture.config,
+        format!(
+            "[[apps]]\nid = \"notes\"\nname = \"Notes\"\nsocket = \"{}\"\n\n\
+             [[apps]]\nid = \"board\"\nname = \"Board\"\nsocket = \"{}\"\n\
+             start = [\"board\", \"serve\"]\n",
+            ready.display(),
+            fixture.directory.path().join("board.sock").display()
+        ),
+    )?;
+    let server = fixture.start_server()?;
+
+    let report = fixture.api_json(server.port, &["apps", "list", "--json"])?;
+
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "schema_version": 1,
+            "apps": [
+                {"id": "notes", "name": "Notes", "state": "ready", "start_command": null},
+                {"id": "board", "name": "Board", "state": "stopped", "start_command": ["board", "serve"]},
+            ],
+        })
+    );
+    let listed = fixture.api_command(server.port, &["apps", "list"])?;
+    assert_eq!(
+        String::from_utf8(listed.stdout)?,
+        "notes :: Notes (ready)\nboard :: Board (stopped)\n"
+    );
+    Ok(())
 }
 
 #[test]
