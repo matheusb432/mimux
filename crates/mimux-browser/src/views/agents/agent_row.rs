@@ -12,14 +12,17 @@ use mimux_models::{
     HostSession, RemoteHost,
     agents::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices, AgentContextUse,
-        AgentElapsed, AgentKey, AgentPending, AgentStatus, AgentTask, AgentTaskId, AgentTime,
-        AgentTurnEnding, AgentsSnapshot, HostedAgent,
+        AgentElapsed, AgentHarness, AgentKey, AgentPending, AgentStatus, AgentTask, AgentTime,
+        AgentTurnEnding, HostedAgent,
     },
 };
 use wasm_bindgen::JsCast as _;
 
 use super::{
-    agent_labels::{request_kind_text, request_text, since_text, step_text},
+    agent_labels::{
+        elapsed_text, request_kind_text, request_text, since_text, step_text, thread_end_text,
+    },
+    agent_threads::{ListedThread, ThreadZone},
     harness_mark::HarnessMark,
 };
 use crate::shared::ui::{
@@ -42,16 +45,6 @@ pub(crate) struct ListedAgent {
 }
 
 impl ListedAgent {
-    pub(crate) fn find(snapshot: &AgentsSnapshot, key: &AgentKey) -> Option<Self> {
-        snapshot
-            .hosted_agents()
-            .find(|agent| agent.host == key.host.as_ref() && agent.status.thread == key.thread)
-            .map(|agent| Self {
-                host: agent.host.cloned(),
-                status: agent.status.clone(),
-            })
-    }
-
     pub(crate) const fn hosted(&self) -> HostedAgent<'_> {
         HostedAgent {
             host: self.host.as_ref(),
@@ -67,16 +60,31 @@ pub(crate) struct AgentRowActions {
     /// Agents whose answer is on its way.
     pub(crate) answering: Signal<HashSet<AgentKey>>,
     pub(crate) open: Callback<HostSession>,
-    pub(crate) show_task: Callback<AgentTaskId>,
     pub(crate) answer: Callback<(AgentKey, AgentActivityRevision, AgentAnswer)>,
 }
 
 #[component]
-pub(crate) fn AgentRow(agent: ListedAgent, key: AgentKey, rows: AgentRowActions) -> impl IntoView {
+pub(crate) fn AgentRow(
+    agent: ListedAgent,
+    key: AgentKey,
+    rows: AgentRowActions,
+    #[prop(optional)] thread: Option<ListedThread>,
+    #[prop(optional_no_strip)] controls: Option<ViewFn>,
+    #[prop(optional_no_strip)] project_label: Option<String>,
+    #[prop(optional, into)] notice: MaybeProp<String>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let hosted = agent.hosted();
     let session = hosted.session();
-    let since = hosted.since();
+    let since = thread
+        .as_ref()
+        .map_or_else(|| hosted.since(), ListedThread::since);
+    let closed = thread
+        .as_ref()
+        .is_some_and(|thread| matches!(thread.zone(), ThreadZone::Closed { .. }));
+    let historical = thread.and_then(ListedThread::into_listing);
+    let stale = historical.as_ref().is_some_and(|listing| listing.stale);
+    let ended = historical.as_ref().and_then(|listing| listing.thread.ended);
     let delegating = agent.status.is_delegating();
     // A done agent whose subagents still work shows as working.
     let activity = if delegating {
@@ -84,12 +92,14 @@ pub(crate) fn AgentRow(agent: ListedAgent, key: AgentKey, rows: AgentRowActions)
     } else {
         agent.status.activity.clone()
     };
-    let needs_owner = activity.needs_owner();
+    let needs_owner = activity.needs_owner() && !closed && historical.is_none();
     let open_session = {
         let session = session.clone();
         Callback::new(move |()| rows.open.run(session.clone()))
     };
-    let detail = detail_text(i18n.get_locale_untracked(), &agent.status, &activity);
+    let detail = ended
+        .map(|end| thread_end_text(i18n.get_locale_untracked(), end.reason).to_owned())
+        .or_else(|| detail_text(i18n.get_locale_untracked(), &agent.status, &activity));
     let detail_is_command = !delegating && matches!(activity, AgentActivity::Working);
     let since_activity = activity.clone();
     let ending = match activity {
@@ -104,53 +114,108 @@ pub(crate) fn AgentRow(agent: ListedAgent, key: AgentKey, rows: AgentRowActions)
             class="agents-row"
             data-tour=if needs_owner { NEEDS_OWNER_ANCHOR.value() } else { ROW_ANCHOR.value() }
             data-state=activity_state(&activity)
+            data-closed=closed.to_string()
             on:click=move |event| {
                 if click_opens_session(&event) {
                     open_session.run(());
                 }
             }
         >
-            <ListRow on_click=open_session>
-                <AgentRowLeading ending />
-                <span class="agents-row-main">
-                    <span class="agents-row-title">
-                        <HarnessMark harness />
-                        <span class="agents-row-session">{session.name().to_string()}</span>
-                        {session
-                            .host()
-                            .cloned()
-                            .map(|host| {
-                                view! { <Badge tone=BadgeTone::Muted>{host.to_string()}</Badge> }
+            <div class="agents-row-heading">
+                <ListRow on_click=open_session>
+                    <AgentRowLeading ending />
+                    <span class="agents-row-main">
+                        <AgentRowTitle
+                            harness
+                            session=session.name().to_string()
+                            host=session.host().cloned()
+                        />
+                        {detail
+                            .map(|text| {
+                                view! {
+                                    <span
+                                        class="agents-row-detail"
+                                        data-command=detail_is_command.to_string()
+                                    >
+                                        {text}
+                                    </span>
+                                }
                             })}
                     </span>
-                    {detail
-                        .map(|text| {
-                            view! {
-                                <span
-                                    class="agents-row-detail"
-                                    data-command=detail_is_command.to_string()
-                                >
-                                    {text}
-                                </span>
-                            }
-                        })}
-                </span>
-                <span class="agents-row-meta">
-                    <span class="agents-row-since">
-                        {move || {
-                            since_text(
-                                i18n.get_locale(),
-                                &since_activity,
-                                AgentElapsed::between(since, rows.now.get()),
-                            )
-                        }}
-                    </span>
-                    {context.map(|percent| view! { <AgentContextUse percent /> })}
-                </span>
-            </ListRow>
-            {task.map(|task| view! { <AgentTaskLink task rows /> })}
+                    <AgentRowMeta since closed activity=since_activity now=rows.now context />
+                </ListRow>
+                {controls
+                    .map(|controls| {
+                        view! { <div class="agents-thread-actions">{controls.run()}</div> }
+                    })}
+            </div>
+            {stale
+                .then(|| {
+                    view! {
+                        <span class="agents-row-freshness">
+                            {move || t_string!(i18n, agents.thread_stale)}
+                        </span>
+                    }
+                })}
+            {project_label
+                .map(|project| view! { <span class="agents-row-project">{project}</span> })}
+            {task.map(|task| view! { <AgentTaskContext task /> })}
             {needs_owner.then(|| view! { <AgentAnswers agent key rows /> })}
+            {move || {
+                notice
+                    .get()
+                    .map(|message| {
+                        view! {
+                            <p class="agents-thread-error" role="alert">
+                                {message}
+                            </p>
+                        }
+                    })
+            }}
         </div>
+    }
+}
+
+#[component]
+fn AgentRowTitle(
+    harness: AgentHarness,
+    session: String,
+    host: Option<RemoteHost>,
+) -> impl IntoView {
+    view! {
+        <span class="agents-row-title">
+            <HarnessMark harness />
+            <span class="agents-row-session">{session}</span>
+            {host.map(|host| view! { <Badge tone=BadgeTone::Muted>{host.to_string()}</Badge> })}
+        </span>
+    }
+}
+
+#[component]
+fn AgentRowMeta(
+    since: AgentTime,
+    closed: bool,
+    activity: AgentActivity,
+    now: ReadSignal<AgentTime>,
+    context: Option<u8>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <span class="agents-row-meta">
+            <span class="agents-row-since">
+                {move || {
+                    let elapsed = AgentElapsed::between(since, now.get());
+                    if closed {
+                        td_string!(
+                            i18n.get_locale(), agents.thread_closed_ago, elapsed = elapsed_text(i18n.get_locale(), elapsed)
+                        )
+                    } else {
+                        since_text(i18n.get_locale(), &activity, elapsed)
+                    }
+                }}
+            </span>
+            {context.map(|percent| view! { <AgentContextUse percent /> })}
+        </span>
     }
 }
 
@@ -273,14 +338,14 @@ fn AgentAnswers(agent: ListedAgent, key: AgentKey, rows: AgentRowActions) -> imp
                     disabled=answering
                 >
                     <LucideIcon icon=icondata::LuRotateCcw size=16 />
-                    {t_string!(i18n, agents.retry_turn)}
+                    {move || t_string!(i18n, agents.retry_turn)}
                 </Button>
             </div>
         }
         .into_any(),
         Some(AgentAnswerChoices::InSession) | None => {
             let hint = matches!(activity, AgentActivity::Waiting(_))
-                .then(|| t_string!(i18n, agents.answer_in_session));
+                .then(|| td_string!(i18n.get_locale_untracked(), agents.answer_in_session));
             hint.map(|hint| view! { <p class="agents-answer-hint">{hint}</p> })
                 .into_any()
         }
@@ -300,22 +365,15 @@ fn AgentAnswers(agent: ListedAgent, key: AgentKey, rows: AgentRowActions) -> imp
     }
 }
 
+/// The agent's first task as context: its ID and, once resolved, its title.
 #[component]
-fn AgentTaskLink(task: AgentTask, rows: AgentRowActions) -> impl IntoView {
-    let label = match &task.summary {
-        Some(summary) => summary.title.to_string(),
-        None => task.id.to_string(),
-    };
-    let id = task.id;
+fn AgentTaskContext(task: AgentTask) -> impl IntoView {
+    let title = task.summary.map(|summary| summary.title.to_string());
     view! {
-        <button
-            type="button"
-            class="agents-task-link"
-            on:click=move |_| rows.show_task.run(id.clone())
-        >
-            <span class="agents-task-link-id">{id.to_string()}</span>
-            <span class="agents-task-link-title">{label}</span>
-        </button>
+        <p class="agents-task">
+            <span class="agents-task-id">{task.id.to_string()}</span>
+            {title.map(|title| view! { <span class="agents-task-title">{title}</span> })}
+        </p>
     }
 }
 
@@ -373,6 +431,7 @@ pub(crate) fn test_agent(session: &str, activity: AgentActivity) -> AgentStatus 
         running_tool: None,
         answering: false,
         live_subagents: 0,
+        live_subagent_types: Vec::new(),
         prompt_cache: None,
         context_tokens: None,
         title: None,
@@ -382,41 +441,7 @@ pub(crate) fn test_agent(session: &str, activity: AgentActivity) -> AgentStatus 
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::agents::{
-        AgentConversationId, AgentHarness, AgentStatuses, AgentThreadKey, RemoteHostAgents,
-        RemoteHostAgentsObservation,
-    };
-
     use super::*;
-
-    #[test]
-    fn a_row_finds_its_agent_on_the_host_its_key_names() {
-        let host = RemoteHost::try_new("gus".to_owned()).unwrap();
-        let snapshot = AgentsSnapshot {
-            local: AgentStatuses::try_new(vec![test_agent("atlas", AgentActivity::Working)])
-                .unwrap(),
-            remote_hosts: vec![RemoteHostAgents {
-                host: host.clone(),
-                connection: mimux_models::RemoteHostConnection::default(),
-                observation: RemoteHostAgentsObservation::Observed(
-                    AgentStatuses::try_new(vec![test_agent("atlas", AgentActivity::Done(None))])
-                        .unwrap(),
-                ),
-            }],
-        };
-        let key = |host: Option<RemoteHost>| AgentKey {
-            host,
-            thread: AgentThreadKey {
-                harness: AgentHarness::ClaudeCode,
-                conversation: AgentConversationId::try_new("conversation-atlas".to_owned())
-                    .unwrap(),
-            },
-        };
-        let remote = ListedAgent::find(&snapshot, &key(Some(host))).unwrap();
-        assert_eq!(remote.status.activity, AgentActivity::Done(None));
-        let local = ListedAgent::find(&snapshot, &key(None)).unwrap();
-        assert_eq!(local.status.activity, AgentActivity::Working);
-    }
 
     #[test]
     fn a_row_needing_its_owner_says_what_it_asks_and_leaves_the_request_to_its_answers() {

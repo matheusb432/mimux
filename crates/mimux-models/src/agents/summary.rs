@@ -1,7 +1,10 @@
 //! What a client outside its Agents screen shows of the agents: counts and session marks, without
 //! each agent's details.
 
-use super::{AgentActivity, AgentStatus, AgentsSnapshot, RemoteHostAgentsObservation};
+use super::{
+    AgentActivity, AgentStatus, AgentThreadHistory, AgentsSnapshot, RemoteHostAgentsObservation,
+    thread_zones::{AgentThreadCounts, LocalReviews, ThreadZones},
+};
 use crate::{HostSession, RemoteHost, SessionName};
 
 /// Bounds a summary's agents: every agent of this machine and of each host it observes.
@@ -56,6 +59,7 @@ pub struct AgentSummary {
 pub struct AgentsSummary {
     agents: Vec<AgentSummary>,
     unreachable_hosts: Vec<(RemoteHost, String)>,
+    counts: AgentThreadCounts,
 }
 
 #[derive(Clone, Copy, Debug, thiserror::Error, Eq, PartialEq)]
@@ -66,19 +70,36 @@ impl AgentsSummary {
     pub fn try_new(
         agents: Vec<AgentSummary>,
         unreachable_hosts: Vec<(RemoteHost, String)>,
+        counts: Option<AgentThreadCounts>,
     ) -> Result<Self, AgentsSummaryError> {
         if agents.len() > AGENTS_SUMMARY_AGENTS_MAX {
             return Err(AgentsSummaryError);
         }
+        let counts = counts.unwrap_or_else(|| AgentThreadCounts {
+            needs_owner: agents
+                .iter()
+                .filter(|agent| agent.state.needs_owner())
+                .count(),
+            to_review: agents
+                .iter()
+                .filter(|agent| agent.state == AgentSummaryState::Done)
+                .count(),
+            working: agents
+                .iter()
+                .filter(|agent| agent.state.is_working())
+                .count(),
+        });
         Ok(Self {
             agents,
             unreachable_hosts,
+            counts,
         })
     }
 
     #[must_use]
-    pub fn new(snapshot: &AgentsSnapshot) -> Self {
+    pub fn new(snapshot: &AgentsSnapshot, history: Option<&AgentThreadHistory>) -> Self {
         Self {
+            counts: ThreadZones::new(snapshot, history, &LocalReviews::default()).counts(),
             agents: snapshot
                 .hosted_agents()
                 .map(|agent| AgentSummary {
@@ -104,6 +125,11 @@ impl AgentsSummary {
     #[must_use]
     pub fn agents(&self) -> &[AgentSummary] {
         &self.agents
+    }
+
+    #[must_use]
+    pub const fn counts(&self) -> AgentThreadCounts {
+        self.counts
     }
 
     #[must_use]
@@ -164,6 +190,7 @@ mod tests {
             running_tool: None,
             answering: false,
             live_subagents: 0,
+            live_subagent_types: Vec::new(),
             prompt_cache: None,
             context_tokens: None,
             title: None,
@@ -221,7 +248,7 @@ mod tests {
                 },
             ],
         };
-        let summary = AgentsSummary::new(&snapshot);
+        let summary = AgentsSummary::new(&snapshot, None);
         let atlas = SessionName::try_new("atlas".to_owned()).unwrap();
         let local: Vec<_> = summary
             .session_states(&HostSession::local(atlas.clone()))
@@ -247,6 +274,76 @@ mod tests {
     }
 
     #[test]
+    fn thread_counts_include_history_and_leave_closed_agents_session_marks_intact() {
+        use crate::agents::{
+            AgentThreadEnd, AgentThreadEndReason, AgentThreadHost, AgentThreadListing,
+            AgentThreadReviewState,
+            thread::tests::{host, thread, version},
+        };
+
+        let live = agent("closed", "harbor", AgentActivity::Done(None));
+        let mut closed = thread("tower", version(1, 1), 0);
+        closed.key = live.thread.clone();
+        let mut ended = thread("gus", version(1, 1), 1);
+        ended.ended = Some(AgentThreadEnd {
+            at: AgentTime::from_unix_micros(2),
+            reason: AgentThreadEndReason::ProcessGone,
+        });
+        let history = AgentThreadHistory {
+            unclosed: vec![AgentThreadListing {
+                thread: ended,
+                state: AgentThreadReviewState::AwaitingReview,
+                stale: true,
+            }],
+            closed: vec![AgentThreadListing {
+                thread: closed,
+                state: AgentThreadReviewState::Closed {
+                    at: AgentTime::from_unix_micros(3),
+                },
+                stale: false,
+            }],
+            hosts: vec![AgentThreadHost {
+                host: host("tower"),
+                closed_unlisted: false,
+                sync: None,
+            }],
+        };
+        let mut snapshot = AgentsSnapshot {
+            local: AgentStatuses::try_new(vec![live.clone()]).unwrap(),
+            remote_hosts: Vec::new(),
+        };
+        let summary = AgentsSummary::new(&snapshot, Some(&history));
+        assert_eq!(
+            summary.counts(),
+            AgentThreadCounts {
+                to_review: 1,
+                ..AgentThreadCounts::default()
+            }
+        );
+        assert_eq!(
+            summary
+                .session_states(&HostSession::local(live.session.clone()))
+                .collect::<Vec<_>>(),
+            [AgentSummaryState::Done]
+        );
+
+        snapshot.local = AgentStatuses::try_new(vec![AgentStatus {
+            activity: AgentActivity::Working,
+            activity_revision: AgentActivityRevision::new(2),
+            ..live
+        }])
+        .unwrap();
+        assert_eq!(
+            AgentsSummary::new(&snapshot, Some(&history)).counts(),
+            AgentThreadCounts {
+                working: 1,
+                to_review: 1,
+                needs_owner: 0,
+            }
+        );
+    }
+
+    #[test]
     fn summaries_are_bounded() {
         let agent = AgentSummary {
             host: None,
@@ -254,7 +351,7 @@ mod tests {
             state: AgentSummaryState::Working,
         };
         assert_eq!(
-            AgentsSummary::try_new(vec![agent; AGENTS_SUMMARY_AGENTS_MAX + 1], Vec::new()),
+            AgentsSummary::try_new(vec![agent; AGENTS_SUMMARY_AGENTS_MAX + 1], Vec::new(), None),
             Err(AgentsSummaryError)
         );
     }

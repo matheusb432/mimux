@@ -16,30 +16,47 @@
     }
   }
 
-  .usage-chips {
+  .usage-bar {
     display: flex;
     min-height: var(--spacing-touch-target);
-    width: 100%;
-    cursor: pointer;
-    flex-wrap: wrap;
     align-items: center;
     gap: ui.space(1.5);
+  }
+
+  .usage-chips {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    cursor: pointer;
+    align-items: center;
+    gap: ui.space(1.5);
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .usage-toggle {
+    display: grid;
+    height: var(--spacing-touch-target);
+    flex: none;
+    cursor: pointer;
+    place-items: center;
     border: 0;
+    border-radius: var(--radius-lg);
     background-color: transparent;
-    padding: 0;
-    text-align: left;
-    color: var(--text);
+    padding-inline: ui.space(1);
+    color: var(--faint);
 
-    & > svg:last-child {
-      margin-left: auto;
-      color: var(--faint);
-
+    & > svg {
       @include ui.motion {
         @include ui.transition(rotate);
       }
     }
 
-    &[aria-expanded="true"] > svg:last-child {
+    &[aria-expanded="true"] > svg {
       rotate: 180deg;
     }
 
@@ -54,6 +71,8 @@
 
   .usage-chip {
     display: inline-flex;
+    flex: none;
+    white-space: nowrap;
     height: ui.space(7.5);
     align-items: center;
     gap: ui.space(1.5);

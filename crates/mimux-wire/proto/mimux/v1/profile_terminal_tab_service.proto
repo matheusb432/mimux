@@ -7,6 +7,8 @@ import "mimux/v1/host_session.proto";
 service ProfileTerminalTabService {
   rpc OpenProfileTerminalTab(OpenProfileTerminalTabRequest) returns (OpenProfileTerminalTabResponse);
   rpc CloseProfileTerminalTabs(CloseProfileTerminalTabsRequest) returns (CloseProfileTerminalTabsResponse);
+  // Stores a project's saved tabs in a new order for every profile that shows the project.
+  rpc ReorderProjectTerminalTabs(ReorderProjectTerminalTabsRequest) returns (ReorderProjectTerminalTabsResponse);
 }
 
 message OpenProfileTerminalTabRequest {
@@ -14,6 +16,10 @@ message OpenProfileTerminalTabRequest {
   string session_name = 2;
   // A configured SSH host that runs the session; absent for this machine.
   optional string host = 3;
+  // A saved tab of the session's project that a new tab follows. Without one, or once it is no
+  // longer one of the project's tabs, a new tab goes after the project's others; an open tab
+  // keeps its place.
+  HostSessionName insert_after = 4;
 }
 
 message OpenProfileTerminalTabResponse {}
@@ -27,3 +33,14 @@ message CloseProfileTerminalTabsRequest {
 }
 
 message CloseProfileTerminalTabsResponse {}
+
+message ReorderProjectTerminalTabsRequest {
+  string project_id = 1;
+  // Every saved tab of the project, in its new order.
+  repeated HostSessionName sessions = 2;
+  // The project's saved tabs in the order the client last saw. When the stored tabs or their
+  // order differ, the request fails with ERROR_REASON_PROJECT_TERMINAL_TAB_ORDER_CONFLICT.
+  repeated HostSessionName sessions_observed = 3;
+}
+
+message ReorderProjectTerminalTabsResponse {}

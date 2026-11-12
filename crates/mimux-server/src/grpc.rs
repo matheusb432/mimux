@@ -18,7 +18,9 @@ use mimux_wire::{
         profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
         push_notification_service_server::PushNotificationServiceServer,
+        resource_monitor_service_server::ResourceMonitorServiceServer,
         system_settings_service_server::SystemSettingsServiceServer,
+        task_tracker_service_server::TaskTrackerServiceServer,
         terminal_action_service_server::TerminalActionServiceServer,
         terminal_session_service_server::TerminalSessionServiceServer,
         usage_service_server::UsageServiceServer,
@@ -40,7 +42,9 @@ pub(crate) mod profile_terminal_tabs;
 mod profiles;
 mod projects;
 mod push_notifications;
+mod resource_monitors;
 pub(crate) mod system_settings;
+mod task_tracker;
 mod terminal_actions;
 mod terminal_sessions;
 mod usage;
@@ -52,7 +56,9 @@ use profile_terminal_tabs::ProfileTerminalTabApi;
 use profiles::ProfileApi;
 use projects::ProjectApi;
 use push_notifications::PushNotificationApi;
+use resource_monitors::ResourceMonitorApi;
 use system_settings::SystemSettingsApi;
+use task_tracker::TaskTrackerApi;
 use terminal_actions::TerminalActionApi;
 use terminal_sessions::TerminalSessionApi;
 use usage::UsageApi;
@@ -61,6 +67,9 @@ const MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
 const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const MAX_FILE_MESSAGE_SIZE: usize = UploadFileBytes::SIZE_BYTES_MAX + 1024 * 1024;
+// A task listing's response carries a subset of what pwf printed, which the adapter bounds.
+const _: () =
+    assert!(mimux_infra::pwf::PWF_LISTING_OUTPUT_BYTES_MAX < MAX_RESPONSE_MESSAGE_SIZE as u64);
 
 pub(crate) struct GrpcApi {
     router: Router,
@@ -97,10 +106,17 @@ impl GrpcApi {
             PushNotificationServiceServer::new(PushNotificationApi::new(state.clone()))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let resource_monitor_server =
+            ResourceMonitorServiceServer::new(ResourceMonitorApi::new(state.clone()))
+                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let system_settings_server =
             SystemSettingsServiceServer::new(SystemSettingsApi::new(state.clone()))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let task_tracker_server = TaskTrackerServiceServer::new(TaskTrackerApi::new(state.clone()))
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let usage_server = UsageServiceServer::new(UsageApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
@@ -136,7 +152,9 @@ impl GrpcApi {
                 )
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(project_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(push_notification_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(resource_monitor_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(system_settings_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(task_tracker_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(terminal_session_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(usage_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(health_server))
@@ -233,7 +251,13 @@ impl GrpcHealth {
             .set_not_serving::<PushNotificationServiceServer<PushNotificationApi>>()
             .await;
         self.reporter
+            .set_not_serving::<ResourceMonitorServiceServer<ResourceMonitorApi>>()
+            .await;
+        self.reporter
             .set_not_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<TaskTrackerServiceServer<TaskTrackerApi>>()
             .await;
         self.reporter
             .set_not_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
@@ -268,7 +292,13 @@ async fn report_serving(reporter: &HealthReporter) {
         .set_serving::<PushNotificationServiceServer<PushNotificationApi>>()
         .await;
     reporter
+        .set_serving::<ResourceMonitorServiceServer<ResourceMonitorApi>>()
+        .await;
+    reporter
         .set_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
+        .await;
+    reporter
+        .set_serving::<TaskTrackerServiceServer<TaskTrackerApi>>()
         .await;
     reporter
         .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
@@ -339,6 +369,11 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         "link" => "app link is invalid",
         "page_token" => "page token is invalid",
         "thread" | "conversation_id" => "agent thread is invalid",
+        "monitor_id" => "resource monitor ID is invalid",
+        "label" => "resource monitor label is invalid",
+        "top_count" => "report top count is invalid",
+        "shorthand" => "task shorthand is blank, too long, or holds a NUL character",
+        "request_id" => "request ID is invalid",
         _ => "request field is invalid",
     };
     status(

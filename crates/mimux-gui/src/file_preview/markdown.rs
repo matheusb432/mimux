@@ -2,7 +2,7 @@
 //! is dropped, links and images resolve through the shared link rules, headings and footnotes
 //! provide anchors, and code takes the file's syntax tokens.
 
-use std::{collections::HashMap, mem, ops::Range};
+use std::{borrow::Cow, collections::HashMap, mem, ops::Range};
 
 use bitflags::bitflags;
 use mimux_models::file_preview::{
@@ -327,10 +327,13 @@ impl<'a> Renderer<'a> {
 
     fn end(&mut self, tag: TagEnd) {
         match tag {
-            TagEnd::Paragraph
-            | TagEnd::FootnoteDefinition
-            | TagEnd::DefinitionListDefinition
-            | TagEnd::Table => self.end_block(),
+            TagEnd::Paragraph | TagEnd::DefinitionListDefinition | TagEnd::Table => {
+                self.end_block();
+            }
+            TagEnd::FootnoteDefinition => {
+                self.flush_marker();
+                self.end_block();
+            }
             TagEnd::Heading(_) => {
                 if let Some(heading) = self.heading.take() {
                     let anchor = self.heading_slugs.claim(&heading.text);
@@ -538,12 +541,19 @@ impl<'a> Renderer<'a> {
     }
 
     fn append(&mut self, text: &str, style: MarkdownStyle) {
+        // CommonMark replaces U+0000, which a text view refuses, with one replacement character,
+        // so character offsets stay put.
+        let text = if text.contains('\0') {
+            Cow::Owned(text.replace('\0', "\u{fffd}"))
+        } else {
+            Cow::Borrowed(text)
+        };
         self.length_chars += text.chars().count();
         self.at_line_start = text.ends_with('\n');
         match self.document.runs.last_mut() {
-            Some(run) if run.style == style => run.text.push_str(text),
+            Some(run) if run.style == style => run.text.push_str(&text),
             _ => self.document.runs.push(MarkdownRun {
-                text: text.to_owned(),
+                text: text.into_owned(),
                 style,
             }),
         }
@@ -869,6 +879,21 @@ mod tests {
             Some(offset_of(&document, "[1] The"))
         );
         assert_eq!(style_of(&document, "[1] ").inline, MarkdownInline::MARKER);
+    }
+
+    #[test]
+    fn an_empty_footnote_keeps_its_marker_on_its_own_line() {
+        let document = render("Text[^n].\n\n[^n]:\n\nAfter\n");
+
+        assert_eq!(text(&document), "Text[1].\n\n[1] \n\nAfter\n");
+        assert_eq!(style_of(&document, "After").inline, MarkdownInline::empty());
+    }
+
+    #[test]
+    fn nul_characters_render_as_replacement_characters_in_text_and_code() {
+        let document = render("a\0b `c\0d`\n\n```\ne\0f\n```\n");
+
+        assert!(!text(&document).contains('\0'), "{:?}", text(&document));
     }
 
     #[test]

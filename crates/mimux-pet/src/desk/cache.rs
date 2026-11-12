@@ -39,11 +39,10 @@ pub fn cache_alert(reports: &BTreeMap<SessionId, Report>, now: SystemTime) -> Ca
 }
 
 pub(super) fn is_asking(report: &Report) -> bool {
-    report.question.is_some()
-        || report.activity
-            == (Activity::Working {
-                work: WorkKind::Asking,
-            })
+    report.activity
+        == (Activity::Working {
+            work: WorkKind::Asking,
+        })
 }
 
 #[cfg(test)]

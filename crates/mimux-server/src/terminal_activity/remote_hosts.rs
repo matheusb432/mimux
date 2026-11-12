@@ -113,21 +113,20 @@ where
         viewed: impl IntoIterator<Item = &'a TerminalActivitySession>,
     ) {
         let viewed: Vec<_> = viewed.into_iter().collect();
-        let name = |session: &HostSession| session.name().as_ref().to_owned();
         for (host, scanner) in &self.scanners {
             let on_host = |session: &&TerminalActivitySession| session.host() == Some(host);
             let mut sessions: Vec<HostSession> = desired
                 .iter()
                 .filter(on_host)
-                .map(|session| session.on_its_host().as_host_session().clone())
+                .map(|session| HostSession::local(session.name().clone()))
                 .collect();
-            sessions.sort_by_key(name);
+            sessions.sort_by(|left, right| left.name().as_ref().cmp(right.name().as_ref()));
             let shown = viewed
                 .iter()
                 .copied()
                 .filter(on_host)
-                .map(|session| session.on_its_host().as_host_session().clone())
-                .min_by_key(name);
+                .min_by(|left, right| left.name().as_ref().cmp(right.name().as_ref()))
+                .map(|session| HostSession::local(session.name().clone()));
             scanner
                 .feed
                 .subscribe(TerminalActivitySubscriptions::from_sessions(

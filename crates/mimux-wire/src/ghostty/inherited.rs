@@ -1,5 +1,14 @@
-use mimux_models::ghostty::{FontFamily, InheritedAppearance, Theme};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+use std::path::PathBuf;
+
+use mimux_models::ghostty::{
+    AppearanceError, FontFamily, InheritedAppearance, ShaderPath, Theme, config::CustomShader,
+};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{Error as _, IgnoredAny},
+};
+
+use super::animation::AnimationJson;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -7,10 +16,16 @@ struct InheritedAppearanceRaw {
     font: Option<String>,
     font_size_points: u16,
     theme: Option<String>,
-    padding_pixels: u16,
+    /// Desktops of earlier versions name the same points pixels.
+    #[serde(alias = "padding_pixels")]
+    padding_points: u16,
     opacity_percent: u16,
-    shader_names: Vec<String>,
-    animate: bool,
+    /// Absent from desktops of earlier versions, which name the shaders by file alone instead.
+    #[serde(default)]
+    shaders: Vec<String>,
+    #[serde(default, rename = "shader_names")]
+    _shader_names: IgnoredAny,
+    animate: AnimationJson,
     shader_fps: String,
 }
 
@@ -19,10 +34,10 @@ struct InheritedAppearanceRef<'a> {
     font: Option<&'a str>,
     font_size_points: u16,
     theme: Option<&'a str>,
-    padding_pixels: u16,
+    padding_points: u16,
     opacity_percent: u16,
-    shader_names: &'a [String],
-    animate: bool,
+    shaders: Vec<String>,
+    animate: AnimationJson,
     shader_fps: String,
 }
 
@@ -37,10 +52,10 @@ where
         font: inherited.font.as_ref().map(AsRef::as_ref),
         font_size_points: inherited.font_size_points,
         theme: inherited.theme.as_ref().map(AsRef::as_ref),
-        padding_pixels: inherited.padding_pixels,
+        padding_points: inherited.padding_points,
         opacity_percent: inherited.opacity_percent,
-        shader_names: &inherited.shader_names,
-        animate: inherited.animate,
+        shaders: inherited.shaders.iter().map(shader_text).collect(),
+        animate: inherited.animate.into(),
         shader_fps: inherited.shader_fps.to_string(),
     }
     .serialize(serializer)
@@ -63,10 +78,32 @@ where
             .map(Theme::try_new)
             .transpose()
             .map_err(D::Error::custom)?,
-        padding_pixels: raw.padding_pixels,
+        padding_points: raw.padding_points,
         opacity_percent: raw.opacity_percent,
-        shader_names: raw.shader_names,
-        animate: raw.animate,
+        shaders: raw
+            .shaders
+            .into_iter()
+            .map(shader_from_text)
+            .collect::<Result<_, _>>()
+            .map_err(D::Error::custom)?,
+        animate: raw.animate.into(),
         shader_fps: raw.shader_fps.parse().map_err(D::Error::custom)?,
+    })
+}
+
+/// A shader as a Ghostty configuration writes it, with `?` before an optional one's path.
+fn shader_text(shader: &CustomShader) -> String {
+    let marker = if shader.optional { "?" } else { "" };
+    format!("{marker}{}", shader.path.as_ref().display())
+}
+
+fn shader_from_text(text: String) -> Result<CustomShader, AppearanceError> {
+    let (optional, path) = match text.strip_prefix('?') {
+        Some(path) => (true, path.to_owned()),
+        None => (false, text),
+    };
+    Ok(CustomShader {
+        path: ShaderPath::try_new(PathBuf::from(path))?,
+        optional,
     })
 }

@@ -17,7 +17,7 @@ use anyhow::Context;
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::launch::{hidden_flag_path, hide_in, lock_path, runtime_directory, spawn_detached_pet};
-use crate::{FrameSize, lock_file::take_exclusive_lock, paint::Look};
+use crate::{FrameSize, lock_file::take_exclusive_lock};
 
 const PROC_LOCKS_PATH: &str = "/proc/locks";
 const PET_COMMAND: &str = "pet";
@@ -93,14 +93,14 @@ pub fn running_pet() -> anyhow::Result<Option<RunningPet>> {
     }))
 }
 
-/// Stops `pet` and starts this build in its place with `size` and `look`, hiding it again when it
+/// Stops `pet` and starts this build in its place with `size`, hiding it again when it
 /// was hidden.
-pub fn restart(pet: &RunningPet, size: FrameSize, look: Look) -> anyhow::Result<()> {
+pub fn restart(pet: &RunningPet, size: FrameSize) -> anyhow::Result<()> {
     let runtime_directory = runtime_directory()?;
     let was_hidden = hidden_flag_path(&runtime_directory).exists();
     kill_process(pet.pid, Signal::TERM).context("could not stop the running Clawd")?;
     wait_for_stop(&lock_path(&runtime_directory))?;
-    spawn_detached_pet(size, look, &runtime_directory, Some(&pet.environment))?;
+    spawn_detached_pet(size, &runtime_directory, Some(&pet.environment))?;
     if was_hidden {
         hide_in(&runtime_directory)?;
     }

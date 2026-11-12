@@ -109,9 +109,10 @@ pub(super) fn card_position(
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
     use mimux_models::{HostSession, SessionName};
+    use mimux_wire::pet::Scale;
 
     use super::*;
-    use crate::desk::{chrome::ChromeMetrics, scale::Scale};
+    use crate::desk::chrome::ChromeMetrics;
 
     const MONITOR: ScreenRect = ScreenRect {
         x: 0,

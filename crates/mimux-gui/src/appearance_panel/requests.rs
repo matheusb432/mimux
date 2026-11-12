@@ -40,7 +40,9 @@ impl Waiting {
 /// The request the editor is answering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum InFlight {
-    Save(Appearance),
+    /// Boxed, so the other requests stay small.
+    Save(Box<Appearance>),
+    Revert,
     TabTitle(TerminalTabTitleMode),
     /// A request whose answer changes nothing but the panel's error.
     Other,

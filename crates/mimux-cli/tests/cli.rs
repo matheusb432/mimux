@@ -2,9 +2,9 @@
 
 use std::{fs, net::TcpListener, thread, time::Duration};
 
-mod support;
-
 use support::{CliFixture, MimuxServerFixture, TestResult, enabled_config};
+
+use crate::support;
 
 fn stdout(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
@@ -42,6 +42,62 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         assert!(help.contains(command), "missing command {command}: {help}");
     }
     assert!(!help.contains("doctor"));
+    Ok(())
+}
+
+/// Whether `help` lists `command` among its subcommands.
+fn lists_command(help: &str, command: &str) -> bool {
+    help.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix(command)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    })
+}
+
+#[test]
+fn relay_commands_stay_callable_outside_help() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let agents = stdout(&fixture.run(&["agents", "--help"])?);
+    assert!(lists_command(&agents, "report"), "{agents}");
+    for hidden in ["answer", "watch"] {
+        assert!(!lists_command(&agents, hidden), "{hidden}: {agents}");
+    }
+    let terminal = stdout(&fixture.run(&["terminal", "--help"])?);
+    for visible in ["list", "panes", "capture", "send", "run", "attach"] {
+        assert!(lists_command(&terminal, visible), "{visible}: {terminal}");
+    }
+    assert!(!lists_command(&terminal, "activity"), "{terminal}");
+    for relay in [
+        &["agents", "answer", "--help"][..],
+        &["agents", "watch", "--help"],
+        &["terminal", "activity", "watch", "--help"],
+    ] {
+        let output = fixture.run(relay)?;
+        assert!(output.status.success(), "{relay:?}: {}", stderr(&output));
+    }
+    assert_eq!(fixture.command_log(), "");
+    Ok(())
+}
+
+#[test]
+fn terminal_input_is_parsed_before_effects() -> TestResult {
+    let fixture = CliFixture::new()?;
+    for arguments in [
+        &["terminal", "send", "work"][..],
+        &["terminal", "send", "work", "--key", "Hyper"],
+        &["terminal", "capture", "work", "--lines", "0"],
+        &["terminal", "run", "--session", "work", "--", "ls\nrm -rf x"],
+        &["terminal", "run", "--project", "MUX", "--", "  "],
+    ] {
+        let output = fixture.run(arguments)?;
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert_eq!(output.stdout, b"", "{arguments:?}");
+        assert!(
+            !stderr(&output).contains("reading configuration"),
+            "{arguments:?}"
+        );
+    }
+    assert_eq!(fixture.command_log(), "");
     Ok(())
 }
 

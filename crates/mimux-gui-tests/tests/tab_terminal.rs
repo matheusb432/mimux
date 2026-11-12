@@ -3,20 +3,34 @@
 
 //! Drives tab terminals against a real server whose multiplexer and SSH are stub executables.
 
-use std::path::Path;
-
-use mimux_gui::tab_terminal::{AttachmentState, TabTerminalEnd, TabTerminalEvent};
-use mimux_models::{HostSession, RemoteHost, SessionName};
-use mimux_wire::terminal::{TerminalData, TerminalRejection, TerminalVisibility};
-use support::{
-    ATTACHED_PROGRAM, BACKGROUND_DEFAULT, Server, layout, screen, start_tab, wait_for_attachment,
-    wait_for_file, wait_for_screen, write_executable,
+use std::{
+    path::Path,
+    time::{Duration, Instant},
 };
 
-mod support;
+use mimux_gui::tab_terminal::{
+    AttachmentState, HiddenRemoteStream, SendInputError, TabTerminal, TabTerminalEnd,
+    TabTerminalEvent, UserInput, UserInputSender,
+};
+use mimux_models::{HostSession, RemoteHost, SessionName};
+use mimux_terminal_engine::RenderFrame;
+use mimux_transport::pause::TAB_HIDDEN_GRACE_MS;
+use mimux_wire::terminal::{
+    TERMINAL_DATA_BYTES_MAX, TerminalData, TerminalRejection, TerminalVisibility,
+};
+use support::{
+    ATTACHED_PROGRAM, BACKGROUND_DEFAULT, Server, layout, lines, remote_host, screen, start_tab,
+    start_tab_through, wait_for_attachment, wait_for_file, wait_for_screen, wait_until_file,
+    wait_until_screen, within, write_executable,
+};
 
-/// Records every invocation beside itself; `itest` exists and attaches to [`ATTACHED_PROGRAM`].
-fn local_tmux(directory: &Path) {
+use crate::support;
+
+/// Reports `STALLED`, then holds its terminal without reading its input, as a hung program does.
+const STALLED_PROGRAM: &str = "stty raw -echo\nprintf 'STALLED\\n'\nexec sleep 600\n";
+
+/// Records every invocation beside itself; `itest` exists and attaches to `attached_program`.
+fn local_tmux(directory: &Path, attached_program: &str) {
     write_executable(
         directory,
         "tmux",
@@ -30,7 +44,7 @@ case "$*" in
   'refresh-client '*) exit 0 ;;
   '-N -T sync set-option -w -t =itest: window-size smallest ; attach-session '*)
     ATTACHED=ATTACHED
-    {ATTACHED_PROGRAM} ;;
+    {attached_program} ;;
   *) exit 64 ;;
 esac
 "#
@@ -38,37 +52,25 @@ esac
     );
 }
 
-/// Lists `alpha` on `notebook` and attaches to [`ATTACHED_PROGRAM`], unless an `offline` file
-/// beside it makes every connection fail as an unreachable host does. Activity scans find no
-/// panes and activity observers fail, so neither counts as an attachment.
+/// Runs `alpha` on `notebook`, as [`support::remote_host`] describes; this machine's tmux answers
+/// every command without doing anything.
 fn remote_ssh(directory: &Path) {
     write_executable(directory, "tmux", "#!/bin/sh\nexit 0\n");
-    write_executable(
-        directory,
-        "ssh",
-        &format!(
-            r#"#!/bin/bash
-for argument in "$@"; do remote="$argument"; done
-test -f "$(dirname "$0")/offline" && {{
-  if [[ "$remote" == *mimux-ssh-ready* ]]; then
-    printf 'failed\n' >> "$(dirname "$0")/failed-connections"
-  fi
-  printf 'ssh: host unreachable\n' >&2
-  exit 255
-}}
-case "$remote" in
-  *"'list-sessions'"*) printf 'alpha\n' ;;
-  *"'list-panes'"*) ;;
-  *"'-C' 'attach-session'"*) exit 255 ;;
-  *"'attach-session'"*)
-    printf '\036mimux-ssh-ready\037'
-    ATTACHED=REMOTE_ATTACHED
-    {ATTACHED_PROGRAM} ;;
-  *) exit 64 ;;
-esac
-"#
-        ),
-    );
+    remote_host(directory, &["alpha"]);
+}
+
+fn notebook_alpha() -> HostSession {
+    HostSession::remote(
+        RemoteHost::try_new("notebook".to_owned()).unwrap(),
+        session("alpha"),
+    )
+}
+
+fn remote_server() -> (tempfile::TempDir, Server) {
+    let executables = tempfile::tempdir().unwrap();
+    remote_ssh(executables.path());
+    let server = Server::start(executables.path(), "[remote]\nhosts = [\"notebook\"]\n");
+    (executables, server)
 }
 
 fn session(name: &str) -> SessionName {
@@ -80,8 +82,12 @@ fn input(text: &str) -> TerminalData {
 }
 
 fn local_server() -> (tempfile::TempDir, Server) {
+    local_server_attaching(ATTACHED_PROGRAM)
+}
+
+fn local_server_attaching(attached_program: &str) -> (tempfile::TempDir, Server) {
     let executables = tempfile::tempdir().unwrap();
-    local_tmux(executables.path());
+    local_tmux(executables.path(), attached_program);
     let server = Server::start(executables.path(), "");
     (executables, server)
 }
@@ -103,7 +109,7 @@ async fn a_local_tab_renders_output_and_sends_input_size_replies_and_visibility(
         AttachmentState::Attached
     ));
     assert_eq!(
-        tab.frame().with_frame(|frame| frame.background()),
+        tab.frame().with_frame(RenderFrame::background),
         BACKGROUND_DEFAULT,
         "the engine starts with the configured colors"
     );
@@ -116,15 +122,17 @@ async fn a_local_tab_renders_output_and_sends_input_size_replies_and_visibility(
 
     tab.send_input(input("title\n")).unwrap();
     let mut program = tab.program();
-    tokio::time::timeout(
-        support::WAIT_MAX,
+    within(
+        "the program's title",
         program.wait_for(|program| program.title == "fixture title"),
     )
     .await
-    .unwrap()
     .unwrap();
     tab.send_input(input("bell\n")).unwrap();
-    assert_eq!(events.next().await, Some(TabTerminalEvent::Bell));
+    assert_eq!(
+        within("the bell", events.next()).await,
+        Some(TabTerminalEvent::Bell)
+    );
 
     tab.set_layout(layout(100, 30));
     let resized = tokio::time::timeout(support::WAIT_MAX, async {
@@ -135,7 +143,7 @@ async fn a_local_tab_renders_output_and_sends_input_size_replies_and_visibility(
     })
     .await;
     assert!(resized.is_ok(), "{}", screen(&tab));
-    assert_eq!(tab.frame().with_frame(|frame| frame.columns()), 100);
+    assert_eq!(tab.frame().with_frame(RenderFrame::columns), 100);
 
     tab.set_visibility(TerminalVisibility::Hidden);
     wait_for_file(&calls, "-f ignore-size\n").await;
@@ -143,7 +151,10 @@ async fn a_local_tab_renders_output_and_sends_input_size_replies_and_visibility(
     wait_for_file(&calls, "-f !ignore-size\n").await;
 
     tab.close();
-    assert!(matches!(tab.finished().await, TabTerminalEnd::Closed));
+    assert!(matches!(
+        within("the tab's end", tab.finished()).await,
+        TabTerminalEnd::Closed
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -178,7 +189,10 @@ async fn an_exiting_session_ends_its_tab_after_its_output() {
     tab.send_input(input("last words\n")).unwrap();
     tab.send_input(input("exit\n")).unwrap();
 
-    assert!(matches!(tab.finished().await, TabTerminalEnd::SessionEnded));
+    assert!(matches!(
+        within("the tab's end", tab.finished()).await,
+        TabTerminalEnd::SessionEnded
+    ));
     assert!(screen(&tab).contains("ECHO last words"), "{}", screen(&tab));
 }
 
@@ -192,7 +206,7 @@ async fn a_missing_session_ends_its_tab_with_the_rejection() {
     )
     .await;
 
-    let end = tab.finished().await;
+    let end = within("the tab's end", tab.finished()).await;
     assert!(
         matches!(
             &end,
@@ -201,6 +215,49 @@ async fn a_missing_session_ends_its_tab_with_the_rejection() {
         ),
         "{end:?}"
     );
+}
+
+/// Sends `chunk` until the tab has refused it for a while, and returns why. A refusal that lasts
+/// marks queues full up to a stalled stream; a brief one only shows the terminal thread catching
+/// up.
+async fn send_until_stalled(input: &UserInputSender, chunk: &TerminalData) -> SendInputError {
+    const STALL_SETTLE: Duration = Duration::from_millis(500);
+    const REFUSED_RETRY_INTERVAL: Duration = Duration::from_millis(5);
+    let mut accepted_at = Instant::now();
+    loop {
+        match input.send(UserInput::Bytes(chunk.clone())) {
+            Ok(()) => accepted_at = Instant::now(),
+            Err(SendInputError::Full) if accepted_at.elapsed() < STALL_SETTLE => {
+                tokio::time::sleep(REFUSED_RETRY_INTERVAL).await;
+            }
+            Err(error) => return error,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_ends_a_tab_whose_stream_stopped_taking_input() {
+    // Well under the stream's send timeout, which a close waiting on a stalled send would take.
+    const CLOSE_MAX: Duration = Duration::from_secs(5);
+    let (_executables, server) = local_server_attaching(STALLED_PROGRAM);
+    let (tab, _events) = start_tab(
+        &server,
+        HostSession::local(session("itest")),
+        TerminalVisibility::Shown,
+    )
+    .await;
+    wait_for_screen(&tab, "STALLED").await;
+
+    // Input fills the program's terminal, the server's queue, and the stream's flow control
+    // window, then the queues in front of the stream until the tab refuses more.
+    let chunk = TerminalData::try_new(vec![b'x'; TERMINAL_DATA_BYTES_MAX]).unwrap();
+    let user_input = tab.input();
+    let refused = within("the tab's refusal", send_until_stalled(&user_input, &chunk)).await;
+    assert!(matches!(refused, SendInputError::Full), "{refused:?}");
+
+    tab.close();
+    let ended = tokio::time::timeout(CLOSE_MAX, tab.finished()).await;
+    assert!(matches!(ended, Ok(TabTerminalEnd::Closed)), "{ended:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -218,39 +275,33 @@ async fn a_server_restart_keeps_the_tab_and_reattaches_it() {
 
     server.restart(executables.path());
 
-    wait_for_attachment(&tab, |state| {
-        matches!(state, AttachmentState::Disconnected { .. })
+    // A fresh multiplexer attachment starts from a blank screen.
+    wait_until_screen(&tab, "showed a fresh attachment", |screen| {
+        screen.contains("ATTACHED") && !screen.contains("before restart")
     })
     .await;
     wait_for_attachment(&tab, |state| matches!(state, AttachmentState::Attached)).await;
     tab.send_input(input("after restart\n")).unwrap();
     wait_for_screen(&tab, "ECHO after restart").await;
-    // A fresh multiplexer attachment starts from a blank screen.
     assert!(!screen(&tab).contains("before restart"), "{}", screen(&tab));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
-    let executables = tempfile::tempdir().unwrap();
-    remote_ssh(executables.path());
-    let server = Server::start(executables.path(), "[remote]\nhosts = [\"notebook\"]\n");
-    let target = HostSession::remote(
-        RemoteHost::try_new("notebook".to_owned()).unwrap(),
-        session("alpha"),
-    );
-    let (tab, _events) = start_tab(&server, target, TerminalVisibility::Shown).await;
+    let (executables, server) = remote_server();
+    let (tab, _events) = start_tab(&server, notebook_alpha(), TerminalVisibility::Shown).await;
     wait_for_screen(&tab, "REMOTE_ATTACHED 24 80").await;
     tab.send_input(input("first\n")).unwrap();
     wait_for_screen(&tab, "ECHO first").await;
 
-    let offline = executables.path().join("offline");
+    let offline = executables.path().join("remote-offline");
     std::fs::write(&offline, "").unwrap();
     tab.send_input(input("drop\n")).unwrap();
     wait_for_attachment(&tab, |state| {
         matches!(state, AttachmentState::Disconnected { .. })
     })
     .await;
-    let attempts = executables.path().join("failed-connections");
+    let attempts = executables.path().join("remote-failed-connections");
     wait_for_file(&attempts, "failed\nfailed").await;
     wait_for_attachment(&tab, |state| {
         matches!(state, AttachmentState::Disconnected { .. })
@@ -269,8 +320,158 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
     wait_for_screen(&tab, "ECHO second").await;
 
     tab.send_input(input("detach\n")).unwrap();
-    let ended = tokio::time::timeout(support::WAIT_MAX, tab.finished())
-        .await
-        .unwrap();
-    assert!(matches!(ended, TabTerminalEnd::SessionEnded));
+    assert!(matches!(
+        within("the tab's end", tab.finished()).await,
+        TabTerminalEnd::SessionEnded
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_follows_its_surface_while_input_typed_during_its_handshake_piles_up() {
+    let (executables, server) = remote_server();
+    let hold = executables.path().join("remote-hold");
+    std::fs::write(&hold, "").unwrap();
+    let (tab, _events) = start_tab(&server, notebook_alpha(), TerminalVisibility::Shown).await;
+    wait_for_file(
+        &executables.path().join("remote-attachments"),
+        "'attach-session'",
+    )
+    .await;
+
+    // Far more input than the stream queues, all of it typed before the handshake.
+    let chunk = TerminalData::try_new(vec![b'x'; TERMINAL_DATA_BYTES_MAX]).unwrap();
+    let user_input = tab.input();
+    for _ in 0..100 {
+        user_input.send(UserInput::Bytes(chunk.clone())).unwrap();
+    }
+    tab.set_layout(layout(100, 30));
+    let mut updates = tab.frame_updates();
+    // Shorter than the server waits for the host's `ssh`, after which the attempt fails.
+    let resized = tokio::time::timeout(Duration::from_secs(8), async {
+        while tab.frame().with_frame(RenderFrame::columns) != 100 {
+            updates.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(
+        resized.is_ok(),
+        "the terminal stopped following its surface during the handshake"
+    );
+
+    std::fs::remove_file(&hold).unwrap();
+    wait_for_screen(&tab, "REMOTE_ATTACHED").await;
+    let sized = tokio::time::timeout(support::WAIT_MAX, async {
+        while !screen(&tab).contains("SIZE 30 100") {
+            tab.send_input(input("size\n")).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(sized.is_ok(), "{}", screen(&tab));
+    assert!(!screen(&tab).contains("xxxx"), "{}", screen(&tab));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hidden_remote_tab_stops_sizing_the_hosts_window_through_its_named_client() {
+    let (executables, server) = remote_server();
+    let flags = executables.path().join("remote-flags");
+    let (tab, _events) = start_tab(&server, notebook_alpha(), TerminalVisibility::Shown).await;
+    wait_for_screen(&tab, "REMOTE_ATTACHED 24 80").await;
+
+    tab.set_visibility(TerminalVisibility::Hidden);
+    wait_for_file(
+        &flags,
+        "'tmux' 'refresh-client' '-t' '/dev/pts/77' '-f' 'ignore-size'\n",
+    )
+    .await;
+    tab.set_visibility(TerminalVisibility::Shown);
+    wait_for_file(
+        &flags,
+        "'tmux' 'refresh-client' '-t' '/dev/pts/77' '-f' '!ignore-size'\n",
+    )
+    .await;
+    tab.send_input(input("still here\n")).unwrap();
+    wait_for_screen(&tab, "ECHO still here").await;
+
+    let (hidden, _events) = start_tab(&server, notebook_alpha(), TerminalVisibility::Hidden).await;
+    wait_for_screen(&hidden, "REMOTE_ATTACHED 24 80").await;
+    let attachments = lines(&executables.path().join("remote-attachments"));
+    assert!(
+        attachments.get(1).is_some_and(
+            |attach| attach.ends_with("'attach-session' '-f' 'ignore-size' '-t' '=alpha'")
+        ),
+        "a tab that starts hidden attaches without sizing the window: {attachments:?}"
+    );
+}
+
+/// Advances the paused test clock by `duration` a second at a time. After each second, a line
+/// typed into `paced` echoes back before the clock moves on, so the server has answered real
+/// round trips, as the stream connections' keep-alives need before their idle timeouts, however
+/// slowly the machine runs.
+async fn advance_paced_by(paced: &TabTerminal, duration: Duration) {
+    for second in 1..=duration.as_secs() {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let tick = format!("tick-{second}.");
+        paced.send_input(input(&format!("{tick}\n"))).unwrap();
+        wait_for_screen(paced, &format!("ECHO {tick}")).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_hidden_remote_tab_stays_attached_past_the_grace_period_where_its_window_keeps_it() {
+    let (executables, server) = remote_server();
+    let start = |hidden_remote| {
+        let server = &server;
+        async move {
+            start_tab_through(
+                server
+                    .connector()
+                    .await
+                    .with_hidden_remote_stream(hidden_remote),
+                notebook_alpha(),
+                TerminalVisibility::Shown,
+            )
+        }
+    };
+    let (kept, _kept_events) = start(HiddenRemoteStream::StaysAttached).await;
+    let (released, _released_events) = start(HiddenRemoteStream::DetachesAfterGrace).await;
+    for tab in [&kept, &released] {
+        wait_for_screen(tab, "REMOTE_ATTACHED 24 80").await;
+        tab.set_visibility(TerminalVisibility::Hidden);
+    }
+    wait_until_file(
+        &executables.path().join("remote-flags"),
+        "flagged both tabs' clients",
+        |flags| flags.matches("'-f' 'ignore-size'\n").count() == 2,
+    )
+    .await;
+
+    advance_paced_by(
+        &kept,
+        Duration::from_millis(TAB_HIDDEN_GRACE_MS) + Duration::from_secs(2),
+    )
+    .await;
+    wait_for_attachment(&released, |state| matches!(state, AttachmentState::Paused)).await;
+    assert!(
+        matches!(*kept.attachment().borrow(), AttachmentState::Attached),
+        "{:?}",
+        *kept.attachment().borrow()
+    );
+    let attachments = executables.path().join("remote-attachments");
+    assert_eq!(lines(&attachments).len(), 2, "{:?}", lines(&attachments));
+
+    released.set_visibility(TerminalVisibility::Shown);
+    // The stub records an attachment before it reports the terminal ready.
+    wait_for_attachment(&released, |state| {
+        matches!(state, AttachmentState::Attached)
+    })
+    .await;
+    assert_eq!(
+        lines(&attachments).len(),
+        3,
+        "only the released tab attached again: {:?}",
+        lines(&attachments)
+    );
 }

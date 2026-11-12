@@ -1,25 +1,48 @@
 //! What the window offers for a file it names: opening it in the desktop's default application
-//! for it, and copying its path.
+//! for it, opening a web link, and copying its path.
 
 use std::path::Path;
 
-use gtk4::{gio, prelude::*};
+use gtk4::{gio, glib, prelude::*};
 
-/// Opens `path` in its default application, on behalf of `widget`'s window.
-pub(crate) fn open_in_app(widget: &impl IsA<gtk4::Widget>, path: &Path) {
+/// Opens `path` in its default application, on behalf of `widget`'s window; `on_failure` receives
+/// why it did not open, unless the user dismissed the desktop's application chooser.
+pub(crate) fn open_in_app(
+    widget: &impl IsA<gtk4::Widget>,
+    path: &Path,
+    on_failure: impl FnOnce(glib::Error) + 'static,
+) {
     let window = widget.root().and_downcast::<gtk4::Window>();
-    let shown = path.display().to_string();
     gtk4::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
         window.as_ref(),
         None::<&gio::Cancellable>,
-        move |result| {
-            if let Err(error) = result {
-                eprintln!("opening {shown} in its default application: {error}");
-            }
-        },
+        move |result| report_failure(result, on_failure),
     );
+}
+
+/// Opens `uri` in the desktop's browser, on behalf of `widget`'s window; `on_failure` receives why
+/// it did not open, unless the user dismissed the desktop's chooser.
+pub(crate) fn open_web_link(
+    widget: &impl IsA<gtk4::Widget>,
+    uri: &str,
+    on_failure: impl FnOnce(glib::Error) + 'static,
+) {
+    let window = widget.root().and_downcast::<gtk4::Window>();
+    gtk4::UriLauncher::new(uri).launch(window.as_ref(), None::<&gio::Cancellable>, move |result| {
+        report_failure(result, on_failure);
+    });
 }
 
 pub(crate) fn copy_path(widget: &impl IsA<gtk4::Widget>, path: &str) {
     widget.clipboard().set_text(path);
+}
+
+fn report_failure(result: Result<(), glib::Error>, on_failure: impl FnOnce(glib::Error)) {
+    match result {
+        Ok(()) => {}
+        Err(error)
+            if error.matches(gtk4::DialogError::Dismissed)
+                || error.matches(gtk4::DialogError::Cancelled) => {}
+        Err(error) => on_failure(error),
+    }
 }

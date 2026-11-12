@@ -3,14 +3,16 @@
 //! role replaces that role's shader, overlays compose, and a highlighted shader stands in for its
 //! role's while the user browses.
 //!
-//! Shaders outside the catalog keep running after the catalog's when the stack changes. One the
-//! Ghostty configuration names only by file, without a path, cannot join a stack the panel
-//! changes.
+//! Shaders outside the catalog keep running after the catalog's when the stack changes, each
+//! once and as many as fit, except those the Ghostty configuration lists as optional: a stack
+//! writes each of its shaders as required, so an optional one whose file goes missing later would
+//! stop every shader.
 
-use std::{collections::HashSet, ffi::OsStr, path::Path};
+use std::{collections::HashSet, path::Path};
 
 use mimux_models::ghostty::{
     AppearanceError, ShaderPath, ShaderStack,
+    config::CustomShader,
     shader_catalog::{CatalogShaderIndex, ShaderCatalog, ShaderSelection},
 };
 
@@ -19,43 +21,34 @@ use mimux_models::ghostty::{
 pub(super) struct StackEntry {
     /// The file's stem, as the catalog names shaders.
     pub(super) name: String,
-    /// Absent for a shader the Ghostty configuration names only by file.
-    pub(super) path: Option<ShaderPath>,
+    pub(super) path: ShaderPath,
     pub(super) catalog: Option<CatalogShaderIndex>,
+    /// Whether the Ghostty configuration lists it with `?`, so a missing file skips it alone.
+    pub(super) optional: bool,
 }
 
-/// The shaders `stack` runs, or without one those the Ghostty configuration's `inherited` file
-/// names run, matched to `catalog`.
+/// The shaders `stack` runs, or without one those the Ghostty configuration runs, `inherited`,
+/// matched to `catalog`.
 pub(super) fn entries(
     stack: Option<&ShaderStack>,
-    inherited: &[String],
+    inherited: &[CustomShader],
     catalog: &ShaderCatalog,
 ) -> Vec<StackEntry> {
+    let entry = |path: &ShaderPath, optional| StackEntry {
+        name: stem(path.as_ref()),
+        path: path.clone(),
+        catalog: catalog.index_of(path),
+        optional,
+    };
     match stack {
         Some(stack) => stack
             .paths()
             .iter()
-            .map(|path| StackEntry {
-                name: stem(path.as_ref()),
-                path: Some(path.clone()),
-                catalog: catalog
-                    .indexed()
-                    .find(|(_, shader)| shader.path == *path)
-                    .map(|(index, _)| index),
-            })
+            .map(|path| entry(path, false))
             .collect(),
         None => inherited
             .iter()
-            .map(|file| {
-                let found = catalog.indexed().find(|(_, shader)| {
-                    shader.path.as_ref().file_name() == Some(OsStr::new(file.as_str()))
-                });
-                StackEntry {
-                    name: stem(Path::new(file)),
-                    path: found.map(|(_, shader)| shader.path.clone()),
-                    catalog: found.map(|(index, _)| index),
-                }
-            })
+            .map(|shader| entry(&shader.path, shader.optional))
             .collect(),
     }
 }
@@ -69,24 +62,30 @@ pub(super) fn names(entries: &[StackEntry]) -> HashSet<&str> {
 pub(super) fn selection(entries: &[StackEntry], catalog: &ShaderCatalog) -> ShaderSelection {
     let mut selection = ShaderSelection::default();
     for index in entries.iter().filter_map(|entry| entry.catalog) {
-        selection.toggle(catalog, index);
+        // Toggling an overlay listed twice would turn it off again.
+        if !selection.contains(index) {
+            selection.toggle(catalog, index);
+        }
     }
     selection
 }
 
-/// `entries` without the one at `position`.
+/// The shaders of `entries` an edited stack keeps, in their order, without the one at
+/// `position`.
 pub(super) fn without(
     entries: &[StackEntry],
     position: usize,
 ) -> Result<ShaderStack, AppearanceError> {
-    ShaderStack::try_new(
+    let mut paths = Vec::new();
+    extend_kept(
+        &mut paths,
         entries
             .iter()
             .enumerate()
             .filter(|(index, _)| *index != position)
-            .filter_map(|(_, entry)| entry.path.clone())
-            .collect(),
-    )
+            .map(|(_, entry)| entry),
+    );
+    ShaderStack::try_new(paths)
 }
 
 /// `entries` with `index` added, or removed when it is an overlay the stack holds; `None` when
@@ -114,20 +113,33 @@ pub(super) fn highlighted(
     stack(&selection, entries, catalog)
 }
 
-/// The catalog's `selection` in stack order, then the shaders of `entries` outside the catalog.
+/// The catalog's `selection` in stack order, then the shaders of `entries` outside the catalog
+/// that an edited stack keeps.
 fn stack(
     selection: &ShaderSelection,
     entries: &[StackEntry],
     catalog: &ShaderCatalog,
 ) -> Result<ShaderStack, AppearanceError> {
     let mut paths = selection.stack(catalog)?.paths().to_vec();
-    paths.extend(
-        entries
-            .iter()
-            .filter(|entry| entry.catalog.is_none())
-            .filter_map(|entry| entry.path.clone()),
+    extend_kept(
+        &mut paths,
+        entries.iter().filter(|entry| entry.catalog.is_none()),
     );
     ShaderStack::try_new(paths)
+}
+
+/// Adds the shaders of `entries` an edited stack keeps to `paths` until it holds
+/// [`ShaderStack::LENGTH_MAX`]: each once, and none outside the catalog that is optional.
+fn extend_kept<'a>(paths: &mut Vec<ShaderPath>, entries: impl IntoIterator<Item = &'a StackEntry>) {
+    for entry in entries {
+        if paths.len() >= ShaderStack::LENGTH_MAX {
+            return;
+        }
+        let kept = entry.catalog.is_some() || !entry.optional;
+        if kept && !paths.contains(&entry.path) {
+            paths.push(entry.path.clone());
+        }
+    }
 }
 
 fn stem(path: &Path) -> String {

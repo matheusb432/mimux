@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use mimux_models::{
-    HostSession, Profile, ProfileId, ProjectAppearance, ProjectId, ProjectName,
+    HostSession, Profile, ProfileId, Project, ProjectAppearance, ProjectId, ProjectName,
     TerminalShellLifecycle, ghostty::Appearance, terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::SavedSettings;
@@ -15,6 +15,9 @@ pub trait DesktopClient: Send + Sync + 'static {
         session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn profiles(&self) -> impl Future<Output = anyhow::Result<Vec<Profile>>> + Send;
+    /// Every project, paused ones included, which a catalog leaves out unless its profile holds
+    /// them.
+    fn projects(&self) -> impl Future<Output = anyhow::Result<Vec<Project>>> + Send;
     fn catalog(
         &self,
         profile_id: ProfileId,
@@ -29,10 +32,13 @@ pub trait DesktopClient: Send + Sync + 'static {
         &self,
         session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Saves a session's tab for every client: after `insert_after`, a tab of the same project,
+    /// or after the project's other tabs without one.
     fn open_tab(
         &self,
         profile: ProfileId,
         session: &HostSession,
+        insert_after: Option<&HostSession>,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn close_tab(
         &self,
@@ -44,6 +50,22 @@ pub trait DesktopClient: Send + Sync + 'static {
         &self,
         profile: ProfileId,
         project: &ProjectId,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Stores every saved tab of a project in the order of `sessions` for every client, unless
+    /// its tabs or their order changed since this client saw them as `sessions_observed`.
+    fn reorder_project_tabs(
+        &self,
+        project: &ProjectId,
+        sessions: &[HostSession],
+        sessions_observed: &[HostSession],
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Stores the profile's projects in the order of `projects` for every client, unless its
+    /// projects or their order changed since this client saw them as `projects_observed`.
+    fn reorder_profile_projects(
+        &self,
+        profile: ProfileId,
+        projects: &[ProjectId],
+        projects_observed: &[ProjectId],
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 

@@ -9,7 +9,10 @@ use leptos::{prelude::*, task::spawn_local};
 use mimux_client::MimuxClient;
 use mimux_models::{
     HostSession, RemoteHost,
-    agents::{AgentsSnapshot, AgentsSummary, SessionMark},
+    agents::{
+        AgentThreadHistory, AgentsSnapshot, AgentsSummary, SessionMark,
+        thread_zones::AgentThreadCounts,
+    },
 };
 use mimux_wire::pb::{WatchAgentsRequest, WatchAgentsResponse, stream_open};
 
@@ -29,7 +32,10 @@ const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 30_000;
 pub(crate) enum AgentsFeed {
     #[default]
     Loading,
-    Known(AgentsSnapshot),
+    Known {
+        snapshot: AgentsSnapshot,
+        history: Option<AgentThreadHistory>,
+    },
     /// Only what counts agents and marks sessions, while no screen shows their details.
     Summarized(AgentsSummary),
     /// The server offers no agents, or their stream failed; the agents are unknown.
@@ -40,34 +46,12 @@ impl AgentsFeed {
     /// The summary of the known agents; `None` while they are loading or unavailable.
     fn summary(&self) -> Option<AgentsSummary> {
         match self {
-            Self::Known(snapshot) => Some(AgentsSummary::new(snapshot)),
+            Self::Known { snapshot, history } => {
+                Some(AgentsSummary::new(snapshot, history.as_ref()))
+            }
             Self::Summarized(summary) => Some(summary.clone()),
             Self::Loading | Self::Unavailable => None,
         }
-    }
-}
-
-/// How many known agents need their owner, are working, and are done.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct AgentCounts {
-    pub(crate) needs_owner: usize,
-    pub(crate) working: usize,
-    pub(crate) done: usize,
-}
-
-impl AgentCounts {
-    fn new(summary: &AgentsSummary) -> Self {
-        let mut counts = Self::default();
-        for agent in summary.agents() {
-            if agent.state.needs_owner() {
-                counts.needs_owner += 1;
-            } else if agent.state.is_working() {
-                counts.working += 1;
-            } else {
-                counts.done += 1;
-            }
-        }
-        counts
     }
 }
 
@@ -75,7 +59,7 @@ impl AgentCounts {
 pub(crate) struct AgentsContext {
     feed: RwSignal<AgentsFeed>,
     summary: Memo<Option<AgentsSummary>>,
-    counts: Memo<Option<AgentCounts>>,
+    counts: Memo<Option<AgentThreadCounts>>,
     /// How many mounted screens show each agent's details.
     detail_screens: RwSignal<usize>,
 }
@@ -95,7 +79,7 @@ impl AgentsContext {
     }
 
     /// The counts of the known agents; `None` while they are loading or unavailable.
-    pub(crate) fn counts(self) -> Option<AgentCounts> {
+    pub(crate) fn counts(self) -> Option<AgentThreadCounts> {
         self.counts.get()
     }
 
@@ -121,7 +105,7 @@ impl AgentsContext {
         attention_pending: bool,
     ) -> Option<SessionMark> {
         self.feed.with(|feed| match feed {
-            AgentsFeed::Known(snapshot) => {
+            AgentsFeed::Known { snapshot, .. } => {
                 SessionMark::new(snapshot.session_agents(session), attention_pending)
             }
             AgentsFeed::Summarized(summary) => {
@@ -149,7 +133,7 @@ impl AgentsDetail {
             changes: true,
             summary: matches!(self, Self::Summary),
             sync: None,
-            threads: false,
+            threads: matches!(self, Self::Details),
         }
     }
 }
@@ -160,7 +144,8 @@ pub(crate) fn provide_agents_feed() {
     let request_wire_contract_check = use_wire_contract_check();
     let feed = RwSignal::new(AgentsFeed::Loading);
     let summary = Memo::new(move |_| feed.with(AgentsFeed::summary));
-    let counts = Memo::new(move |_| summary.with(|summary| summary.as_ref().map(AgentCounts::new)));
+    let counts =
+        Memo::new(move |_| summary.with(|summary| summary.as_ref().map(AgentsSummary::counts)));
     let detail_screens = RwSignal::new(0_usize);
     provide_context(AgentsContext {
         feed,
@@ -288,16 +273,25 @@ impl AgentsStream {
 /// The feed after `response`, given the feed earlier responses of the same stream built.
 fn receive(
     feed: &AgentsFeed,
-    response: WatchAgentsResponse,
+    mut response: WatchAgentsResponse,
 ) -> Result<AgentsFeed, mimux_wire::DecodeModelError> {
     if let Some(summary) = response.summary {
         return AgentsSummary::try_from(summary).map(AgentsFeed::Summarized);
     }
     let followed = match feed {
-        AgentsFeed::Known(snapshot) => Some(snapshot),
+        AgentsFeed::Known { snapshot, .. } => Some(snapshot),
         AgentsFeed::Loading | AgentsFeed::Summarized(_) | AgentsFeed::Unavailable => None,
     };
-    mimux_wire::agents::follow_agents(followed, response).map(AgentsFeed::Known)
+    let history = match response.threads.take() {
+        Some(history) => Some(AgentThreadHistory::try_from(history)?),
+        None if response.changes => match feed {
+            AgentsFeed::Known { history, .. } => history.clone(),
+            _ => None,
+        },
+        None => None,
+    };
+    let snapshot = mimux_wire::agents::follow_agents(followed, response)?;
+    Ok(AgentsFeed::Known { snapshot, history })
 }
 
 #[cfg(test)]
@@ -309,10 +303,13 @@ mod tests {
     #[test]
     fn a_summary_replaces_details_and_changes_need_the_details_they_change() {
         let snapshot = AgentsSnapshot::default();
-        let summary = AgentsSummary::new(&snapshot);
+        let summary = AgentsSummary::new(&snapshot, None);
         assert_eq!(
             receive(
-                &AgentsFeed::Known(snapshot.clone()),
+                &AgentsFeed::Known {
+                    snapshot: snapshot.clone(),
+                    history: None
+                },
                 WatchAgentsResponse::from(&summary)
             ),
             Ok(AgentsFeed::Summarized(summary.clone()))
@@ -320,15 +317,62 @@ mod tests {
         let changes = WatchAgentsResponse::from(&AgentsSnapshotChanges::default());
         assert!(receive(&AgentsFeed::Summarized(summary), changes.clone()).is_err());
         assert_eq!(
-            receive(&AgentsFeed::Known(snapshot.clone()), changes),
-            Ok(AgentsFeed::Known(snapshot.clone()))
+            receive(
+                &AgentsFeed::Known {
+                    snapshot: snapshot.clone(),
+                    history: None
+                },
+                changes
+            ),
+            Ok(AgentsFeed::Known {
+                snapshot: snapshot.clone(),
+                history: None
+            })
         );
         assert_eq!(
             receive(&AgentsFeed::Loading, WatchAgentsResponse::from(&snapshot)),
-            Ok(AgentsFeed::Known(AgentsSnapshot {
-                local: AgentStatuses::default(),
-                remote_hosts: Vec::new(),
-            }))
+            Ok(AgentsFeed::Known {
+                snapshot: AgentsSnapshot {
+                    local: AgentStatuses::default(),
+                    remote_hosts: Vec::new(),
+                },
+                history: None
+            })
+        );
+    }
+
+    #[test]
+    fn thread_updates_preserve_agents_and_agent_deltas_preserve_history() {
+        let snapshot = AgentsSnapshot::default();
+        let history = AgentThreadHistory::default();
+        let start = receive(&AgentsFeed::Loading, WatchAgentsResponse::from(&snapshot)).unwrap();
+        let next = receive(
+            &start,
+            WatchAgentsResponse {
+                changes: true,
+                threads: Some((&history).into()),
+                ..WatchAgentsResponse::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            next,
+            AgentsFeed::Known {
+                snapshot: snapshot.clone(),
+                history: Some(history)
+            }
+        );
+        assert_eq!(
+            receive(
+                &next,
+                WatchAgentsResponse::from(&AgentsSnapshotChanges::default())
+            )
+            .unwrap(),
+            next
+        );
+        assert_eq!(
+            receive(&next, WatchAgentsResponse::from(&snapshot)).unwrap(),
+            start
         );
     }
 
@@ -351,13 +395,13 @@ mod tests {
             session: SessionName::try_new("atlas".to_owned()).unwrap(),
             state,
         });
-        let summary = AgentsSummary::try_new(agents.to_vec(), Vec::new()).unwrap();
+        let summary = AgentsSummary::try_new(agents.to_vec(), Vec::new(), None).unwrap();
         assert_eq!(
-            AgentCounts::new(&summary),
-            AgentCounts {
+            summary.counts(),
+            AgentThreadCounts {
                 needs_owner: 2,
                 working: 2,
-                done: 1,
+                to_review: 1,
             }
         );
     }

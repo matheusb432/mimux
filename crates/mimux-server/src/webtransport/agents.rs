@@ -34,7 +34,7 @@ pub(super) fn watch(
         receiver.mark_changed();
         AgentsSource::All(receiver, interest)
     };
-    let threads = (request.threads && !request.summary).then(|| {
+    let threads = (request.threads || (request.summary && !request.local_only)).then(|| {
         let mut receiver = state.agents.subscribe_history();
         receiver.mark_changed();
         receiver
@@ -124,13 +124,21 @@ pub(super) enum AgentsResponses {
     /// The latest snapshot, which each response carries whole.
     Snapshots(Option<AgentsSnapshot>),
     Changes(Option<AgentsSnapshot>),
-    Summary(Option<AgentsSummary>),
+    Summary {
+        latest: Option<AgentsSnapshot>,
+        history: Option<AgentThreadHistory>,
+        sent: Option<AgentsSummary>,
+    },
 }
 
 impl AgentsResponses {
     pub(super) const fn new(request: &pb::WatchAgentsRequest) -> Self {
         if request.summary {
-            Self::Summary(None)
+            Self::Summary {
+                latest: None,
+                history: None,
+                sent: None,
+            }
         } else if request.changes {
             Self::Changes(None)
         } else {
@@ -159,8 +167,18 @@ impl AgentsResponses {
                 }
                 response
             }
-            Self::Summary(sent) => {
-                let summary = AgentsSummary::new(snapshot?);
+            Self::Summary {
+                latest,
+                history,
+                sent,
+            } => {
+                if let Some(snapshot) = snapshot {
+                    *latest = Some(snapshot.clone());
+                }
+                if let Some(threads) = threads {
+                    *history = Some(threads.clone());
+                }
+                let summary = AgentsSummary::new(latest.as_ref()?, history.as_ref());
                 if sent.as_ref() == Some(&summary) {
                     return None;
                 }
@@ -229,6 +247,7 @@ mod tests {
                 running_tool: running_tool.and_then(AgentToolName::from_text),
                 answering: false,
                 live_subagents: 0,
+                live_subagent_types: Vec::new(),
                 prompt_cache: None,
                 context_tokens: None,
                 title: None,
@@ -280,6 +299,80 @@ mod tests {
                 .respond(Some(&snapshot(None, AgentActivity::Done(None))), None)
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_summary_follows_close_and_reopen_without_an_agent_update() {
+        use mimux_models::agents::{
+            AgentHostName, AgentOwnerEpoch, AgentSubagents, AgentTaskIds, AgentThread,
+            AgentThreadHost, AgentThreadListing, AgentThreadReviewState, AgentThreadVersion,
+        };
+        let snapshot = snapshot(None, AgentActivity::Done(None));
+        let agent = snapshot.local.as_slice().first().unwrap();
+        let owner = AgentHostName::try_new("tower".to_owned()).unwrap();
+        let listing = AgentThreadListing {
+            thread: AgentThread {
+                key: agent.thread.clone(),
+                owner: owner.clone(),
+                version: AgentThreadVersion {
+                    owner_epoch: AgentOwnerEpoch::new(1),
+                    activity_revision: agent.activity_revision,
+                },
+                session: Some(agent.session.clone()),
+                pane: agent.pane,
+                working_directory: None,
+                claude_home: None,
+                title: None,
+                tasks: AgentTaskIds::default(),
+                activity: agent.activity.clone(),
+                turn_started_at: None,
+                activity_changed_at: agent.activity_changed_at,
+                reported_at: agent.activity_changed_at,
+                context: None,
+                context_tokens: None,
+                subagents: AgentSubagents::default(),
+                first_seen_at: agent.activity_changed_at,
+                ended: None,
+            },
+            state: AgentThreadReviewState::AwaitingReview,
+            stale: false,
+        };
+        let mut history = AgentThreadHistory {
+            unclosed: vec![listing],
+            closed: Vec::new(),
+            hosts: vec![AgentThreadHost {
+                host: owner,
+                closed_unlisted: false,
+                sync: None,
+            }],
+        };
+        let mut responses = AgentsResponses::new(&request(true, true));
+        let first = responses.respond(Some(&snapshot), Some(&history)).unwrap();
+        assert_eq!(first.summary.unwrap().counts.unwrap().to_review, 1);
+
+        let mut closed = history.unclosed.pop().unwrap();
+        closed.state = AgentThreadReviewState::Closed {
+            at: AgentTime::from_unix_micros(1),
+        };
+        history.closed.push(closed);
+        let closed = responses.respond(None, Some(&history)).unwrap();
+        assert!(
+            closed.threads.is_none(),
+            "summaries carry counts without thread rows"
+        );
+        let summary = closed.summary.unwrap();
+        assert_eq!(summary.counts.unwrap().to_review, 0);
+        assert_eq!(
+            summary.agents[0].state,
+            i32::from(pb::AgentSummaryState::Done)
+        );
+        assert!(responses.respond(None, Some(&history)).is_none());
+
+        let mut reopened = history.closed.pop().unwrap();
+        reopened.state = AgentThreadReviewState::AwaitingReview;
+        history.unclosed.push(reopened);
+        let reopened = responses.respond(None, Some(&history)).unwrap();
+        assert_eq!(reopened.summary.unwrap().counts.unwrap().to_review, 1);
     }
 
     #[test]

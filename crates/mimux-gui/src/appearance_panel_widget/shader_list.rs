@@ -35,6 +35,8 @@ pub(super) struct ShaderList {
     drawn_catalog: RefCell<Option<CatalogContents>>,
     /// Each catalog row's shader; role headings hold none.
     catalog_indices: Rc<RefCell<Vec<Option<CatalogShaderIndex>>>>,
+    /// The highlighted catalog row the catalog last scrolled to.
+    revealed_highlight: RefCell<Option<gtk4::ListBoxRow>>,
 }
 
 impl ShaderList {
@@ -113,6 +115,7 @@ impl ShaderList {
             stack_rows: RefCell::default(),
             drawn_catalog: RefCell::default(),
             catalog_indices,
+            revealed_highlight: RefCell::default(),
         }
     }
 
@@ -120,13 +123,15 @@ impl ShaderList {
         &self.root
     }
 
-    /// Draws the stack's `rows`, the keyboard on `keyboard`, and the catalog when expanded.
+    /// Draws the stack's `rows`, the keyboard on `keyboard`, and the catalog when expanded;
+    /// `scroller` scrolls to the keyboard's row when the draw `follows_command`.
     pub(super) fn show(
         &self,
         rows: &[ShaderRowView],
         keyboard: Option<AppearanceRow>,
         catalog: Option<&ShaderCatalogView>,
         scroller: &gtk4::ScrolledWindow,
+        follows_command: bool,
     ) {
         if self.drawn_stack.borrow().as_deref() != Some(rows) {
             self.rebuild_stack(rows);
@@ -134,25 +139,25 @@ impl ShaderList {
         for (position, row) in self.stack_rows.borrow().iter().enumerate() {
             let focused = keyboard == Some(AppearanceRow::Shader(position));
             set_class(row, "keyboard", focused);
-            if focused {
+            if focused && follows_command {
                 reveal(scroller, row.upcast_ref());
             }
         }
         let adding = keyboard == Some(AppearanceRow::AddShader);
         set_class(&self.add, "keyboard", adding);
-        if adding && catalog.is_none() {
+        if adding && catalog.is_none() && follows_command {
             reveal_later(scroller, &self.add);
         }
         set_class(&self.add, "expanded", catalog.is_some());
-        match catalog {
-            Some(catalog) => {
-                let opening = !self.catalog.is_visible();
-                self.show_catalog(catalog);
-                if opening {
-                    reveal_later(scroller, &self.catalog);
-                }
+        if let Some(catalog) = catalog {
+            let opening = !self.catalog.is_visible();
+            self.show_catalog(catalog);
+            if opening {
+                reveal_later(scroller, &self.catalog);
             }
-            None => self.catalog.set_visible(false),
+        } else {
+            self.catalog.set_visible(false);
+            self.revealed_highlight.replace(None);
         }
     }
 
@@ -217,6 +222,8 @@ impl ShaderList {
         self.catalog.set_visible(true);
         let status = if view.loading {
             Some("Reading the shader catalog…".to_owned())
+        } else if let Some(failure) = &view.read_failure {
+            Some(failure.clone())
         } else if view.roles.is_empty() {
             Some("No shaders in the Ghostty shader directory".to_owned())
         } else {
@@ -224,6 +231,7 @@ impl ShaderList {
                 .as_ref()
                 .map(|failure| format!("Every shader is an overlay: {failure}"))
         };
+        set_class(&self.catalog_status, "failure", view.read_failure.is_some());
         self.catalog_status.set_visible(status.is_some());
         self.catalog_status
             .set_label(status.as_deref().unwrap_or_default());
@@ -251,6 +259,7 @@ impl ShaderList {
             .find(|shader| shader.highlighted)
             .map(|shader| shader.index);
         let indices = self.catalog_indices.borrow();
+        let mut lit_row = None;
         let mut position = 0;
         while let Some(row) = self.catalog_rows.row_at_index(position) {
             let index = usize::try_from(position)
@@ -259,10 +268,16 @@ impl ShaderList {
             let lit = index.is_some() && index == highlighted;
             set_class(&row, "highlighted", lit);
             if lit {
-                reveal_later(&self.catalog_scroller, &row);
+                lit_row = Some(row);
             }
             position += 1;
         }
+        if let Some(row) = &lit_row
+            && self.revealed_highlight.borrow().as_ref() != Some(row)
+        {
+            reveal_later(&self.catalog_scroller, row);
+        }
+        self.revealed_highlight.replace(lit_row);
     }
 
     fn rebuild_catalog(&self, view: &ShaderCatalogView) {

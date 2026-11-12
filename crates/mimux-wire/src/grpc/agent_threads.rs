@@ -1,17 +1,20 @@
 //! Agent threads on the wire: the rows hosts replicate, the history clients list, and the pages
 //! of closed threads.
 
+use std::collections::HashMap;
+
 use mimux_models::{
-    SessionName,
+    RemoteHost, SessionName,
     agents::{
         AgentActivityRevision, AgentClosedThreadsCursor, AgentClosedThreadsPage,
         AgentContextTokens, AgentHarness, AgentHostName, AgentHostSync, AgentOwnerEpoch,
-        AgentReviewEpoch, AgentStoreIncarnation, AgentSubagentIds, AgentSubagents,
-        AgentSyncAnnouncement, AgentSyncCursor, AgentSyncRevision, AgentSyncRow,
-        AgentSyncRowContent, AgentSyncRows, AgentTaskId, AgentTaskIds, AgentThread, AgentThreadEnd,
-        AgentThreadEndReason, AgentThreadHistory, AgentThreadHost, AgentThreadKey,
-        AgentThreadListing, AgentThreadReview, AgentThreadReviewDecision, AgentThreadReviewState,
-        AgentThreadVersion, AgentTime, AgentWorkingDirectory,
+        AgentResumedSession, AgentResumedSessionKind, AgentReviewEpoch, AgentStoreIncarnation,
+        AgentSubagent, AgentSubagentStop, AgentSubagents, AgentSyncAnnouncement, AgentSyncCursor,
+        AgentSyncRevision, AgentSyncRow, AgentSyncRowContent, AgentSyncRows, AgentTaskId,
+        AgentTaskIds, AgentThread, AgentThreadEnd, AgentThreadEndReason, AgentThreadHistory,
+        AgentThreadHost, AgentThreadKey, AgentThreadListing, AgentThreadReview,
+        AgentThreadReviewDecision, AgentThreadReviewState, AgentThreadVersion, AgentTime,
+        AgentWorkingDirectory,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -21,7 +24,7 @@ use super::{
     DecodeModelError,
     agents::{
         ActivityMessage, claude_home, context, conversation, decode_activity, decode_harness,
-        encode_activity, optional_text, subagent,
+        encode_activity, optional_text, subagent, subagent_type,
     },
 };
 use crate::{pb, streaming::FRAME_BYTES_MAX};
@@ -74,14 +77,43 @@ fn decode_end_reason(reason: i32) -> AgentThreadEndReason {
     }
 }
 
-fn subagent_ids(
+/// The stops a row names, each at the time `times` holds for it by ID, or at `unrecorded_at` when
+/// it holds none, as a row from a version that predates stop times does.
+fn subagent_stops(
     ids: Vec<String>,
-    field: &'static str,
-) -> Result<AgentSubagentIds, DecodeModelError> {
+    mut times: HashMap<String, i64>,
+    unrecorded_at: AgentTime,
+) -> Result<Vec<AgentSubagentStop>, DecodeModelError> {
     ids.into_iter()
-        .map(|id| subagent(id, field))
-        .collect::<Result<Vec<_>, _>>()
-        .map(AgentSubagentIds::from_ids)
+        .map(|id| {
+            let at = times
+                .remove(&id)
+                .map_or(unrecorded_at, AgentTime::from_unix_micros);
+            Ok(AgentSubagentStop {
+                id: subagent(id, "thread.stopped_subagent_ids")?,
+                at,
+            })
+        })
+        .collect()
+}
+
+/// The live subagents a row names, each with the type `types` holds for it by ID.
+fn live_subagents(
+    ids: Vec<String>,
+    mut types: HashMap<String, String>,
+) -> Result<Vec<AgentSubagent>, DecodeModelError> {
+    ids.into_iter()
+        .map(|id| {
+            let agent_type = types
+                .remove(&id)
+                .map(|value| subagent_type(value, "thread.live_subagent_types"))
+                .transpose()?;
+            Ok(AgentSubagent {
+                id: subagent(id, "thread.live_subagent_ids")?,
+                agent_type,
+            })
+        })
+        .collect()
 }
 
 impl From<&AgentThread> for pb::AgentThreadRow {
@@ -120,12 +152,26 @@ impl From<&AgentThread> for pb::AgentThreadRow {
                 .subagents
                 .live()
                 .iter()
-                .map(|id| id.as_ref().to_owned())
+                .map(|subagent| subagent.id.as_ref().to_owned())
+                .collect(),
+            live_subagent_types: thread
+                .subagents
+                .live()
+                .iter()
+                .filter_map(|subagent| {
+                    let agent_type = subagent.agent_type.as_ref()?;
+                    Some((subagent.id.as_ref().to_owned(), agent_type.to_string()))
+                })
                 .collect(),
             stopped_subagent_ids: thread
                 .subagents
                 .stopped()
-                .map(|id| id.as_ref().to_owned())
+                .map(|stop| stop.id.as_ref().to_owned())
+                .collect(),
+            stopped_subagent_at_unix_micros: thread
+                .subagents
+                .stopped()
+                .map(|stop| (stop.id.as_ref().to_owned(), stop.at.unix_micros()))
                 .collect(),
             subagents_listed_at_unix_micros: thread
                 .subagents
@@ -165,6 +211,7 @@ impl TryFrom<pb::AgentThreadRow> for AgentThread {
                     .map_err(|_| DecodeModelError::InvalidField("thread.task_ids"))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let reported_at = AgentTime::from_unix_micros(row.reported_at_unix_micros);
         Ok(Self {
             key: decode_thread_key(row.key)?,
             owner: decode_agent_host(row.owner_host, "thread.owner_host")?,
@@ -192,12 +239,16 @@ impl TryFrom<pb::AgentThreadRow> for AgentThread {
                 .turn_started_at_unix_micros
                 .map(AgentTime::from_unix_micros),
             activity_changed_at: AgentTime::from_unix_micros(row.activity_changed_at_unix_micros),
-            reported_at: AgentTime::from_unix_micros(row.reported_at_unix_micros),
+            reported_at,
             context: row.context_used_percent.map(context).transpose()?,
             context_tokens: row.context_tokens.map(AgentContextTokens::new),
             subagents: AgentSubagents::new(
-                &subagent_ids(row.live_subagent_ids, "thread.live_subagent_ids")?,
-                &subagent_ids(row.stopped_subagent_ids, "thread.stopped_subagent_ids")?,
+                live_subagents(row.live_subagent_ids, row.live_subagent_types)?,
+                subagent_stops(
+                    row.stopped_subagent_ids,
+                    row.stopped_subagent_at_unix_micros,
+                    reported_at,
+                )?,
                 row.subagents_listed_at_unix_micros
                     .map(AgentTime::from_unix_micros),
             ),
@@ -589,11 +640,74 @@ impl TryFrom<pb::ListClosedAgentThreadsResponse> for AgentClosedThreadsPage {
     }
 }
 
+/// A request to resume a thread on the host that owns it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentResumeRequest {
+    /// The configured host that owns the thread, absent for this machine.
+    pub host: Option<RemoteHost>,
+    pub thread: AgentThreadKey,
+}
+
+impl From<&AgentResumeRequest> for pb::ResumeAgentThreadRequest {
+    fn from(request: &AgentResumeRequest) -> Self {
+        Self {
+            host: request.host.as_ref().map(ToString::to_string),
+            thread: Some((&request.thread).into()),
+        }
+    }
+}
+
+impl TryFrom<pb::ResumeAgentThreadRequest> for AgentResumeRequest {
+    type Error = DecodeModelError;
+
+    fn try_from(request: pb::ResumeAgentThreadRequest) -> Result<Self, Self::Error> {
+        Ok(Self {
+            host: request
+                .host
+                .map(RemoteHost::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("host"))?,
+            thread: decode_thread_key(request.thread)?,
+        })
+    }
+}
+
+impl From<&AgentResumedSession> for pb::ResumeAgentThreadResponse {
+    fn from(resumed: &AgentResumedSession) -> Self {
+        Self {
+            session_name: resumed.session.to_string(),
+            kind: match resumed.kind {
+                AgentResumedSessionKind::Project => pb::AgentResumedSessionKind::Project,
+                AgentResumedSessionKind::Scratch => pb::AgentResumedSessionKind::Scratch,
+            }
+            .into(),
+        }
+    }
+}
+
+impl TryFrom<pb::ResumeAgentThreadResponse> for AgentResumedSession {
+    type Error = DecodeModelError;
+
+    fn try_from(response: pb::ResumeAgentThreadResponse) -> Result<Self, Self::Error> {
+        Ok(Self {
+            session: SessionName::try_new(response.session_name)
+                .map_err(|_| DecodeModelError::InvalidField("session_name"))?,
+            kind: match pb::AgentResumedSessionKind::try_from(response.kind) {
+                Ok(pb::AgentResumedSessionKind::Project) => AgentResumedSessionKind::Project,
+                Ok(pb::AgentResumedSessionKind::Scratch) => AgentResumedSessionKind::Scratch,
+                Ok(pb::AgentResumedSessionKind::Unspecified) | Err(_) => {
+                    return Err(DecodeModelError::UnknownEnum("kind"));
+                }
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mimux_models::agents::{
         AgentActivity, AgentConversationId, AgentFailure, AgentPending, AgentStep, AgentSubagentId,
-        AgentText, AgentToolName,
+        AgentSubagentType, AgentText, AgentToolName,
     };
 
     use super::*;
@@ -638,8 +752,20 @@ mod tests {
             context: None,
             context_tokens: Some(AgentContextTokens::new(4_000)),
             subagents: AgentSubagents::new(
-                &AgentSubagentIds::from_ids([id("survey")]),
-                &AgentSubagentIds::from_ids([id("lint")]),
+                [
+                    AgentSubagent {
+                        id: id("survey"),
+                        agent_type: AgentSubagentType::from_text("Explore"),
+                    },
+                    AgentSubagent {
+                        id: id("prune"),
+                        agent_type: None,
+                    },
+                ],
+                [AgentSubagentStop {
+                    id: id("lint"),
+                    at: AgentTime::from_unix_micros(5),
+                }],
                 Some(AgentTime::from_unix_micros(4)),
             ),
             first_seen_at: AgentTime::from_unix_micros(1),
@@ -657,6 +783,62 @@ mod tests {
             AgentThreadReviewDecision::Reopened(thread("a").version),
             AgentTime::from_unix_micros(10),
         )
+    }
+
+    #[test]
+    fn resume_requests_and_their_sessions_round_trip() {
+        let request = AgentResumeRequest {
+            host: RemoteHost::try_new("gus".to_owned()).ok(),
+            thread: key("a"),
+        };
+        assert_eq!(
+            AgentResumeRequest::try_from(pb::ResumeAgentThreadRequest::from(&request)),
+            Ok(request)
+        );
+        for kind in [
+            AgentResumedSessionKind::Project,
+            AgentResumedSessionKind::Scratch,
+        ] {
+            let resumed = AgentResumedSession {
+                session: SessionName::try_new("orchard-2".to_owned()).unwrap(),
+                kind,
+            };
+            assert_eq!(
+                AgentResumedSession::try_from(pb::ResumeAgentThreadResponse::from(&resumed)),
+                Ok(resumed)
+            );
+        }
+        let unknown = pb::ResumeAgentThreadResponse {
+            session_name: "orchard".to_owned(),
+            kind: 9,
+        };
+        assert_eq!(
+            AgentResumedSession::try_from(unknown),
+            Err(DecodeModelError::UnknownEnum("kind"))
+        );
+    }
+
+    #[test]
+    fn a_row_from_a_peer_that_predates_subagent_types_keeps_its_subagents_untyped() {
+        let mut row = pb::AgentThreadRow::from(&thread("a"));
+        row.live_subagent_types.clear();
+        let decoded = AgentThread::try_from(row).unwrap();
+        assert_eq!(decoded.subagents.live().len(), 2);
+        assert_eq!(decoded.subagents.live_types().count(), 0);
+    }
+
+    #[test]
+    fn a_row_from_a_peer_that_predates_stop_times_stops_its_subagents_at_its_last_report() {
+        let mut row = pb::AgentThreadRow::from(&thread("a"));
+        row.stopped_subagent_at_unix_micros.clear();
+        let decoded = AgentThread::try_from(row).unwrap();
+        assert_eq!(
+            decoded.subagents.stopped().collect::<Vec<_>>(),
+            [&AgentSubagentStop {
+                id: AgentSubagentId::try_new("lint".to_owned()).unwrap(),
+                at: decoded.reported_at,
+            }]
+        );
     }
 
     #[test]

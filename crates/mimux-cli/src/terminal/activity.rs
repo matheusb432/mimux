@@ -40,6 +40,7 @@ enum ActivityCommand {
     /// Stream the activity of this machine's sessions that standard input subscribes to, until
     /// it closes. Both directions carry length-prefixed activity stream frames; output frames
     /// may be compressed.
+    #[command(hide = true)]
     Watch,
 }
 

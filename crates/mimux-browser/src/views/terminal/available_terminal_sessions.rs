@@ -172,7 +172,7 @@ impl AvailableTerminalSessionsContext {
         self.resource.refetch();
     }
 
-    pub(in crate::views::terminal) fn insert_created_session(self, session: &HostSession) {
+    pub(crate) fn insert_created_session(self, session: &HostSession) {
         self.state
             .update(|state| state.mutate_session(session, true));
         self.refetch();

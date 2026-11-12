@@ -11,20 +11,16 @@ use std::{
     time::Duration,
 };
 
-use mimux_gui::window_shell::{
-    WindowShell,
-    agents::{self, AgentsPanelView, app_items::AppItemRowView},
-};
+use mimux_gui::window_shell::{WindowShell, agents::app_items::AppItemRowView};
 use mimux_models::apps::AppLink;
-use mimux_wire::usage_display::UsageDisplayChoices;
-use support::desktop::Fixture;
+use support::desktop::{Fixture, agents_panel};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{UnixListener, UnixStream},
     sync::watch,
 };
 
-mod support;
+use crate::support;
 
 /// Bounds the wait for the app to hear a reveal.
 const REVEAL_WAIT_MAX: Duration = Duration::from_secs(10);
@@ -143,15 +139,8 @@ async fn read_request(stream: &mut UnixStream) -> (String, String) {
     (head, body)
 }
 
-fn panel(shell: &WindowShell) -> AgentsPanelView {
-    shell.agents_panel(
-        agents::current_agent_time(),
-        &UsageDisplayChoices::default(),
-    )
-}
-
 fn waiting_items(shell: &WindowShell) -> Vec<AppItemRowView> {
-    panel(shell).items().cloned().collect()
+    agents_panel(shell).items().cloned().collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]

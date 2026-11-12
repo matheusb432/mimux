@@ -35,7 +35,7 @@ use prost_types::FieldMask;
 use support::Channel;
 use tonic::{Code, Status};
 
-mod support;
+use crate::support;
 
 fn spawn_hermetic_server(port: u16, home: &Path, workspace: &Path) -> Child {
     support::migrate_data_home(&workspace.join(".run/dev-state/data"));
@@ -2404,11 +2404,7 @@ async fn terminal_action_kind_changes_replace_the_payload_without_changing_ident
         .unwrap();
 }
 
-#[path = "grpc_endpoints/catalog_changes.rs"]
 mod catalog_changes;
-#[path = "grpc_endpoints/profile_workspace.rs"]
 mod profile_workspace;
-#[path = "grpc_endpoints/terminal_controls.rs"]
 mod terminal_controls;
-#[path = "grpc_endpoints/terminal_layouts.rs"]
 mod terminal_layouts;

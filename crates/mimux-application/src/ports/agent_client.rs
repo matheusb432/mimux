@@ -1,8 +1,6 @@
-use std::path::PathBuf;
-
 use mimux_models::{
-    RemoteHost,
-    agents::{AgentActivityRevision, AgentAnswer, AgentInput, AgentTaskId, AgentThreadKey},
+    RemoteHost, SessionName,
+    agents::{AgentActivityRevision, AgentAnswer, AgentInput, AgentResumeCommand, AgentThreadKey},
     terminal_activity::TerminalPaneId,
 };
 use thiserror::Error;
@@ -14,6 +12,13 @@ pub trait AgentInputClient: Send + Sync + 'static {
         &self,
         pane: TerminalPaneId,
         input: AgentInput,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+
+    /// Types `command` and Enter into the shell of `session`'s active pane.
+    fn send_resume_command(
+        &self,
+        session: &SessionName,
+        command: &AgentResumeCommand,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 
@@ -39,27 +44,4 @@ pub enum RemoteAgentAnswerError {
     Unreachable(String),
     #[error(transparent)]
     Failed(anyhow::Error),
-}
-
-/// One task of the owner's task tracker.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TrackedTask {
-    pub title: String,
-    pub status: String,
-    pub body: String,
-}
-
-/// The owner's task tracker, which agents' sessions name their tasks from.
-pub trait TaskTracker: Send + Sync + 'static {
-    /// The task, or `None` when the tracker does not know it.
-    fn task(
-        &self,
-        id: &AgentTaskId,
-    ) -> impl Future<Output = anyhow::Result<Option<TrackedTask>>> + Send;
-
-    /// The task's file, or `None` when the tracker does not know it.
-    fn task_path(
-        &self,
-        id: &AgentTaskId,
-    ) -> impl Future<Output = anyhow::Result<Option<PathBuf>>> + Send;
 }

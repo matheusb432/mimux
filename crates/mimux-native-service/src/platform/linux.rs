@@ -10,7 +10,7 @@ use service_manager::{
     ServiceStatusCtx, ServiceStopCtx, ServiceUninstallCtx,
 };
 
-use crate::{Error, ServiceStatus};
+use crate::{Error, ServiceStatus, command_diagnostic};
 
 /// The installed Mimux user service and the arguments needed to register it.
 #[derive(Clone, Debug)]
@@ -182,7 +182,7 @@ fn reload_native_user_manager() -> Result<(), Error> {
     {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(Error::ReloadFailed {
-            diagnostic: diagnostic(&output),
+            diagnostic: command_diagnostic(&output),
         }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(Error::Native {
@@ -190,16 +190,4 @@ fn reload_native_user_manager() -> Result<(), Error> {
             source,
         }),
     }
-}
-
-fn diagnostic(output: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.trim().is_empty() {
-        return stderr.trim().to_owned();
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.trim().is_empty() {
-        return stdout.trim().to_owned();
-    }
-    format!("process exited with {}", output.status)
 }

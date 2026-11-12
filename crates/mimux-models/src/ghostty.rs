@@ -116,8 +116,9 @@ impl FontSize {
     pub const MAX: u16 = 48;
 }
 
+/// Window padding in points, as Ghostty's `window-padding-x` and `window-padding-y` take it.
 #[nutype(
-    validate(predicate = |pixels| *pixels <= Padding::MAX),
+    validate(predicate = |points| *points <= Padding::MAX),
     derive(Clone, Debug, Eq, PartialEq, AsRef, Display)
 )]
 pub struct Padding(u16);
@@ -210,17 +211,79 @@ impl ShaderStack {
     }
 }
 
-/// Desktop choices layered over the renderer's Ghostty configuration; `None` keeps its value.
+/// A desktop window whose terminals run appearance choices of their own.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum DesktopWindow {
+    /// The session window.
+    Main,
+    /// The drop-down window.
+    Quake,
+    /// The window holding Claude Code conversations.
+    Ask,
+}
+
+impl DesktopWindow {
+    pub const ALL: [Self; 3] = [Self::Main, Self::Quake, Self::Ask];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Main => "Main",
+            Self::Quake => "Quake",
+            Self::Ask => "Ask",
+        }
+    }
+}
+
+/// One window's desktop choices layered over the renderer's Ghostty configuration; `None` keeps
+/// its value.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Appearance {
+pub struct WindowAppearance {
     pub font: Option<FontFamily>,
     pub font_size: Option<FontSize>,
     pub theme: Option<Theme>,
     pub padding: Option<Padding>,
     pub opacity: Option<Opacity>,
     pub shaders: Option<ShaderStack>,
-    pub animate: Option<bool>,
+    pub animate: Option<config::CustomShaderAnimation>,
     pub shader_fps: Option<config::ShaderFrameRate>,
+}
+
+/// Every [`DesktopWindow`]'s desktop choices, each independent of the others'.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Appearance {
+    pub main: WindowAppearance,
+    pub quake: WindowAppearance,
+    pub ask: WindowAppearance,
+}
+
+impl Appearance {
+    /// The same choices for every window.
+    #[must_use]
+    pub fn uniform(window_appearance: WindowAppearance) -> Self {
+        Self {
+            main: window_appearance.clone(),
+            quake: window_appearance.clone(),
+            ask: window_appearance,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(&self, window: DesktopWindow) -> &WindowAppearance {
+        match window {
+            DesktopWindow::Main => &self.main,
+            DesktopWindow::Quake => &self.quake,
+            DesktopWindow::Ask => &self.ask,
+        }
+    }
+
+    pub const fn get_mut(&mut self, window: DesktopWindow) -> &mut WindowAppearance {
+        match window {
+            DesktopWindow::Main => &mut self.main,
+            DesktopWindow::Quake => &mut self.quake,
+            DesktopWindow::Ask => &mut self.ask,
+        }
+    }
 }
 
 /// Values the renderer resolves from its Ghostty configuration before desktop choices apply.
@@ -231,10 +294,12 @@ pub struct InheritedAppearance {
     pub font: Option<FontFamily>,
     pub font_size_points: u16,
     pub theme: Option<Theme>,
-    pub padding_pixels: u16,
+    /// The padding at the window's left edge.
+    pub padding_points: u16,
     pub opacity_percent: u16,
-    pub shader_names: Vec<String>,
-    pub animate: bool,
+    /// The custom shaders the configuration runs, in order.
+    pub shaders: Vec<config::CustomShader>,
+    pub animate: config::CustomShaderAnimation,
     pub shader_fps: config::ShaderFrameRate,
 }
 

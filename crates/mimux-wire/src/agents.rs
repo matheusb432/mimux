@@ -10,6 +10,8 @@ pub mod watch_environment;
 
 #[cfg(feature = "grpc")]
 pub use crate::grpc::{
-    agent_threads::{decode_page_token, decode_thread_key, sync_rows_responses},
+    agent_threads::{
+        AgentResumeRequest, decode_page_token, decode_thread_key, sync_rows_responses,
+    },
     agents::{AgentAnswerRequest, AgentReportRequest, follow_agents},
 };

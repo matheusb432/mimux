@@ -13,10 +13,7 @@ use std::{
 use anyhow::Context as _;
 use mimux_models::{HostSession, connections::ConfiguredServerPort};
 
-use super::{
-    panel_process,
-    startup::{StartupId, StartupLaunch, remove_message},
-};
+use super::startup::{StartupId, StartupLaunch, remove_message};
 
 const GUI_PROGRAM: &str = "mimux-gui";
 /// Names the executable to run instead of looking for mimux-gui; the desktop tests point it at a
@@ -83,25 +80,46 @@ fn is_executable_file(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-/// The command that opens `session` in the mimux-gui at `executable` for the server on `port`,
-/// handing it `startup_id` as the launch's only activation token.
+#[derive(Clone, Debug)]
+pub(super) enum GuiTarget {
+    Main,
+    Settings,
+    Session(HostSession),
+}
+
+impl GuiTarget {
+    fn label(&self) -> String {
+        match self {
+            Self::Main => "mimux-gui".to_owned(),
+            Self::Settings => "settings".to_owned(),
+            Self::Session(session) => session.key(),
+        }
+    }
+}
+
 fn open_command(
     executable: &Path,
-    port: ConfiguredServerPort,
-    session: &HostSession,
+    port: Option<ConfiguredServerPort>,
+    target: &GuiTarget,
     startup_id: Option<&StartupId>,
 ) -> Command {
     let mut command = Command::new(executable);
-    command
-        .arg("--port")
-        .arg(port.get().to_string())
-        .arg("open");
-    if let Some(host) = session.host() {
-        command.arg("--host").arg(host.as_ref());
+    if let Some(port) = port {
+        command.arg("--port").arg(port.get().to_string());
     }
-    // Session names may start with `-`.
-    command.arg("--").arg(session.name().as_ref());
-    // A token Clawd's own launcher handed him is spent, and mimux-gui prefers it to this one.
+    match target {
+        GuiTarget::Main => {}
+        GuiTarget::Settings => {
+            command.arg("settings");
+        }
+        GuiTarget::Session(session) => {
+            command.arg("open");
+            if let Some(host) = session.host() {
+                command.arg("--host").arg(host.as_ref());
+            }
+            command.arg("--").arg(session.name().as_ref());
+        }
+    }
     command.env_remove("XDG_ACTIVATION_TOKEN");
     match startup_id {
         Some(startup_id) => command.env("DESKTOP_STARTUP_ID", startup_id.as_str()),
@@ -109,6 +127,30 @@ fn open_command(
     };
     command.stdin(Stdio::null()).process_group(0);
     command
+}
+
+pub(super) fn open_from_cli(target: &GuiTarget) -> anyhow::Result<()> {
+    let executable = GuiSearch::from_environment()
+        .find(is_executable_file)
+        .context("could not find mimux-gui on PATH or in ~/.cargo/bin")?;
+    let status = open_command(&executable, None, target, None)
+        .status()
+        .context("could not start mimux-gui")?;
+    anyhow::ensure!(status.success(), "mimux-gui failed: {status}");
+    Ok(())
+}
+
+fn open_log(log_path: &Path) -> anyhow::Result<(std::fs::File, std::fs::File)> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .open(log_path)
+        .with_context(|| format!("could not open {}", log_path.display()))?;
+    let error_log = log.try_clone().context("could not share the desk log")?;
+    Ok((log, error_log))
 }
 
 /// What the desk tells the X server about a launch: the startup notification messages.
@@ -145,15 +187,15 @@ impl GuiLaunches {
     /// `time_ms`, and reports whether the launch began. Failures are logged.
     pub(super) fn open(
         &mut self,
-        session: &HostSession,
-        port: ConfiguredServerPort,
+        target: &GuiTarget,
+        port: Option<ConfiguredServerPort>,
         time_ms: Option<u32>,
         announcer: &impl StartupAnnouncer,
     ) -> bool {
         if self.running.len() >= LAUNCHES_RUNNING_MAX {
             eprintln!(
                 "not opening session {} in mimux-gui: {} launches are still running",
-                session.key(),
+                target.label(),
                 self.running.len()
             );
             return false;
@@ -161,21 +203,21 @@ impl GuiLaunches {
         let Some(executable) = GuiSearch::from_environment().find(is_executable_file) else {
             eprintln!(
                 "could not open session {} in mimux-gui: no mimux-gui on PATH or in ~/.cargo/bin",
-                session.key()
+                target.label()
             );
             return false;
         };
         let startup_id = time_ms.map(|time_ms| self.announce(time_ms, announcer));
-        match self.spawn(&executable, port, session, startup_id.as_ref()) {
+        match self.spawn(&executable, port, target, startup_id.as_ref()) {
             Ok(child) => {
                 eprintln!(
                     "opened session {} in mimux-gui (process {})",
-                    session.key(),
+                    target.label(),
                     child.id()
                 );
                 self.running.push(GuiLaunch {
                     child,
-                    session: session.key(),
+                    session: target.label(),
                     startup_id,
                 });
                 true
@@ -183,7 +225,7 @@ impl GuiLaunches {
             Err(error) => {
                 eprintln!(
                     "could not open session {} in mimux-gui: {error:#}",
-                    session.key()
+                    target.label()
                 );
                 if let Some(startup_id) = &startup_id {
                     withdraw(startup_id, announcer);
@@ -211,12 +253,12 @@ impl GuiLaunches {
     fn spawn(
         &self,
         executable: &Path,
-        port: ConfiguredServerPort,
-        session: &HostSession,
+        port: Option<ConfiguredServerPort>,
+        target: &GuiTarget,
         startup_id: Option<&StartupId>,
     ) -> anyhow::Result<Child> {
-        let (log, error_log) = panel_process::open_log(&self.log_path)?;
-        open_command(executable, port, session, startup_id)
+        let (log, error_log) = open_log(&self.log_path)?;
+        open_command(executable, port, target, startup_id)
             .stdout(log)
             .stderr(error_log)
             .spawn()
@@ -290,14 +332,14 @@ mod tests {
     fn the_command_opens_the_session_on_the_links_port_and_names_another_host() {
         let local = open_command(
             Path::new("/bin/mimux-gui"),
-            port(),
-            &session(None, "orchard"),
+            Some(port()),
+            &GuiTarget::Session(session(None, "orchard")),
             None,
         );
         let remote = open_command(
             Path::new("/bin/mimux-gui"),
-            port(),
-            &session(Some("gus"), "orchard-2"),
+            Some(port()),
+            &GuiTarget::Session(session(Some("gus"), "orchard-2")),
             None,
         );
 
@@ -317,14 +359,14 @@ mod tests {
 
         let launched = open_command(
             Path::new("/bin/mimux-gui"),
-            port(),
-            &session(None, "orchard"),
+            Some(port()),
+            &GuiTarget::Session(session(None, "orchard")),
             Some(&startup_id),
         );
         let untimed = open_command(
             Path::new("/bin/mimux-gui"),
-            port(),
-            &session(None, "orchard"),
+            Some(port()),
+            &GuiTarget::Session(session(None, "orchard")),
             None,
         );
 

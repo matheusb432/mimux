@@ -10,18 +10,19 @@ use std::{
 };
 
 use anyhow::Context as _;
-use mimux_client::{MimuxClient, RpcError, request, upload_request};
+use mimux_client::{MimuxClient, RpcError, upload_request};
 use mimux_models::{Project, ProjectId, RemoteHost, UploadFileBytes, UploadFileName};
 use mimux_wire::pb;
 use tokio::{io::AsyncReadExt as _, sync::mpsc};
 
+use super::client::RpcDesktopClient;
 use crate::{
     server_access::ServerAccess,
     window_shell::{
         ShellCommand,
         uploads::{
-            FileOutcome, UploadBatch, UploadDestination, UploadDestinationRequest, UploadReply,
-            UploadRequest, upload_folder,
+            FileOutcome, UploadBatch, UploadCancellation, UploadDestination,
+            UploadDestinationRequest, UploadReply, UploadRequest, upload_folder,
         },
     },
 };
@@ -29,6 +30,9 @@ use crate::{
 /// Bounds reading a destination; the server bounds each upload itself.
 const DESTINATION_DURATION_MAX: Duration = Duration::from_secs(10);
 const BYTES_PER_MEBIBYTE: usize = 1024 * 1024;
+/// Why a file of a cancelled batch did not upload, or may not have: the batch is cancelled only
+/// when its tab closes.
+const STOPPED_REASON: &str = "stopped when its tab closed";
 
 /// Answers `request` in the background, reporting to the window through `commands`.
 pub(crate) fn answer(
@@ -88,44 +92,79 @@ async fn destination(
 }
 
 async fn read_project(access: &ServerAccess, project: &ProjectId) -> anyhow::Result<Project> {
-    let project = access
-        .connect()
+    RpcDesktopClient::connect(access.clone())
         .await?
-        .projects()
-        .get_project(request(pb::GetProjectRequest {
-            project_id: project.to_string(),
-        }))
+        .project(project)
         .await
-        .map_err(RpcError::from)?
-        .into_inner()
-        .project
-        .with_context(|| format!("project {project} no longer exists"))?;
-    Ok(Project::try_from(project)?)
 }
 
 fn home() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|directories| directories.home_dir().to_owned())
 }
 
-/// Uploads every file in order, reporting progress after each, then every file's outcome.
+/// Uploads every file of `batch` through the server, reporting progress after each, then every
+/// file's outcome.
 async fn upload(access: ServerAccess, batch: UploadBatch, commands: mpsc::Sender<ShellCommand>) {
-    let mut sizes = Vec::with_capacity(batch.files.len());
-    for file in &batch.files {
+    let client = access.connect().await;
+    let send = |file: PathBuf| {
+        let (client, project, host) = (&client, &batch.project, batch.host.as_ref());
+        async move {
+            match client {
+                Ok(client) => upload_file(client, project, host, &file).await,
+                Err(error) => Err(format!("the server did not accept a connection: {error}")),
+            }
+        }
+    };
+    let progress = |done_bytes, total_bytes| {
+        let progress = UploadReply::Progress {
+            id: batch.id,
+            done_bytes,
+            total_bytes,
+        };
+        let commands = &commands;
+        async move { commands.send(ShellCommand::Upload(progress)).await.is_ok() }
+    };
+    let Some(outcomes) = send_files(&batch.files, &batch.cancellation, send, progress).await else {
+        return;
+    };
+    let _ = commands
+        .send(ShellCommand::Upload(UploadReply::Finished {
+            id: batch.id,
+            outcomes,
+        }))
+        .await;
+}
+
+/// Sends `files` in order with `send`, telling `progress` the bytes done and in all after each,
+/// and returns each file's outcome; `None` once `progress` returns false, as when the window
+/// closed. Once `cancellation` stops the batch, the file sending and those after it stop.
+async fn send_files<Sent, Reported>(
+    files: &[PathBuf],
+    cancellation: &UploadCancellation,
+    mut send: impl FnMut(PathBuf) -> Sent,
+    mut progress: impl FnMut(u64, u64) -> Reported,
+) -> Option<Vec<FileOutcome>>
+where
+    Sent: Future<Output = Result<String, String>>,
+    Reported: Future<Output = bool>,
+{
+    let mut sizes = Vec::with_capacity(files.len());
+    for file in files {
         sizes.push(regular_file_size(file).await);
     }
     let total_bytes = sizes.iter().filter_map(|size| size.as_ref().ok()).sum();
-    let client = access.connect().await;
     let mut done_bytes = 0;
-    let mut outcomes = Vec::with_capacity(batch.files.len());
-    for (file, size) in batch.files.iter().zip(sizes) {
-        let stored = match (&client, size) {
-            (_, Err(reason)) => Err(reason),
-            (Err(error), Ok(_)) => Err(format!("the server did not accept a connection: {error}")),
-            (Ok(client), Ok(size_bytes)) => {
-                let stored = upload_file(client, &batch.project, batch.host.as_ref(), file).await;
-                done_bytes += size_bytes;
-                stored
-            }
+    let mut outcomes = Vec::with_capacity(files.len());
+    for (file, size) in files.iter().zip(sizes) {
+        let stored = match size {
+            Err(reason) => Err(reason),
+            Ok(size_bytes) => match cancellation.run_until_cancelled(send(file.clone())).await {
+                Some(stored) => {
+                    done_bytes += size_bytes;
+                    stored
+                }
+                None => Err(STOPPED_REASON.to_owned()),
+            },
         };
         outcomes.push(match stored {
             Ok(path) => FileOutcome::Stored(path),
@@ -134,21 +173,11 @@ async fn upload(access: ServerAccess, batch: UploadBatch, commands: mpsc::Sender
                 reason,
             },
         });
-        let progress = UploadReply::Progress {
-            id: batch.id,
-            done_bytes,
-            total_bytes,
-        };
-        if commands.send(ShellCommand::Upload(progress)).await.is_err() {
-            return;
+        if !progress(done_bytes, total_bytes).await {
+            return None;
         }
     }
-    let _ = commands
-        .send(ShellCommand::Upload(UploadReply::Finished {
-            id: batch.id,
-            outcomes,
-        }))
-        .await;
+    Some(outcomes)
 }
 
 /// The size of a regular file within the upload limit, checked before reading it; otherwise why
@@ -239,7 +268,61 @@ fn display_name(file: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use super::*;
+
+    /// Stores the first file it starts; the tab closes while the next one uploads.
+    async fn store_first_then_close_the_tab(
+        started: &Cell<usize>,
+        cancellation: UploadCancellation,
+        file: PathBuf,
+    ) -> Result<String, String> {
+        started.set(started.get() + 1);
+        if started.get() == 1 {
+            return Ok(format!("/srv/{}", display_name(&file)));
+        }
+        cancellation.cancel();
+        std::future::pending().await
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_batch_stops_the_file_sending_and_those_after_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let files: Vec<PathBuf> = ["a.txt", "b.txt", "c.txt"]
+            .into_iter()
+            .map(|name| {
+                let file = directory.path().join(name);
+                std::fs::write(&file, "invented").unwrap();
+                file
+            })
+            .collect();
+        let cancellation = UploadCancellation::default();
+        let started = Cell::new(0);
+        let send = |file| store_first_then_close_the_tab(&started, cancellation.clone(), file);
+        let reported = RefCell::new(Vec::new());
+        let progress = |done_bytes, total_bytes| {
+            reported.borrow_mut().push((done_bytes, total_bytes));
+            std::future::ready(true)
+        };
+
+        let outcomes = send_files(&files, &cancellation, send, progress).await;
+
+        let stopped = |name: &str| FileOutcome::Failed {
+            name: name.to_owned(),
+            reason: STOPPED_REASON.to_owned(),
+        };
+        assert_eq!(
+            outcomes,
+            Some(vec![
+                FileOutcome::Stored("/srv/a.txt".to_owned()),
+                stopped("b.txt"),
+                stopped("c.txt"),
+            ])
+        );
+        assert_eq!(started.get(), 2, "the file after the cancel never starts");
+        assert_eq!(reported.into_inner(), [(8, 24), (8, 24), (8, 24)]);
+    }
 
     #[test]
     fn only_regular_files_within_the_upload_limit_upload() {

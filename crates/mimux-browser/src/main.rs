@@ -1,6 +1,8 @@
 //! Mounts the Leptos CSR application served by `mimux-server`.
 
 mod app;
+#[cfg(test)]
+mod pwa_assets;
 mod shared;
 mod views;
 

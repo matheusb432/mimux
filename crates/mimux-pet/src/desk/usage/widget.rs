@@ -1,28 +1,27 @@
 use std::time::{Duration, Instant};
 
 use mimux_client::local_server::{pet_state::PetStateDirectory, usage_display};
+use mimux_wire::pet::{Attachment, Scale, WidgetScale, WidgetStyle};
 use serde::{Deserialize, Serialize};
 
 use super::{
     super::{
         menu::{MenuAction, MenuSettings, MenuStatus},
         monitor::{Monitor, MonitorLayout},
-        place::{Drag, ScreenRect, WindowPosition, centre, default_position},
+        place::{Drag, WindowPosition, centre, default_position},
         saved,
-        scale::{PixelRepeat, Scale},
+        scale::PixelRepeat,
         window::{DeskInput, DeskWindow, monitor_layout, picker::BoundsPicker},
     },
-    TrackedUsage, UsageMonitor,
-    accounts_shown::{AccountVisibility, AccountsShown},
+    UsageMonitor,
+    accounts_shown::AccountsShown,
 };
 use crate::{FrameSize, accounts::AccountName, canvas::Canvas};
 
 pub(in super::super) mod attachment;
-pub(in super::super) mod scale;
 pub(in super::super) mod tag;
-use attachment::{Attachment, PetAnchor};
-use scale::WidgetScale;
-use tag::{TagChrome, TagRow, WidgetStyle};
+use attachment::PetAnchor;
+use tag::{TagChrome, TagRow};
 
 const CLICK_TRAVEL_PX_MAX: u32 = 4;
 /// How often the line takes up account choices other settings surfaces saved. The desk's hidden
@@ -72,10 +71,6 @@ struct Release {
 pub(in super::super) struct WidgetPoll {
     /// The actions its menu chose for the desk to carry out.
     pub(in super::super) inputs: Vec<DeskInput>,
-    /// A click opens the sessions dashboard beside the line, here.
-    pub(in super::super) dashboard_near: Option<ScreenRect>,
-    /// The line's menu opens the settings window beside the line, here.
-    pub(in super::super) settings_near: Option<ScreenRect>,
 }
 
 pub(in super::super) struct UsageWidget {
@@ -174,34 +169,6 @@ impl UsageWidget {
 
     pub(in super::super) fn scale(&self) -> WidgetScale {
         self.placement.scale
-    }
-
-    pub(in super::super) fn accounts_shown(&self) -> &AccountsShown {
-        &self.accounts_shown
-    }
-
-    pub(in super::super) fn accounts_drawn(&self) -> &[AccountName] {
-        &self.accounts_drawn
-    }
-
-    /// Saves one account's choice beside the choices other settings surfaces saved.
-    pub(in super::super) fn set_account_visibility(
-        &mut self,
-        name: AccountName,
-        visibility: AccountVisibility,
-    ) {
-        let Some(state) = &self.state else {
-            let accounts_shown = self.accounts_shown.with_visibility(name, visibility);
-            self.follow_accounts_shown(accounts_shown);
-            return;
-        };
-        match usage_display::save_account_visibility_in(state, name.into(), visibility) {
-            Ok(accounts_shown) => self.follow_accounts_shown(accounts_shown.into()),
-            Err(error) => eprintln!(
-                "could not save the usage widget's account choice: {:#}",
-                anyhow::Error::from(error)
-            ),
-        }
     }
 
     /// Takes up the account choices saved now, as another settings surface may have changed them,
@@ -328,7 +295,7 @@ impl UsageWidget {
                         .map(|press| press.move_to(pointer))
                         .or(target);
                 }
-                DeskInput::GrabEnd { pointer, .. } => {
+                DeskInput::GrabEnd { pointer, time_ms } => {
                     let release = self.release(pointer);
                     let is_click = release.as_ref().is_some_and(|release| release.is_click);
                     let is_free = self.placement.attachment == Attachment::Free;
@@ -337,7 +304,10 @@ impl UsageWidget {
                         .map(|release| release.position)
                         .or(target)
                         .filter(|_| !is_click || is_free);
-                    poll.dashboard_near = is_click.then(|| self.rect()).or(poll.dashboard_near);
+                    poll.inputs.extend(is_click.then_some(DeskInput::Chosen {
+                        action: MenuAction::OpenSessions,
+                        time_ms,
+                    }));
                     is_released = true;
                 }
                 DeskInput::MenuRequested { pointer, .. } => {
@@ -348,20 +318,6 @@ impl UsageWidget {
                         .or(target);
                     is_released = true;
                     self.window.open_menu(pointer, settings, &menu_status());
-                }
-                DeskInput::Action(MenuAction::OpenSessions)
-                | DeskInput::Chosen {
-                    action: MenuAction::OpenSessions,
-                    ..
-                } => {
-                    poll.dashboard_near = Some(self.rect());
-                }
-                DeskInput::Action(MenuAction::OpenSettings)
-                | DeskInput::Chosen {
-                    action: MenuAction::OpenSettings,
-                    ..
-                } => {
-                    poll.settings_near = Some(self.rect());
                 }
                 input @ (DeskInput::Action(_) | DeskInput::Chosen { .. }) => {
                     poll.inputs.push(input);
@@ -413,16 +369,6 @@ impl UsageWidget {
             },
             is_click,
         })
-    }
-
-    fn rect(&self) -> ScreenRect {
-        let size = self.window.size();
-        ScreenRect {
-            x: self.position_drawn.x,
-            y: self.position_drawn.y,
-            width: u32::from(size.width_px),
-            height: u32::from(size.height_px),
-        }
     }
 
     /// Draws the usage `monitor` holds for the accounts the user's choice shows.
@@ -512,38 +458,6 @@ impl UsageWidget {
         }
     }
 }
-
-/// How the settings window previews the widget: its look, size, and what it draws.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WidgetPreview<'a> {
-    pub style: WidgetStyle,
-    pub is_five_hour_shown: bool,
-    pub scale: WidgetScale,
-    pub accounts_shown: &'a AccountsShown,
-}
-
-/// The widget as it draws `usage` with `preview`'s settings, for the settings window to preview.
-pub fn usage_widget_canvas(
-    usage: &TrackedUsage,
-    preview: &WidgetPreview<'_>,
-) -> anyhow::Result<Option<Canvas>> {
-    let WidgetPreview {
-        style,
-        is_five_hour_shown,
-        scale,
-        accounts_shown,
-    } = *preview;
-    let mut chrome = TagChrome::at(scale);
-    let rows = tag::tag_rows(usage, accounts_shown, is_five_hour_shown);
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let size = tag::size(&rows, &chrome, style)?;
-    let mut canvas = Canvas::new(usize::from(size.width_px), usize::from(size.height_px));
-    tag::paint(&mut canvas, &rows, &mut chrome, style)?;
-    Ok(Some(canvas))
-}
-
 /// Sizes the line before its first usage sample arrives.
 const LINE_PLACEHOLDER: &str = "Loading usage";
 

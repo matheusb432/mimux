@@ -1,9 +1,13 @@
 //! The stream task: attaches a tab terminal to its server stream, pumps bytes both ways, and
 //! reattaches after transport losses as [`Reattachment`] decides. A tab on another host lets its
-//! attachment go once hidden past [`HiddenGrace`]'s period, and reattaches only while shown and
+//! attachment go once hidden past [`HiddenGrace`]'s period, unless its connector's
+//! [`HiddenRemoteStream`] keeps it attached, then reattaches only while shown; it reattaches only
 //! while the server does not report its host unreachable.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -29,7 +33,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     AttachmentState,
-    reattachment::{AttachmentEnd, Finish, HiddenGrace, NextStep, Reattachment, host_may_answer},
+    attachment_timing::{AttachmentStep, AttachmentTiming},
+    reattachment::{
+        AttachmentEnd, Finish, HiddenGrace, HiddenRemoteStream, NextStep, Reattachment,
+        host_may_answer,
+    },
     terminal_thread::EngineInput,
 };
 
@@ -46,6 +54,7 @@ pub struct TerminalStreamConnector {
     origin: ConnectionOrigin,
     /// The configured hosts the server last reported, which reattachments to them wait for.
     remote_hosts: watch::Receiver<Vec<RemoteHostSessions>>,
+    hidden_remote: HiddenRemoteStream,
 }
 
 impl TerminalStreamConnector {
@@ -59,6 +68,7 @@ impl TerminalStreamConnector {
             client,
             origin,
             remote_hosts,
+            hidden_remote: HiddenRemoteStream::default(),
         }
     }
 
@@ -72,7 +82,18 @@ impl TerminalStreamConnector {
         self
     }
 
-    async fn open(&self, hello: &TerminalHello) -> Result<OpenedStream, AttachError> {
+    /// Whether hidden tabs on other hosts let their attachments go after the grace period.
+    #[must_use]
+    pub const fn with_hidden_remote_stream(mut self, hidden_remote: HiddenRemoteStream) -> Self {
+        self.hidden_remote = hidden_remote;
+        self
+    }
+
+    async fn open(
+        &self,
+        hello: &TerminalHello,
+        timing: &mut AttachmentTiming,
+    ) -> Result<OpenedStream, AttachError> {
         let bootstrap = self
             .client
             .connections()
@@ -80,12 +101,15 @@ impl TerminalStreamConnector {
             .await
             .map_err(RpcError::from)?
             .into_inner();
+        timing.finish(AttachmentStep::Bootstrapped);
         let connection = StreamConnection::connect(bootstrap, self.origin.as_str()).await?;
+        timing.finish(AttachmentStep::Connected);
         let stream = connection
             .open(pb::stream_open::Request::Terminal(encode_terminal_hello(
                 hello,
             )))
             .await?;
+        timing.finish(AttachmentStep::Opened);
         Ok(OpenedStream { connection, stream })
     }
 }
@@ -128,6 +152,8 @@ pub(super) struct StreamChannels {
     pub(super) retry: watch::Receiver<()>,
     pub(super) close: CancellationToken,
     pub(super) attachment: watch::Sender<AttachmentState>,
+    /// When the stream first attached.
+    pub(super) first_attached: Arc<OnceLock<std::time::Instant>>,
 }
 
 type Attempt = AttachmentEnd<AttachError>;
@@ -142,7 +168,12 @@ pub(super) async fn run(
     let mut reattachment = Reattachment::for_target(&target);
     let shown = *channels.visibility.borrow() == TerminalVisibility::Shown;
     let mut gate = ReattachGate {
-        grace: HiddenGrace::new(&target, shown, Instant::now().into_std()),
+        grace: HiddenGrace::new(
+            &target,
+            connector.hidden_remote,
+            shown,
+            Instant::now().into_std(),
+        ),
         remote_hosts: connector.remote_hosts.clone(),
         remote_hosts_open: true,
     };
@@ -196,11 +227,22 @@ impl StreamChannels {
             hello.visibility == TerminalVisibility::Shown,
             Instant::now().into_std(),
         );
-        let opened = tokio::select! {
-            biased;
-            () = self.close.cancelled() => return AttachmentEnd::CloseRequested,
-            () = self.output.closed() => return AttachmentEnd::TerminalStopped,
-            opened = open_attachment(connector, &hello) => opened,
+        let mut timing = AttachmentTiming::start();
+        let opened = {
+            let open = open_attachment(connector, &hello, &mut timing);
+            tokio::pin!(open);
+            // Discarding input during the handshake, as `discard_queued_input` would after it,
+            // keeps the terminal thread from waiting for room in its queue.
+            loop {
+                tokio::select! {
+                    biased;
+                    () = self.close.cancelled() => return AttachmentEnd::CloseRequested,
+                    () = self.output.closed() => return AttachmentEnd::TerminalStopped,
+                    opened = &mut open => break opened,
+                    Some(_) = self.input.recv() => {}
+                    Some(_) = self.replies.recv() => {}
+                }
+            }
         };
         let (opened, stream_state, decoder) = match opened {
             Ok(Handshake::Accepted {
@@ -221,6 +263,7 @@ impl StreamChannels {
             mut stream,
         } = opened;
         self.discard_queued_input();
+        self.first_attached.get_or_init(std::time::Instant::now);
         self.attachment.send_replace(AttachmentState::Attached);
         let mut attached = Attached {
             dimensions: hello.dimensions,
@@ -228,8 +271,9 @@ impl StreamChannels {
             pending: (stream_state == TerminalStreamState::Fresh).then_some(EngineInput::Reset),
             started: Instant::now(),
             decoder,
+            timing: Some(timing),
         };
-        let end = self.pump(&mut stream, &mut attached, grace).await;
+        let end = self.pump(&mut stream, &mut attached, target, grace).await;
         connection.close().await;
         end
     }
@@ -244,6 +288,7 @@ impl StreamChannels {
         &mut self,
         stream: &mut ClientStream,
         attached: &mut Attached,
+        target: &HostSession,
         grace: &mut HiddenGrace,
     ) -> Attempt {
         let mut dimensions_open = true;
@@ -263,7 +308,12 @@ impl StreamChannels {
                 }
                 frame = stream.next(), if attached.pending.is_none() => {
                     match receive(&mut attached.decoder, frame) {
-                        Ok(Received::Output(data)) => attached.pending = Some(EngineInput::Output(data)),
+                        Ok(Received::Output(data)) => {
+                            if let Some(timing) = attached.timing.take() {
+                                timing.report_first_output(target);
+                            }
+                            attached.pending = Some(EngineInput::Output(data));
+                        }
                         Ok(Received::Ignored) => {}
                         Ok(Received::Ended) => return AttachmentEnd::SessionEnded,
                         Ok(Received::Rejected(rejection)) => return AttachmentEnd::Rejected(rejection),
@@ -303,7 +353,12 @@ impl StreamChannels {
                 }
             };
             let encoded = Bytes::from(encode_terminal_client_frame(&outgoing));
-            match tokio::time::timeout(SEND_TIMEOUT, stream.send(encoded)).await {
+            let sent = tokio::select! {
+                biased;
+                () = self.close.cancelled() => return AttachmentEnd::CloseRequested,
+                sent = tokio::time::timeout(SEND_TIMEOUT, stream.send(encoded)) => sent,
+            };
+            match sent {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => return attached.lost(AttachError::Io(error)),
                 Err(_) => return attached.lost(AttachError::SendTimeout),
@@ -348,6 +403,12 @@ impl StreamChannels {
                     }
                     let shown = *self.visibility.borrow_and_update() == TerminalVisibility::Shown;
                     gate.grace.set_shown(shown, Instant::now().into_std());
+                    if shown && !gate.admits(target) {
+                        tracing::warn!(
+                            session = %target,
+                            "a shown terminal waits until the server reaches its host again"
+                        );
+                    }
                 }
                 changed = gate.remote_hosts.changed(), if gate.remote_hosts_open => {
                     gate.remote_hosts_open = changed.is_ok();
@@ -393,6 +454,8 @@ struct Attached {
     started: Instant,
     /// Continues the compression history the handshake started.
     decoder: TerminalServerFrameDecoder,
+    /// The attempt's steps, until its first output reports them.
+    timing: Option<AttachmentTiming>,
 }
 
 impl Attached {
@@ -416,12 +479,14 @@ enum Handshake {
 async fn open_attachment(
     connector: &TerminalStreamConnector,
     hello: &TerminalHello,
+    timing: &mut AttachmentTiming,
 ) -> Result<Handshake, AttachError> {
-    let mut opened = connector.open(hello).await?;
+    let mut opened = connector.open(hello, timing).await?;
     let frame = tokio::time::timeout(HANDSHAKE_TIMEOUT, opened.stream.next())
         .await
         .map_err(|_| AttachError::HandshakeTimeout)?
         .ok_or(AttachError::Closed)??;
+    timing.finish(AttachmentStep::Answered);
     let mut decoder = TerminalServerFrameDecoder::default();
     match decoder.decode(frame)? {
         TerminalServerFrame::Hello { stream_state, .. } => Ok(Handshake::Accepted {

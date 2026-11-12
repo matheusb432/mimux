@@ -23,6 +23,7 @@ use crate::{multiplexer::driver::MultiplexerDriver as _, pty::ChildSpec, tmux::T
 mod activity_watch;
 mod agents;
 mod attachment;
+mod client_visibility;
 mod frames;
 mod tmux_activity;
 
@@ -380,17 +381,22 @@ impl Ssh {
     }
 
     /// Attaches a server terminal to the host's session as this machine's terminals attach theirs,
-    /// sharing the window at the smallest client's size. A hidden viewer cannot later stop sizing
-    /// the window, because this machine cannot name the remote client, so every attachment sizes
-    /// it.
-    fn attach_terminal_spec(&self, host: &RemoteHost, session: &SessionName) -> ChildSpec {
-        let tmux_arguments = Tmux::attach_args(session, TerminalVisibility::Shown);
+    /// sharing the window at the smallest client's size, unless `visibility` attaches it hidden.
+    /// The readiness marker names the terminal the host's tmux client attaches on, which later
+    /// visibility changes flag there.
+    fn attach_terminal_spec(
+        &self,
+        host: &RemoteHost,
+        session: &SessionName,
+        visibility: TerminalVisibility,
+    ) -> ChildSpec {
+        let tmux_arguments = Tmux::attach_args(session, visibility);
         let remote_words = std::iter::once("tmux")
             .chain(tmux_arguments.iter().map(String::as_str))
             .collect::<Vec<_>>();
         let mut args = attach_arguments(host, &remote_words);
         if let Some(command) = args.last_mut() {
-            *command = format!("printf '\\036mimux-ssh-ready\\037'; exec {command}");
+            *command = format!("printf '\\036mimux-ssh-ready %s\\037' \"$(tty)\"; exec {command}");
         }
         ChildSpec {
             program: self.executable.to_owned(),
@@ -518,9 +524,11 @@ impl RemoteHostClient for SshRemoteHosts {
         host: &RemoteHost,
         session: &SessionName,
         dimensions: TerminalDimensions,
+        visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        let spec = self.ssh.attach_terminal_spec(host, session);
-        attachment::open(&spec, &self.home, dimensions).map_err(TerminalClientError::Open)
+        let spec = self.ssh.attach_terminal_spec(host, session, visibility);
+        attachment::open(&spec, &self.home, dimensions, self.ssh, host)
+            .map_err(TerminalClientError::Open)
     }
 }
 
@@ -1007,6 +1015,7 @@ mod tests {
                 &host(),
                 &SessionName::try_new("alpha".to_owned()).unwrap(),
                 TerminalDimensions::default(),
+                TerminalVisibility::Shown,
             )
             .unwrap();
         let (mut reader, _input) = session.take_io().unwrap().into_parts();
@@ -1035,6 +1044,7 @@ mod tests {
                 &host(),
                 &SessionName::try_new("alpha".to_owned()).unwrap(),
                 TerminalDimensions::default(),
+                TerminalVisibility::Shown,
             )
             .err()
             .unwrap();
@@ -1058,6 +1068,7 @@ mod tests {
                 &host(),
                 &SessionName::try_new("alpha".to_owned()).unwrap(),
                 TerminalDimensions::default(),
+                TerminalVisibility::Shown,
             )
             .err()
             .unwrap();
@@ -1095,17 +1106,136 @@ mod tests {
     }
 
     #[test]
-    fn server_attachments_share_the_window_at_the_smallest_size() {
+    fn server_attachments_share_the_window_at_the_smallest_size_and_name_their_terminal() {
         let spec = Ssh::default().attach_terminal_spec(
             &host(),
             &SessionName::try_new("alpha-2".to_owned()).unwrap(),
+            TerminalVisibility::Shown,
         );
         assert_eq!(spec.program, "ssh");
         assert_eq!(spec.args[..3], ["-t", "-o", "ControlPath=none"]);
         assert_eq!(
             spec.args.last().unwrap(),
-            "printf '\\036mimux-ssh-ready\\037'; exec 'tmux' '-N' '-T' 'sync' 'set-option' '-w' '-t' '=alpha-2:' 'window-size' 'smallest' \
+            "printf '\\036mimux-ssh-ready %s\\037' \"$(tty)\"; exec 'tmux' '-N' '-T' 'sync' 'set-option' '-w' '-t' '=alpha-2:' 'window-size' 'smallest' \
              ';' 'attach-session' '-t' '=alpha-2'"
+        );
+    }
+
+    #[test]
+    fn a_hidden_attachment_starts_without_sizing_the_window() {
+        let spec = Ssh::default().attach_terminal_spec(
+            &host(),
+            &SessionName::try_new("alpha-2".to_owned()).unwrap(),
+            TerminalVisibility::Hidden,
+        );
+        assert!(
+            spec.args
+                .last()
+                .unwrap()
+                .ends_with("'attach-session' '-f' 'ignore-size' '-t' '=alpha-2'"),
+            "{spec:?}"
+        );
+    }
+
+    /// Opens `alpha` through a stand-in `ssh` whose attachments print `marker` and stay attached,
+    /// and which records every other command's arguments, one command per line, in `commands`.
+    fn attachment_naming(marker: &str) -> (tempfile::TempDir, Box<dyn TerminalSession>) {
+        let (directory, executable) = fixture_executable(
+            "ssh",
+            &format!(
+                r#"for argument in "$@"; do remote="$argument"; done
+case "$remote" in
+  *"'attach-session'"*) printf '{marker}attached\n'; exec sleep 30 ;;
+  *) printf '%s\n' "$*" >> "$(dirname "$0")/commands" ;;
+esac"#
+            ),
+        );
+        let hosts = SshRemoteHosts {
+            ssh: Ssh::at(executable),
+            home: std::env::temp_dir(),
+        };
+        let session = hosts
+            .open(
+                &host(),
+                &SessionName::try_new("alpha".to_owned()).unwrap(),
+                TerminalDimensions::default(),
+                TerminalVisibility::Shown,
+            )
+            .unwrap();
+        (directory, session)
+    }
+
+    #[test]
+    fn hiding_and_showing_flag_the_named_client_over_a_shared_connection() {
+        let (directory, session) = attachment_naming("\\036mimux-ssh-ready /dev/pts/7\\037");
+        let control = session.visibility_control();
+        control.set_visibility(TerminalVisibility::Hidden).unwrap();
+        control.set_visibility(TerminalVisibility::Shown).unwrap();
+        session.shutdown();
+        let shared = "-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 \
+                      -o ServerAliveCountMax=3 -- notebook";
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("commands"))
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                format!("{shared} 'tmux' 'refresh-client' '-t' '/dev/pts/7' '-f' 'ignore-size'"),
+                format!("{shared} 'tmux' 'refresh-client' '-t' '/dev/pts/7' '-f' '!ignore-size'"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_client_the_host_did_not_name_cannot_be_flagged() {
+        for marker in [
+            "\\036mimux-ssh-ready\\037",
+            "\\036mimux-ssh-ready not a tty\\037",
+        ] {
+            let (directory, session) = attachment_naming(marker);
+            let error = session
+                .visibility_control()
+                .set_visibility(TerminalVisibility::Hidden)
+                .unwrap_err();
+            session.shutdown();
+            assert!(
+                error.to_string().contains("did not name"),
+                "{marker}: {error:#}"
+            );
+            assert!(!directory.path().join("commands").exists(), "{marker}");
+        }
+    }
+
+    #[test]
+    fn a_failed_flag_reports_the_hosts_explanation() {
+        let (directory, executable) = fixture_executable(
+            "ssh",
+            r#"for argument in "$@"; do remote="$argument"; done
+case "$remote" in
+  *"'attach-session'"*) printf '\036mimux-ssh-ready /dev/pts/7\037'; exec sleep 30 ;;
+  *) printf "can't find client: /dev/pts/7" >&2; exit 1 ;;
+esac"#,
+        );
+        let hosts = SshRemoteHosts {
+            ssh: Ssh::at(executable),
+            home: directory.path().to_owned(),
+        };
+        let session = hosts
+            .open(
+                &host(),
+                &SessionName::try_new("alpha".to_owned()).unwrap(),
+                TerminalDimensions::default(),
+                TerminalVisibility::Shown,
+            )
+            .unwrap();
+        let error = session
+            .visibility_control()
+            .set_visibility(TerminalVisibility::Hidden)
+            .unwrap_err();
+        session.shutdown();
+        assert!(
+            format!("{error:#}").contains("can't find client: /dev/pts/7"),
+            "{error:#}"
         );
     }
 

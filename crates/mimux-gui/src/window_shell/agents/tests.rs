@@ -1,28 +1,22 @@
 use mimux_models::{
-    SessionName,
     agents::{
         AgentContextUse, AgentConversationId, AgentFailure, AgentQuestion, AgentQuestions,
         AgentStatus, AgentStatuses, AgentStep, AgentTask, AgentTaskSummary, AgentText,
-        AgentThreadKey, AgentToolName, AgentTurnEnding, RemoteHostAgents,
-        RemoteHostAgentsObservation,
+        AgentToolName, AgentTurnEnding, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     apps::items::{
         AppFeedState, AppItem, AppItemDetail, AppItemId, AppItemState, AppItemTitle, AppItems,
     },
-    terminal_activity::TerminalPaneId,
 };
-use mimux_wire::usage_display::UsageDisplayChoices;
+use mimux_wire::usage_display::{SidebarAgentRows, UsageDisplayChoices};
 
 use super::*;
+use crate::test_fixtures::{agent_status, host, local, session_name};
 
 const MINUTE: i64 = 60 * 1_000_000;
 
 fn text(raw: &str) -> AgentText {
     AgentText::from_text(raw).unwrap()
-}
-
-fn host(raw: &str) -> RemoteHost {
-    RemoteHost::try_new(raw.to_owned()).unwrap()
 }
 
 fn at(minutes: i64) -> AgentTime {
@@ -31,26 +25,10 @@ fn at(minutes: i64) -> AgentTime {
 
 fn agent(name: &str, activity: AgentActivity, changed_minute: i64) -> AgentStatus {
     AgentStatus {
-        thread: AgentThreadKey {
-            harness: AgentHarness::ClaudeCode,
-            conversation: AgentConversationId::try_new(format!("conversation-{name}")).unwrap(),
-        },
-        session: SessionName::try_new(name.to_owned()).unwrap(),
-        pane: TerminalPaneId::new(1),
         activity,
         activity_revision: AgentActivityRevision::new(3),
-        step: None,
-        turn_started_at: None,
         activity_changed_at: at(changed_minute),
-        context: None,
-        tasks: Vec::new(),
-        running_tool: None,
-        answering: false,
-        live_subagents: 0,
-        prompt_cache: None,
-        context_tokens: None,
-        title: None,
-        claude_home: None,
+        ..agent_status(name)
     }
 }
 
@@ -106,7 +84,7 @@ fn needing(view: &AgentsPanelView) -> Vec<AgentRowView> {
 }
 
 #[test]
-fn agents_that_need_the_owner_come_first_then_working_then_done() {
+fn agents_that_need_the_owner_come_first_then_threads_to_review_then_working() {
     let mut working_long = agent("atlas", AgentActivity::Working, 50);
     working_long.turn_started_at = Some(at(10));
     let mut working_short = agent("quill", AgentActivity::Working, 55);
@@ -147,25 +125,38 @@ fn agents_that_need_the_owner_come_first_then_working_then_done() {
         ["gus:lumen-2", "atlas-2", "lumen"]
     );
     assert_eq!(sessions(&view.working), ["atlas", "quill"]);
-    assert_eq!(sessions(&view.done), ["harbor-2", "harbor"]);
+    assert_eq!(sessions(&view.to_review), ["harbor-2", "harbor"]);
     let rows: Vec<&AgentRowView> = view.rows().collect();
     assert_eq!(rows[0].key.host, Some(host("gus")));
-    assert_eq!(rows[3].elapsed, "50m");
+    assert_eq!(rows[5].elapsed, "50m");
     assert_eq!(rows[1].elapsed, "15m");
     // Only agents that need the owner ask anything of them, which their last line says.
     assert!(rows[..3].iter().all(|row| row.ask.is_some()));
     assert!(rows[3..].iter().all(|row| row.ask.is_none()));
     assert_eq!(rows[1].activity, "just test -p upload");
-    assert_eq!(rows[3].activity, "Thinking");
-    assert_eq!(rows[5].activity, "Finished its turn");
-    assert_eq!(rows[6].activity, "Stopped");
+    assert_eq!(rows[5].activity, "Thinking");
+    assert_eq!(rows[3].activity, "Finished its turn");
+    assert_eq!(rows[4].activity, "Stopped");
     // Done agents say how their turn ended.
     assert_eq!(
-        rows[5].state,
+        rows[3].state,
         AgentState::Done(Some(AgentTurnEnding::Answered))
     );
-    assert_eq!(rows[5].elapsed, "2m ago");
-    assert_eq!(rows[6].elapsed, "stopped 55m ago");
+    assert_eq!(rows[3].elapsed, "2m ago");
+    assert_eq!(rows[4].elapsed, "stopped 55m ago");
+    let zones: Vec<AgentZone> = rows.iter().map(|row| row.zone).collect();
+    assert_eq!(
+        zones,
+        [
+            AgentZone::NeedsYou,
+            AgentZone::NeedsYou,
+            AgentZone::NeedsYou,
+            AgentZone::ToReview,
+            AgentZone::ToReview,
+            AgentZone::Working,
+            AgentZone::Working,
+        ]
+    );
 }
 
 #[test]
@@ -197,7 +188,7 @@ fn pinned_sessions_lead_their_zone_in_the_order_they_were_pinned_and_unpin_back_
     assert_eq!(sessions(&needing(&view)), ["atlas"]);
     assert!(needing(&view)[0].pinned);
     assert!(needing(&view)[0].ask.is_some(), "a pinned agent still asks");
-    assert_eq!(sessions(&view.done), ["harbor"]);
+    assert_eq!(sessions(&view.to_review), ["harbor"]);
     // A pin without an agent waits for one.
     assert_eq!(
         panel.pinned_sessions(),
@@ -212,53 +203,6 @@ fn pinned_sessions_lead_their_zone_in_the_order_they_were_pinned_and_unpin_back_
     assert!(!panel.toggle_pin(session("orchard")));
     let view = panel.view(at(40), &UsageDisplayChoices::default());
     assert_eq!(sessions(&view.working), ["fern", "quill", "orchard"]);
-}
-
-#[test]
-fn only_the_less_common_makers_agents_show_a_mark() {
-    let codex = |name: &str| {
-        let mut codex = agent(name, AgentActivity::Working, 1);
-        codex.thread.harness = AgentHarness::Codex;
-        codex
-    };
-    let shown = |agents: Vec<AgentStatus>| -> Vec<String> {
-        panel(agents, Vec::new())
-            .view(at(2), &UsageDisplayChoices::default())
-            .rows()
-            .filter(|row| row.shows_maker)
-            .map(|row| row.session.key())
-            .collect()
-    };
-    let claude = |name: &str| agent(name, AgentActivity::Working, 1);
-
-    assert_eq!(
-        shown(vec![claude("atlas"), claude("quill")]),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        shown(vec![claude("atlas"), claude("quill"), codex("tide")]),
-        ["tide"]
-    );
-    assert_eq!(
-        shown(vec![claude("atlas"), codex("tide"), codex("fern")]),
-        ["atlas"]
-    );
-    assert_eq!(shown(vec![claude("atlas"), codex("tide")]), ["tide"]);
-}
-
-#[test]
-fn a_row_warns_of_its_context_use_from_70_percent() {
-    let warning = |percent: u8| {
-        let mut working = agent("atlas", AgentActivity::Working, 1);
-        working.context = AgentContextUse::try_new(percent).ok();
-        panel(vec![working], Vec::new())
-            .view(at(2), &UsageDisplayChoices::default())
-            .working[0]
-            .context_percent_warning()
-    };
-    assert_eq!(warning(69), None);
-    assert_eq!(warning(70), Some(70));
-    assert_eq!(warning(84), Some(84));
 }
 
 #[test]
@@ -305,7 +249,7 @@ fn a_row_titles_itself_with_the_conversation_then_its_task_then_its_session() {
         }),
     }];
     let mut tasked = conversation.clone();
-    tasked.session = SessionName::try_new("quill".to_owned()).unwrap();
+    tasked.session = session_name("quill");
     tasked.thread.conversation =
         AgentConversationId::try_new("conversation-quill".to_owned()).unwrap();
     tasked.title = None;
@@ -365,8 +309,7 @@ fn waiting_rows_offer_the_answers_their_terminal_dialog_takes() {
             ("Rewrite".to_owned(), AgentAnswer::Option(1))
         ]
     );
-    assert!(ask(2).open_to_answer && ask(2).answers.is_empty());
-    assert!(ask(3).open_to_answer);
+    assert!(ask(2).answers.is_empty() && ask(3).answers.is_empty());
     assert_eq!(ask(4).detail, "API Error: 529 (overloaded)");
     assert_eq!(answers(4), [("Retry turn".to_owned(), AgentAnswer::Retry)]);
 }
@@ -399,7 +342,7 @@ fn rows_show_the_step_context_and_first_linked_task() {
     assert_eq!(row.elapsed, "<1m");
     assert_eq!(
         row.task,
-        Some(AgentTaskLink {
+        Some(AgentLinkedTask {
             id: AgentTaskId::try_new("MUX-0290".to_owned()).unwrap(),
             title: Some("agents: report state".to_owned()),
         })
@@ -548,9 +491,54 @@ fn one_answer_at_a_time_and_a_refusal_shows_on_its_row_until_it_expires() {
 }
 
 #[test]
+fn failures_on_different_rows_show_side_by_side_until_each_expires() {
+    let mut panel = panel(
+        vec![
+            agent("atlas", permission("just test"), 1),
+            agent("orbit", permission("just check"), 1),
+        ],
+        Vec::new(),
+    );
+    let keys: Vec<AgentKey> = needing(&panel.view(at(1), &UsageDisplayChoices::default()))
+        .into_iter()
+        .map(|row| row.key)
+        .collect();
+    let revision = AgentActivityRevision::new(3);
+    let second = |seconds: i64| AgentTime::from_unix_micros(seconds * 1_000_000);
+    let refuse = |panel: &mut AgentsPanel, key: &AgentKey, message: &str, seconds| {
+        let request = panel.answer(key, revision, AgentAnswer::AllowOnce).unwrap();
+        panel.reply(
+            AgentReply {
+                id: request.id,
+                outcome: AgentOutcome::Failed(message.to_owned()),
+            },
+            second(seconds),
+        );
+    };
+    refuse(&mut panel, &keys[0], "atlas moved on", 60);
+    refuse(&mut panel, &keys[1], "orbit moved on", 66);
+    let notices = |seconds| {
+        let view = panel.view(second(seconds), &UsageDisplayChoices::default());
+        needing(&view)
+            .into_iter()
+            .map(|row| row.ask.unwrap().notice)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        notices(66),
+        [
+            Some("atlas moved on".to_owned()),
+            Some("orbit moved on".to_owned())
+        ]
+    );
+    assert_eq!(notices(72), [None, Some("orbit moved on".to_owned())]);
+    assert_eq!(notices(78), [None, None]);
+}
+
+#[test]
 fn a_failed_open_shows_above_the_rows() {
     let mut panel = AgentsPanel::default();
-    let session = HostSession::local(SessionName::try_new("notes".to_owned()).unwrap());
+    let session = local("notes");
     let request = panel.open(session.clone());
     assert_eq!(request.kind, AgentRequestKind::Open(session));
     let open_failed = panel.reply(
@@ -560,61 +548,13 @@ fn a_failed_open_shows_above_the_rows() {
         },
         at(0),
     );
-    assert!(open_failed);
+    assert_eq!(open_failed, AgentReplyEffect::OpenFailed);
     assert_eq!(
         panel
             .view(at(0), &UsageDisplayChoices::default())
             .notice
             .as_deref(),
         Some("session belongs to no active project")
-    );
-}
-
-#[test]
-fn the_task_popover_loads_the_task_it_shows() {
-    let mut panel = AgentsPanel::default();
-    let id = |raw: &str| AgentTaskId::try_new(raw.to_owned()).unwrap();
-    let first = panel.show_task(id("MUX-1"));
-    assert_eq!(first.kind, AgentRequestKind::Task(id("MUX-1")));
-    let second = panel.show_task(id("MUX-2"));
-    let details = AgentTaskDetails {
-        title: "Second".to_owned(),
-        status: "active".to_owned(),
-        body: "## Goals".to_owned(),
-        path: PathBuf::from("/tasks/MUX-2.md"),
-    };
-    panel.reply(
-        AgentReply {
-            id: first.id,
-            outcome: AgentOutcome::Failed("late".to_owned()),
-        },
-        at(0),
-    );
-    assert_eq!(
-        panel
-            .view(at(0), &UsageDisplayChoices::default())
-            .task
-            .map(|task| task.state),
-        Some(AgentTaskState::Loading)
-    );
-    panel.reply(
-        AgentReply {
-            id: second.id,
-            outcome: AgentOutcome::Task(details.clone()),
-        },
-        at(0),
-    );
-    assert_eq!(
-        panel.view(at(0), &UsageDisplayChoices::default()).task,
-        Some(AgentTaskPopover {
-            id: id("MUX-2"),
-            state: AgentTaskState::Loaded(details),
-        })
-    );
-    panel.close_task();
-    assert_eq!(
-        panel.view(at(0), &UsageDisplayChoices::default()).task,
-        None
     );
 }
 
@@ -663,9 +603,7 @@ fn waiting_items_join_the_waiting_agents_oldest_first_after_the_pins_and_before_
         ],
         Vec::new(),
     );
-    panel.toggle_pin(HostSession::local(
-        SessionName::try_new("quill".to_owned()).unwrap(),
-    ));
+    panel.toggle_pin(local("quill"));
     panel.observe_app_items(vec![
         app_feed(
             "rounds",
@@ -735,7 +673,11 @@ fn a_reveal_asks_for_the_items_link_and_its_row_says_why_it_failed() {
         id: request.id,
         outcome: AgentOutcome::RevealFailed(AppRevealFailure::AppStopped),
     };
-    assert!(!panel.reply(failed, at(2)), "the panel is already open");
+    assert_eq!(
+        panel.reply(failed, at(2)),
+        AgentReplyEffect::Nothing,
+        "the panel is already open"
+    );
     assert_eq!(
         item(&panel, 2).notice.as_deref(),
         Some("Rounds isn't running")
@@ -767,3 +709,24 @@ fn a_reveal_asks_for_the_items_link_and_its_row_says_why_it_failed() {
         "a reveal that worked clears it"
     );
 }
+
+#[test]
+fn the_view_carries_the_agent_rows_the_settings_picker_saved() {
+    let panel = panel(Vec::new(), Vec::new());
+    assert_eq!(
+        panel
+            .view(at(1), &UsageDisplayChoices::default())
+            .agent_rows,
+        SidebarAgentRows::Detailed
+    );
+    let compact = UsageDisplayChoices {
+        agent_rows: SidebarAgentRows::Compact,
+        ..UsageDisplayChoices::default()
+    };
+    assert_eq!(
+        panel.view(at(1), &compact).agent_rows,
+        SidebarAgentRows::Compact
+    );
+}
+
+mod threads;

@@ -1,16 +1,15 @@
 use std::{
     fs::File,
-    io::{self, Read as _, Seek as _, SeekFrom},
+    io::{Read as _, Seek as _, SeekFrom},
     path::{Path, PathBuf},
 };
 
-use mimux_application::ports::{
-    FileUploadStore, FileUploadStoreError,
-    file_system::{
-        BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
-        FileSystemErrorKind, FileSystemProbe, OpenedPath,
-    },
+use mimux_application::ports::file_system::{
+    BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
+    FileSystemErrorKind, FileSystemProbe, OpenedPath,
 };
+
+use super::{file_metadata, io_error};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalFileSystem;
@@ -45,34 +44,6 @@ impl FileSystem for LocalFileSystem {
             path,
             metadata,
         }))
-    }
-}
-
-impl FileUploadStore for LocalFileSystem {
-    fn prepare_project_directory(
-        &self,
-        project: &mimux_models::ProjectPath,
-        destination: &mimux_models::project::upload_directory::ProjectUploadDirectory,
-    ) -> Result<PathBuf, FileUploadStoreError> {
-        super::project_upload::prepare_directory(project, destination)
-    }
-
-    fn write_file_unique_atomic(
-        &self,
-        directory: &Path,
-        file_name: &mimux_models::UploadFileName,
-        bytes: &[u8],
-    ) -> Result<PathBuf, FileUploadStoreError> {
-        super::project_upload::write_unique(directory, file_name, bytes)
-    }
-
-    fn write_file_new_atomic(
-        &self,
-        directory: &Path,
-        file_name: &str,
-        bytes: &[u8],
-    ) -> Result<PathBuf, FileUploadStoreError> {
-        super::project_upload::write_new(directory, file_name, bytes)
     }
 }
 
@@ -158,24 +129,6 @@ impl LocalOpenedPath {
             .map_err(|error| io_error(&error))?;
         Ok(file)
     }
-}
-
-fn file_metadata(metadata: &std::fs::Metadata) -> FileMetadata {
-    FileMetadata {
-        is_dir: metadata.is_dir(),
-        is_file: metadata.is_file(),
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-    }
-}
-
-fn io_error(error: &io::Error) -> FileSystemError {
-    let kind = match error.kind() {
-        io::ErrorKind::NotFound => FileSystemErrorKind::NotFound,
-        io::ErrorKind::PermissionDenied => FileSystemErrorKind::PermissionDenied,
-        _ => FileSystemErrorKind::Unexpected,
-    };
-    FileSystemError::new(kind, error.to_string())
 }
 
 #[cfg(test)]

@@ -17,9 +17,10 @@ use mimux_models::{
     agents::{
         AgentActivity, AgentAnswer, AgentContextTokens, AgentConversationId, AgentEvent,
         AgentHarness, AgentPending, AgentQuestion, AgentQuestions, AgentReport,
-        AgentSessionStartSource, AgentStatus, AgentStatusLine, AgentStep, AgentSubagentId,
-        AgentTaskId, AgentTaskIds, AgentText, AgentThreadKey, AgentTime, AgentToolName,
-        AgentToolUseId, AgentTurnEnding, AgentsSnapshot, RemoteHostAgentsObservation,
+        AgentSessionStartSource, AgentStatus, AgentStatusLine, AgentStep, AgentSubagent,
+        AgentSubagentId, AgentSubagentType, AgentTaskId, AgentTaskIds, AgentText, AgentThreadKey,
+        AgentTime, AgentToolName, AgentToolUseId, AgentTurnEnding, AgentsSnapshot,
+        RemoteHostAgentsObservation,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -31,9 +32,9 @@ use prost::Message as _;
 use support::Channel;
 use tonic::Code;
 
-mod support;
-#[path = "agents/sync.rs"]
+use crate::support;
 mod sync;
+mod thread_lifecycle;
 
 const FIXTURE_RUNNER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -74,10 +75,7 @@ esac
 "#;
 
 const PWF_FIXTURE: &str = r#"
-case "$4" in
-  --long=json) printf '{"id":"%s","title":"agents: report state","status":"active","body":"Goals"}' "$3" ;;
-  --path) printf '/tasks/%s.md\n' "$3" ;;
-esac
+printf '{"id":"%s","title":"agents: report state","status":"active","body":"Goals"}' "$3"
 "#;
 
 struct AgentFixture {
@@ -121,11 +119,23 @@ impl AgentFixture {
         at: i64,
         event: AgentEvent,
     ) -> Result<(), tonic::Status> {
+        self.report_as(socket, thread(), 3, at, event).await
+    }
+
+    /// Reports `event` for `thread` in pane `pane` of the tmux server at `socket`.
+    async fn report_as(
+        &self,
+        socket: &str,
+        thread: AgentThreadKey,
+        pane: u32,
+        at: i64,
+        event: AgentEvent,
+    ) -> Result<(), tonic::Status> {
         let request = AgentReportRequest {
             tmux_socket_path: socket.to_owned(),
             report: AgentReport {
-                thread: thread(),
-                pane: TerminalPaneId::new(3),
+                thread,
+                pane: TerminalPaneId::new(pane),
                 observed_at: AgentTime::from_unix_micros(at),
                 tasks: AgentTaskIds::try_new(vec![
                     AgentTaskId::try_new("MUX-0290".to_owned()).unwrap(),
@@ -401,19 +411,6 @@ async fn reported_agents_follow_their_hooks_and_take_answers() {
         .await;
     assert_eq!(elsewhere.unwrap_err().code(), Code::FailedPrecondition);
 
-    let task = fixture
-        .agents()
-        .get_agent_task(pb::GetAgentTaskRequest {
-            task_id: "MUX-0290".to_owned(),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(
-        (task.body.as_str(), task.path.as_str()),
-        ("Goals", "/tasks/MUX-0290.md")
-    );
-
     fixture.write_panes("%4\twork\t1\tzsh\t\n");
     snapshot_where(&mut stream, |snapshot| snapshot.local.as_slice().is_empty()).await;
     let gone = fixture.answer(None, revision, AgentAnswer::Deny).await;
@@ -442,7 +439,10 @@ async fn reported_agents_carry_clawds_signals() {
     fixture
         .report(
             3,
-            AgentEvent::SubagentStarted(AgentSubagentId::try_new("a1".to_owned()).unwrap()),
+            AgentEvent::SubagentStarted(AgentSubagent {
+                id: AgentSubagentId::try_new("a1".to_owned()).unwrap(),
+                agent_type: None,
+            }),
         )
         .await
         .unwrap();
@@ -569,6 +569,7 @@ fn remote_agent() -> AgentStatus {
         running_tool: None,
         answering: false,
         live_subagents: 3,
+        live_subagent_types: Vec::new(),
         prompt_cache: None,
         context_tokens: None,
         title: AgentText::from_text("Notes"),
@@ -831,7 +832,13 @@ async fn delegate(fixture: &AgentFixture) {
             AgentEvent::SessionStarted(AgentSessionStartSource::Other),
         ),
         (2, AgentEvent::PromptSubmitted),
-        (3, AgentEvent::SubagentStarted(subagent("helper"))),
+        (
+            3,
+            AgentEvent::SubagentStarted(AgentSubagent {
+                id: subagent("helper"),
+                agent_type: AgentSubagentType::from_text("general-purpose"),
+            }),
+        ),
         (
             4,
             AgentEvent::TurnStopped {
@@ -860,6 +867,12 @@ async fn a_restart_mid_delegation_keeps_the_agents_subagents_and_revision() {
     let after = local_agent(&after).unwrap();
     assert!(after.is_delegating(), "{after:?}");
     assert_eq!(after.live_subagents, before.live_subagents);
+    assert_eq!(
+        after.live_subagent_types,
+        AgentSubagentType::from_text("general-purpose")
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
     assert_eq!(after.activity_revision, before.activity_revision);
     assert_eq!(after.activity, before.activity);
 

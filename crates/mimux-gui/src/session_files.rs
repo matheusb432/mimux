@@ -1,20 +1,21 @@
 //! A session's files as the window reaches them through the server, on the window's runtime so
 //! awaiting a result on the GTK main thread leaves it free: the path under a terminal cell, a
-//! file's preview, and a folder's entries, each on the session's own machine. Dropping a pending
-//! future cancels its request.
+//! file's preview, and a folder's entries, each on the session's own machine, and a local copy of
+//! another host's file for this machine's applications. Dropping a pending future cancels its
+//! request.
 
-use std::{future::Future, ops::Range};
+use std::{future::Future, ops::Range, path::PathBuf};
 
 use mimux_client::{MimuxClient, RpcError, host_request, read_file_request};
 use mimux_models::{
-    HostSession,
+    HostSession, RemoteHost,
     files::AbsoluteFilePath,
     terminal::{TerminalCell, TerminalPathKind, TerminalRowCells},
 };
 use mimux_wire::pb;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::file_preview::{FilePreview, ReadFilePreviewError};
+use crate::{file_preview::FilePreview, remote_file_copies::RemoteFileCopies};
 
 /// The server's largest listing page.
 const FOLDER_PAGE_ENTRIES_MAX: u32 = 500;
@@ -72,6 +73,41 @@ pub enum ListFolderError {
     #[error("listing the folder failed: {0}")]
     Rpc(RpcError),
     #[error("the background runtime stopped before listing the folder")]
+    Stopped,
+}
+
+/// Why the session's machine did not read a file, for a preview or a copy alike.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadFileError {
+    #[error("the file no longer exists")]
+    NotFound,
+    #[error("reading the file was denied")]
+    AccessDenied,
+    #[error("the path is not a file")]
+    NotFile,
+    #[error("the file is larger than a read can bring")]
+    TooLarge,
+    #[error("reading the file failed: {0}")]
+    Rpc(RpcError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReadFilePreviewError {
+    #[error(transparent)]
+    Read(#[from] ReadFileError),
+    #[error("the background runtime stopped before reading the file")]
+    Stopped,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CopyHostFileError {
+    #[error(transparent)]
+    Read(#[from] ReadFileError),
+    #[error("the host sent only part of the file")]
+    Partial,
+    #[error("storing the copy failed: {0}")]
+    Store(std::io::Error),
+    #[error("the background runtime stopped before copying the file")]
     Stopped,
 }
 
@@ -136,11 +172,48 @@ impl SessionFiles {
                     None,
                 ))
                 .await
-                .map_err(|status| ReadFilePreviewError::from(RpcError::from(status)))?
+                .map_err(|status| ReadFileError::from(RpcError::from(status)))?
                 .into_inner();
             Ok(FilePreview::from_response(path, response))
         }));
         async move { read.await.map_err(|_| ReadFilePreviewError::Stopped)? }
+    }
+
+    /// Reads all of `path` on `host` through that host's Mimux and stores it among `copies`,
+    /// returning the copy's path; `size_bytes`, when the caller knows it, tightens the read's
+    /// deadline.
+    pub fn copy_from_host(
+        &self,
+        host: RemoteHost,
+        path: AbsoluteFilePath,
+        size_bytes: Option<u64>,
+        copies: RemoteFileCopies,
+    ) -> impl Future<Output = Result<PathBuf, CopyHostFileError>> + 'static {
+        let client = self.client.clone();
+        let copy = AbortOnDropHandle::new(self.runtime.spawn(async move {
+            let response = client
+                .files()
+                .read_file(read_file_request(
+                    pb::ReadFileRequest {
+                        path: path.as_str().to_owned(),
+                        host: Some(host.as_ref().to_owned()),
+                        preview: None,
+                        version_known: None,
+                    },
+                    size_bytes,
+                ))
+                .await
+                .map_err(|status| ReadFileError::from(RpcError::from(status)))?
+                .into_inner();
+            if !is_whole(&response) {
+                return Err(CopyHostFileError::Partial);
+            }
+            tokio::task::spawn_blocking(move || copies.store(&host, &path, &response.data))
+                .await
+                .map_err(|_| CopyHostFileError::Stopped)?
+                .map_err(CopyHostFileError::Store)
+        }));
+        async move { copy.await.map_err(|_| CopyHostFileError::Stopped)? }
     }
 
     /// Lists `folder` on `session`'s machine under the session's quick-read policy, reading at
@@ -194,6 +267,15 @@ async fn list_pages(
     Ok(listing)
 }
 
+/// A read without preview bounds sends the whole file; a host whose Mimux predates data kinds
+/// leaves the kind unspecified.
+fn is_whole(response: &pb::ReadFileResponse) -> bool {
+    matches!(
+        pb::ReadFileDataKind::try_from(response.data_kind),
+        Ok(pb::ReadFileDataKind::Whole | pb::ReadFileDataKind::Unspecified)
+    )
+}
+
 fn host_name(session: &HostSession) -> Option<String> {
     session.host().map(|host| host.as_ref().to_owned())
 }
@@ -234,6 +316,18 @@ fn folder_entry(entry: pb::FileEntry) -> Option<FolderEntry> {
         kind,
         size_bytes: entry.size_bytes,
     })
+}
+
+impl From<RpcError> for ReadFileError {
+    fn from(error: RpcError) -> Self {
+        match error.reason() {
+            Some(pb::ErrorReason::NotFound) => Self::NotFound,
+            Some(pb::ErrorReason::AccessDenied) => Self::AccessDenied,
+            Some(pb::ErrorReason::NotFile) => Self::NotFile,
+            Some(pb::ErrorReason::FileTooLarge) => Self::TooLarge,
+            _ => Self::Rpc(error),
+        }
+    }
 }
 
 impl From<RpcError> for ListFolderError {

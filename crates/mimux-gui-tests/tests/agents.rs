@@ -5,68 +5,31 @@
 //! a real server, to which a stub agent in `alpha`'s pane reports as Claude Code's hooks would,
 //! and status lines report Claude usage.
 
-use std::path::Path;
-
 use mimux_gui::window_shell::{
     WindowShell,
     agents::{
-        self, AgentState, AgentsPanelView,
+        self, AgentState,
         usage::{UsageAccountState, UsageWindowView},
     },
     row::TabRowKey,
     side_panel::SidePanel,
+    tab_menu::{KillStep, TabMenuCommand},
 };
 use mimux_models::{
-    HostSession, SessionName,
+    HostSession,
     agents::{
         AgentAnswer, AgentConversationId, AgentEvent, AgentHarness, AgentReport, AgentStep,
         AgentTaskIds, AgentText, AgentThreadKey, AgentToolName, SessionMark,
     },
     terminal_activity::TerminalPaneId,
 };
-use mimux_wire::{agents::AgentReportRequest, pb, usage_display::UsageDisplayChoices};
+use mimux_wire::{agents::AgentReportRequest, pb};
 use support::{
-    desktop::{Fixture, keys, selected, tab},
-    write_executable,
+    desktop::{Fixture, agent_panes, agents_panel, keys, selected, tab},
+    local, within,
 };
 
-mod support;
-
-/// Lists one pane per running session, `alpha`'s running the agent, and records typed keys in
-/// `calls`; every other command reaches the desktop fixture's tmux.
-fn agent_panes(directory: &Path) {
-    std::fs::rename(directory.join("tmux"), directory.join("tmux-sessions")).unwrap();
-    write_executable(
-        directory,
-        "tmux",
-        r#"#!/bin/bash
-directory="$(dirname "$0")"
-case "$*" in
-  '-N -u list-panes -a -F '*)
-    pane=4
-    while read -r name; do
-      pane=$((pane + 1))
-      command=zsh
-      [ "$name" = alpha ] && command=claude
-      printf '%%%s\t%s\t1\t%s\t\n' "$pane" "$name" "$command"
-    done < "$directory/sessions" ;;
-  'send-keys '*) printf '%s\n' "$*" >> "$directory/calls" ;;
-  *) exec "$directory/tmux-sessions" "$@" ;;
-esac
-"#,
-    );
-}
-
-fn panel(shell: &WindowShell) -> AgentsPanelView {
-    shell.agents_panel(
-        agents::current_agent_time(),
-        &UsageDisplayChoices::default(),
-    )
-}
-
-fn alpha() -> HostSession {
-    HostSession::local(SessionName::try_new("alpha".to_owned()).unwrap())
-}
+use crate::support;
 
 /// The mark on the tab of `session`.
 fn mark(shell: &WindowShell, session: &HostSession) -> Option<SessionMark> {
@@ -93,12 +56,13 @@ async fn report(fixture: &Fixture, event: AgentEvent) {
             event,
         },
     };
-    fixture
-        .client
-        .agents()
-        .report_agent_event(pb::ReportAgentEventRequest::from(&request))
-        .await
-        .unwrap();
+    let mut agents = fixture.client.agents();
+    within(
+        "the agent's report",
+        agents.report_agent_event(pb::ReportAgentEventRequest::from(&request)),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -118,13 +82,13 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
     fixture
         .window
         .until("showed the waiting agent's row", |shell| {
-            panel(shell).rows().any(|row| row.ask.is_some())
+            agents_panel(shell).rows().any(|row| row.ask.is_some())
         })
         .await;
-    let view = panel(&fixture.window.shell);
+    let view = agents_panel(&fixture.window.shell);
     let row = view.needing_owner[0].agent().unwrap();
     let ask = row.ask.as_ref().unwrap();
-    let alpha = alpha();
+    let alpha = local("alpha");
     assert_eq!(row.session, alpha);
     assert_eq!(
         mark(&fixture.window.shell, &alpha),
@@ -148,7 +112,7 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
     fixture
         .window
         .until("showed the answered agent working", |shell| {
-            let view = panel(shell);
+            let view = agents_panel(shell);
             view.working
                 .first()
                 .is_some_and(|row| row.ask.is_none() && row.state == AgentState::Working)
@@ -169,9 +133,137 @@ async fn a_waiting_agent_shows_as_a_card_takes_its_answer_and_opens_its_tab() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_finished_agent_waits_for_review_until_closed_and_returns_when_reopened() {
+    let mut fixture = Fixture::start_with(agent_panes, "").await;
+    fixture.restored().await;
+    report(&fixture, AgentEvent::PromptSubmitted).await;
+    report(
+        &fixture,
+        AgentEvent::TurnStopped {
+            background_subagents: None,
+        },
+    )
+    .await;
+
+    fixture
+        .window
+        .until("listed the finished agent to review", |shell| {
+            agents_panel(shell)
+                .to_review
+                .first()
+                .is_some_and(|row| row.session == local("alpha"))
+        })
+        .await;
+    let row = agents_panel(&fixture.window.shell).to_review[0].clone();
+    assert_eq!(row.activity, "Finished its turn");
+    assert_eq!(fixture.window.shell.agents_to_review(), 1);
+    assert_eq!(fixture.window.shell.agents_needing_owner(), 0);
+
+    fixture
+        .window
+        .shell
+        .close_agent_thread(&row.key, row.revision);
+    assert!(
+        agents_panel(&fixture.window.shell)
+            .closed
+            .iter()
+            .any(|closed| closed.key == row.key && closed.reviewing)
+    );
+    assert_eq!(fixture.window.shell.agents_to_review(), 0);
+    fixture
+        .window
+        .until("saved the closed thread", |shell| {
+            let view = agents_panel(shell);
+            view.to_review.is_empty()
+                && view
+                    .closed
+                    .iter()
+                    .any(|closed| closed.key == row.key && !closed.reviewing)
+        })
+        .await;
+
+    fixture.window.shell.reopen_agent_thread(&row.key);
+    assert!(
+        agents_panel(&fixture.window.shell)
+            .to_review
+            .iter()
+            .any(|again| again.key == row.key && again.reviewing)
+    );
+    fixture
+        .window
+        .until("saved the reopened thread", |shell| {
+            let view = agents_panel(shell);
+            view.closed.is_empty()
+                && view
+                    .to_review
+                    .iter()
+                    .any(|again| again.key == row.key && !again.reviewing)
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tabs_menu_pins_its_agents_session_and_shows_its_closed_row_in_the_panel() {
+    let mut fixture = Fixture::start_with(agent_panes, "").await;
+    fixture.restored().await;
+    report(&fixture, AgentEvent::PromptSubmitted).await;
+    report(
+        &fixture,
+        AgentEvent::TurnStopped {
+            background_subagents: None,
+        },
+    )
+    .await;
+    let alpha_tab = tab(&fixture.window.shell, "alpha").unwrap();
+    let section = |shell: &WindowShell| {
+        shell
+            .tab_menu(alpha_tab, KillStep::Offered)
+            .and_then(|view| view.agents.into_iter().next())
+    };
+    fixture
+        .window
+        .until("listed the agent in alpha's tab menu", |shell| {
+            section(shell).is_some() && !agents_panel(shell).to_review.is_empty()
+        })
+        .await;
+    let row = agents_panel(&fixture.window.shell).to_review[0].clone();
+    let agent = section(&fixture.window.shell).unwrap();
+    assert_eq!(
+        (agent.key.clone(), agent.harness),
+        (row.key.clone(), AgentHarness::ClaudeCode)
+    );
+    let labels: Vec<&str> = agent.items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels, ["Show in Agents panel", "Pin to top"]);
+
+    let shell = &mut fixture.window.shell;
+    shell.run_tab_menu_command(alpha_tab, TabMenuCommand::TogglePin(local("alpha")));
+    assert_eq!(shell.pinned_agent_sessions(), [local("alpha")]);
+    assert_eq!(section(shell).unwrap().items[1].label, "Unpin");
+
+    shell.close_agent_thread(&row.key, row.revision);
+    fixture
+        .window
+        .until("closed the thread", |shell| {
+            agents_panel(shell)
+                .closed
+                .iter()
+                .any(|closed| closed.key == row.key)
+        })
+        .await;
+    let shell = &mut fixture.window.shell;
+    assert!(!shell.agent_closed_list_open());
+    shell.run_tab_menu_command(alpha_tab, TabMenuCommand::ShowAgent(row.key.clone()));
+    assert!(shell.shows_side_panel(SidePanel::Agents));
+    assert!(
+        shell.agent_closed_list_open(),
+        "the Closed list unfolds to show the row"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_launch_opens_its_session_once_the_desktop_restored_its_tabs() {
     let mut fixture = Fixture::start().await;
-    let gamma = HostSession::local(SessionName::try_new("gamma".to_owned()).unwrap());
+    let gamma = local("gamma");
 
     fixture.window.shell.open_session_when_connected(gamma);
     fixture
@@ -188,7 +280,7 @@ async fn a_launch_opens_its_session_once_the_desktop_restored_its_tabs() {
     assert_eq!(fixture.profile_projects(work).await, ["BET", "ALP", "GAM"]);
 
     let shell = &mut fixture.window.shell;
-    shell.open_session_when_connected(alpha());
+    shell.open_session_when_connected(local("alpha"));
     assert_eq!(selected(shell), tab(shell, "alpha"));
     assert!(!shell.shows_side_panel(SidePanel::Agents));
 }
@@ -199,17 +291,17 @@ async fn a_launch_for_a_session_outside_every_project_says_why_in_the_agents_pan
     fixture.restored().await;
     let shown = selected(&fixture.window.shell);
 
-    let delta = HostSession::local(SessionName::try_new("delta".to_owned()).unwrap());
+    let delta = local("delta");
     fixture.window.shell.open_session_when_connected(delta);
     fixture
         .window
         .until("said why delta did not open", |shell| {
-            panel(shell).notice.is_some()
+            agents_panel(shell).notice.is_some()
         })
         .await;
     let shell = &fixture.window.shell;
     assert_eq!(
-        panel(shell).notice.as_deref(),
+        agents_panel(shell).notice.as_deref(),
         Some("session belongs to no active project")
     );
     assert!(shell.shows_side_panel(SidePanel::Agents));
@@ -237,26 +329,27 @@ async fn status_line_usage_shows_as_a_chip_per_account_that_unfolds() {
             window(91.0, in_hours(30)),
         ),
     ] {
-        fixture
-            .client
-            .usage()
-            .report_claude_usage(pb::ReportClaudeUsageRequest {
+        let mut usage = fixture.client.usage();
+        within(
+            "the usage report",
+            usage.report_claude_usage(pb::ReportClaudeUsageRequest {
                 claude_home,
                 sampled_at_unix_micros: sampled_at,
                 five_hour,
                 seven_day,
-            })
-            .await
-            .unwrap();
+            }),
+        )
+        .await
+        .unwrap();
     }
 
     fixture
         .window
         .until("showed both accounts' usage", |shell| {
-            panel(shell).usage.accounts.len() == 2
+            agents_panel(shell).usage.accounts.len() == 2
         })
         .await;
-    let usage = panel(&fixture.window.shell).usage;
+    let usage = agents_panel(&fixture.window.shell).usage;
     let fuller = |index: usize| {
         match &usage.accounts[index].usage {
             UsageAccountState::Sampled { lead, .. } => lead.clone(),
@@ -264,9 +357,9 @@ async fn status_line_usage_shows_as_a_chip_per_account_that_unfolds() {
         }
         .unwrap()
     };
-    let summary = |window: UsageWindowView| (window.kind, window.percent, window.high);
+    let summary = |window: UsageWindowView| (window.kind, window.percent);
     assert_eq!(usage.accounts[0].name.as_deref(), Some("main"));
-    assert_eq!(summary(fuller(0)), ("5h", 64, false));
+    assert_eq!(summary(fuller(0)), ("5h", 64));
     assert_eq!(usage.accounts[1].name.as_deref(), Some("claude-lab"));
-    assert_eq!(summary(fuller(1)), ("wk", 91, true));
+    assert_eq!(summary(fuller(1)), ("wk", 91));
 }

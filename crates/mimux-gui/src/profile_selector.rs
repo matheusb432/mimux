@@ -1,26 +1,24 @@
-//! The header's profile selector, after the MUX-0303 detailed list pick: a card in the session
-//! palette's look listing each profile with its projects' colors and its project and open tab
-//! counts, a check and In use on the profile in use, Use profile with Enter on the keyboard's
-//! row, Edit projects…, and the keys it takes.
+//! The header's profile selector, after the MUX-0303 detailed list pick, on the window's overlay
+//! layer: each profile with its projects' colors and its project and open tab counts, a check and
+//! In use on the profile in use, Use profile with Enter on the keyboard's row, Edit projects…, and
+//! the keys it takes.
 //!
-//! The rows are a list box, so Up and Down move the keyboard's row, Enter or a click runs it, and
-//! Esc closes the popover.
+//! The rows are the panel's items, so Up and Down move the keyboard's row, which starts on the
+//! profile in use, Enter or a click runs it, and Esc closes the selector.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gtk4::{glib, prelude::*};
+use gtk4::prelude::*;
 use mimux_gui::window_shell::profile_selector::ProfileSelectorRow;
 use mimux_models::rgb_color::RgbColor;
 
 use crate::{
-    motion,
+    overlay_layer::{OverlayLayer, OverlayPanel, PanelAnchor, PanelSide},
     tab_actions::TabAction,
     widget_parts::{color_dot, keycap},
 };
 
 const CARD_WIDTH: i32 = 420;
-/// The mockup's gap between the profile button and the card.
-const CARD_GAP_PX: i32 = 5;
 const ICON_PX: i32 = 16;
 const FOOTER_KEYS: [(&str, &str); 3] = [
     ("↑ ↓", "choose"),
@@ -29,31 +27,39 @@ const FOOTER_KEYS: [(&str, &str); 3] = [
 ];
 
 pub(crate) struct ProfileSelector {
-    popover: gtk4::Popover,
-    list: gtk4::ListBox,
+    panel: OverlayPanel,
+    rows_box: gtk4::Box,
     /// The detailed name of the stateful action that selects a profile by id.
     select_profile: String,
     rows: RefCell<Vec<ProfileSelectorRow>>,
+    /// A button per profile, then Edit projects….
+    buttons: RefCell<Vec<gtk4::Button>>,
+    opened: Box<dyn Fn()>,
 }
 
 impl ProfileSelector {
-    /// `opened` runs as the popover opens; `closed` once it closed, which leaves the keyboard on
-    /// its button.
+    /// A closed selector on `layer`. `opened` runs as it opens; `closed` once it closed, after the
+    /// keyboard returned to where it was.
     pub(crate) fn new(
+        layer: &OverlayLayer,
         select_profile: String,
         opened: impl Fn() + 'static,
         closed: impl Fn() + 'static,
     ) -> Rc<Self> {
-        let list = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::Single)
+        let panel = OverlayPanel::new(layer, &["profile-selector"]);
+        panel.widget().set_width_request(CARD_WIDTH);
+        panel.append_header(
+            &gtk4::Label::builder()
+                .label("Profiles")
+                .xalign(0.0)
+                .css_classes(["profile-selector-group"])
+                .build(),
+        );
+        let rows_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
             .css_classes(["profile-selector-rows"])
             .build();
-        list.set_header_func(|row, _| {
-            let edit = row.has_css_class("edit");
-            if edit != row.header().is_some() {
-                row.set_header(edit.then(separator).as_ref());
-            }
-        });
+        panel.append(&rows_box);
         let footer = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(18)
@@ -68,136 +74,116 @@ impl ProfileSelector {
             hint.append(&gtk4::Label::new(Some(label)));
             footer.append(&hint);
         }
-        let card = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .width_request(CARD_WIDTH)
-            .build();
-        card.append(
-            &gtk4::Label::builder()
-                .label("Profiles")
-                .xalign(0.0)
-                .css_classes(["profile-selector-group"])
-                .build(),
-        );
-        card.append(&list);
-        card.append(&footer);
-        let popover = gtk4::Popover::builder()
-            .child(&card)
-            .has_arrow(false)
-            .halign(gtk4::Align::Start)
-            .css_classes(["profile-selector"])
-            .build();
-        popover.set_offset(0, CARD_GAP_PX);
-        motion::animate_popover(&popover);
-        let selector = Rc::new(Self {
-            popover,
-            list,
+        panel.append_footer(&footer);
+        panel.connect_closed(closed);
+        Rc::new(Self {
+            panel,
+            rows_box,
             select_profile,
             rows: RefCell::default(),
-        });
-        selector.connect(opened, closed);
-        selector
+            buttons: RefCell::default(),
+            opened: Box::new(opened),
+        })
     }
 
-    pub(crate) const fn popover(&self) -> &gtk4::Popover {
-        &self.popover
+    /// Opens the selector below `button`, which toggles it, on the profile in use.
+    pub(crate) fn open_below(&self, button: &impl IsA<gtk4::Widget>) {
+        if let Some(in_use) = self.in_use_button() {
+            self.panel.focus_item(&in_use);
+        }
+        self.panel
+            .open(PanelAnchor::beside(button, PanelSide::Below).toggled_by(button));
+        (self.opened)();
     }
 
     /// Shows `rows`, keeping the keyboard's row when only their contents changed.
-    pub(crate) fn show(&self, rows: &[ProfileSelectorRow]) {
+    pub(crate) fn show(self: &Rc<Self>, rows: &[ProfileSelectorRow]) {
         if *self.rows.borrow() == rows {
             return;
         }
-        if self.rows.borrow().len() == rows.len() {
+        let refill = self.rows.borrow().len() == rows.len();
+        self.rows.replace(rows.to_vec());
+        if refill {
             self.refill(rows);
         } else {
             self.rebuild(rows);
         }
-        self.rows.replace(rows.to_vec());
     }
 
-    fn rebuild(&self, rows: &[ProfileSelectorRow]) {
-        while let Some(child) = self.list.first_child() {
-            self.list.remove(&child);
+    fn rebuild(self: &Rc<Self>, rows: &[ProfileSelectorRow]) {
+        while let Some(child) = self.rows_box.first_child() {
+            self.rows_box.remove(&child);
         }
-        for row in rows {
-            self.list.append(
-                &gtk4::ListBoxRow::builder()
-                    .child(&profile_row(row))
-                    .css_classes(["profile-selector-row"])
-                    .build(),
-            );
+        self.panel.clear_items();
+        let mut buttons = Vec::with_capacity(rows.len() + 1);
+        for (index, row) in rows.iter().enumerate() {
+            let button = self.row_button(&profile_row(row), Some(index));
+            self.rows_box.append(&button);
+            buttons.push(button);
         }
-        self.list.append(&edit_row());
+        self.rows_box.append(&separator());
+        let edit = self.row_button(&edit_row(), None);
+        self.rows_box.append(&edit);
+        buttons.push(edit);
+        for button in &buttons {
+            self.panel.add_item(button);
+        }
+        self.buttons.replace(buttons);
+        if self.panel.is_open()
+            && let Some(in_use) = self.in_use_button()
+        {
+            self.panel.focus_item(&in_use);
+        }
     }
 
     /// Replaces each row's contents in place, so the keyboard's row stays.
     fn refill(&self, rows: &[ProfileSelectorRow]) {
-        for (index, row) in rows.iter().enumerate() {
-            if let Some(widget) = self.row_at(index) {
-                widget.set_child(Some(&profile_row(row)));
-            }
+        for (row, button) in rows.iter().zip(self.buttons.borrow().iter()) {
+            button.set_child(Some(&profile_row(row)));
         }
     }
 
-    fn connect(self: &Rc<Self>, opened: impl Fn() + 'static, closed: impl Fn() + 'static) {
-        self.list.connect_row_activated(glib::clone!(
-            #[weak(rename_to = selector)]
-            self,
-            move |_, row| selector.activate(row.index())
-        ));
-        self.popover.connect_show(move |_| opened());
-        // The rows map with the popover, so the keyboard reaches the profile in use once they do.
-        self.popover.connect_map(glib::clone!(
-            #[weak(rename_to = selector)]
-            self,
-            move |_| {
-                glib::idle_add_local_once(glib::clone!(
-                    #[weak]
-                    selector,
-                    move || selector.focus_in_use()
-                ));
+    fn row_button(self: &Rc<Self>, content: &gtk4::Box, profile: Option<usize>) -> gtk4::Button {
+        let button = gtk4::Button::builder()
+            .child(content)
+            .css_classes(["flat", "profile-selector-row"])
+            .build();
+        if profile.is_none() {
+            button.add_css_class("edit");
+        }
+        let selector = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(selector) = selector.upgrade() {
+                selector.activate(profile);
             }
-        ));
-        self.popover.connect_closed(move |_| closed());
+        });
+        button
     }
 
-    fn row_at(&self, index: usize) -> Option<gtk4::ListBoxRow> {
-        self.list.row_at_index(i32::try_from(index).ok()?)
-    }
-
-    fn focus_in_use(&self) {
+    fn in_use_button(&self) -> Option<gtk4::Button> {
         let in_use = self.rows.borrow().iter().position(|row| row.in_use);
-        let row = in_use
-            .and_then(|index| self.row_at(index))
-            .or_else(|| self.row_at(0));
-        if let Some(row) = row {
-            self.list.select_row(Some(&row));
-            row.grab_focus();
-        }
+        let buttons = self.buttons.borrow();
+        in_use
+            .and_then(|index| buttons.get(index))
+            .or_else(|| buttons.first())
+            .cloned()
     }
 
-    /// Closes the popover, then runs the row: the profile it names, or Edit projects….
-    fn activate(&self, index: i32) {
-        let profile = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.rows.borrow().get(index).cloned());
-        self.popover.popdown();
+    /// Closes the selector, then runs the row: the profile at `profile`, or Edit projects….
+    fn activate(&self, profile: Option<usize>) {
+        let profile = profile.and_then(|index| self.rows.borrow().get(index).cloned());
+        self.panel.close();
+        let widget = self.panel.widget();
         match profile {
             Some(profile) if profile.in_use => {}
             Some(profile) => {
                 let target = profile.profile_id.to_string().to_variant();
-                if let Err(error) = self
-                    .popover
-                    .activate_action(&self.select_profile, Some(&target))
-                {
+                if let Err(error) = widget.activate_action(&self.select_profile, Some(&target)) {
                     eprintln!("selecting the profile {}: {error}", profile.name);
                 }
             }
             None => {
-                if let Err(error) = self
-                    .popover
-                    .activate_action(TabAction::EditProjects.detailed(), None)
+                if let Err(error) = widget.activate_action(TabAction::EditProjects.detailed(), None)
                 {
                     eprintln!("opening the project editor: {error}");
                 }
@@ -281,7 +267,7 @@ fn profile_row(row: &ProfileSelectorRow) -> gtk4::Box {
     widget
 }
 
-fn edit_row() -> gtk4::ListBoxRow {
+fn edit_row() -> gtk4::Box {
     let content = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(12)
@@ -300,8 +286,5 @@ fn edit_row() -> gtk4::ListBoxRow {
             .xalign(0.0)
             .build(),
     );
-    gtk4::ListBoxRow::builder()
-        .child(&content)
-        .css_classes(["profile-selector-row", "edit"])
-        .build()
+    content
 }

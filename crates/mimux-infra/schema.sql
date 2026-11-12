@@ -219,7 +219,9 @@ CHECK (quick_read_mode IN ('all', 'include', 'exclude', 'disabled'))) STRICT;
 CREATE TABLE "project_terminal_tab" (
     project_id   TEXT NOT NULL REFERENCES project (project_id) ON DELETE CASCADE,
     host         TEXT CHECK (host IS NULL OR length(host) BETWEEN 1 AND 253),
-    session_name TEXT NOT NULL
+    session_name TEXT NOT NULL,
+    position     INTEGER NOT NULL CHECK (position >= 0),
+    UNIQUE (project_id, position)
 ) STRICT;
 
 CREATE TABLE push_subscription (

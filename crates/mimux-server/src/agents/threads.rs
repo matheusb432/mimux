@@ -4,18 +4,21 @@
 
 use std::time::Duration;
 
-use mimux_application::agents::{
-    get_agent_thread_history::{self, GetAgentThreadHistory},
-    list_closed_agent_threads::{self, ListClosedAgentThreads},
-    review_agent_thread::{
-        self, AgentThreadReviewChoice, ReviewAgentThread, ReviewAgentThreadError,
+use mimux_application::{
+    agents::{
+        get_agent_thread_history::{self, GetAgentThreadHistory},
+        list_closed_agent_threads::{self, ListClosedAgentThreads},
+        review_agent_thread::{
+            self, AgentThreadReviewChoice, ReviewAgentThread, ReviewAgentThreadError,
+        },
     },
+    terminal::delete_terminal_session::SessionAgentThreads,
 };
 use mimux_models::{
-    RemoteHost,
+    RemoteHost, SessionName,
     agents::{
         AgentClosedThreadsCursor, AgentClosedThreadsPage, AgentHostName, AgentHostSync,
-        AgentThreadHistory, AgentThreadKey, AgentThreadPeers, AgentTime,
+        AgentThreadHistory, AgentThreadKey, AgentThreadPeers, AgentThreadVersion, AgentTime,
     },
 };
 use tokio::sync::watch;
@@ -38,6 +41,11 @@ impl AgentMonitor {
     /// The threads clients list beside the live agents, as they change.
     pub(crate) fn subscribe_history(&self) -> watch::Receiver<AgentThreadHistory> {
         self.0.history.subscribe()
+    }
+
+    /// This machine among the hosts that share threads, while it keeps them.
+    pub(crate) fn host(&self) -> Option<&AgentHostName> {
+        self.0.writer.as_ref().map(|writer| &writer.host)
     }
 
     /// Reconnects every observer now, skipping their retry waits.
@@ -133,10 +141,21 @@ impl AgentMonitor {
         thread: AgentThreadKey,
         choice: AgentThreadReviewChoice,
     ) -> Result<(), ReviewAgentThreadError> {
+        let live_version = self.lock().registry.version_of(&thread);
+        self.review_thread_at(thread, choice, live_version).await
+    }
+
+    /// Writes this host's review of `thread` at `live_version`, or at the version its stored
+    /// row holds when the registry holds none.
+    async fn review_thread_at(
+        &self,
+        thread: AgentThreadKey,
+        choice: AgentThreadReviewChoice,
+        live_version: Option<AgentThreadVersion>,
+    ) -> Result<(), ReviewAgentThreadError> {
         let Some(writer) = &self.0.writer else {
             return Err(ReviewAgentThreadError::NotFound);
         };
-        let live_version = self.lock().registry.version_of(&thread);
         let reviewed = review_agent_thread::execute(
             ReviewAgentThread {
                 host: writer.host.clone(),
@@ -176,6 +195,26 @@ impl AgentMonitor {
             &writer.db,
         )
         .await
+    }
+}
+
+impl SessionAgentThreads for AgentMonitor {
+    fn idle_threads(&self, session: &SessionName) -> Vec<(AgentThreadKey, AgentThreadVersion)> {
+        self.lock().registry.idle_threads_in(session)
+    }
+
+    async fn close_threads(
+        &self,
+        threads: Vec<(AgentThreadKey, AgentThreadVersion)>,
+    ) -> anyhow::Result<()> {
+        if self.0.writer.is_none() {
+            return Ok(());
+        }
+        for (thread, version) in threads {
+            self.review_thread_at(thread, AgentThreadReviewChoice::Close, Some(version))
+                .await?;
+        }
+        Ok(())
     }
 }
 

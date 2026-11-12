@@ -18,6 +18,7 @@ members = [
     "crates/mimux-browser",
     "crates/mimux-transport",
     "crates/mimux-client",
+    "crates/mimux-mcp",
     "crates/mimux-gui",
     "crates/mimux-gui-tests",
     "crates/mimux-pet",
@@ -38,6 +39,7 @@ default-members = [
     "crates/mimux-cli",
     "crates/mimux-server",
     "crates/mimux-client",
+    "crates/mimux-mcp",
     "crates/mimux-ui-contracts",
     "crates/mimux-transport",
     "crates/mimux-gui",
@@ -125,6 +127,7 @@ tonic-web-wasm-client = "0.9.1"
 tower = { version = "0.5.3", features = ["limit", "load-shed"] }
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
+unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
     "env-filter",
     "fmt",
@@ -148,6 +151,7 @@ mimux-migrator = { version = "=0.1.0", path = "crates/mimux-migrator" }
 mimux-server = { version = "=0.1.0", path = "crates/mimux-server" }
 mimux-cli = { version = "=0.1.0", path = "crates/mimux-cli", default-features = false }
 mimux-client = { version = "=0.1.0", path = "crates/mimux-client" }
+mimux-mcp = { version = "=0.1.0", path = "crates/mimux-mcp" }
 mimux-transport = { version = "=0.1.0", path = "crates/mimux-transport" }
 mimux-terminal-engine = { version = "=0.1.0", path = "crates/mimux-terminal-engine" }
 mimux-ui-contracts = { version = "=0.1.0", path = "crates/mimux-ui-contracts" }

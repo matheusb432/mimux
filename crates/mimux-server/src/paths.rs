@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use mimux_models::server_log::ServerLogFile;
+
 /// Identifies the selected application data root.
 ///
 /// Its private field prevents callers from confusing an arbitrary path with
@@ -67,7 +69,7 @@ pub fn resolve_data_root(
 /// Identifies the directory that receives the structured server log.
 ///
 /// Its private field prevents callers from confusing an arbitrary path with
-/// the directory selected by [`resolve_log_directory`].
+/// the directory selected by [`resolve_state_directory`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogDirectory(PathBuf);
 
@@ -79,7 +81,31 @@ impl LogDirectory {
     }
 }
 
-/// Selects the server log directory by the same precedence as the data root.
+/// Identifies the directory that holds the server's logs and resource monitor recordings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateDirectory(PathBuf);
+
+impl StateDirectory {
+    /// Returns the selected state directory as a path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The directory that receives the structured server log.
+    #[must_use]
+    pub fn logs(&self) -> LogDirectory {
+        LogDirectory(self.0.join(ServerLogFile::DIRECTORY_NAME))
+    }
+
+    /// The directory that holds one file per resource monitor recording.
+    #[must_use]
+    pub fn resource_monitors(&self) -> PathBuf {
+        self.0.join("monitors")
+    }
+}
+
+/// Selects the server state directory by the same precedence as the data root.
 ///
 /// Hermetic mode wins, followed by a non-empty `XDG_STATE_HOME`, the debug
 /// development root, and finally the platform state root. If the platform root
@@ -90,9 +116,9 @@ impl LogDirectory {
 /// ```
 /// use std::path::{Path, PathBuf};
 ///
-/// use mimux_server::paths::resolve_log_directory;
+/// use mimux_server::paths::resolve_state_directory;
 ///
-/// let directory = resolve_log_directory(
+/// let directory = resolve_state_directory(
 ///     false,
 ///     None,
 ///     false,
@@ -100,35 +126,33 @@ impl LogDirectory {
 ///     Some(PathBuf::from("/home/u/.local/state")),
 /// );
 /// assert_eq!(
-///     directory.as_path(),
+///     directory.logs().as_path(),
 ///     Path::new("/home/u/.local/state/mimux/logs")
 /// );
 /// ```
-pub fn resolve_log_directory(
+pub fn resolve_state_directory(
     hermetic: bool,
     xdg_state_home: Option<String>,
     debug_build: bool,
     cwd: &Path,
     platform_state_root: Option<PathBuf>,
-) -> LogDirectory {
-    let development_log_directory = cwd.join(".run").join("dev-state").join("logs");
+) -> StateDirectory {
+    let development_state_directory = cwd.join(".run").join("dev-state");
     let xdg_state_root = xdg_state_home
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
 
     let path = if hermetic {
-        development_log_directory
+        development_state_directory
     } else if let Some(state_root) = xdg_state_root {
-        state_root.join("mimux").join("logs")
+        state_root.join("mimux")
     } else if debug_build {
-        development_log_directory
+        development_state_directory
     } else {
-        platform_state_root.map_or(development_log_directory, |root| {
-            root.join("mimux").join("logs")
-        })
+        platform_state_root.map_or(development_state_directory, |root| root.join("mimux"))
     };
 
-    LogDirectory(path)
+    StateDirectory(path)
 }
 
 #[cfg(test)]
@@ -223,7 +247,7 @@ mod tests {
         debug: bool,
         platform: Option<PathBuf>,
     ) -> LogDirectory {
-        resolve_log_directory(hermetic, xdg_state_home, debug, Path::new(CWD), platform)
+        resolve_state_directory(hermetic, xdg_state_home, debug, Path::new(CWD), platform).logs()
     }
 
     fn development_log_directory() -> PathBuf {
@@ -287,6 +311,22 @@ mod tests {
         assert_eq!(
             directory.as_path(),
             Path::new("/home/u/.local/state/mimux/logs")
+        );
+    }
+
+    #[test]
+    fn resource_monitors_live_beside_the_logs() {
+        let directory = resolve_state_directory(
+            false,
+            Some("/xdg/state".to_owned()),
+            false,
+            Path::new(CWD),
+            None,
+        );
+
+        assert_eq!(
+            directory.resource_monitors(),
+            Path::new("/xdg/state/mimux/monitors")
         );
     }
 

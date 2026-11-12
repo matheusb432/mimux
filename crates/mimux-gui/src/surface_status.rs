@@ -9,7 +9,7 @@ use mimux_gui::{
     window_shell::{TabStop, status_card::StatusCardAction, tabs::NativeTabId},
 };
 
-use crate::{motion::Motion, tab_actions::TabAction};
+use crate::{motion::Motion, sentence::capitalized, tab_actions::TabAction};
 
 #[derive(Clone)]
 pub(crate) struct SurfaceStatus {
@@ -85,7 +85,7 @@ impl SurfaceStatus {
                 "Disconnected",
                 Some(&format!(
                     "{}. Mimux reconnects automatically.",
-                    sentence(&cause.to_string())
+                    capitalized(&cause.to_string())
                 )),
                 Some(StatusCardAction::Retry),
             ),
@@ -164,15 +164,6 @@ fn stop_reason(stop: &TabStop) -> String {
         TabStop::SessionMissing => "The session is not running.".to_owned(),
         TabStop::AttachFailed => "The server could not attach the session.".to_owned(),
         TabStop::TerminalFailed(message) => format!("The terminal failed: {message}."),
-        TabStop::SettingsFailed(message) => format!("{}.", sentence(message)),
+        TabStop::SettingsFailed(message) => format!("{}.", capitalized(message)),
     }
-}
-
-/// Capitalizes an error message's first letter to start a sentence.
-fn sentence(message: &str) -> String {
-    let mut characters = message.chars();
-    characters
-        .next()
-        .map(|first| first.to_uppercase().chain(characters).collect())
-        .unwrap_or_default()
 }

@@ -15,7 +15,7 @@ const FILTER_ENVIRONMENT_VARIABLE: &str = "MIMUX_LOG";
 const SEGMENT_SIZE_BYTES: u64 = 8 * 1024 * 1024;
 const HISTORICAL_SEGMENT_COUNT: usize = 15;
 const QUEUED_RECORD_COUNT: usize = 4_096;
-const FILE_NAME: &str = "mimux-server.jsonl";
+const FILE_NAME: &str = mimux_models::server_log::ServerLogFile::NAME;
 
 #[derive(Debug)]
 struct ObservabilitySettings {

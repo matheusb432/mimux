@@ -1,6 +1,6 @@
 //! Keeps the Agents sidebar running through a panic while it draws. The window's model owns what
-//! the sidebar shows, so a panicked panel loses nothing but its open popovers: this drops it and
-//! draws a new one. A panel that keeps panicking stops after a few restarts and says so.
+//! the sidebar shows, so a panicked panel loses nothing but its open menus and details: this drops
+//! it and draws a new one. A panel that keeps panicking stops after a few restarts and says so.
 //!
 //! Only a panic on the way down from a draw is caught. One inside a GTK callback, such as a signal
 //! handler or a timer, cannot unwind through GTK and ends the process.
@@ -15,9 +15,11 @@ use std::{
 
 use gtk4::prelude::*;
 use mimux_gui::window_shell::agents::AgentsPanelView;
+use mimux_models::agents::AgentKey;
 
 use crate::{
     agents_panel::{AgentsPanel, AgentsPanelHandler, PANEL_WIDTH_MIN_PX},
+    overlay_layer::OverlayLayer,
     side_panel_view::SlotPanel,
 };
 
@@ -47,14 +49,16 @@ impl RecentRestarts {
 pub(crate) struct AgentsSidebar {
     root: gtk4::Box,
     panel: RefCell<Rc<AgentsPanel>>,
+    /// Where the panel's menus and details open.
+    layer: OverlayLayer,
     handler: AgentsPanelHandler,
     restarts: RefCell<RecentRestarts>,
     stopped: Cell<bool>,
 }
 
 impl AgentsSidebar {
-    pub(crate) fn new(handler: AgentsPanelHandler) -> Rc<Self> {
-        let panel = AgentsPanel::new(handler.clone());
+    pub(crate) fn new(layer: &OverlayLayer, handler: AgentsPanelHandler) -> Rc<Self> {
+        let panel = AgentsPanel::new(layer, handler.clone());
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .build();
@@ -62,6 +66,7 @@ impl AgentsSidebar {
         Rc::new(Self {
             root,
             panel: RefCell::new(panel),
+            layer: layer.clone(),
             handler,
             restarts: RefCell::default(),
             stopped: Cell::default(),
@@ -70,6 +75,13 @@ impl AgentsSidebar {
 
     pub(crate) fn show(&self, view: &AgentsPanelView) {
         self.draw(view, AgentsPanel::show);
+    }
+
+    /// Scrolls to `key`'s row and lights it for a moment.
+    pub(crate) fn reveal(&self, key: &AgentKey) {
+        if !self.stopped.get() {
+            self.panel.borrow().reveal(key);
+        }
     }
 
     /// Draws `view` through `draw`, restarting the panel for as long as that panics and
@@ -99,7 +111,7 @@ impl AgentsSidebar {
     }
 
     fn replace_panel(&self) -> Rc<AgentsPanel> {
-        let next = AgentsPanel::new(self.handler.clone());
+        let next = AgentsPanel::new(&self.layer, self.handler.clone());
         let previous = self.panel.replace(Rc::clone(&next));
         previous.closing();
         self.root.remove(&previous.widget());

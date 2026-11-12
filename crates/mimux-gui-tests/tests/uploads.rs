@@ -20,7 +20,7 @@ use mimux_terminal_engine::FrameRow;
 use mimux_wire::pb;
 use support::desktop::{Fixture, shows, tab, type_into};
 
-mod support;
+use crate::support;
 
 /// Invented files to drop, in a directory of their own.
 struct Files {
@@ -248,12 +248,7 @@ async fn picked_files_paste_into_the_tab_the_palette_showed_even_after_switching
 #[tokio::test(flavor = "multi_thread")]
 async fn files_dropped_on_a_scratch_session_paste_their_own_paths() {
     let mut fixture = Fixture::start_quake("").await;
-    fixture
-        .window
-        .until("attached its scratch session", |shell| {
-            shows(shell, "quake", "ATTACHED quake")
-        })
-        .await;
+    fixture.quake_attached().await;
     let files = Files::new();
     let first = files.file("first draft.txt", "invented\n");
     let second = files.file("second.txt", "invented\n");

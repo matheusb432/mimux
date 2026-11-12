@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub use self::appearance::appearance_config_text;
 
+mod animation;
 mod appearance;
 pub mod config;
 pub mod desktop_bus;
@@ -21,6 +22,21 @@ pub struct SavedSettings {
     pub profile: Option<i64>,
     #[serde(with = "appearance")]
     pub appearance: Appearance,
+}
+
+/// The desktop's shared appearance preview file: the choices a preview shows, the editor process
+/// that owns it, and the process that applied it, each with the start time `/proc/<id>/stat`
+/// gives, so a later process reusing either id is not taken for them.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AppearancePreviewFile {
+    /// The previewed choices, without a profile.
+    pub appearance: SavedSettings,
+    pub owner: u32,
+    /// Absent from files that predate it.
+    #[serde(default)]
+    pub owner_start: Option<String>,
+    pub process: u32,
+    pub process_start: String,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -179,8 +195,9 @@ pub enum Action {
         host: Option<String>,
     },
     Preview {
-        #[serde(with = "appearance")]
-        appearance: Appearance,
+        /// Boxed, so the other actions stay small.
+        #[serde(with = "appearance::boxed")]
+        appearance: Box<Appearance>,
         owner: u32,
     },
     Save {
@@ -194,7 +211,8 @@ pub enum Action {
 #[cfg(test)]
 mod tests {
     use mimux_models::ghostty::{
-        FontFamily, FontSize, Opacity, Padding, ShaderPath, ShaderStack, Theme,
+        FontFamily, FontSize, Opacity, Padding, ShaderPath, ShaderStack, Theme, WindowAppearance,
+        config::{CustomShader, CustomShaderAnimation, ShaderFrameRate},
     };
     use serde_json::json;
 
@@ -247,6 +265,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn shader_animation_keeps_ghosttys_first_two_modes_as_booleans_and_names_always() {
+        use mimux_models::ghostty::DesktopWindow;
+
+        for (animation, encoded, ghostty) in [
+            (CustomShaderAnimation::Disabled, json!(false), "false"),
+            (CustomShaderAnimation::Focused, json!(true), "true"),
+            (CustomShaderAnimation::Always, json!("always"), "always"),
+        ] {
+            let mut appearance = Appearance::default();
+            appearance.quake.animate = Some(animation);
+            let json = serde_json::to_value(SavedSettings {
+                profile: None,
+                appearance: appearance.clone(),
+            })
+            .unwrap();
+            assert_eq!(json["appearance"]["quake"]["animate"], encoded);
+            let decoded: SavedSettings = serde_json::from_value(json).unwrap();
+            assert_eq!(decoded.appearance, appearance);
+            assert!(
+                appearance_config_text(&appearance, DesktopWindow::Quake)
+                    .contains(&format!("custom-shader-animation = {ghostty}\n"))
+            );
+        }
+        assert!(
+            serde_json::from_value::<SavedSettings>(
+                json!({"appearance": {"animate": "sometimes"}})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn preview_files_keep_their_layout_and_one_without_an_owner_start_decodes() {
+        let preview = AppearancePreviewFile {
+            appearance: SavedSettings {
+                profile: None,
+                appearance: Appearance {
+                    quake: WindowAppearance {
+                        font_size: Some(FontSize::try_new(22).unwrap()),
+                        ..WindowAppearance::default()
+                    },
+                    ..Appearance::default()
+                },
+            },
+            owner: 41,
+            owner_start: Some("9001".to_owned()),
+            process: 42,
+            process_start: "9002".to_owned(),
+        };
+        let json = serde_json::to_value(&preview).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "appearance": {"profile": null, "appearance": {"quake": {"font_size": 22}}},
+                "owner": 41, "owner_start": "9001", "process": 42, "process_start": "9002",
+            })
+        );
+        let mut earlier = json;
+        earlier.as_object_mut().unwrap().remove("owner_start");
+        let decoded: AppearancePreviewFile = serde_json::from_value(earlier).unwrap();
+        assert_eq!(decoded.owner_start, None);
+        assert_eq!(decoded.appearance.appearance, preview.appearance.appearance);
+        assert!(serde_json::from_str::<AppearancePreviewFile>("not a preview").is_err());
+    }
+
     fn shader() -> &'static str {
         if cfg!(windows) {
             r"C:\shader.glsl"
@@ -272,20 +356,28 @@ mod tests {
             assert_eq!(decoded.profile, None);
         }
 
+        let stack =
+            ShaderStack::try_new(vec![ShaderPath::try_new(shader().into()).unwrap()]).unwrap();
         let appearance = Appearance {
-            font: Some(FontFamily::try_new("Fira Code".to_owned()).unwrap()),
-            font_size: Some(FontSize::try_new(18).unwrap()),
-            theme: Some(Theme::try_new("Dracula".to_owned()).unwrap()),
-            padding: Some(Padding::try_new(16).unwrap()),
-            opacity: Some(Opacity::try_new(80).unwrap()),
-            shaders: Some(
-                ShaderStack::try_new(vec![ShaderPath::try_new(shader().into()).unwrap()]).unwrap(),
-            ),
-            animate: Some(false),
-            shader_fps: Some(mimux_models::ghostty::config::ShaderFrameRate::default()),
+            main: WindowAppearance {
+                font: Some(FontFamily::try_new("Fira Code".to_owned()).unwrap()),
+                font_size: Some(FontSize::try_new(18).unwrap()),
+                theme: Some(Theme::try_new("Dracula".to_owned()).unwrap()),
+                padding: Some(Padding::try_new(16).unwrap()),
+                opacity: Some(Opacity::try_new(80).unwrap()),
+                shaders: Some(stack.clone()),
+                animate: Some(CustomShaderAnimation::Disabled),
+                shader_fps: Some(ShaderFrameRate::default()),
+            },
+            quake: WindowAppearance {
+                font_size: Some(FontSize::try_new(11).unwrap()),
+                shaders: Some(ShaderStack::default()),
+                ..WindowAppearance::default()
+            },
+            ask: WindowAppearance::default(),
         };
         let action = Action::Preview {
-            appearance: appearance.clone(),
+            appearance: Box::new(appearance.clone()),
             owner: 7,
         };
         let json = serde_json::to_value(action).unwrap();
@@ -294,14 +386,17 @@ mod tests {
             json!({
                 "action": "preview",
                 "appearance": {
-                    "font": "Fira Code",
-                    "font_size": 18,
-                    "theme": "Dracula",
-                    "padding": 16,
-                    "opacity": 80,
-                    "shaders": [shader()],
-                    "animate": false,
-                    "shader_fps": "60",
+                    "main": {
+                        "font": "Fira Code",
+                        "font_size": 18,
+                        "theme": "Dracula",
+                        "padding": 16,
+                        "opacity": 80,
+                        "shaders": [shader()],
+                        "animate": false,
+                        "shader_fps": "60",
+                    },
+                    "quake": {"font_size": 11, "shaders": []},
                 },
                 "owner": 7,
             })
@@ -309,31 +404,59 @@ mod tests {
         let decoded: Action = serde_json::from_value(json).unwrap();
         assert!(matches!(
             decoded,
-            Action::Preview { appearance: actual, owner: 7 } if actual == appearance
+            Action::Preview { appearance: actual, owner: 7 } if *actual == appearance
         ));
+    }
 
-        let off = Appearance {
-            shaders: Some(ShaderStack::default()),
-            ..Appearance::default()
+    #[test]
+    fn settings_saved_before_per_window_appearance_apply_their_values_to_every_window() {
+        let uniform = |shaders: Option<ShaderStack>, animate| {
+            Appearance::uniform(WindowAppearance {
+                font_size: Some(FontSize::try_new(11).unwrap()),
+                shaders,
+                animate,
+                ..WindowAppearance::default()
+            })
         };
-        let json = serde_json::to_value(SavedSettings {
-            profile: Some(3),
-            appearance: off.clone(),
-        })
-        .unwrap();
-        assert_eq!(json, json!({"profile": 3, "appearance": {"shaders": []}}));
-        let decoded: SavedSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(decoded.appearance, off);
-        let legacy: SavedSettings =
-            serde_json::from_value(json!({"appearance": {"shader": "off"}})).unwrap();
-        assert_eq!(legacy.appearance, off);
-        let legacy: SavedSettings =
-            serde_json::from_value(json!({"appearance": {"shader": {"file": shader()}}})).unwrap();
-        assert_eq!(legacy.appearance.shaders, appearance.shaders);
+        let stack =
+            ShaderStack::try_new(vec![ShaderPath::try_new(shader().into()).unwrap()]).unwrap();
+        let mut per_window_shaders = uniform(None, None);
+        per_window_shaders.main.shaders = Some(stack.clone());
+        per_window_shaders.quake.animate = Some(CustomShaderAnimation::Always);
+        for (legacy, expected) in [
+            (
+                json!({"font_size": 11, "shaders": [shader()], "animate": false}),
+                uniform(Some(stack.clone()), Some(CustomShaderAnimation::Disabled)),
+            ),
+            (
+                json!({"font_size": 11, "shader": "off"}),
+                uniform(Some(ShaderStack::default()), None),
+            ),
+            (
+                json!({"font_size": 11, "shader": {"file": shader()}}),
+                uniform(Some(stack.clone()), None),
+            ),
+            (
+                json!({
+                    "font_size": 11,
+                    "shaders": [shader()],
+                    "shader_settings": {
+                        "main": {"shaders": [shader()]},
+                        "quake": {"animate": "always"},
+                    },
+                }),
+                per_window_shaders,
+            ),
+        ] {
+            let decoded: SavedSettings =
+                serde_json::from_value(json!({"appearance": legacy})).unwrap();
+            assert_eq!(decoded.appearance, expected);
+        }
     }
 
     #[test]
     fn appearance_decoding_rejects_invalid_values_in_settings_actions_and_state() {
+        let optional = std::path::Path::new(shader()).with_file_name("glow.glsl");
         let state = State {
             schema_version: 1,
             profile: 7,
@@ -347,11 +470,20 @@ mod tests {
                 font: Some(FontFamily::try_new("Iosevka".to_owned()).unwrap()),
                 font_size_points: 72,
                 theme: None,
-                padding_pixels: 2,
+                padding_points: 2,
                 opacity_percent: 10,
-                shader_names: vec!["glow.glsl".to_owned()],
-                animate: true,
-                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
+                shaders: vec![
+                    CustomShader {
+                        path: ShaderPath::try_new(shader().into()).unwrap(),
+                        optional: false,
+                    },
+                    CustomShader {
+                        path: ShaderPath::try_new(optional.clone()).unwrap(),
+                        optional: true,
+                    },
+                ],
+                animate: CustomShaderAnimation::Focused,
+                shader_fps: ShaderFrameRate::default(),
             },
             previewing: false,
             preview_owner: None,
@@ -361,6 +493,10 @@ mod tests {
             offline_hosts: Vec::new(),
         };
         let state_json = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            state_json["inherited"]["shaders"],
+            json!([shader(), format!("?{}", optional.display())])
+        );
         let state_decoded: State = serde_json::from_value(state_json.clone()).unwrap();
         assert_eq!(state_decoded.appearance, state.appearance);
         assert_eq!(state_decoded.inherited, state.inherited);
@@ -381,6 +517,14 @@ mod tests {
             json!({"shader": "/shader.glsl"}),
             json!({"shaders": ["relative.glsl"]}),
             json!({"shaders": [shader(), shader()]}),
+            json!({"shader_settings": {"ask": {"shaders": ["relative.glsl"]}}}),
+            json!({"shader_settings": {"quake": {"shader_fps": "fast"}}}),
+            json!({"shader_settings": {"other": {}}}),
+            json!({"quake": {"font_size": 5}}),
+            json!({"ask": {"theme": "theme\ncommand = unsafe"}}),
+            json!({"main": {"shaders": ["relative.glsl"]}}),
+            json!({"main": {"shader_settings": {}}}),
+            json!({"other": {}}),
             json!({"unknown": true}),
         ] {
             assert!(
@@ -401,13 +545,19 @@ mod tests {
             state_json["appearance"] = appearance;
             assert!(serde_json::from_value::<State>(state_json).is_err());
         }
-        let mut state_json = state_json;
-        state_json["inherited"]["theme"] = json!("theme\ncommand = unsafe");
-        assert!(serde_json::from_value::<State>(state_json).is_err());
+        for (key, value) in [
+            ("theme", json!("theme\ncommand = unsafe")),
+            ("shaders", json!(["relative.glsl"])),
+            ("shaders", json!(["?relative.glsl"])),
+        ] {
+            let mut state_json = state_json.clone();
+            state_json["inherited"][key] = value;
+            assert!(serde_json::from_value::<State>(state_json).is_err());
+        }
     }
 
     #[test]
-    fn tab_title_modes_travel_by_name_and_default_for_older_companions() {
+    fn tab_title_modes_travel_by_name_and_older_companions_still_decode() {
         let state = State {
             schema_version: 1,
             profile: 7,
@@ -421,11 +571,11 @@ mod tests {
                 font: None,
                 font_size_points: 12,
                 theme: None,
-                padding_pixels: 2,
+                padding_points: 2,
                 opacity_percent: 100,
-                shader_names: Vec::new(),
-                animate: true,
-                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
+                shaders: Vec::new(),
+                animate: CustomShaderAnimation::Focused,
+                shader_fps: ShaderFrameRate::default(),
             },
             previewing: false,
             preview_owner: None,
@@ -440,7 +590,13 @@ mod tests {
         unknown["tab_title_mode"] = json!("title");
         assert!(serde_json::from_value::<State>(unknown).is_err());
         state_json.as_object_mut().unwrap().remove("tab_title_mode");
+        let inherited = state_json["inherited"].as_object_mut().unwrap();
+        let padding = inherited.remove("padding_points").unwrap();
+        inherited.insert("padding_pixels".to_owned(), padding);
+        inherited.remove("shaders");
+        inherited.insert("shader_names".to_owned(), json!(["glow.glsl"]));
         let older: State = serde_json::from_value(state_json).unwrap();
         assert_eq!(older.tab_title_mode, TerminalTabTitleMode::Name);
+        assert_eq!(older.inherited, state.inherited);
     }
 }

@@ -29,7 +29,7 @@ use mimux_terminal_oracle::offscreen::{HeadlessGl, OffscreenTarget};
 use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, Preedit, PreeditCell, TerminalCells},
     font::{FontGrid, FontGridConfig, FontSize},
-    opengl::{CellFrame, CellRenderer, SurfaceGeometry, SurfacePadding},
+    opengl::{CellFrame, CellRenderer, GLASS_PANES_MAX, SurfaceGeometry, SurfacePadding},
     shadertoy::CustomShader,
     shape::Shaper,
 };
@@ -477,6 +477,8 @@ impl<'gl> Window<'gl> {
                     grid: &self.grid,
                     settings: self.builder.settings(),
                     surface: self.surface,
+                    glass: None,
+                    glass_panes: [None; GLASS_PANES_MAX],
                 },
             )
             .expect("the frame draws");
@@ -497,6 +499,8 @@ impl<'gl> Window<'gl> {
                         grid: &self.grid,
                         settings: self.builder.settings(),
                         surface: self.surface,
+                        glass: None,
+                        glass_panes: [None; GLASS_PANES_MAX],
                     },
                 )
                 .expect("the frame draws");

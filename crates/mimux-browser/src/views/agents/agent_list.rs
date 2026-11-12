@@ -19,7 +19,6 @@ use mimux_wire::agents::AgentAnswerRequest;
 use num_traits::ToPrimitive as _;
 
 use super::{
-    agent_row::{AgentRow, AgentRowActions, ListedAgent},
     agents_feed::AgentsFeed,
     api::answer_agent::{AnswerAgentError, answer_agent},
 };
@@ -29,29 +28,6 @@ use crate::shared::{
 
 /// How often elapsed times advance while a list shows.
 const CLOCK_TICK_SECONDS: u64 = 15;
-
-/// The row of the agent `key` names, following it through `feed` while it is known.
-#[component]
-pub(crate) fn AgentListRow(
-    key: AgentKey,
-    feed: ReadSignal<AgentsFeed>,
-    rows: AgentRowActions,
-) -> impl IntoView {
-    let agent = Memo::new({
-        let key = key.clone();
-        move |_| {
-            feed.with(|feed| match feed {
-                AgentsFeed::Known(snapshot) => ListedAgent::find(snapshot, &key),
-                AgentsFeed::Loading | AgentsFeed::Summarized(_) | AgentsFeed::Unavailable => None,
-            })
-        }
-    });
-    move || {
-        agent
-            .get()
-            .map(|agent| view! { <AgentRow agent key=key.clone() rows /> })
-    }
-}
 
 /// Answers an agent once at a time per agent, and says why an answer failed; `answering` holds the
 /// agents whose answer is on its way.
@@ -114,7 +90,7 @@ pub(crate) fn ReconnectingHosts(feed: ReadSignal<AgentsFeed>) -> impl IntoView {
         now.get();
         let now = remote_host_now();
         feed.with(|feed| match feed {
-            AgentsFeed::Known(snapshot) => snapshot
+            AgentsFeed::Known { snapshot, .. } => snapshot
                 .remote_hosts
                 .iter()
                 .filter(|host| host.connection.disconnected_recently(now))

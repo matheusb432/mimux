@@ -8,20 +8,21 @@ use std::path::Path;
 
 use mimux_gui::{
     desktop::{DesktopOptions, DesktopTask},
-    window_shell::{TabStop, WindowShell, row::TabLabel, tabs::NativeTabId},
+    summon_context::{SummonContext, SummonTab},
+    window_shell::{RequestedProfile, TabStop, WindowShell, row::TabLabel, tabs::NativeTabId},
 };
 use mimux_models::{agents::SessionMark, connections::ConfiguredServerPort};
 use mimux_wire::{ghostty::SavedSettings, pb};
 use support::{
-    ATTACHED_PROGRAM, Server, WAIT_MAX,
+    Server,
     desktop::{
-        Fixture, POLL_INTERVAL, keys, selected, session_tmux, shows, tab, type_into,
+        Fixture, keys, panes_listing, selected, session_tmux, shows, tab, type_into,
         unconfigured_ghostty,
     },
-    write_executable,
+    local, project, remote_host, write_executable,
 };
 
-mod support;
+use crate::support;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_without_an_active_profile_asks_for_one() {
@@ -55,6 +56,14 @@ async fn saved_tabs_replace_the_startup_picker_and_a_user_close_keeps_the_sessio
     fixture.restored().await;
     let shell = &fixture.window.shell;
     assert_eq!(selected(shell), tab(shell, "beta"));
+    assert_eq!(
+        SummonContext::from_shell(shell, false).tab,
+        Some(SummonTab {
+            session: local("beta"),
+            project: Some(project("BET")),
+        }),
+        "the Ask window hears of the shown tab and its project"
+    );
     fixture
         .window
         .until("showed Work as connected", |shell| {
@@ -65,19 +74,34 @@ async fn saved_tabs_replace_the_startup_picker_and_a_user_close_keeps_the_sessio
     let alpha = tab(&fixture.window.shell, "alpha").unwrap();
     fixture.window.shell.close_by_user(alpha);
     assert_eq!(keys(&fixture.window.shell), ["1:beta"]);
-    let closed = tokio::time::timeout(WAIT_MAX, async {
-        while fixture.saved_tabs(fixture.work).await != ["beta"] {
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
-    })
-    .await;
-    assert!(closed.is_ok(), "the server kept alpha's saved tab");
+    fixture.wait_for_saved_tabs(fixture.work, &["beta"]).await;
     assert!(
         !fixture.tmux_calls().contains("kill-session"),
         "{}",
         fixture.tmux_calls()
     );
     assert_eq!(keys(&fixture.window.shell), ["1:beta"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_ends_the_session_and_its_tab_and_drops_its_saved_tab() {
+    let mut fixture = Fixture::start().await;
+    fixture.restored().await;
+
+    fixture.window.shell.kill_session(local("beta"));
+
+    fixture
+        .window
+        .until("killed beta and closed its tab", |shell| {
+            tab(shell, "beta").is_none()
+        })
+        .await;
+    assert!(
+        fixture.tmux_calls().contains("kill-session -t =beta"),
+        "{}",
+        fixture.tmux_calls()
+    );
+    fixture.wait_for_saved_tabs(fixture.work, &["alpha"]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -93,7 +117,10 @@ async fn a_profile_switch_keeps_shared_sessions_terminals_and_replaces_the_other
         })
         .await;
 
-    fixture.window.shell.select_profile("Phone".to_owned());
+    fixture
+        .window
+        .shell
+        .select_profile(RequestedProfile::NameOrId("Phone".to_owned()));
 
     fixture
         .window
@@ -117,11 +144,7 @@ async fn a_profile_switch_keeps_shared_sessions_terminals_and_replaces_the_other
             shell.status().profile_name() == Some("Phone")
         })
         .await;
-    let settings = mimux_gui::port_directory::path(
-        &fixture.configuration.path().join("config.toml"),
-        ConfiguredServerPort::try_new(fixture.server.port()).unwrap(),
-    )
-    .join("desktop.json");
+    let settings = fixture.port_directory().join("desktop.json");
     let settings: SavedSettings =
         serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
     assert_eq!(settings.profile, Some(fixture.phone));
@@ -145,7 +168,7 @@ async fn the_desktop_restores_switches_and_replaces_tabs_around_the_settings_tab
     assert_eq!(selected(shell), tab(shell, "beta"));
     assert_eq!(shell.tabs().row().last(), Some(&settings));
     shell.select(settings);
-    shell.select_profile("Phone".to_owned());
+    shell.select_profile(RequestedProfile::NameOrId("Phone".to_owned()));
     fixture
         .window
         .until("switched to Phone's saved tabs", |shell| {
@@ -169,6 +192,22 @@ async fn the_desktop_restores_switches_and_replaces_tabs_around_the_settings_tab
     assert_eq!(shell.tabs().settings(), Some(settings));
     assert_eq!(selected(shell), Some(settings));
     assert!(shell.terminal(settings).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_launch_selects_settings_after_saved_sessions_restore() {
+    let mut fixture = Fixture::start_with(
+        |executables| {
+            write_executable(executables, "mimux", "#!/bin/sh\nexec sleep 600\n");
+        },
+        "",
+    )
+    .await;
+    fixture.window.shell.open_settings_when_connected();
+    fixture.restored().await;
+    let shell = &fixture.window.shell;
+    assert_eq!(selected(shell), shell.tabs().settings());
+    assert!(shell.tabs().settings().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -247,44 +286,18 @@ async fn a_lost_server_disconnects_the_desktop_until_it_reconnects_with_the_same
     assert_eq!(fixture.saved_tabs(fixture.work).await, ["beta", "alpha"]);
 }
 
-/// Runs `alpha` on `notebook`, whose program `vim` titles itself `notes.md`: listings and scans
-/// name it, an activity observer follows `remote-output` beside the stub, and an attachment runs
-/// [`ATTACHED_PROGRAM`]. This machine's stub tmux reports no panes, so its activity is known.
+/// Runs `alpha` on `notebook`, whose program `vim` titles itself `notes.md` in its pane scans and
+/// whose activity observer follows `remote-output`, as [`remote_host`] describes. This machine's
+/// pane scans find no panes, so its activity is known.
 fn notebook_with_titled_alpha(executables: &Path) {
-    std::fs::rename(executables.join("tmux"), executables.join("tmux-sessions")).unwrap();
-    write_executable(
-        executables,
-        "tmux",
-        r#"#!/bin/bash
-[[ "$*" == '-N -u list-panes -a -F '* ]] && exit 0
-exec "$(dirname "$0")/tmux-sessions" "$@"
-"#,
-    );
-    write_executable(
-        executables,
-        "ssh",
-        &format!(
-            r#"#!/bin/bash
-directory="$(dirname "$0")"
-for argument in "$@"; do remote="$argument"; done
-case "$remote" in
-  *"'list-sessions'"*) printf 'alpha\n' ;;
-  *"'list-panes'"*) printf '%%7\talpha\t1\tvim\tnotes.md\n' ;;
-  *"'-C' 'attach-session'"*)
-    touch "$directory/remote-output"
-    read -r command
-    printf 'mimux-output-observer-ready\n%%end 1 1 0\n'
-    touch "$directory/remote-observing"
-    exec tail -n 0 -f "$directory/remote-output" ;;
-  *"'attach-session'"*)
-    printf '\036mimux-ssh-ready\037'
-    ATTACHED=REMOTE_ATTACHED
-    {ATTACHED_PROGRAM} ;;
-  *) exit 64 ;;
-esac
-"#
-        ),
-    );
+    panes_listing(executables, "exit 0");
+    remote_host(executables, &["alpha"]);
+    std::fs::write(
+        executables.join("remote-panes"),
+        "%7\talpha\t1\tvim\tnotes.md\n",
+    )
+    .unwrap();
+    std::fs::write(executables.join("remote-output"), "").unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -313,6 +326,7 @@ async fn a_tab_on_another_host_shows_its_program_title_and_attention() {
                 profile_id: fixture.work,
                 session_name: "alpha".to_owned(),
                 host: Some("notebook".to_owned()),
+                insert_after: None,
             }),
         )
         .await
@@ -347,23 +361,21 @@ async fn a_tab_on_another_host_shows_its_program_title_and_attention() {
         .window
         .until("observed the notebook session", |_| observing.exists())
         .await;
-    // The stub starts following its output just after it marks the observer, and the server
-    // publishes the observer's first attention version within a tenth of a second.
-    fixture
-        .window
-        .during(tokio::time::sleep(std::time::Duration::from_millis(500)))
-        .await;
+    // A bell rung before the stub follows its output, or before the server holds the observer's
+    // first attention, marks nothing, so it rings again until one marks the tab.
     let mut output = std::fs::OpenOptions::new()
         .append(true)
-        .create(true)
         .open(fixture.executables.path().join("remote-output"))
         .unwrap();
-    std::io::Write::write_all(&mut output, b"%output %7 ring\\007\n").unwrap();
     fixture
         .window
-        .until("marked the notebook tab for attention", |shell| {
-            entry(shell, true).is_some_and(|entry| entry.mark == Some(SessionMark::Attention))
-        })
+        .until_nudged(
+            "marked the notebook tab for attention",
+            |shell| {
+                entry(shell, true).is_some_and(|entry| entry.mark == Some(SessionMark::Attention))
+            },
+            || std::io::Write::write_all(&mut output, b"%output %7 ring\\007\n").unwrap(),
+        )
         .await;
     assert_eq!(entry(&fixture.window.shell, false).unwrap().mark, None);
 }

@@ -9,6 +9,7 @@ pub(super) struct ManagedProjectSession {
     pub(super) project_id: ProjectId,
 }
 
+/// Reads a profile's tabs in its project order, each project's in their stored order.
 pub(super) async fn load_tabs(
     connection: &mut sqlx::SqliteConnection,
     profile_id: ProfileId,
@@ -19,7 +20,8 @@ pub(super) async fn load_tabs(
             project_terminal_tab.project_id,
             project_terminal_tab.host,
             project_terminal_tab.session_name,
-            profile_project.position,
+            profile_project.position AS project_position,
+            project_terminal_tab.position AS tab_position,
             project.mux_session_name
         FROM project_terminal_tab
         JOIN profile_project
@@ -29,8 +31,9 @@ pub(super) async fn load_tabs(
           AND profile_project.position IS NOT NULL
           AND project.paused_at IS NULL
         UNION ALL
-        SELECT NULL, NULL, NULL, NULL, NULL FROM profile
+        SELECT NULL, NULL, NULL, NULL, NULL, NULL FROM profile
         WHERE profile.profile_id = ?1
+        ORDER BY project_position, tab_position
         ",
     )
     .bind(profile_id.as_ref())
@@ -41,7 +44,7 @@ pub(super) async fn load_tabs(
         return Ok(None);
     }
 
-    let mut ordered_tabs = Vec::with_capacity(rows.len());
+    let mut tabs = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(project_id) = row.try_get::<Option<String>, _>("project_id")? else {
             continue;
@@ -53,43 +56,95 @@ pub(super) async fn load_tabs(
         let canonical =
             ProjectMuxSessionName::try_new(row.try_get::<String, _>("mux_session_name")?)
                 .context("validating stored project session name")?;
-        let index = canonical.session_index(&session_name).with_context(|| {
-            format!("stored terminal session {session_name} is not managed by project {project_id}")
-        })?;
-        let position = row
-            .try_get::<i64, _>("position")
-            .context("decoding terminal project position")?;
-        let session = match row.try_get::<Option<String>, _>("host")? {
-            Some(host) => HostSession::remote(
-                RemoteHost::try_new(host).context("validating stored terminal host")?,
-                session_name,
-            ),
-            None => HostSession::local(session_name),
-        };
-        ordered_tabs.push((
-            position,
-            index,
-            ProfileTerminalTab::new(project_id, session),
-        ));
+        anyhow::ensure!(
+            canonical.session_index(&session_name).is_some(),
+            "stored terminal session {session_name} is not managed by project {project_id}"
+        );
+        let session = decode_host_session(row.try_get("host")?, session_name)?;
+        tabs.push(ProfileTerminalTab::new(project_id, session));
     }
-    // A project's tabs on this machine come first, then each host's by name.
-    ordered_tabs.sort_by(
-        |(position, index, tab), (other_position, other_index, other)| {
-            let host = tab.session().host().map(AsRef::<str>::as_ref);
-            let other_host = other.session().host().map(AsRef::<str>::as_ref);
-            (position, host.is_some(), host, index).cmp(&(
-                other_position,
-                other_host.is_some(),
-                other_host,
-                other_index,
-            ))
-        },
-    );
-    let tabs = ordered_tabs.into_iter().map(|(_, _, tab)| tab).collect();
 
     ProfileTerminalTabs::try_new(profile_id, tabs)
         .context("validating stored profile terminal tabs")
         .map(Some)
+}
+
+/// Reads a project's tabs in their stored order.
+pub(super) async fn load_project_tab_sessions(
+    connection: &mut sqlx::SqliteConnection,
+    project_id: &ProjectId,
+) -> anyhow::Result<Vec<HostSession>> {
+    let rows = sqlx::query(
+        "SELECT host, session_name FROM project_terminal_tab \
+         WHERE project_id = ?1 ORDER BY position",
+    )
+    .bind(project_id.as_ref())
+    .fetch_all(connection)
+    .await
+    .context("reading project terminal tab order")?;
+    rows.into_iter()
+        .map(|row| {
+            let session_name = SessionName::try_new(row.try_get::<String, _>("session_name")?)
+                .context("validating stored terminal session name")?;
+            decode_host_session(row.try_get("host")?, session_name)
+        })
+        .collect()
+}
+
+/// Stores `sessions`, every tab of the project, in that order.
+pub(super) async fn store_project_tab_order(
+    connection: &mut sqlx::SqliteConnection,
+    project_id: &ProjectId,
+    sessions: &[HostSession],
+) -> anyhow::Result<()> {
+    // Positions are unique within a project and checked row by row, so the tabs first move past
+    // every position in use before taking their new ones.
+    let position_offset = sqlx::query_scalar::<_, i64>(
+        "SELECT ifnull(max(position) + 1, 0) FROM project_terminal_tab WHERE project_id = ?1",
+    )
+    .bind(project_id.as_ref())
+    .fetch_one(&mut *connection)
+    .await
+    .context("reading the highest project terminal tab position")?;
+    sqlx::query("UPDATE project_terminal_tab SET position = position + ?2 WHERE project_id = ?1")
+        .bind(project_id.as_ref())
+        .bind(position_offset)
+        .execute(&mut *connection)
+        .await
+        .context("moving project terminal tabs past their positions")?;
+    for (position, session) in sessions.iter().enumerate() {
+        let position = i64::try_from(position).context("converting terminal tab position")?;
+        let updated = sqlx::query(
+            "UPDATE project_terminal_tab SET position = ?4 \
+             WHERE project_id = ?1 AND host IS ?2 AND session_name = ?3",
+        )
+        .bind(project_id.as_ref())
+        .bind(session.host().map(AsRef::<str>::as_ref))
+        .bind(session.name().as_ref())
+        .bind(position)
+        .execute(&mut *connection)
+        .await
+        .context("storing a project terminal tab position")?
+        .rows_affected();
+        anyhow::ensure!(
+            updated == 1,
+            "project {project_id} has no terminal tab for {session}"
+        );
+    }
+    Ok(())
+}
+
+fn decode_host_session(
+    host: Option<String>,
+    session_name: SessionName,
+) -> anyhow::Result<HostSession> {
+    Ok(match host {
+        Some(host) => HostSession::remote(
+            RemoteHost::try_new(host).context("validating stored terminal host")?,
+            session_name,
+        ),
+        None => HostSession::local(session_name),
+    })
 }
 
 pub(super) async fn resolve_managed_project_session(

@@ -40,3 +40,47 @@ pub(crate) fn printable_text(raw: &str, chars_max: usize) -> Option<String> {
     }
     (!text.is_empty()).then_some(text)
 }
+
+/// Defines `$name`, text that [`printable_text`] keeps within `$chars_max` characters, and
+/// `$error`, which refuses other text.
+macro_rules! bounded_text {
+    ($(#[$meta:meta])* $name:ident, $error:ident, $chars_max:expr, $message:literal) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Returns `None` when the text has nothing printable.
+            #[must_use]
+            pub fn from_text(raw: &str) -> Option<Self> {
+                $crate::text::printable_text(raw, $chars_max).map(Self)
+            }
+
+            /// Accepts only text that [`Self::from_text`] would keep unchanged.
+            pub fn try_new(value: String) -> Result<Self, $error> {
+                match Self::from_text(&value) {
+                    Some(text) if text.0 == value => Ok(text),
+                    _ => Err($error),
+                }
+            }
+        }
+
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                formatter.write_str(&self.0)
+            }
+        }
+
+        #[derive(Clone, Copy, Debug, ::thiserror::Error, Eq, PartialEq)]
+        #[error($message)]
+        pub struct $error;
+    };
+}
+
+pub(crate) use bounded_text;

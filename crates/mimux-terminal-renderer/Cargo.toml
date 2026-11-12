@@ -31,7 +31,7 @@ glslang-sys = "0.9.2"
 spirv-cross-sys = { version = "0.7.4", features = ["glsl"] }
 harfrust = "0.15.0"
 tracing = { workspace = true }
-unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"] }
+unicode-properties = { workspace = true }
 yeslogic-fontconfig-sys = "6.0.1"
 
 [dev-dependencies]

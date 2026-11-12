@@ -70,11 +70,6 @@ impl AppItemsContext {
         });
     }
 
-    /// Each app's counts in configuration order; `None` while they are loading or unavailable.
-    pub(crate) fn summaries(self) -> Memo<Option<Vec<AppItemsSummary>>> {
-        self.summaries
-    }
-
     /// Whether any app has an item that needs the user.
     pub(crate) fn needs_you(self) -> bool {
         self.summaries.with(|summaries| {

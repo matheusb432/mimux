@@ -1,5 +1,6 @@
 //! The quake window's session list, over the bottom right corner of the terminal, just above the
-//! tab row's new-tab button that opens it.
+//! tab row's new-tab button that opens it. It keeps one width whichever row is selected, and grows
+//! up the terminal until a strip of the terminal is left above it, then scrolls.
 //!
 //! The widget draws a [`QuakeListView`] and forwards the pointer and keys as
 //! [`QuakeListCommand`]s; the quake list model owns every decision. Outside the list, the pointer
@@ -18,6 +19,7 @@ use crate::{
     project_icon::project_icon,
     quake_keys,
     session_mark::SessionMarkView,
+    stage_card::{CardNotice, CardRows, HintFooter, OutsidePress, RowsReveal, on_press_outside},
     widget_parts::{HostMarker, MarkedMachine, keycap, set_class},
 };
 
@@ -25,88 +27,92 @@ use crate::{
 pub(crate) type QuakeHandler = Rc<dyn Fn(QuakeListCommand)>;
 
 const CORNER_MARGIN_PX: i32 = 10;
-const LIST_WIDTH_PX: i32 = 400;
-const ROWS_HEIGHT_MAX: i32 = 520;
+/// Fits the widest key-hint footer, a session row's, in an 11 point interface font; a larger font
+/// wraps it onto another line.
+const LIST_WIDTH_PX: i32 = 540;
+/// As wide as the list's padding, which is narrower than a stage card's.
+const HINT_SPACING_PX: i32 = 14;
+/// The terminal left showing above a list that fills the rest of the window's height.
+const TERMINAL_STRIP_PX: i32 = 96;
 const ICON_PX: i32 = 14;
 
 pub(crate) struct QuakeOverlay {
+    /// Holds the card at its width, at the terminal's bottom end corner.
+    clamp: libadwaita::Clamp,
     card: gtk4::Box,
     motion: Motion,
-    notice: gtk4::Label,
-    viewport: gtk4::Viewport,
-    rows: gtk4::Box,
-    footer: gtk4::Box,
+    notice: CardNotice,
+    rows: CardRows<gtk4::Box>,
+    footer: HintFooter,
     handler: QuakeHandler,
     local_host: String,
     shown: RefCell<Option<QuakeListView>>,
     /// The monograms the shown host markers draw.
     monograms: RefCell<HostMonograms>,
-    row_widgets: RefCell<Vec<gtk4::Box>>,
 }
 
 impl QuakeOverlay {
     pub(crate) fn new(handler: QuakeHandler) -> Rc<Self> {
-        let notice = gtk4::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["quake-notice"])
-            .visible(false)
-            .build();
-        let rows = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .css_classes(["quake-rows"])
-            .build();
-        let viewport = gtk4::Viewport::builder().child(&rows).build();
+        let notice = CardNotice::new("quake-notice");
+        let rows = CardRows::new("quake-rows", RowsReveal::AfterLayout);
+        // The stage, which allocates the list no taller than itself, decides where it scrolls.
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(ROWS_HEIGHT_MAX)
-            .child(&viewport)
+            .child(rows.viewport())
             .build();
-        let footer = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(14)
-            .css_classes(["quake-footer"])
-            .build();
+        let footer = HintFooter::new("quake-footer", HINT_SPACING_PX);
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(LIST_WIDTH_PX)
-            .halign(gtk4::Align::End)
-            .valign(gtk4::Align::End)
-            .margin_bottom(CORNER_MARGIN_PX)
-            .margin_end(CORNER_MARGIN_PX)
             .focusable(true)
             .css_classes(["quake-list"])
             .build();
-        card.append(&notice);
+        card.append(notice.widget());
         card.append(&scroller);
-        card.append(&footer);
-        let motion = Motion::rising(&card);
+        card.append(footer.widget());
+        // The clamp keeps a footer or notice wider than the list from widening it.
+        let clamp = libadwaita::Clamp::builder()
+            .maximum_size(LIST_WIDTH_PX)
+            .tightening_threshold(LIST_WIDTH_PX)
+            .unit(libadwaita::LengthUnit::Px)
+            .child(&card)
+            .halign(gtk4::Align::End)
+            .valign(gtk4::Align::End)
+            .margin_top(TERMINAL_STRIP_PX)
+            .margin_bottom(CORNER_MARGIN_PX)
+            .margin_end(CORNER_MARGIN_PX)
+            .build();
+        let motion = Motion::rising_within(&clamp, &card);
         let overlay = Rc::new(Self {
+            clamp,
             card,
             motion,
             notice,
-            viewport,
             rows,
             footer,
             handler,
             local_host: glib::host_name().to_string(),
             shown: RefCell::new(None),
             monograms: RefCell::default(),
-            row_widgets: RefCell::new(Vec::new()),
         });
         overlay.connect();
         overlay
     }
 
-    /// The list's card, for an overlay above the terminal.
-    pub(crate) const fn widget(&self) -> &gtk4::Box {
-        &self.card
+    /// The list, for an overlay above the terminal.
+    pub(crate) const fn widget(&self) -> &libadwaita::Clamp {
+        &self.clamp
     }
 
     /// Whether the list shows, which then holds the keyboard.
     pub(crate) fn holds_keyboard(&self) -> bool {
         self.motion.is_open()
+    }
+
+    /// Gives the keyboard back to the shown list.
+    pub(crate) fn focus(&self) {
+        self.card.grab_focus();
     }
 
     /// Shows `list`, or nothing while it is closed or `visible` is false, such as under the
@@ -118,7 +124,7 @@ impl QuakeOverlay {
         visible: bool,
         monograms: &HostMonograms,
     ) -> bool {
-        let shown_before = self.shown.borrow().is_some();
+        let had_keyboard = self.holds_keyboard();
         if *self.monograms.borrow() != *monograms {
             self.monograms.replace(monograms.clone());
             // The rows rebuild once nothing they show counts as shown.
@@ -136,14 +142,30 @@ impl QuakeOverlay {
         }
         let keyboard = visible && list.is_some();
         if keyboard {
+            // Only an opening list takes the keyboard, so a refresh leaves it where the user put
+            // it.
+            let opening = !self.motion.is_open();
             self.motion.open();
-            if !self.card.has_focus() {
+            if opening {
                 self.card.grab_focus();
             }
         } else {
             self.motion.close();
         }
-        shown_before && !keyboard
+        had_keyboard && !keyboard
+    }
+
+    /// Closes the list on a press in `area` outside its card, which still reaches what it
+    /// pressed.
+    pub(crate) fn close_on_press_outside(self: &Rc<Self>, area: &gtk4::Overlay) {
+        let overlay = Rc::downgrade(self);
+        on_press_outside(area, &self.card, OutsidePress::PassedOn, move || {
+            if let Some(overlay) = overlay.upgrade()
+                && overlay.holds_keyboard()
+            {
+                overlay.send_later(QuakeListCommand::Close);
+            }
+        });
     }
 
     fn connect(self: &Rc<Self>) {
@@ -184,40 +206,19 @@ impl QuakeOverlay {
         if rebuild {
             self.rebuild_rows(list);
         }
-        let widgets = self.row_widgets.borrow();
-        for (index, widget) in widgets.iter().enumerate() {
-            set_class(widget, "selected", Some(index) == list.selected);
-        }
-        if let Some(widget) = list.selected.and_then(|index| widgets.get(index)) {
-            self.viewport.scroll_to(widget, None);
-        }
-        self.notice
-            .set_label(list.notice.as_deref().unwrap_or_default());
-        self.notice.set_visible(list.notice.is_some());
-        while let Some(child) = self.footer.first_child() {
-            self.footer.remove(&child);
-        }
-        for hint in &list.footer {
-            let item = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Horizontal)
-                .spacing(5)
-                .build();
-            item.append(&keycap(hint.keys));
-            item.append(&gtk4::Label::new(Some(&hint.label)));
-            self.footer.append(&item);
-        }
+        self.rows.select(list.selected);
+        self.notice.show_text(list.notice.as_deref());
+        self.footer.show(&list.footer);
     }
 
     fn rebuild_rows(self: &Rc<Self>, list: &QuakeListView) {
-        while let Some(child) = self.rows.first_child() {
-            self.rows.remove(&child);
-        }
-        let mut widgets = Vec::with_capacity(list.rows.len());
+        let mut rebuild = self.rows.rebuild();
+        let columns = RowColumns::new(&list.rows);
         let mut section: Option<&QuakeSection> = None;
         for (index, row) in list.rows.iter().enumerate() {
             if section != Some(&row.section) {
                 section = Some(&row.section);
-                self.rows.append(
+                rebuild.append(
                     &gtk4::Label::builder()
                         .label(self.section_title(&row.section))
                         .xalign(0.0)
@@ -225,15 +226,14 @@ impl QuakeOverlay {
                         .build(),
                 );
             }
-            let widget = self.row(index, row);
-            self.rows.append(&widget);
-            widgets.push(widget);
+            rebuild.append_row(self.row(index, row, &columns));
         }
-        self.row_widgets.replace(widgets);
+        rebuild.finish(list.rows.len());
     }
 
     fn section_title(&self, section: &QuakeSection) -> String {
         match section {
+            QuakeSection::ProjectShells => "Projects".to_owned(),
             QuakeSection::Sessions(Machine::Local) => self.local_host.clone(),
             QuakeSection::Sessions(Machine::Remote { host, offline }) => {
                 if *offline {
@@ -247,14 +247,13 @@ impl QuakeOverlay {
         }
     }
 
-    fn row(self: &Rc<Self>, index: usize, row: &QuakeRow) -> gtk4::Box {
+    fn row(self: &Rc<Self>, index: usize, row: &QuakeRow, columns: &RowColumns) -> gtk4::Box {
         let widget = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(10)
             .css_classes(["quake-row"])
             .build();
         set_class(&widget, "current", row.current);
-        set_class(&widget, "dimmed", row.dimmed);
         // Every row's icon fills one column, so every row's text starts at the same place.
         let marker = row_marker(row);
         marker.set_hexpand(true);
@@ -272,10 +271,11 @@ impl QuakeOverlay {
             .css_classes(["quake-row-title"])
             .build();
         let detail = gtk4::Label::builder()
-            .label(&row.detail)
+            .label(row.detail.as_deref().unwrap_or_default())
             .xalign(0.0)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["quake-row-detail"])
+            .visible(row.detail.is_some())
             .build();
         let title_line = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -295,21 +295,32 @@ impl QuakeOverlay {
         text.append(&title_line);
         text.append(&detail);
         widget.append(&text);
-        if let Some(machine) = &row.machine {
-            let marker = HostMarker::named();
-            marker.show(
-                marked_machine(machine, &self.local_host),
-                &self.monograms.borrow(),
-            );
-            widget.append(marker.widget());
+        if let Some(column) = &columns.host {
+            let slot = column.slot(&widget);
+            if let Some(machine) = &row.machine {
+                let marker = HostMarker::named();
+                marker.show(
+                    marked_machine(machine, &self.local_host),
+                    &self.monograms.borrow(),
+                );
+                slot.append(marker.widget());
+            }
         }
         let verb = gtk4::Label::builder()
             .label(row.verb)
+            .xalign(1.0)
             .css_classes(["quake-row-verb"])
             .build();
+        columns.verb.add_widget(&verb);
         widget.append(&verb);
-        if let Some(shortcut) = row.shortcut {
-            widget.append(&keycap(&shortcut.to_string()));
+        if let Some(column) = &columns.shortcut {
+            let slot = column.slot(&widget);
+            if let Some(shortcut) = row.shortcut {
+                let cap = keycap(&shortcut.to_string());
+                cap.set_hexpand(true);
+                cap.set_halign(gtk4::Align::End);
+                slot.append(&cap);
+            }
         }
         let click = gtk4::GestureClick::new();
         click.connect_released(glib::clone!(
@@ -323,6 +334,46 @@ impl QuakeOverlay {
         ));
         widget.add_controller(click);
         widget
+    }
+}
+
+/// The columns after a row's title, each as wide as its widest cell so rows line up: the host
+/// marker, which rows under their own machine's header leave empty, what Enter does, and the
+/// digit that shows a session. A column no row fills takes no room.
+struct RowColumns {
+    host: Option<RowColumn>,
+    verb: gtk4::SizeGroup,
+    shortcut: Option<RowColumn>,
+}
+
+impl RowColumns {
+    fn new(rows: &[QuakeRow]) -> Self {
+        let column = |filled: bool| filled.then(RowColumn::new);
+        Self {
+            host: column(rows.iter().any(|row| row.machine.is_some())),
+            verb: gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal),
+            shortcut: column(rows.iter().any(|row| row.shortcut.is_some())),
+        }
+    }
+}
+
+struct RowColumn {
+    width: gtk4::SizeGroup,
+}
+
+impl RowColumn {
+    fn new() -> Self {
+        Self {
+            width: gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal),
+        }
+    }
+
+    /// Appends the column's cell to `row`, empty until the caller fills it.
+    fn slot(&self, row: &gtk4::Box) -> gtk4::Box {
+        let slot = gtk4::Box::builder().valign(gtk4::Align::Center).build();
+        self.width.add_widget(&slot);
+        row.append(&slot);
+        slot
     }
 }
 

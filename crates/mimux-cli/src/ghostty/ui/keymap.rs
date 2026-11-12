@@ -16,12 +16,13 @@ pub(super) enum Screen {
     Appearance,
     Shaders,
     Usage,
+    Pet,
     ConfirmKill,
     Disconnected,
 }
 
 impl Screen {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Tabs,
         Self::Sessions,
         Self::Profiles,
@@ -29,6 +30,7 @@ impl Screen {
         Self::Appearance,
         Self::Shaders,
         Self::Usage,
+        Self::Pet,
         Self::ConfirmKill,
         Self::Disconnected,
     ];
@@ -44,6 +46,7 @@ pub(super) enum PickerCommand {
     ShowProfiles,
     ShowAppearance,
     ShowUsage,
+    ShowPet,
     Up,
     Down,
     Left,
@@ -66,7 +69,7 @@ pub(super) enum PickerCommand {
 }
 
 impl PickerCommand {
-    const ALL: [Self; 27] = [
+    const ALL: [Self; 28] = [
         Self::Quit,
         Self::Cancel,
         Self::NextSection,
@@ -75,6 +78,7 @@ impl PickerCommand {
         Self::ShowProfiles,
         Self::ShowAppearance,
         Self::ShowUsage,
+        Self::ShowPet,
         Self::Up,
         Self::Down,
         Self::Left,
@@ -106,6 +110,7 @@ impl PickerCommand {
             Self::ShowProfiles => "profiles",
             Self::ShowAppearance => "appearance",
             Self::ShowUsage => "usage",
+            Self::ShowPet => "pet",
             Self::Up => "up",
             Self::Down => "down",
             Self::Left => "left",
@@ -159,6 +164,7 @@ impl PickerCommand {
             Self::ShowProfiles => vec![character('2')],
             Self::ShowAppearance => vec![character('3')],
             Self::ShowUsage => vec![character('4')],
+            Self::ShowPet => vec![character('5')],
             Self::Up => vec![plain(KeyCode::Up), character('k')],
             Self::Down => vec![plain(KeyCode::Down), character('j')],
             Self::Left => vec![plain(KeyCode::Left), character('h')],
@@ -192,6 +198,7 @@ impl PickerCommand {
                 | Self::ShowProfiles
                 | Self::ShowAppearance
                 | Self::ShowUsage
+                | Self::ShowPet
                 | Self::Refresh
         );
         let list_navigation = section_navigation
@@ -233,7 +240,9 @@ impl PickerCommand {
                         Self::Left | Self::Right | Self::Reset | Self::Save | Self::Revert
                     )
             }
-            Screen::Usage => list_navigation || matches!(self, Self::Left | Self::Right),
+            Screen::Usage | Screen::Pet => {
+                list_navigation || matches!(self, Self::Left | Self::Right)
+            }
             Screen::Shaders => matches!(
                 self,
                 Self::Cancel

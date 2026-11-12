@@ -1,6 +1,6 @@
 //! Claude and Codex usage pinned to the foot of the Agents screen, after the MUX-0325 One strip of
-//! chips pick: a chip per account with its fuller window tagged with its kind, which unfold upward
-//! into a row per account with both windows.
+//! chips pick: a chip per account with its fuller window tagged with its kind, on one line that
+//! scrolls sideways, which unfold upward into a row per account with both windows.
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
@@ -20,6 +20,7 @@ pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
     let i18n = use_i18n();
     let usage = use_usage_feed();
     let unfolded = RwSignal::new(false);
+    let toggle = move || unfolded.update(|unfolded| *unfolded = !*unfolded);
     let accounts = Memo::new(move |_| {
         usage.with(|usage| {
             usage
@@ -34,29 +35,35 @@ pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
                 <Show when=move || unfolded.get()>
                     <UsageRows accounts now />
                 </Show>
-                <button
-                    type="button"
-                    class="usage-chips"
-                    aria-expanded=move || unfolded.get().to_string()
-                    aria-label=move || {
-                        if unfolded.get() {
-                            t_string!(i18n, agents.usage_hide)
-                        } else {
-                            t_string!(i18n, agents.usage_show)
+                <div class="usage-bar">
+                    // The toggle button is the accessible control; tapping the chips, which scroll
+                    // sideways to stay on one line, toggles too.
+                    <div class="usage-chips" on:click=move |_| toggle()>
+                        {move || {
+                            let accounts = accounts.get();
+                            let named = accounts.len() > 1;
+                            accounts
+                                .into_iter()
+                                .map(|account| view! { <UsageChip account named /> })
+                                .collect_view()
+                        }}
+                    </div>
+                    <button
+                        type="button"
+                        class="usage-toggle"
+                        aria-expanded=move || unfolded.get().to_string()
+                        aria-label=move || {
+                            if unfolded.get() {
+                                t_string!(i18n, agents.usage_hide)
+                            } else {
+                                t_string!(i18n, agents.usage_show)
+                            }
                         }
-                    }
-                    on:click=move |_| unfolded.update(|unfolded| *unfolded = !*unfolded)
-                >
-                    {move || {
-                        let accounts = accounts.get();
-                        let named = accounts.len() > 1;
-                        accounts
-                            .into_iter()
-                            .map(|account| view! { <UsageChip account named /> })
-                            .collect_view()
-                    }}
-                    <LucideIcon icon=icondata::LuChevronUp size=16 />
-                </button>
+                        on:click=move |_| toggle()
+                    >
+                        <LucideIcon icon=icondata::LuChevronUp size=16 />
+                    </button>
+                </div>
             </section>
         </Show>
     }

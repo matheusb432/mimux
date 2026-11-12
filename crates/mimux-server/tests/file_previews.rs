@@ -10,7 +10,7 @@ use mimux_wire::{
 };
 use reqwest::{Client, StatusCode, header};
 
-mod support;
+use crate::support;
 
 // Windows cannot use `?` in file names.
 const PREVIEW_FILE_NAME: &str = if cfg!(windows) {

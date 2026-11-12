@@ -23,14 +23,16 @@ use mimux_infra::app_db::SqliteAppDb;
 use mimux_models::{
     SessionName,
     agents::{
-        AGENT_THREAD_SETTLE_AFTER, AgentActivity, AgentActivityRevision, AgentClosedThreadsCursor,
-        AgentClosedThreadsPage, AgentContextTokens, AgentContextUse, AgentConversationId,
-        AgentHarness, AgentHostName, AgentHostSync, AgentOwnerEpoch, AgentPending, AgentQuestion,
-        AgentQuestions, AgentStoreIncarnation, AgentSubagentId, AgentSubagentIds, AgentSubagents,
-        AgentSyncCursor, AgentSyncRevision, AgentSyncRow, AgentSyncRowContent, AgentSyncRows,
-        AgentTaskId, AgentTaskIds, AgentText, AgentThread, AgentThreadEnd, AgentThreadEndReason,
-        AgentThreadKey, AgentThreadPeers, AgentThreadReview, AgentThreadReviewDecision,
-        AgentThreadReviewState, AgentThreadVersion, AgentTime, AgentWorkingDirectory, ClaudeHome,
+        AGENT_THREAD_SETTLE_AFTER, AGENT_THREADS_CLOSED_SHOWN, AgentActivity,
+        AgentActivityRevision, AgentClosedThreadsCursor, AgentClosedThreadsPage,
+        AgentContextTokens, AgentContextUse, AgentConversationId, AgentHarness, AgentHostName,
+        AgentHostSync, AgentOwnerEpoch, AgentPending, AgentQuestion, AgentQuestions,
+        AgentStoreIncarnation, AgentSubagent, AgentSubagentId, AgentSubagentStop,
+        AgentSubagentType, AgentSubagents, AgentSyncCursor, AgentSyncRevision, AgentSyncRow,
+        AgentSyncRowContent, AgentSyncRows, AgentTaskId, AgentTaskIds, AgentText, AgentThread,
+        AgentThreadEnd, AgentThreadEndReason, AgentThreadKey, AgentThreadPeers, AgentThreadReview,
+        AgentThreadReviewDecision, AgentThreadReviewState, AgentThreadVersion, AgentTime,
+        AgentWorkingDirectory, ClaudeHome,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -188,8 +190,20 @@ async fn a_stored_thread_reads_back_with_every_durable_field() {
         context: Some(AgentContextUse::try_new(42).unwrap()),
         context_tokens: Some(AgentContextTokens::new(84_000)),
         subagents: AgentSubagents::new(
-            &AgentSubagentIds::from_ids([subagent("a"), subagent("b")]),
-            &AgentSubagentIds::from_ids([subagent("c")]),
+            [
+                AgentSubagent {
+                    id: subagent("a"),
+                    agent_type: AgentSubagentType::from_text("general-purpose"),
+                },
+                AgentSubagent {
+                    id: subagent("b"),
+                    agent_type: None,
+                },
+            ],
+            [AgentSubagentStop {
+                id: subagent("c"),
+                at: at(97),
+            }],
             Some(at(95)),
         ),
         first_seen_at: at(10),
@@ -210,6 +224,32 @@ async fn a_stored_thread_reads_back_with_every_durable_field() {
 
     assert_eq!(stored(&db, "waiting").await.thread, waiting);
     assert_eq!(stored(&db, "ended").await.thread, ended);
+}
+
+#[tokio::test]
+async fn a_thread_stored_before_stop_times_stops_its_subagents_at_its_last_report() {
+    let directory = tempfile::tempdir().unwrap();
+    let (db, pool) = database(directory.path()).await;
+    open(&db, "tower", 1).await;
+    let stop = |micros| AgentSubagentStop {
+        id: AgentSubagentId::try_new("c".to_owned()).unwrap(),
+        at: at(micros),
+    };
+    let delegated = AgentThread {
+        subagents: AgentSubagents::new([], [stop(97)], None),
+        ..thread("tower", "delegated", 100)
+    };
+    save(&db, "tower", vec![delegated]).await;
+    sqlx::query("UPDATE agent_thread SET state = json_remove(state, '$.subagents.stopped_at')")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let restored = stored(&db, "delegated").await.thread;
+    assert_eq!(
+        restored.subagents.stopped().collect::<Vec<_>>(),
+        [&stop(100)]
+    );
 }
 
 #[tokio::test]
@@ -280,6 +320,45 @@ async fn an_idle_thread_settles_a_week_after_its_activity_and_a_clear_closes_it_
         review_sync_revs(&pool).await,
         [("cleared".to_owned(), "tower".to_owned(), 1)]
     );
+}
+
+#[tokio::test]
+async fn an_exit_after_a_finished_turn_closes_its_thread_and_one_mid_turn_leaves_it_to_review() {
+    let directory = tempfile::tempdir().unwrap();
+    let (db, _pool) = database(directory.path()).await;
+    open(&db, "tower", 1).await;
+    let exited = |conversation: &str, activity: AgentActivity| AgentThread {
+        version: version(1, 3),
+        activity,
+        ended: Some(AgentThreadEnd {
+            at: at(50),
+            reason: AgentThreadEndReason::SessionEnd,
+        }),
+        ..thread("tower", conversation, 40)
+    };
+    save(
+        &db,
+        "tower",
+        vec![
+            exited(
+                "finished",
+                AgentActivity::Done(Some(mimux_models::agents::AgentTurnEnding::Answered)),
+            ),
+            exited("interrupted", AgentActivity::Working),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        stored(&db, "finished").await.review,
+        Some(AgentThreadReview::write(
+            None,
+            host("tower"),
+            AgentThreadReviewDecision::Closed(version(1, 3)),
+            at(50),
+        ))
+    );
+    assert_eq!(stored(&db, "interrupted").await.review, None);
 }
 
 #[tokio::test]
@@ -744,7 +823,9 @@ async fn the_history_tells_which_hosts_hold_closed_threads_older_than_it_lists()
             .map(|listed| (listed.host.to_string(), listed.closed_unlisted))
             .collect::<Vec<_>>()
     };
-    for closed_at in 13..=35 {
+    // With tower's and atlas's, exactly as many closed threads as the history lists.
+    let gus_listed = i64::try_from(AGENT_THREADS_CLOSED_SHOWN - 2).unwrap();
+    for closed_at in 13..13 + gus_listed {
         merge(
             &db,
             "gus",
@@ -753,7 +834,6 @@ async fn the_history_tells_which_hosts_hold_closed_threads_older_than_it_lists()
         )
         .await;
     }
-    // Exactly as many closed threads as the history lists.
     let all_listed = [
         ("tower".to_owned(), false),
         ("gus".to_owned(), false),

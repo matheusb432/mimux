@@ -291,12 +291,13 @@ fn FolderPickerListing(
     let directories = StoredValue::new(directory.directories);
     let filtered = Memo::new(move |_| {
         let query = query.get().trim().to_lowercase();
+        let show_hidden = show_hidden.get();
         directories.with_value(|directories| {
             directories
                 .iter()
                 .filter(|entry| {
-                    (show_hidden.get() || !entry.name.starts_with('.'))
-                        && entry.name.to_lowercase().contains(&query)
+                    (show_hidden || !entry.name.starts_with('.'))
+                        && (query.is_empty() || entry.name.to_lowercase().contains(&query))
                 })
                 .cloned()
                 .collect::<Vec<_>>()

@@ -4,6 +4,7 @@ pub(crate) mod api;
 pub(crate) mod available_terminal_sessions;
 mod close_session_tab;
 pub(crate) mod cmd_pallete;
+mod home_projects;
 mod home_tour;
 mod other_sessions_tour;
 pub(crate) mod profile_terminal_tabs;

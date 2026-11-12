@@ -6,43 +6,40 @@
 //! includes, theme candidates, and custom shaders; changes within a short interval load once,
 //! off the GTK thread. A change that leaves every file as the last applied load read it, such as
 //! one a requested reload already loaded, applies nothing. A configuration whose font fails to
-//! load keeps the previous one.
+//! load keeps the previous one. Each load takes the previous load's shader translations for the
+//! files whose contents it reads unchanged, as an appearance preview that changes no shader does.
+//! [`ReloadSchedule`] decides when loads run and which apply; this module drives it.
+
+mod reload_schedule;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     time::Duration,
 };
 
 use gtk4::{gio, glib, prelude::*};
+use mimux_gui::custom_shaders::TranslatedShaders;
 
+use self::reload_schedule::{ReloadCause, ReloadSchedule};
 use crate::{
     application,
+    once_timer::OnceTimer,
     terminal_config::{ConfigInputs, ConfigSource, TerminalConfigLoad},
 };
 
 /// Editors write a file in several steps; changes this close together load once.
 const CHANGE_SETTLE_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Why the configuration loads again; a request outranks a change.
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-enum ReloadCause {
-    FilesChanged,
-    /// A binding or the desktop asked, so the configuration applies even when nothing changed.
-    Requested,
-}
-
 pub(crate) struct ConfigReload {
     source: ConfigSource,
     apply: Box<dyn Fn(TerminalConfigLoad)>,
     monitors: RefCell<Vec<gio::FileMonitor>>,
-    settle_timer: RefCell<Option<glib::SourceId>>,
-    loading: Cell<bool>,
-    /// A reload asked for while one loads, which runs once it finishes.
-    reload_pending: Cell<Option<ReloadCause>>,
-    /// What the last reload that applied read.
-    applied: Cell<Option<ConfigInputs>>,
+    settle_timer: OnceTimer,
+    schedule: RefCell<ReloadSchedule<ConfigInputs>>,
+    /// The last load's shader translations, which the next load takes.
+    translations: RefCell<TranslatedShaders>,
 }
 
 impl ConfigReload {
@@ -57,10 +54,9 @@ impl ConfigReload {
             source,
             apply: Box::new(apply),
             monitors: RefCell::new(Vec::new()),
-            settle_timer: RefCell::new(None),
-            loading: Cell::new(false),
-            reload_pending: Cell::new(None),
-            applied: Cell::new(None),
+            settle_timer: OnceTimer::default(),
+            schedule: RefCell::default(),
+            translations: RefCell::default(),
         });
         reload.watch(files);
         reload
@@ -72,32 +68,39 @@ impl ConfigReload {
     }
 
     fn load(self: &Rc<Self>, cause: ReloadCause) {
-        if let Some(timer) = self.settle_timer.take() {
-            timer.remove();
-        }
-        if self.loading.replace(true) {
-            self.reload_pending
-                .set(self.reload_pending.get().max(Some(cause)));
+        self.settle_timer.cancel();
+        if !self.schedule.borrow_mut().ask(cause) {
             return;
         }
         let source = self.source.clone();
         let scale = application::expected_content_scale();
+        let translations = self.translations.take();
         let reload = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let loaded = gio::spawn_blocking(move || source.load(scale)).await;
+            let loaded = gio::spawn_blocking(move || {
+                let load = source.load_translated(scale, &translations);
+                (load, translations)
+            })
+            .await;
             let Some(reload) = reload.upgrade() else {
                 return;
             };
-            reload.loading.set(false);
+            let next = reload.schedule.borrow_mut().finish();
             match loaded {
-                Ok(Ok(load)) => reload.apply_load(load, cause),
-                Ok(Err(error)) => eprintln!(
-                    "ghostty configuration: warning: the reloaded font did not load, so the previous configuration stays: {error}"
-                ),
+                Ok((Ok(mut load), _)) => {
+                    reload.translations.replace(load.take_translations());
+                    reload.apply_load(load, cause);
+                }
+                Ok((Err(error), translations)) => {
+                    reload.translations.replace(translations);
+                    eprintln!(
+                        "ghostty configuration: warning: the reloaded font did not load, so the previous configuration stays: {error}"
+                    );
+                }
                 Err(_) => eprintln!("ghostty configuration: warning: reloading panicked"),
             }
-            if let Some(cause) = reload.reload_pending.take() {
-                reload.load(cause);
+            if let Some(next) = next {
+                reload.load(next);
             }
         });
     }
@@ -106,12 +109,12 @@ impl ConfigReload {
     /// last applied load read.
     fn apply_load(self: &Rc<Self>, load: TerminalConfigLoad, cause: ReloadCause) {
         self.watch(&load.watched_files());
-        if cause == ReloadCause::FilesChanged && self.applied.get() == Some(load.inputs()) {
+        let applies = self.schedule.borrow_mut().applies(cause, load.inputs());
+        if !applies {
             return;
         }
         eprintln!("ghostty configuration: reloaded");
         load.log();
-        self.applied.set(Some(load.inputs()));
         (self.apply)(load);
     }
 
@@ -152,24 +155,16 @@ fn changed(reload: &Weak<ConfigReload>) {
     let Some(reload) = reload.upgrade() else {
         return;
     };
-    if let Some(timer) = reload.settle_timer.take() {
-        timer.remove();
-    }
     let weak = Rc::downgrade(&reload);
-    let timer = glib::timeout_add_local_once(CHANGE_SETTLE_INTERVAL, move || {
+    reload.settle_timer.start(CHANGE_SETTLE_INTERVAL, move || {
         if let Some(reload) = weak.upgrade() {
-            reload.settle_timer.take();
             reload.load(ReloadCause::FilesChanged);
         }
     });
-    reload.settle_timer.replace(Some(timer));
 }
 
 impl Drop for ConfigReload {
     fn drop(&mut self) {
-        if let Some(timer) = self.settle_timer.take() {
-            timer.remove();
-        }
         for monitor in self.monitors.take() {
             monitor.cancel();
         }

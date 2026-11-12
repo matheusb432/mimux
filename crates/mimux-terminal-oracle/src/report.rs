@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use mimux_gui::custom_shaders::load_custom_shaders;
+use mimux_gui::custom_shaders::{TranslatedShaders, load_custom_shaders};
 use serde::Serialize;
 
 use crate::{
@@ -127,9 +127,11 @@ pub fn compare_fixture(
 ) -> Result<Outcome> {
     let reference_path = artifacts.reference(fixture, appearance);
     let frame = fixture_frame(fixture, appearance)?;
-    let shaders = load_custom_shaders(&appearance.config.custom_shaders, |path| {
-        fixture_shader(fixture, path)
-    });
+    let shaders = load_custom_shaders(
+        &appearance.config.custom_shaders,
+        |path| fixture_shader(fixture, path),
+        &TranslatedShaders::default(),
+    );
     for problem in &shaders.problems {
         eprintln!("{}: {problem}", fixture.name);
     }

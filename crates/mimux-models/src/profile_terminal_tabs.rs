@@ -104,6 +104,33 @@ impl ProfileTerminalTabs {
     }
 }
 
+/// `sessions` with the members `reordered` names in the places they hold among `sessions`, in
+/// `reordered`'s order, while every other session keeps its place, as a client that shows only some
+/// of a project's tabs reorders them; none unless `reordered` names distinct members of `sessions`.
+#[must_use]
+pub fn reorder_sessions_in_place(
+    sessions: &[HostSession],
+    reordered: &[HostSession],
+) -> Option<Vec<HostSession>> {
+    let distinct_members = reordered.iter().enumerate().all(|(index, session)| {
+        sessions.contains(session) && !reordered[..index].contains(session)
+    });
+    if !distinct_members {
+        return None;
+    }
+    let mut next = reordered.iter();
+    sessions
+        .iter()
+        .map(|session| {
+            if reordered.contains(session) {
+                next.next().cloned()
+            } else {
+                Some(session.clone())
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Error)]
 pub enum ProfileTerminalTabsError {
     #[error("duplicate session in profile terminal tabs: {0}")]
@@ -159,6 +186,33 @@ mod tests {
         assert_eq!(
             tabs.sessions().map(ToString::to_string).collect::<Vec<_>>(),
             vec!["alpha", "alpha-1", "rig: alpha-1", "beta"]
+        );
+    }
+
+    #[test]
+    fn reordering_some_sessions_keeps_the_others_in_their_places() {
+        let local = |name: &str| HostSession::local(session(name));
+        let hidden = HostSession::remote(
+            RemoteHost::try_new("rig".to_owned()).unwrap(),
+            session("a-1"),
+        );
+        let sessions = [local("a"), hidden.clone(), local("a-2"), local("a-3")];
+        assert_eq!(
+            reorder_sessions_in_place(&sessions, &[local("a-3"), local("a"), local("a-2")]),
+            Some(vec![local("a-3"), hidden.clone(), local("a"), local("a-2")])
+        );
+        assert_eq!(
+            reorder_sessions_in_place(&sessions, &[local("a-2"), local("a")]),
+            Some(vec![local("a-2"), hidden, local("a"), local("a-3")])
+        );
+        assert_eq!(
+            reorder_sessions_in_place(&sessions, &[]),
+            Some(sessions.to_vec())
+        );
+        assert_eq!(reorder_sessions_in_place(&sessions, &[local("b")]), None);
+        assert_eq!(
+            reorder_sessions_in_place(&sessions, &[local("a"), local("a")]),
+            None
         );
     }
 

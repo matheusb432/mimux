@@ -1,22 +1,27 @@
-//! What the session window draws, read from the [`WindowShell`] in one borrow, so widget updates
-//! never hold the shell while GTK emits signals that change it.
+//! What the session window draws, its role's chrome included, read from the [`WindowShell`] in one
+//! borrow, so widget updates never hold the shell while GTK emits signals that change it.
 
 use gtk4::glib;
 use mimux_gui::{
+    quake::list::{QuakeContext, QuakeList, QuakeListView},
     tab_terminal::{AttachmentState, TabTerminal},
     window_shell::{
         DesktopStatus, TabStop, WindowShell,
+        agents::{AgentResumePromptView, AgentsPanelView, current_agent_time},
         host_monogram::HostMonograms,
         lost_server::{LostServerView, SERVER_UNREACHABLE},
         palette::PaletteView,
         profile_selector::ProfileSelectorRow,
         row::TabRowEntry,
         side_panel::{SidePanel, SidePanelSide},
+        tab_moves::TabMoveFailure,
         tabs::NativeTabId,
+        task_picker::TaskPickerView,
         uploads::{DropCardView, UploadStatusView},
     },
 };
-use mimux_models::ProfileId;
+use mimux_models::{HostSession, ProfileId};
+use mimux_wire::usage_display::UsageDisplayChoices;
 use tokio::sync::watch;
 
 use crate::terminal_surface::ShownTerminal;
@@ -58,6 +63,8 @@ pub(crate) struct WindowView {
     pub(crate) lost_server: Option<LostServerView>,
     /// Shown over the page, which dims while a terminal shows behind it.
     pub(crate) palette: Option<PaletteView>,
+    /// Shown over the stage, the palette included, which dims while a terminal shows behind it.
+    pub(crate) task_picker: Option<TaskPickerView>,
     /// Shown over the terminal while files hover over it.
     pub(crate) drop_card: Option<DropCardView>,
     /// Shown at the tab row's end while a batch uploads and once it finished.
@@ -67,10 +74,58 @@ pub(crate) struct WindowView {
     pub(crate) start_panel: Option<SidePanel>,
     /// The panel the slot beside the terminal shows.
     pub(crate) end_panel: Option<SidePanel>,
+    /// The window tears its shell down.
+    pub(crate) closing: bool,
+    pub(crate) chrome: ChromeView,
+}
+
+/// What the window reads for its role's chrome beside the shell.
+#[derive(Clone, Copy)]
+pub(crate) enum ChromeSource<'a> {
+    Tabs {
+        usage_choices: &'a UsageDisplayChoices,
+    },
+    Quake(&'a QuakeList),
+    Ask,
+}
+
+/// What the role's chrome around the terminal draws.
+pub(crate) enum ChromeView {
+    Tabs(Box<TabsChromeView>),
+    Quake(QuakeChromeView),
+    Ask(AskChromeView),
+}
+
+/// What the session window's header, Agents sidebar, path hover, file viewer, and Resume
+/// confirmation draw.
+pub(crate) struct TabsChromeView {
+    pub(crate) agents_needing_owner: usize,
+    pub(crate) agents_to_review: usize,
+    /// Absent while the Agents sidebar is closed.
+    pub(crate) agents_panel: Option<AgentsPanelView>,
+    pub(crate) tab_move_failure: Option<TabMoveFailure>,
+    /// The shown tab and the session it shows, whose paths the window offers.
+    pub(crate) shown_session: Option<(NativeTabId, HostSession)>,
+    pub(crate) resume_prompt: Option<AgentResumePromptView>,
+}
+
+/// What the quake's notice and session list draw.
+pub(crate) struct QuakeChromeView {
+    pub(crate) status_message: String,
+    /// Absent while the list is closed.
+    pub(crate) list: Option<QuakeListView>,
+}
+
+/// What the Ask window's label row and notice draw.
+pub(crate) struct AskChromeView {
+    /// The shown conversation's title; empty while none shows.
+    pub(crate) label: String,
+    pub(crate) status_message: String,
+    pub(crate) has_conversation: bool,
 }
 
 impl WindowView {
-    pub(crate) fn new(shell: &WindowShell) -> Self {
+    pub(crate) fn new(shell: &WindowShell, chrome: ChromeSource<'_>) -> Self {
         let status = shell.status();
         let tabs = shell.tab_row();
         let surfaces: Vec<_> = shell
@@ -111,18 +166,62 @@ impl WindowView {
             profile_id: status.profile_id,
             profile_name: status.profile_name().map(str::to_owned),
             palette: shell.palette_view(),
+            task_picker: shell.task_picker_view(),
             drop_card: shell.drop_card(),
             upload_status: shell.upload_status().cloned(),
             lost_server,
             host_monograms: host_monograms(shell),
             start_panel: shell.side_panel(SidePanelSide::Start),
             end_panel: shell.side_panel(SidePanelSide::End),
+            closing: shell.is_closing(),
+            chrome: ChromeView::new(shell, chrome),
         }
     }
 
     pub(crate) const fn server_lost(&self) -> bool {
         self.lost_server.is_some()
     }
+}
+
+impl ChromeView {
+    fn new(shell: &WindowShell, source: ChromeSource<'_>) -> Self {
+        match source {
+            ChromeSource::Tabs { usage_choices } => Self::Tabs(Box::new(TabsChromeView {
+                agents_needing_owner: shell.agents_needing_owner(),
+                agents_to_review: shell.agents_to_review(),
+                agents_panel: shell
+                    .shows_side_panel(SidePanel::Agents)
+                    .then(|| shell.agents_panel(current_agent_time(), usage_choices)),
+                tab_move_failure: shell.tab_move_failure().cloned(),
+                shown_session: shown_session(shell),
+                resume_prompt: shell.agent_resume_prompt(),
+            })),
+            ChromeSource::Quake(list) => Self::Quake(QuakeChromeView {
+                status_message: shell.status().message.clone(),
+                list: list.view(&QuakeContext::from_shell(shell)),
+            }),
+            ChromeSource::Ask => {
+                let tabs = shell.tabs();
+                Self::Ask(AskChromeView {
+                    label: tabs
+                        .shown_in_row()
+                        .and_then(|id| tabs.session(id))
+                        .map_or_else(String::new, |tab| tab.title().to_owned()),
+                    status_message: shell.status().message.clone(),
+                    has_conversation: !tabs.sessions().is_empty(),
+                })
+            }
+        }
+    }
+}
+
+/// The shown tab and the session it shows, while the tab has a terminal.
+fn shown_session(shell: &WindowShell) -> Option<(NativeTabId, HostSession)> {
+    let id = shell.tabs().shown_in_row()?;
+    shell
+        .terminal(id)
+        .and(shell.tabs().session(id))
+        .map(|tab| (id, tab.session().clone()))
 }
 
 fn host_monograms(shell: &WindowShell) -> HostMonograms {
@@ -144,37 +243,6 @@ fn connection_problem(status: &DesktopStatus) -> Option<String> {
     (!status.connected && !status.message.is_empty()).then(|| status.message.clone())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TabStep {
-    Previous,
-    Next,
-}
-
-/// The tab `step` reaches from `current`, wrapping around; from no tab, the first or last.
-pub(crate) fn adjacent_tab<T: Copy + PartialEq>(
-    tabs: &[T],
-    current: Option<T>,
-    step: TabStep,
-) -> Option<T> {
-    let last = tabs.len().checked_sub(1)?;
-    let index = match (
-        current.and_then(|current| tabs.iter().position(|tab| *tab == current)),
-        step,
-    ) {
-        (None, TabStep::Next) => 0,
-        (None, TabStep::Previous) => last,
-        (Some(index), TabStep::Next) => {
-            if index == last {
-                0
-            } else {
-                index + 1
-            }
-        }
-        (Some(index), TabStep::Previous) => index.checked_sub(1).unwrap_or(last),
-    };
-    tabs.get(index).copied()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,16 +260,5 @@ mod tests {
         );
         assert_eq!(connection_problem(&status(true, "Connected")), None);
         assert_eq!(connection_problem(&status(false, "")), None);
-    }
-
-    #[test]
-    fn stepping_wraps_around_and_starts_from_either_end() {
-        let tabs = [1, 2, 3];
-        assert_eq!(adjacent_tab(&tabs, Some(3), TabStep::Next), Some(1));
-        assert_eq!(adjacent_tab(&tabs, Some(1), TabStep::Previous), Some(3));
-        assert_eq!(adjacent_tab(&tabs, Some(2), TabStep::Next), Some(3));
-        assert_eq!(adjacent_tab(&tabs, None, TabStep::Next), Some(1));
-        assert_eq!(adjacent_tab(&tabs, None, TabStep::Previous), Some(3));
-        assert_eq!(adjacent_tab::<u8>(&[], None, TabStep::Next), None);
     }
 }

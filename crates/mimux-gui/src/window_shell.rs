@@ -16,6 +16,11 @@
 //!
 //! Files dropped on the shown terminal, or picked for it from the palette, go where its session
 //! decides, as [`uploads`] describes; the stored or original paths are pasted into that tab.
+//!
+//! Each feature over the tabs, such as the [`palette`], the [`task_picker`], [`uploads`], the
+//! [`tab_menu`], and the [`agents`] panel, keeps the shell methods that drive it beside its model
+//! in its own module; this one keeps the tabs, their terminals, selection, visibility, and
+//! teardown.
 
 pub mod agents;
 pub mod host_monogram;
@@ -26,28 +31,33 @@ pub mod row;
 pub mod settings_program;
 pub mod side_panel;
 pub mod status_card;
+pub mod tab_menu;
+pub mod tab_moves;
 pub mod tabs;
+pub mod task_picker;
 pub mod uploads;
 
 use std::{
     collections::{HashMap, HashSet},
     os::unix::process::ExitStatusExt as _,
-    path::PathBuf,
     process::ExitStatus,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use mimux_application::ghostty::ports::{
-    NativeTab, NativeTabCloseReason, NativeTabProject, NativeTabUpdate,
+use mimux_application::ghostty::{
+    move_desktop_tabs::MoveDesktopTabs,
+    open_desktop_session::OpenDesktopSession,
+    ports::{NativeSessionTab, NativeTab, NativeTabCloseReason, NativeTabProject, NativeTabUpdate},
 };
 use mimux_models::{
-    HostSession, ProfileId, ProjectAppearance, ProjectId, RemoteHost,
-    agents::{
-        AgentActivityRevision, AgentAnswer, AgentKey, AgentTaskId, AgentTime, AgentsSnapshot,
-        SessionMark,
-    },
-    apps::{AppId, AppLink, AppName, items::AppFeed},
+    HostSession, ProfileId, ProjectId, RemoteHost,
+    agents::{AgentThreadHistory, AgentsSnapshot, SessionMark},
+    apps::{AppId, AppName, items::AppFeed},
     claude_usage::ClaudeUsageSnapshot,
+    ghostty::config::keybind::CloseTabMode,
     terminal_activity::{TerminalSessionActivities, notices::TerminalActivityNotices},
     terminal_catalog::TerminalCatalog,
 };
@@ -56,34 +66,32 @@ use mimux_wire::terminal::{TerminalRejection, TerminalVisibility};
 use tokio::sync::{mpsc, oneshot};
 
 use self::{
-    agents::{AgentReply, AgentRequest, AgentsPanel, AgentsPanelView, app_items::AppItemKey},
+    agents::{AgentReply, AgentReplyEffect, AgentRequest, AgentsPanel},
     lost_server::LostServerView,
-    palette::{
-        AppearanceOffer, Palette, PaletteCommand, PaletteContext, PaletteEffect, PalettePage,
-        PaletteReply, PaletteRequest, PaletteView, SettingsOffer, TabContext,
-    },
+    palette::{Palette, PaletteOpening, PaletteReply, PaletteRequest},
     profile_selector::{ProfileSelectorRow, ProfileSummaries, profile_selector_rows},
     row::{HostBadge, TabLabel, TabRowEntry, TabRowKey},
     settings_program::SettingsProgram,
     side_panel::{SidePanel, SidePanelSide, SidePanelSlot},
     status_card::{EnterKey, EnterOutcome, EnterPress, StatusCardAction},
+    tab_moves::TabMoveFailure,
     tabs::{ClosedTab, NativeTabId, SETTINGS_TITLE, Selection, UpdateTabsError, WindowTabs},
-    uploads::{
-        DropCardView, DropPlan, DropTab, TerminalReadiness, UnpastedTab, UploadBatchId,
-        UploadReply, UploadRequest, UploadStatusView, Uploads,
-    },
+    task_picker::{TaskPicker, TaskPickerReply, TaskPickerRequest, TaskPickerState},
+    uploads::{UploadReply, UploadRequest, Uploads},
 };
 use crate::{
     server_link::ServerReach,
+    summon_context::SummonTab,
     tab_terminal::{
         AttachmentState, ClipboardRequest, InputSettings, ProgramTerminalOptions, TabTerminal,
         TabTerminalEnd, TabTerminalEvent, TabTerminalEvents, TabTerminalOptions, TerminalSettings,
-        TerminalStreamConnector, UserInput,
+        TerminalStreamConnector,
     },
 };
 
 /// Bells, clipboard requests, and finished terminals waiting for the window; a full queue drops
-/// bells and clipboard requests only.
+/// bells and clipboard requests only. Each tab has at most one bell waiting, so a flood of bells
+/// leaves room for the others.
 const NOTICE_CAPACITY: usize = 64;
 
 /// What the desktop asks of the window, mirroring its renderer port.
@@ -117,13 +125,15 @@ pub enum ShellCommand {
     Catalog(TerminalCatalog),
     /// The desktop finished a palette request.
     Palette(PaletteReply),
-    /// The scratch sessions running on this machine and configured hosts, which a window that
-    /// keeps its own sessions can attach.
-    ScratchSessions(Vec<HostSession>),
+    /// The sessions outside every project running on this machine and configured hosts, which a
+    /// window that keeps its own sessions can attach.
+    SessionsOutsideProjects(Vec<HostSession>),
     /// Answers [`ShellEvent::SummarizeProfiles`].
     ProfileSummaries(ProfileSummaries),
     /// Every agent the server knows, for the Agents panel and the tabs' marks.
     Agents(AgentsSnapshot),
+    /// The agent thread history, for the Agents panel's zones.
+    AgentThreads(AgentThreadHistory),
     /// Every Claude account's usage, for the Agents panel.
     Usage(ClaudeUsageSnapshot),
     /// Each configured app's items, in configuration order, for the Agents panel.
@@ -134,6 +144,21 @@ pub enum ShellCommand {
     Agent(AgentReply),
     /// The desktop read an upload destination, or an upload batch moved on.
     Upload(UploadReply),
+    /// The desktop could not save a tab move and put the tabs back; says why.
+    MoveFailed(String),
+    /// The desktop read tasks or finished a dispatch for the task picker.
+    TaskPicker(TaskPickerReply),
+    /// What the task picker remembered at a previous launch, which the desktop read as it
+    /// started.
+    RestoreTaskPicker(TaskPickerState),
+}
+
+/// The session tabs a window opens at launch, before it shows, in order, and the session it
+/// shows.
+#[derive(Clone, Debug)]
+pub struct LaunchTabs {
+    pub tabs: Vec<NativeSessionTab>,
+    pub shown: Option<HostSession>,
 }
 
 /// Whose sessions a window shows: the selected profile's saved tabs, or sessions the window keeps
@@ -141,18 +166,29 @@ pub enum ShellCommand {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WindowSessions {
     ProfileTabs,
-    /// The palette then treats every project alike, and closing it may leave no session tab.
+    /// The quake's sessions. The palette then treats every project alike, and closing it may leave
+    /// no session tab.
     Own,
+    /// The Ask window's conversations, which it keeps itself as the quake keeps its sessions.
+    Conversations,
 }
 
 impl WindowSessions {
-    /// The side panels the window offers: a window keeping its own sessions, the quake, has no
-    /// Agents sidebar.
+    /// The side panels the window offers: the quake and Ask windows have no Agents sidebar.
     #[must_use]
     pub const fn side_panels(self) -> &'static [SidePanel] {
         match self {
             Self::ProfileTabs => &[SidePanel::Agents, SidePanel::Appearance],
-            Self::Own => &[SidePanel::Appearance],
+            Self::Own | Self::Conversations => &[SidePanel::Appearance],
+        }
+    }
+
+    /// Whether the window keeps its sessions itself rather than showing a profile's tabs.
+    #[must_use]
+    pub const fn keeps_own_sessions(self) -> bool {
+        match self {
+            Self::ProfileTabs => false,
+            Self::Own | Self::Conversations => true,
         }
     }
 }
@@ -168,10 +204,37 @@ pub enum ShellEvent {
     /// The user asked for the session picker.
     NewTab,
     /// The user asked to open, or reopen, a session.
-    Open(HostSession),
-    /// The user asked for a new session outside every project on this machine, or on a host.
-    StartScratch(Option<RemoteHost>),
-    SelectProfile(String),
+    Open(OpenDesktopSession),
+    /// The user dropped tabs in a new order, which the window already shows; a
+    /// [`ShellCommand::MoveFailed`] answers when the move did not save.
+    MoveTabs(MoveDesktopTabs),
+    /// The user asked for a new session outside every project on this machine, or on a host,
+    /// whose tab goes right after `insert_after`'s, or else after its machine's last.
+    StartScratch {
+        host: Option<RemoteHost>,
+        insert_after: Option<HostSession>,
+    },
+    /// The user asked for the project's next free numbered session on this machine, or on a
+    /// host, which a window that keeps its own sessions starts; its tab goes right after
+    /// `insert_after`'s, or else after its machine's last.
+    StartProjectShell {
+        project: ProjectId,
+        host: Option<RemoteHost>,
+        insert_after: Option<HostSession>,
+    },
+    /// The user asked for the project's own session on this machine, or on a host, which a
+    /// window that keeps its own sessions attaches or starts there in a new tab after its
+    /// machine's last.
+    OpenProjectSession {
+        project: ProjectId,
+        host: Option<RemoteHost>,
+    },
+    /// The user asked to end a session from its tab's menu or the quake's session list; the
+    /// session window's palette kills through [`ShellEvent::Palette`].
+    Kill(HostSession),
+    /// The window's own session list opened, so its sessions should be current.
+    RefreshSessions,
+    SelectProfile(RequestedProfile),
     /// The profile selector opened; a [`ShellCommand::ProfileSummaries`] answers, unless the
     /// window keeps its own sessions.
     SummarizeProfiles,
@@ -181,10 +244,26 @@ pub enum ShellEvent {
     Agent(AgentRequest),
     /// Files dropped or picked need the desktop; [`ShellCommand::Upload`]s answer.
     Upload(UploadRequest),
+    /// The task picker asks the desktop; a [`ShellCommand::TaskPicker`] answers each fetch and
+    /// dispatch.
+    TaskPicker(TaskPickerRequest),
     /// The session the window shows, which the server counts as viewed.
     Viewed(Option<HostSession>),
+    /// The user summoned the Ask window from the window in focus, which showed this tab, or from
+    /// elsewhere; the Ask task shows the conversation it calls for.
+    Summon(Option<SummonTab>),
     /// The window is closing; the desktop stops without changing saved tabs.
     WindowClosing,
+}
+
+/// The profile the user asked to switch to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RequestedProfile {
+    /// A profile the window listed.
+    Id(ProfileId),
+    /// A profile's name or id as the user typed it, such as through the select-profile action;
+    /// the desktop looks it up.
+    NameOrId(String),
 }
 
 /// The desktop's connection and profile, for the window's header.
@@ -216,7 +295,7 @@ impl DesktopStatus {
 /// Something a tab terminal's workers report to the window.
 #[derive(Debug)]
 pub enum TerminalNotice {
-    Bell(NativeTabId),
+    Bell(NativeTabId, PendingBell),
     Clipboard(NativeTabId, ClipboardRequest),
     /// Both workers stopped.
     Finished(NativeTabId, TabTerminalEnd),
@@ -227,6 +306,34 @@ pub struct TerminalNotices(mpsc::Receiver<TerminalNotice>);
 impl TerminalNotices {
     pub async fn next(&mut self) -> Option<TerminalNotice> {
         self.0.recv().await
+    }
+
+    /// Waits for a notice, then moves it and those already waiting into `batch`, up to `limit` in
+    /// all; returns how many it moved, which is 0 only once the shell and every terminal are gone.
+    pub async fn next_batch(&mut self, batch: &mut Vec<TerminalNotice>, limit: usize) -> usize {
+        self.0.recv_many(batch, limit).await
+    }
+}
+
+/// A tab's bell on its way to the window, which lets the tab ring again once the window handled
+/// or dropped it. A bell only marks its tab, so the ones that ring meanwhile add nothing.
+#[derive(Debug)]
+pub struct PendingBell(Arc<AtomicBool>);
+
+impl Drop for PendingBell {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Lets one bell of a tab wait for the window at a time.
+#[derive(Debug, Default)]
+struct BellGate(Arc<AtomicBool>);
+
+impl BellGate {
+    /// The bell to send, or none while the previous one still waits.
+    fn ring(&self) -> Option<PendingBell> {
+        (!self.0.swap(true, Ordering::AcqRel)).then(|| PendingBell(Arc::clone(&self.0)))
     }
 }
 
@@ -281,6 +388,10 @@ pub enum WindowEffect {
     PickFiles(NativeTabId),
     /// Paths reached the shown terminal, which takes the keyboard back.
     FocusTerminal,
+    /// A thread resumed in this session outside every project, which the quake window shows, as
+    /// it keeps such sessions; the toolkit asks it and reports a failure with
+    /// [`WindowShell::quake_open_failed`].
+    OpenInQuake(HostSession),
 }
 
 /// Starts tab terminals; the composition root supplies the runtime and server.
@@ -291,6 +402,11 @@ pub struct TerminalLauncher {
     pub defaults: TerminalDefaults,
     /// What the Settings tab runs; a window without one, such as the quake, has none.
     pub settings: Option<SettingsProgram>,
+}
+
+enum StartupTarget {
+    Session(HostSession),
+    Settings,
 }
 
 pub struct WindowShell {
@@ -310,18 +426,23 @@ pub struct WindowShell {
     catalog: Option<TerminalCatalog>,
     profile_summaries: ProfileSummaries,
     server_reach: ServerReach,
-    scratch_sessions: Vec<HostSession>,
-    /// A session asked for before the desktop connected, which shows once it has.
-    session_awaiting_connection: Option<HostSession>,
+    sessions_outside_projects: Vec<HostSession>,
+    /// The destination requested before the desktop finishes restoring its tabs.
+    target_awaiting_connection: Option<StartupTarget>,
     agents: AgentsPanel,
     side_panel: SidePanelSlot,
     uploads: Uploads,
     palette: Palette,
     /// Whether the palette showed at the last selection change.
     palette_shown: bool,
-    /// The page a requested palette opens on once the desktop selects the picker.
-    palette_page_requested: Option<PalettePage>,
+    /// What a requested palette opens on once the desktop selects the picker.
+    palette_requested: Option<PaletteOpening>,
+    /// Boxed, since futures hold the shell across awaits and Clippy bounds their size.
+    task_picker: Box<TaskPicker>,
     enter_key: EnterKey,
+    /// Why the last tab move did not save, until it faded or the next move.
+    tab_move_failure: Option<TabMoveFailure>,
+    tab_move_failures: u64,
     effects: Vec<WindowEffect>,
     events: mpsc::UnboundedSender<ShellEvent>,
     notices: mpsc::Sender<TerminalNotice>,
@@ -354,16 +475,19 @@ impl WindowShell {
                 catalog: None,
                 profile_summaries: ProfileSummaries::default(),
                 server_reach: ServerReach::Reached,
-                scratch_sessions: Vec::new(),
-                session_awaiting_connection: None,
+                sessions_outside_projects: Vec::new(),
+                target_awaiting_connection: None,
                 agents: AgentsPanel::default(),
                 side_panel: SidePanelSlot::new(sessions.side_panels()),
                 uploads: Uploads::default(),
                 palette: Palette::default(),
                 // The startup picker shows the palette.
                 palette_shown: true,
-                palette_page_requested: None,
+                palette_requested: None,
+                task_picker: Box::default(),
                 enter_key: EnterKey::default(),
+                tab_move_failure: None,
+                tab_move_failures: 0,
                 effects: Vec::new(),
                 events,
                 notices,
@@ -384,9 +508,9 @@ impl WindowShell {
                 self.status = status;
                 // The desktop restored its tabs before it reported the connection.
                 if self.status.connected
-                    && let Some(session) = self.session_awaiting_connection.take()
+                    && let Some(target) = self.target_awaiting_connection.take()
                 {
-                    self.open_agent_session(session);
+                    self.open_startup_target(target);
                 }
             }
             ShellCommand::Catalog(catalog) => self.catalog = Some(catalog),
@@ -394,20 +518,37 @@ impl WindowShell {
                 let effect = self.palette.reply(reply);
                 self.apply_palette_effect(effect);
             }
-            ShellCommand::ScratchSessions(sessions) => self.scratch_sessions = sessions,
+            ShellCommand::SessionsOutsideProjects(sessions) => {
+                self.sessions_outside_projects = sessions;
+            }
             ShellCommand::ProfileSummaries(summaries) => self.profile_summaries = summaries,
             ShellCommand::Agents(snapshot) => self.agents.observe(snapshot),
+            ShellCommand::AgentThreads(history) => self.agents.observe_threads(history),
             ShellCommand::Usage(snapshot) => self.agents.observe_usage(snapshot),
             ShellCommand::AppItems(feeds) => self.agents.observe_app_items(feeds),
             ShellCommand::AppNames(names) => self.agents.observe_app_names(names),
             ShellCommand::Agent(reply) => {
-                let open_failed = self.agents.reply(reply, agents::current_agent_time());
-                // Only the panel's notice says why.
-                if open_failed {
-                    self.open_side_panel(SidePanel::Agents);
+                match self.agents.reply(reply, agents::current_agent_time()) {
+                    AgentReplyEffect::Nothing => {}
+                    // Only the panel's notice says why.
+                    AgentReplyEffect::OpenFailed => {
+                        self.open_side_panel(SidePanel::Agents);
+                    }
+                    AgentReplyEffect::OpenResumed { session, kind } => {
+                        self.open_resumed_session(session, kind);
+                    }
                 }
             }
             ShellCommand::Upload(reply) => self.upload_reply(reply),
+            ShellCommand::MoveFailed(message) => {
+                self.tab_move_failures += 1;
+                self.tab_move_failure = Some(TabMoveFailure {
+                    id: self.tab_move_failures,
+                    message,
+                });
+            }
+            ShellCommand::TaskPicker(reply) => self.task_picker_reply(reply),
+            ShellCommand::RestoreTaskPicker(state) => self.restore_task_picker(state),
         }
     }
 
@@ -464,6 +605,27 @@ impl WindowShell {
         }
     }
 
+    /// Tells the desktop `event` unless the window is closing. An event the desktop no longer
+    /// takes goes unanswered: the desktop stops only by ending, and its end closes the window.
+    fn send(&self, event: ShellEvent) {
+        if !self.closing {
+            let _ = self.events.send(event);
+        }
+    }
+
+    /// Runs `act` on the part of the shell `part` names, which steps out of the shell meanwhile so
+    /// `act` can also read the rest, such as to describe what the window shows behind it.
+    fn with_lifted<P: Default, T>(
+        &mut self,
+        part: fn(&mut Self) -> &mut P,
+        act: impl FnOnce(&mut P, &Self) -> T,
+    ) -> T {
+        let mut lifted = std::mem::take(part(self));
+        let result = act(&mut lifted, self);
+        *part(self) = lifted;
+        result
+    }
+
     const fn guard(&self) -> Result<(), RenderError> {
         if self.closing {
             return Err(RenderError::Closing);
@@ -472,17 +634,59 @@ impl WindowShell {
     }
 
     fn update_tabs(&mut self, update: &NativeTabUpdate) -> Result<(), RenderError> {
+        for id in self.apply_tab_update(update)? {
+            self.start_terminal(id);
+        }
+        self.after_selection();
+        Ok(())
+    }
+
+    /// Applies `update` to the tabs, retiring the closed tabs' terminals; returns the created
+    /// tabs, whose terminals have not started.
+    fn apply_tab_update(
+        &mut self,
+        update: &NativeTabUpdate,
+    ) -> Result<Vec<NativeTabId>, RenderError> {
         self.guard()?;
         let plan = self.tabs.plan_update(update, self.retiring.len())?;
         let applied = self.tabs.apply(plan);
         for tab in applied.closed {
             self.retire(tab.id());
         }
-        for id in applied.created {
+        Ok(applied.created)
+    }
+
+    /// Opens a launch's tabs before the window shows, selecting the session it shows and starting
+    /// that session's terminal before the others', so their streams attach while the window
+    /// builds; the controller then finds them open.
+    pub fn open_launch_tabs(&mut self, launch: LaunchTabs) {
+        let update = NativeTabUpdate {
+            close: Vec::new(),
+            order: launch.tabs.iter().map(|tab| tab.key.clone()).collect(),
+            create: launch.tabs,
+        };
+        let created = match self.apply_tab_update(&update) {
+            Ok(created) => created,
+            Err(error) => {
+                tracing::warn!(%error, "the launch's tabs did not open");
+                return;
+            }
+        };
+        let shown = launch.shown.and_then(|shown| {
+            created.iter().copied().find(|id| {
+                self.tabs
+                    .session(*id)
+                    .is_some_and(|tab| *tab.session() == shown)
+            })
+        });
+        if let Some(id) = shown {
+            self.select(id);
+        }
+        let others = created.into_iter().filter(|id| Some(*id) != shown);
+        for id in shown.into_iter().chain(others) {
             self.start_terminal(id);
         }
         self.after_selection();
-        Ok(())
     }
 
     fn start_terminal(&mut self, id: NativeTabId) {
@@ -495,11 +699,30 @@ impl WindowShell {
             defaults: self.launcher.defaults.clone(),
             visibility: self.visibility(id),
         };
-        let runtime = match TabTerminal::start(
+        let started = TabTerminal::start(
             &self.launcher.runtime,
             self.launcher.connector.clone(),
             options,
-        ) {
+        )
+        .map_err(|error| {
+            tracing::warn!(%error, session = %tab.session(), "the tab terminal did not start");
+            self.send(ShellEvent::Closed {
+                key: tab.key().to_owned(),
+                reason: NativeTabCloseReason::Detached,
+            });
+            TabStop::TerminalFailed(error.to_string())
+        });
+        self.adopt_terminal(id, started);
+    }
+
+    /// Keeps tab `id`'s terminal, which takes the window's settings and forwards its notices; a
+    /// terminal that did not start leaves the tab stopped with the reason.
+    fn adopt_terminal(
+        &mut self,
+        id: NativeTabId,
+        started: Result<(TabTerminal, TabTerminalEvents), TabStop>,
+    ) {
+        let runtime = match started {
             Ok((terminal, events)) => {
                 terminal.set_settings(self.terminal_settings());
                 self.launcher.runtime.spawn(forward_notices(
@@ -513,17 +736,10 @@ impl WindowShell {
                     stop: None,
                 }
             }
-            Err(error) => {
-                tracing::warn!(%error, session = %tab.session(), "the tab terminal did not start");
-                let _ = self.events.send(ShellEvent::Closed {
-                    key: tab.key().to_owned(),
-                    reason: NativeTabCloseReason::Detached,
-                });
-                TabRuntime {
-                    terminal: None,
-                    stop: Some(TabStop::TerminalFailed(error.to_string())),
-                }
-            }
+            Err(stop) => TabRuntime {
+                terminal: None,
+                stop: Some(stop),
+            },
         };
         self.terminals.insert(id, runtime);
     }
@@ -552,6 +768,7 @@ impl WindowShell {
 
     /// Closes the tab's terminal and keeps its surface listed until both workers stop.
     fn retire(&mut self, id: NativeTabId) {
+        self.uploads.tab_closed(id);
         self.bells.remove(&id);
         if let Some(runtime) = self.terminals.remove(&id)
             && let Some(terminal) = runtime.terminal
@@ -581,7 +798,7 @@ impl WindowShell {
             return;
         }
         if let Some(ClosedTab::Session(tab)) = self.close(id) {
-            let _ = self.events.send(ShellEvent::Closed {
+            self.send(ShellEvent::Closed {
                 key: tab.key().to_owned(),
                 reason: NativeTabCloseReason::User,
             });
@@ -615,6 +832,66 @@ impl WindowShell {
         if changed {
             self.after_selection();
         }
+    }
+
+    /// Ghostty's `previous_tab` and `next_tab`, which wrap around the tab row; returns whether the
+    /// selected tab changed, so with one tab the key reaches the program.
+    pub fn step_tab(&mut self, step: TabStep) -> bool {
+        let current = self.tabs.selected_in_row();
+        match adjacent_tab(&self.tabs.row(), current, step) {
+            Some(id) if Some(id) != current => {
+                self.select(id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Ghostty's `goto_tab`: a one-based position, where positions past the last select the last;
+    /// returns whether the selected tab changed.
+    pub fn goto_tab(&mut self, position: usize) -> bool {
+        match tab_at(&self.tabs.row(), position) {
+            Some(id) if self.tabs.selected_in_row() != Some(id) => {
+                self.select(id);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Ghostty's `close_tab` over the tab row, where the Settings tab follows the session tabs;
+    /// closing this tab while the palette shows dismisses the palette. Returns whether a tab
+    /// closed or the palette went away.
+    pub fn close_tabs(&mut self, mode: CloseTabMode) -> bool {
+        let row = self.tabs.row();
+        let closing: Vec<_> = match (mode, self.tabs.selection()) {
+            (CloseTabMode::This, Selection::Session(tab)) => vec![tab.id()],
+            (CloseTabMode::This, Selection::Settings(id)) => vec![id],
+            (CloseTabMode::This, Selection::Picker(_)) => {
+                self.dismiss_picker();
+                return !self.palette_shown();
+            }
+            (CloseTabMode::This, Selection::Nothing) => return false,
+            (CloseTabMode::Other, _) => {
+                let Some(current) = self.tabs.shown_in_row() else {
+                    return false;
+                };
+                row.into_iter().filter(|id| *id != current).collect()
+            }
+            (CloseTabMode::Right, _) => {
+                let Some(current) = self.tabs.shown_in_row() else {
+                    return false;
+                };
+                row.into_iter()
+                    .skip_while(|id| *id != current)
+                    .skip(1)
+                    .collect()
+            }
+        };
+        for id in &closing {
+            self.close_by_user(*id);
+        }
+        !closing.is_empty()
     }
 
     /// Selects the Settings tab, first opening it after the session tabs, which starts the
@@ -657,30 +934,12 @@ impl WindowShell {
                 };
                 TabTerminal::start_program(&self.launcher.runtime, &command, options)
                     .map_err(|error| format!("`{command}` did not start: {error}"))
-            });
-        let runtime = match started {
-            Ok((terminal, events)) => {
-                terminal.set_settings(self.terminal_settings());
-                self.launcher.runtime.spawn(forward_notices(
-                    id,
-                    terminal.finished(),
-                    events,
-                    self.notices.clone(),
-                ));
-                TabRuntime {
-                    terminal: Some(terminal),
-                    stop: None,
-                }
-            }
-            Err(reason) => {
+            })
+            .map_err(|reason| {
                 tracing::warn!(%reason, "the settings picker did not start");
-                TabRuntime {
-                    terminal: None,
-                    stop: Some(TabStop::SettingsFailed(reason)),
-                }
-            }
-        };
-        self.terminals.insert(id, runtime);
+                TabStop::SettingsFailed(reason)
+            });
+        self.adopt_terminal(id, started);
     }
 
     /// The picker quitting closes its tab; a failure keeps the tab, stopped with the reason.
@@ -704,113 +963,10 @@ impl WindowShell {
         }
     }
 
-    /// Asks the desktop for the picker, which shows the palette on its Sessions page.
-    pub fn request_picker(&mut self) {
-        self.request_palette(PalettePage::Sessions);
-    }
-
-    /// Shows the palette on `page`, asking the desktop for the picker when it is not shown.
-    pub fn request_palette(&mut self, page: PalettePage) {
-        if self.closing {
-            return;
-        }
-        if self.palette_shown {
-            let effect = self.palette.show_page(page);
-            self.apply_palette_effect(effect);
-        } else {
-            self.palette_page_requested = Some(page);
-            let _ = self.events.send(ShellEvent::NewTab);
-        }
-    }
-
-    #[must_use]
-    pub const fn palette_shown(&self) -> bool {
-        self.palette_shown && !self.closing
-    }
-
-    /// What the palette shows; `None` while it is hidden.
-    #[must_use]
-    pub fn palette_view(&self) -> Option<PaletteView> {
-        self.palette_shown()
-            .then(|| self.palette.view(&self.palette_context()))
-    }
-
-    pub fn palette_command(&mut self, command: PaletteCommand) {
-        if !self.palette_shown() {
-            return;
-        }
-        // The context borrows the shell, so the palette steps out of it meanwhile.
-        let mut palette = std::mem::take(&mut self.palette);
-        let effect = palette.command(command, &self.palette_context());
-        self.palette = palette;
-        self.apply_palette_effect(effect);
-    }
-
     /// Whether closing the picker leaves the window something to show: a session tab, or, in a
     /// window keeping its own sessions, its session list.
     fn picker_closable(&self) -> bool {
-        self.sessions == WindowSessions::Own || self.tabs.picker_closable()
-    }
-
-    fn palette_context(&self) -> PaletteContext<'_> {
-        let settings = match (&self.launcher.settings, self.tabs.settings()) {
-            (None, _) => SettingsOffer::Unavailable,
-            (Some(_), None) => SettingsOffer::Closed,
-            (Some(_), Some(_)) => SettingsOffer::Open,
-        };
-        let appearance = if self.side_panel.is_shown(SidePanel::Appearance) {
-            AppearanceOffer::Open
-        } else {
-            AppearanceOffer::Closed
-        };
-        PaletteContext {
-            remote_agents: self.agents.remote_agents(),
-            catalog: self.catalog.as_ref(),
-            profile_id: self.status.profile_id,
-            profile_bound: self.sessions == WindowSessions::ProfileTabs,
-            tabs: self
-                .tabs
-                .sessions()
-                .iter()
-                .map(|tab| TabContext {
-                    id: tab.id(),
-                    session: tab.session(),
-                    stopped: self.stop(tab.id()).is_some(),
-                    program: TabLabel::new(tab.session(), tab.title()).program,
-                })
-                .collect(),
-            hideable: self.picker_closable() || self.tabs.settings().is_some(),
-            settings,
-            appearance,
-            upload: uploads::upload_offer(
-                &self.drop_plan(self.tabs.shown_in_row(), None),
-                self.catalog.as_ref(),
-            ),
-        }
-    }
-
-    fn apply_palette_effect(&mut self, effect: Option<PaletteEffect>) {
-        match effect {
-            None => {}
-            Some(PaletteEffect::SelectTab(id)) => self.select(id),
-            Some(PaletteEffect::CloseTab(id)) => self.close_by_user(id),
-            Some(PaletteEffect::SelectProfile(profile)) => self.select_profile(profile.to_string()),
-            Some(PaletteEffect::Request(request)) => {
-                let _ = self.events.send(ShellEvent::Palette(request));
-            }
-            Some(PaletteEffect::Refresh) => {
-                let _ = self.events.send(ShellEvent::NewTab);
-            }
-            Some(PaletteEffect::Hide) => self.dismiss_picker(),
-            Some(PaletteEffect::OpenSettings) => {
-                self.open_settings();
-            }
-            Some(PaletteEffect::ToggleAppearance) => {
-                self.toggle_side_panel(SidePanel::Appearance);
-                self.dismiss_picker();
-            }
-            Some(PaletteEffect::PickUploads) => self.pick_uploads(),
-        }
+        self.sessions.keeps_own_sessions() || self.tabs.picker_closable()
     }
 
     /// The panel `side` shows.
@@ -841,188 +997,6 @@ impl WindowShell {
         self.side_panel.close(panel);
     }
 
-    /// The session tab `id` names as files land on it, when the window shows one there.
-    fn drop_tab(&self, id: Option<NativeTabId>) -> Option<DropTab<'_>> {
-        let tab = self.tabs.session(id?)?;
-        Some(DropTab {
-            id: tab.id(),
-            session: tab.session(),
-            project: tab.project(),
-            terminal: self.terminal_readiness(tab.id())?,
-        })
-    }
-
-    /// Whether session tab `id`'s terminal can take a paste now; `None` once the tab closed.
-    fn terminal_readiness(&self, id: NativeTabId) -> Option<TerminalReadiness> {
-        self.tabs.session(id)?;
-        let terminal = self.terminal(id).filter(|_| self.stop(id).is_none());
-        Some(
-            match terminal.map(|terminal| terminal.attachment().borrow().clone()) {
-                Some(AttachmentState::Attached) => TerminalReadiness::Attached,
-                Some(
-                    AttachmentState::Connecting
-                    | AttachmentState::Disconnected { .. }
-                    | AttachmentState::Paused,
-                ) => TerminalReadiness::Reconnecting,
-                Some(AttachmentState::Ended(_)) | None => TerminalReadiness::Stopped,
-            },
-        )
-    }
-
-    fn drop_plan(&self, tab: Option<NativeTabId>, files: Option<usize>) -> DropPlan {
-        uploads::drop_plan(self.drop_tab(tab), files, self.uploads.running())
-    }
-
-    /// The plan for files hovering over, or dropped on, the shown terminal.
-    fn shown_drop_plan(&self, files: Option<usize>) -> DropPlan {
-        self.drop_plan(self.tabs.shown_in_row(), files)
-    }
-
-    /// Files started hovering over the shown terminal; asks the desktop where its project's
-    /// uploads land, for the drop card. Returns whether the terminal takes them.
-    pub fn begin_drag(&mut self) -> bool {
-        if self.closing {
-            return false;
-        }
-        let plan = self.shown_drop_plan(None);
-        if let Some(request) = self.uploads.begin_drag(&plan) {
-            let _ = self.events.send(ShellEvent::Upload(request));
-        }
-        !matches!(plan, DropPlan::Refuse(_))
-    }
-
-    /// The toolkit read how many files hover; returns whether the shown terminal takes them.
-    pub fn count_dragged_files(&mut self, files: usize) -> bool {
-        self.uploads.count_dragged(files);
-        self.drag_accepted()
-    }
-
-    /// Whether the shown terminal takes the files hovering over it.
-    #[must_use]
-    pub fn drag_accepted(&self) -> bool {
-        !self.closing
-            && self.uploads.dragging()
-            && !matches!(
-                self.shown_drop_plan(self.uploads.dragged_files()),
-                DropPlan::Refuse(_)
-            )
-    }
-
-    /// The files left the terminal without dropping.
-    pub fn end_drag(&mut self) {
-        self.uploads.end_drag();
-    }
-
-    /// What the card over the terminal says while files hover over it; `None` otherwise.
-    #[must_use]
-    pub fn drop_card(&self) -> Option<DropCardView> {
-        if self.closing {
-            return None;
-        }
-        let plan = self.shown_drop_plan(self.uploads.dragged_files());
-        self.uploads.card(&plan, self.catalog.as_ref())
-    }
-
-    /// Files dropped on the shown terminal: they upload into its project, or their own paths are
-    /// pasted into it. Returns whether the terminal took them.
-    pub fn drop_files(&mut self, files: Vec<PathBuf>) -> bool {
-        self.uploads.end_drag();
-        let plan = self.shown_drop_plan(Some(files.len()));
-        self.take_files(plan, files)
-    }
-
-    /// Files the user picked for `tab`, the tab shown when they asked; the status says why the
-    /// tab no longer takes them. Picking nothing does nothing.
-    pub fn upload_picked(&mut self, tab: NativeTabId, files: Vec<PathBuf>) {
-        if self.closing || files.is_empty() {
-            return;
-        }
-        match self.drop_plan(Some(tab), Some(files.len())) {
-            DropPlan::Refuse(refusal) => self.uploads.refuse(&refusal),
-            plan => {
-                self.take_files(plan, files);
-            }
-        }
-    }
-
-    fn take_files(&mut self, plan: DropPlan, files: Vec<PathBuf>) -> bool {
-        if self.closing || files.is_empty() {
-            return false;
-        }
-        match plan {
-            DropPlan::Upload(target) => {
-                let request = self.uploads.start(target, files, self.catalog.as_ref());
-                let _ = self.events.send(ShellEvent::Upload(request));
-                true
-            }
-            DropPlan::PasteOriginal { tab, .. } => {
-                let paths: Vec<String> = files
-                    .iter()
-                    .map(|file| file.to_string_lossy().into_owned())
-                    .collect();
-                self.paste(tab, uploads::pasted_paths(paths.iter().map(String::as_str)))
-                    .is_ok()
-            }
-            DropPlan::Refuse(_) => false,
-        }
-    }
-
-    /// Hides the palette and asks the toolkit which files to upload for the tab behind it.
-    fn pick_uploads(&mut self) {
-        let Some(tab) = self.tabs.shown_in_row() else {
-            return;
-        };
-        self.dismiss_picker();
-        self.effects.push(WindowEffect::PickFiles(tab));
-    }
-
-    /// Pastes `text` into `tab`'s terminal, as any paste, and gives the keyboard back to it
-    /// when it shows; only an attached terminal takes it, since a reconnecting one drops input.
-    fn paste(&mut self, tab: NativeTabId, text: String) -> Result<(), UnpastedTab> {
-        if let Some(unpasted) = uploads::paste_blocker(self.terminal_readiness(tab)) {
-            return Err(unpasted);
-        }
-        let paste = UserInput::Paste {
-            text,
-            confirmed: false,
-        };
-        self.terminal(tab)
-            .ok_or(UnpastedTab::Stopped)?
-            .input()
-            .send(paste)
-            .map_err(|_| UnpastedTab::Stopped)?;
-        if self.tabs.shown_in_row() == Some(tab) {
-            self.effects.push(WindowEffect::FocusTerminal);
-        }
-        Ok(())
-    }
-
-    /// Follows the desktop's upload reports, pasting a finished batch's stored paths into the tab
-    /// its files landed on.
-    fn upload_reply(&mut self, reply: UploadReply) {
-        let Some(batch) = self.uploads.reply(reply) else {
-            return;
-        };
-        let stored: Vec<&str> = batch.stored().collect();
-        let pasted = if stored.is_empty() {
-            Ok(())
-        } else {
-            self.paste(batch.target.tab, uploads::pasted_paths(stored))
-        };
-        self.uploads.report(&batch, pasted);
-    }
-
-    /// The running batch's progress, or the last batch's result, for the tab row's end.
-    #[must_use]
-    pub const fn upload_status(&self) -> Option<&UploadStatusView> {
-        self.uploads.status()
-    }
-
-    /// Lets a finished batch's status go once it faded.
-    pub fn clear_upload_status(&mut self, id: UploadBatchId) {
-        self.uploads.clear_status(id);
-    }
-
     /// Asks the desktop to open a stopped tab's session again; a stopped Settings tab runs its
     /// picker again in a new tab in its place.
     pub fn reopen(&mut self, id: NativeTabId) {
@@ -1037,7 +1011,9 @@ impl WindowShell {
             return;
         }
         if let Some(tab) = self.tabs.session(id) {
-            let _ = self.events.send(ShellEvent::Open(tab.session().clone()));
+            self.send(ShellEvent::Open(OpenDesktopSession::new(
+                tab.session().clone(),
+            )));
         }
     }
 
@@ -1053,191 +1029,163 @@ impl WindowShell {
     }
 
     /// The shown tab and the action its status card offers; none while the card offers nothing,
-    /// or the palette or the lost-server panel covers it.
+    /// or a picker or the lost-server panel covers it.
     fn shown_status_card_action(&self) -> Option<(NativeTabId, StatusCardAction)> {
         if self.closing
             || self.palette_shown()
+            || self.task_picker_shown()
             || matches!(self.server_reach, ServerReach::Lost { .. })
         {
             return None;
         }
         let id = self.tabs.shown_in_row()?;
+        self.status_card_action(id).map(|action| (id, action))
+    }
+
+    /// What the status card of tab `id` offers, whether or not it shows.
+    fn status_card_action(&self, id: NativeTabId) -> Option<StatusCardAction> {
         let runtime = self.terminals.get(&id)?;
         let attachment = runtime
             .terminal
             .as_ref()
             .map(|terminal| terminal.attachment().borrow().clone());
         StatusCardAction::for_tab(runtime.stop.as_ref(), attachment.as_ref())
-            .map(|action| (id, action))
+    }
+
+    /// Reattaches tab `id`'s disconnected terminal without waiting for its backoff.
+    pub fn retry(&self, id: NativeTabId) {
+        if let Some(terminal) = self.terminal(id) {
+            terminal.retry_now();
+        }
     }
 
     /// Asks the desktop to open `session`, attaching it or starting it in its project.
     pub fn open_session(&self, session: HostSession) {
-        if !self.closing {
-            let _ = self.events.send(ShellEvent::Open(session));
-        }
+        self.open(OpenDesktopSession::new(session));
     }
 
-    /// Asks the desktop for a new session outside every project on this machine, or on `host`.
-    pub fn start_scratch(&self, host: Option<RemoteHost>) {
-        if !self.closing {
-            let _ = self.events.send(ShellEvent::StartScratch(host));
-        }
+    fn open(&self, open: OpenDesktopSession) {
+        self.send(ShellEvent::Open(open));
     }
 
-    /// What the Agents sidebar draws at `now`.
+    /// Shows the row's tabs in the order `drop` leaves them and asks the desktop to save it,
+    /// forgetting why an earlier move failed. A window that keeps its own sessions moves none.
+    pub fn move_tabs(&mut self, drop: MoveDesktopTabs) {
+        if self.closing || self.sessions != WindowSessions::ProfileTabs {
+            return;
+        }
+        let tabs: Vec<(HostSession, Option<ProjectId>)> = self
+            .tabs
+            .sessions()
+            .iter()
+            .map(|tab| {
+                (
+                    tab.session().clone(),
+                    self.current_project(tab).map(|project| project.id),
+                )
+            })
+            .collect();
+        if let Some(order) = tab_moves::moved_order(&tabs, &drop) {
+            self.tabs.arrange_sessions(&order);
+        }
+        self.tab_move_failure = None;
+        self.send(ShellEvent::MoveTabs(drop));
+    }
+
+    /// Why the last tab move did not save, for the tab row's end.
     #[must_use]
-    pub fn agents_panel(
-        &self,
-        now: AgentTime,
-        usage_choices: &mimux_wire::usage_display::UsageDisplayChoices,
-    ) -> AgentsPanelView {
-        let mut view = self.agents.view(now, usage_choices);
-        for row in view.rows_mut() {
-            row.project = self.session_appearance(&row.session);
-        }
-        for item in view.items_mut() {
-            if let Some(project) = &item.project {
-                item.appearance = self.project_appearance(project);
-            }
-        }
-        view
+    pub const fn tab_move_failure(&self) -> Option<&TabMoveFailure> {
+        self.tab_move_failure.as_ref()
     }
 
-    /// The appearance of `project` as the latest catalog says; the default one when it lists
-    /// none of its sessions.
-    fn project_appearance(&self, project: &ProjectId) -> ProjectAppearance {
-        self.catalog
+    /// Lets a tab move's failure go once it faded.
+    pub fn clear_tab_move_failure(&mut self, id: u64) {
+        if self
+            .tab_move_failure
             .as_ref()
-            .and_then(|catalog| {
-                catalog
-                    .sessions
-                    .iter()
-                    .find(|entry| entry.project == *project)
-            })
-            .map(|entry| entry.appearance.clone())
-            .unwrap_or_default()
+            .is_some_and(|failure| failure.id == id)
+        {
+            self.tab_move_failure = None;
+        }
     }
 
-    /// The appearance of the project that owns `session`, as its tab or else the latest catalog
-    /// says; the default one when no project does.
-    fn session_appearance(&self, session: &HostSession) -> ProjectAppearance {
-        let from_tab = self
-            .tabs
-            .sessions()
-            .iter()
-            .find(|tab| tab.session() == session)
-            .and_then(|tab| self.current_project(tab))
-            .map(|project| project.appearance);
-        from_tab
-            .or_else(|| {
-                let catalog = self.catalog.as_ref()?;
-                let entry = catalog
-                    .sessions
-                    .iter()
-                    .find(|entry| entry.session == *session)?;
-                Some(entry.appearance.clone())
-            })
-            .unwrap_or_default()
+    /// Asks the desktop for a new session outside every project on this machine, or on `host`,
+    /// right after `insert_after`'s tab, or else after its machine's last.
+    pub fn start_scratch(&self, host: Option<RemoteHost>, insert_after: Option<HostSession>) {
+        self.send(ShellEvent::StartScratch { host, insert_after });
     }
 
-    /// How many agents wait on the owner or failed.
-    #[must_use]
-    pub fn agents_needing_owner(&self) -> usize {
-        self.agents.needs_owner()
-    }
-
-    /// Answers an agent as the panel showed it at `revision`, unless an answer to it is in flight.
-    pub fn answer_agent(
-        &mut self,
-        key: &AgentKey,
-        revision: AgentActivityRevision,
-        answer: AgentAnswer,
+    /// Asks the desktop for the project's next free numbered session on this machine, or on
+    /// `host`, right after `insert_after`'s tab, or else after its machine's last.
+    pub fn start_project_shell(
+        &self,
+        project: ProjectId,
+        host: Option<RemoteHost>,
+        insert_after: Option<HostSession>,
     ) {
-        if self.closing {
-            return;
-        }
-        if let Some(request) = self.agents.answer(key, revision, answer) {
-            let _ = self.events.send(ShellEvent::Agent(request));
-        }
+        self.send(ShellEvent::StartProjectShell {
+            project,
+            host,
+            insert_after,
+        });
     }
 
-    /// Shows an agent's session: its tab while attached, otherwise the desktop opens it, which
-    /// reattaches a stopped tab as the palette does.
-    pub fn open_agent_session(&mut self, session: HostSession) {
-        if self.closing {
-            return;
-        }
-        let tab = self
-            .tabs
-            .sessions()
-            .iter()
-            .find(|tab| tab.session() == &session)
-            .map(tabs::SessionTab::id);
-        match tab {
-            Some(id) if self.stop(id).is_none() => self.select(id),
-            Some(_) | None => {
-                let request = self.agents.open(session);
-                let _ = self.events.send(ShellEvent::Agent(request));
-            }
-        }
+    /// Asks the desktop for the project's own session on this machine, or on `host`, attached
+    /// or started there, in a new tab.
+    pub fn open_project_session(&self, project: ProjectId, host: Option<RemoteHost>) {
+        self.send(ShellEvent::OpenProjectSession { project, host });
+    }
+
+    /// Asks the desktop to end `session` on its machine.
+    pub fn kill_session(&self, session: HostSession) {
+        self.send(ShellEvent::Kill(session));
+    }
+
+    /// Asks the Ask task for the conversation of `tab`, the tab the user viewed when they
+    /// summoned the Ask window.
+    pub fn summon(&self, tab: Option<SummonTab>) {
+        self.send(ShellEvent::Summon(tab));
+    }
+
+    /// Asks the desktop to read its sessions again.
+    pub fn refresh_sessions(&self) {
+        self.send(ShellEvent::RefreshSessions);
     }
 
     /// Shows `session` as [`Self::open_agent_session`] does once the desktop connected, so a
     /// request from a launch survives the window's startup; a later request replaces one still
     /// waiting.
     pub fn open_session_when_connected(&mut self, session: HostSession) {
+        self.open_when_connected(StartupTarget::Session(session));
+    }
+
+    pub fn open_settings_when_connected(&mut self) {
+        self.open_when_connected(StartupTarget::Settings);
+    }
+
+    fn open_when_connected(&mut self, target: StartupTarget) {
         if self.closing {
             return;
         }
         if self.status.connected {
-            self.open_agent_session(session);
+            self.open_startup_target(target);
         } else {
-            self.session_awaiting_connection = Some(session);
+            self.target_awaiting_connection = Some(target);
         }
     }
 
-    /// Asks the item's app to show it at `link` in the app's own window.
-    pub fn reveal_app_item(&mut self, item: &AppItemKey, link: AppLink) {
-        if !self.closing {
-            let request = self.agents.reveal(item, link);
-            let _ = self.events.send(ShellEvent::Agent(request));
+    fn open_startup_target(&mut self, target: StartupTarget) {
+        match target {
+            StartupTarget::Session(session) => self.open_agent_session(session),
+            StartupTarget::Settings => {
+                self.open_settings();
+            }
         }
-    }
-
-    /// Opens a linked task's popover and asks the desktop to read the task.
-    pub fn show_agent_task(&mut self, id: AgentTaskId) {
-        if !self.closing {
-            let request = self.agents.show_task(id);
-            let _ = self.events.send(ShellEvent::Agent(request));
-        }
-    }
-
-    pub fn close_agent_task(&mut self) {
-        self.agents.close_task();
-    }
-
-    /// Pins the session's agents to the top of the Agents sidebar, or unpins them.
-    pub fn toggle_agent_pin(&mut self, session: HostSession) {
-        self.agents.toggle_pin(session);
-    }
-
-    /// The sessions pinned to the top of the Agents sidebar, earliest first.
-    #[must_use]
-    pub fn pinned_agent_sessions(&self) -> &[HostSession] {
-        self.agents.pinned_sessions()
-    }
-
-    /// Restores the pins a previous launch kept.
-    pub fn restore_agent_pins(&mut self, sessions: impl IntoIterator<Item = HostSession>) {
-        self.agents.restore_pins(sessions);
     }
 
     /// Asks the desktop for what the profile selector lists beyond the catalog.
     pub fn summarize_profiles(&self) {
-        if !self.closing {
-            let _ = self.events.send(ShellEvent::SummarizeProfiles);
-        }
+        self.send(ShellEvent::SummarizeProfiles);
     }
 
     /// Follows the window's connection to its server. Once the server answers again, every tab
@@ -1285,15 +1233,14 @@ impl WindowShell {
         })
     }
 
-    pub fn select_profile(&self, profile: String) {
-        if !self.closing {
-            let _ = self.events.send(ShellEvent::SelectProfile(profile));
-        }
+    pub fn select_profile(&self, profile: RequestedProfile) {
+        self.send(ShellEvent::SelectProfile(profile));
     }
 
     /// Whether the toolkit shows the window at all; a minimized window shows no tab.
     pub fn set_window_visible(&mut self, visible: bool) {
         if self.window_visible != visible {
+            tracing::info!(visible, "window visibility changed");
             self.window_visible = visible;
             self.after_selection();
         }
@@ -1309,7 +1256,7 @@ impl WindowShell {
 
     pub fn terminal_notice(&mut self, notice: TerminalNotice) {
         match notice {
-            TerminalNotice::Bell(id) => {
+            TerminalNotice::Bell(id, _pending) => {
                 if self.terminals.contains_key(&id) && self.shown() != Some(id) {
                     self.bells.insert(id);
                 }
@@ -1335,7 +1282,7 @@ impl WindowShell {
                 };
                 runtime.stop = Some(stop);
                 if let Some(tab) = self.tabs.session(id) {
-                    let _ = self.events.send(ShellEvent::Closed {
+                    self.send(ShellEvent::Closed {
                         key: tab.key().to_owned(),
                         reason: NativeTabCloseReason::Detached,
                     });
@@ -1348,14 +1295,15 @@ impl WindowShell {
     /// Closes every terminal without reporting closes, so saved tabs survive the window, and
     /// refuses further requests. The window stays until [`Self::retired`] holds.
     pub fn teardown(&mut self) {
-        if std::mem::replace(&mut self.closing, true) {
+        if self.closing {
             return;
         }
+        self.send(ShellEvent::WindowClosing);
+        self.closing = true;
         let ids: Vec<_> = self.terminals.keys().copied().collect();
         for id in ids {
             self.retire(id);
         }
-        let _ = self.events.send(ShellEvent::WindowClosing);
     }
 
     #[must_use]
@@ -1417,11 +1365,11 @@ impl WindowShell {
         self.catalog.as_ref()
     }
 
-    /// The running scratch sessions the desktop last published; empty unless it keeps its own
-    /// sessions.
+    /// The running sessions outside every project the desktop last published; empty unless it
+    /// keeps its own sessions.
     #[must_use]
-    pub fn scratch_sessions(&self) -> &[HostSession] {
-        &self.scratch_sessions
+    pub fn sessions_outside_projects(&self) -> &[HostSession] {
+        &self.sessions_outside_projects
     }
 
     pub fn take_effects(&mut self) -> Vec<WindowEffect> {
@@ -1530,11 +1478,12 @@ impl WindowShell {
         let palette_shown = matches!(self.tabs.selection(), Selection::Picker(_));
         if palette_shown != std::mem::replace(&mut self.palette_shown, palette_shown) {
             if palette_shown {
-                let page = self
-                    .palette_page_requested
-                    .take()
-                    .unwrap_or(PalettePage::Sessions);
-                let effect = self.palette.open(page);
+                self.task_picker.close();
+                let opening = self.palette_requested.take().unwrap_or_default();
+                let effect = self.with_lifted(
+                    |shell| &mut shell.palette,
+                    |palette, shell| palette.open(opening, &shell.palette_context()),
+                );
                 self.apply_palette_effect(effect);
             } else {
                 self.palette.reset();
@@ -1556,9 +1505,44 @@ impl WindowShell {
         }
         if viewed != self.viewed_reported {
             self.viewed_reported.clone_from(&viewed);
-            let _ = self.events.send(ShellEvent::Viewed(viewed));
+            self.send(ShellEvent::Viewed(viewed));
         }
+        self.follow_task_picker_context();
     }
+}
+
+/// A step through the tab row.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TabStep {
+    Previous,
+    Next,
+}
+
+/// The tab `step` reaches from `current`, wrapping around; from no tab, the first or last.
+fn adjacent_tab<T: Copy + PartialEq>(tabs: &[T], current: Option<T>, step: TabStep) -> Option<T> {
+    let last = tabs.len().checked_sub(1)?;
+    let index = match (
+        current.and_then(|current| tabs.iter().position(|tab| *tab == current)),
+        step,
+    ) {
+        (None, TabStep::Next) => 0,
+        (None, TabStep::Previous) => last,
+        (Some(index), TabStep::Next) => {
+            if index == last {
+                0
+            } else {
+                index + 1
+            }
+        }
+        (Some(index), TabStep::Previous) => index.checked_sub(1).unwrap_or(last),
+    };
+    tabs.get(index).copied()
+}
+
+/// The tab at a one-based `position`, or the last for positions past it; none for `0`.
+fn tab_at<T: Copy>(tabs: &[T], position: usize) -> Option<T> {
+    let index = position.checked_sub(1)?;
+    tabs.get(index).or_else(|| tabs.last()).copied()
 }
 
 /// How a failed program ended, such as `exited with status 2`.
@@ -1578,6 +1562,7 @@ async fn forward_notices(
     notices: mpsc::Sender<TerminalNotice>,
 ) {
     tokio::pin!(finished);
+    let bells = BellGate::default();
     let mut events_open = true;
     loop {
         let event = tokio::select! {
@@ -1589,7 +1574,9 @@ async fn forward_notices(
         };
         match event {
             Some(TabTerminalEvent::Bell) => {
-                let _ = notices.try_send(TerminalNotice::Bell(id));
+                if let Some(pending) = bells.ring() {
+                    let _ = notices.try_send(TerminalNotice::Bell(id, pending));
+                }
             }
             Some(TabTerminalEvent::Clipboard(request)) => {
                 let _ = notices.try_send(TerminalNotice::Clipboard(id, request));

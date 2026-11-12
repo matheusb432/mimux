@@ -112,6 +112,23 @@ pub(super) fn channel(
 }
 
 impl AppearanceEditor {
+    /// An editor showing `state` whose requests a stand-in desktop on `runtime` accepts without
+    /// changing anything; development windows draw the Appearance panel with it.
+    #[must_use]
+    pub fn detached(state: AppearanceState, runtime: &tokio::runtime::Handle) -> Self {
+        let (requests, mut receiver) = mpsc::channel::<AppearanceRequest>(REQUEST_CAPACITY);
+        let (published, state) = watch::channel(state);
+        runtime.spawn(async move {
+            // Keeps the state published for as long as the editor asks.
+            let _published = published;
+            while let Some(request) = receiver.recv().await {
+                // The editor may have stopped waiting for the reply.
+                let _ = request.reply.send(Ok(()));
+            }
+        });
+        Self { requests, state }
+    }
+
     /// The state the desktop last published.
     #[must_use]
     pub fn state(&self) -> AppearanceState {
@@ -210,7 +227,7 @@ impl AppearanceState {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::ghostty::FontSize;
+    use mimux_models::ghostty::{FontSize, WindowAppearance};
     use mimux_wire::ghostty::Catalog;
 
     use super::*;
@@ -224,18 +241,18 @@ mod tests {
             stopped: Vec::new(),
             connected: true,
             message: String::new(),
-            appearance: Appearance {
+            appearance: Appearance::uniform(WindowAppearance {
                 font_size: Some(FontSize::try_new(18).unwrap()),
-                ..Appearance::default()
-            },
+                ..WindowAppearance::default()
+            }),
             inherited: InheritedAppearance {
                 font: None,
                 font_size_points: 12,
                 theme: None,
-                padding_pixels: 2,
+                padding_points: 2,
                 opacity_percent: 100,
-                shader_names: Vec::new(),
-                animate: true,
+                shaders: Vec::new(),
+                animate: mimux_models::ghostty::config::CustomShaderAnimation::Focused,
                 shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing,
@@ -257,7 +274,7 @@ mod tests {
             channel(owner(), &state(false, None), &state(false, None).appearance);
         assert_eq!(editor.state().preview, AppearancePreview::Saved);
         assert_eq!(
-            editor.state().appearance.font_size,
+            editor.state().appearance.main.font_size,
             Some(FontSize::try_new(18).unwrap())
         );
 

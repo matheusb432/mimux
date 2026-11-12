@@ -27,15 +27,28 @@ build-client *args:
 # Serve the development-only component preview gallery.
 # Holt locates its preview stylesheet output through an OUT_DIR ancestor named `target`.
 [group('build')]
-preview-components *args:
+preview-components *args: _gallery-build-directory
     @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' NO_COLOR=true trunk --config crates/mimux-browser/dev/Trunk.toml serve {{ args }}
 
-# Apply all repository formatters to workspace members, leaving vendored path dependencies as upstream wrote them.
+# Link the gallery's build directory, `target/build`, into Cargo's own when Cargo keeps that outside the checkout, as on a
+# cache volume, so the gallery's builds share its storage and cleanup. An existing `target/build` directory stays in place.
+_gallery-build-directory:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target='{{ justfile_directory() }}/target'
+    build_directory=$(cargo metadata --no-deps --format-version 1 | jq -r .build_directory)
+    if [[ $build_directory != "$target" && ( -L $target/build || ! -e $target/build ) ]]; then
+        mkdir -p "$build_directory/gallery" "$target"
+        ln -sfn "$build_directory/gallery" "$target/build"
+    fi
+
+# Apply all repository formatters to workspace members and the GNOME Shell extension, leaving vendored path dependencies as upstream wrote them.
 [group('quality')]
 fmt *args:
     buf format -w
     cargo fmt
     leptosfmt --quiet crates/mimux-browser/src crates/mimux-browser/dev
+    bun fmt gnome-shell >/dev/null
 
 # Check workspace members' formatting without modifying files.
 [group('quality')]
@@ -43,6 +56,7 @@ fmt-check *args:
     buf format --diff --exit-code
     cargo fmt --check
     leptosfmt --quiet --check crates/mimux-browser/src crates/mimux-browser/dev
+    bun fmt --check gnome-shell
 
 # Run Clippy across the workspace and the browser's wasm32 build with warnings denied.
 [group('quality')]
@@ -51,10 +65,25 @@ lint *args: _check-setup
     just _clippy
 
 # Clippy's arguments are part of Cargo's fingerprint, so `setup` warms `lint` by running this same recipe.
-_clippy:
-    PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --workspace --all-targets -- -D warnings
-    cargo clippy -p mimux-browser --all-targets --target wasm32-unknown-unknown -- -D warnings
-    CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' cargo clippy -p mimux-browser --example component-preview --features component-preview --target wasm32-unknown-unknown -- -D warnings
+# The wasm32 runs build in the gallery's directory, so they lint beside the host run instead of waiting for
+# its build-directory lock; their output follows the host run's.
+_clippy: _gallery-build-directory
+    #!/usr/bin/env bash
+    set -euo pipefail
+    wasm_output=$(mktemp)
+    trap 'rm -f "$wasm_output"' EXIT
+    (
+      export CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build'
+      cargo clippy -p mimux-browser --all-targets --target wasm32-unknown-unknown -- -D warnings
+      cargo clippy -p mimux-browser --example component-preview --features component-preview --target wasm32-unknown-unknown -- -D warnings
+    ) >"$wasm_output" 2>&1 &
+    wasm=$!
+    host_status=0
+    PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --workspace --all-targets -- -D warnings || host_status=$?
+    wasm_status=0
+    wait "$wasm" || wasm_status=$?
+    cat "$wasm_output" >&2
+    exit $((host_status != 0 ? host_status : wasm_status))
 
 # Run the complete read-only static gate.
 [group('quality')]
@@ -64,6 +93,7 @@ check *args: fmt-check lint
     cargo run --quiet -p xtask -- schema --check
     ast-grep scan --globs '!vendor/**'
     ast-grep test --test-dir rule-tests --skip-snapshot-tests
+    oxlint --deny-warnings gnome-shell
 
 # Apply machine-applicable fixes and reformat.
 [group('quality')]
@@ -160,7 +190,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal and the desktop pet on Linux, restarting a running server on its new build and a running Clawd, then on gus, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, and the desktop pet on Linux, restarting a running server on its new build and a running Clawd and stopping a running quake and Ask window, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -172,28 +202,46 @@ update *args:
     done
     build=target/install/release
     if [[ -n ${LOOM_BOX_UPDATE_PREBUILT:-} ]]; then
-        # Loom copied the other box's build of this commit here. `install` puts each file where
-        # `cargo install` would, replacing it rather than writing into a running binary.
+        # Loom copied the other box's build of this commit here.
+        :
+    elif [[ $(uname -s) == Linux ]]; then
+        just infra migrate-dev
+        just frontend build --release
+        just fetch-ghostty-vt
+        # One build links the binaries in parallel, where an install per package links them in turn.
+        cargo build --release --locked --target-dir target/install -p mimux -p mimux-gui -p mimux-pet "${cargo_arguments[@]}"
+    else
+        just cli update "${cargo_arguments[@]}"
+    fi
+    if [[ $(uname -s) == Linux ]]; then
+        # `install` puts each file where `cargo install` would, replacing it rather than writing
+        # into a running binary. The other box's step below runs this recipe there, which updates its pet too.
         install -D -m 0755 -t "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin" "$build/mimux" "$build/mimux-server" "$build/mimux-gui"
         install -D -m 0755 -t "$HOME/.local/bin" "$build/mimux-pet"
         "$HOME/.local/bin/mimux-pet" restart
-    else
-        just cli update "${cargo_arguments[@]}"
-        if [[ $(uname -s) == Linux ]]; then
-            just gui install "${cargo_arguments[@]}"
-            # gus step below runs this recipe there, which updates its pet too.
-            just pet _install-and-restart "${cargo_arguments[@]}"
-        fi
+    fi
+    # A running quake or Ask window keeps the build it started from, so it stops; the quake's
+    # extension starts the new build hidden, and the Ask window's keybinding launches it on the
+    # next toggle, where its sessions and conversations reattach. GNOME Shell keeps the extension
+    # it loaded until the next login.
+    if [[ $(uname -s) == Linux ]]; then
+        just gui shell-install
+        "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux-gui" quake stop \
+            || echo "The quake window did not stop; it keeps its old build until it closes." >&2
+        "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux-gui" ask stop \
+            || echo "The Ask window did not stop; it keeps its old build until it closes." >&2
     fi
     # A running server keeps the build it started from, which newer clients' requests fail
     # against, so it restarts on the new one; terminal sessions outlive it and clients reattach.
+    # Setup stops it and registers the service from this install, which a `just ship` deployment
+    # would otherwise keep running.
     mimux="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux"
     if "$mimux" status >/dev/null 2>&1; then
-        "$mimux" down
+        "$mimux" setup
         "$mimux" up
     fi
     if command -v loom >/dev/null; then
-        loom box update --to gus "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \
+        loom box update --to gus --to tower "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \
             --artifact "$build/mimux-gui" --artifact "$build/mimux-pet"
     fi
 
@@ -220,18 +268,14 @@ status *args: (server::status args)
 [group('development')]
 pick *args: (server::pick args)
 
-# Windows cannot link duplicate executable names from the distribution and process-root packages.
-test_exclusions_windows := if os() == "windows" { "--exclude mimux" } else { "" }
-
-# Run host unit, server, and API tests with Nextest. Extra arguments select a focused Cargo scope.
+# Run host unit, server, and API tests with Nextest, then the GNOME Shell extension's policy tests. Extra arguments select a focused Cargo scope.
 [group('quality')]
 test *args: _check-setup
-    @if [ "$#" -eq 0 ]; then just _test-suite; else cargo nextest run "$@"; fi
+    @if [ "$#" -eq 0 ]; then just _test-suite && bun test ./gnome-shell/tests; else cargo nextest run "$@"; fi
 
 # The unfocused `test` suite, which `setup` compiles with `--no-run` so their Cargo arguments cannot drift.
 _test-suite *args:
-    @cargo nextest run --workspace --exclude mimux-browser-benchmarks {{ test_exclusions_windows }} "$@"
-    @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' cargo nextest run -p mimux-browser --example component-preview --features component-preview -E 'test(stories::)' "$@"
+    @cargo nextest run --workspace --exclude mimux-browser-benchmarks "$@"
 
 # Run workspace doctests, which Nextest does not execute.
 [group('quality')]
@@ -263,13 +307,13 @@ coverage *args: _check-setup
     @cargo clean --target-dir target/llvm-cov-target
 
 # Compare Criterion benchmarks against the local baseline. Use --update to replace it.
-[arg("benchmark", help="Benchmark target or all", pattern="all|application-sqlite|file-listing|file-search|terminal-activity|terminal-engine|terminal-frame|terminal-glyphs|terminal-quick-read|terminal-transport|terminal-wire")]
+[arg("benchmark", help="Benchmark target or all", pattern="all|agents|application-sqlite|file-listing|file-search|terminal-activity|terminal-engine|terminal-frame|terminal-glyphs|terminal-quick-read|terminal-transport|terminal-wire")]
 [arg("case", help="Exact Criterion benchmark case")]
 [arg("update", long="update", value="--save-baseline local", help="Compare and replace the local baseline")]
 [arg("quick", long="quick", value="--quick", help="Stop once Criterion reaches statistical significance")]
 [group('performance')]
 bench benchmark="all" case="" update="--baseline local" quick="":
-    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench application_sqlite --bench file_listing --bench file_search --bench terminal_activity --bench terminal_engine --bench terminal_frame --bench terminal_glyphs --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
+    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench agents --bench application_sqlite --bench file_listing --bench file_search --bench terminal_activity --bench terminal_engine --bench terminal_frame --bench terminal_glyphs --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
 
 # Measure project Git-ignore filtering through the release server's gRPC boundary.
 [group('performance')]

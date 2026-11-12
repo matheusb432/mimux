@@ -10,14 +10,21 @@ use serde_json::{Map, Value};
 pub const ACCOUNTS_SHOWN_FIELD: &str = "accounts_shown";
 /// The saved field holding [`SidebarUsageWindows`].
 pub const SIDEBAR_WINDOWS_FIELD: &str = "sidebar_windows";
+/// The saved field holding [`SidebarAgentRows`].
+pub const AGENT_ROWS_FIELD: &str = "agent_rows";
 /// The saved fields every surface shares, which a writer replacing its own fields keeps.
-pub const SHARED_FIELDS: [&str; 2] = [ACCOUNTS_SHOWN_FIELD, SIDEBAR_WINDOWS_FIELD];
+pub const SHARED_FIELDS: [&str; 3] = [
+    ACCOUNTS_SHOWN_FIELD,
+    SIDEBAR_WINDOWS_FIELD,
+    AGENT_ROWS_FIELD,
+];
 
 /// The display choices native surfaces share through the pet's usage widget file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UsageDisplayChoices {
     pub accounts_shown: AccountsShown,
     pub sidebar_windows: SidebarUsageWindows,
+    pub agent_rows: SidebarAgentRows,
 }
 
 impl UsageDisplayChoices {
@@ -28,6 +35,7 @@ impl UsageDisplayChoices {
         Self {
             accounts_shown: saved_field(fields, ACCOUNTS_SHOWN_FIELD),
             sidebar_windows: saved_field(fields, SIDEBAR_WINDOWS_FIELD),
+            agent_rows: saved_field(fields, AGENT_ROWS_FIELD),
         }
     }
 }
@@ -58,6 +66,29 @@ impl SidebarUsageWindows {
         match self {
             Self::Fuller => "Fuller window",
             Self::WeekWithFiveHour => "Week, 5h beside",
+        }
+    }
+}
+
+/// How much each agent's row in the Agents sidebar shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarAgentRows {
+    /// Every row shows its step and first task, and a row to review how its thread ended.
+    #[default]
+    Detailed,
+    /// Calm rows without details.
+    Compact,
+}
+
+impl SidebarAgentRows {
+    pub const ALL: [Self; 2] = [Self::Detailed, Self::Compact];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Detailed => "Detailed",
+            Self::Compact => "Compact",
         }
     }
 }
@@ -227,22 +258,25 @@ mod tests {
         let name = ClaudeAccountName::try_new("work".to_owned()).unwrap();
         let choices = decode_pet_usage_display_choices(
             r#"{"accounts_shown":{"mode_default":"show","accounts":{"work":"hide"}},
-                "sidebar_windows":"from-a-newer-mimux"}"#,
+                "sidebar_windows":"from-a-newer-mimux","agent_rows":"compact"}"#,
         );
         assert_eq!(
             choices.accounts_shown.visibility(&name),
             AccountVisibility::Hide
         );
         assert_eq!(choices.sidebar_windows, SidebarUsageWindows::Fuller);
+        assert_eq!(choices.agent_rows, SidebarAgentRows::Compact);
 
         let choices = decode_pet_usage_display_choices(
-            r#"{"accounts_shown":{"kind":"unknown"},"sidebar_windows":"week-with-five-hour"}"#,
+            r#"{"accounts_shown":{"kind":"unknown"},"sidebar_windows":"week-with-five-hour",
+                "agent_rows":"from-a-newer-mimux"}"#,
         );
         assert_eq!(choices.accounts_shown, AccountsShown::default());
         assert_eq!(
             choices.sidebar_windows,
             SidebarUsageWindows::WeekWithFiveHour
         );
+        assert_eq!(choices.agent_rows, SidebarAgentRows::Detailed);
         assert_eq!(
             decode_pet_usage_display_choices("not json"),
             UsageDisplayChoices::default()

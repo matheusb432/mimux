@@ -6,6 +6,10 @@ license.workspace = true
 publish.workspace = true
 
 [[bench]]
+name = "agents"
+harness = false
+
+[[bench]]
 name = "terminal_quick_read"
 harness = false
 

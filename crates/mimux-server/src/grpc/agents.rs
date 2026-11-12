@@ -1,20 +1,24 @@
 use mimux_application::agents::{
     answer_agent::{self, AnswerAgent, AnswerAgentError},
-    get_agent_task::{self, GetAgentTask, GetAgentTaskError},
+    resume_agent_thread::{self, ResumeAgentThread, ResumeAgentThreadError},
     review_agent_thread::{AgentThreadReviewChoice, ReviewAgentThreadError},
 };
 use mimux_models::agents::{
-    AGENT_CLOSED_THREADS_PAGE_MAX, AGENT_THREADS_CLOSED_SHOWN, AgentTaskId, AgentThreadKey,
+    AGENT_CLOSED_THREADS_PAGE_DEFAULT, AGENT_CLOSED_THREADS_PAGE_MAX, AgentThreadKey,
 };
 use mimux_wire::{
-    agents::{AgentAnswerRequest, AgentReportRequest, decode_page_token, decode_thread_key},
+    agents::{
+        AgentAnswerRequest, AgentReportRequest, AgentResumeRequest, decode_page_token,
+        decode_thread_key,
+    },
+    host_forward::HostForwardMethod,
     pb::{self, ErrorReason, agent_service_server::AgentService},
 };
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
     agents::AgentReportError,
-    grpc::{error_detail, invalid_argument, logged_status},
+    grpc::{error_detail, host_forward, invalid_argument, logged_status},
     state::AppState,
 };
 
@@ -112,31 +116,6 @@ impl AgentService for AgentApi {
         Ok(Response::new(pb::AnswerAgentResponse {}))
     }
 
-    async fn get_agent_task(
-        &self,
-        request: Request<pb::GetAgentTaskRequest>,
-    ) -> Result<Response<pb::GetAgentTaskResponse>, Status> {
-        let id = AgentTaskId::try_new(request.into_inner().task_id)
-            .map_err(|_| invalid_argument("task_id"))?;
-        let task = get_agent_task::execute(GetAgentTask { id }, self.state.agents.tasks())
-            .await
-            .map_err(|error| match error {
-                GetAgentTaskError::NotFound => Status::not_found(error.to_string()),
-                GetAgentTaskError::Unavailable(_) => logged_status(
-                    "reading a pwf task failed",
-                    &error,
-                    Code::Unavailable,
-                    "pwf is unavailable",
-                    error_detail(ErrorReason::Unexpected),
-                ),
-            })?;
-        Ok(Response::new(pb::GetAgentTaskResponse {
-            title: task.title,
-            status: task.status,
-            body: task.body,
-            path: task.path.to_string_lossy().into_owned(),
-        }))
-    }
     async fn close_agent_thread(
         &self,
         request: Request<pb::CloseAgentThreadRequest>,
@@ -175,7 +154,7 @@ impl AgentService for AgentApi {
             .transpose()
             .map_err(|error| invalid_argument(error.field()))?;
         let limit = match request.page_size {
-            0 => AGENT_THREADS_CLOSED_SHOWN,
+            0 => AGENT_CLOSED_THREADS_PAGE_DEFAULT,
             size => usize::try_from(size)
                 .unwrap_or(AGENT_CLOSED_THREADS_PAGE_MAX)
                 .min(AGENT_CLOSED_THREADS_PAGE_MAX),
@@ -195,5 +174,76 @@ impl AgentService for AgentApi {
                 )
             })?;
         Ok(Response::new((&page).into()))
+    }
+
+    async fn resume_agent_thread(
+        &self,
+        request: Request<pb::ResumeAgentThreadRequest>,
+    ) -> Result<Response<pb::ResumeAgentThreadResponse>, Status> {
+        let mut request = request.into_inner();
+        if let Some(host) = request.host.take() {
+            let host =
+                mimux_models::RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            return host_forward::forward(
+                &self.state,
+                &host,
+                HostForwardMethod::ResumeAgentThread,
+                &request,
+            )
+            .await
+            .map(Response::new);
+        }
+        let request = AgentResumeRequest::try_from(request)
+            .map_err(|error| invalid_argument(error.field()))?;
+        let agents = &self.state.agents;
+        let host = agents
+            .host()
+            .cloned()
+            .ok_or_else(|| Status::not_found(ResumeAgentThreadError::NotFound.to_string()))?;
+        let resumed = resume_agent_thread::execute(
+            ResumeAgentThread {
+                host,
+                thread: request.thread,
+            },
+            &self.state.db,
+            &self.state.active_terminal_shell_lifecycle,
+            self.state.terminal.clone(),
+            &self.state.file_system,
+            agents,
+            &agents.terminal(),
+        )
+        .await
+        .map_err(|error| resume_agent_thread_status(&error))?;
+        Ok(Response::new((&resumed).into()))
+    }
+}
+
+fn resume_agent_thread_status(error: &ResumeAgentThreadError) -> Status {
+    match error {
+        ResumeAgentThreadError::NotFound => Status::not_found(error.to_string()),
+        ResumeAgentThreadError::OwnedElsewhere(_)
+        | ResumeAgentThreadError::Live
+        | ResumeAgentThreadError::NoWorkingDirectory
+        | ResumeAgentThreadError::DirectoryGone(_)
+        | ResumeAgentThreadError::UnsupportedLifecycle => {
+            Status::failed_precondition(error.to_string())
+        }
+        ResumeAgentThreadError::NamesTaken => Status::aborted(error.to_string()),
+        ResumeAgentThreadError::Unexpected(_) => logged_status(
+            "reading an agent thread to resume failed",
+            error,
+            Code::Internal,
+            "the agent thread could not be read",
+            error_detail(ErrorReason::Unexpected),
+        ),
+        ResumeAgentThreadError::Terminal(_)
+        | ResumeAgentThreadError::Worker(_)
+        | ResumeAgentThreadError::Typing { .. } => logged_status(
+            "resuming an agent thread failed",
+            error,
+            Code::Unavailable,
+            "the agent thread could not be resumed",
+            error_detail(ErrorReason::TerminalUnavailable),
+        ),
     }
 }

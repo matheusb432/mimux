@@ -3,20 +3,22 @@
 //! `toggle_command_palette`, reach the window before the list sees a key.
 
 use gtk4::gdk;
-use mimux_gui::quake::list::QuakeListCommand;
+use mimux_gui::{
+    key_classes::{is_kill, main_key},
+    quake::list::QuakeListCommand,
+};
 
 /// The command `key` with `modifiers` runs in the list, if any.
 pub(crate) fn list_command(
     key: gdk::Key,
     modifiers: gdk::ModifierType,
 ) -> Option<QuakeListCommand> {
-    let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
     if modifiers.contains(gdk::ModifierType::SUPER_MASK) {
         return None;
     }
-    // Control chords belong to the terminal and the window's keybindings.
-    if control {
-        return None;
+    // Other control chords belong to the terminal and the window's keybindings.
+    if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+        return is_kill(key, modifiers).then_some(QuakeListCommand::Kill);
     }
     if let Some(digit) = key
         .to_unicode()
@@ -27,14 +29,14 @@ pub(crate) fn list_command(
     {
         return Some(QuakeListCommand::Jump(index));
     }
-    Some(match key {
+    Some(match main_key(key) {
         gdk::Key::Escape => QuakeListCommand::Close,
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter | gdk::Key::space => {
-            QuakeListCommand::Activate
-        }
-        gdk::Key::Up | gdk::Key::KP_Up | gdk::Key::k => QuakeListCommand::Up,
-        gdk::Key::Down | gdk::Key::KP_Down | gdk::Key::j => QuakeListCommand::Down,
-        gdk::Key::Delete | gdk::Key::KP_Delete => QuakeListCommand::CloseSession,
+        gdk::Key::Return | gdk::Key::space => QuakeListCommand::Activate,
+        gdk::Key::Up | gdk::Key::k => QuakeListCommand::Up,
+        gdk::Key::Down | gdk::Key::j => QuakeListCommand::Down,
+        gdk::Key::Left => QuakeListCommand::CycleHost { forward: false },
+        gdk::Key::Right => QuakeListCommand::CycleHost { forward: true },
+        gdk::Key::Delete => QuakeListCommand::CloseSession,
         _ => return None,
     })
 }
@@ -57,10 +59,22 @@ mod tests {
             (gdk::Key::Escape, plain, Some(QuakeListCommand::Close)),
             (gdk::Key::Down, plain, Some(QuakeListCommand::Down)),
             (
+                gdk::Key::Left,
+                plain,
+                Some(QuakeListCommand::CycleHost { forward: false }),
+            ),
+            (
+                gdk::Key::KP_Right,
+                plain,
+                Some(QuakeListCommand::CycleHost { forward: true }),
+            ),
+            (
                 gdk::Key::Delete,
                 plain,
                 Some(QuakeListCommand::CloseSession),
             ),
+            (gdk::Key::Delete, control, Some(QuakeListCommand::Kill)),
+            (gdk::Key::k, control, Some(QuakeListCommand::Kill)),
             (gdk::Key::Page_Down, control, None),
             (gdk::Key::T, control, None),
             (gdk::Key::x, plain, None),

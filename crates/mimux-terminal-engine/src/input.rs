@@ -211,13 +211,6 @@ pub enum WheelTarget {
     Viewport,
 }
 
-/// Whether pasting `text` cannot run commands on its own, such as text without newlines or
-/// bracketed-paste terminators; applications confirm unsafe pastes.
-#[must_use]
-pub fn paste_is_safe(text: &str) -> bool {
-    libghostty_vt::paste::is_safe(text)
-}
-
 /// The cells `character` occupies when printed alone: 0, 1, or 2.
 #[must_use]
 pub fn codepoint_width(character: char) -> u8 {

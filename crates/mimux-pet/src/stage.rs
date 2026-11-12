@@ -1,83 +1,96 @@
-//! The animation's functional core: one time step advances the director, the rig and the
-//! particles, and a paint turns the result into pixels.
+//! The animation's functional core: each tick advances the director and the marks, and a paint
+//! turns the result into pixels.
 
 mod carry;
 
 use carry::Carry;
 
 use crate::{
-    canvas::Canvas,
-    director::{CacheAlert, Director, STAGE_INSET},
-    paint::{DoneBadge, Layout, Look, Scene, paint_into},
-    particles::{Particle, Particles},
-    pose::Prop,
+    canvas::{Canvas, to_f32},
+    director::{CacheAlert, Director, STAGE_INSET, TICK_S},
+    marks::{Mark, Marks},
+    paint::{DoneBadge, Layout, Scene, paint_into},
+    pose::{Pose, Prop},
     report::CrowdReport,
-    rig::Rig,
 };
 
-/// A longer frame, as after a stall, advances the animation only this far.
-const DELTA_S_MAX: f32 = 0.1;
+/// A longer wait between poses, as after a stall, advances the animation only this far.
+const DELTA_S_MAX: f32 = 0.25;
 
 pub struct Stage {
     layout: Layout,
-    look: Look,
     director: Director,
-    rig: Rig,
-    particles: Particles,
+    marks: Marks,
+    pose: Pose,
     prop: Option<Prop>,
-    head_mark: Option<Particle>,
+    head_mark: Option<Mark>,
     carry: Option<Carry>,
+    /// Time owed to the clock, which takes a tick once half of one is owed, so poses a tenth of
+    /// a second apart take one tick each however their timing jitters.
+    tick_debt_s: f32,
 }
 
 impl Stage {
-    pub fn new(layout: Layout, look: Look, seed: u64) -> Self {
-        let stage_width = layout.width_art();
+    pub fn new(layout: Layout, seed: u64) -> Self {
+        let director = Director::new(seed, stage_width(layout));
         Self {
             layout,
-            look,
-            director: Director::new(seed, stage_width, look),
-            rig: Rig::new(stage_width / 2.0),
-            particles: Particles::default(),
+            pose: Pose::standing(director.x()),
+            director,
+            marks: Marks::default(),
             prop: None,
             head_mark: None,
             carry: None,
+            tick_debt_s: 0.0,
         }
     }
 
+    /// Advances the animation by `delta_s`, a tick for each tenth of a second.
     pub fn advance(&mut self, report: &CrowdReport, cache_alert: CacheAlert, delta_s: f32) {
-        let delta_s = delta_s.min(DELTA_S_MAX);
-        let carried = self.carry.as_mut().and_then(|carry| carry.advance(delta_s));
+        self.tick_debt_s += delta_s.clamp(0.0, DELTA_S_MAX);
+        while self.tick_debt_s >= TICK_S / 2.0 {
+            self.step(report, cache_alert);
+            self.tick_debt_s -= TICK_S;
+        }
+    }
+
+    fn step(&mut self, report: &CrowdReport, cache_alert: CacheAlert) {
+        self.marks.step();
+        let carried = self.carry.as_mut().and_then(Carry::advance);
         let direction = carried.unwrap_or_else(|| {
             self.carry = None;
-            self.director.direct(
-                report,
-                cache_alert,
-                self.rig.pose(),
-                delta_s,
-                &mut self.particles,
-            )
+            self.director.direct(report, cache_alert, &mut self.marks)
         });
-        self.rig.advance(&direction.intent, delta_s);
-        self.particles.step(delta_s);
+        self.pose = direction.pose;
         self.prop = direction.prop;
         self.head_mark = direction.head_mark;
     }
 
+    /// Idles him without painting until two ticks before he falls asleep, as a clip cuts ahead.
+    pub(crate) fn skip_to_dozing(&mut self, report: &CrowdReport, cache_alert: CacheAlert) {
+        let tick_count = self.director.ticks_until_asleep().saturating_sub(2);
+        for _ in 0..tick_count {
+            self.step(report, cache_alert);
+        }
+    }
+
+    /// Plays a fidget now, for offscreen clips that show each one.
+    pub(crate) fn start_fidget(&mut self, fidget: crate::director::Fidget) {
+        self.director.start_fidget(fidget);
+    }
+
     pub(crate) fn pick_up(&mut self) {
-        self.carry = Some(Carry::new(self.rig.pose().x));
-        self.particles = Particles::default();
+        self.carry = Some(Carry::new(self.director.x()));
+        self.marks = Marks::default();
     }
 
     #[expect(
         clippy::cast_precision_loss,
-        reason = "pointer deltas only drive bounded animation offsets"
+        reason = "pointer deltas only turn his gaze"
     )]
     pub(crate) fn carry_by(&mut self, delta_px: (i32, i32)) {
         if let Some(carry) = &mut self.carry {
-            carry.move_by((
-                delta_px.0 as f32 / self.layout.scale_px,
-                delta_px.1 as f32 / self.layout.scale_px,
-            ));
+            carry.move_by(delta_px.0 as f32 / self.layout.scale_px);
         }
     }
 
@@ -94,38 +107,43 @@ impl Stage {
     }
 
     pub(crate) fn x_px(&self) -> f32 {
-        self.rig.pose().x * self.layout.scale_px
+        art_to_f32(self.director.x()) * self.layout.scale_px
     }
 
     pub(crate) fn feet_y_px(&self) -> f32 {
-        self.layout.ground_px - self.rig.pose().lift * self.layout.scale_px
+        self.layout.ground_px - f32::from(self.pose.lift) * self.layout.scale_px
     }
 
     pub(crate) fn clamp_x_px(&self, x_px: f32) -> f32 {
-        let margin = STAGE_INSET * self.layout.scale_px;
-        x_px.clamp(
-            margin,
-            (crate::canvas::to_f32(self.layout.width_px) - margin).max(margin),
-        )
+        let margin = f32::from(STAGE_INSET) * self.layout.scale_px;
+        x_px.clamp(margin, (to_f32(self.layout.width_px) - margin).max(margin))
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the clamped place lies on the stage, far inside i32"
+    )]
     pub(crate) fn relocate(&mut self, layout: Layout, x_px: f32) {
         self.layout = layout;
-        let x = self.clamp_x_px(x_px) / layout.scale_px;
-        self.rig.place_x(x);
-        self.director.relocate(layout.width_art(), x);
+        let x = (self.clamp_x_px(x_px) / layout.scale_px).round() as i32;
+        self.director.relocate(stage_width(layout), x);
         if let Some(carry) = &mut self.carry {
             carry.place_x(x);
         }
-        self.particles = Particles::default();
+        self.pose.x = x;
+        self.marks = Marks::default();
         self.prop = None;
         self.head_mark = None;
     }
 
-    pub fn paint(&self) -> Canvas {
-        let mut canvas = Canvas::new(self.layout.width_px, self.layout.height_px);
-        self.paint_into(&mut canvas, None, false);
-        canvas
+    #[cfg(test)]
+    pub(crate) fn pose(&self) -> &Pose {
+        &self.pose
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prop(&self) -> Option<Prop> {
+        self.prop
     }
 
     /// Paints the frame, with the done badge and, while Mimux's server is lost, the loose cord.
@@ -135,19 +153,13 @@ impl Stage {
         done_badge: Option<DoneBadge>,
         is_unplugged: bool,
     ) {
-        let particles: Vec<Particle> = self
-            .particles
-            .shown()
-            .copied()
-            .chain(self.head_mark)
-            .collect();
+        let marks: Vec<Mark> = self.marks.shown().copied().chain(self.head_mark).collect();
         paint_into(
             self.layout,
             &Scene {
-                look: self.look,
-                pose: *self.rig.pose(),
+                pose: self.pose,
                 prop: self.prop,
-                particles: &particles,
+                marks: &marks,
                 done_badge,
                 is_unplugged,
             },
@@ -156,99 +168,17 @@ impl Stage {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        pose::Eyes,
-        report::{Activity, WorkKind},
-    };
-
-    const FRAME_S: f32 = 1.0 / 30.0;
-
-    #[test]
-    fn changing_the_range_and_putting_clawd_down_keep_his_walk_inside_it() {
-        let mut stage = Stage::new(Layout::new(480, 120), Look::Radio, 7);
-        for activity in [
-            Activity::Idle,
-            Activity::Thinking,
-            Activity::Working {
-                work: WorkKind::Surfing,
-            },
-        ] {
-            let report = CrowdReport {
-                activity,
-                ..CrowdReport::IDLE
-            };
-            for _ in 0..180 {
-                stage.advance(&report, CacheAlert::Quiet, FRAME_S);
-            }
-            let layout = Layout::new(180, 120);
-            stage.relocate(layout, -500.0);
-            assert!((stage.x_px() - 60.0).abs() < f32::EPSILON);
-            stage.pick_up();
-            stage.carry_by((300, -40));
-            stage.relocate(layout, 2000.0);
-            stage.put_down();
-            assert!((stage.x_px() - 120.0).abs() < f32::EPSILON);
-            for _ in 0..1200 {
-                stage.advance(&report, CacheAlert::Quiet, FRAME_S);
-                assert!((59.9..=120.1).contains(&stage.x_px()), "{}", stage.x_px());
-            }
-        }
-    }
-
-    #[test]
-    fn carrying_interrupts_work_and_lands_before_resuming_the_latest_report() {
-        let mut stage = Stage::new(Layout::new(480, 120), Look::Classic, 7);
-        let working = CrowdReport {
-            activity: Activity::Working {
-                work: WorkKind::Surfing,
-            },
-            ..CrowdReport::IDLE
-        };
-        for _ in 0..30 {
-            stage.advance(&working, CacheAlert::Quiet, FRAME_S);
-        }
-        assert!(matches!(stage.prop, Some(Prop::Surf { .. })));
-
-        stage.pick_up();
-        for _ in 0..30 {
-            stage.carry_by((12, -3));
-            stage.advance(&working, CacheAlert::Quiet, FRAME_S);
-            assert_eq!(stage.prop, None);
-        }
-        let held = *stage.rig.pose();
-        assert_eq!(held.eyes, Eyes::Happy);
-        assert!(held.lift > 2.0 && held.blush > 0.5);
-        assert!(held.leg_lifts.iter().any(|lift| *lift > 0.2));
-
-        stage.fall();
-        for _ in 0..30 {
-            stage.advance(&working, CacheAlert::Quiet, FRAME_S);
-            assert_eq!(stage.rig.pose().eyes, Eyes::Wide);
-            assert!(stage.prop.is_none() && stage.head_mark.is_none());
-        }
-        assert!(stage.rig.pose().squash < -0.1);
-        stage.put_down();
-        let mut squash_max = f32::MIN;
-        for _ in 0..17 {
-            stage.advance(&CrowdReport::IDLE, CacheAlert::Quiet, FRAME_S);
-            squash_max = squash_max.max(stage.rig.pose().squash);
-            assert_eq!(stage.prop, None);
-        }
-        assert!(
-            squash_max > 0.1,
-            "putting Clawd down should give him a soft landing"
-        );
-        for _ in 0..30 {
-            stage.advance(&CrowdReport::IDLE, CacheAlert::Quiet, FRAME_S);
-        }
-        assert!(stage.carry.is_none());
-        assert_eq!(
-            stage.prop, None,
-            "the old work must not resume over the latest report"
-        );
-        assert!(stage.rig.pose().lift < 0.1);
-    }
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a stage is a few hundred art pixels wide"
+)]
+fn stage_width(layout: Layout) -> i32 {
+    layout.width_art().floor() as i32
 }
+
+fn art_to_f32(value: i32) -> f32 {
+    f32::from(i16::try_from(value).unwrap_or(if value < 0 { i16::MIN } else { i16::MAX }))
+}
+
+#[cfg(test)]
+mod tests;

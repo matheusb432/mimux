@@ -9,35 +9,37 @@ use crossterm::{
 };
 use futures_util::StreamExt as _;
 use mimux_client::{
-    MimuxClient,
+    MimuxClient, desktop_bus,
     local_server::{pet_state::PetStateDirectory, shader_catalog},
 };
 use mimux_models::{
     PROFILE_PROJECTS_MAX, ProfileProjectsDraftError,
     connections::ConfiguredServerPort,
     ghostty::{
-        Appearance, FontFamily, FontSize, Opacity, Padding, ShaderStack, Theme,
-        config::ShaderFrameRate, shader_catalog::ShaderCatalog,
+        Appearance, DesktopWindow, FontFamily, FontSize, Opacity, Padding, ShaderStack, Theme,
+        config::{CustomShaderAnimation, ShaderFrameRate},
+        shader_catalog::ShaderCatalog,
     },
     terminal_catalog::search::{self, SessionMatch},
 };
-use mimux_wire::ghostty::{OfflineHost, RemoteSessionEntry, SessionEntry};
+use mimux_wire::ghostty::{Action, OfflineHost, RemoteSessionEntry, SessionEntry, State};
 use ratatui::layout::{Position, Rect};
 use tokio::time::Instant;
 
 pub(super) use self::keymap::Keymap;
 use self::{
     keymap::{KeyChord, PickerCommand, Screen},
+    pet::PetSection,
     profile_projects::ProfileProjectsEditor,
     requests::{PendingRequest, RequestKind},
     shaders::ShaderEditor,
     usage::{UsageFeedReceiver, UsageSection},
 };
-use super::desktop::{self, Action, State};
 use crate::{config::UserConfig, error::Error};
 
 mod cursor_demo;
 mod keymap;
+mod pet;
 mod profile_projects;
 mod requests;
 mod shaders;
@@ -68,14 +70,16 @@ enum Section {
     Profiles,
     Appearance,
     Usage,
+    Pet,
 }
 
 impl Section {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 5] = [
         Self::Sessions,
         Self::Profiles,
         Self::Appearance,
         Self::Usage,
+        Self::Pet,
     ];
 
     const fn index(self) -> usize {
@@ -84,6 +88,7 @@ impl Section {
             Self::Profiles => 1,
             Self::Appearance => 2,
             Self::Usage => 3,
+            Self::Pet => 4,
         }
     }
 
@@ -93,6 +98,7 @@ impl Section {
             Self::Profiles => Screen::Profiles,
             Self::Appearance => Screen::Appearance,
             Self::Usage => Screen::Usage,
+            Self::Pet => Screen::Pet,
         }
     }
 
@@ -102,6 +108,7 @@ impl Section {
             Self::Profiles => "Profiles",
             Self::Appearance => "Appearance",
             Self::Usage => "Usage",
+            Self::Pet => "Pet",
         }
     }
 
@@ -110,13 +117,15 @@ impl Section {
             Self::Sessions => Self::Profiles,
             Self::Profiles => Self::Appearance,
             Self::Appearance => Self::Usage,
-            Self::Usage => Self::Sessions,
+            Self::Usage => Self::Pet,
+            Self::Pet => Self::Sessions,
         }
     }
 
     const fn previous(self) -> Self {
         match self {
-            Self::Sessions => Self::Usage,
+            Self::Sessions => Self::Pet,
+            Self::Pet => Self::Usage,
             Self::Profiles => Self::Sessions,
             Self::Appearance => Self::Profiles,
             Self::Usage => Self::Appearance,
@@ -140,6 +149,8 @@ enum Notice {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Field {
+    /// The window whose values the rows below it edit; the picker's choice, outside the draft.
+    EditedWindow,
     Font,
     FontSize,
     Theme,
@@ -153,7 +164,8 @@ enum Field {
 }
 
 impl Field {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
+        Self::EditedWindow,
         Self::Font,
         Self::FontSize,
         Self::Theme,
@@ -172,6 +184,7 @@ impl Field {
             Self::Theme => "Theme",
             Self::Padding => "Padding",
             Self::Opacity => "Opacity",
+            Self::EditedWindow => "Editing",
             Self::Shader => "Shaders",
             Self::Animation => "Animation",
             Self::ShaderFps => "Shader rate",
@@ -249,14 +262,14 @@ impl Choices {
 
     /// Appends the desktop's current values missing from a catalog so cycling can return to them.
     fn include(&mut self, state: &State) {
-        including(
-            &mut self.fonts,
-            [&state.appearance.font, &state.inherited.font],
-        );
-        including(
-            &mut self.themes,
-            [&state.appearance.theme, &state.inherited.theme],
-        );
+        for window in DesktopWindow::ALL {
+            let appearance = state.appearance.get(window);
+            including(&mut self.fonts, [&appearance.font, &state.inherited.font]);
+            including(
+                &mut self.themes,
+                [&appearance.theme, &state.inherited.theme],
+            );
+        }
     }
 }
 
@@ -332,6 +345,8 @@ struct Picker {
     chosen_offer_hosts: HashMap<String, String>,
     /// A session awaiting confirmation before it is killed.
     kill_pending: Option<SessionEntry>,
+    /// The window whose values the Appearance section edits.
+    edited_window: DesktopWindow,
     shader_editor: Option<ShaderEditor>,
     shader_rows_offset: usize,
     cursor_demo_tick: usize,
@@ -345,6 +360,7 @@ struct Picker {
     appearance_revision: u64,
     /// Account visibility for the pet and mimux-gui, which the picker saves itself.
     usage: UsageSection,
+    pet: PetSection,
     selected_rows: [usize; Section::ALL.len()],
     scroll_offsets: [usize; Section::ALL.len()],
     notice: Option<Notice>,
@@ -371,12 +387,14 @@ pub(super) async fn run(
             super::PickerSection::Profiles => Section::Profiles,
             super::PickerSection::Appearance => Section::Appearance,
             super::PickerSection::Usage => Section::Usage,
+            super::PickerSection::Pet => Section::Pet,
         },
         focus: Focus::Content,
         query: String::new(),
         session_matches: Vec::new(),
         chosen_offer_hosts: HashMap::new(),
         kill_pending: None,
+        edited_window: DesktopWindow::Main,
         shader_editor: None,
         shader_rows_offset: 0,
         cursor_demo_tick: 0,
@@ -387,6 +405,7 @@ pub(super) async fn run(
         projects_generation: 0,
         appearance_revision: 0,
         usage: UsageSection::new(PetStateDirectory::from_environment()),
+        pet: PetSection::new(mimux_client::local_server::pet_control::runtime_directory()),
         selected_rows: [0; Section::ALL.len()],
         scroll_offsets: [0; Section::ALL.len()],
         notice: catalog_failure.map(Notice::Failure),
@@ -395,6 +414,7 @@ pub(super) async fn run(
         targets: Vec::new(),
         pointer: None,
     };
+    picker.pet.refresh();
     let mut terminal = ratatui::init();
     let result = run_event_loop(&mut picker, &mut terminal, configuration).await;
     let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
@@ -410,7 +430,7 @@ async fn run_event_loop(
 ) -> anyhow::Result<()> {
     capture_mouse()?;
     let bus = zbus::Connection::session().await?;
-    let desktop_proxy = desktop::proxy(&bus, picker.port.get()).await?;
+    let desktop_proxy = desktop_bus::proxy(&bus, picker.port).await?;
     let mut updates = desktop_proxy.receive_signal("StateChanged").await?;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(TICK_INTERVAL);
@@ -642,6 +662,7 @@ impl Picker {
             Section::Profiles => desktop.state.catalog.profiles.len(),
             Section::Appearance => Field::ALL.len(),
             Section::Usage => self.usage.row_count(),
+            Section::Pet => pet::Field::ALL.len(),
         }
     }
 
@@ -956,6 +977,10 @@ impl Picker {
             PickerCommand::ShowProfiles => self.section = Section::Profiles,
             PickerCommand::ShowAppearance => self.section = Section::Appearance,
             PickerCommand::ShowUsage => self.section = Section::Usage,
+            PickerCommand::ShowPet => {
+                self.section = Section::Pet;
+                self.pet.refresh();
+            }
             PickerCommand::Up => self.move_up(),
             PickerCommand::Down => self.move_down(),
             PickerCommand::Left => self.move_sideways(false),
@@ -1006,7 +1031,7 @@ impl Picker {
                 }
                 let stack = editor.selection.stack(catalog)?;
                 if let Some(desktop) = &mut self.desktop {
-                    desktop.draft.shaders = Some(stack);
+                    desktop.draft.get_mut(self.edited_window).shaders = Some(stack);
                 }
             }
             PickerCommand::Activate => self.shader_editor = None,
@@ -1067,9 +1092,17 @@ impl Picker {
             return;
         };
         let catalog = &self.choices.shaders;
-        let selection = match &desktop.draft.shaders {
+        let selection = match &desktop.draft.get(self.edited_window).shaders {
             Some(stack) => catalog.selection_of(stack),
-            None => catalog.selection_of_names(&desktop.state.inherited.shader_names),
+            None => catalog.selection_of_paths(
+                &desktop
+                    .state
+                    .inherited
+                    .shaders
+                    .iter()
+                    .map(|shader| shader.path.clone())
+                    .collect::<Vec<_>>(),
+            ),
         };
         let Some(editor) = ShaderEditor::new(catalog, selection) else {
             self.notice = Some(Notice::Hint(
@@ -1096,7 +1129,7 @@ impl Picker {
         if let Some(editing) = &self.shader_editor {
             let catalog = &self.choices.shaders;
             if let Ok(stack) = editing.preview(catalog).stack(catalog) {
-                appearance.shaders = Some(stack);
+                appearance.get_mut(self.edited_window).shaders = Some(stack);
             }
         }
         Some(appearance)
@@ -1123,6 +1156,7 @@ impl Picker {
             Focus::Tabs => self.section = self.section.previous(),
             Focus::Content if self.section == Section::Sessions => self.cycle_offer_host(forward),
             Focus::Content if self.section == Section::Usage => self.cycle_usage_choice(forward),
+            Focus::Content if self.section == Section::Pet => self.change_pet(forward, false),
             Focus::Content => self.adjust(forward),
         }
     }
@@ -1137,8 +1171,15 @@ impl Picker {
             Section::Profiles => return self.open_profile_projects(),
             Section::Appearance => self.adjust(true),
             Section::Usage => self.cycle_usage_choice(true),
+            Section::Pet => self.change_pet(true, true),
         }
         Ok(())
+    }
+
+    fn change_pet(&mut self, forward: bool, activate: bool) {
+        if let Err(error) = self.pet.apply(self.selected_row(), forward, activate) {
+            self.notice = Some(Notice::Failure(format!("{error:#}")));
+        }
     }
 
     /// Saves the selected account's next or previous choice, which the pet and mimux-gui take up
@@ -1171,6 +1212,7 @@ impl Picker {
             *refreshed_at = Instant::now();
             self.refresh_pending = true;
             redraw |= self.section == Section::Usage && self.usage.follow_saved();
+            redraw |= self.section == Section::Pet && self.pet.refresh();
         }
         redraw
     }
@@ -1250,7 +1292,7 @@ impl Picker {
             return false;
         };
         let action = Action::Preview {
-            appearance,
+            appearance: Box::new(appearance),
             owner: std::process::id(),
         };
         self.send(action);
@@ -1271,6 +1313,13 @@ impl Picker {
                 return;
             }
             Some(Field::TabTitle) => return self.cycle_tab_title(forward),
+            Some(Field::EditedWindow) => {
+                if let Some(window) = cycle(&DesktopWindow::ALL, Some(&self.edited_window), forward)
+                {
+                    self.edited_window = window;
+                }
+                return;
+            }
             _ => {}
         }
         let (Some(field), Some(desktop)) = (self.selected_field(), self.desktop.as_mut()) else {
@@ -1285,7 +1334,7 @@ impl Picker {
             .clamp(minimum, maximum)
         };
         let inherited = &desktop.state.inherited;
-        let draft = &mut desktop.draft;
+        let draft = desktop.draft.get_mut(self.edited_window);
         match field {
             Field::Font => {
                 let current = draft.font.as_ref().or(inherited.font.as_ref());
@@ -1305,11 +1354,11 @@ impl Picker {
                 draft.theme = cycle(&self.choices.themes, current, forward).or(draft.theme.take());
             }
             Field::Padding => {
-                let pixels = draft
+                let points = draft
                     .padding
                     .as_ref()
-                    .map_or(inherited.padding_pixels, |padding| *padding.as_ref());
-                draft.padding = Padding::try_new(step(pixels, Padding::MIN, Padding::MAX))
+                    .map_or(inherited.padding_points, |padding| *padding.as_ref());
+                draft.padding = Padding::try_new(step(points, Padding::MIN, Padding::MAX))
                     .ok()
                     .or(draft.padding.take());
             }
@@ -1322,8 +1371,11 @@ impl Picker {
                     .ok()
                     .or(draft.opacity.take());
             }
-            Field::Shader | Field::TabTitle => {}
-            Field::Animation => draft.animate = Some(!draft.animate.unwrap_or(inherited.animate)),
+            Field::EditedWindow | Field::Shader | Field::TabTitle => {}
+            Field::Animation => {
+                let current = draft.animate.unwrap_or(inherited.animate);
+                draft.animate = cycle(&CustomShaderAnimation::CHOICES, Some(&current), forward);
+            }
             Field::ShaderFps => {
                 let current = draft.shader_fps.unwrap_or(inherited.shader_fps);
                 draft.shader_fps = cycle(&ShaderFrameRate::CHOICES, Some(&current), forward);
@@ -1336,9 +1388,9 @@ impl Picker {
         let (Some(field), Some(desktop)) = (self.selected_field(), self.desktop.as_mut()) else {
             return;
         };
-        let draft = &mut desktop.draft;
+        let draft = desktop.draft.get_mut(self.edited_window);
         match field {
-            Field::TabTitle => return,
+            Field::EditedWindow | Field::TabTitle => return,
             Field::Font => draft.font = None,
             Field::FontSize => draft.font_size = None,
             Field::Theme => draft.theme = None,
@@ -1430,10 +1482,10 @@ mod tests {
                 font: None,
                 font_size_points: 12,
                 theme: None,
-                padding_pixels: 2,
+                padding_points: 2,
                 opacity_percent: 100,
-                shader_names: Vec::new(),
-                animate: true,
+                shaders: Vec::new(),
+                animate: mimux_models::ghostty::config::CustomShaderAnimation::Focused,
                 shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             },
             previewing: false,
@@ -1461,6 +1513,7 @@ mod tests {
             session_matches: Vec::new(),
             chosen_offer_hosts: HashMap::new(),
             kill_pending: None,
+            edited_window: DesktopWindow::Main,
             shader_editor: None,
             shader_rows_offset: 0,
             cursor_demo_tick: 0,
@@ -1471,6 +1524,7 @@ mod tests {
             projects_generation: 0,
             appearance_revision: 0,
             usage: UsageSection::new(None),
+            pet: PetSection::new(None),
             selected_rows: [0; Section::ALL.len()],
             scroll_offsets: [0; Section::ALL.len()],
             notice: None,
@@ -1561,7 +1615,11 @@ mod tests {
                 .map(|x| buffer[(x, tabs[0].0.y)].symbol().to_owned())
                 .collect();
             for section in Section::ALL {
-                assert!(titles.contains(section.title()), "{titles:?} at {width}");
+                assert!(
+                    titles.contains(section.title())
+                        || (section == Section::Appearance && titles.contains("Look")),
+                    "{titles:?} at {width}"
+                );
             }
             for pair in tabs.windows(2) {
                 assert_eq!(pair[0].0.right(), pair[1].0.x);
@@ -1610,11 +1668,95 @@ mod tests {
     }
 
     #[test]
-    fn usage_lists_the_sidebar_and_a_lone_account_and_arrows_and_clicks_save_their_choices()
+    fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::Result<()> {
+        use std::os::unix::net::UnixDatagram;
+
+        use mimux_client::local_server::pet_control;
+        use mimux_wire::pet::{
+            Attachment, DeskRequest, DeskSettings, FloorChoice, Scale, WalkingChoice, WidgetScale,
+            WidgetStyle,
+        };
+
+        let directory = tempfile::tempdir()?;
+        let socket = UnixDatagram::bind(directory.path().join(pet_control::SOCKET_FILE_NAME))?;
+        socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let settings = DeskSettings {
+            is_pet_visible: true,
+            is_usage_visible: true,
+            scale: Scale::One,
+            usage_style: WidgetStyle::Card,
+            usage_attachment: Attachment::Free,
+            is_usage_five_hour_shown: false,
+            usage_scale: WidgetScale::ONE,
+            floor: FloorChoice::ScreenBottom,
+            walking: WalkingChoice::DefaultWidth,
+        };
+        let path = directory.path().join(pet_control::SETTINGS_FILE_NAME);
+        std::fs::write(&path, serde_json::to_vec(&settings)?)?;
+        let mut picker = picker();
+        picker.pet = PetSection::new(Some(directory.path().to_owned()));
+        picker.section = Section::Usage;
+        let show = press(&mut picker, KeyCode::Char('5'), KeyModifiers::NONE).unwrap();
+        picker.execute(show)?;
+        assert_eq!(picker.section, Section::Pet);
+        assert!(row_text(&mut picker, 0).contains("Shown"));
+        picker.select_row(1);
+        let change = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        picker.execute(change)?;
+        let mut bytes = [0; 1024];
+        let count = socket.recv(&mut bytes)?;
+        assert_eq!(
+            serde_json::from_slice::<DeskRequest>(&bytes[..count])?,
+            DeskRequest::SetScale {
+                scale: Scale::OneAndHalf
+            }
+        );
+
+        for (width, height) in [(38, 12), (45, 24), (100, 32)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            terminal.draw(|frame| picker.render(frame))?;
+            let area = Rect::new(0, 0, width, height);
+            assert!(
+                picker
+                    .targets
+                    .iter()
+                    .all(|(target, _)| target.intersection(area) == *target)
+            );
+        }
+        let action = picker
+            .click(Target::Adjust {
+                row: 8,
+                forward: true,
+            })
+            .unwrap();
+        picker.execute(action)?;
+        let count = socket.recv(&mut bytes)?;
+        assert_eq!(
+            serde_json::from_slice::<DeskRequest>(&bytes[..count])?,
+            DeskRequest::SetUsageVisible { is_visible: false }
+        );
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&DeskSettings {
+                scale: Scale::Half,
+                ..settings
+            })?,
+        )?;
+        picker.pet.refresh();
+        assert!(row_text(&mut picker, 1).contains("50%"));
+        std::fs::remove_file(path)?;
+        picker.pet.refresh();
+        assert!(picker.pet.settings.is_none());
+        assert!(picker.pet.apply(0, true, true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_save_them()
     -> anyhow::Result<()> {
         use mimux_client::local_server::usage_display;
         use mimux_models::{agents::AgentHarness, claude_usage::ClaudeAccountName};
-        use mimux_wire::usage_display::{AccountVisibility, SidebarUsageWindows};
+        use mimux_wire::usage_display::{AccountVisibility, SidebarAgentRows, SidebarUsageWindows};
 
         let home = tempfile::tempdir()?;
         let mut picker = picker();
@@ -1628,6 +1770,19 @@ mod tests {
         picker.execute(usage)?;
         assert_eq!(picker.section, Section::Usage);
         assert_eq!(picker.screen(), Screen::Usage);
+        let agent_rows = row_text(&mut picker, 0);
+        for expected in ["Agent rows", "Detailed", "how it ended"] {
+            assert!(
+                agent_rows.contains(expected),
+                "{agent_rows:?} lacks {expected:?}"
+            );
+        }
+        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        picker.execute(right)?;
+        assert_eq!(
+            usage_display::read_choices(&state).agent_rows,
+            SidebarAgentRows::Compact
+        );
         picker
             .usage
             .follow(UsageFeed::Following(usage::tests::snapshot(&[(
@@ -1635,11 +1790,13 @@ mod tests {
                 AgentHarness::ClaudeCode,
                 usage::tests::sampled(),
             )])));
+        let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
+        picker.execute(down)?;
         let main = ClaudeAccountName::try_new("main".to_owned())?;
         let saved = || usage_display::read_accounts_shown(&state).visibility(&main);
 
-        let sidebar = row_text(&mut picker, 0);
-        for expected in ["Sidebar", "Fuller window", "whichever is fuller"] {
+        let sidebar = row_text(&mut picker, 1);
+        for expected in ["Sidebar usage", "Fuller window", "whichever is fuller"] {
             assert!(sidebar.contains(expected), "{sidebar:?} lacks {expected:?}");
         }
         let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
@@ -1648,18 +1805,18 @@ mod tests {
             usage_display::read_choices(&state).sidebar_windows,
             SidebarUsageWindows::WeekWithFiveHour
         );
-        let week = row_text(&mut picker, 0);
+        let week = row_text(&mut picker, 1);
         assert!(week.contains("Week, 5h beside"), "{week:?}");
         let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
         picker.execute(down)?;
-        let shown = row_text(&mut picker, 1);
+        let shown = row_text(&mut picker, 2);
         for expected in ["main", "Claude", "Show", "shown · current"] {
             assert!(shown.contains(expected), "{shown:?} lacks {expected:?}");
         }
         let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
         picker.execute(right)?;
         assert_eq!(saved(), AccountVisibility::Hide);
-        let hidden = row_text(&mut picker, 1);
+        let hidden = row_text(&mut picker, 2);
         assert!(
             hidden.contains("Hide") && hidden.contains("hidden"),
             "{hidden:?}"
@@ -1671,7 +1828,7 @@ mod tests {
                 matches!(
                     target,
                     Target::Adjust {
-                        row: 1,
+                        row: 2,
                         forward: false
                     }
                 )
@@ -1682,7 +1839,7 @@ mod tests {
         picker.execute(left)?;
         assert_eq!(saved(), AccountVisibility::Show);
         assert!(picker.notice.is_none());
-        picker.selected_rows[Section::Usage.index()] = 3;
+        picker.selected_rows[Section::Usage.index()] = 4;
         picker.follow_usage_feed(UsageFeed::Following(usage::tests::snapshot(&[])));
         assert_eq!(picker.selected_row(), 0);
         Ok(())
@@ -2021,7 +2178,11 @@ mod tests {
     }
 
     fn shader_names(appearance: &Appearance) -> Option<Vec<String>> {
-        appearance.shaders.as_ref().map(|stack| {
+        window_shader_names(appearance, DesktopWindow::Main)
+    }
+
+    fn window_shader_names(appearance: &Appearance, window: DesktopWindow) -> Option<Vec<String>> {
+        appearance.get(window).shaders.as_ref().map(|stack| {
             stack
                 .paths()
                 .iter()
@@ -2042,12 +2203,12 @@ mod tests {
         let stack = picker
             .choices
             .shaders
-            .selection_of_names(&["tail.glsl".to_owned()])
+            .selection_of_paths(&[shaders::tests::shader_path("tail")])
             .stack(&picker.choices.shaders)
             .unwrap();
         let desktop = picker.desktop.as_mut().unwrap();
-        desktop.state.appearance.shaders = Some(stack.clone());
-        desktop.draft.shaders = Some(stack);
+        desktop.state.appearance.main.shaders = Some(stack.clone());
+        desktop.draft.main.shaders = Some(stack);
         picker.section = Section::Appearance;
         let shader_row = Field::ALL
             .iter()
@@ -2091,7 +2252,7 @@ mod tests {
     async fn selecting_a_shader_changes_the_draft_until_ctrl_s_saves_it_with_the_rest() {
         let mut picker = picker();
         let font_size = Some(FontSize::try_new(18).unwrap());
-        picker.desktop.as_mut().unwrap().draft.font_size = font_size.clone();
+        picker.desktop.as_mut().unwrap().draft.main.font_size = font_size.clone();
         picker.section = Section::Appearance;
         let shader_row = Field::ALL
             .iter()
@@ -2105,7 +2266,7 @@ mod tests {
         assert!(picker.pending.is_none());
         let draft = &picker.desktop.as_ref().unwrap().draft;
         assert_eq!(shader_names(draft), Some(vec!["tail".to_owned()]));
-        assert_eq!(draft.font_size, font_size);
+        assert_eq!(draft.main.font_size, font_size);
         assert_eq!(picker.screen(), Screen::Shaders);
 
         let save = press(&mut picker, KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
@@ -2118,5 +2279,48 @@ mod tests {
                 .is_some_and(|request| request.kind == RequestKind::Mutation)
         );
         assert_eq!(picker.screen(), Screen::Shaders);
+    }
+
+    #[tokio::test]
+    async fn appearance_rows_edit_the_window_the_window_row_selects() {
+        let mut picker = picker();
+        picker.section = Section::Appearance;
+        let row = |field| Field::ALL.iter().position(|row| *row == field).unwrap();
+        picker.select_row(row(Field::EditedWindow));
+        picker.execute(PickerCommand::Right).unwrap();
+        assert_eq!(picker.edited_window, DesktopWindow::Quake);
+        picker.execute(PickerCommand::Reset).unwrap();
+        assert_eq!(picker.edited_window, DesktopWindow::Quake);
+
+        picker.select_row(row(Field::FontSize));
+        picker.execute(PickerCommand::Left).unwrap();
+
+        picker.select_row(row(Field::Shader));
+        picker.execute(PickerCommand::Activate).unwrap();
+        for command in [PickerCommand::Down, PickerCommand::Toggle] {
+            picker.execute(command).unwrap();
+        }
+        assert!(picker.dismiss());
+        picker.select_row(row(Field::Animation));
+        picker.execute(PickerCommand::Right).unwrap();
+
+        let draft = &picker.desktop.as_ref().unwrap().draft;
+        assert_eq!(
+            window_shader_names(draft, DesktopWindow::Quake),
+            Some(vec!["tail".to_owned()])
+        );
+        assert!(draft.quake.animate.is_some());
+        assert!(draft.quake.font_size.is_some());
+        for window in [DesktopWindow::Main, DesktopWindow::Ask] {
+            assert_eq!(
+                *draft.get(window),
+                mimux_models::ghostty::WindowAppearance::default()
+            );
+        }
+
+        picker.execute(PickerCommand::Reset).unwrap();
+        let draft = &picker.desktop.as_ref().unwrap().draft;
+        assert_eq!(draft.quake.animate, None);
+        assert!(draft.quake.shaders.is_some());
     }
 }

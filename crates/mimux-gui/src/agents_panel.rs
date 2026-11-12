@@ -1,71 +1,87 @@
-//! The session window's Agents sidebar, after the MUX-0340 Lamp pick. A lit shelf opens at the top
-//! only while agents need the owner, each showing its session, what it asks, and its answers. Below
-//! it, working agents show their project's icon, session, time, and title, and resting the pointer
-//! on one unfolds what it does now, its task, and its context use. Done agents fold to one line.
-//! Claude and Codex usage sits at the foot, with both windows and their resets in a popover.
+//! The session window's Agents sidebar, after the MUX-0340 Lamp pick and the MUX-0343 lifecycle
+//! and glass decisions: glass over the terminal, with no shelf. Agents that need the owner are
+//! raised cards lit amber while they wait or coral once they failed, each showing its session,
+//! what it asks, and its answers; threads to review are plain glass rows the owner closes with
+//! their quiet ✓; working agents carry a faint blue light; and the newest closed threads sit dim
+//! in a list the owner opens. Claude and Codex usage sits at the foot, with both windows and their
+//! resets in a panel beside it.
 //!
-//! Clicking a row anywhere but a button opens its session, so no row has an Open button.
-//! Right-clicking a row offers to pin it. The shelf also lists the apps' items that wait for the
-//! owner, whose rows ask their app to show them.
+//! Rows are Detailed or Compact, as the settings picker chose: Detailed rows always show what the
+//! agent does, how a thread to review ended, and the row's first task at the end of its last
+//! line, while Compact rows stay calm. Cards that need the owner show what they ask in up to
+//! eight lines in both, and every row's project icon wears a ring filled to the share of its
+//! context window the agent used. Clicking a row anywhere but a button opens its session, so no
+//! row has an Open button. Right-clicking a row offers to pin it, and to close, reopen, or resume
+//! its thread. The menus, a question's options, and the usage details open as panels on the
+//! window's overlay layer, one menu and one options list serving every row.
+//! The needs-you zone also lists the apps' items that wait for the owner, whose rows ask their app
+//! to show them.
 //!
 //! The sidebar draws an [`AgentsPanelView`] and reports clicks as [`AgentsPanelCommand`]s. Rows
-//! keep their widgets across views, keyed by agent, so a row's menu and tooltip outlast the updates
-//! that move it. A row that changes zone fades in at its new place while the rows around it glide
-//! to close its old one and open the new.
+//! keep their widgets across views, keyed by agent, so a row's menu and tooltip outlast elapsed
+//! updates. A row that changes zone moves at once and fades in at its new place.
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
-    f64::consts::FRAC_PI_2,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
     time::Duration,
 };
 
-use gtk4::{gdk, glib, prelude::*};
-use libadwaita::prelude::*;
+use gtk4::{gdk, prelude::*};
 use mimux_gui::window_shell::agents::{
-    AgentAskView, AgentRowView, AgentState, AgentTaskPopover, AgentTaskState, AgentsPanelView,
-    app_items::{AppItemKey, NeedsYouRow},
-    usage::{UsageAccountState, UsageAccountView, UsageView, UsageWindowView},
+    AgentAskView, AgentLinkedTask, AgentReviewAction, AgentRowFreshness, AgentRowLines,
+    AgentRowTitle, AgentRowView, AgentState, AgentTaskLine, AgentZone, AgentsPanelView,
+    app_items::{AppItemKey, AppItemRowView, NeedsYouRow},
 };
 use mimux_models::{
     HostSession,
-    agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentKey, AgentTaskId},
+    agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentKey},
     apps::AppLink,
 };
+use mimux_wire::usage_display::SidebarAgentRows;
 
-use self::app_item_row::{AppItemRow, AppMarks};
+use self::{
+    app_item_row::{AppItemRow, AppMarks},
+    context_ring::ContextRing,
+    row_column::RowColumn,
+    row_mark::RowMark,
+    usage::UsageLine,
+};
 use crate::{
-    file_actions, harness_icon::harness_icon, motion, once_timer::OnceTimer,
-    project_icon::ProjectIconImage, side_panel_view::SlotPanel, widget_parts::set_class,
+    context_menu::{ContextMenu, menu_item},
+    harness_icon::harness_icon,
+    overlay_layer::{OverlayLayer, PanelAnchor, PanelSide},
+    side_panel_view::SlotPanel,
+    widget_parts::set_class,
 };
 
 mod app_item_row;
+mod context_ring;
+pub(crate) mod row_column;
+mod row_mark;
+#[cfg(test)]
+mod tests;
+mod usage;
 
 /// Narrow enough for an icon, a session's first letters, and its time; every line of text shortens
 /// to fit.
 pub(crate) const PANEL_WIDTH_MIN_PX: i32 = 200;
 const PROJECT_ICON_PX: i32 = 15;
+/// The most lines a card shows of what it asks; its tooltip holds the rest.
+const ASK_LINES_MAX: i32 = 8;
 const MAKER_MARK_PX: i32 = 12;
-const USAGE_MARK_PX: i32 = 12;
-const USAGE_COLUMNS: usize = 2;
-const USAGE_PERCENT_MID: u8 = 65;
-const USAGE_PERCENT_HIGH: u8 = 85;
-/// How long a row or the shelf takes to unfold and fade in or out.
+const CLOSE_ICON_PX: i32 = 14;
+/// How long a row takes to fade in where it arrives, and the Closed list to unfold or fold.
 const ROW_MOTION_DURATION: Duration = Duration::from_millis(220);
-/// How long the pointer rests on a row before its details unfold, so passing over it moves nothing.
-const DETAILS_REST_DURATION: Duration = Duration::from_millis(300);
-const DETAILS_MOTION_DURATION: Duration = Duration::from_millis(140);
-/// How long the shelf stays brightened as it opens.
-const SHELF_LIT_DURATION: Duration = Duration::from_millis(700);
-const USAGE_METER_WIDTH_MIN_PX: i32 = 50;
-const METER_HEIGHT_PX: i32 = 3;
-const METER_TROUGH_ALPHA: f64 = 0.09;
-const TASK_BODY_HEIGHT_MAX_PX: i32 = 360;
-const TASK_POPOVER_WIDTH_PX: i32 = 420;
-const ANSWERS_POPOVER_WIDTH_PX: i32 = 320;
-/// Marks the space a row left behind, which the rows' order ignores while it closes.
-const ROW_GAP_CLASS: &str = "agent-row-gap";
+/// How long a revealed row stays lit, as its style's animation runs.
+const ROW_REVEALED_DURATION: Duration = Duration::from_millis(1400);
+const ANSWERS_PANEL_WIDTH_PX: i32 = 320;
+/// Keeps an option's wrapped lines within the options' width.
+const ANSWER_WIDTH_CHARS_MAX: i32 = 40;
+/// The classes that say which zone a row sits in, which its glass and light follow.
+const ZONE_CLASSES: [&str; 4] = ["zone-needs", "zone-review", "zone-working", "zone-closed"];
+const STATE_CLASSES: [&str; 5] = ["working", "waiting", "done", "errored", "ended"];
 
 /// What a click in the sidebar asks of the window.
 #[derive(Clone, Debug)]
@@ -76,81 +92,95 @@ pub(crate) enum AgentsPanelCommand {
         answer: AgentAnswer,
     },
     Open(HostSession),
-    ShowTask(AgentTaskId),
-    CloseTask,
     TogglePin(HostSession),
     /// Asks the item's app to show it in the app's own window.
     Reveal {
         item: AppItemKey,
         link: AppLink,
     },
+    /// Closes the row's thread, as the row showed it at `revision`.
+    Close {
+        key: AgentKey,
+        revision: AgentActivityRevision,
+    },
+    Reopen(AgentKey),
+    /// Asks to confirm resuming the row's thread.
+    AskResume(AgentKey),
+    ConfirmResume,
+    CancelResume,
+    /// Opens the Closed list or folds it.
+    ToggleClosed,
 }
 
 pub(crate) type AgentsPanelHandler = Rc<dyn Fn(AgentsPanelCommand)>;
 
 pub(crate) struct AgentsPanel {
     root: gtk4::Box,
+    scroller: gtk4::ScrolledWindow,
     notice: gtk4::Label,
-    shelf: Shelf,
-    /// Says nothing needs the owner, where the shelf would open.
+    needs: Zone,
+    /// Says nothing needs the owner, where the needs-you zone would show.
     rest: gtk4::Label,
+    review: Zone,
     working: Zone,
-    done: Zone,
+    closed: ClosedZone,
     empty: gtk4::Label,
-    unreachable: gtk4::Box,
+    unreachable: RowColumn,
     rows: RefCell<HashMap<AgentKey, Rc<AgentRow>>>,
     items: RefCell<HashMap<AppItemKey, Rc<AppItemRow>>>,
     marks: AppMarks,
-    details: DetailsHover,
     usage: UsageLine,
-    task: TaskPopover,
+    /// The menu a right click opens on any row.
+    row_menu: Rc<RowMenu>,
+    /// The options an Answer button opens on any row.
+    answers: Rc<AnswerMenu>,
     handler: AgentsPanelHandler,
     drawn: RefCell<Option<AgentsPanelView>>,
 }
 
 impl AgentsPanel {
-    pub(crate) fn new(handler: AgentsPanelHandler) -> Rc<Self> {
+    /// A sidebar whose menus and details open on `layer`.
+    pub(crate) fn new(layer: &OverlayLayer, handler: AgentsPanelHandler) -> Rc<Self> {
         let notice = gtk4::Label::builder()
             .wrap(true)
             .xalign(0.0)
             .visible(false)
             .css_classes(["agents-notice"])
             .build();
-        let shelf = Shelf::new();
+        let needs = Zone::new(ZoneMark::None, "agents-zone-needs");
         let rest = gtk4::Label::builder()
             .label("Nothing needs you")
             .xalign(0.0)
             .visible(false)
-            .css_classes(["agents-rest"])
+            .css_classes(["agents-zone-heading", "agents-rest"])
             .build();
-        let working = Zone::new(true);
-        let done = Zone::new(false);
+        let review = Zone::new(ZoneMark::None, "agents-zone-review");
+        let working = Zone::new(ZoneMark::WorkingDot, "agents-zone-working");
+        let closed = ClosedZone::new(&handler);
         let empty = gtk4::Label::builder()
             .label("No agents are running")
             .xalign(0.0)
             .visible(false)
             .css_classes(["agents-empty"])
             .build();
-        let unreachable = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .build();
+        let unreachable = RowColumn::new("agents-unreachable-hosts");
         let column = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
+            .css_classes(["agents-zones"])
             .build();
-        column.append(&shelf.frame);
+        column.append(&needs.root);
         column.append(&rest);
-        column.append(&working.heading);
-        column.append(&working.rows);
-        column.append(&done.heading);
-        column.append(&done.rows);
+        column.append(&review.root);
+        column.append(&working.root);
         column.append(&empty);
+        column.append(&closed.root);
         column.append(&unreachable);
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vexpand(true)
             .child(&column)
             .build();
-        let usage = UsageLine::new();
+        let usage = UsageLine::new(layer);
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .width_request(PANEL_WIDTH_MIN_PX)
@@ -159,118 +189,135 @@ impl AgentsPanel {
         root.append(&notice);
         root.append(&scroller);
         root.append(usage.widget());
-        let task = TaskPopover::new(&root, handler.clone());
-        let panel = Rc::new(Self {
+        Rc::new(Self {
             root,
+            scroller,
             notice,
-            shelf,
+            needs,
             rest,
+            review,
             working,
-            done,
+            closed,
             empty,
             unreachable,
             rows: RefCell::default(),
             items: RefCell::default(),
             marks: AppMarks::default(),
-            details: DetailsHover::default(),
             usage,
-            task,
+            row_menu: Rc::new(RowMenu::new(layer, handler.clone())),
+            answers: Rc::new(AnswerMenu::new(layer, handler.clone())),
             handler,
             drawn: RefCell::new(None),
-        });
-        let pointer = gtk4::EventControllerMotion::new();
-        let left = Rc::downgrade(&panel);
-        pointer.connect_leave(move |_| {
-            if let Some(panel) = left.upgrade() {
-                panel.details.rest_nowhere();
-            }
-        });
-        scroller.add_controller(pointer);
-        panel
+        })
     }
 
     /// Draws `view`.
     pub(crate) fn show(self: &Rc<Self>, view: &AgentsPanelView) {
-        self.task.show(view.task.as_ref());
-        // The task popover redraws itself; its changes leave the rows it points into alone.
-        let rows_view = AgentsPanelView {
-            task: None,
-            ..view.clone()
-        };
-        if self.drawn.borrow().as_ref() == Some(&rows_view) {
+        let drawn = self.drawn.borrow();
+        let previous = drawn.as_ref();
+        if previous.is_some_and(|drawn| panel_content(drawn) == panel_content(view)) {
             return;
         }
-        self.notice
-            .set_label(view.notice.as_deref().unwrap_or_default());
-        self.notice.set_visible(view.notice.is_some());
+        show_text(&self.notice, view.notice.as_deref());
         self.usage.show(&view.usage);
-        let animate = self.drawn.borrow().is_some();
-        self.show_rows(view, animate);
-        self.shelf.show(view.needing_owner.len(), animate);
+        let animate = previous.is_some();
+        let detailed = view.agent_rows == SidebarAgentRows::Detailed;
+        set_class(&self.root, "detailed", detailed);
+        set_class(&self.root, "compact", !detailed);
+        if previous.is_none_or(|drawn| {
+            drawn.agent_rows != view.agent_rows
+                || drawn.needing_owner != view.needing_owner
+                || drawn.to_review != view.to_review
+                || drawn.working != view.working
+                || drawn.closed != view.closed
+        }) {
+            self.show_rows(view, animate);
+        }
+        self.needs.show(match view.needing_owner.len() {
+            0 => None,
+            1 => Some("1 needs you".to_owned()),
+            count => Some(format!("{count} need you")),
+        });
         self.rest
-            .set_visible(view.needing_owner.is_empty() && view.total() > 0);
-        self.working.show(view.working.len(), "working");
-        self.done.show(view.done.len(), "done");
-        self.empty.set_visible(view.total() == 0);
-        while let Some(child) = self.unreachable.first_child() {
-            self.unreachable.remove(&child);
+            .set_visible(view.needing_owner.is_empty() && view.active() > 0);
+        self.review
+            .show(count_heading(view.to_review.len(), "to review"));
+        self.working
+            .show(count_heading(view.working.len(), "working"));
+        self.closed.show(view.closed.len(), view.closed_open);
+        self.empty.set_visible(view.active() == 0);
+        if previous.is_none_or(|drawn| drawn.unreachable != view.unreachable) {
+            self.unreachable.clear();
+            for (host, reason) in &view.unreachable {
+                self.unreachable.append(
+                    &gtk4::Label::builder()
+                        .label(format!("{host} disconnected, {reason}"))
+                        .wrap(true)
+                        .xalign(0.0)
+                        .css_classes(["agents-unreachable"])
+                        .build(),
+                );
+            }
         }
-        for (host, reason) in &view.unreachable {
-            self.unreachable.append(
-                &gtk4::Label::builder()
-                    .label(format!("{host} disconnected, {reason}"))
-                    .wrap(true)
-                    .xalign(0.0)
-                    .css_classes(["agents-unreachable"])
-                    .build(),
-            );
-        }
-        self.drawn.replace(Some(rows_view));
+        drop(drawn);
+        self.drawn.replace(Some(AgentsPanelView {
+            usage: view.usage.clone(),
+            needing_owner: view.needing_owner.clone(),
+            to_review: view.to_review.clone(),
+            working: view.working.clone(),
+            closed: view.closed.clone(),
+            closed_open: view.closed_open,
+            unreachable: view.unreachable.clone(),
+            notice: view.notice.clone(),
+            resume: None,
+            agent_rows: view.agent_rows,
+        }));
     }
 
     /// Updates each shown agent's and item's row in place, adds and removes rows, and puts each in
     /// its zone in the view's order.
     fn show_rows(self: &Rc<Self>, view: &AgentsPanelView, animate: bool) {
+        let keys: HashSet<_> = view.rows().map(|row| &row.key).collect();
         let mut rows = self.rows.borrow_mut();
         rows.retain(|key, row| {
-            let keep = view.rows().any(|shown| shown.key == *key);
+            let keep = keys.contains(key);
             if !keep {
-                row.leave(animate);
+                self.row_menu.close_for(key);
+                self.answers.close_for(key);
+                row.leave();
             }
             keep
         });
+        let keys: HashSet<_> = view.items().map(|row| &row.key).collect();
         let mut items = self.items.borrow_mut();
         items.retain(|key, row| {
-            let keep = view.items().any(|shown| shown.key == *key);
+            let keep = keys.contains(key);
             if !keep {
-                row.leave(animate);
+                row.leave();
             }
             keep
         });
+        let mode = view.agent_rows;
         let mut previous: Option<gtk4::Widget> = None;
         for entry in &view.needing_owner {
             let widget = match entry {
                 NeedsYouRow::Agent(row_view) => self.show_agent_row(
                     &mut rows,
                     row_view,
-                    (&self.shelf.rows, previous.as_ref()),
+                    mode,
+                    (&self.needs.rows, previous.as_ref()),
                     animate,
                 ),
                 NeedsYouRow::Item(item_view) => {
-                    let row = items
-                        .entry(item_view.key.clone())
-                        .or_insert_with(|| AppItemRow::new(&self.handler))
-                        .clone();
-                    row.place(&self.shelf.rows, previous.as_ref(), animate);
-                    row.show(item_view, &self.marks);
-                    row.widget().clone().upcast()
+                    self.show_app_item_row(&mut items, item_view, previous.as_ref(), animate)
                 }
             };
             previous = Some(widget);
         }
         let zones = [
+            (&self.review.rows, &view.to_review),
             (&self.working.rows, &view.working),
-            (&self.done.rows, &view.done),
+            (&self.closed.rows, &view.closed),
         ];
         for (container, zone) in zones {
             let mut previous: Option<gtk4::Widget> = None;
@@ -278,11 +325,14 @@ impl AgentsPanel {
                 previous = Some(self.show_agent_row(
                     &mut rows,
                     row_view,
+                    mode,
                     (container, previous.as_ref()),
                     animate,
                 ));
             }
         }
+        self.marks
+            .retain(&view.items().map(|row| &row.key.app).collect());
     }
 
     /// Shows `row_view`'s agent in `container` after `previous`, returning its row's widget.
@@ -290,30 +340,76 @@ impl AgentsPanel {
         self: &Rc<Self>,
         rows: &mut HashMap<AgentKey, Rc<AgentRow>>,
         row_view: &AgentRowView,
-        (container, previous): (&gtk4::Box, Option<&gtk4::Widget>),
+        mode: SidebarAgentRows,
+        (container, previous): (&RowColumn, Option<&gtk4::Widget>),
         animate: bool,
     ) -> gtk4::Widget {
-        let row = rows
-            .entry(row_view.key.clone())
-            .or_insert_with(|| AgentRow::new(&self.handler, Rc::downgrade(self)))
-            .clone();
+        let row = rows.get(&row_view.key).cloned().unwrap_or_else(|| {
+            let row = AgentRow::new(&self.handler, Rc::downgrade(self));
+            rows.insert(row_view.key.clone(), Rc::clone(&row));
+            row
+        });
         row.place(container, previous, animate);
-        row.show(row_view, &self.handler);
+        row.show(row_view, mode, &self.handler, &self.answers);
+        self.row_menu.follow(row_view);
+        self.answers.follow(row_view);
         row.widget().clone().upcast()
     }
 
-    /// Opens the task popover beside `anchor` and asks for the task.
-    fn show_task(&self, anchor: &impl IsA<gtk4::Widget>, id: AgentTaskId) {
-        self.task.point_to(anchor, &self.root);
-        (self.handler)(AgentsPanelCommand::ShowTask(id));
+    fn show_app_item_row(
+        &self,
+        items: &mut HashMap<AppItemKey, Rc<AppItemRow>>,
+        item_view: &AppItemRowView,
+        previous: Option<&gtk4::Widget>,
+        animate: bool,
+    ) -> gtk4::Widget {
+        let row = items.get(&item_view.key).cloned().unwrap_or_else(|| {
+            let row = AppItemRow::new(&self.handler);
+            items.insert(item_view.key.clone(), Rc::clone(&row));
+            row
+        });
+        row.place(&self.needs.rows, previous, animate);
+        row.show(item_view, &self.marks);
+        row.widget().clone().upcast()
     }
 
-    /// Unfolds the row of `key`'s details as resting on it would, for development pictures.
-    pub(crate) fn unfold_details(&self, key: &AgentKey) {
-        if let Some(row) = self.rows.borrow().get(key) {
-            self.details.unfold(row);
+    /// Scrolls to `key`'s row and lights it for a moment, so the owner finds it among the rest.
+    pub(crate) fn reveal(&self, key: &AgentKey) {
+        let Some(row) = self.rows.borrow().get(key).cloned() else {
+            return;
+        };
+        if let Some(viewport) = self.scroller.child().and_downcast::<gtk4::Viewport>() {
+            viewport.scroll_to(row.widget(), None);
         }
+        row.frame.reveal();
     }
+}
+
+/// The Resume surface updates independently from the rows and usage line.
+fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
+    let AgentsPanelView {
+        usage,
+        needing_owner,
+        to_review,
+        working,
+        closed,
+        closed_open,
+        unreachable,
+        notice,
+        resume: _,
+        agent_rows,
+    } = view;
+    (
+        usage,
+        needing_owner,
+        to_review,
+        working,
+        closed,
+        closed_open,
+        unreachable,
+        notice,
+        agent_rows,
+    )
 }
 
 impl SlotPanel for AgentsPanel {
@@ -322,184 +418,152 @@ impl SlotPanel for AgentsPanel {
     }
 
     fn closing(&self) {
-        self.task.popover.popdown();
-        for row in self.rows.borrow().values() {
-            row.close_popovers();
-        }
+        self.row_menu.menu.close();
+        self.answers.close();
+        self.usage.close_details();
     }
 }
 
-/// The lit block at the panel's top, which holds the agents that need the owner.
-struct Shelf {
-    /// Unfolds the shelf; casts its shadow, which its child's bounds would clip.
-    frame: gtk4::Revealer,
-    plate: gtk4::Box,
-    heading: gtk4::Label,
-    rows: gtk4::Box,
-    /// Ends the brightening as the shelf opens.
-    lit: OnceTimer,
+/// Beside the sidebar that holds `widget`, at `widget`'s height, so a panel opened from a row or
+/// the foot lies over the terminal rather than the sidebar's glass.
+fn beside_sidebar(widget: &impl IsA<gtk4::Widget>) -> Option<PanelAnchor> {
+    let widget = widget.upcast_ref::<gtk4::Widget>();
+    let sidebar = std::iter::successors(Some(widget.clone()), gtk4::Widget::parent)
+        .find(|ancestor| ancestor.has_css_class("agents-panel"))?;
+    let top = widget.compute_point(&sidebar, &gtk4::graphene::Point::zero())?;
+    Some(PanelAnchor::beside(&sidebar, PanelSide::Right).starting_at(f64::from(top.y())))
 }
 
-impl Shelf {
-    fn new() -> Self {
-        let heading = gtk4::Label::builder()
-            .xalign(0.0)
-            .css_classes(["agents-shelf-heading"])
-            .build();
-        let rows = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .build();
-        let plate = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .css_classes(["agents-shelf"])
-            .build();
-        plate.append(&heading);
-        plate.append(&rows);
-        let frame = gtk4::Revealer::builder()
-            .child(&plate)
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(duration_ms(ROW_MOTION_DURATION))
-            .visible(false)
-            .css_classes(["agents-shelf-frame"])
-            .build();
-        frame.connect_child_revealed_notify(|frame| {
-            if !frame.reveals_child() && !frame.is_child_revealed() {
-                frame.set_visible(false);
-            }
-        });
-        Self {
-            frame,
-            plate,
-            heading,
-            rows,
-            lit: OnceTimer::default(),
-        }
-    }
-
-    /// Opens with a brief brightening for `count` agents, or folds away, keeping its heading while
-    /// it does.
-    fn show(&self, count: usize, animate: bool) {
-        if count == 0 {
-            self.frame.set_reveal_child(false);
-            if !animate {
-                self.frame.set_visible(false);
-            }
-            return;
-        }
-        self.heading.set_label(&match count {
-            1 => "1 needs you".to_owned(),
-            count => format!("{count} need you"),
-        });
-        if self.frame.reveals_child() {
-            return;
-        }
-        self.frame.set_visible(true);
-        if !animate {
-            self.frame.set_transition_duration(0);
-            self.frame.set_reveal_child(true);
-            self.frame
-                .set_transition_duration(duration_ms(ROW_MOTION_DURATION));
-            return;
-        }
-        self.frame.set_reveal_child(true);
-        self.plate.add_css_class("lit");
-        let plate = self.plate.downgrade();
-        self.lit.start(SHELF_LIT_DURATION, move || {
-            if let Some(plate) = plate.upgrade() {
-                plate.remove_css_class("lit");
-            }
-        });
-    }
+/// Such as `3 working`, or `None` for an empty zone.
+fn count_heading(count: usize, name: &str) -> Option<String> {
+    (count > 0).then(|| format!("{count} {name}"))
 }
 
-/// The working or done agents, under a heading that counts them.
+/// What a zone's heading shows before its words.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ZoneMark {
+    None,
+    /// The dot that says the zone's agents are at work. It stays still, because an endless CSS
+    /// animation restyles the window on every frame at any focus.
+    WorkingDot,
+}
+
+/// A zone of rows under a small, dim heading that counts them, which hides with its zone.
 struct Zone {
-    heading: gtk4::Box,
-    count: gtk4::Label,
-    rows: gtk4::Box,
+    root: gtk4::Box,
+    heading: gtk4::Label,
+    rows: RowColumn,
 }
 
 impl Zone {
-    /// `shows_working_dot` adds the dot that says the zone's agents are at work. It stays still,
-    /// because an endless CSS animation restyles the window on every frame at any focus.
-    fn new(shows_working_dot: bool) -> Self {
-        let heading = gtk4::Box::builder()
+    fn new(mark: ZoneMark, class: &str) -> Self {
+        let heading_line = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(7)
-            .visible(false)
             .css_classes(["agents-zone-heading"])
             .build();
-        if shows_working_dot {
-            heading.append(
+        if mark == ZoneMark::WorkingDot {
+            heading_line.append(
                 &gtk4::Box::builder()
                     .valign(gtk4::Align::Center)
                     .css_classes(["agents-zone-working-dot"])
                     .build(),
             );
         }
-        let count = gtk4::Label::new(None);
-        heading.append(&count);
-        let rows = gtk4::Box::builder()
+        let heading = gtk4::Label::new(None);
+        heading_line.append(&heading);
+        let rows = RowColumn::new("agents-zone-rows");
+        let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
+            .visible(false)
+            .css_classes(["agents-zone", class])
             .build();
+        root.append(&heading_line);
+        root.append(&rows);
         Self {
+            root,
             heading,
-            count,
             rows,
         }
     }
 
-    fn show(&self, count: usize, name: &str) {
-        self.heading.set_visible(count > 0);
-        self.count.set_label(&format!("{count} {name}"));
-    }
-}
-
-/// Which working row shows its details. One row shows them at a time, and it folds in the same
-/// motion that unfolds the next, which keeps the pointer on the row it rests on: the rows between
-/// them shift by no more than the one row grows.
-#[derive(Default)]
-struct DetailsHover {
-    unfolded: RefCell<Option<Weak<AgentRow>>>,
-    rest: OnceTimer,
-}
-
-impl DetailsHover {
-    /// Unfolds `row`'s details once the pointer has rested on it. A row without details leaves the
-    /// unfolded row alone, so the rows under the pointer stay put.
-    fn rest_on(&self, row: &Rc<AgentRow>, panel: Weak<AgentsPanel>) {
-        self.rest.cancel();
-        if !row.has_details() {
-            return;
-        }
-        let row = Rc::downgrade(row);
-        self.rest.start(DETAILS_REST_DURATION, move || {
-            if let (Some(panel), Some(row)) = (panel.upgrade(), row.upgrade()) {
-                panel.details.unfold(&row);
-            }
-        });
-    }
-
-    fn unfold(&self, row: &Rc<AgentRow>) {
-        self.fold();
-        row.unfold_details(true);
-        self.unfolded.replace(Some(Rc::downgrade(row)));
-    }
-
-    /// Folds the unfolded row now that the pointer left the rows.
-    fn rest_nowhere(&self) {
-        self.rest.cancel();
-        self.fold();
-    }
-
-    fn fold(&self) {
-        if let Some(row) = self.unfolded.take().and_then(|row| row.upgrade()) {
-            row.unfold_details(false);
+    /// Shows the zone under `heading`, or hides it without one.
+    fn show(&self, heading: Option<String>) {
+        self.root.set_visible(heading.is_some());
+        if let Some(heading) = heading {
+            self.heading.set_label(&heading);
         }
     }
 }
 
-/// The line every row starts with: its session, where that runs, and its time.
+/// The newest closed threads, under a heading that counts them and opens or folds them.
+struct ClosedZone {
+    root: gtk4::Box,
+    disclosure: gtk4::Image,
+    heading: gtk4::Label,
+    revealer: gtk4::Revealer,
+    rows: RowColumn,
+}
+
+impl ClosedZone {
+    fn new(handler: &AgentsPanelHandler) -> Self {
+        let disclosure = gtk4::Image::builder()
+            .icon_name("pan-end-symbolic")
+            .pixel_size(12)
+            .css_classes(["agents-closed-disclosure"])
+            .build();
+        let heading = gtk4::Label::new(None);
+        let line = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(5)
+            .build();
+        line.append(&disclosure);
+        line.append(&heading);
+        let toggle = gtk4::Button::builder()
+            .child(&line)
+            .halign(gtk4::Align::Start)
+            .css_classes(["flat", "agents-zone-heading", "agents-closed-toggle"])
+            .build();
+        let toggled = handler.clone();
+        toggle.connect_clicked(move |_| toggled(AgentsPanelCommand::ToggleClosed));
+        let rows = RowColumn::new("agents-zone-rows");
+        let revealer = gtk4::Revealer::builder()
+            .child(&rows)
+            .transition_type(gtk4::RevealerTransitionType::SlideDown)
+            .transition_duration(duration_ms(ROW_MOTION_DURATION))
+            .build();
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .visible(false)
+            .css_classes(["agents-zone", "agents-zone-closed"])
+            .build();
+        root.append(&toggle);
+        root.append(&revealer);
+        Self {
+            root,
+            disclosure,
+            heading,
+            revealer,
+            rows,
+        }
+    }
+
+    fn show(&self, count: usize, open: bool) {
+        self.root.set_visible(count > 0);
+        self.heading.set_label(&format!("Closed ({count})"));
+        self.disclosure.set_icon_name(Some(if open {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        }));
+        if self.revealer.reveals_child() != open {
+            self.revealer.set_reveal_child(open);
+        }
+    }
+}
+
+/// The line every row starts with: its session, where that runs, and its time, and on a thread to
+/// review the quiet ✓ that closes it.
 struct RowTop {
     root: gtk4::Box,
     session: gtk4::Label,
@@ -507,11 +571,13 @@ struct RowTop {
     maker: gtk4::Box,
     maker_shown: Cell<Option<AgentHarness>>,
     pin: gtk4::Image,
-    /// The title beside the session, on a done agent's one line.
+    stale: gtk4::Label,
+    /// The title beside the session, on a one-line row.
     inline_title: gtk4::Label,
     /// Holds the time at the line's end where no inline title does.
     push: gtk4::Box,
     elapsed: gtk4::Label,
+    close: gtk4::Button,
 }
 
 impl RowTop {
@@ -525,7 +591,6 @@ impl RowTop {
             .build();
         let maker = gtk4::Box::builder()
             .valign(gtk4::Align::Center)
-            .visible(false)
             .css_classes(["agent-maker"])
             .build();
         let pin = gtk4::Image::builder()
@@ -535,12 +600,29 @@ impl RowTop {
             .visible(false)
             .css_classes(["agent-pin"])
             .build();
+        let stale = gtk4::Label::builder()
+            .label("stale")
+            .visible(false)
+            .css_classes(["agent-stale"])
+            .build();
         let inline_title = line_label("agent-inline-title");
         inline_title.set_hexpand(true);
         let push = gtk4::Box::builder().hexpand(true).build();
         let elapsed = gtk4::Label::builder()
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["agent-elapsed"])
+            .build();
+        let close = gtk4::Button::builder()
+            .child(
+                &gtk4::Image::builder()
+                    .icon_name("object-select-symbolic")
+                    .pixel_size(CLOSE_ICON_PX)
+                    .build(),
+            )
+            .valign(gtk4::Align::Center)
+            .tooltip_text("Close")
+            .visible(false)
+            .css_classes(["flat", "agent-close"])
             .build();
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -550,9 +632,11 @@ impl RowTop {
         root.append(&host);
         root.append(&maker);
         root.append(&pin);
+        root.append(&stale);
         root.append(&inline_title);
         root.append(&push);
         root.append(&elapsed);
+        root.append(&close);
         Self {
             root,
             session,
@@ -560,13 +644,15 @@ impl RowTop {
             maker,
             maker_shown: Cell::default(),
             pin,
+            stale,
             inline_title,
             push,
             elapsed,
+            close,
         }
     }
 
-    fn show(&self, view: &AgentRowView, done: bool) {
+    fn show(&self, view: &AgentRowView, lines: &AgentRowLines<'_>) {
         self.session.set_label(view.session.name().as_ref());
         self.session.set_tooltip_text(Some(&view.title));
         let host = view.session.host();
@@ -575,16 +661,24 @@ impl RowTop {
         self.host.set_visible(host.is_some());
         self.show_maker(view);
         self.pin.set_visible(view.pinned);
+        self.stale
+            .set_visible(view.freshness == AgentRowFreshness::Stale);
+        self.stale.set_tooltip_text(
+            host.map(|host| format!("{host} isn't connected, so this is the last it reported"))
+                .as_deref(),
+        );
         self.elapsed.set_label(&view.elapsed);
         self.inline_title.set_label(&view.title);
         self.inline_title.set_tooltip_text(Some(&view.title));
-        self.inline_title.set_visible(done);
-        self.push.set_visible(!done);
+        let inline = lines.title == AgentRowTitle::Inline;
+        self.inline_title.set_visible(inline);
+        self.push.set_visible(!inline);
+        self.close.set_visible(lines.close_button);
+        self.close.set_sensitive(!view.reviewing);
     }
 
-    /// Shows the agent's maker's mark while it differs from most agents'.
+    /// Shows the agent's maker's mark.
     fn show_maker(&self, view: &AgentRowView) {
-        self.maker.set_visible(view.shows_maker);
         if self.maker_shown.replace(Some(view.harness)) == Some(view.harness) {
             return;
         }
@@ -596,76 +690,70 @@ impl RowTop {
     }
 }
 
-/// What resting on a working row unfolds: what it does now, its task, and its context use.
-struct RowDetails {
-    revealer: gtk4::Revealer,
-    activity: gtk4::Label,
-    foot: gtk4::Box,
-    task: gtk4::Button,
-    context: gtk4::Label,
+/// One of a row's lines below its first: its text, cut short where the sidebar ends, which the
+/// row's task can end.
+struct RowLine {
+    root: gtk4::Box,
+    label: gtk4::Label,
 }
 
-impl RowDetails {
-    fn new() -> Self {
-        let activity = line_label("agent-activity");
-        let task = gtk4::Button::builder()
-            .visible(false)
-            .css_classes(["flat", "agent-task-link"])
-            .build();
-        let context = gtk4::Label::builder()
-            .hexpand(true)
-            .xalign(1.0)
-            .css_classes(["agent-context"])
-            .build();
-        let foot = gtk4::Box::builder()
+impl RowLine {
+    fn new(class: &str) -> Self {
+        let label = line_label(class);
+        label.set_hexpand(true);
+        let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
+            .spacing(8)
+            .visible(false)
             .build();
-        foot.append(&task);
-        foot.append(&context);
-        let lines = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(1)
-            .css_classes(["agent-details"])
-            .build();
-        lines.append(&activity);
-        lines.append(&foot);
-        let revealer = gtk4::Revealer::builder()
-            .child(&lines)
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(duration_ms(DETAILS_MOTION_DURATION))
-            .build();
-        Self {
-            revealer,
-            activity,
-            foot,
-            task,
-            context,
-        }
+        root.append(&label);
+        Self { root, label }
     }
 
-    fn show(&self, view: &AgentRowView) {
-        self.activity.set_label(&view.activity);
-        self.activity.set_tooltip_text(Some(&view.activity));
-        match &view.task {
-            Some(task) => {
-                self.task.set_label(task.id.as_ref());
-                self.task.set_tooltip_text(Some(&match &task.title {
-                    Some(title) => format!("{} {title}", task.id),
-                    None => task.id.to_string(),
-                }));
-                self.task.set_visible(true);
+    /// Shows `text` on the line, or hides the line without it.
+    fn show(&self, text: Option<&str>) {
+        self.label.set_label(text.unwrap_or_default());
+        self.label.set_tooltip_text(text);
+        self.root.set_visible(text.is_some());
+    }
+}
+
+/// A Detailed row's first task at the end of one of its lines, as context the row's click passes
+/// through.
+struct RowTask {
+    label: gtk4::Label,
+}
+
+impl RowTask {
+    fn new() -> Self {
+        // At the line's foot, where its text sits within a pixel of the line's own: baseline
+        // alignment would also tighten the line's margin above.
+        let label = gtk4::Label::builder()
+            .valign(gtk4::Align::End)
+            .visible(false)
+            .css_classes(["agent-task"])
+            .build();
+        Self { label }
+    }
+
+    /// Ends `line` with `task`, or hides the task's label without a task.
+    fn show(&self, task: Option<(&AgentLinkedTask, &gtk4::Box)>) {
+        let Some((task, line)) = task else {
+            self.label.set_visible(false);
+            return;
+        };
+        if self.label.parent().as_ref() != Some(line.upcast_ref()) {
+            if let Some(parent) = self.label.parent().and_downcast::<gtk4::Box>() {
+                parent.remove(&self.label);
             }
-            None => self.task.set_visible(false),
+            line.append(&self.label);
         }
-        let context = view
-            .context_percent
-            .map(|percent| format!("{percent}% of context"));
-        self.context
-            .set_label(context.as_deref().unwrap_or_default());
-        self.context.set_visible(context.is_some());
-        self.foot
-            .set_visible(view.task.is_some() || context.is_some());
+        self.label.set_label(task.id.as_ref());
+        self.label.set_tooltip_text(Some(&match &task.title {
+            Some(title) => format!("{} {title}", task.id),
+            None => task.id.to_string(),
+        }));
+        self.label.set_visible(true);
     }
 }
 
@@ -675,34 +763,16 @@ struct RowAsk {
     detail: gtk4::Label,
     notice: gtk4::Label,
     answers: gtk4::Box,
-    /// Says only the session can answer, where a row with answers shows them.
-    hint: gtk4::Label,
 }
 
 impl RowAsk {
     fn new() -> Self {
-        let detail = gtk4::Label::builder()
-            .wrap(true)
-            .wrap_mode(gtk4::pango::WrapMode::WordChar)
-            .xalign(0.0)
-            .css_classes(["agent-ask-detail"])
-            .build();
-        let notice = gtk4::Label::builder()
-            .wrap(true)
-            .xalign(0.0)
-            .visible(false)
-            .css_classes(["agent-notice"])
-            .build();
+        let detail = ask_detail_label(ASK_LINES_MAX);
+        let notice = notice_label();
         let answers = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
             .css_classes(["agent-answers"])
-            .build();
-        let hint = gtk4::Label::builder()
-            .label("Answer in its session")
-            .xalign(0.0)
-            .visible(false)
-            .css_classes(["agent-answer-hint"])
             .build();
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -711,13 +781,11 @@ impl RowAsk {
         root.append(&detail);
         root.append(&notice);
         root.append(&answers);
-        root.append(&hint);
         Self {
             root,
             detail,
             notice,
             answers,
-            hint,
         }
     }
 
@@ -728,19 +796,17 @@ impl RowAsk {
         view: &AgentRowView,
         drawn: Option<&AgentRowView>,
         handler: &AgentsPanelHandler,
+        options: &Rc<AnswerMenu>,
     ) {
         self.root.set_visible(view.ask.is_some());
         let Some(ask) = &view.ask else {
             return;
         };
         self.detail.set_label(&ask.detail);
+        self.detail.set_tooltip_text(Some(&ask.detail));
         self.detail.set_visible(!ask.detail.is_empty());
         set_class(&self.detail, "command", ask.detail_is_command);
-        self.notice
-            .set_label(ask.notice.as_deref().unwrap_or_default());
-        self.notice.set_visible(ask.notice.is_some());
-        self.hint
-            .set_visible(ask.open_to_answer && view.state == AgentState::Waiting);
+        show_text(&self.notice, ask.notice.as_deref());
         self.answers.set_visible(!ask.answers.is_empty());
         set_class(&self.answers, "answering", ask.answering);
         let unchanged = drawn.is_some_and(|drawn| {
@@ -756,185 +822,139 @@ impl RowAsk {
         while let Some(child) = self.answers.first_child() {
             self.answers.remove(&child);
         }
-        append_answers(&self.answers, view, ask, handler);
+        append_answers(&self.answers, view, ask, handler, options);
     }
 }
 
-/// A row's content in the revealer that unfolds it as it comes and folds it as it goes, for agents'
-/// and apps' items' rows alike.
+/// A row's content, for agents' and apps' items' rows alike. A row moves at once: it leaves its
+/// zone as soon as it goes and shows at its new place as soon as it comes, fading in there, while
+/// the rows around it close up without motion, so the zones' layout never waits on an animation.
 struct RowFrame {
-    revealer: gtk4::Revealer,
     root: gtk4::Box,
+    /// The fade in that marks where the row came to.
+    settling: Rc<RowMark>,
+    /// The light that marks the row the owner asked to find.
+    revealing: Rc<RowMark>,
 }
 
 impl RowFrame {
-    /// Frames `root`, which takes the pointer cursor, since clicking a row acts on it.
-    fn new(root: gtk4::Box) -> Self {
-        root.set_cursor_from_name(Some("pointer"));
-        let revealer = gtk4::Revealer::builder()
-            .child(&root)
-            .transition_type(gtk4::RevealerTransitionType::SlideDown)
-            .transition_duration(duration_ms(ROW_MOTION_DURATION))
+    /// A row of `mark` beside its `lines`, one below another, carrying `classes` after the row's
+    /// own. It takes the pointer cursor, since clicking a row acts on it.
+    fn new(mark: &gtk4::Widget, lines: &[&gtk4::Widget], classes: &[&str]) -> Self {
+        mark.add_css_class("agent-mark");
+        mark.set_valign(gtk4::Align::Start);
+        let column = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .hexpand(true)
             .build();
-        Self { revealer, root }
-    }
-
-    /// Puts the row after `previous` in `container`. A row changing zone leaves a closing gap at
-    /// its old place and unfolds at the new one, which the rows around it glide to make room for.
-    fn place(&self, container: &gtk4::Box, previous: Option<&gtk4::Widget>, animate: bool) {
-        let parent = self
-            .revealer
-            .parent()
-            .and_then(|parent| parent.downcast::<gtk4::Box>().ok());
-        match parent {
-            Some(parent) if parent == *container => {
-                if previous_row(self.revealer.upcast_ref()).as_ref() != previous {
-                    container.reorder_child_after(&self.revealer, previous);
-                }
-            }
-            Some(parent) => {
-                leave_gap(&parent, &self.revealer, animate);
-                parent.remove(&self.revealer);
-                container.insert_child_after(&self.revealer, previous);
-                self.arrive(animate);
-            }
-            None => {
-                container.insert_child_after(&self.revealer, previous);
-                self.arrive(animate);
-            }
+        for line in lines {
+            column.append(*line);
+        }
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .css_classes(["agent-row"])
+            .build();
+        for class in classes {
+            root.add_css_class(class);
+        }
+        root.append(mark);
+        root.append(&column);
+        root.set_cursor_from_name(Some("pointer"));
+        Self {
+            settling: RowMark::new(&root, "moved", ROW_MOTION_DURATION),
+            revealing: RowMark::new(&root, "revealed", ROW_REVEALED_DURATION),
+            root,
         }
     }
 
-    /// Unfolds and fades the row in, or shows it at once.
-    fn arrive(&self, animate: bool) {
-        self.revealer.set_transition_duration(0);
-        self.revealer.set_reveal_child(!animate);
-        self.revealer
-            .set_transition_duration(duration_ms(ROW_MOTION_DURATION));
-        if !animate {
-            return;
+    /// Puts the row after `previous` in `container`; a row that arrives fades in when `animate`.
+    fn place(&self, container: &RowColumn, previous: Option<&gtk4::Widget>, animate: bool) {
+        let arrives = self.root.parent().as_ref() != Some(container.upcast_ref());
+        container.place(&self.root, previous);
+        if arrives && animate {
+            self.settle();
         }
-        self.root.add_css_class("hidden");
-        self.revealer.set_reveal_child(true);
-        let root = self.root.downgrade();
-        motion::after_frames(self.root.upcast_ref(), 0, move || {
-            if let Some(root) = root.upgrade() {
-                root.remove_css_class("hidden");
-            }
-        });
     }
 
-    /// Fades and folds the row out of its zone, then removes it.
-    fn leave(&self, animate: bool) {
-        let Some(list) = self
-            .revealer
-            .parent()
-            .and_then(|parent| parent.downcast::<gtk4::Box>().ok())
-        else {
-            return;
-        };
-        if !animate || !self.root.settings().is_gtk_enable_animations() {
-            list.remove(&self.revealer);
-            return;
-        }
-        self.root.add_css_class("hidden");
-        self.revealer.set_reveal_child(false);
-        let list = list.downgrade();
-        self.revealer
-            .connect_child_revealed_notify(move |revealer| {
-                if !revealer.is_child_revealed()
-                    && let Some(list) = list.upgrade()
-                    && revealer.parent().as_ref() == Some(list.upcast_ref())
-                {
-                    list.remove(revealer);
-                }
-            });
+    /// Fades the row in where it stands, as it does after it arrives or a pin moves it. The fade
+    /// is a CSS animation, which ends fully shown even when the row is not drawn meanwhile.
+    fn settle(&self) {
+        self.settling.mark();
+    }
+
+    /// Lights the row for a moment, so the owner finds it among the rest; lighting it again
+    /// starts the moment over.
+    fn reveal(&self) {
+        self.revealing.mark();
+    }
+
+    /// Takes the row out of its zone.
+    fn leave(&self) {
+        self.root.unparent();
     }
 }
 
 /// One agent's row, which keeps its widgets while the agent stays in the list.
 struct AgentRow {
     frame: RowFrame,
-    mark: ProjectIconImage,
+    mark: ContextRing,
     top: RowTop,
-    title: gtk4::Label,
-    context_warning: gtk4::Label,
-    details: RowDetails,
-    details_unfolded: Cell<bool>,
+    title: RowLine,
+    activity: RowLine,
+    task: RowTask,
     ask: RowAsk,
+    notice: gtk4::Label,
     view: RefCell<Option<AgentRowView>>,
-    menu: RowMenu,
-    /// Ends the fade a pin's move started.
-    settling: OnceTimer,
+    mode: Cell<Option<SidebarAgentRows>>,
 }
 
 impl AgentRow {
     fn new(handler: &AgentsPanelHandler, panel: Weak<AgentsPanel>) -> Rc<Self> {
-        let mark = ProjectIconImage::new(PROJECT_ICON_PX);
-        mark.widget().add_css_class("agent-mark");
-        mark.widget().set_valign(gtk4::Align::Start);
+        let mark = ContextRing::new();
         let top = RowTop::new();
-        let title = line_label("agent-title");
-        let context_warning = line_label("agent-context-warning");
-        let details = RowDetails::new();
+        let title = RowLine::new("agent-title");
+        let activity = RowLine::new("agent-activity");
+        let task = RowTask::new();
         let ask = RowAsk::new();
-        let lines = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .hexpand(true)
-            .build();
-        lines.append(&top.root);
-        lines.append(&title);
-        lines.append(&context_warning);
-        lines.append(&details.revealer);
-        lines.append(&ask.root);
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(10)
-            .css_classes(["agent-row"])
-            .build();
-        root.append(mark.widget());
-        root.append(&lines);
-        let menu = RowMenu::new(&root, handler.clone());
+        let notice = notice_label();
+        let frame = RowFrame::new(
+            mark.widget(),
+            &[
+                top.root.upcast_ref(),
+                title.root.upcast_ref(),
+                activity.root.upcast_ref(),
+                ask.root.upcast_ref(),
+                notice.upcast_ref(),
+            ],
+            &[],
+        );
         let row = Rc::new(Self {
-            frame: RowFrame::new(root),
+            frame,
             mark,
             top,
             title,
-            context_warning,
-            details,
-            details_unfolded: Cell::default(),
+            activity,
+            task,
             ask,
+            notice,
             view: RefCell::default(),
-            menu,
-            settling: OnceTimer::default(),
+            mode: Cell::default(),
         });
         row.connect(handler, panel);
         row
     }
 
-    fn widget(&self) -> &gtk4::Revealer {
-        &self.frame.revealer
+    fn widget(&self) -> &gtk4::Box {
+        &self.frame.root
     }
 
-    fn place(&self, container: &gtk4::Box, previous: Option<&gtk4::Widget>, animate: bool) {
+    fn place(&self, container: &RowColumn, previous: Option<&gtk4::Widget>, animate: bool) {
         self.frame.place(container, previous, animate);
     }
 
-    fn leave(&self, animate: bool) {
-        self.close_popovers();
-        self.frame.leave(animate);
-    }
-
-    /// Fades the row in at the place a pin moved it to.
-    fn settle(&self) {
-        self.frame.root.remove_css_class("moved");
-        self.frame.root.add_css_class("moved");
-        let root = self.frame.root.downgrade();
-        self.settling.start(ROW_MOTION_DURATION, move || {
-            if let Some(root) = root.upgrade() {
-                root.remove_css_class("moved");
-            }
-        });
+    fn leave(&self) {
+        self.frame.leave();
     }
 
     fn connect(self: &Rc<Self>, handler: &AgentsPanelHandler, panel: Weak<AgentsPanel>) {
@@ -954,36 +974,30 @@ impl AgentRow {
             .button(gdk::BUTTON_SECONDARY)
             .build();
         let row = Rc::downgrade(self);
-        let menu_panel = panel.clone();
         context.connect_pressed(move |gesture, _, x, y| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
-            let Some(row) = row.upgrade() else {
+            let (Some(row), Some(panel)) = (row.upgrade(), panel.upgrade()) else {
                 return;
             };
             if let Some(view) = row.view.borrow().as_ref() {
-                row.menu.open(view, x, y, menu_panel.clone());
+                panel.row_menu.open(view, row.widget(), x, y);
             }
         });
         self.frame.root.add_controller(context);
-        let pointer = gtk4::EventControllerMotion::new();
         let row = Rc::downgrade(self);
-        let rest_panel = panel.clone();
-        pointer.connect_enter(move |_, _, _| {
-            if let (Some(row), Some(panel)) = (row.upgrade(), rest_panel.upgrade()) {
-                panel.details.rest_on(&row, Rc::downgrade(&panel));
-            }
-        });
-        self.frame.root.add_controller(pointer);
-        let row = Rc::downgrade(self);
-        self.details.task.connect_clicked(move |button| {
-            if let (Some(row), Some(panel)) = (row.upgrade(), panel.upgrade())
-                && let Some(task) = row
-                    .view
+        let close_handler = handler.clone();
+        self.top.close.connect_clicked(move |_| {
+            let command = row.upgrade().and_then(|row| {
+                row.view
                     .borrow()
                     .as_ref()
-                    .and_then(|view| view.task.clone())
-            {
-                panel.show_task(button, task.id);
+                    .map(|view| AgentsPanelCommand::Close {
+                        key: view.key.clone(),
+                        revision: view.revision,
+                    })
+            });
+            if let Some(command) = command {
+                close_handler(command);
             }
         });
     }
@@ -992,121 +1006,104 @@ impl AgentRow {
         self.view.borrow().as_ref().map(|view| view.session.clone())
     }
 
-    /// Whether resting on the row unfolds anything.
-    fn has_details(&self) -> bool {
-        self.view
-            .borrow()
-            .as_ref()
-            .is_some_and(|view| view.state == AgentState::Working)
-    }
-
-    fn unfold_details(&self, unfolded: bool) {
-        self.details_unfolded.set(unfolded);
-        self.details
-            .revealer
-            .set_reveal_child(unfolded && self.has_details());
-    }
-
-    /// Draws `view`.
-    fn show(&self, view: &AgentRowView, handler: &AgentsPanelHandler) {
-        let class = state_class(view.state);
-        for state in ["working", "waiting", "done", "errored"] {
-            set_class(&self.frame.root, state, state == class);
+    /// Draws `view` as `mode` shows rows; a question's options open in `answers`.
+    fn show(
+        &self,
+        view: &AgentRowView,
+        mode: SidebarAgentRows,
+        handler: &AgentsPanelHandler,
+        answers: &Rc<AnswerMenu>,
+    ) {
+        if self.mode.get() == Some(mode)
+            && let Some(drawn) = self.view.borrow_mut().as_mut()
+        {
+            if drawn.elapsed != view.elapsed {
+                self.top.elapsed.set_label(&view.elapsed);
+                drawn.elapsed.clone_from(&view.elapsed);
+            }
+            if drawn == view {
+                return;
+            }
         }
-        let done = matches!(view.state, AgentState::Done(_));
-        let working = view.state == AgentState::Working;
-        set_class(&self.frame.root, "needs", view.ask.is_some());
-        set_class(&self.frame.root, "calm", working);
-        set_class(&self.frame.root, "gone", done);
-        self.mark.show(view.project.icon(), view.project.color());
-        self.mark.widget().set_valign(if done {
-            gtk4::Align::Center
-        } else {
-            gtk4::Align::Start
-        });
-        self.top.show(view, done);
-        self.title.set_label(&view.title);
-        self.title.set_tooltip_text(Some(&view.title));
-        self.title.set_visible(working);
-        let warning = view.context_percent_warning().filter(|_| working);
-        self.context_warning.set_label(
-            &warning.map_or_else(String::new, |percent| format!("{percent}% of context used")),
+        let root = &self.frame.root;
+        let state = state_class(view.state);
+        for class in STATE_CLASSES {
+            set_class(root, class, class == state);
+        }
+        let zone = zone_class(view.zone);
+        for class in ZONE_CLASSES {
+            set_class(root, class, class == zone);
+        }
+        set_class(root, "stale", view.freshness == AgentRowFreshness::Stale);
+        let lines = view.lines(mode);
+        self.mark.show(
+            view.project.icon(),
+            view.project.color(),
+            view.context_percent,
         );
-        self.context_warning.set_visible(warning.is_some());
-        self.details.show(view);
-        self.details
-            .revealer
-            .set_reveal_child(self.details_unfolded.get() && working);
-        self.ask.show(view, self.view.borrow().as_ref(), handler);
+        self.mark
+            .widget()
+            .set_valign(if lines.title == AgentRowTitle::Inline {
+                gtk4::Align::Center
+            } else {
+                gtk4::Align::Start
+            });
+        self.top.show(view, &lines);
+        self.title
+            .show((lines.title == AgentRowTitle::Below).then_some(view.title.as_str()));
+        self.activity.show(lines.activity);
+        self.task.show(lines.task.map(|task| {
+            let line = match task.line {
+                AgentTaskLine::Title => &self.title.root,
+                AgentTaskLine::Activity => &self.activity.root,
+            };
+            (task.task, line)
+        }));
+        self.ask
+            .show(view, self.view.borrow().as_ref(), handler, answers);
+        show_text(
+            &self.notice,
+            view.notice.as_deref().filter(|_| view.ask.is_none()),
+        );
         let moved = self
             .view
             .borrow()
             .as_ref()
             .is_some_and(|shown| shown.pinned != view.pinned);
         if moved {
-            self.settle();
+            self.frame.settle();
         }
         self.view.replace(Some(view.clone()));
-    }
-
-    fn close_popovers(&self) {
-        self.menu.popover.popdown();
+        self.mode.set(Some(mode));
     }
 }
 
-impl Drop for AgentRow {
-    fn drop(&mut self) {
-        self.menu.popover.unparent();
-    }
+/// What a card asks, wrapped over at most `lines` lines; its tooltip holds the rest.
+fn ask_detail_label(lines: i32) -> gtk4::Label {
+    gtk4::Label::builder()
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .lines(lines)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .xalign(0.0)
+        .css_classes(["agent-ask-detail"])
+        .build()
 }
 
-/// `widget`'s nearest earlier sibling that is a row rather than a closing gap.
-fn previous_row(widget: &gtk4::Widget) -> Option<gtk4::Widget> {
-    let mut sibling = widget.prev_sibling();
-    while let Some(widget) = &sibling {
-        if !widget.has_css_class(ROW_GAP_CLASS) {
-            break;
-        }
-        sibling = widget.prev_sibling();
-    }
-    sibling
+/// Says on a row why the last thing asked of it failed, while it shows a reason.
+fn notice_label() -> gtk4::Label {
+    gtk4::Label::builder()
+        .wrap(true)
+        .xalign(0.0)
+        .visible(false)
+        .css_classes(["agent-notice"])
+        .build()
 }
 
-/// Leaves a gap as tall as `row` where it stands in `container`, which closes over the row's
-/// motion, so the rows below glide up rather than jump.
-fn leave_gap(container: &gtk4::Box, row: &gtk4::Revealer, animate: bool) {
-    let height = row.height();
-    if !animate || height == 0 || !row.settings().is_gtk_enable_animations() {
-        return;
-    }
-    let gap = gtk4::Box::builder()
-        .height_request(height)
-        .css_classes([ROW_GAP_CLASS])
-        .build();
-    container.insert_child_after(&gap, row.prev_sibling().as_ref());
-    let closing = gap.downgrade();
-    let animation = libadwaita::TimedAnimation::builder()
-        .widget(&gap)
-        .value_from(f64::from(height))
-        .value_to(0.0)
-        .duration(duration_ms(ROW_MOTION_DURATION))
-        .easing(libadwaita::Easing::EaseOutCubic)
-        .target(&libadwaita::CallbackAnimationTarget::new(move |height| {
-            if let Some(gap) = closing.upgrade() {
-                // Whole pixels within the row's height.
-                #[allow(clippy::cast_possible_truncation)]
-                gap.set_height_request(height as i32);
-            }
-        }))
-        .build();
-    let closed = gap.downgrade();
-    let list = container.downgrade();
-    animation.connect_done(move |_| {
-        if let (Some(gap), Some(list)) = (closed.upgrade(), list.upgrade()) {
-            list.remove(&gap);
-        }
-    });
-    animation.play();
+/// Shows `text` on `label`, or hides the label without it.
+fn show_text(label: &gtk4::Label, text: Option<&str>) {
+    label.set_label(text.unwrap_or_default());
+    label.set_visible(text.is_some());
 }
 
 /// One of a row's lines of text, cut short with an ellipsis where the sidebar ends.
@@ -1123,12 +1120,14 @@ fn duration_ms(duration: Duration) -> u32 {
 }
 
 /// Draws a waiting or failed agent's answers into `answers`: short ones side by side, and a
-/// question's options, which read as sentences, behind one Answer button.
+/// question's options, which read as sentences, behind one Answer button that opens them in
+/// `options`.
 fn append_answers(
     answers: &gtk4::Box,
     row: &AgentRowView,
     ask: &AgentAskView,
     handler: &AgentsPanelHandler,
+    options: &Rc<AnswerMenu>,
 ) {
     let command = |answer: &AgentAnswer| AgentsPanelCommand::Answer {
         key: row.key.clone(),
@@ -1140,7 +1139,26 @@ fn append_answers(
         .iter()
         .any(|choice| matches!(choice.answer, AgentAnswer::Option(_)));
     if has_options {
-        answers.append(&answer_menu(ask, &command, handler));
+        let question = AnsweredQuestion {
+            key: row.key.clone(),
+            revision: row.revision,
+        };
+        let choices: Vec<(String, AgentsPanelCommand)> = ask
+            .answers
+            .iter()
+            .map(|choice| (choice.label.clone(), command(&choice.answer)))
+            .collect();
+        let button = gtk4::Button::builder()
+            .label("Answer")
+            .css_classes(["agent-answer", "primary"])
+            .build();
+        let options = Rc::downgrade(options);
+        button.connect_clicked(move |button| {
+            if let Some(options) = options.upgrade() {
+                options.open(button, &question, &choices);
+            }
+        });
+        answers.append(&button);
         return;
     }
     for choice in &ask.answers {
@@ -1158,569 +1176,213 @@ fn append_answers(
     }
 }
 
-/// The Answer button, which opens a question's options, sentences stacked to wrap, beside the row.
-fn answer_menu(
-    ask: &AgentAskView,
-    command: &dyn Fn(&AgentAnswer) -> AgentsPanelCommand,
-    handler: &AgentsPanelHandler,
-) -> gtk4::MenuButton {
-    let options = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(4)
-        .width_request(ANSWERS_POPOVER_WIDTH_PX)
-        .css_classes(["agent-answer-options"])
-        .build();
-    let popover = gtk4::Popover::builder().child(&options).build();
-    motion::animate_popover(&popover);
-    for choice in &ask.answers {
-        options.append(&answer_option(
-            &choice.label,
-            command(&choice.answer),
-            handler,
-            popover.downgrade(),
-        ));
-    }
-    // A custom child, since a label would add a dropdown arrow.
-    gtk4::MenuButton::builder()
-        .child(&gtk4::Label::new(Some("Answer")))
-        .direction(gtk4::ArrowType::Right)
-        .popover(&popover)
-        .css_classes(["agent-answer", "primary"])
-        .build()
+/// The question a row asked at a revision, which its options answer.
+#[derive(Clone, PartialEq)]
+struct AnsweredQuestion {
+    key: AgentKey,
+    revision: AgentActivityRevision,
 }
 
-/// One of a question's options, which closes `popover` as it answers.
-fn answer_option(
-    label: &str,
-    command: AgentsPanelCommand,
-    handler: &AgentsPanelHandler,
-    popover: glib::WeakRef<gtk4::Popover>,
-) -> gtk4::Button {
-    let label = gtk4::Label::builder()
-        .label(label)
-        .wrap(true)
-        .wrap_mode(gtk4::pango::WrapMode::WordChar)
-        .xalign(0.0)
-        .build();
-    let button = gtk4::Button::builder().child(&label).build();
-    let handler = handler.clone();
-    button.connect_clicked(move |_| {
-        if let Some(popover) = popover.upgrade() {
-            popover.popdown();
-        }
-        handler(command.clone());
-    });
-    button
-}
-
-/// The menu a right click on a row opens: pin or unpin its session, and show its task.
-struct RowMenu {
-    popover: gtk4::Popover,
-    items: gtk4::Box,
+/// A question's options beside the Answer button that opened them, sentences stacked to wrap;
+/// choosing one answers and closes them. They close once their row leaves or asks something else,
+/// since the button they lie beside is gone by then.
+struct AnswerMenu {
+    menu: ContextMenu,
     handler: AgentsPanelHandler,
+    opened: RefCell<Option<AnsweredQuestion>>,
+}
+
+impl AnswerMenu {
+    fn new(layer: &OverlayLayer, handler: AgentsPanelHandler) -> Self {
+        let menu = ContextMenu::new(layer, &["agent-answer-options"]);
+        menu.panel()
+            .widget()
+            .set_width_request(ANSWERS_PANEL_WIDTH_PX);
+        Self {
+            menu,
+            handler,
+            opened: RefCell::default(),
+        }
+    }
+
+    /// Opens `choices`, each an option's label and its answer to `question`, beside `button`.
+    fn open(
+        &self,
+        button: &gtk4::Button,
+        question: &AnsweredQuestion,
+        choices: &[(String, AgentsPanelCommand)],
+    ) {
+        self.opened.replace(Some(question.clone()));
+        self.menu.clear();
+        for (label, command) in choices {
+            let label = gtk4::Label::builder()
+                .label(label)
+                .wrap(true)
+                .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                .max_width_chars(ANSWER_WIDTH_CHARS_MAX)
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["menu-label"])
+                .build();
+            let option = gtk4::Button::builder()
+                .child(&label)
+                .css_classes(["flat", "menu-item", "agent-answer-option"])
+                .build();
+            let handler = self.handler.clone();
+            let menu = self.menu.panel().downgrade();
+            let command = command.clone();
+            option.connect_clicked(move |_| {
+                menu.close();
+                handler(command.clone());
+            });
+            self.menu.append_item(&option);
+        }
+        if let Some(anchor) = beside_sidebar(button) {
+            self.menu.open(anchor.toggled_by(button));
+        }
+    }
+
+    /// Closes the options when they answer what `view`'s row asked before.
+    fn follow(&self, view: &AgentRowView) {
+        let outdated = self.opened.borrow().as_ref().is_some_and(|question| {
+            question.key == view.key && (question.revision != view.revision || view.ask.is_none())
+        });
+        if outdated {
+            self.close();
+        }
+    }
+
+    /// Closes the options when they opened on `key`'s row, which leaves the sidebar.
+    fn close_for(&self, key: &AgentKey) {
+        let opened_on = self
+            .opened
+            .borrow()
+            .as_ref()
+            .is_some_and(|question| question.key == *key);
+        if opened_on {
+            self.close();
+        }
+    }
+
+    fn close(&self) {
+        self.menu.close();
+        self.opened.replace(None);
+    }
+}
+
+/// The menu a right click on a row opens: pin or unpin its session, and close, reopen, or resume
+/// its thread. One menu serves every row, filled for the row it opens on.
+struct RowMenu {
+    menu: ContextMenu,
+    handler: AgentsPanelHandler,
+    /// The row the menu opened on.
+    opened: RefCell<Option<AgentKey>>,
+    review: RefCell<Option<MenuReview>>,
+}
+
+struct MenuReview {
+    action: AgentReviewAction,
+    revision: AgentActivityRevision,
+    button: gtk4::Button,
 }
 
 impl RowMenu {
-    fn new(parent: &gtk4::Box, handler: AgentsPanelHandler) -> Self {
-        let items = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .css_classes(["agent-menu"])
-            .build();
-        let popover = gtk4::Popover::builder()
-            .child(&items)
-            .position(gtk4::PositionType::Bottom)
-            .has_arrow(false)
-            .halign(gtk4::Align::Start)
-            .css_classes(["menu", "agent-menu-popover"])
-            .build();
-        motion::animate_popover(&popover);
-        popover.set_parent(parent);
+    fn new(layer: &OverlayLayer, handler: AgentsPanelHandler) -> Self {
         Self {
-            popover,
-            items,
+            menu: ContextMenu::new(layer, &["agent-row-menu"]),
             handler,
+            opened: RefCell::default(),
+            review: RefCell::default(),
         }
     }
 
-    /// Opens at `(x, y)` in the row with the choices `view` offers.
-    fn open(&self, view: &AgentRowView, x: f64, y: f64, panel: Weak<AgentsPanel>) {
-        while let Some(child) = self.items.first_child() {
-            self.items.remove(&child);
-        }
+    /// Opens at `(x, y)` in `row`, its row's widget, with the choices `view` offers.
+    fn open(&self, view: &AgentRowView, row: &impl IsA<gtk4::Widget>, x: f64, y: f64) {
+        self.menu.clear();
+        self.review.replace(None);
+        self.opened.replace(Some(view.key.clone()));
         self.item(
             "view-pin-symbolic",
             if view.pinned { "Unpin" } else { "Pin to top" },
             AgentsPanelCommand::TogglePin(view.session.clone()),
         );
-        if let Some(task) = &view.task {
-            let button = menu_item("x-office-document-symbolic", &format!("Show {}", task.id));
-            let popover = self.popover.downgrade();
-            let id = task.id.clone();
-            button.connect_clicked(move |_| show_menu_task(&popover, &panel, &id));
-            self.items.append(&button);
+        if let Some(action) = view.review_action() {
+            let (icon, label, command) = match action {
+                AgentReviewAction::Close => (
+                    "object-select-symbolic",
+                    "Close",
+                    AgentsPanelCommand::Close {
+                        key: view.key.clone(),
+                        revision: view.revision,
+                    },
+                ),
+                AgentReviewAction::Reopen => (
+                    "edit-undo-symbolic",
+                    "Reopen",
+                    AgentsPanelCommand::Reopen(view.key.clone()),
+                ),
+            };
+            self.review.replace(Some(MenuReview {
+                action,
+                revision: view.revision,
+                button: self.item(icon, label, command),
+            }));
         }
-        // Truncating to whole pixels is how GTK rounds pointer positions.
-        #[allow(clippy::cast_possible_truncation)]
-        self.popover
-            .set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        self.popover.popup();
-    }
-
-    fn item(&self, icon: &str, label: &str, command: AgentsPanelCommand) {
-        let button = menu_item(icon, label);
-        let handler = self.handler.clone();
-        let popover = self.popover.downgrade();
-        button.connect_clicked(move |_| {
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
-            }
-            handler(command.clone());
-        });
-        self.items.append(&button);
-    }
-}
-
-/// Closes the row menu `popover` and shows the task `id` beside its row.
-fn show_menu_task(
-    popover: &glib::WeakRef<gtk4::Popover>,
-    panel: &Weak<AgentsPanel>,
-    id: &AgentTaskId,
-) {
-    let Some(popover) = popover.upgrade() else {
-        return;
-    };
-    popover.popdown();
-    if let (Some(panel), Some(row)) = (panel.upgrade(), popover.parent()) {
-        panel.show_task(&row, id.clone());
-    }
-}
-
-fn menu_item(icon: &str, label: &str) -> gtk4::Button {
-    let content = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(10)
-        .build();
-    content.append(&gtk4::Image::from_icon_name(icon));
-    content.append(&gtk4::Label::builder().label(label).xalign(0.0).build());
-    gtk4::Button::builder()
-        .child(&content)
-        .css_classes(["flat", "agent-menu-item"])
-        .build()
-}
-
-/// The sidebar's foot: each account's lead window as its tagged share and a meter, which together
-/// open both windows and their resets beside the sidebar.
-struct UsageLine {
-    root: gtk4::MenuButton,
-    accounts: gtk4::Grid,
-    /// Updated in place, so a refresh keeps the tooltip under the pointer.
-    items: RefCell<Vec<UsageItem>>,
-    details: gtk4::Box,
-    shown: RefCell<Option<UsageView>>,
-}
-
-impl UsageLine {
-    fn new() -> Self {
-        let accounts = gtk4::Grid::builder()
-            .column_homogeneous(true)
-            .column_spacing(14)
-            .row_spacing(8)
-            .hexpand(true)
-            .build();
-        let details = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .css_classes(["usage-details"])
-            .build();
-        let popover = gtk4::Popover::builder().child(&details).build();
-        motion::animate_popover(&popover);
-        let root = gtk4::MenuButton::builder()
-            .child(&accounts)
-            .direction(gtk4::ArrowType::Right)
-            .popover(&popover)
-            .visible(false)
-            .css_classes(["usage"])
-            .build();
-        Self {
-            root,
-            accounts,
-            items: RefCell::default(),
-            details,
-            shown: RefCell::default(),
+        self.follow(view);
+        if view.resumable {
+            self.item(
+                "media-playback-start-symbolic",
+                "Resume…",
+                AgentsPanelCommand::AskResume(view.key.clone()),
+            );
         }
+        self.menu
+            .open(PanelAnchor::at_point(row, x, y, PanelSide::Below));
     }
 
-    const fn widget(&self) -> &gtk4::MenuButton {
-        &self.root
-    }
-
-    fn show(&self, usage: &UsageView) {
-        if self.shown.borrow().as_ref() == Some(usage) {
+    /// Follows `view`'s row while the menu is open on it: its review item waits while a review
+    /// saves, and the menu closes once the review it offered no longer applies.
+    fn follow(&self, view: &AgentRowView) {
+        let opened_on = self
+            .opened
+            .borrow()
+            .as_ref()
+            .is_some_and(|key| key == &view.key);
+        if !opened_on {
             return;
         }
-        self.root.set_visible(!usage.accounts.is_empty());
-        let mut items = self.items.borrow_mut();
-        let same_accounts = items.len() == usage.accounts.len()
-            && items
-                .iter()
-                .zip(&usage.accounts)
-                .all(|(item, account)| item.harness == account.harness);
-        if !same_accounts {
-            while let Some(child) = self.accounts.first_child() {
-                self.accounts.remove(&child);
-            }
-            *items = usage
-                .accounts
-                .iter()
-                .map(|account| UsageItem::new(account.harness))
-                .collect();
-            for (index, item) in items.iter().enumerate() {
-                let (column, row) = (index % USAGE_COLUMNS, index / USAGE_COLUMNS);
-                self.accounts.attach(
-                    &item.root,
-                    i32::try_from(column).unwrap_or_default(),
-                    i32::try_from(row).unwrap_or_default(),
-                    1,
-                    1,
-                );
-            }
-        }
-        for (item, account) in items.iter().zip(&usage.accounts) {
-            item.show(account);
-        }
-        while let Some(child) = self.details.first_child() {
-            self.details.remove(&child);
-        }
-        self.details.append(&usage_rows(&usage.accounts));
-        self.shown.replace(Some(usage.clone()));
-    }
-}
-
-/// An account on the usage line: its maker's mark, its name, the 5-hour share faint when it sits
-/// beside the week, the lead window's tagged share, and that window's meter.
-struct UsageItem {
-    root: gtk4::Box,
-    harness: AgentHarness,
-    name: gtk4::Label,
-    /// A dot while the account has no usage to show.
-    problem: gtk4::Box,
-    beside: UsageFigure,
-    lead: UsageFigure,
-    meter: UsageMeter,
-}
-
-impl UsageItem {
-    fn new(harness: AgentHarness) -> Self {
-        let name = gtk4::Label::builder()
-            .ellipsize(gtk4::pango::EllipsizeMode::End)
-            .hexpand(true)
-            .xalign(0.0)
-            .css_classes(["usage-name"])
-            .build();
-        let problem = gtk4::Box::builder()
-            .valign(gtk4::Align::Center)
-            .css_classes(["usage-problem"])
-            .build();
-        let beside = UsageFigure::new();
-        beside.root.add_css_class("usage-beside");
-        let lead = UsageFigure::new();
-        let top = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(5)
-            .build();
-        top.append(&harness_icon(harness, USAGE_MARK_PX));
-        top.append(&name);
-        top.append(&problem);
-        top.append(&beside.root);
-        top.append(&lead.root);
-        let meter = UsageMeter::new();
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(5)
-            .css_classes(["usage-item"])
-            .build();
-        root.append(&top);
-        root.append(&meter.area);
-        Self {
-            root,
-            harness,
-            name,
-            problem,
-            beside,
-            lead,
-            meter,
-        }
-    }
-
-    fn show(&self, account: &UsageAccountView) {
-        let (lead, beside, tooltip, percent) = match &account.usage {
-            UsageAccountState::Unavailable(reason) => {
-                (UsageFigureShown::Hidden, None, (*reason).to_owned(), None)
-            }
-            UsageAccountState::Pending => (
-                UsageFigureShown::Pending,
-                None,
-                "Waiting for this account's usage".to_owned(),
-                None,
-            ),
-            UsageAccountState::Sampled {
-                lead,
-                beside,
-                five_hour,
-                seven_day,
-            } => {
-                let windows: Vec<String> = [("5 hours", five_hour), ("Week", seven_day)]
-                    .into_iter()
-                    .filter_map(|(kind, window)| Some(window_summary(kind, window.as_ref()?)))
-                    .collect();
-                (
-                    lead.as_ref()
-                        .map_or(UsageFigureShown::Hidden, UsageFigureShown::Window),
-                    beside.as_ref(),
-                    windows.join("\n"),
-                    lead.as_ref().map(|window| window.percent),
-                )
-            }
-        };
-        self.name
-            .set_label(account.name.as_deref().unwrap_or("Usage"));
-        self.problem
-            .set_visible(matches!(account.usage, UsageAccountState::Unavailable(_)));
-        self.beside
-            .show(beside.map_or(UsageFigureShown::Hidden, UsageFigureShown::Window));
-        self.lead.show(lead);
-        self.meter.show(percent);
-        self.root.set_tooltip_text(Some(&tooltip));
-    }
-}
-
-/// A window's share after its kind, such as `5h 15%`.
-struct UsageFigure {
-    root: gtk4::Box,
-    kind: gtk4::Label,
-    share: gtk4::Label,
-}
-
-#[derive(Clone, Copy)]
-enum UsageFigureShown<'a> {
-    Hidden,
-    /// An ellipsis while the first sample is on its way.
-    Pending,
-    Window(&'a UsageWindowView),
-}
-
-impl UsageFigure {
-    fn new() -> Self {
-        let kind = gtk4::Label::builder().css_classes(["usage-kind"]).build();
-        let share = gtk4::Label::new(None);
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(3)
-            .visible(false)
-            .build();
-        root.append(&kind);
-        root.append(&share);
-        Self { root, kind, share }
-    }
-
-    fn show(&self, shown: UsageFigureShown<'_>) {
-        match shown {
-            UsageFigureShown::Hidden => self.root.set_visible(false),
-            UsageFigureShown::Pending => {
-                self.kind.set_visible(false);
-                self.share.set_label("…");
-                self.share.set_css_classes(&["usage-reset"]);
-                self.root.set_visible(true);
-            }
-            UsageFigureShown::Window(window) => {
-                self.kind.set_label(window.kind);
-                self.kind.set_visible(true);
-                self.share.set_label(&format!("{}%", window.percent));
-                self.share
-                    .set_css_classes(&["usage-percent", usage_class(window.percent)]);
-                self.root.set_visible(true);
+        if let Some(review) = self.review.borrow().as_ref() {
+            if view.review_action() == Some(review.action) && view.revision == review.revision {
+                review.button.set_sensitive(!view.reviewing);
+            } else {
+                self.menu.close();
             }
         }
     }
-}
 
-/// Such as `5 hours: 64%, resets in 1h 52m`.
-fn window_summary(kind: &str, window: &UsageWindowView) -> String {
-    match &window.resets_in {
-        Some(resets_in) => format!("{kind}: {}%, resets in {resets_in}", window.percent),
-        None => format!("{kind}: {}%", window.percent),
-    }
-}
-
-const fn usage_class(percent: u8) -> &'static str {
-    if percent >= USAGE_PERCENT_HIGH {
-        "usage-high"
-    } else if percent >= USAGE_PERCENT_MID {
-        "usage-mid"
-    } else {
-        "usage-low"
-    }
-}
-
-/// A row per account under a 5 hours and a Week column, each cell a meter, the share, and when
-/// the window resets.
-fn usage_rows(accounts: &[UsageAccountView]) -> gtk4::Grid {
-    let grid = gtk4::Grid::builder()
-        .column_spacing(14)
-        .row_spacing(8)
-        .css_classes(["usage-rows"])
-        .build();
-    let label = |text: &str, class: &'static str| {
-        gtk4::Label::builder()
-            .label(text)
-            .xalign(0.0)
-            .css_classes([class])
-            .build()
-    };
-    grid.attach(&label("5 hours", "usage-heading"), 1, 0, 1, 1);
-    grid.attach(&label("Week", "usage-heading"), 2, 0, 1, 1);
-    for (row, account) in (1..).zip(accounts) {
-        let name = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk4::Align::Start)
-            .build();
-        name.append(&harness_icon(account.harness, USAGE_MARK_PX));
-        if let Some(account_name) = &account.name {
-            name.append(&label(account_name, "usage-name"));
-        }
-        grid.attach(&name, 0, row, 1, 1);
-        match &account.usage {
-            UsageAccountState::Sampled {
-                five_hour,
-                seven_day,
-                ..
-            } => {
-                for (column, window) in [(1, five_hour), (2, seven_day)] {
-                    let cell: gtk4::Widget = match window {
-                        Some(window) => usage_cell(window).upcast(),
-                        None => label("No limit", "usage-reset").upcast(),
-                    };
-                    grid.attach(&cell, column, row, 1, 1);
-                }
-            }
-            UsageAccountState::Pending => {
-                grid.attach(&label("Waiting for usage", "usage-reason"), 1, row, 2, 1);
-            }
-            UsageAccountState::Unavailable(reason) => {
-                let reason_line = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Horizontal)
-                    .spacing(6)
-                    .build();
-                reason_line.append(
-                    &gtk4::Box::builder()
-                        .valign(gtk4::Align::Center)
-                        .css_classes(["usage-problem"])
-                        .build(),
-                );
-                let reason = label(reason, "usage-reason");
-                reason.set_wrap(true);
-                reason_line.append(&reason);
-                grid.attach(&reason_line, 1, row, 2, 1);
-            }
+    /// Closes the menu when it is open on `key`'s row, which leaves the sidebar.
+    fn close_for(&self, key: &AgentKey) {
+        let opened_on = self
+            .opened
+            .borrow()
+            .as_ref()
+            .is_some_and(|opened| opened == key);
+        if opened_on {
+            self.menu.close();
+            self.opened.replace(None);
         }
     }
-    grid
-}
 
-fn usage_cell(window: &UsageWindowView) -> gtk4::Box {
-    let cell = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(3)
-        .hexpand(true)
-        .build();
-    let top = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(7)
-        .build();
-    let meter = UsageMeter::new();
-    meter.show(Some(window.percent));
-    top.append(&meter.area);
-    top.append(
-        &gtk4::Label::builder()
-            .label(format!("{}%", window.percent))
-            .css_classes(["usage-percent", usage_class(window.percent)])
-            .build(),
-    );
-    cell.append(&top);
-    if let Some(resets_in) = &window.resets_in {
-        cell.append(
-            &gtk4::Label::builder()
-                .label(format!("resets in {resets_in}"))
-                .xalign(0.0)
-                .css_classes(["usage-reset"])
-                .build(),
-        );
-    }
-    cell
-}
-
-/// A rounded bar filled to a window's share in its usage color; empty without a share.
-struct UsageMeter {
-    area: gtk4::DrawingArea,
-    share: Rc<Cell<f64>>,
-}
-
-impl UsageMeter {
-    fn new() -> Self {
-        let area = gtk4::DrawingArea::builder()
-            .content_width(USAGE_METER_WIDTH_MIN_PX)
-            .content_height(METER_HEIGHT_PX)
-            .hexpand(true)
-            .valign(gtk4::Align::Center)
-            .css_classes(["usage-meter"])
-            .build();
-        let share: Rc<Cell<f64>> = Rc::default();
-        let drawn = Rc::clone(&share);
-        area.set_draw_func(move |area, context, width, height| {
-            let (width, height) = (f64::from(width), f64::from(height));
-            let color = area.color();
-            context.set_source_rgba(1.0, 1.0, 1.0, METER_TROUGH_ALPHA);
-            rounded_bar(context, width, height);
-            report_draw(context.fill());
-            let share = drawn.get();
-            if share > 0.0 {
-                context.set_source_rgba(
-                    f64::from(color.red()),
-                    f64::from(color.green()),
-                    f64::from(color.blue()),
-                    f64::from(color.alpha()),
-                );
-                rounded_bar(context, (width * share).max(height), height);
-                report_draw(context.fill());
-            }
+    fn item(&self, icon: &str, label: &str, command: AgentsPanelCommand) -> gtk4::Button {
+        let button = menu_item(icon, label, None);
+        let handler = self.handler.clone();
+        let menu = self.menu.panel().downgrade();
+        button.connect_clicked(move |_| {
+            menu.close();
+            handler(command.clone());
         });
-        Self { area, share }
-    }
-
-    fn show(&self, percent: Option<u8>) {
-        for class in ["usage-low", "usage-mid", "usage-high"] {
-            self.area.remove_css_class(class);
-        }
-        if let Some(percent) = percent {
-            self.area.add_css_class(usage_class(percent));
-        }
-        self.share
-            .set(f64::from(percent.unwrap_or_default().min(100)) / 100.0);
-        self.area.queue_draw();
-    }
-}
-
-fn rounded_bar(context: &gtk4::cairo::Context, width: f64, height: f64) {
-    let radius = height / 2.0;
-    context.new_sub_path();
-    context.arc(width - radius, radius, radius, -FRAC_PI_2, FRAC_PI_2);
-    context.arc(radius, radius, radius, FRAC_PI_2, 3.0 * FRAC_PI_2);
-    context.close_path();
-}
-
-fn report_draw(result: Result<(), gtk4::cairo::Error>) {
-    if let Err(error) = result {
-        eprintln!("drawing the Agents sidebar: {error}");
+        self.menu.append_item(&button);
+        button
     }
 }
 
@@ -1730,132 +1392,15 @@ const fn state_class(state: AgentState) -> &'static str {
         AgentState::Waiting => "waiting",
         AgentState::Done(_) => "done",
         AgentState::Errored => "errored",
+        AgentState::Ended(_) => "ended",
     }
 }
 
-/// The popover that shows a linked task's status and body, with an action that opens its file.
-struct TaskPopover {
-    popover: gtk4::Popover,
-    title: gtk4::Label,
-    status: gtk4::Label,
-    body: gtk4::Label,
-    open_file: gtk4::Button,
-    path: Rc<RefCell<Option<std::path::PathBuf>>>,
-}
-
-impl TaskPopover {
-    fn new(parent: &gtk4::Box, handler: AgentsPanelHandler) -> Self {
-        let title = gtk4::Label::builder()
-            .wrap(true)
-            .xalign(0.0)
-            .css_classes(["agent-task-title"])
-            .build();
-        let status = gtk4::Label::builder()
-            .xalign(0.0)
-            .css_classes(["agent-task-status"])
-            .build();
-        let body = gtk4::Label::builder()
-            .wrap(true)
-            .wrap_mode(gtk4::pango::WrapMode::WordChar)
-            .xalign(0.0)
-            .yalign(0.0)
-            .selectable(true)
-            .css_classes(["agent-task-body"])
-            .build();
-        let scroller = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(TASK_BODY_HEIGHT_MAX_PX)
-            .child(&body)
-            .build();
-        let open_file = gtk4::Button::builder()
-            .label("Open file")
-            .halign(gtk4::Align::End)
-            .build();
-        let content = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(8)
-            .width_request(TASK_POPOVER_WIDTH_PX)
-            .css_classes(["agent-task-popover"])
-            .build();
-        content.append(&title);
-        content.append(&status);
-        content.append(&scroller);
-        content.append(&open_file);
-        let popover = gtk4::Popover::builder()
-            .child(&content)
-            .position(gtk4::PositionType::Right)
-            .build();
-        motion::animate_popover(&popover);
-        popover.set_parent(parent);
-        parent.connect_destroy(glib::clone!(
-            #[weak]
-            popover,
-            move |_| popover.unparent()
-        ));
-        popover.connect_closed(move |_| handler(AgentsPanelCommand::CloseTask));
-        let path: Rc<RefCell<Option<std::path::PathBuf>>> = Rc::default();
-        open_file.connect_clicked(glib::clone!(
-            #[strong]
-            path,
-            move |button| {
-                if let Some(path) = path.borrow().as_ref() {
-                    file_actions::open_in_app(button, path);
-                }
-            }
-        ));
-        Self {
-            popover,
-            title,
-            status,
-            body,
-            open_file,
-            path,
-        }
-    }
-
-    /// Opens the popover beside `anchor`, a widget inside `parent`.
-    fn point_to(&self, anchor: &impl IsA<gtk4::Widget>, parent: &gtk4::Box) {
-        if let Some(bounds) = anchor.compute_bounds(parent) {
-            // Truncating to whole pixels is how GTK rounds widget positions.
-            #[allow(clippy::cast_possible_truncation)]
-            let rectangle = gdk::Rectangle::new(
-                bounds.x() as i32,
-                bounds.y() as i32,
-                bounds.width() as i32,
-                bounds.height() as i32,
-            );
-            self.popover.set_pointing_to(Some(&rectangle));
-        }
-        self.popover.popup();
-    }
-
-    fn show(&self, task: Option<&AgentTaskPopover>) {
-        let Some(task) = task else {
-            self.path.replace(None);
-            return;
-        };
-        match &task.state {
-            AgentTaskState::Loading => {
-                self.title.set_label(task.id.as_ref());
-                self.status.set_label("Loading…");
-                self.body.set_label("");
-                self.path.replace(None);
-            }
-            AgentTaskState::Loaded(details) => {
-                self.title
-                    .set_label(&format!("{} {}", task.id, details.title));
-                self.status.set_label(&details.status);
-                self.body.set_label(&details.body);
-                self.path.replace(Some(details.path.clone()));
-            }
-            AgentTaskState::Failed(message) => {
-                self.title.set_label(task.id.as_ref());
-                self.status.set_label(message);
-                self.body.set_label("");
-                self.path.replace(None);
-            }
-        }
-        self.open_file.set_sensitive(self.path.borrow().is_some());
+const fn zone_class(zone: AgentZone) -> &'static str {
+    match zone {
+        AgentZone::NeedsYou => "zone-needs",
+        AgentZone::ToReview => "zone-review",
+        AgentZone::Working => "zone-working",
+        AgentZone::Closed => "zone-closed",
     }
 }

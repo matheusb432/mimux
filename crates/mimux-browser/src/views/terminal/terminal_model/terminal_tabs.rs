@@ -1,13 +1,13 @@
 //! Pure terminal-tab grouping and browser-local focus selection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mimux_models::{
     HostSession, ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName,
     TerminalTabTitleMode, terminal_activity::TerminalTitle,
 };
 
-use super::project_sessions::project_session_names;
+use super::project_sessions::{project_for_session, project_session_names};
 use crate::shared::sequence::{SequenceDirection, nearest_available};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -83,7 +83,7 @@ pub(in crate::views::terminal) fn replacement_after_deletion(
         })
 }
 
-/// Builds one tab per profile project followed by ungrouped open sessions.
+/// Builds profile project tabs, other open projects, then standalone sessions.
 pub(in crate::views::terminal) fn visible_tabs(
     profile_projects: Option<&[ProfileProject]>,
     profile_tabs: Option<&ProfileTerminalTabs>,
@@ -92,31 +92,49 @@ pub(in crate::views::terminal) fn visible_tabs(
     available_terminal_sessions: &[HostSession],
     open: &[HostSession],
 ) -> Vec<VisibleTerminalTab> {
-    let Some(profile_projects) = profile_projects else {
-        return open.iter().cloned().map(ungrouped_open_tab).collect();
-    };
+    let profile_projects = profile_projects.unwrap_or_default();
+    let open_projects = open
+        .iter()
+        .filter_map(|name| project_for_session(projects, name))
+        .map(Project::id)
+        .collect::<HashSet<_>>();
+    let project_ids = profile_projects.iter().map(ProfileProject::id).chain(
+        projects
+            .iter()
+            .filter(|project| {
+                open_projects.contains(project.id())
+                    && !profile_projects
+                        .iter()
+                        .any(|member| member.id() == project.id())
+            })
+            .map(Project::id),
+    );
 
+    let saved_tab_session_names = profile_tabs
+        .into_iter()
+        .flat_map(ProfileTerminalTabs::sessions)
+        .cloned()
+        .collect::<Vec<_>>();
     let mut represented_session_names = available_terminal_sessions.to_vec();
-    for name in open.iter().chain(
-        profile_tabs
-            .into_iter()
-            .flat_map(ProfileTerminalTabs::sessions),
-    ) {
+    for name in open.iter().chain(&saved_tab_session_names) {
         if !represented_session_names.contains(name) {
             represented_session_names.push(name.clone());
         }
     }
 
-    let mut visible = profile_projects
-        .iter()
-        .filter_map(|profile_project| {
+    let mut visible = project_ids
+        .filter_map(|project_id| {
             let project = projects
                 .iter()
-                .find(|candidate| candidate.id() == profile_project.id())?;
+                .find(|candidate| candidate.id() == project_id)?;
             let canonical_name =
                 HostSession::local(SessionName::from(project.mux_session_name().clone()));
-            let session_names =
-                project_session_names(project, projects, &represented_session_names);
+            let session_names = project_session_names(
+                project,
+                projects,
+                &represented_session_names,
+                &saved_tab_session_names,
+            );
             let browser_selection =
                 project_selections.and_then(|selections| selections.get(project.id()));
             let activation_name = browser_selection
@@ -377,6 +395,57 @@ mod tests {
     }
 
     #[test]
+    fn session_chips_steps_and_cycling_follow_the_saved_tab_order() {
+        let projects = tracked_projects(&["AA", "BB"]);
+        let saved_tab = |project_id: &str, session: &str| {
+            ProfileTerminalTab::new(
+                ProjectId::try_new(project_id.to_owned()).unwrap(),
+                name(session),
+            )
+        };
+        let profile_tabs = ProfileTerminalTabs::try_new(
+            ProfileId::try_new(1).unwrap(),
+            vec![
+                saved_tab("AA", "aa-2"),
+                saved_tab("AA", "aa"),
+                saved_tab("BB", "bb-1"),
+            ],
+        )
+        .unwrap();
+        let running = names(&["aa", "aa-1", "aa-2", "bb", "bb-1"]);
+        let open = names(&["aa", "aa-2", "bb-1"]);
+        let tabs = visible_tabs(
+            Some(&profile_projects(&["AA", "BB"])),
+            Some(&profile_tabs),
+            None,
+            &projects,
+            &running,
+            &open,
+        );
+
+        assert_eq!(tabs[0].session_names, names(&["aa-2", "aa", "aa-1"]));
+        assert_eq!(tabs[0].activation_name, name("aa-2"));
+        assert_eq!(tabs[1].session_names, names(&["bb-1", "bb"]));
+        assert_eq!(
+            cycle_tab_session(&tabs[0], Some(&name("aa-1"))),
+            name("aa-2")
+        );
+        for (current, direction, expected) in [
+            ("aa-2", TerminalTabDirection::Previous, None),
+            ("aa-2", TerminalTabDirection::Next, Some("aa")),
+            ("aa-1", TerminalTabDirection::Next, Some("bb-1")),
+            ("bb-1", TerminalTabDirection::Previous, Some("aa-1")),
+            ("bb-1", TerminalTabDirection::Next, Some("bb")),
+        ] {
+            assert_eq!(
+                step_workspace_session(&tabs, &running, &name(current), direction),
+                expected.map(name),
+                "{current} {direction:?}"
+            );
+        }
+    }
+
+    #[test]
     fn session_steps_skip_closed_projects_but_include_closed_siblings_in_open_projects() {
         let projects = tracked_projects(&["ZZ", "AA", "BB", "CC", "DD", "EE"]);
         let running = names(&[
@@ -458,6 +527,35 @@ mod tests {
                 (name("scratch"), true),
             ]
         );
+    }
+
+    #[test]
+    fn opening_a_project_outside_the_profile_keeps_its_workspace_controls() {
+        let projects = tracked_projects(&["AA", "BB", "CC"]);
+        let profile = profile_projects(&["BB"]);
+        let available = names(&["aa", "aa-1", "aa-2", "cc"]);
+        let open = names(&["aa-2", "scratch"]);
+        let tabs = visible_tabs(Some(&profile), None, None, &projects, &available, &open);
+        assert_eq!(
+            tabs.iter().map(|tab| tab.name.clone()).collect::<Vec<_>>(),
+            names(&["bb", "aa", "scratch"])
+        );
+        assert_eq!(tabs[1].project_id.as_ref(), Some(projects[0].id()));
+        assert_eq!(tabs[1].session_names, names(&["aa", "aa-1", "aa-2"]));
+        assert_eq!(tabs[1].activation_name, name("aa-2"));
+        assert!(tabs[1].is_open);
+        assert_eq!(tabs[2].project_id, None);
+
+        let closed = visible_tabs(Some(&profile), None, None, &projects, &available, &[]);
+        assert_eq!(
+            closed
+                .iter()
+                .map(|tab| tab.name.clone())
+                .collect::<Vec<_>>(),
+            names(&["bb"])
+        );
+        let no_profile = visible_tabs(None, None, None, &projects, &available, &open);
+        assert_eq!(no_profile[0].project_id.as_ref(), Some(projects[0].id()));
     }
 
     #[test]

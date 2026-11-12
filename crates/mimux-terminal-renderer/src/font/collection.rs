@@ -525,9 +525,10 @@ impl Collection {
         allowed: bool,
         synthetic: Synthetic,
     ) {
-        match self.synthesize(base, synthetic).filter(|_| allowed) {
-            Some(face) => self.push_loaded(style, face),
-            None => self.push_alias(style, base),
+        if allowed && let Some(face) = self.synthesize(base, synthetic) {
+            self.push_loaded(style, face);
+        } else {
+            self.push_alias(style, base);
         }
     }
 

@@ -19,7 +19,7 @@ use crate::{
         settings_row::SettingsRow,
     },
     views::terminal::ui::{
-        action_chooser::{TerminalActionChooserSheet, chooser_entry_matches_query},
+        action_chooser::{ChooserQuery, TerminalActionChooserSheet},
         shared_action_dialog::ActionDialogRequest,
     },
 };
@@ -104,12 +104,12 @@ fn ControlWidgetChoices(
     view! {
         <For
             each=move || {
-                let query = query.get();
+                let query = query.with(|query| ChooserQuery::new(query));
                 let mut widgets = TerminalControlWidget::ALL
                     .into_iter()
                     .filter(|widget| {
                         let item = workspace.presentation(TerminalControlTarget::Widget(*widget));
-                        chooser_entry_matches_query(&item.label, &item.detail, &query)
+                        query.matches_entry(&item.label, &item.detail)
                     })
                     .collect::<Vec<_>>();
                 widgets

@@ -2,6 +2,7 @@ use crate::terminal_layout::ProjectTerminalLayout;
 pub mod changes;
 pub mod new_project;
 pub mod quick_read;
+pub mod reference;
 pub mod session_index;
 pub mod session_selection;
 pub mod terminal_tab_title;

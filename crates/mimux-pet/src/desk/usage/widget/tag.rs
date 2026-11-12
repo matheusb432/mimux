@@ -3,22 +3,20 @@
 //! each week's meter, percentage, and reset. With the 5-hour window shown, Block adds its
 //! percentage beside each weekly one and Card adds a row of its own under each week.
 
-use serde::{Deserialize, Serialize};
+use mimux_wire::pet::{WidgetScale, WidgetStyle};
 
-use super::scale::WidgetScale;
 use crate::{
     FrameSize,
     accounts::AccountName,
     canvas::{Canvas, Rgba, to_f32},
     desk::{
         chrome::{
-            self, ALERT, CLAWD, FACE, FAINT, INK, LIP, MUTED, PixelRect,
+            self, ALERT, CLAWD, FACE, FAINT, INK, LIP, MUTED, PixelRect, TEXT_SIZE,
             typeface::{Typesetter, Weight},
             whole_px,
         },
         usage::{TrackedUsage, UsageView, Utilization, WindowView, accounts_shown::AccountsShown},
     },
-    panel_window::style::TEXT_SIZE,
 };
 
 /// Names the week of a lone account, where no account name stands.
@@ -47,29 +45,6 @@ const ACCOUNT_GAP_PX: f32 = 4.0;
 const PANEL_OPACITY: f32 = 0.94;
 /// The panel's hairline border, which sets it apart from a dark desktop.
 const PANEL_EDGE: Rgba = LIP;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WidgetStyle {
-    /// Older files name the compact looks this replaces.
-    #[serde(alias = "line", alias = "badge")]
-    Block,
-    /// Older files name the ribbon, which also showed a meter and the reset.
-    #[default]
-    #[serde(alias = "ribbon")]
-    Card,
-}
-
-impl WidgetStyle {
-    pub const ALL: [Self; 2] = [Self::Block, Self::Card];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Block => "Block",
-            Self::Card => "Card",
-        }
-    }
-}
 
 /// A sampled usage window: how much is used and when it resets, when known.
 #[derive(Clone, Debug, PartialEq)]
@@ -1322,7 +1297,7 @@ mod tests {
         ]);
         let shown = AccountsShown::default().with_visibility(
             AccountName::parse("main").unwrap(),
-            crate::desk::AccountVisibility::Hide,
+            mimux_wire::usage_display::AccountVisibility::Hide,
         );
         assert_eq!(
             row_names(tag_rows(&both, &shown, false)),
@@ -1330,7 +1305,7 @@ mod tests {
         );
         let hidden = shown.with_visibility(
             AccountName::parse("alt").unwrap(),
-            crate::desk::AccountVisibility::Hide,
+            mimux_wire::usage_display::AccountVisibility::Hide,
         );
         assert_eq!(tag_rows(&both, &hidden, false), []);
     }

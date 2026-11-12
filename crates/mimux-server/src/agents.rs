@@ -2,27 +2,27 @@
 //! configured hosts' agents, observed through their own Mimux.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use mimux_application::{
-    agents::answer_agent::AgentAnswerLedger,
+    agents::{answer_agent::AgentAnswerLedger, resume_agent_thread::ResumableAgentThreads},
     ports::{
         AgentInputClient, TaskTracker as _, terminal_activity_client::TerminalActivityClient as _,
     },
 };
 use mimux_infra::{agent_processes::AgentHomes, pwf::PwfTasks, tmux::Tmux};
 use mimux_models::{
-    HostSession, RemoteHost, RemoteHostConnection,
+    HostSession, RemoteHost, RemoteHostConnection, SessionName,
     agents::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentEvent,
         AgentHarness, AgentHostSync, AgentInput, AgentInputTarget, AgentPaneObservation,
-        AgentRegistry, AgentReport, AgentReportOutcome, AgentStatuses, AgentTaskId,
-        AgentTaskSummary, AgentText, AgentThreadAdoption, AgentThreadHistory, AgentThreadKey,
-        AgentTime, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
+        AgentRegistry, AgentReport, AgentReportOutcome, AgentResumeCommand, AgentStatuses,
+        AgentTaskId, AgentTaskSummary, AgentText, AgentThreadAdoption, AgentThreadHistory,
+        AgentThreadKey, AgentTime, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     terminal_activity::{TerminalAttentionReason, TerminalForeground, TerminalPaneId},
 };
@@ -49,6 +49,9 @@ pub(crate) use persistence::AgentThreadsStore;
 const PANE_SCAN_INTERVAL: Duration = Duration::from_secs(5);
 /// Refreshes linked tasks while agents run, besides each prompt's refresh.
 const TASK_REFRESH_INTERVAL: Duration = Duration::from_mins(2);
+/// Holds a resumed thread back from another resume this long, while its agent starts and its
+/// first report makes it live.
+const RESUME_CLAIM_DURATION: Duration = Duration::from_mins(1);
 
 /// Attention an agent raises on its session, which the terminal activity monitor applies.
 #[derive(Clone, Debug)]
@@ -72,6 +75,8 @@ struct AgentState {
     peer_syncs: Vec<(RemoteHost, AgentHostSync)>,
     /// Agents that started needing their owner before an inspection named their session.
     attention_pending: HashSet<AgentThreadKey>,
+    /// Threads resumed recently, when each resume claimed them; one per thread.
+    resuming: HashMap<AgentThreadKey, Instant>,
 }
 
 struct AgentMonitorInner {
@@ -116,6 +121,17 @@ impl AgentInputClient for AgentTerminal {
         match &self.0 {
             Some(tmux) => tmux.send_agent_input(pane, input).await,
             None => anyhow::bail!("this machine runs no agents"),
+        }
+    }
+
+    async fn send_resume_command(
+        &self,
+        session: &SessionName,
+        command: &AgentResumeCommand,
+    ) -> anyhow::Result<()> {
+        match &self.0 {
+            Some(tmux) => tmux.send_resume_command(session, command).await,
+            None => anyhow::bail!("this machine runs no tmux to resume agents in"),
         }
     }
 }
@@ -188,6 +204,7 @@ impl AgentMonitor {
                 remote_hosts,
                 peer_syncs,
                 attention_pending: HashSet::new(),
+                resuming: HashMap::new(),
             }),
             snapshot: watch::Sender::new(snapshot),
             local: watch::Sender::new(local),
@@ -216,10 +233,6 @@ impl AgentMonitor {
 
     pub(crate) fn terminal(&self) -> AgentTerminal {
         AgentTerminal(self.0.tmux.clone())
-    }
-
-    pub(crate) fn tasks(&self) -> &PwfTasks {
-        &self.0.pwf
     }
 
     fn lock(&self) -> MutexGuard<'_, AgentState> {
@@ -289,6 +302,9 @@ impl AgentMonitor {
         let outcome = state.registry.apply_adopting(report, adoption, now());
         if !outcome.changed() {
             return;
+        }
+        if state.registry.contains(&thread) {
+            state.resuming.remove(&thread);
         }
         self.mark_dirty();
         if state.registry.has_unresolved_panes() {
@@ -549,6 +565,25 @@ impl AgentMonitor {
     }
 }
 
+impl ResumableAgentThreads for AgentMonitor {
+    fn claim_resume(&self, thread: &AgentThreadKey) -> bool {
+        let mut state = self.lock();
+        let now = Instant::now();
+        state
+            .resuming
+            .retain(|_, claimed_at| now.duration_since(*claimed_at) < RESUME_CLAIM_DURATION);
+        if state.registry.contains(thread) || state.resuming.contains_key(thread) {
+            return false;
+        }
+        state.resuming.insert(thread.clone(), now);
+        true
+    }
+
+    fn release_resume(&self, thread: &AgentThreadKey) {
+        self.lock().resuming.remove(thread);
+    }
+}
+
 impl AgentAnswerLedger for AgentMonitor {
     fn answer_input(
         &self,
@@ -574,5 +609,61 @@ impl AgentAnswerLedger for AgentMonitor {
             self.mark_dirty();
             self.publish(&state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::agents::{
+        AgentConversationId, AgentSessionEndReason, AgentSessionStartSource, AgentTaskIds,
+    };
+
+    use super::*;
+
+    #[test]
+    fn resumed_thread_can_resume_again_after_reporting_live_and_exiting() {
+        let monitor = AgentMonitor::new(
+            None,
+            RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
+            PwfTasks::default(),
+            None,
+            None,
+            AgentHomes::default(),
+        );
+        let thread = AgentThreadKey {
+            harness: AgentHarness::ClaudeCode,
+            conversation: AgentConversationId::try_new("resumed-thread".to_owned()).unwrap(),
+        };
+        let report = |at, event| AgentReport {
+            thread: thread.clone(),
+            pane: TerminalPaneId::new(1),
+            observed_at: AgentTime::from_unix_micros(at),
+            tasks: AgentTaskIds::default(),
+            claude_home: None,
+            working_directory: None,
+            event,
+        };
+
+        assert!(monitor.claim_resume(&thread));
+        assert!(!monitor.claim_resume(&thread));
+        monitor.apply_report(
+            report(1, AgentEvent::SessionEnded(AgentSessionEndReason::Other)),
+            AgentThreadAdoption::Fresh,
+        );
+        assert!(!monitor.claim_resume(&thread));
+        monitor.apply_report(
+            report(
+                2,
+                AgentEvent::SessionStarted(AgentSessionStartSource::Other),
+            ),
+            AgentThreadAdoption::Fresh,
+        );
+        assert!(!monitor.claim_resume(&thread));
+        monitor.apply_report(
+            report(3, AgentEvent::SessionEnded(AgentSessionEndReason::Other)),
+            AgentThreadAdoption::Fresh,
+        );
+        assert!(monitor.claim_resume(&thread));
+        assert!(!monitor.claim_resume(&thread));
     }
 }

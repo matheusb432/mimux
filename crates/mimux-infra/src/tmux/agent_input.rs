@@ -1,21 +1,17 @@
-//! Types an agent's answer into its pane.
+//! Types an agent's answer into its pane, and the command that resumes a thread into a new
+//! session's shell.
 
-use std::time::Duration;
-
-use anyhow::Context as _;
 use mimux_application::ports::AgentInputClient;
 use mimux_models::{
-    agents::{AgentInput, AgentKeystroke},
+    SessionName,
+    agents::{AgentInput, AgentKeystroke, AgentResumeCommand},
     terminal_activity::TerminalPaneId,
 };
 
-use super::{Tmux, activity::run_inspection};
-use crate::multiplexer::driver::MultiplexerDriver as _;
-
-const SEND_DURATION_MAX: Duration = Duration::from_secs(2);
-/// Claude Code's question dialog misreads keys that arrive together, so each keystroke goes in
-/// its own `send-keys` this long after the one before; 50 ms sufficed in a disposable session.
-const KEYSTROKE_INTERVAL: Duration = Duration::from_millis(80);
+use super::{
+    Tmux,
+    panes::{KEYSTROKE_INTERVAL, escape_trailing_semicolon, send},
+};
 
 /// The tmux client arguments of each `send-keys` that types `input` into `pane`, in order.
 fn send_arguments(pane: TerminalPaneId, input: &AgentInput) -> Vec<Vec<String>> {
@@ -50,11 +46,25 @@ fn send_arguments(pane: TerminalPaneId, input: &AgentInput) -> Vec<Vec<String>> 
     }
 }
 
-/// tmux ends a command at an argument's trailing `;` unless a backslash precedes it, and then
-/// keeps the `;` in place of the backslash.
-fn escape_trailing_semicolon(text: &str) -> String {
-    text.strip_suffix(';')
-        .map_or_else(|| text.to_owned(), |head| format!("{head}\\;"))
+/// The tmux client arguments that type `command` and Enter into the active pane of `session`.
+fn resume_arguments(session: &SessionName, command: &AgentResumeCommand) -> Vec<String> {
+    let target = format!("={session}:");
+    [
+        "send-keys",
+        "-t",
+        &target,
+        "-l",
+        "--",
+        &escape_trailing_semicolon(command.as_str()),
+        ";",
+        "send-keys",
+        "-t",
+        &target,
+        "Enter",
+    ]
+    .iter()
+    .map(|word| (*word).to_owned())
+    .collect()
 }
 
 /// Types into panes of the default tmux server.
@@ -68,20 +78,17 @@ impl AgentInputClient for Tmux {
             if index > 0 {
                 tokio::time::sleep(KEYSTROKE_INTERVAL).await;
             }
-            // Dropping the caller's nested `TMUX` keeps this on the server the agents run on.
-            let mut command = tokio::process::Command::from(self.command(None));
-            command.args(arguments);
-            let output = run_inspection(command, SEND_DURATION_MAX)
-                .await
-                .context("running tmux send-keys")?;
-            anyhow::ensure!(
-                output.status.success(),
-                "tmux send-keys failed with {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            send(self, arguments).await?;
         }
         Ok(())
+    }
+
+    async fn send_resume_command(
+        &self,
+        session: &SessionName,
+        command: &AgentResumeCommand,
+    ) -> anyhow::Result<()> {
+        send(self, resume_arguments(session, command)).await
     }
 }
 
@@ -133,6 +140,56 @@ mod tests {
                 vec!["send-keys", "-t", "%12", "Down"],
                 vec!["send-keys", "-t", "%12", "-l", "--", r"-Peas\;"],
                 vec!["send-keys", "-t", "%12", "Enter"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_resume_command_is_typed_literally_into_the_sessions_active_pane() {
+        use mimux_models::agents::{
+            AgentActivity, AgentConversationId, AgentHarness, AgentHostName, AgentSubagents,
+            AgentTaskIds, AgentThread, AgentThreadKey, AgentThreadVersion, AgentTime, ClaudeHome,
+        };
+
+        let at = AgentTime::from_unix_micros(1);
+        let thread = AgentThread {
+            key: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("c-1".to_owned()).unwrap(),
+            },
+            owner: AgentHostName::try_new("tower".to_owned()).unwrap(),
+            version: AgentThreadVersion::default(),
+            session: None,
+            pane: TerminalPaneId::new(1),
+            working_directory: None,
+            claude_home: ClaudeHome::try_new("/home/ana/.claude-work".to_owned()).ok(),
+            title: None,
+            tasks: AgentTaskIds::default(),
+            activity: AgentActivity::Done(None),
+            turn_started_at: None,
+            activity_changed_at: at,
+            reported_at: at,
+            context: None,
+            context_tokens: None,
+            subagents: AgentSubagents::default(),
+            first_seen_at: at,
+            ended: None,
+        };
+        let session = SessionName::try_new("orchard-2".to_owned()).unwrap();
+        assert_eq!(
+            resume_arguments(&session, &AgentResumeCommand::from_thread(&thread)),
+            [
+                "send-keys",
+                "-t",
+                "=orchard-2:",
+                "-l",
+                "--",
+                "CLAUDE_CONFIG_DIR=/home/ana/.claude-work claude --resume c-1",
+                ";",
+                "send-keys",
+                "-t",
+                "=orchard-2:",
+                "Enter",
             ]
         );
     }

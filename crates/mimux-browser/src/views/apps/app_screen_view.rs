@@ -1,4 +1,4 @@
-//! An app on its own screen, without a project: from Details' app button and items no project
+//! An app on its own screen, without a project: from Home's app button and items no project
 //! holds.
 
 use leptos::prelude::*;

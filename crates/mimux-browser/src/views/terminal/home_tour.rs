@@ -6,7 +6,7 @@ use crate::shared::ui::guided_tour::{GuidedTour, GuidedTourAnchor, GuidedTourSte
 pub(super) const HOME_TOUR: GuidedTour = GuidedTour::new("home", home_tour_steps);
 
 pub(super) const PROFILE_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("home-profile");
-pub(super) const PROJECT_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("home-project");
+use crate::views::details::details_project::PROJECT_ANCHOR;
 pub(super) const CHOOSE_PROJECTS_ANCHOR: GuidedTourAnchor =
     GuidedTourAnchor::new("home-choose-projects");
 pub(super) const MANAGE_PROFILE_ANCHOR: GuidedTourAnchor =
@@ -25,6 +25,26 @@ fn home_tour_steps(locale: Locale) -> Vec<GuidedTourStep> {
             Some(PROJECT_ANCHOR),
             td_string!(locale, home_tour.projects_title),
             td_string!(locale, home_tour.projects_body),
+        ),
+        GuidedTourStep::new(
+            Some(crate::views::agents::agent_row::ANSWERS_ANCHOR),
+            td_string!(locale, details_tour.answer_title),
+            td_string!(locale, details_tour.answer_body),
+        ),
+        GuidedTourStep::new(
+            Some(crate::views::details::app_item_row::ITEM_ANCHOR),
+            td_string!(locale, details_tour.open_title),
+            td_string!(locale, details_tour.open_body),
+        ),
+        GuidedTourStep::new(
+            None,
+            td_string!(locale, details.review_title),
+            td_string!(locale, details.review_body),
+        ),
+        GuidedTourStep::new(
+            Some(crate::views::details::details_app_buttons::APPS_ANCHOR),
+            td_string!(locale, details_tour.apps_title),
+            td_string!(locale, details_tour.apps_body),
         ),
         GuidedTourStep::new(
             Some(CHOOSE_PROJECTS_ANCHOR),

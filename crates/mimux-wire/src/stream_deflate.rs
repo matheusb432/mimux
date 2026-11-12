@@ -115,24 +115,97 @@ impl StreamInflater {
                 &mut chunk,
                 MZFlush::None,
             );
-            match result.status {
-                Ok(MZStatus::Ok) => {}
-                // The sender never finishes the stream, and errors leave no usable history.
-                Ok(MZStatus::StreamEnd | MZStatus::NeedDict) | Err(_) => {
-                    return Err(InflateStreamError);
-                }
-            }
             consumed += result.bytes_consumed;
             if output.len() + result.bytes_written > output_bytes_max {
                 return Err(InflateStreamError);
             }
             output.extend_from_slice(&chunk[..result.bytes_written]);
-            if consumed == input.len() && result.bytes_written < chunk.len() {
-                return Ok(output);
+            match result.status {
+                Ok(MZStatus::Ok) => {}
+                // The inflater reports its input used up and its output written this way. A call
+                // that leaves the chunk partly filled may still hold output, so only this ends a
+                // frame; it leaves the history usable.
+                Err(MZError::Buf) if consumed == input.len() => return Ok(output),
+                // The sender never finishes the stream, and errors leave no usable history.
+                Ok(MZStatus::StreamEnd | MZStatus::NeedDict) | Err(_) => {
+                    return Err(InflateStreamError);
+                }
             }
             if result.bytes_consumed == 0 && result.bytes_written == 0 {
                 return Err(InflateStreamError);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OUTPUT_BYTES_MAX: usize = 1024 * 1024;
+
+    /// Bytes with little repetition, so frames deflate to about their own size.
+    fn noise(length: usize, seed: u64) -> Vec<u8> {
+        let mut random = seed | 1;
+        (0..length)
+            .map(|_| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
+    fn assert_round_trips(frames: &[Vec<u8>]) {
+        let mut sender = StreamDeflater::default();
+        let mut receiver = StreamInflater::default();
+        for (index, frame) in frames.iter().enumerate() {
+            let deflated = sender.deflate(frame).unwrap();
+            let inflated = receiver.inflate(&deflated, OUTPUT_BYTES_MAX);
+            assert!(
+                inflated.is_ok_and(|inflated| inflated == *frame),
+                "frame {index} of {} bytes",
+                frame.len()
+            );
+        }
+    }
+
+    #[test]
+    fn frames_that_fill_whole_inflate_chunks_decode_and_keep_the_history() {
+        for chunks in 1..=5 {
+            let length = chunks * INFLATE_CHUNK_BYTES;
+            assert_round_trips(&[vec![b'x'; length], b"after the repeats".to_vec()]);
+            assert_round_trips(&[noise(length, 7), b"after the noise".to_vec()]);
+        }
+    }
+
+    #[test]
+    fn frames_around_the_inflate_chunk_and_window_sizes_decode_in_one_stream() {
+        let lengths = [INFLATE_CHUNK_BYTES, 2 * INFLATE_CHUNK_BYTES, 65_536]
+            .into_iter()
+            .flat_map(|length| length - 2..=length + 2);
+        let repeats: Vec<_> = lengths.clone().map(|length| vec![b'x'; length]).collect();
+        let noises: Vec<_> = (1..)
+            .zip(lengths)
+            .map(|(seed, length)| noise(length, seed))
+            .collect();
+        assert_round_trips(&repeats);
+        assert_round_trips(&noises);
+    }
+
+    #[test]
+    fn a_frame_that_expands_past_its_bound_is_rejected() {
+        let deflated = StreamDeflater::default()
+            .deflate(&vec![0; 2 * INFLATE_CHUNK_BYTES])
+            .unwrap();
+        let mut inflater = StreamInflater::default();
+        assert!(
+            inflater
+                .inflate(&deflated, 2 * INFLATE_CHUNK_BYTES - 1)
+                .is_err()
+        );
+        let mut inflater = StreamInflater::default();
+        assert!(inflater.inflate(&deflated, 2 * INFLATE_CHUNK_BYTES).is_ok());
     }
 }

@@ -14,6 +14,7 @@ pub mod multiplexer;
 pub mod pty;
 pub mod pwf;
 pub mod remote_hosts;
+pub mod resource_monitors;
 pub mod shell;
 pub mod snapshot;
 pub mod ssh;

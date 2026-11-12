@@ -1,8 +1,9 @@
-//! Ghostty's cell and image shaders, compiled into the four programs a frame uses.
+//! Ghostty's cell and image shaders, compiled into the four programs a frame uses, and Mimux's
+//! glass programs, compiled once a frame first asks for glass.
 //!
 //! The cell sources are copied from Ghostty 1.3.1 and the image sources from Ghostty 1.4.0 (see
 //! `LICENSE-GHOSTTY`); `common.glsl` is prepended where Ghostty's build expands
-//! `#include "common.glsl"`.
+//! `#include "common.glsl"`. The glass sources are Mimux's own.
 
 use glow::HasContext as _;
 
@@ -16,6 +17,8 @@ const CELL_TEXT_VERTEX: &str = include_str!("shaders/cell_text.v.glsl");
 const CELL_TEXT_FRAGMENT: &str = include_str!("shaders/cell_text.f.glsl");
 const IMAGE_VERTEX: &str = include_str!("shaders/image.v.glsl");
 const IMAGE_FRAGMENT: &str = include_str!("shaders/image.f.glsl");
+const GLASS_KAWASE_FRAGMENT: &str = include_str!("shaders/glass_kawase.f.glsl");
+const GLASS_COMPOSITE_FRAGMENT: &str = include_str!("shaders/glass_composite.f.glsl");
 
 /// One shader stage's source.
 struct Stage {
@@ -144,6 +147,73 @@ impl Programs {
                 self.image,
             ],
         );
+    }
+}
+
+/// The glass blur pass and composite programs, with the uniforms they read.
+pub(super) struct GlassPrograms {
+    pub(super) kawase: glow::Program,
+    pub(super) kawase_offset: Option<glow::UniformLocation>,
+    pub(super) composite: glow::Program,
+    pub(super) composite_source_origin: Option<glow::UniformLocation>,
+    pub(super) composite_source_size: Option<glow::UniformLocation>,
+    pub(super) composite_shape_center: Option<glow::UniformLocation>,
+    pub(super) composite_shape_half_size: Option<glow::UniformLocation>,
+    pub(super) composite_corner_radius: Option<glow::UniformLocation>,
+    pub(super) composite_saturation: Option<glow::UniformLocation>,
+    pub(super) composite_brightness: Option<glow::UniformLocation>,
+}
+
+impl GlassPrograms {
+    pub(super) fn new(gl: &glow::Context) -> Result<Self, CellRendererError> {
+        let kawase = link(
+            gl,
+            "glass_kawase",
+            &FULL_SCREEN,
+            &Stage {
+                name: "glass_kawase.f.glsl",
+                kind: glow::FRAGMENT_SHADER,
+                includes_common: false,
+                body: GLASS_KAWASE_FRAGMENT,
+            },
+        )?;
+        let composite = link(
+            gl,
+            "glass_composite",
+            &FULL_SCREEN,
+            &Stage {
+                name: "glass_composite.f.glsl",
+                kind: glow::FRAGMENT_SHADER,
+                includes_common: false,
+                body: GLASS_COMPOSITE_FRAGMENT,
+            },
+        );
+        let composite = match composite {
+            Ok(program) => program,
+            Err(error) => {
+                delete_programs(gl, &[kawase]);
+                return Err(error);
+            }
+        };
+        // SAFETY: both programs linked in the current context.
+        unsafe {
+            Ok(Self {
+                kawase,
+                kawase_offset: gl.get_uniform_location(kawase, "offset"),
+                composite,
+                composite_source_origin: gl.get_uniform_location(composite, "source_origin"),
+                composite_source_size: gl.get_uniform_location(composite, "source_size"),
+                composite_shape_center: gl.get_uniform_location(composite, "shape_center"),
+                composite_shape_half_size: gl.get_uniform_location(composite, "shape_half_size"),
+                composite_corner_radius: gl.get_uniform_location(composite, "corner_radius"),
+                composite_saturation: gl.get_uniform_location(composite, "saturation"),
+                composite_brightness: gl.get_uniform_location(composite, "brightness"),
+            })
+        }
+    }
+
+    pub(super) fn destroy(&self, gl: &glow::Context) {
+        delete_programs(gl, &[self.kawase, self.composite]);
     }
 }
 

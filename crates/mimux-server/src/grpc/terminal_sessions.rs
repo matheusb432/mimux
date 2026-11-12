@@ -36,6 +36,7 @@ use crate::{
 };
 
 mod catalog;
+mod panes;
 
 #[derive(Clone)]
 pub(super) struct TerminalSessionApi {
@@ -201,12 +202,13 @@ impl TerminalSessionService for TerminalSessionApi {
                 .delete_remote_terminal_session(host, session_name)
                 .await;
         }
-        delete_terminal_session::execute(
+        let deleted = delete_terminal_session::execute(
             delete_terminal_session::DeleteTerminalSession {
                 session_name: session_name.clone(),
             },
             self.state.terminal.clone(),
             &self.state.database,
+            &self.state.agents,
         )
         .await
         .map_err(|error| match error {
@@ -226,6 +228,13 @@ impl TerminalSessionService for TerminalSessionApi {
                 error_detail(ErrorReason::TerminalUnavailable),
             ),
         })?;
+        if let Some(error) = deleted.agent_threads_close_error {
+            tracing::warn!(
+                session = %session_name,
+                error = format!("{error:#}"),
+                "closing a deleted session's finished agent threads failed"
+            );
+        }
         self.state
             .committed_changes
             .publish(CommittedChange::ProjectTerminalTabs);
@@ -296,6 +305,7 @@ impl TerminalSessionService for TerminalSessionApi {
         let database = self.state.db.clone();
         let terminal = self.state.terminal.clone();
         let file_system = self.state.file_system;
+        let file_name_indexes = std::sync::Arc::clone(&self.state.file_name_indexes);
         let resolved = self
             .state
             .file_operations
@@ -309,6 +319,7 @@ impl TerminalSessionService for TerminalSessionApi {
                     &database,
                     terminal,
                     &file_system,
+                    file_name_indexes.as_ref(),
                 )
                 .await
             })
@@ -327,6 +338,34 @@ impl TerminalSessionService for TerminalSessionApi {
                 column_end: resolved.columns.end.into(),
             }),
         }))
+    }
+
+    async fn list_terminal_panes(
+        &self,
+        request: Request<pb::ListTerminalPanesRequest>,
+    ) -> Result<Response<pb::ListTerminalPanesResponse>, Status> {
+        panes::list(request.into_inner(), &self.state).await
+    }
+
+    async fn capture_terminal_session(
+        &self,
+        request: Request<pb::CaptureTerminalSessionRequest>,
+    ) -> Result<Response<pb::CaptureTerminalSessionResponse>, Status> {
+        panes::capture(request.into_inner(), &self.state).await
+    }
+
+    async fn send_terminal_input(
+        &self,
+        request: Request<pb::SendTerminalInputRequest>,
+    ) -> Result<Response<pb::SendTerminalInputResponse>, Status> {
+        panes::send(request.into_inner(), &self.state).await
+    }
+
+    async fn run_terminal_command(
+        &self,
+        request: Request<pb::RunTerminalCommandRequest>,
+    ) -> Result<Response<pb::RunTerminalCommandResponse>, Status> {
+        panes::run(request.into_inner(), &self.state).await
     }
 
     async fn list_terminal_sessions(

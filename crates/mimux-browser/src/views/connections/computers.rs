@@ -7,7 +7,9 @@
 use std::{fmt, str::FromStr};
 
 use mimux_client::MimuxClient;
-use mimux_models::connections::{ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER};
+use mimux_models::connections::{
+    ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER, client_start::PageRestartReason,
+};
 
 use super::computer_failover::ComputerCandidates;
 use crate::shared::{
@@ -271,6 +273,11 @@ pub(super) fn change(
         .ok_or(ComputerChangeError::StorageUnavailable)?;
     save_change(&storage, &session, selection, change)
         .map_err(|error| ComputerChangeError::Storage(opaque_diagnostic(&error)))?;
+    super::page_start::record_page_restart(match change {
+        ComputerChange::SwitchTo(_) => PageRestartReason::ComputerSwitched,
+        ComputerChange::FallBackTo(_) => PageRestartReason::ComputerFellBack,
+        ComputerChange::Forget(_) => PageRestartReason::ComputerForgotten,
+    });
     match change {
         ComputerChange::SwitchTo(_) | ComputerChange::FallBackTo(_) => {
             window.location().set_href("/")

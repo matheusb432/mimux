@@ -1,7 +1,9 @@
-//! The Codex client a hook's conversation shows in. Codex runs hooks inside its shared
-//! app-server daemon, which keeps the environment of wherever it first started, so a hook's own
-//! `TMUX_PANE` and `PWF_SESSION` can name another pane and another agent's tasks. The client
-//! process that shows the conversation carries the right ones.
+//! The Codex client a hook's conversation shows in. Codex documents a hook's input and working
+//! directory but not the process or environment it runs in; Codex 0.167 runs hooks in its shared
+//! app-server daemon, whose `TMUX_PANE` and `PWF_SESSION` are wherever the daemon first started.
+//! So a hook's own environment never places its agent: only a Codex terminal client process that
+//! shows the conversation does, and a conversation without one, such as a turn an app-server
+//! client like `agentctl codex run` drives, places nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -99,36 +101,28 @@ pub(super) enum ClientMatch<'a> {
     Client(&'a ClientEnvironment),
     /// An unattended run, which another agent's pane hosts; it reports nothing.
     Unattended,
-    /// No client, or several that cannot be told apart.
+    /// No client, as for a turn an app-server client drives, or several that cannot be told
+    /// apart.
     Unknown,
-    /// No Codex client runs on this machine as far as it can tell, so the hook's own
-    /// environment is all there is.
-    Unobserved,
 }
 
 /// The client that shows `conversation`: the one whose arguments name it, as `codex resume`'s
-/// do, else the only one in `working_directory`, else among several there the one in the hook's
-/// own pane.
+/// do, else the only one in `working_directory`.
 pub(super) fn match_client<'a>(
     processes: &'a [CodexProcess],
     conversation: &str,
     working_directory: Option<&Path>,
-    own_pane: Option<&str>,
 ) -> ClientMatch<'a> {
-    let clients: Vec<&CodexProcess> = processes
+    let clients = processes
         .iter()
-        .filter(|process| process.role() != CodexProcessRole::Service)
-        .collect();
-    if clients.is_empty() {
-        return ClientMatch::Unobserved;
-    }
+        .filter(|process| process.role() != CodexProcessRole::Service);
     let found = |process: &'a CodexProcess| match process.role() {
         CodexProcessRole::Unattended => ClientMatch::Unattended,
         CodexProcessRole::Interactive | CodexProcessRole::Service => {
             ClientMatch::Client(&process.environment)
         }
     };
-    if let Some(named) = clients.iter().find(|process| {
+    if let Some(named) = clients.clone().find(|process| {
         process
             .arguments
             .iter()
@@ -140,22 +134,11 @@ pub(super) fn match_client<'a>(
     let Some(working_directory) = working_directory else {
         return ClientMatch::Unknown;
     };
-    let there: Vec<&CodexProcess> = clients
-        .into_iter()
-        .filter(|process| process.working_directory.as_deref() == Some(working_directory))
-        .collect();
-    match there.as_slice() {
-        [only] => found(only),
-        [] => ClientMatch::Unknown,
-        several => {
-            let mut in_own_pane = several.iter().filter(|process| {
-                own_pane.is_some() && process.environment.tmux_pane.as_deref() == own_pane
-            });
-            match (in_own_pane.next(), in_own_pane.next()) {
-                (Some(only), None) => found(only),
-                _ => ClientMatch::Unknown,
-            }
-        }
+    let mut there =
+        clients.filter(|process| process.working_directory.as_deref() == Some(working_directory));
+    match (there.next(), there.next()) {
+        (Some(only), None) => found(only),
+        _ => ClientMatch::Unknown,
     }
 }
 
@@ -241,34 +224,29 @@ mod tests {
     fn pane<'a>(found: &ClientMatch<'a>) -> Option<&'a str> {
         match found {
             ClientMatch::Client(environment) => environment.tmux_pane.as_deref(),
-            ClientMatch::Unattended | ClientMatch::Unknown | ClientMatch::Unobserved => None,
+            ClientMatch::Unattended | ClientMatch::Unknown => None,
         }
     }
 
     #[test]
-    fn the_daemon_is_never_the_client_and_alone_leaves_the_hook_unobserved() {
+    fn the_daemon_is_never_the_client_so_a_turn_without_a_terminal_client_shows_nowhere() {
+        // Its environment is wherever it first started, here another agent's pane.
         let daemon = process(
             &["codex", "app-server", "--listen", "unix://"],
-            "/home/ana",
+            "/work/quill",
             "%0",
         );
         assert_eq!(
             match_client(
                 std::slice::from_ref(&daemon),
                 "thread-1",
-                Some(Path::new("/home/ana")),
-                Some("%0")
+                Some(Path::new("/work/orchard")),
             ),
-            ClientMatch::Unobserved
+            ClientMatch::Unknown
         );
         let client = process(&["codex"], "/work/orchard", "%19");
         let processes = [daemon, client];
-        let found = match_client(
-            &processes,
-            "thread-1",
-            Some(Path::new("/work/orchard")),
-            Some("%0"),
-        );
+        let found = match_client(&processes, "thread-1", Some(Path::new("/work/orchard")));
         assert_eq!(pane(&found), Some("%19"));
     }
 
@@ -278,48 +256,32 @@ mod tests {
             process(&["codex"], "/work/orchard", "%3"),
             process(&["codex", "resume", "thread-1"], "/work/orchard", "%7"),
         ];
-        let found = match_client(
-            &processes,
-            "thread-1",
-            Some(Path::new("/work/orchard")),
-            None,
-        );
+        let found = match_client(&processes, "thread-1", Some(Path::new("/work/orchard")));
         assert_eq!(pane(&found), Some("%7"));
         let found = match_client(
             &processes[..1],
             "thread-2",
             Some(Path::new("/work/orchard")),
-            None,
         );
         assert_eq!(pane(&found), Some("%3"));
         assert_eq!(
-            match_client(
-                &processes[..1],
-                "thread-2",
-                Some(Path::new("/work/quill")),
-                None
-            ),
+            match_client(&processes[..1], "thread-2", Some(Path::new("/work/quill"))),
             ClientMatch::Unknown
         );
     }
 
     #[test]
-    fn several_clients_in_one_directory_need_the_hook_s_own_pane_to_tell_them_apart() {
+    fn several_clients_in_one_directory_cannot_be_told_apart() {
         let processes = [
             process(&["codex"], "/work/orchard", "%3"),
             process(&["codex"], "/work/orchard", "%7"),
         ];
-        let directory = Some(Path::new("/work/orchard"));
         assert_eq!(
-            pane(&match_client(&processes, "thread-1", directory, Some("%7"))),
-            Some("%7")
-        );
-        assert_eq!(
-            match_client(&processes, "thread-1", directory, Some("%0")),
+            match_client(&processes, "thread-1", Some(Path::new("/work/orchard"))),
             ClientMatch::Unknown
         );
         assert_eq!(
-            match_client(&processes, "thread-1", None, Some("%7")),
+            match_client(&processes, "thread-1", None),
             ClientMatch::Unknown
         );
     }
@@ -332,12 +294,7 @@ mod tests {
             "%0",
         )];
         assert_eq!(
-            match_client(
-                &processes,
-                "thread-1",
-                Some(Path::new("/work/orchard")),
-                Some("%0")
-            ),
+            match_client(&processes, "thread-1", Some(Path::new("/work/orchard"))),
             ClientMatch::Unattended
         );
     }

@@ -118,4 +118,28 @@ enum ErrorReason {
   ERROR_REASON_APP_LINK_NOT_FOUND = 66;
   // The app cannot show a window, such as without a display.
   ERROR_REASON_APP_WINDOW_UNAVAILABLE = 67;
+  // No resource monitor recording has the requested ID.
+  ERROR_REASON_RESOURCE_MONITOR_NOT_FOUND = 68;
+  // As many resource monitors run as the server allows.
+  ERROR_REASON_RESOURCE_MONITOR_LIMIT_REACHED = 69;
+  // The resource monitor recording already ended.
+  ERROR_REASON_RESOURCE_MONITOR_NOT_RUNNING = 70;
+  // The server cannot read resource usage, as without Linux /proc.
+  ERROR_REASON_RESOURCE_MONITOR_UNAVAILABLE = 71;
+  // The request started session `session_name`, but the command was not typed into it; read the
+  // session before retrying, since a retry starts another.
+  ERROR_REASON_TERMINAL_COMMAND_NOT_TYPED = 72;
+  // The shell that would read a command is not of the POSIX family the request requires.
+  ERROR_REASON_TERMINAL_SHELL_NOT_POSIX = 73;
+  // The project's saved tabs or their order changed since the client observed them.
+  ERROR_REASON_PROJECT_TERMINAL_TAB_ORDER_CONFLICT = 74;
+  // The pane a running session shows runs something other than a shell, and the request did not
+  // allow a busy session; `session_name` names the session.
+  ERROR_REASON_TERMINAL_SESSION_BUSY = 75;
+  // This machine has no `pwf` command.
+  ERROR_REASON_TASK_TRACKER_NOT_INSTALLED = 76;
+  // pwf cannot reach its server, or its server never answered.
+  ERROR_REASON_TASK_TRACKER_UNREACHABLE = 77;
+  // pwf failed otherwise, as TaskTrackerService describes; the message says why.
+  ERROR_REASON_TASK_TRACKER_FAILED = 78;
 }

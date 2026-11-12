@@ -431,13 +431,13 @@ pub(super) fn menu_position(
 #[cfg(test)]
 mod tests {
     use mimux_models::{HostSession, RemoteHost, SessionName};
+    use mimux_wire::pet::Scale;
 
     use super::*;
     use crate::{
         accounts::AccountName,
         desk::{
             menu::{AccountReading, MenuSettings},
-            scale::Scale,
             usage::Utilization,
             waiting::WaitingRow,
         },

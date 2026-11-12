@@ -21,34 +21,11 @@ use mimux_models::{
     terminal_activity::TerminalPaneId,
 };
 use mimux_wire::{agents::AgentReportRequest, pb};
-use support::{desktop::Fixture, write_executable};
+use support::desktop::{Fixture, agent_panes};
 
-mod support;
+use crate::support;
 
 const HOLD_MAX: Duration = Duration::from_mins(30);
-
-/// Lists one pane per running session, `alpha`'s running the agent.
-fn agent_panes(directory: &std::path::Path) {
-    fs::rename(directory.join("tmux"), directory.join("tmux-sessions")).unwrap();
-    write_executable(
-        directory,
-        "tmux",
-        r#"#!/bin/bash
-directory="$(dirname "$0")"
-case "$*" in
-  '-N -u list-panes -a -F '*)
-    pane=4
-    while read -r name; do
-      pane=$((pane + 1))
-      command=zsh
-      [ "$name" = alpha ] && command=claude
-      printf '%%%s\t%s\t1\t%s\t\n' "$pane" "$name" "$command"
-    done < "$directory/sessions" ;;
-  *) exec "$directory/tmux-sessions" "$@" ;;
-esac
-"#,
-    );
-}
 
 /// The tool report of `step`: with a new summary each time when `activity` is `changing`.
 fn tool_started(activity: &str, step: u32) -> AgentEvent {

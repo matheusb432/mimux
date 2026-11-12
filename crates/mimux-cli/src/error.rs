@@ -42,6 +42,7 @@ impl From<LocalServerError> for Error {
             LocalServerError::ConfigurationDirectoryUnavailable
             | LocalServerError::DataDirectoryUnavailable
             | LocalServerError::DatabaseDirectoryUnavailable
+            | LocalServerError::StateDirectoryUnavailable
             | LocalServerError::CredentialMissing { .. }
             | LocalServerError::CredentialPermissionsUnreadable(_)
             | LocalServerError::CredentialUnreadable(_)

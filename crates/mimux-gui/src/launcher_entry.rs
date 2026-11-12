@@ -1,14 +1,17 @@
 use std::{
-    fs,
-    io::{self, Write as _},
+    io,
     path::{Path, PathBuf},
 };
 
 use anyhow::Context as _;
+use mimux_gui::atomic_write::write_if_changed;
 use mimux_models::connections::ConfiguredServerPort;
-use mimux_wire::desktop_entry::{self, DesktopEntry};
+use mimux_wire::desktop_entry::{self, DesktopAction, DesktopEntry};
 
 use crate::window_role::{ApplicationId, WindowRole};
+
+/// The quake entry's action that the GNOME Shell extension runs to start the quake hidden.
+pub(crate) const QUAKE_BACKGROUND_ACTION: &str = "background";
 
 /// The launcher entry for one role on one port, ready to write beneath the user data directory.
 pub(crate) struct LauncherEntry {
@@ -19,9 +22,9 @@ pub(crate) struct LauncherEntry {
 
 impl LauncherEntry {
     /// The entry runs `executable` with the same configuration and port, so a launcher click, or
-    /// for the quake window its GNOME extension, raises or starts this role's window. The quake's
-    /// entry stays out of application menus: only the extension launches it, since it places the
-    /// window.
+    /// for the quake window its GNOME extension, raises or starts this role's window. Only the
+    /// session window's entry shows in application menus: the extension launches the quake, since
+    /// it places the window, and a keybinding toggles the Ask window.
     pub(crate) fn new(
         role: WindowRole,
         id: &ApplicationId,
@@ -44,6 +47,12 @@ impl LauncherEntry {
         let port = port.to_string();
         let mut exec = vec!["env", &configuration, &executable, "--port", &port];
         exec.extend(role.subcommand());
+        let background_exec: Vec<&str> = exec.iter().copied().chain(["--background"]).collect();
+        let background = [DesktopAction {
+            id: QUAKE_BACKGROUND_ACTION,
+            name: "Start hidden",
+            exec: &background_exec,
+        }];
         let entry = DesktopEntry {
             name: role.launcher_name(),
             comment: &match role {
@@ -51,12 +60,20 @@ impl LauncherEntry {
                 WindowRole::Quake => {
                     format!("Drop-down terminal for the Mimux server on port {port}")
                 }
+                WindowRole::Ask => {
+                    format!("Claude Code conversations for the Mimux server on port {port}")
+                }
             },
             exec: &exec,
             try_exec: &executable,
             icon: &utf8(&icon, "icon")?,
             window_class: id.as_str(),
-            hidden: role == WindowRole::Quake,
+            hidden: role != WindowRole::Main,
+            actions: if role == WindowRole::Quake {
+                &background
+            } else {
+                &[]
+            },
         };
         Ok(Self {
             path: data.join(entry.path()),
@@ -86,23 +103,10 @@ impl LauncherEntry {
     }
 }
 
-fn write_if_changed(path: &Path, contents: &[u8]) -> io::Result<()> {
-    if fs::read(path).is_ok_and(|existing| existing == contents) {
-        return Ok(());
-    }
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::other(format!("`{}` has no parent", path.display())))?;
-    fs::create_dir_all(directory)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(contents)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path).map_err(|error| error.error)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn entry(data: &Path) -> LauncherEntry {
@@ -144,26 +148,47 @@ mod tests {
     }
 
     #[test]
-    fn the_quake_entry_launches_its_role_and_stays_out_of_menus() {
+    fn the_quake_and_ask_entries_launch_their_roles_and_stay_out_of_menus() {
         let data = Path::new("/home/dev/.local/share");
-        let quake = role_entry(WindowRole::Quake, data);
-        assert_eq!(
-            quake.path(),
-            data.join("applications/io.github.mimux.Gui.Quake.p7681.desktop")
-        );
-        for line in [
-            "Name=Mimux Quake",
-            "Exec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 quake",
-            "StartupWMClass=io.github.mimux.Gui.Quake.p7681",
-            "NoDisplay=true",
+        for (role, id, name, subcommand) in [
+            (WindowRole::Quake, "Quake", "Mimux Quake", "quake"),
+            (WindowRole::Ask, "Ask", "Mimux Ask", "ask"),
         ] {
-            assert!(
-                quake.contents.lines().any(|candidate| candidate == line),
-                "{line}\n{}",
-                quake.contents
+            let entry = role_entry(role, data);
+            assert_eq!(
+                entry.path(),
+                data.join(format!(
+                    "applications/io.github.mimux.Gui.{id}.p7681.desktop"
+                ))
             );
+            for line in [
+                format!("Name={name}"),
+                format!(
+                    "Exec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 {subcommand}"
+                ),
+                format!("StartupWMClass=io.github.mimux.Gui.{id}.p7681"),
+                "NoDisplay=true".to_owned(),
+            ] {
+                assert!(
+                    entry.contents.lines().any(|candidate| candidate == line),
+                    "{line}\n{}",
+                    entry.contents
+                );
+            }
         }
         assert!(!entry(data).contents.contains("NoDisplay"));
+        let quake = role_entry(WindowRole::Quake, data).contents;
+        assert!(
+            quake.ends_with(
+                "Actions=background;\n\n[Desktop Action background]\nName=Start hidden\nExec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 quake --background\n"
+            ),
+            "the extension starts the quake hidden through its action\n{quake}"
+        );
+        assert!(
+            !role_entry(WindowRole::Ask, data)
+                .contents
+                .contains("Actions=")
+        );
     }
 
     #[test]

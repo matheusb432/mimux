@@ -2,8 +2,6 @@
 //! it is still on its monitor, its spot after that monitor moves, and the drag and position-file
 //! arithmetic.
 
-use crate::panel_window::place::ScreenRectangle;
-
 const INSET_RIGHT_PX: i64 = 64;
 const INSET_BOTTOM_PX: i64 = 96;
 
@@ -13,17 +11,6 @@ pub struct ScreenRect {
     pub y: i32,
     pub width: u32,
     pub height: u32,
-}
-
-impl From<ScreenRect> for ScreenRectangle {
-    fn from(rect: ScreenRect) -> Self {
-        Self {
-            x: rect.x,
-            y: rect.y,
-            width_px: rect.width,
-            height_px: rect.height,
-        }
-    }
 }
 
 impl ScreenRect {

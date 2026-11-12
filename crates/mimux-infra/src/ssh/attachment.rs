@@ -1,28 +1,34 @@
 use std::{
     io::{Cursor, Read},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
 #[cfg(windows)]
 use std::{
     os::windows::io::AsRawHandle as _,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
 };
 
 use anyhow::Context as _;
-use mimux_application::ports::{TerminalIo, TerminalSession};
-use mimux_models::terminal::dimensions::TerminalDimensions;
+use mimux_application::ports::{TerminalIo, TerminalSession, TerminalVisibilityControl};
+use mimux_models::{RemoteHost, terminal::dimensions::TerminalDimensions};
 
-use super::CONNECT_TIMEOUT_SECONDS_ATTACH;
 #[cfg(target_os = "linux")]
 use super::SSH_FAILURE_EXIT_CODE;
+use super::{
+    CONNECT_TIMEOUT_SECONDS_ATTACH, Ssh,
+    client_visibility::{RemoteClientTty, RemoteClientVisibility},
+};
 use crate::pty::{ChildSpec, PtyProcess};
 
-const READY_MARKER: &[u8] = b"\x1emimux-ssh-ready\x1f";
+/// Opens the readiness marker the remote shell prints, which a space, what `tty` printed there,
+/// and [`READY_MARKER_END`] follow.
+const READY_MARKER_START: &[u8] = b"\x1emimux-ssh-ready";
+const READY_MARKER_END: u8 = 0x1f;
 const PREAMBLE_BYTES_MAX: usize = 64 * 1024;
 const READY_WAIT_MAX: Duration = Duration::from_secs(CONNECT_TIMEOUT_SECONDS_ATTACH + 2);
 #[cfg(target_os = "linux")]
@@ -30,34 +36,52 @@ const SSH_EXIT_WAIT_MAX: Duration = Duration::from_secs(1);
 #[cfg(target_os = "linux")]
 const SSH_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
+/// Starts `spec`'s `ssh` on a terminal and waits until the host's shell reports it ready, naming
+/// the terminal that the host's tmux client attaches on, which hides and shows it through `ssh`.
 pub(super) fn open(
     spec: &ChildSpec,
     home: &Path,
     dimensions: TerminalDimensions,
+    ssh: Ssh,
+    host: &RemoteHost,
 ) -> anyhow::Result<Box<dyn TerminalSession>> {
+    let started = std::time::Instant::now();
     let mut process = PtyProcess::spawn(spec, home, dimensions)?;
     let io = process
         .take_io()
         .context("SSH attachment has no terminal I/O")?;
     let (reader, input) = io.into_parts();
-    let reader = match wait_ready(&process, reader) {
-        Ok(reader) => reader,
+    let ready = match wait_ready(&process, reader) {
+        Ok(ready) => ready,
         Err(error) => {
             process.shutdown();
             return Err(error);
         }
     };
+    tracing::debug!(
+        %host,
+        ready_ms = started.elapsed().as_millis(),
+        "SSH attachment ready"
+    );
+    if ready.client.is_none() {
+        tracing::debug!(%host, "the host named no terminal for the attachment's tmux client");
+    }
     Ok(Box::new(RemoteTerminalSession {
-        io: Some(TerminalIo::new(reader, input)),
+        io: Some(TerminalIo::new(ready.output, input)),
+        visibility_control: Arc::new(RemoteClientVisibility::new(ssh, host.clone(), ready.client)),
         process,
     }))
 }
 
+/// An attachment whose host reported it ready: the output after the readiness marker, and the
+/// terminal its tmux client runs on when the host named one.
+struct Ready {
+    output: Box<dyn Read + Send>,
+    client: Option<RemoteClientTty>,
+}
+
 #[cfg(unix)]
-fn wait_ready(
-    process: &PtyProcess,
-    reader: Box<dyn Read + Send>,
-) -> anyhow::Result<Box<dyn Read + Send>> {
+fn wait_ready(process: &PtyProcess, reader: Box<dyn Read + Send>) -> anyhow::Result<Ready> {
     let deadline = std::time::Instant::now() + READY_WAIT_MAX;
     read_ready(reader, || {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -70,10 +94,7 @@ fn wait_ready(
 }
 
 #[cfg(windows)]
-fn wait_ready(
-    _: &PtyProcess,
-    reader: Box<dyn Read + Send>,
-) -> anyhow::Result<Box<dyn Read + Send>> {
+fn wait_ready(_: &PtyProcess, reader: Box<dyn Read + Send>) -> anyhow::Result<Ready> {
     let (sender, receiver) = mpsc::sync_channel(1);
     let cancelled = Arc::new(AtomicBool::new(false));
     let reader_cancelled = Arc::clone(&cancelled);
@@ -121,7 +142,7 @@ unsafe extern "system" {
 fn read_ready(
     mut reader: Box<dyn Read + Send>,
     mut wait: impl FnMut() -> anyhow::Result<()>,
-) -> anyhow::Result<Box<dyn Read + Send>> {
+) -> anyhow::Result<Ready> {
     let mut preamble = Vec::new();
     let mut buffer = [0; 4096];
     loop {
@@ -130,12 +151,12 @@ fn read_ready(
         let available = buffer.len().min(remaining);
         let read = reader.read(&mut buffer[..available])?;
         preamble.extend_from_slice(&buffer[..read]);
-        if let Some(start) = preamble
-            .windows(READY_MARKER.len())
-            .position(|bytes| bytes == READY_MARKER)
-        {
-            let output = preamble.split_off(start + READY_MARKER.len());
-            return Ok(Box::new(Cursor::new(output).chain(reader)));
+        if let Some((client, output_start)) = ready_marker(&preamble)? {
+            let output = preamble.split_off(output_start);
+            return Ok(Ready {
+                output: Box::new(Cursor::new(output).chain(reader)),
+                client,
+            });
         }
         anyhow::ensure!(
             read != 0 && preamble.len() < PREAMBLE_BYTES_MAX,
@@ -145,10 +166,36 @@ fn read_ready(
     }
 }
 
+/// Finds a whole readiness marker in `preamble`: the terminal it names, if any, and where the
+/// terminal's output starts after it; `None` until the marker has arrived.
+fn ready_marker(preamble: &[u8]) -> anyhow::Result<Option<(Option<RemoteClientTty>, usize)>> {
+    let Some(named_from) = preamble
+        .windows(READY_MARKER_START.len())
+        .position(|bytes| bytes == READY_MARKER_START)
+        .map(|position| position + READY_MARKER_START.len())
+    else {
+        return Ok(None);
+    };
+    let named = &preamble[named_from..];
+    let Some(named_length) = named.iter().position(|byte| *byte == READY_MARKER_END) else {
+        // A space and the device path, which the end of the marker follows.
+        anyhow::ensure!(
+            named.len() <= RemoteClientTty::BYTES_MAX + 1,
+            "SSH attachment sent an unterminated readiness marker"
+        );
+        return Ok(None);
+    };
+    Ok(Some((
+        RemoteClientTty::parse(&named[..named_length]),
+        named_from + named_length + 1,
+    )))
+}
+
 /// An attachment whose working directory and other clients live on another host.
 struct RemoteTerminalSession {
     process: PtyProcess,
     io: Option<TerminalIo>,
+    visibility_control: Arc<dyn TerminalVisibilityControl>,
 }
 
 impl TerminalSession for RemoteTerminalSession {
@@ -159,6 +206,10 @@ impl TerminalSession for RemoteTerminalSession {
             Box::new(AttachmentOutput { reader, ssh }),
             input,
         ))
+    }
+
+    fn visibility_control(&self) -> Arc<dyn TerminalVisibilityControl> {
+        Arc::clone(&self.visibility_control)
     }
 
     fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
@@ -228,4 +279,36 @@ fn lost_connection(pid: libc::id_t) -> bool {
 #[cfg(not(target_os = "linux"))]
 fn lost_connection(_pid: u32) -> bool {
     false
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test assertions")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_readiness_marker_names_the_clients_terminal_once_it_has_arrived_whole() {
+        assert!(ready_marker(b"banner").unwrap().is_none());
+        assert!(
+            ready_marker(b"banner\x1emimux-ssh-ready /dev/pt")
+                .unwrap()
+                .is_none(),
+            "the marker's end has not arrived"
+        );
+        let preamble = b"banner\x1emimux-ssh-ready /dev/pts/7\x1fattached";
+        let (client, output_start) = ready_marker(preamble).unwrap().unwrap();
+        assert_eq!(client, RemoteClientTty::parse(b"/dev/pts/7"));
+        assert!(client.is_some());
+        assert_eq!(&preamble[output_start..], b"attached");
+
+        let (client, output_start) = ready_marker(b"\x1emimux-ssh-ready\x1f").unwrap().unwrap();
+        assert_eq!((client, output_start), (None, 17));
+    }
+
+    #[test]
+    fn an_unterminated_readiness_marker_fails_the_attachment() {
+        let mut preamble = b"\x1emimux-ssh-ready /dev/".to_vec();
+        preamble.extend([b'p'; RemoteClientTty::BYTES_MAX]);
+        assert!(ready_marker(&preamble).is_err());
+    }
 }

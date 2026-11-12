@@ -162,7 +162,7 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
     release_owned_console();
     let working_directory = std::env::current_dir()?;
     let debug_build = cfg!(debug_assertions);
-    let log_directory = crate::paths::resolve_log_directory(
+    let state_directory = crate::paths::resolve_state_directory(
         arguments.hermetic,
         xdg_home_for_platform(
             std::env::var("XDG_STATE_HOME").ok(),
@@ -172,6 +172,7 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
         &working_directory,
         platform_state_root(),
     );
+    let log_directory = state_directory.logs();
     let observability = crate::observability::initialize(&log_directory)?;
     tracing::info!(
         event = "starting",
@@ -188,7 +189,7 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
         std::process::exit(2);
     }
 
-    let result = serve(arguments, &working_directory, debug_build).await;
+    let result = serve(arguments, &working_directory, debug_build, &state_directory).await;
     match &result {
         Ok(()) => tracing::info!(event = "stopped", "mimux-server lifecycle"),
         Err(error) => {
@@ -207,6 +208,7 @@ async fn serve(
     arguments: ServeArgs,
     working_directory: &std::path::Path,
     debug_build: bool,
+    state_directory: &crate::paths::StateDirectory,
 ) -> anyhow::Result<()> {
     let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
     let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
@@ -222,16 +224,7 @@ async fn serve(
                 database_path.display()
             )
         })?;
-    let configured_lifecycle = {
-        let mut connection = pool
-            .acquire()
-            .await
-            .context("acquiring database connection for startup settings")?;
-        get_system_settings::execute(get_system_settings::GetSystemSettings, &mut connection)
-            .await
-            .context("reading startup system settings")?
-            .terminal_shell_lifecycle()
-    };
+    let configured_lifecycle = saved_startup_lifecycle(&pool).await?;
     let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
     let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
     let multiplexer = terminal_adapter_lifecycle.and_then(TerminalShellLifecycle::multiplexer);
@@ -281,7 +274,8 @@ async fn serve(
         .with_apps(
             crate::apps::configured_apps(arguments.hermetic),
             crate::apps::compose_starter(arguments.hermetic, home),
-        );
+        )
+        .with_resource_monitors(state_directory.resource_monitors());
     let address = SocketAddr::new(arguments.interface, port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
@@ -312,6 +306,21 @@ async fn serve(
     result
 }
 
+async fn saved_startup_lifecycle(
+    pool: &sqlx::SqlitePool,
+) -> anyhow::Result<TerminalShellLifecycle> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .context("acquiring database connection for startup settings")?;
+    Ok(
+        get_system_settings::execute(get_system_settings::GetSystemSettings, &mut connection)
+            .await
+            .context("reading startup system settings")?
+            .terminal_shell_lifecycle(),
+    )
+}
+
 /// Opens the agent thread store as `host`, restores this host's threads into the agent monitor,
 /// replays the reports spooled while the server was down, and registers the sessions that ran
 /// meanwhile without reporting, as the records in `homes` show them.
@@ -335,13 +344,7 @@ async fn compose_agents(
     let spool = database_path
         .with_file_name(mimux_wire::agents::report_spool::AGENT_REPORT_SPOOL_FILE_NAME);
     let tmux = state.terminal_activity_client.clone();
-    let state = state.with_agents(
-        tmux,
-        mimux_infra::pwf::PwfTasks::default(),
-        store,
-        spool,
-        homes,
-    );
+    let state = state.with_agents(tmux, store, spool, homes);
     state.agents.replay_spool().await;
     state.agents.recover_sessions().await;
     Ok(state)
@@ -420,6 +423,7 @@ async fn serve_application(
     application: axum::Router,
     grpc_health: crate::grpc::GrpcHealth,
 ) -> anyhow::Result<()> {
+    state.resource_monitors.resume().await;
     let activity_cancellation = tokio_util::sync::CancellationToken::new();
     let remote_activity = crate::terminal_activity::RemoteActivitySources {
         hosts: state.remote_hosts.clone(),
@@ -487,6 +491,8 @@ async fn serve_application(
         Duration::from_secs(2),
     )
     .await;
+    // Stops sampling before slower shutdown work, so no recording samples or ends meanwhile.
+    state.resource_monitors.shutdown().await;
     spool_cancellation.cancel();
     let replayed = join_workers([("joining the agent report spool replay", spool_replay)]).await;
     activity_cancellation.cancel();

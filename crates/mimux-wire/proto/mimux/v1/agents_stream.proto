@@ -97,7 +97,7 @@ message AgentThreads {
   // Threads that still run or await review, most recently active first, at most 100. Both lists
   // stop short where they would outgrow half a stream frame, this one first.
   repeated AgentThreadListing unclosed = 1;
-  // The newest closed threads, newest first, at most 25; `ListClosedAgentThreads` pages the rest.
+  // The newest closed threads, newest first, at most 50; `ListClosedAgentThreads` pages the rest.
   repeated AgentThreadListing closed = 2;
   // This machine, then each configured host, then any other owner of a listed thread.
   repeated AgentThreadHost hosts = 3;
@@ -105,8 +105,8 @@ message AgentThreads {
 
 message AgentThreadHost {
   string host = 1;
-  // Whether it holds closed threads older than the newest 25, which `ListClosedAgentThreads`
-  // pages.
+  // Whether it holds closed threads older than the newest `AgentThreads.closed` lists, which
+  // `ListClosedAgentThreads` pages.
   bool closed_unlisted = 2;
   // How this machine replicates the host's threads, absent for this machine.
   oneof sync {
@@ -156,6 +156,15 @@ message AgentsSummary {
   repeated AgentSummary agents = 1;
   // Hosts whose agents are unknown.
   repeated UnreachableHostAgents unreachable_hosts = 2;
+  // Active thread zones, including ended threads awaiting review and excluding closed ones.
+  // The agents above still mark their sessions. Earlier servers omit these counts.
+  AgentThreadCounts counts = 3;
+}
+
+message AgentThreadCounts {
+  uint32 needs_owner = 1;
+  uint32 to_review = 2;
+  uint32 working = 3;
 }
 
 message AgentSummary {
@@ -205,6 +214,9 @@ message Agent {
   bool answering = 15;
   // Subagents and background agents still running, even while the agent is done.
   uint32 live_subagents = 16;
+  // The types of the live subagents whose hooks named one, in the order they started; earlier
+  // versions send none, so clients show `live_subagents` alone.
+  repeated string live_subagent_types = 22;
   optional AgentPromptCache prompt_cache = 17;
   // Input tokens in the context window.
   optional uint64 context_tokens = 18;

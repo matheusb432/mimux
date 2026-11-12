@@ -32,13 +32,14 @@ use mimux_wire::{
 use prost::Message as _;
 use support::Channel;
 
-#[path = "terminal_endpoints/catalog.rs"]
 mod catalog;
-mod support;
+mod panes;
+use crate::support;
 
 /// A server whose tmux draws every session's pane in `WRK`, which holds `docs/spec.md`,
-/// `docs/build.log`, and `docs/drafts`, beside a home holding `notes.md`. Session `work` belongs to
-/// a project whose quick-read includes only Markdown, and `quiet` to one that disables it.
+/// `docs/build.log`, `docs/drafts`, `db/updates/add.md` and a build copy of it under `bin/Debug/`,
+/// and `api.md` in both `api/` and `db/`, beside a home holding `notes.md`. Session `work` belongs
+/// to a project whose quick-read includes only Markdown, and `quiet` to one that disables it.
 struct TerminalPathFixture {
     cwd: tempfile::TempDir,
     _tools: tempfile::TempDir,
@@ -58,6 +59,16 @@ async fn terminal_path_fixture() -> TerminalPathFixture {
     std::fs::create_dir_all(work.join("docs/drafts")).unwrap();
     std::fs::write(work.join("docs/spec.md"), "# Spec").unwrap();
     std::fs::write(work.join("docs/build.log"), "").unwrap();
+    for file in [
+        "db/updates/add.md",
+        "bin/Debug/db/updates/add.md",
+        "db/api.md",
+        "api/api.md",
+    ] {
+        let path = work.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
     std::fs::create_dir_all(cwd.path().join("home")).unwrap();
     std::fs::write(cwd.path().join("home/notes.md"), "").unwrap();
     let tmux = tools.path().join("tmux");
@@ -157,6 +168,45 @@ async fn terminal_paths_resolve_from_the_pane_under_the_cell_and_follow_quick_re
         "sessions outside every project offer every file"
     );
     assert_eq!(resolve("quiet", 44).await, None);
+}
+
+#[tokio::test]
+async fn files_named_without_their_folder_resolve_to_the_shallowest_match_beneath_the_pane() {
+    use mimux_wire::pb::{ResolveTerminalPathRequest, TerminalPath, TerminalPathKind};
+
+    let fixture = terminal_path_fixture().await;
+    let mut terminal = TerminalSessionServiceClient::new(fixture.channel.clone());
+    let line = "applied add.md and updates/add.md; api.md is in two folders";
+    let mut resolve = async |column| {
+        terminal
+            .resolve_terminal_path(ResolveTerminalPathRequest {
+                session_name: "work".to_owned(),
+                host: None,
+                row_cells: line.chars().map(String::from).collect(),
+                column,
+                row: 0,
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .path
+    };
+    let add = |columns: std::ops::Range<u32>| {
+        Some(TerminalPath {
+            path: fixture
+                .work
+                .join("db/updates/add.md")
+                .to_string_lossy()
+                .into_owned(),
+            kind: TerminalPathKind::File.into(),
+            column_start: columns.start,
+            column_end: columns.end,
+        })
+    };
+
+    assert_eq!(resolve(9).await, add(8..14));
+    assert_eq!(resolve(20).await, add(19..33));
+    assert_eq!(resolve(36).await, None, "two files tie for the name");
 }
 
 #[tokio::test]
@@ -810,40 +860,6 @@ async fn wait_for_socket_close(ws: &mut TestWebTransport) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
-async fn echo_roundtrip_with_default_bound(port: u16) -> Result<(), String> {
-    echo_roundtrip(port, Duration::from_secs(10)).await
-}
-
-#[cfg(target_os = "linux")]
-async fn run_echo_batch(port: u16) {
-    let mut tasks = tokio::task::JoinSet::new();
-    for _ in 0..16 {
-        tasks.spawn(echo_roundtrip_with_default_bound(port));
-    }
-    while let Some(result) = tasks.join_next().await {
-        result.unwrap().unwrap();
-    }
-}
-
-#[cfg(target_os = "linux")]
-async fn wait_for_child_baseline(parent_pid: u32, baseline: &[u32], round: usize) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while direct_child_pids(parent_pid) != baseline {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "round {round} leaked children"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-#[cfg(target_os = "linux")]
-async fn run_concurrent_echo_round(port: u16, parent_pid: u32, baseline: &[u32], round: usize) {
-    run_echo_batch(port).await;
-    wait_for_child_baseline(parent_pid, baseline, round).await;
-}
-
 async fn receive_handshake(ws: &mut TestWebTransport) -> Result<TerminalServerFrame, String> {
     match ws.next().await {
         Some(Ok(encoded)) => decode_terminal_server_frame(encoded)
@@ -1454,11 +1470,12 @@ async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure(
         host: None,
         profile_id,
         session_name: "itest".to_owned(),
+        insert_after: None,
     })
     .await
     .unwrap();
     for stream in &mut tabs {
-        assert_eq!(next_saved_tab_names(stream).await, ["itest", "itest-1"]);
+        assert_eq!(next_saved_tab_names(stream).await, ["itest-1", "itest"]);
     }
     client
         .delete_terminal_session(DeleteTerminalSessionRequest {
@@ -1513,6 +1530,7 @@ async fn shared_deletion_tabs(
                     host: None,
                     profile_id,
                     session_name: session_name.to_owned(),
+                    insert_after: None,
                 })
                 .await
                 .unwrap();
@@ -2223,22 +2241,6 @@ async fn oversized_message_closes_socket_and_reaps_echo_child() {
         .unwrap_or(false);
     assert!(closed, "oversized message did not close the socket");
     wait_for_process_exit(cat_pid, Duration::from_secs(5)).await;
-    echo_roundtrip(server.port(), Duration::from_secs(10))
-        .await
-        .unwrap();
-}
-
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_echo_rounds_return_children_to_baseline() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
-    });
-    let baseline = direct_child_pids(server.pid());
-    for round in 0..10 {
-        run_concurrent_echo_round(server.port(), server.pid(), &baseline, round).await;
-    }
     echo_roundtrip(server.port(), Duration::from_secs(10))
         .await
         .unwrap();

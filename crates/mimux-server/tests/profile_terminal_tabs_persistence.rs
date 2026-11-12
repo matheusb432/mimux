@@ -3,13 +3,14 @@
 use mimux_application::{
     profile_terminal_tabs::{
         close_profile_terminal_tabs, get_profile_terminal_tabs, open_profile_terminal_tab,
+        reorder_project_terminal_tabs,
     },
     profiles::{add_profile_projects, update_profile},
     projects::{pause_project, update_project},
 };
 use mimux_models::{
     HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProjectId, ProjectMuxSessionName,
-    ProjectUpdateWarning, SessionName,
+    ProjectUpdateWarning, RemoteHost, SessionName,
 };
 
 struct TestDatabase {
@@ -99,17 +100,62 @@ async fn open(
     profile_id: ProfileId,
     session_name: &str,
 ) -> mimux_models::ProfileTerminalTabs {
+    open_after(database, profile_id, session(session_name), None).await
+}
+
+async fn open_after(
+    database: &TestDatabase,
+    profile_id: ProfileId,
+    session: HostSession,
+    insert_after: Option<HostSession>,
+) -> mimux_models::ProfileTerminalTabs {
     let mut connection = database.connection().await;
     open_profile_terminal_tab::execute(
         open_profile_terminal_tab::OpenProfileTerminalTab {
             profile_id,
-            session: session(session_name),
+            session,
+            insert_after,
         },
         &mut connection,
-        &[],
+        &[RemoteHost::try_new("notebook".to_owned()).unwrap()],
     )
     .await
     .unwrap()
+}
+
+async fn reorder(
+    database: &TestDatabase,
+    project_id: &str,
+    sessions_observed: &[&str],
+    sessions: &[&str],
+) -> Result<(), reorder_project_terminal_tabs::ReorderProjectTerminalTabsError> {
+    let local = |names: &[&str]| names.iter().map(|name| session(name)).collect();
+    let mut connection = database.connection().await;
+    reorder_project_terminal_tabs::execute(
+        reorder_project_terminal_tabs::ReorderProjectTerminalTabs {
+            project_id: ProjectId::try_new(project_id.to_owned()).unwrap(),
+            reorder: reorder_project_terminal_tabs::ProjectTerminalTabsReorder::try_new(
+                local(sessions_observed),
+                local(sessions),
+            )
+            .unwrap(),
+        },
+        &mut connection,
+    )
+    .await
+}
+
+async fn tab_sessions(database: &TestDatabase, profile_id: ProfileId) -> Vec<String> {
+    let mut connection = database.connection().await;
+    get_profile_terminal_tabs::execute(
+        get_profile_terminal_tabs::GetProfileTerminalTabs { profile_id },
+        &mut connection,
+    )
+    .await
+    .unwrap()
+    .sessions()
+    .map(ToString::to_string)
+    .collect()
 }
 
 /// Fills the profile's tab capacity with one project's canonical and indexed sessions.
@@ -296,6 +342,7 @@ async fn opening_a_shared_project_respects_capacity_in_every_profile() {
         open_profile_terminal_tab::OpenProfileTerminalTab {
             profile_id: work,
             session: session("mimux"),
+            insert_after: None,
         },
         &mut connection,
         &[],
@@ -431,6 +478,7 @@ async fn tab_capacity_rejects_only_the_session_beyond_capacity() {
         open_profile_terminal_tab::OpenProfileTerminalTab {
             profile_id,
             session: session(&format!("full-{PROFILE_TERMINAL_TABS_MAX}")),
+            insert_after: None,
         },
         &mut connection,
         &[],
@@ -446,7 +494,7 @@ async fn tab_capacity_rejects_only_the_session_beyond_capacity() {
 }
 
 #[tokio::test]
-async fn tabs_follow_project_order_then_session_index_and_canonical_names_win_collisions() {
+async fn tabs_follow_project_order_then_open_order_and_canonical_names_win_collisions() {
     let database = database().await;
     let profile_id = seed_profile(&database, "work", 0).await;
     seed_project(&database, profile_id, "WRK", "work", 0).await;
@@ -454,6 +502,12 @@ async fn tabs_follow_project_order_then_session_index_and_canonical_names_win_co
     for session in ["work-1-2", "work-10", "work-1", "work", "work-2"] {
         open(&database, profile_id, session).await;
     }
+    let notebook = HostSession::remote(
+        RemoteHost::try_new("notebook".to_owned()).unwrap(),
+        session_name("work-3"),
+    );
+    open_after(&database, profile_id, notebook, None).await;
+    open(&database, profile_id, "work-4").await;
 
     let mut connection = database.connection().await;
     let tabs = get_profile_terminal_tabs::execute(
@@ -466,14 +520,160 @@ async fn tabs_follow_project_order_then_session_index_and_canonical_names_win_co
     assert_eq!(
         tabs.tabs()
             .iter()
-            .map(|tab| (tab.project_id().as_ref(), tab.session().name().as_ref()))
+            .map(|tab| (tab.project_id().as_ref(), tab.session().to_string()))
             .collect::<Vec<_>>(),
         [
-            ("WRK", "work"),
-            ("WRK", "work-2"),
-            ("WRK", "work-10"),
-            ("ONE", "work-1"),
-            ("ONE", "work-1-2"),
+            ("WRK", "work-10".to_owned()),
+            ("WRK", "work".to_owned()),
+            ("WRK", "work-2".to_owned()),
+            ("WRK", tab_label("notebook", "work-3")),
+            ("WRK", "work-4".to_owned()),
+            ("ONE", "work-1-2".to_owned()),
+            ("ONE", "work-1".to_owned()),
         ]
     );
+}
+
+fn tab_label(host: &str, session: &str) -> String {
+    HostSession::remote(
+        RemoteHost::try_new(host.to_owned()).unwrap(),
+        session_name(session),
+    )
+    .to_string()
+}
+
+#[tokio::test]
+async fn opening_after_an_anchor_inserts_beside_it_and_otherwise_appends() {
+    let database = database().await;
+    let profile_id = seed_profile(&database, "work", 0).await;
+    seed_project(&database, profile_id, "ALP", "alpha", 0).await;
+    seed_project(&database, profile_id, "BET", "beta", 1).await;
+    for name in ["alpha", "alpha-1", "alpha-2", "beta"] {
+        open(&database, profile_id, name).await;
+    }
+
+    open_after(
+        &database,
+        profile_id,
+        session("alpha-3"),
+        Some(session("alpha")),
+    )
+    .await;
+    assert_eq!(
+        tab_sessions(&database, profile_id).await,
+        ["alpha", "alpha-3", "alpha-1", "alpha-2", "beta"]
+    );
+
+    open_after(
+        &database,
+        profile_id,
+        session("alpha-4"),
+        Some(session("alpha-2")),
+    )
+    .await;
+    open_after(
+        &database,
+        profile_id,
+        session("alpha-5"),
+        Some(session("beta")),
+    )
+    .await;
+    open_after(
+        &database,
+        profile_id,
+        session("alpha-6"),
+        Some(session("alpha-9")),
+    )
+    .await;
+    open_after(
+        &database,
+        profile_id,
+        session("alpha-1"),
+        Some(session("alpha-6")),
+    )
+    .await;
+    assert_eq!(
+        tab_sessions(&database, profile_id).await,
+        [
+            "alpha", "alpha-3", "alpha-1", "alpha-2", "alpha-4", "alpha-5", "alpha-6", "beta"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reordering_a_projects_tabs_reorders_them_in_every_profile_unless_they_changed() {
+    let database = database().await;
+    let work = seed_profile(&database, "work", 0).await;
+    let personal = seed_profile(&database, "personal", 1).await;
+    seed_project(&database, work, "ALP", "alpha", 0).await;
+    seed_project(&database, work, "BET", "beta", 1).await;
+    sqlx::query(
+        "INSERT INTO profile_project (profile_id, project_id, position) VALUES (?1, 'ALP', 0)",
+    )
+    .bind(personal.as_ref())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    for name in ["alpha", "alpha-1", "alpha-2", "beta"] {
+        open(&database, work, name).await;
+    }
+
+    reorder(
+        &database,
+        "ALP",
+        &["alpha", "alpha-1", "alpha-2"],
+        &["alpha-2", "alpha", "alpha-1"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        tab_sessions(&database, work).await,
+        ["alpha-2", "alpha", "alpha-1", "beta"]
+    );
+    assert_eq!(
+        tab_sessions(&database, personal).await,
+        ["alpha-2", "alpha", "alpha-1"]
+    );
+
+    reorder(
+        &database,
+        "ALP",
+        &["alpha", "alpha-1", "alpha-2"],
+        &["alpha-2", "alpha", "alpha-1"],
+    )
+    .await
+    .unwrap();
+    let stale = reorder(
+        &database,
+        "ALP",
+        &["alpha", "alpha-1", "alpha-2"],
+        &["alpha-1", "alpha", "alpha-2"],
+    )
+    .await;
+    assert!(matches!(
+        stale,
+        Err(reorder_project_terminal_tabs::ReorderProjectTerminalTabsError::Conflict)
+    ));
+    open(&database, work, "alpha-3").await;
+    let missing_tab = reorder(
+        &database,
+        "ALP",
+        &["alpha-2", "alpha", "alpha-1"],
+        &["alpha", "alpha-1", "alpha-2"],
+    )
+    .await;
+    assert!(matches!(
+        missing_tab,
+        Err(reorder_project_terminal_tabs::ReorderProjectTerminalTabsError::Conflict)
+    ));
+    assert_eq!(
+        tab_sessions(&database, personal).await,
+        ["alpha-2", "alpha", "alpha-1", "alpha-3"]
+    );
+    let unknown = reorder(&database, "GHO", &[], &[]).await;
+    assert!(matches!(
+        unknown,
+        Err(reorder_project_terminal_tabs::ReorderProjectTerminalTabsError::ProjectNotFound(id))
+            if id.as_ref() == "GHO"
+    ));
 }

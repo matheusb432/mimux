@@ -4,6 +4,21 @@ use leptos_i18n::td_string;
 use mimux_i18n::Locale;
 use mimux_models::agents::{AgentActivity, AgentElapsed, AgentPending, AgentStep, AgentTurnEnding};
 
+pub(super) fn thread_end_text(
+    locale: Locale,
+    reason: mimux_models::agents::AgentThreadEndReason,
+) -> &'static str {
+    use mimux_models::agents::AgentThreadEndReason;
+    match reason {
+        AgentThreadEndReason::SessionEnd => td_string!(locale, agents.thread_end_session),
+        AgentThreadEndReason::Clear => td_string!(locale, agents.thread_end_clear),
+        AgentThreadEndReason::PaneClosed => td_string!(locale, agents.thread_end_pane),
+        AgentThreadEndReason::ShellReturned => td_string!(locale, agents.thread_end_shell),
+        AgentThreadEndReason::ProcessGone => td_string!(locale, agents.thread_end_process),
+        AgentThreadEndReason::Replaced => td_string!(locale, agents.thread_end_replaced),
+    }
+}
+
 /// Such as `4m` or `1h 05m`.
 pub(crate) fn elapsed_text(locale: Locale, elapsed: AgentElapsed) -> String {
     match elapsed {

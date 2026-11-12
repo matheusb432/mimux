@@ -101,6 +101,7 @@ mod tests {
             running_tool: None,
             answering: false,
             live_subagents: 0,
+            live_subagent_types: Vec::new(),
             prompt_cache: None,
             context_tokens: None,
             title: None,

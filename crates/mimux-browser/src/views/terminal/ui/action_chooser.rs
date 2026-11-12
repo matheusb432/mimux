@@ -118,17 +118,21 @@ pub(crate) fn TerminalActionChoices(
     let own_search = query.is_none();
     let query = query.unwrap_or_else(|| RwSignal::new(String::new()));
     let matching = Memo::new(move |_| {
+        let query = query.with(|query| ChooserQuery::new(query));
+        let locale = i18n.get_locale();
         actions
             .get()
             .into_iter()
-            .filter(|action| action_matches_query(action, i18n.get_locale(), &query.get()))
+            .filter(|action| query.matches_action(action, locale))
             .collect::<Vec<_>>()
     });
     let actions_by_availability = Memo::new(move |_| {
-        matching
-            .get()
-            .into_iter()
-            .partition::<Vec<_>, _>(|action| !unavailable_targets.get().contains(&action.id()))
+        unavailable_targets.with(|unavailable| {
+            matching
+                .get()
+                .into_iter()
+                .partition::<Vec<_>, _>(|action| !unavailable.contains(&action.id()))
+        })
     });
     let available =
         Signal::derive(move || actions_by_availability.with(|(available, _)| available.clone()));
@@ -176,16 +180,18 @@ pub(crate) fn TerminalActionChoices(
                             children=render_action
                         />
                     </Card>
-                    <Show when=move || matching.get().is_empty()>
+                    <Show when=move || matching.with(Vec::is_empty)>
                         <p class="terminal-action-empty">
                             {t_string!(i18n, terminal_editor.no_matches)}
                         </p>
                     </Show>
-                    <Show when=move || !added.get().is_empty()>
+                    <Show when=move || {
+                        actions_by_availability.with(|(_, added)| !added.is_empty())
+                    }>
                         <details class="terminal-actions-added">
                             <summary>
                                 {t_string!(i18n, terminal_editor.already_added)} " ("
-                                {move || added.get().len()}")"
+                                {move || actions_by_availability.with(|(_, added)| added.len())}")"
                             </summary>
                             <Card>
                                 <For
@@ -213,7 +219,9 @@ fn SharedActionOption(
     let i18n = use_i18n();
     let action_id = action.id();
     let target = StoredValue::new(action_id);
-    let disabled = Signal::derive(move || unavailable_targets.get().contains(&target.get_value()));
+    let disabled = Signal::derive(move || {
+        unavailable_targets.with(|unavailable| unavailable.contains(&target.get_value()))
+    });
     let selected =
         Signal::derive(move || selected_target.get().as_ref() == Some(&target.get_value()));
     let presentation = terminal_action_presentation(i18n.get_locale(), &action);
@@ -272,21 +280,30 @@ pub(crate) fn TerminalActionSearch(query: RwSignal<String>) -> impl IntoView {
     }
 }
 
-pub(crate) fn action_matches_query(
-    action: &TerminalAction,
-    locale: mimux_i18n::Locale,
-    query: &str,
-) -> bool {
-    let presentation = terminal_action_presentation(locale, action);
-    chooser_entry_matches_query(&presentation.label, &presentation.detail, query)
-}
+pub(in crate::views::terminal) struct ChooserQuery(String);
 
-/// Matches the trimmed query case-insensitively against a chooser entry's label or detail.
-pub(crate) fn chooser_entry_matches_query(label: &str, detail: &str, query: &str) -> bool {
-    let query = query.trim().to_lowercase();
-    query.is_empty()
-        || label.to_lowercase().contains(&query)
-        || detail.to_lowercase().contains(&query)
+impl ChooserQuery {
+    pub(in crate::views::terminal) fn new(query: &str) -> Self {
+        Self(query.trim().to_lowercase())
+    }
+
+    pub(in crate::views::terminal) fn matches_action(
+        &self,
+        action: &TerminalAction,
+        locale: mimux_i18n::Locale,
+    ) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let presentation = terminal_action_presentation(locale, action);
+        self.matches_entry(&presentation.label, &presentation.detail)
+    }
+
+    pub(in crate::views::terminal) fn matches_entry(&self, label: &str, detail: &str) -> bool {
+        self.0.is_empty()
+            || label.to_lowercase().contains(&self.0)
+            || detail.to_lowercase().contains(&self.0)
+    }
 }
 
 #[component]
@@ -328,13 +345,13 @@ pub(crate) fn terminal_actions_error_detail(
 
 #[cfg(test)]
 mod tests {
-    use super::chooser_entry_matches_query;
+    use super::ChooserQuery;
 
     #[test]
     fn chooser_query_matches_label_or_detail_ignoring_case_and_padding() {
-        assert!(chooser_entry_matches_query("Paste", "Clipboard", "  "));
-        assert!(chooser_entry_matches_query("Paste", "Clipboard", " PAS "));
-        assert!(chooser_entry_matches_query("Paste", "Clipboard", "board"));
-        assert!(!chooser_entry_matches_query("Paste", "Clipboard", "copy"));
+        assert!(ChooserQuery::new("  ").matches_entry("Paste", "Clipboard"));
+        assert!(ChooserQuery::new(" PAS ").matches_entry("Paste", "Clipboard"));
+        assert!(ChooserQuery::new("board").matches_entry("Paste", "Clipboard"));
+        assert!(!ChooserQuery::new("copy").matches_entry("Paste", "Clipboard"));
     }
 }

@@ -12,13 +12,23 @@ pub enum HostForwardMethod {
     ResolveTerminalPath,
     ReadFile,
     ListDirectory,
+    ResumeAgentThread,
+    ListTerminalPanes,
+    CaptureTerminalSession,
+    SendTerminalInput,
+    RunTerminalCommand,
 }
 
 impl HostForwardMethod {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 8] = [
         Self::ResolveTerminalPath,
         Self::ReadFile,
         Self::ListDirectory,
+        Self::ResumeAgentThread,
+        Self::ListTerminalPanes,
+        Self::CaptureTerminalSession,
+        Self::SendTerminalInput,
+        Self::RunTerminalCommand,
     ];
 
     #[must_use]
@@ -27,6 +37,11 @@ impl HostForwardMethod {
             Self::ResolveTerminalPath => "resolve-terminal-path",
             Self::ReadFile => "read-file",
             Self::ListDirectory => "list-directory",
+            Self::ResumeAgentThread => "resume-agent-thread",
+            Self::ListTerminalPanes => "list-terminal-panes",
+            Self::CaptureTerminalSession => "capture-terminal-session",
+            Self::SendTerminalInput => "send-terminal-input",
+            Self::RunTerminalCommand => "run-terminal-command",
         }
     }
 }
@@ -43,7 +58,10 @@ impl std::str::FromStr for HostForwardMethod {
 }
 
 #[derive(Debug, Error)]
-#[error("expected resolve-terminal-path, read-file, or list-directory")]
+#[error(
+    "expected resolve-terminal-path, read-file, list-directory, resume-agent-thread, \
+     list-terminal-panes, capture-terminal-session, send-terminal-input, or run-terminal-command"
+)]
 pub struct HostForwardMethodError;
 
 /// Encodes what a forwarded request's server answered: its encoded response, or its status with

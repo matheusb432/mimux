@@ -28,7 +28,7 @@ use mimux_wire::pb::{
 use prost::Message as _;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-mod support;
+use crate::support;
 
 const MEDIA_SIZE: usize = 4096;
 

@@ -1,7 +1,7 @@
 //! What a window's task follows on the server, over one streaming connection: the selected
 //! profile's saved tabs when it follows them, the activity of the sessions it shows on every host,
-//! the tab title setting, remote host listings, every agent when it marks tabs or shows them, and
-//! Claude usage and the configured apps' items when it shows those.
+//! the tab title setting, remote host listings, every agent when it marks tabs or shows them, the
+//! agent thread history, Claude usage, and the configured apps' items when it shows those.
 //!
 //! A profile change reopens only the saved-tab stream. Any failure ends the connection; the
 //! desktop learns it is disconnected, the server's [`ServerLink`] reports the loss and when the
@@ -23,7 +23,7 @@ use mimux_client::{
 };
 use mimux_models::{
     ProfileTerminalTabs, RemoteHostSessions,
-    agents::AgentsSnapshot,
+    agents::{AgentThreadHistory, AgentsSnapshot},
     apps::{AppId, AppName, items::AppFeed},
     claude_usage::ClaudeUsageSnapshot,
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
@@ -40,6 +40,9 @@ use crate::{server_access::ServerAccess, server_link::ServerLink};
 
 const RECONNECT_DELAY_MIN: Duration = Duration::from_millis(500);
 const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(5);
+/// A connection that held this long before failing starts the backoff over; one that failed
+/// sooner, such as on a stream the server keeps sending something undecodable, keeps backing off.
+const CONNECTION_STABLE_DURATION_MIN: Duration = Duration::from_secs(10);
 /// Bounds one subscription frame; a server that stops reading for this long counts as lost.
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 /// The desktop's message while it is disconnected; the server link carries the cause.
@@ -49,6 +52,8 @@ pub(crate) enum ServerUpdate {
     Desktop(DesktopEvent),
     Activity(TerminalActivitySnapshot),
     Agents(AgentsSnapshot),
+    /// The agent thread history, whole, each time the server sends it.
+    AgentThreads(AgentThreadHistory),
     Usage(ClaudeUsageSnapshot),
     /// Each configured app's items, in configuration order, as far as they arrived.
     AppItems(Vec<Arc<AppFeed>>),
@@ -61,12 +66,21 @@ pub(crate) enum ServerUpdate {
 pub(crate) struct Interests {
     pub subscription: Option<watch::Receiver<DesktopSubscription>>,
     pub activity: watch::Receiver<TerminalActivitySubscriptions>,
-    /// Whether the window follows agents, as session tabs' marks and the Agents panel do.
-    pub agents: bool,
+    pub agents: AgentsInterest,
     /// Whether the window shows Claude usage, as the session window's Agents panel does.
     pub usage: bool,
     /// Whether the window shows the apps' items, as the session window's Agents panel does.
     pub app_items: bool,
+}
+
+/// Which agents a window follows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AgentsInterest {
+    None,
+    /// Every agent, as session tabs' marks need.
+    Agents,
+    /// Every agent and the thread history, as the session window's Agents panel shows.
+    AgentsAndThreads,
 }
 
 /// Follows the server until the task drops the receiver of `updates`.
@@ -77,25 +91,25 @@ pub(crate) async fn follow_server_updates(
 ) {
     let link = access.link().clone();
     let mut retry_requests = link.retry_requests();
-    let mut delay = RECONNECT_DELAY_MIN;
+    let mut backoff = ReconnectBackoff::default();
     loop {
         let connected = tokio::select! {
             () = updates.closed() => return,
             connected = connect(&access) => connected,
         };
-        let result = match connected {
+        let (result, held) = match connected {
             Ok((client, connection)) => {
                 link.reached();
+                let reached = Instant::now();
                 if interests.app_items {
                     tokio::spawn(read_app_names(client, updates.clone()));
                 }
-                let result =
-                    follow_streams(&connection, &mut interests, &updates, &mut delay, &link).await;
+                let result = follow_streams(&connection, &mut interests, &updates, &link).await;
                 connection.close().await;
                 link.set_remote_hosts(Vec::new());
-                result
+                (result, Some(reached.elapsed()))
             }
-            Err(error) => Err(error),
+            Err(error) => (Err(error), None),
         };
         let Err(error) = result else {
             return;
@@ -106,7 +120,7 @@ pub(crate) async fn follow_server_updates(
             .map_or(0, |subscription| subscription.borrow().generation);
         // Retries asked for before the window learns of this loss went into the failed attempt.
         retry_requests.borrow_and_update();
-        let retry_at = Instant::now() + delay;
+        let retry_at = Instant::now() + backoff.next_delay(held);
         link.lost(format!("{error:#}"), retry_at);
         let disconnected = DesktopEvent::Disconnected {
             generation,
@@ -121,14 +135,45 @@ pub(crate) async fn follow_server_updates(
         }
         tokio::select! {
             () = updates.closed() => return,
-            () = tokio::time::sleep_until(retry_at.into()) => {
-                delay = (delay * 2).min(RECONNECT_DELAY_MAX);
-            }
+            () = tokio::time::sleep_until(retry_at.into()) => {}
             Ok(()) = retry_requests.changed() => {
-                delay = RECONNECT_DELAY_MIN;
+                backoff.reset();
                 link.lost(format!("{error:#}"), Instant::now());
             }
         }
+    }
+}
+
+/// The wait before each attempt to reconnect, doubling from [`RECONNECT_DELAY_MIN`] up to
+/// [`RECONNECT_DELAY_MAX`] across failures, and starting over once a connection held for
+/// [`CONNECTION_STABLE_DURATION_MIN`] or the window asks for another attempt.
+#[derive(Debug)]
+struct ReconnectBackoff {
+    delay_next: Duration,
+}
+
+impl Default for ReconnectBackoff {
+    fn default() -> Self {
+        Self {
+            delay_next: RECONNECT_DELAY_MIN,
+        }
+    }
+}
+
+impl ReconnectBackoff {
+    /// The wait after a failure; `held` is how long the failed connection held, `None` when it
+    /// never opened.
+    fn next_delay(&mut self, held: Option<Duration>) -> Duration {
+        if held.is_some_and(|held| held >= CONNECTION_STABLE_DURATION_MIN) {
+            self.reset();
+        }
+        let delay = self.delay_next;
+        self.delay_next = (delay * 2).min(RECONNECT_DELAY_MAX);
+        delay
+    }
+
+    fn reset(&mut self) {
+        self.delay_next = RECONNECT_DELAY_MIN;
     }
 }
 
@@ -170,7 +215,6 @@ async fn follow_streams(
     connection: &StreamConnection,
     interests: &mut Interests,
     updates: &mpsc::Sender<ServerUpdate>,
-    delay: &mut Duration,
     link: &ServerLink,
 ) -> anyhow::Result<()> {
     let mut activity = connection
@@ -195,8 +239,7 @@ async fn follow_streams(
         Some(selected) => Some(open_profile_tabs(connection, selected).await?),
         None => None,
     };
-    let mut agents = open_wanted(connection, interests.agents, AGENTS_REQUEST).await?;
-    let mut followed_agents = None::<AgentsSnapshot>;
+    let mut agents = AgentsFollower::open(connection, interests.agents).await?;
     let mut followed_activity = TerminalActivitySnapshot::Unavailable;
     let mut usage = open_wanted(connection, interests.usage, USAGE_REQUEST).await?;
     let mut app_items = AppItemsFollower::open(connection, interests.app_items).await?;
@@ -239,15 +282,7 @@ async fn follow_streams(
             message = settings.message::<pb::WatchSystemSettingsResponse>() => {
                 tab_title_mode(message?)?
             }
-            Some(message) = agents_message(agents.as_mut()) => {
-                // A server without agents closes the stream; the other streams still follow it.
-                let Some(snapshot) = message? else {
-                    agents = None;
-                    continue;
-                };
-                let snapshot = follow_agents(followed_agents.as_ref(), snapshot)?;
-                ServerUpdate::Agents(followed_agents.insert(snapshot).clone())
-            }
+            update = agents.next() => update?,
             Some(message) = usage_message(usage.as_mut()) => {
                 // As for agents, a server before usage closes its stream.
                 let Some(snapshot) = message? else {
@@ -271,7 +306,6 @@ async fn follow_streams(
         if updates.send(update).await.is_err() {
             return Ok(());
         }
-        *delay = RECONNECT_DELAY_MIN;
     }
 }
 
@@ -311,24 +345,73 @@ async fn open_wanted(
     Ok(Some(connection.open(request).await?))
 }
 
-/// Follows every agent, as changes after a first snapshot.
-const AGENTS_REQUEST: pb::stream_open::Request =
-    pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
-        local_only: false,
-        changes: true,
-        summary: false,
-        sync: None,
-        threads: false,
-    });
+/// Every agent, as changes after a first snapshot, and the thread history when the window shows
+/// it, which the server sends whole in its first response and again whenever it changes.
+struct AgentsFollower {
+    /// Absent when the window follows no agents, or once a server without agents closed it.
+    stream: Option<ClientStream>,
+    followed: Option<AgentsSnapshot>,
+    /// The snapshot of a response whose history went out first.
+    pending: Option<AgentsSnapshot>,
+}
 
-/// Reads the next agent snapshot; never resolves without an agent stream.
-async fn agents_message(
-    agents: Option<&mut ClientStream>,
-) -> Option<anyhow::Result<Option<pb::WatchAgentsResponse>>> {
-    match agents {
-        Some(agents) => Some(agents.message().await.map_err(anyhow::Error::from)),
-        None => std::future::pending().await,
+impl AgentsFollower {
+    async fn open(connection: &StreamConnection, interest: AgentsInterest) -> anyhow::Result<Self> {
+        let threads = match interest {
+            AgentsInterest::None | AgentsInterest::Agents => false,
+            AgentsInterest::AgentsAndThreads => true,
+        };
+        let request = pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
+            local_only: false,
+            changes: true,
+            summary: false,
+            sync: None,
+            threads,
+        });
+        Ok(Self {
+            stream: open_wanted(connection, interest != AgentsInterest::None, request).await?,
+            followed: None,
+            pending: None,
+        })
     }
+
+    /// The next update: a response's history before its agents; never resolves without the
+    /// stream.
+    async fn next(&mut self) -> anyhow::Result<ServerUpdate> {
+        if let Some(snapshot) = self.pending.take() {
+            return Ok(ServerUpdate::Agents(snapshot));
+        }
+        loop {
+            let Some(stream) = self.stream.as_mut() else {
+                return std::future::pending().await;
+            };
+            // A server without agents closes the stream; the other streams still follow it.
+            let Some(mut response) = stream.message::<pb::WatchAgentsResponse>().await? else {
+                self.stream = None;
+                continue;
+            };
+            let history = response.threads.take().and_then(decode_thread_history);
+            let snapshot = follow_agents(self.followed.as_ref(), response)?;
+            self.followed = Some(snapshot.clone());
+            return Ok(match history {
+                Some(history) => {
+                    self.pending = Some(snapshot);
+                    ServerUpdate::AgentThreads(history)
+                }
+                None => ServerUpdate::Agents(snapshot),
+            });
+        }
+    }
+}
+
+/// The history a response carried; one that does not decode is logged and dropped, keeping the
+/// connection and the last history, since the agents themselves still follow.
+fn decode_thread_history(threads: pb::AgentThreads) -> Option<AgentThreadHistory> {
+    AgentThreadHistory::try_from(threads)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "the agent thread history did not decode, so it was dropped");
+        })
+        .ok()
 }
 
 const USAGE_REQUEST: pb::stream_open::Request =
@@ -464,6 +547,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_connection_that_held_starts_the_backoff_over() {
+        let mut backoff = ReconnectBackoff::default();
+        let delays: Vec<_> = std::iter::repeat_with(|| backoff.next_delay(None))
+            .take(6)
+            .collect();
+        assert_eq!(
+            delays,
+            [500, 1000, 2000, 4000, 5000, 5000].map(Duration::from_millis)
+        );
+
+        // A connection that delivered updates but failed within moments keeps backing off.
+        let briefly = CONNECTION_STABLE_DURATION_MIN.saturating_sub(Duration::from_millis(1));
+        assert_eq!(backoff.next_delay(Some(briefly)), RECONNECT_DELAY_MAX);
+
+        assert_eq!(
+            backoff.next_delay(Some(CONNECTION_STABLE_DURATION_MIN)),
+            RECONNECT_DELAY_MIN
+        );
+        assert_eq!(backoff.next_delay(None), RECONNECT_DELAY_MIN * 2);
+        backoff.reset();
+        assert_eq!(backoff.next_delay(None), RECONNECT_DELAY_MIN);
+    }
+
     #[tokio::test]
     async fn a_lost_server_reports_each_next_attempt_and_retries_at_once_on_request() {
         let access =
@@ -478,7 +585,7 @@ mod tests {
             Interests {
                 subscription: None,
                 activity,
-                agents: false,
+                agents: AgentsInterest::None,
                 usage: false,
                 app_items: false,
             },

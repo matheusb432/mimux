@@ -1,6 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    process::Child,
+    process::{Child, Command},
 };
 
 use anyhow::{Context, Result, bail};
@@ -25,6 +25,15 @@ impl Step {
             env_overrides: vec![],
         }
     }
+
+    fn command(&self, root: &Path) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .current_dir(root)
+            .envs(self.env_overrides.iter().map(|(key, value)| (*key, value)));
+        command
+    }
 }
 
 pub(crate) fn run(step: &Step, root: &Path) -> Result<()> {
@@ -35,23 +44,13 @@ pub(crate) fn run(step: &Step, root: &Path) -> Result<()> {
 }
 
 fn status(step: &Step, root: &Path) -> Result<std::process::ExitStatus> {
-    let mut command = std::process::Command::new(&step.program);
-    command.args(&step.args).current_dir(root);
-    for (key, value) in &step.env_overrides {
-        command.env(key, value);
-    }
-    command
+    step.command(root)
         .status()
         .with_context(|| format!("spawning {}", step.label))
 }
 
 pub(crate) fn spawn(step: &Step, root: &Path) -> Result<Child> {
-    let mut command = std::process::Command::new(&step.program);
-    command.args(&step.args).current_dir(root);
-    for (key, value) in &step.env_overrides {
-        command.env(key, value);
-    }
-    command
+    step.command(root)
         .spawn()
         .with_context(|| format!("spawning {}", step.label))
 }

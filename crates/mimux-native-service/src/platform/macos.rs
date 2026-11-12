@@ -10,7 +10,7 @@ use std::{
 use directories::BaseDirs;
 
 use crate::{
-    Error, ServiceStatus,
+    Error, ServiceStatus, command_diagnostic,
     launchd::{LABEL, LaunchAgent, reports_running},
 };
 
@@ -263,7 +263,7 @@ fn run_launchctl(action: &'static str, arguments: &[&str]) -> Result<(), Error> 
     }
     Err(Error::Platform {
         action,
-        diagnostic: diagnostic(&output),
+        diagnostic: command_diagnostic(&output),
     })
 }
 
@@ -280,16 +280,4 @@ fn path_text(path: &Path) -> Result<&str, Error> {
         action: "passing a path to launchctl",
         diagnostic: format!("path is not valid UTF-8: {}", path.display()),
     })
-}
-
-fn diagnostic(output: &Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.trim().is_empty() {
-        return stderr.trim().to_owned();
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if !stdout.trim().is_empty() {
-        return stdout.trim().to_owned();
-    }
-    format!("process exited with {}", output.status)
 }

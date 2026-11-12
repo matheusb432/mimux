@@ -20,11 +20,15 @@ pub enum Command {
     Agents(crate::agents::Arguments),
     /// List the local apps this computer's configuration names.
     Apps(crate::apps::Arguments),
+    /// Serve the hooks of the Ask window's Claude Code conversations.
+    Ask(crate::ask::Arguments),
     /// Open the settings picker that drives mimux-gui.
     #[cfg(target_os = "linux")]
     Ghostty(crate::ghostty::GhosttyArgs),
     /// Manage terminal sessions, actions, layouts, and controls.
     Terminal(crate::terminal::TerminalArgs),
+    /// Record and report this machine's tmux, session, mimux, and system resource usage.
+    Monitor(crate::monitor::Arguments),
     /// Prepare Mimux, start it when needed, and open Connections.
     Connect(ConnectArgs),
     /// Manage local network access without restarting terminals.
@@ -43,6 +47,8 @@ pub enum Command {
     Push(crate::push::Arguments),
     /// Upload files through the server's ordinary upload API.
     File(crate::file::Arguments),
+    /// Serve Mimux to a coding agent as a Model Context Protocol server on stdio.
+    Mcp,
     /// Answer a request another machine's Mimux relays over SSH for this machine.
     #[command(hide = true)]
     Forward(crate::forward::Arguments),

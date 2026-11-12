@@ -13,14 +13,14 @@ use std::{
 };
 
 use mimux_client::local_server::shader_catalog::{self, ShaderCatalogLoad};
-use mimux_models::ghostty::{FontFamily, Theme, ThemeSwatch, shader_catalog::ShaderCatalog};
+use mimux_models::ghostty::{FontFamily, Theme, ThemeSwatch};
 use mimux_terminal_renderer::font::FontDiscovery;
 use mimux_wire::ghostty::config::theme_swatch;
 
 use crate::ghostty_sources::user_sources;
 
-/// Bounds each list's reading, so a stuck file system or font configuration leaves the list
-/// empty instead of the editor waiting.
+/// Bounds each list's reading, so a stuck file system or font configuration fails the list
+/// instead of the editor waiting.
 const CHOICE_READ_TIMEOUT: Duration = Duration::from_secs(3);
 /// Theme files read from each directory at most.
 const THEME_FILES_PER_DIRECTORY_MAX: usize = 2048;
@@ -36,48 +36,69 @@ pub struct ThemeChoice {
     pub swatch: ThemeSwatch,
 }
 
-/// What an appearance editor offers.
+/// What an appearance editor offers, each list or why it was not read.
 #[derive(Debug)]
 pub struct AppearanceChoices {
     /// Sorted by name, ignoring case.
-    pub themes: Vec<ThemeChoice>,
+    pub themes: Result<Vec<ThemeChoice>, ChoiceReadError>,
     /// Sorted by name.
-    pub fonts: Vec<FontFamily>,
-    pub shaders: ShaderCatalogLoad,
+    pub fonts: Result<Vec<FontFamily>, ChoiceReadError>,
+    pub shaders: Result<ShaderCatalogLoad, ChoiceReadError>,
+}
+
+/// Why a choice list was not read.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ChoiceReadError {
+    #[error("it took longer than {} seconds", CHOICE_READ_TIMEOUT.as_secs())]
+    TimedOut,
+    /// Reading panicked.
+    #[error("it stopped unexpectedly")]
+    Stopped,
+    #[error("{0}")]
+    Fonts(String),
+}
+
+impl AppearanceChoices {
+    /// No list, each for `error`.
+    #[must_use]
+    pub fn unread(error: &ChoiceReadError) -> Self {
+        Self {
+            themes: Err(error.clone()),
+            fonts: Err(error.clone()),
+            shaders: Err(error.clone()),
+        }
+    }
 }
 
 /// Reads every list for the user's Ghostty configuration and the shader catalog that the Mimux
-/// configuration at `configuration` names. A list that fails or outlasts
-/// [`CHOICE_READ_TIMEOUT`] is empty.
+/// configuration at `configuration` names, each within [`CHOICE_READ_TIMEOUT`].
 pub async fn load_appearance_choices(configuration: PathBuf) -> AppearanceChoices {
     let theme_directories = user_sources().theme_directories;
     let (themes, fonts, shaders) = tokio::join!(
-        read_bounded(move || read_themes(&theme_directories)),
+        read_bounded(move || Ok(read_themes(&theme_directories))),
         read_bounded(read_monospace_fonts),
-        read_bounded(move || shader_catalog::load_shader_catalog(&configuration)),
+        read_bounded(move || Ok(shader_catalog::load_shader_catalog(&configuration))),
     );
     AppearanceChoices {
-        themes: themes.unwrap_or_default(),
-        fonts: fonts.unwrap_or_default(),
-        shaders: shaders.unwrap_or_else(|| ShaderCatalogLoad {
-            catalog: ShaderCatalog::default(),
-            failure: None,
-        }),
+        themes,
+        fonts,
+        shaders,
     }
 }
 
-async fn read_bounded<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    match tokio::time::timeout(CHOICE_READ_TIMEOUT, tokio::task::spawn_blocking(read)).await {
-        Ok(Ok(value)) => Some(value),
-        Ok(Err(error)) => {
-            tracing::warn!(error = %error, "reading an appearance choice list failed");
-            None
-        }
-        Err(_) => {
-            tracing::warn!("reading an appearance choice list timed out");
-            None
-        }
+async fn read_bounded<T: Send + 'static>(
+    read: impl FnOnce() -> Result<T, ChoiceReadError> + Send + 'static,
+) -> Result<T, ChoiceReadError> {
+    let result =
+        match tokio::time::timeout(CHOICE_READ_TIMEOUT, tokio::task::spawn_blocking(read)).await {
+            Ok(Ok(read)) => read,
+            Ok(Err(_)) => Err(ChoiceReadError::Stopped),
+            Err(_) => Err(ChoiceReadError::TimedOut),
+        };
+    if let Err(error) = &result {
+        tracing::warn!(%error, "reading an appearance choice list failed");
     }
+    result
 }
 
 /// The themes in `directories`, where an earlier directory's theme hides a later one of the
@@ -122,20 +143,15 @@ fn read_theme_file(path: &Path) -> Option<String> {
     (u64::try_from(text.len()).ok()? <= THEME_FILE_BYTES_MAX).then_some(text)
 }
 
-/// The monospace font families fontconfig lists; empty when fontconfig does not load.
-fn read_monospace_fonts() -> Vec<FontFamily> {
-    let families =
-        FontDiscovery::new().and_then(|discovery| discovery.monospace_families(FONT_FAMILIES_MAX));
-    match families {
-        Ok(families) => families
-            .into_iter()
-            .filter_map(|family| FontFamily::try_new(family).ok())
-            .collect(),
-        Err(error) => {
-            tracing::warn!(error = %error, "fontconfig listed no monospace fonts");
-            Vec::new()
-        }
-    }
+/// The monospace font families fontconfig lists.
+fn read_monospace_fonts() -> Result<Vec<FontFamily>, ChoiceReadError> {
+    let families = FontDiscovery::new()
+        .and_then(|discovery| discovery.monospace_families(FONT_FAMILIES_MAX))
+        .map_err(|error| ChoiceReadError::Fonts(error.to_string()))?;
+    Ok(families
+        .into_iter()
+        .filter_map(|family| FontFamily::try_new(family).ok())
+        .collect())
 }
 
 /// The `choices` whose `name` contains `query`, ignoring case: exact names first, then names

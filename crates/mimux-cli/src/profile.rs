@@ -120,7 +120,7 @@ enum TabsCommand {
         #[arg(value_parser = crate::terminal::parse_session_name)]
         session_name: mimux_models::SessionName,
         /// A configured `[remote] hosts` alias that runs the session.
-        #[arg(long, value_parser = parse_remote_host)]
+        #[arg(long, value_parser = crate::terminal::parse_remote_host)]
         host: Option<mimux_models::RemoteHost>,
     },
     /// Close saved tabs in this profile, preserving the session processes.
@@ -129,7 +129,7 @@ enum TabsCommand {
         #[arg(required = true, num_args = 1.., value_parser = crate::terminal::parse_session_name)]
         session_names: Vec<mimux_models::SessionName>,
         /// A configured `[remote] hosts` alias that runs the sessions.
-        #[arg(long, value_parser = parse_remote_host)]
+        #[arg(long, value_parser = crate::terminal::parse_remote_host)]
         host: Option<mimux_models::RemoteHost>,
     },
 }
@@ -376,6 +376,7 @@ async fn tabs(
                     profile_id: id.into_inner(),
                     session_name: session_name.to_string(),
                     host: host.map(|host| host.to_string()),
+                    insert_after: None,
                 }))
                 .await
                 .map_err(|status| rpc::error(&status))?;
@@ -416,10 +417,6 @@ fn tab_json(tab: &mimux_models::ProfileTerminalTab) -> Value {
         entry["host"] = json!(host.to_string());
     }
     entry
-}
-
-fn parse_remote_host(value: &str) -> Result<mimux_models::RemoteHost, String> {
-    mimux_models::RemoteHost::try_new(value.to_owned()).map_err(|error| error.to_string())
 }
 
 fn parse_file_filter(value: &str) -> Result<ProfileFileFilter, String> {

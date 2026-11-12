@@ -17,7 +17,7 @@ use nix::{
     unistd::Pid,
 };
 
-mod support;
+use crate::support;
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);

@@ -96,6 +96,15 @@
   font-size: 0.86em;
 }
 
+.file-viewer-notice {
+  font-size: 0.86em;
+  color: rgba(120, 174, 237, 0.9);
+}
+
+.file-viewer-notice.failed {
+  color: #ff9d8f;
+}
+
 .file-viewer-folder-heading {
   min-height: 50px;
   padding: 6px 10px 6px 16px;

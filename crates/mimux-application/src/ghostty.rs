@@ -18,6 +18,7 @@ pub mod execute_desktop_action;
 pub mod focus_desktop;
 pub mod initialize_desktop;
 pub mod kill_desktop_session;
+pub mod move_desktop_tabs;
 pub mod open_available_desktop_session;
 pub mod open_desktop_session;
 pub mod ports;
@@ -25,6 +26,7 @@ pub mod preview_desktop_appearance;
 pub mod reconcile_desktop_tabs;
 pub mod require_desktop_shader;
 pub mod require_tmux;
+pub mod resolve_quake_startup_projects;
 pub mod restore_desktop_appearance;
 pub mod retitle_desktop_tabs;
 pub mod revert_desktop_appearance;
@@ -34,11 +36,39 @@ pub mod select_desktop_profile;
 pub use apply_desktop_event::DesktopEvent;
 use ports::NativeTabProject;
 
+/// The title a native session tab shows: the label `mode` composes from the session's name and
+/// its program's `title`. A tab on another host leads with its host, and while that host is
+/// offline names only its session.
+#[must_use]
+pub fn session_tab_title(
+    mode: TerminalTabTitleMode,
+    session: &HostSession,
+    title: Option<&TerminalTitle>,
+    remote_hosts: &[RemoteHostSessions],
+) -> String {
+    let label = mode.label(session.name().as_ref(), title);
+    match session.host() {
+        None => label,
+        Some(host)
+            if remote_hosts.iter().any(|state| {
+                &state.host == host
+                    && matches!(state.listing, RemoteHostListing::Unreachable { .. })
+            }) =>
+        {
+            format!("{session} (offline)")
+        }
+        Some(host) => format!("{host}: {label}"),
+    }
+}
+
 pub struct Desktop {
     profile_id: ProfileId,
     generation: u64,
     catalog: TerminalCatalog,
     tabs: DesktopTabs,
+    /// The profile's saved tabs as the stream last delivered them, tabs this desktop hides among
+    /// them, which a tab move must name as observed.
+    saved_tabs: Option<ProfileTerminalTabs>,
     connected: bool,
     message: String,
     appearance: Appearance,
@@ -189,23 +219,13 @@ impl Desktop {
         }
     }
 
-    /// Remote tabs keep their host before the title the mode composes; while their host is
-    /// offline they name only their session.
     fn tab_title(&self, session: &HostSession) -> String {
-        let label = self
-            .tab_title_mode
-            .label(session.name().as_ref(), self.session_titles.get(session));
-        match session.host() {
-            None => label,
-            Some(host)
-                if self.host(host).is_some_and(|state| {
-                    matches!(state.listing, RemoteHostListing::Unreachable { .. })
-                }) =>
-            {
-                format!("{session} (offline)")
-            }
-            Some(host) => format!("{host}: {label}"),
-        }
+        session_tab_title(
+            self.tab_title_mode,
+            session,
+            self.session_titles.get(session),
+            &self.catalog.remote_hosts,
+        )
     }
 
     fn tab_project(&self, session: &HostSession) -> Option<NativeTabProject> {
@@ -241,6 +261,7 @@ impl Desktop {
     /// Takes the profile's saved tabs in the server's order, keeping the native identity of every
     /// tab that remains. Remote tabs of hosts this desktop does not list stay closed.
     fn replace_tabs(&mut self, tabs: &ProfileTerminalTabs) {
+        self.saved_tabs = Some(tabs.clone());
         let entries = tabs
             .tabs()
             .iter()
@@ -266,7 +287,9 @@ impl Desktop {
         }
     }
 
-    fn open_tab(&mut self, session: HostSession) {
+    /// Opens `session`'s tab where it stands, or a new one right after `insert_after`'s tab, or
+    /// last without one.
+    fn open_tab(&mut self, session: HostSession, insert_after: Option<&HostSession>) {
         if let Some(tab) = self
             .tabs
             .entries
@@ -274,13 +297,43 @@ impl Desktop {
             .find(|tab| tab.session == session)
         {
             tab.stopped = false;
-        } else {
-            self.tabs.entries.push(DesktopTab {
+            return;
+        }
+        let index = insert_after
+            .and_then(|anchor| {
+                self.tabs
+                    .entries
+                    .iter()
+                    .position(|tab| &tab.session == anchor)
+            })
+            .map_or(self.tabs.entries.len(), |anchor_index| anchor_index + 1);
+        self.tabs.entries.insert(
+            index,
+            DesktopTab {
                 session,
                 generation: self.generation,
                 stopped: false,
-            });
-        }
+            },
+        );
+    }
+
+    /// The profile's saved tabs as the stream last delivered them, none before the first or after
+    /// a profile change.
+    fn current_saved_tabs(&self) -> Option<&ProfileTerminalTabs> {
+        self.saved_tabs
+            .as_ref()
+            .filter(|tabs| tabs.profile_id() == self.profile_id)
+    }
+
+    /// Orders the tabs as `order` lists them; tabs it leaves out follow in their order.
+    fn arrange_tabs(&mut self, order: &[HostSession]) {
+        let rank = |tab: &DesktopTab| {
+            order
+                .iter()
+                .position(|session| *session == tab.session)
+                .unwrap_or(order.len())
+        };
+        self.tabs.entries.sort_by_key(rank);
     }
 
     fn is_stopped(&self, session: &HostSession) -> bool {

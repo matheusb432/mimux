@@ -9,7 +9,7 @@ use leptos::{
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
-use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost};
+use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex};
 use mimux_ui_contracts::test_ids;
 
 use self::session_tab_feedback::SessionTabFeedback;
@@ -17,9 +17,10 @@ use super::super::{
     api::create_project_terminal_sessions::create_project_terminal_sessions,
     available_terminal_sessions::AvailableTerminalSessionsContext,
     close_session_tab::use_close_session_tab,
+    profile_terminal_tabs::ProfileTerminalTabsContext,
     terminal_activity::TerminalActivityContext,
     terminal_model::{
-        project_sessions::{RemoteSessionOffer, next_project_session_name, remote_session_offers},
+        project_sessions::{RemoteSessionOffer, project_drawer_sessions, remote_session_offers},
         terminal_tabs::terminal_tab_accessible_name,
     },
     terminal_state::TerminalSessionsContext,
@@ -28,6 +29,7 @@ use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
         error::log_error,
+        text_presentation::request_text_presentation,
         toast::toast_context::ToastContext,
         ui::{
             disclosure::{Disclosure, use_disclosure_with_initial},
@@ -152,7 +154,7 @@ impl ProjectSessionActions {
 #[component]
 pub(in crate::views::terminal) fn ProjectContextTabs(
     project: Project,
-    /// The project's sessions in index order, starting with its canonical session.
+    /// The project's sessions in rail order: those with a saved tab first, in the saved order.
     #[prop(into)]
     session_names: Signal<Vec<HostSession>>,
     controls: Disclosure,
@@ -164,6 +166,7 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
     let start = use_start_project_session(project.id().clone(), controls, pending, feedback);
     let projects = use_list_projects();
     let available = expect_context::<AvailableTerminalSessionsContext>();
+    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
     let project = StoredValue::new(project);
     let actions = ProjectSessionActions::new();
     let offers = Memo::new(move |_| {
@@ -197,7 +200,14 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
                     each=move || {
                         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
                         let shown = session_names.get();
-                        project.with_value(|project| context_tabs(project, &projects, &shown))
+                        let saved_tabs = profile_tabs
+                            .tabs()
+                            .map(|tabs| tabs.sessions().cloned().collect::<Vec<_>>())
+                            .unwrap_or_default();
+                        project
+                            .with_value(|project| {
+                                project_drawer_sessions(project, &projects, &shown, &saved_tabs)
+                            })
                     }
                     key=|(_, name)| name.clone()
                     children=move |(index, name)| {
@@ -213,44 +223,6 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
             <ProjectSessionActionsMenu actions pending delete offers start />
         </div>
     }
-}
-
-/// Groups the shown sessions by host, this machine's first and ending with the session it can
-/// start next, each group in index order. Other hosts start sessions through [`OtherHostsTab`].
-fn context_tabs(
-    project: &Project,
-    projects: &[Project],
-    shown: &[HostSession],
-) -> Vec<(ProjectSessionIndex, HostSession)> {
-    let mut hosts: Vec<Option<RemoteHost>> = vec![None];
-    for host in shown.iter().map(|session| session.host().cloned()) {
-        if !hosts.contains(&host) {
-            hosts.push(host);
-        }
-    }
-    hosts
-        .into_iter()
-        .flat_map(|host| {
-            let next = host
-                .is_none()
-                .then(|| next_project_session_name(project, projects, shown, None))
-                .flatten();
-            let mut tabs = shown
-                .iter()
-                .filter(|session| session.host() == host.as_ref())
-                .cloned()
-                .chain(next)
-                .filter_map(|session| {
-                    project
-                        .mux_session_name()
-                        .session_index(session.name())
-                        .map(|index| (index, session))
-                })
-                .collect::<Vec<_>>();
-            tabs.sort_by_key(|(index, _)| *index);
-            tabs
-        })
-        .collect()
 }
 
 /// Starts a project session and opens it once the server confirms it, while the drawer still
@@ -356,7 +328,7 @@ fn ProjectSessionActionsMenu(
         actions
             .selected_session()
             .and_then(|name| activity.title(&name))
-            .map(|title| title.to_string())
+            .map(|title| request_text_presentation(title.as_ref()))
     };
     let shows_other_hosts = move || {
         actions

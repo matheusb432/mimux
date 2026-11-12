@@ -21,6 +21,7 @@ impl AccountsShown {
         self.0.visibility(name.as_ref())
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn with_visibility(&self, name: AccountName, visibility: AccountVisibility) -> Self {
         Self(self.0.with_visibility(name.into(), visibility))

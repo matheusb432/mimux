@@ -1,0 +1,25 @@
+//! One integration test binary, so a dependency change links it once instead of once per file.
+
+mod agents;
+// Cargo requires integration tests to belong to a package; their source stays workspace-owned.
+#[cfg(test)]
+#[path = "../../../tests/application/mod.rs"]
+mod application;
+mod apps;
+mod claude_usage;
+mod connection_access;
+mod file_previews;
+mod grpc_endpoints;
+mod ops_cli;
+mod process_lifecycle;
+mod profile_terminal_tabs_persistence;
+mod profiles_persistence;
+mod projects_persistence;
+mod remote_hosts;
+mod resource_monitors;
+mod support;
+mod tailscale_connections;
+mod task_tracker;
+mod terminal_activity;
+mod terminal_endpoints;
+mod upload_sessions;

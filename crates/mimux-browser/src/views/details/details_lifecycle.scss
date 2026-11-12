@@ -1,0 +1,41 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin details-lifecycle-components {
+  .details-zone-heading {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+    margin: 0;
+    padding: ui.space(3) ui.space(3) ui.space(1);
+    color: var(--faint);
+    font-weight: var(--font-weight-medium);
+    @include ui.type(caption);
+  }
+
+  .details-closed {
+    border-top: 1px solid var(--line);
+    margin-top: ui.space(2);
+  }
+
+  .details-closed-count {
+    flex: 1;
+    color: var(--faint);
+    @include ui.type(caption);
+  }
+
+  .details-closed-note {
+    margin: 0 ui.space(3) ui.space(3);
+    color: var(--faint);
+    @include ui.type(caption);
+  }
+
+  .details-closed-chevron {
+    display: grid;
+    color: var(--faint);
+    @include ui.transition(transform);
+
+    &[data-open="true"] {
+      transform: rotate(180deg);
+    }
+  }
+}

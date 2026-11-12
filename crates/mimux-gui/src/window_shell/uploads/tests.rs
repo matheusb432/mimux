@@ -1,31 +1,16 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 use mimux_models::{
-    ProjectAppearance, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, SessionName,
+    ProjectAppearance, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
     project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
 };
 
 use super::*;
-
-fn session(name: &str) -> SessionName {
-    SessionName::try_new(name.to_owned()).unwrap()
-}
-
-fn local(name: &str) -> HostSession {
-    HostSession::local(session(name))
-}
-
-fn host(name: &str) -> RemoteHost {
-    RemoteHost::try_new(name.to_owned()).unwrap()
-}
-
-fn remote(host_name: &str, name: &str) -> HostSession {
-    HostSession::remote(host(host_name), session(name))
-}
+use crate::test_fixtures::{host, local, project_id, remote};
 
 fn atlas() -> NativeTabProject {
     NativeTabProject {
-        id: ProjectId::try_new("ATL".to_owned()).unwrap(),
+        id: project_id("ATL"),
         name: ProjectName::try_new("Atlas".to_owned()).unwrap(),
         appearance: ProjectAppearance::default(),
     }
@@ -345,24 +330,48 @@ fn the_drop_card_says_when_paths_paste_as_they_are_or_why_the_drop_is_refused() 
     ));
 }
 
+fn sent(request: UploadRequest) -> UploadBatch {
+    match request {
+        UploadRequest::Send(batch) => Some(batch),
+        UploadRequest::Destination(_) => None,
+    }
+    .unwrap()
+}
+
 /// Starts a batch of `files` into atlas from `session`, returning its id.
 fn start(uploads: &mut Uploads, session: HostSession, files: usize) -> UploadBatchId {
     let paths: Vec<PathBuf> = (0..files)
         .map(|index| PathBuf::from(format!("/tmp/file-{index}")))
         .collect();
     let host = session.host().cloned();
-    let request = uploads.start(upload_target(session), paths.clone(), None);
+    let batch = sent(uploads.start(upload_target(session), paths.clone(), None));
     let id = uploads.status().unwrap().id;
     assert_eq!(
-        request,
-        UploadRequest::Send(UploadBatch {
-            id,
-            project: atlas().id,
-            host,
-            files: paths,
-        })
+        (batch.id, batch.project, batch.host, batch.files),
+        (id, atlas().id, host, paths)
     );
     id
+}
+
+#[test]
+fn closing_the_tab_a_batch_landed_on_stops_its_upload() {
+    let mut uploads = Uploads::default();
+    let batch = sent(uploads.start(
+        upload_target(local("atlas-3")),
+        vec![PathBuf::from("/tmp/notes.md")],
+        None,
+    ));
+    assert_eq!(batch.cancellation, batch.cancellation.clone());
+    assert_ne!(batch.cancellation, UploadCancellation::default());
+
+    uploads.tab_closed(tab(4));
+    assert!(!batch.cancellation.is_cancelled());
+    uploads.tab_closed(tab(3));
+    assert!(batch.cancellation.is_cancelled());
+    assert!(
+        uploads.running(),
+        "the batch runs until it reports what it stored"
+    );
 }
 
 #[test]
@@ -537,6 +546,28 @@ fn a_refused_pick_shows_why_and_fades() {
     assert!(status.finished());
     uploads.clear_status(status.id);
     assert_eq!(uploads.status(), None);
+}
+
+#[test]
+fn a_pick_refused_while_a_batch_runs_shows_until_it_fades_then_the_batch_shows_again() {
+    let mut uploads = Uploads::default();
+    let batch = start(&mut uploads, local("atlas-3"), 2);
+    uploads.refuse(&DropRefusal::Uploading);
+    let refusal = uploads.status().unwrap().clone();
+    assert_eq!(refusal.text, "Still uploading");
+
+    let progress = UploadReply::Progress {
+        id: batch,
+        done_bytes: 1,
+        total_bytes: 2,
+    };
+    assert!(uploads.reply(progress).is_none());
+    assert_eq!(uploads.status(), Some(&refusal));
+
+    uploads.clear_status(refusal.id);
+    let status = uploads.status().unwrap();
+    assert_eq!(status.id, batch);
+    assert_eq!(status.state, UploadStatusState::Running { percent: 50 });
 }
 
 #[test]

@@ -1,6 +1,8 @@
-//! A tab's content: the session mark, the project icon, the name, and the program title from the
-//! start, the host monogram and the close button at the end. [`TabParts::fit`] decides what shows;
-//! a cut name fades out over its last pixels instead of ending in an ellipsis.
+//! A tab's content: the session mark, the project icon or scratch glyph, the name, the host
+//! monogram, and the program title from the start, and the close button at the end.
+//! [`TabParts::fit`] decides what shows; a cut name fades out over its last pixels instead of
+//! ending in an ellipsis. The shown tab keeps its close button's room, and another tab shows the
+//! button over the end of its parts while the pointer is over it, without widening.
 
 use gtk4::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 
@@ -50,6 +52,18 @@ impl TabChildren {
     }
 }
 
+/// When a tab shows its close button.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum TabClose {
+    /// On the shown tab, whose width keeps the button's room.
+    Kept,
+    /// While the pointer is over the tab, in room its other parts give up.
+    #[default]
+    OnHover,
+    /// On a tab leaving the row.
+    Never,
+}
+
 /// Where the last allocation placed the name, and how much of it shows.
 #[derive(Clone, Copy, Default)]
 struct NameCut {
@@ -72,7 +86,46 @@ impl TabContent {
             child.set_parent(&content);
         }
         content.imp().children.get_or_init(|| children);
+        let hover = gtk4::EventControllerMotion::new();
+        let hovered = content.downgrade();
+        hover.connect_contains_pointer_notify(move |_| {
+            if let Some(content) = hovered.upgrade() {
+                content.show_close();
+            }
+        });
+        content.add_controller(hover.clone());
+        content.imp().hover.get_or_init(|| hover);
+        content.show_close();
         content
+    }
+
+    pub(super) fn set_close(&self, close: TabClose) {
+        if self.imp().close.replace(close) != close {
+            self.show_close();
+        }
+    }
+
+    /// Whether `widget` is the close button or lies within it.
+    pub(super) fn is_close(&self, widget: &gtk4::Widget) -> bool {
+        self.imp().children.get().is_some_and(|children| {
+            widget.is_ancestor(&children.close) || *widget == children.close
+        })
+    }
+
+    fn show_close(&self) {
+        let Some(children) = self.imp().children.get() else {
+            return;
+        };
+        let hovered = self
+            .imp()
+            .hover
+            .get()
+            .is_some_and(gtk4::EventControllerMotion::contains_pointer);
+        children.close.set_visible(match self.imp().close.get() {
+            TabClose::Kept => true,
+            TabClose::OnHover => hovered,
+            TabClose::Never => false,
+        });
     }
 
     fn measure_parts(&self, orientation: gtk4::Orientation) -> (i32, i32, i32, i32) {
@@ -80,7 +133,10 @@ impl TabContent {
             return (0, 0, -1, -1);
         };
         if orientation == gtk4::Orientation::Horizontal {
-            let parts = children.parts();
+            let mut parts = children.parts();
+            if self.imp().close.get() != TabClose::Kept {
+                parts.close = None;
+            }
             return (parts.width_min(), parts.width_natural(), -1, -1);
         }
         let (minimum, natural) = children
@@ -97,13 +153,19 @@ impl TabContent {
         (minimum, natural, -1, -1)
     }
 
-    /// Lays the session mark, project icon, name, and program title out from the start and the
-    /// close button and host monogram from the end, hiding what [`TabParts::fit`] leaves out.
+    /// Lays the session mark, project icon, name, host monogram, and program title out from the
+    /// start and the close button at the end, hiding what [`TabParts::fit`] leaves out.
     fn allocate_parts(&self, width: i32, height: i32) {
         let Some(children) = self.imp().children.get() else {
             return;
         };
-        let parts = children.parts();
+        let mut parts = children.parts();
+        // A hovered tab too narrow for the button beside its mark and icon goes without it.
+        let close_fits = self.imp().close.get() == TabClose::Kept || parts.width_min() <= width;
+        children.close.set_child_visible(close_fits);
+        if !close_fits {
+            parts.close = None;
+        }
         let fit = parts.fit(width);
         children
             .program
@@ -124,23 +186,16 @@ impl TabContent {
             shown: fit.name_width,
             natural: parts.name,
         });
-        if let Some(program) = fit.program_width {
-            let program_start = start + fit.name_width + PART_SPACING_PX;
-            place(
-                children.program.upcast_ref(),
-                program_start,
-                program,
-                height,
-            );
-        }
-        let mut end = width;
-        if let Some(close) = parts.close {
-            end -= close;
-            place(&children.close, end, close, height);
-            end -= PART_SPACING_PX;
-        }
+        start += fit.name_width + PART_SPACING_PX;
         if let Some(host) = parts.host.filter(|_| fit.host_shown) {
-            place(&children.host, end - host, host, height);
+            place(&children.host, start, host, height);
+            start += host + PART_SPACING_PX;
+        }
+        if let Some(program) = fit.program_width {
+            place(children.program.upcast_ref(), start, program, height);
+        }
+        if let Some(close) = parts.close {
+            place(&children.close, width - close, close, height);
         }
     }
 
@@ -222,12 +277,14 @@ mod imp {
 
     use gtk4::{glib, prelude::*, subclass::prelude::*};
 
-    use super::{NameCut, TabChildren};
+    use super::{NameCut, TabChildren, TabClose};
 
     #[derive(Default)]
     pub(crate) struct TabContent {
         pub(super) children: OnceCell<TabChildren>,
         pub(super) name_cut: Cell<NameCut>,
+        pub(super) close: Cell<TabClose>,
+        pub(super) hover: OnceCell<gtk4::EventControllerMotion>,
     }
 
     #[glib::object_subclass]

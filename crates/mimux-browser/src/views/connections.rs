@@ -16,6 +16,7 @@ pub(crate) mod computers;
 mod connections_tour;
 pub(crate) mod connections_view;
 mod contract_reload;
+pub(crate) mod page_start;
 mod pair_device;
 mod pairing_address;
 mod pairing_code;

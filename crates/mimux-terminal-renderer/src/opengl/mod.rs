@@ -6,10 +6,12 @@
 //! backgrounds, and the instanced text pass into an offscreen target with premultiplied
 //! blending, then copies it into the framebuffer the caller bound. With
 //! [custom shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and
-//! the shaders draw into the target in turn. Kitty graphics images draw between those passes by
-//! layer, as Ghostty 1.4.0 draws them; background images are not drawn. The cell passes' output
-//! stays until something they read changes, so a frame that changes only what the shaders read
-//! runs only the shaders, and a frame without shaders only copies the target.
+//! the shaders draw into the target in turn, and a frame's [glass strip](GlassStrip) and its
+//! [glass panes](GlassPane) are blurred there after them; Mimux adds the glass, which Ghostty
+//! lacks, and frames without it draw as Ghostty's do. Kitty graphics images draw between those
+//! passes by layer, as Ghostty 1.4.0 draws them; background images are not drawn. The cell
+//! passes' output stays until something they read changes, so a frame that changes only what the
+//! shaders read runs only the shaders, and a frame without shaders only copies the target.
 //!
 //! # Context and lifetime
 //!
@@ -23,6 +25,7 @@
 //! places them, until [`CellRenderer::retain_images`] drops the tab.
 
 mod custom_shaders;
+mod glass;
 mod images;
 mod shaders;
 
@@ -30,6 +33,7 @@ use bytemuck::{Pod, Zeroable};
 use glow::HasContext as _;
 use thiserror::Error;
 
+pub use self::glass::{GLASS_PANES_MAX, GlassFilter, GlassPane, GlassRect, GlassStrip};
 use crate::{
     cells::{CellSettings, CellText, TerminalCells},
     font::{AtlasKind, FontGrid, FontGridId},
@@ -140,6 +144,14 @@ pub struct CellFrame<'a> {
     pub settings: &'a CellSettings,
     /// Where to draw.
     pub surface: SurfaceGeometry,
+    /// A strip whose custom shader picture the frame blurs, for glass drawn over it; frames
+    /// without custom shaders draw it unchanged.
+    pub glass: Option<GlassStrip>,
+    /// Panes whose custom shader picture the frame blurs beside the strip, each from the picture
+    /// the shaders drew, for glass drawn over them; they draw back after the strip, in order. Each
+    /// index keeps its own copies between frames, so a pane that keeps its index and size reuses
+    /// them. Frames without custom shaders draw them unchanged.
+    pub glass_panes: [Option<GlassPane>; GLASS_PANES_MAX],
 }
 
 /// Everything the cell passes read that a frame can change.
@@ -196,6 +208,16 @@ pub struct CellRenderer {
     custom_shaders: Option<custom_shaders::CustomShaderPasses>,
     cursor_motion: Option<CursorMotion>,
     images: images::ImagePass,
+    glass: GlassState,
+}
+
+/// Whether the glass programs exist; they compile once a frame first asks for glass.
+enum GlassState {
+    Absent,
+    Ready(Box<glass::GlassPasses>),
+    /// Creating or drawing them failed, so frames draw without glass until the custom shaders
+    /// change.
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -238,6 +260,7 @@ impl CellRenderer {
                 custom_shaders: None,
                 cursor_motion: None,
                 images,
+                glass: GlassState::Absent,
             }),
             Err(error) => {
                 objects.destroy(gl);
@@ -315,6 +338,9 @@ impl CellRenderer {
         if let Some(passes) = self.custom_shaders.take() {
             passes.destroy(gl);
         }
+        if matches!(self.glass, GlassState::Failed) {
+            self.glass = GlassState::Absent;
+        }
         if shaders.is_empty() {
             return Ok(());
         }
@@ -335,6 +361,13 @@ impl CellRenderer {
         self.custom_shaders
             .as_ref()
             .is_some_and(custom_shaders::CustomShaderPasses::is_animated)
+    }
+
+    /// Whether frames blur their glass: they run custom shaders, and the glass passes have not
+    /// failed.
+    #[must_use]
+    pub const fn draws_glass(&self) -> bool {
+        self.custom_shaders.is_some() && !matches!(self.glass, GlassState::Failed)
     }
 
     /// Frees the image textures of every tab whose cells' [identity](TerminalCells::identity)
@@ -412,6 +445,7 @@ impl CellRenderer {
                 self.cell_passes_drawn = Some(inputs);
             }
 
+            let mut glass = Ok(());
             if let Some(passes) = self.custom_shaders.as_mut() {
                 passes.draw(
                     gl,
@@ -420,6 +454,9 @@ impl CellRenderer {
                     target.framebuffer,
                     self.full_screen_vertices,
                 );
+                if frame.glass.is_some() || frame.glass_panes.iter().any(Option::is_some) {
+                    glass = self.draw_glass(gl, frame.glass, frame.glass_panes, target);
+                }
             }
 
             // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
@@ -439,8 +476,44 @@ impl CellRenderer {
                 glow::COLOR_BUFFER_BIT,
                 glow::NEAREST,
             );
-            Ok(())
+            glass
         }
+    }
+
+    /// Blurs `strip` and `panes` of the shaders' output in `target`, creating the glass
+    /// passes the first time. A failure is returned once; later frames draw without glass.
+    ///
+    /// # Safety
+    ///
+    /// The renderer's context must be current, with the custom shaders drawn into `target`.
+    unsafe fn draw_glass(
+        &mut self,
+        gl: &glow::Context,
+        strip: Option<GlassStrip>,
+        panes: [Option<GlassPane>; GLASS_PANES_MAX],
+        target: Target,
+    ) -> Result<(), CellRendererError> {
+        if matches!(self.glass, GlassState::Absent) {
+            self.glass = match glass::GlassPasses::new(gl) {
+                Ok(passes) => GlassState::Ready(Box::new(passes)),
+                Err(error) => {
+                    self.glass = GlassState::Failed;
+                    return Err(error);
+                }
+            };
+        }
+        let GlassState::Ready(passes) = &mut self.glass else {
+            return Ok(());
+        };
+        // SAFETY: guaranteed by the caller.
+        let drawn = unsafe { passes.draw(gl, strip, panes, target, self.full_screen_vertices) };
+        if drawn.is_err()
+            && let GlassState::Ready(passes) =
+                std::mem::replace(&mut self.glass, GlassState::Failed)
+        {
+            passes.destroy(gl);
+        }
+        drawn
     }
 
     /// Draws the surface color, images, backgrounds, and text into the custom shaders' cells
@@ -607,6 +680,9 @@ impl CellRenderer {
             self.images.destroy(gl);
         }
         if let Some(passes) = self.custom_shaders {
+            passes.destroy(gl);
+        }
+        if let GlassState::Ready(passes) = self.glass {
             passes.destroy(gl);
         }
     }

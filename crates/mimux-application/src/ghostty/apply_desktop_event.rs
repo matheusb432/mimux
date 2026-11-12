@@ -245,7 +245,7 @@ mod tests {
 
     async fn open(fixture: &mut Fixture, session: HostSession) -> anyhow::Result<()> {
         open_desktop_session::execute(
-            session,
+            open_desktop_session::OpenDesktopSession::new(session),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -725,7 +725,7 @@ mod tests {
         );
         assert!(
             open_desktop_session::execute(
-                HostSession::local(session("alpha")),
+                open_desktop_session::OpenDesktopSession::new(HostSession::local(session("alpha"))),
                 &mut fixture.desktop,
                 &fixture.client,
                 &fixture.renderer,
@@ -760,7 +760,7 @@ mod tests {
         .await?;
         assert_eq!(fixture.desktop.state().stopped, ["alpha"]);
         open_desktop_session::execute(
-            HostSession::local(session("alpha")),
+            open_desktop_session::OpenDesktopSession::new(HostSession::local(session("alpha"))),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
         assert!(
             open_desktop_session::execute(
-                HostSession::local(session("beta")),
+                open_desktop_session::OpenDesktopSession::new(HostSession::local(session("beta"))),
                 &mut fixture.desktop,
                 &fixture.client,
                 &fixture.renderer,
@@ -853,7 +853,7 @@ mod tests {
         .await?;
         assert_eq!(fixture.renderer.keys(), ["1:alpha", "settings"]);
         open_desktop_session::execute(
-            HostSession::local(session("alpha")),
+            open_desktop_session::OpenDesktopSession::new(HostSession::local(session("alpha"))),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,

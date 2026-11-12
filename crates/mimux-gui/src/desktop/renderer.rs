@@ -79,3 +79,118 @@ impl DesktopRenderer for ShellRenderer {
         self.call(RenderRequest::Reload).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        test_fixtures::HeadlessWindow,
+        window_shell::{RenderError, WindowEffect, WindowSessions},
+    };
+
+    /// Asks `window` to reload through the port, answering as the window's command loop does.
+    fn reload(window: &mut HeadlessWindow) -> anyhow::Result<()> {
+        let (shell, runtime) = (&mut window.shell, &window.runtime);
+        let (commands, mut receiver) = mpsc::channel(1);
+        let renderer = ShellRenderer::new(commands);
+        runtime.block_on(async {
+            let (reloaded, ()) = tokio::join!(renderer.reload(), async {
+                shell.handle(receiver.recv().await.unwrap());
+            });
+            reloaded
+        })
+    }
+
+    #[test]
+    fn a_reload_has_the_window_load_its_configuration_until_it_closes() {
+        let mut window = HeadlessWindow::new(WindowSessions::ProfileTabs);
+        window.shell.take_effects();
+
+        reload(&mut window).unwrap();
+        assert_eq!(window.shell.take_effects(), [WindowEffect::ReloadConfig]);
+
+        window.shell.teardown();
+        window.shell.take_effects();
+        assert_eq!(
+            reload(&mut window).unwrap_err().to_string(),
+            "the window is closing"
+        );
+        assert_eq!(window.shell.take_effects(), []);
+    }
+
+    #[tokio::test]
+    async fn a_closed_window_or_a_request_it_drops_fails_the_call() {
+        let (commands, receiver) = mpsc::channel(1);
+        drop(receiver);
+        let closed = ShellRenderer::new(commands).reload().await.unwrap_err();
+        assert_eq!(closed.to_string(), "the window closed");
+
+        let (commands, mut receiver) = mpsc::channel(1);
+        let renderer = ShellRenderer::new(commands);
+        let (dropped, ()) = tokio::join!(renderer.reload(), async {
+            drop(receiver.recv().await);
+        });
+        assert_eq!(dropped.unwrap_err().to_string(), "the window closed");
+    }
+
+    /// Answers the next command with `answer` when it asks to focus tab 7, and drops it otherwise.
+    async fn answer_focus(
+        receiver: &mut mpsc::Receiver<ShellCommand>,
+        answer: Result<(), RenderError>,
+    ) {
+        if let Some(ShellCommand::Render(RenderRequest::FocusTab(7, reply))) = receiver.recv().await
+        {
+            let _ = reply.send(answer);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_windows_answer_ends_the_call() {
+        let (commands, mut receiver) = mpsc::channel(1);
+        let renderer = ShellRenderer::new(commands);
+        let (focused, ()) =
+            tokio::join!(renderer.focus_tab(7), answer_focus(&mut receiver, Ok(())));
+        focused.unwrap();
+        let (refused, ()) = tokio::join!(
+            renderer.focus_tab(7),
+            answer_focus(&mut receiver, Err(RenderError::Closing))
+        );
+        assert_eq!(refused.unwrap_err().to_string(), "the window is closing");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_the_window_holds_unanswered_fails_the_call_at_the_timeout() {
+        let (commands, mut receiver) = mpsc::channel(1);
+        let renderer = ShellRenderer::new(commands);
+        let started = tokio::time::Instant::now();
+
+        let (focused, held) = tokio::join!(renderer.focus_tab(7), receiver.recv());
+
+        assert_eq!(
+            focused.unwrap_err().to_string(),
+            format!("the window did not answer within {RENDERER_CALL_TIMEOUT:?}")
+        );
+        assert_eq!(started.elapsed(), RENDERER_CALL_TIMEOUT);
+        // The window still holds the request and may apply it later, which the desktop learns
+        // when it next reads the tabs.
+        assert!(matches!(
+            held,
+            Some(ShellCommand::Render(RenderRequest::FocusTab(7, _)))
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_notice_the_window_does_not_take_in_time_or_after_closing_is_dropped() {
+        let (commands, receiver) = mpsc::channel(1);
+        let renderer = ShellRenderer::new(commands);
+        let notice = || ShellCommand::MoveFailed("not saved".to_owned());
+        assert!(renderer.notify(notice()).await);
+
+        let started = tokio::time::Instant::now();
+        assert!(!renderer.notify(notice()).await);
+        assert_eq!(started.elapsed(), RENDERER_CALL_TIMEOUT);
+
+        drop(receiver);
+        assert!(!renderer.notify(notice()).await);
+    }
+}

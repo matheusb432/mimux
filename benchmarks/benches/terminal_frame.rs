@@ -24,7 +24,7 @@ mod linux {
     use mimux_terminal_renderer::{
         cells::{CellBuilder, CellSettings, TerminalCells},
         font::{FontGrid, FontGridConfig, FontSize},
-        opengl::{CellFrame, CellRenderer, SurfaceGeometry, SurfacePadding},
+        opengl::{CellFrame, CellRenderer, GLASS_PANES_MAX, SurfaceGeometry, SurfacePadding},
         shape::Shaper,
     };
 
@@ -294,6 +294,8 @@ mod linux {
                         grid,
                         settings: builder.settings(),
                         surface,
+                        glass: None,
+                        glass_panes: [None; GLASS_PANES_MAX],
                     },
                 )
                 .expect("the frame draws");

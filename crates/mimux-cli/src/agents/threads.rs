@@ -7,9 +7,9 @@ use clap::Args;
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
     agents::{
-        AGENT_CLOSED_THREADS_PAGE_MAX, AgentClosedThreadsPage, AgentConversationId, AgentHarness,
-        AgentHostSync, AgentThread, AgentThreadHistory, AgentThreadKey, AgentThreadListing,
-        AgentThreadReviewState, AgentTime,
+        AGENT_CLOSED_THREADS_PAGE_DEFAULT, AGENT_CLOSED_THREADS_PAGE_MAX, AgentClosedThreadsPage,
+        AgentConversationId, AgentHarness, AgentHostSync, AgentResumeCommand, AgentThread,
+        AgentThreadHistory, AgentThreadKey, AgentThreadListing, AgentThreadReviewState, AgentTime,
     },
     connections::ConfiguredServerPort,
 };
@@ -46,17 +46,15 @@ pub(super) struct HistoryArguments {
     #[arg(long)]
     before: Option<String>,
     /// How many closed threads to list, at most 50.
-    #[arg(long, default_value_t = 25, value_parser = parse_limit)]
-    limit: u32,
+    #[arg(long, default_value_t = AGENT_CLOSED_THREADS_PAGE_DEFAULT, value_parser = parse_limit)]
+    limit: usize,
 }
 
-fn parse_limit(value: &str) -> Result<u32, String> {
-    let limit: u32 = value
+fn parse_limit(value: &str) -> Result<usize, String> {
+    let limit: usize = value
         .parse()
         .map_err(|_| "the limit is a count".to_owned())?;
-    let fits = usize::try_from(limit)
-        .is_ok_and(|limit| (1..=AGENT_CLOSED_THREADS_PAGE_MAX).contains(&limit));
-    if fits {
+    if (1..=AGENT_CLOSED_THREADS_PAGE_MAX).contains(&limit) {
         Ok(limit)
     } else {
         Err(format!("the limit is 1 to {AGENT_CLOSED_THREADS_PAGE_MAX}"))
@@ -71,7 +69,7 @@ fn parse_harness(value: &str) -> Result<AgentHarness, String> {
     }
 }
 
-const fn harness_name(harness: AgentHarness) -> &'static str {
+pub(super) const fn harness_name(harness: AgentHarness) -> &'static str {
     match harness {
         AgentHarness::ClaudeCode => "claude",
         AgentHarness::Codex => "codex",
@@ -90,7 +88,7 @@ pub(super) async fn close(
         }))
         .await
         .map_err(|status| rpc::error(&status))?;
-    Ok(super::silent())
+    Ok(Outcome::silent())
 }
 
 pub(super) async fn reopen(
@@ -105,7 +103,7 @@ pub(super) async fn reopen(
         }))
         .await
         .map_err(|status| rpc::error(&status))?;
-    Ok(super::silent())
+    Ok(Outcome::silent())
 }
 
 pub(super) async fn sync(port: ConfiguredServerPort) -> Result<Outcome, Error> {
@@ -115,7 +113,7 @@ pub(super) async fn sync(port: ConfiguredServerPort) -> Result<Outcome, Error> {
         .sync_agent_hosts(request(pb::SyncAgentHostsRequest {}))
         .await
         .map_err(|status| rpc::error(&status))?;
-    Ok(super::silent())
+    Ok(Outcome::silent())
 }
 
 pub(super) async fn history(
@@ -126,7 +124,8 @@ pub(super) async fn history(
     let response = client
         .agents()
         .list_closed_agent_threads(request(pb::ListClosedAgentThreadsRequest {
-            page_size: arguments.limit,
+            // The parser keeps the limit within a page, far below `u32::MAX`.
+            page_size: u32::try_from(arguments.limit).unwrap_or(u32::MAX),
             page_token: arguments.before,
         }))
         .await
@@ -199,37 +198,12 @@ fn time_text(at: AgentTime) -> String {
     )
 }
 
-/// Quotes `word` for a POSIX shell when it needs quoting.
-fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty()
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+=:,@%".contains(&byte));
-    if plain {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
-    }
-}
-
-/// The command that resumes `thread` in its directory.
+/// The command that resumes `thread` in its directory from wherever the shell runs.
 fn resume_command(thread: &AgentThread) -> String {
-    let conversation = thread.key.conversation.as_ref();
-    let resume = match thread.key.harness {
-        AgentHarness::ClaudeCode => {
-            let home = thread
-                .claude_home
-                .as_ref()
-                .map_or_else(String::new, |home| {
-                    format!("CLAUDE_CONFIG_DIR={} ", shell_word(home.as_ref()))
-                });
-            format!("{home}claude --resume {conversation}")
-        }
-        AgentHarness::Codex => format!("codex resume {conversation}"),
-    };
+    let command = AgentResumeCommand::from_thread(thread);
     match &thread.working_directory {
-        Some(directory) => format!("cd {} && {resume}", shell_word(directory.as_ref())),
-        None => resume,
+        Some(directory) => command.in_directory(directory),
+        None => command.to_string(),
     }
 }
 

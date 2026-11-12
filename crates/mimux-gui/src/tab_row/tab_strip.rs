@@ -1,18 +1,24 @@
 //! The tab row's tabs, those leaving among them: lays each tab's content out where
 //! [`TabMotions`] says it stands, fades and clips it while it moves, and draws each project run's
-//! underline beneath, as [`strip_layout`](super::strip_layout) places them. One tick callback
-//! runs while a tab moves or the row scrolls to a newly shown tab, and none while the row rests.
+//! underline beneath, as [`strip_layout`](super::strip_layout) places them, held while the pointer
+//! that saw a tab leave stays over the strip, as [`StripHold`] decides. One tick callback runs
+//! while a tab moves, the tabs widen, or the row scrolls to a newly shown tab, and none while the
+//! row rests.
+
+mod drag;
 
 use gtk4::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
-use mimux_gui::window_shell::row::{TabRowKey, project_runs};
+use mimux_gui::window_shell::row::{ProjectRun, TabRowKey, project_runs};
 use mimux_models::ProjectId;
 
 use super::{
+    strip_hold::{LiveChange, StripHold},
     strip_layout::{self, RunUnderline, StripTab, TabPlace},
     tab_content::{TabContent, snapshot_with_faded_end},
-    tab_motion::{FrameTime, MotionClock, StandingTab, TabMotions},
+    tab_drag::Slide,
+    tab_motion::{MotionClock, StandingTab, TabMotions},
 };
-use crate::motion;
+use crate::motion::{self, FrameTime};
 
 const UNDERLINE_HEIGHT_PX: i32 = 3;
 const UNDERLINE_SPACING_PX: i32 = 2;
@@ -42,7 +48,82 @@ glib::wrapper! {
 
 impl TabStrip {
     pub(super) fn new() -> Self {
-        glib::Object::new()
+        let strip: Self = glib::Object::new();
+        strip.add_controller(strip.hover_controller());
+        strip
+    }
+
+    /// Notes the pointer moving over the strip, and lets held tabs widen once it leaves, unless it
+    /// drags a tab. A touch moves no pointer over the strip.
+    fn hover_controller(&self) -> gtk4::EventControllerMotion {
+        let controller = gtk4::EventControllerMotion::new();
+        let strip = self.downgrade();
+        controller.connect_motion(move |controller, _, _| {
+            let touch = controller
+                .current_event_device()
+                .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
+            if let Some(strip) = strip.upgrade().filter(|_| !touch) {
+                strip.imp().hovered.set(true);
+            }
+        });
+        let strip = self.downgrade();
+        controller.connect_leave(move |_| {
+            if let Some(strip) = strip.upgrade() {
+                strip.pointer_left();
+            }
+        });
+        controller
+    }
+
+    fn pointer_left(&self) {
+        self.imp().hovered.set(false);
+        if !self.is_dragging() {
+            self.release_hold();
+        }
+    }
+
+    /// Holds the tabs as they stand when one leaves under the pointer, and lets them widen once
+    /// one comes, as the row's tabs go from those live now to `keys`.
+    fn follow_hold(&self, keys: &[TabRowKey]) {
+        let imp = self.imp();
+        let now = self.now();
+        let change = {
+            let motions = imp.motions.borrow();
+            let live: Vec<&TabRowKey> = motions
+                .standing(now)
+                .filter(|tab| !tab.leaving)
+                .map(|tab| tab.key)
+                .collect();
+            LiveChange::between(&live, keys)
+        };
+        match change {
+            LiveChange::Came => self.release_hold(),
+            LiveChange::Left { last } if imp.hovered.get() => {
+                let hold = strip_layout::hold(
+                    &self.strip_tabs(now),
+                    self.width(),
+                    imp.hold.get().fill(now),
+                    last,
+                );
+                imp.hold.set(StripHold::Held(hold));
+            }
+            LiveChange::Left { .. } | LiveChange::Kept => {}
+        }
+    }
+
+    /// Lets held tabs widen to the whole strip.
+    fn release_hold(&self) {
+        let imp = self.imp();
+        let hold = imp.hold.get();
+        let released = hold.release(self.motion_clock());
+        if released == hold {
+            return;
+        }
+        imp.hold.set(released);
+        self.queue_allocate();
+        if released.is_widening() {
+            self.tick_while_needed();
+        }
     }
 
     /// Shows `entries`, the row's live tabs in order: a new tab grows in, a missing one shrinks
@@ -51,6 +132,8 @@ impl TabStrip {
     pub(super) fn show(&self, entries: Vec<StripEntry>) {
         let imp = self.imp();
         let keys: Vec<TabRowKey> = entries.iter().map(|entry| entry.key.clone()).collect();
+        self.follow_row_while_dragging(&keys);
+        self.follow_hold(&keys);
         let change = imp.motions.borrow_mut().follow(&keys, self.motion_clock());
         let mut relaid = change.changed;
         let mut redrawn = false;
@@ -82,6 +165,8 @@ impl TabStrip {
                 key: entry.key,
                 content: entry.content,
                 project: entry.project,
+                run_slide: Slide::SETTLED,
+                tab_slide: Slide::SETTLED,
             });
             return EntryChange::Relaid;
         };
@@ -102,7 +187,7 @@ impl TabStrip {
     /// Scrolls the row to where the tab showing `key` comes to rest, over the time a tab takes
     /// to grow in, so that a tab growing at the row's end stays in view as it grows.
     pub(super) fn keep_in_view(&self, key: TabRowKey) {
-        let Some(adjustment) = self.scroll_adjustment() else {
+        let Some(adjustment) = self.scroll_adjustment().filter(|_| !self.is_dragging()) else {
             return;
         };
         let from_px = adjustment.value();
@@ -130,19 +215,11 @@ impl TabStrip {
     }
 
     fn motion_clock(&self) -> MotionClock {
-        match self.frame_clock() {
-            Some(clock) if motion::animates(self.upcast_ref()) => {
-                MotionClock::Animated(FrameTime::from_us(clock.frame_time()))
-            }
-            Some(_) | None => MotionClock::Instant,
-        }
+        FrameTime::animating(self).map_or(MotionClock::Instant, MotionClock::Animated)
     }
 
-    /// The frame clock's time; without a clock, the time when every motion ended.
     fn now(&self) -> FrameTime {
-        self.frame_clock().map_or(FrameTime::SETTLED, |clock| {
-            FrameTime::from_us(clock.frame_time())
-        })
+        FrameTime::now(self)
     }
 
     fn remove_reaped(&self, reaped: &[TabRowKey]) {
@@ -190,8 +267,25 @@ impl TabStrip {
         if change.changed {
             self.queue_resize();
         }
+        let hold = imp.hold.get();
+        imp.hold.set(hold.advance(now));
+        if hold.is_widening() {
+            self.queue_allocate();
+        }
         let keeping_in_view = self.scroll_kept_into_view(now);
-        if imp.motions.borrow().is_moving() || keeping_in_view {
+        self.autoscroll();
+        let sliding = self.slides_moving(now);
+        // The frame after the last slide draws every tab where it rests.
+        if sliding || imp.slid.replace(sliding) {
+            self.queue_draw();
+        }
+        if imp.motions.borrow().is_moving()
+            || imp.hold.get().is_widening()
+            || keeping_in_view
+            || sliding
+            || self.is_dragging()
+            || imp.settle.borrow().is_some()
+        {
             return glib::ControlFlow::Continue;
         }
         // Breaking removes the callback, which must not be removed again.
@@ -210,7 +304,7 @@ impl TabStrip {
             imp.kept_in_view.replace(None);
             return false;
         };
-        let progress = now.progress_since(kept.started, motion::OPEN_DURATION_MS * 1000);
+        let progress = now.progress_since(kept.started, motion::OPEN_DURATION);
         let eased = motion::ease_out_cubic(progress);
         self.scroll(kept.from_px + (to_px - kept.from_px) * eased, now);
         let arrived = progress >= 1.0 && !imp.motions.borrow().is_moving();
@@ -231,7 +325,8 @@ impl TabStrip {
         let page_px = self.parent()?.width();
         let tabs = self.strip_tabs(FrameTime::SETTLED);
         let width_px = strip_layout::width_min(&tabs).max(page_px);
-        let (places, _) = strip_layout::lay_out(&tabs, width_px);
+        let fill = self.imp().hold.get().fill(FrameTime::SETTLED);
+        let (places, _) = strip_layout::lay_out(&tabs, width_px, fill);
         let index = self
             .imp()
             .slots
@@ -273,15 +368,11 @@ impl TabStrip {
     fn strip_tabs(&self, now: FrameTime) -> Vec<StripTab> {
         let imp = self.imp();
         let slots = imp.slots.borrow();
-        let projects: Vec<Option<&ProjectId>> = slots
-            .iter()
-            .map(|slot| slot.project.as_ref().map(|underline| &underline.project))
-            .collect();
         let motions = imp.motions.borrow();
         slots
             .iter()
             .zip(motions.standing(now))
-            .zip(project_runs(&projects))
+            .zip(slot_runs(&slots))
             .map(|((slot, standing), run)| {
                 debug_assert_eq!(&slot.key, standing.key);
                 let StandingTab {
@@ -329,8 +420,9 @@ impl TabStrip {
 
     fn allocate_tabs(&self, width: i32, height: i32) {
         let imp = self.imp();
-        let tabs = self.strip_tabs(self.now());
-        let (places, underlines) = strip_layout::lay_out(&tabs, width);
+        let now = self.now();
+        let tabs = self.strip_tabs(now);
+        let (places, underlines) = strip_layout::lay_out(&tabs, width, imp.hold.get().fill(now));
         let content_height = (height - UNDERLINE_ROOM_PX).max(0);
         for (slot, place) in imp.slots.borrow_mut().iter_mut().zip(&places) {
             slot.content.size_allocate(
@@ -339,6 +431,7 @@ impl TabStrip {
             );
         }
         imp.places.replace(places);
+        self.settle_slides(now);
         let slots = imp.slots.borrow();
         imp.underlines.replace(
             underlines
@@ -353,8 +446,22 @@ impl TabStrip {
 
     fn snapshot_tabs(&self, snapshot: &gtk4::Snapshot) {
         let imp = self.imp();
-        for (slot, place) in imp.slots.borrow().iter().zip(imp.places.borrow().iter()) {
-            self.snapshot_tab(snapshot, &slot.content, *place);
+        let now = self.now();
+        let on_top = self.drawn_on_top();
+        let shifts: Vec<(f64, f64)> = (0..imp.slots.borrow().len())
+            .map(|index| self.shift_px(index, now))
+            .collect();
+        let draw_order = (0..shifts.len())
+            .filter(|index| !on_top.as_ref().is_some_and(|top| top.contains(index)))
+            .chain(on_top.clone().into_iter().flatten());
+        for index in draw_order {
+            let slots = imp.slots.borrow();
+            let places = imp.places.borrow();
+            let (Some(slot), Some(place)) = (slots.get(index), places.get(index)) else {
+                continue;
+            };
+            let (run_px, tab_px) = shifts[index];
+            self.snapshot_tab(snapshot, &slot.content, *place, run_px + tab_px);
         }
         #[expect(
             clippy::cast_precision_loss,
@@ -365,13 +472,14 @@ impl TabStrip {
             UNDERLINE_HEIGHT_PX as f32,
         );
         for DrawnUnderline { underline, rgb } in imp.underlines.borrow().iter() {
+            let run_px = shifts.get(underline.first).map_or(0.0, |shift| shift.0);
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "strip positions and opacities far within f32's range"
             )]
             let (start, end, opacity) = (
-                underline.start_px as f32,
-                underline.end_px as f32,
+                (underline.start_px + run_px) as f32,
+                (underline.end_px + run_px) as f32,
                 underline.opacity as f32,
             );
             if end - start < height {
@@ -391,8 +499,15 @@ impl TabStrip {
         }
     }
 
-    /// Draws a tab's content faded, and clipped with a faded end below its minimum.
-    fn snapshot_tab(&self, snapshot: &gtk4::Snapshot, content: &TabContent, place: TabPlace) {
+    /// Draws a tab's content `shift_px` from its place, faded, and clipped with a faded end below
+    /// its minimum.
+    fn snapshot_tab(
+        &self,
+        snapshot: &gtk4::Snapshot,
+        content: &TabContent,
+        place: TabPlace,
+        shift_px: f64,
+    ) {
         let TabPlace {
             x_px,
             width_px,
@@ -401,6 +516,15 @@ impl TabStrip {
         } = place;
         if shown_px <= 0 || opacity <= 0.0 {
             return;
+        }
+        let shifted = shift_px.abs() >= 0.5;
+        if shifted {
+            snapshot.save();
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "strip positions far within f32's range"
+            )]
+            snapshot.translate(&graphene::Point::new(shift_px as f32, 0.0));
         }
         let faded = opacity < 1.0;
         if faded {
@@ -424,6 +548,9 @@ impl TabStrip {
         if faded {
             snapshot.pop();
         }
+        if shifted {
+            snapshot.restore();
+        }
     }
 }
 
@@ -438,6 +565,18 @@ struct Slot {
     key: TabRowKey,
     content: TabContent,
     project: Option<ProjectUnderline>,
+    /// How the tab's run, and the tab within it, slide toward where a drag puts them.
+    run_slide: Slide,
+    tab_slide: Slide,
+}
+
+/// Where each of `slots` stands in its run, leaving tabs included.
+fn slot_runs(slots: &[Slot]) -> Vec<ProjectRun> {
+    let projects: Vec<Option<&ProjectId>> = slots
+        .iter()
+        .map(|slot| slot.project.as_ref().map(|underline| &underline.project))
+        .collect();
+    project_runs(&projects)
 }
 
 /// A scroll toward the tab showing `key`, from `from_px` at `started`.
@@ -460,7 +599,10 @@ mod imp {
     use gtk4::{glib, prelude::*, subclass::prelude::*};
     use mimux_gui::window_shell::row::TabRowKey;
 
-    use super::{DrawnUnderline, KeptInView, Slot, TabMotions, TabPlace};
+    use super::{
+        super::tab_drag::SettleFrom, DrawnUnderline, KeptInView, Slot, StripHold, TabMotions,
+        TabPlace, drag::StripDrag,
+    };
 
     #[derive(Default)]
     pub(crate) struct TabStrip {
@@ -474,6 +616,16 @@ mod imp {
         /// The tabs' content heights when the strip last held one, which an empty strip keeps so
         /// that the row keeps its height.
         pub(super) content_heights: Cell<(i32, i32)>,
+        /// Receives drops, in a strip whose tabs drag.
+        pub(super) moved: RefCell<Option<crate::tab_row::TabMoveHandler>>,
+        pub(super) drag: RefCell<Option<StripDrag>>,
+        /// Where each tab drew as the last drag ended, until the next layout starts its slides.
+        pub(super) settle: RefCell<Option<std::collections::HashMap<TabRowKey, SettleFrom>>>,
+        /// Whether a slide moved in the last frame.
+        pub(super) slid: Cell<bool>,
+        /// Whether the pointer moved over the strip since it last left.
+        pub(super) hovered: Cell<bool>,
+        pub(super) hold: Cell<StripHold>,
     }
 
     #[glib::object_subclass]

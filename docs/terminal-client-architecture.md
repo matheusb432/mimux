@@ -65,19 +65,17 @@ The server supports remote `HostSession` targets through [open_remote_terminal](
 A child exit and a transport disconnect keep their distinct effects: the server ends a lost host's stream without `Ended`, so the tab reattaches with bounded backoff, while a detach or session end finishes the tab with a reason the window shell maps to saved-tab effects.
 The tab terminal accepts an authenticated `mimux-client` from the composition root, which owns credential discovery.
 
-## Capabilities for later parity
+## Shared file and input capabilities
 
-| Later terminal feature | Reusable capability and remaining client boundary |
-| -- | -- |
-| Quick-read | [Pure VT parsing and bounded batching](../crates/mimux-wire/src/terminal/quick_read.rs) feed [server filesystem checks and session history](../crates/mimux-application/src/terminal/quick_read.rs), which publish `TerminalRecentFiles`. mimux-gui's [tab terminals](../crates/mimux-gui/src/tab_terminal.rs) publish each snapshot, and its [file previews](../crates/mimux-gui/src/file_preview.rs) and [preview view](../crates/mimux-gui/src/file_preview_view.rs) open them; the trigger, list, and viewer chrome remain. |
-| Quick-upload | [FileService](../crates/mimux-wire/proto/mimux/v1/file_service.proto) owns constraints and project uploads, including into a configured host's project and, without a confirmed destination, into the project's current one; [streamed upload](../crates/mimux-client/src/streamed_upload.rs) supplies the browser transport. Native file selection and insertion into the terminal remain client effects. |
-| Session management | Catalog, ensure, deletion, persisted-tab RPCs, and snapshot streams are independent of the picker UI. |
-| Shared actions and attention | [VT input encoding](../crates/mimux-wire/src/terminal/input.rs) and [attention notices](../crates/mimux-models/src/terminal_activity/notices.rs) are pure and reusable. Physical keyboard handling and terminal modes remain renderer responsibilities: mimux-gui translates [GTK input](../crates/mimux-gui/src/terminal_input.rs) into [terminal input](../crates/mimux-gui/src/tab_terminal/user_input.rs) that the engine encodes under the program's modes. |
-| File and directory actions | The file service and [quick-read policy](../crates/mimux-application/src/terminal/quick_read/get_terminal_quick_read_policy.rs) own host filesystem facts and allowed paths. Native hit testing, action presentation, and scratchpad routing need explicit behavior before implementation. |
-| Icons and agent integrations | Existing project metadata and activity frames provide inputs. Native icon rendering, agent hook ingestion, and tmux scratchpad operations require their own contracts; the renderer should consume their results through application capabilities. |
+[Files guidance](agents/files.md) owns preview, upload, and host-forwarding contracts.
+Browser quick-read uses recent-file snapshots; mimux-gui resolves the token under Ctrl+hover through [path resolution](../crates/mimux-application/src/terminal/resolve_terminal_path.rs), then opens its [file viewer](../crates/mimux-gui/src/file_viewer.rs) or folder tree.
+The native [upload workflow](../crates/mimux-gui/src/desktop/uploads.rs) sends dropped or selected files to the session's machine and inserts shell-escaped stored paths into its terminal.
+Keep file selection, hit testing, viewer presentation, and input insertion in the client.
 
-The [client-boundary audit](reports/MUX-0268-terminal-client-boundaries.md) explains why browser layout, touch input, picker search, and workspace tab projection remain local to the browser; the mimux-gui palette ranks sessions with [session search](../crates/mimux-models/src/terminal_catalog/search.rs).
-Adopting catalog rows in the browser requires resolving its documented presentation differences; sharing the session grammar does not require identical tab layouts.
+[VT input encoding](../crates/mimux-wire/src/terminal/input.rs) and [attention notices](../crates/mimux-models/src/terminal_activity/notices.rs) are reusable pure capabilities.
+mimux-gui translates [GTK input](../crates/mimux-gui/src/terminal_input.rs) into [terminal input](../crates/mimux-gui/src/tab_terminal/user_input.rs), which the engine encodes under the program's modes.
+Browser layout, touch input, picker search, and workspace projection remain local; native palette search uses [session ranking](../crates/mimux-models/src/terminal_catalog/search.rs).
+The [client-boundary audit](reports/MUX-0268-terminal-client-boundaries.md) records the original comparison and its limitations.
 
 ## Verification boundaries
 

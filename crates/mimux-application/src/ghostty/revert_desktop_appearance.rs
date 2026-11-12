@@ -29,7 +29,7 @@ pub async fn execute(
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use mimux_models::ghostty::{Appearance, FontSize, PreviewOwner};
+    use mimux_models::ghostty::{Appearance, FontSize, PreviewOwner, WindowAppearance};
 
     use crate::ghostty::{
         preview_desktop_appearance::{self, PreviewDesktopAppearance},
@@ -41,10 +41,10 @@ mod tests {
     async fn only_the_previews_owner_reverts_it() -> anyhow::Result<()> {
         let mut fixture = fixture().await?;
         let owner = PreviewOwner::try_new(7)?;
-        let appearance = Appearance {
+        let appearance = Appearance::uniform(WindowAppearance {
             font_size: Some(FontSize::try_new(18)?),
-            ..Appearance::default()
-        };
+            ..WindowAppearance::default()
+        });
         preview_desktop_appearance::execute(
             PreviewDesktopAppearance {
                 appearance: appearance.clone(),

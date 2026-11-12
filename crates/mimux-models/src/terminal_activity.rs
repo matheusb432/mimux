@@ -216,18 +216,37 @@ pub enum TerminalForeground {
     Command(TerminalCommandName),
 }
 
-const SHELL_PROCESS_NAMES: [&str; 14] = [
-    "sh", "ash", "dash", "bash", "zsh", "fish", "ksh", "mksh", "oksh", "csh", "tcsh", "nu",
-    "elvish", "xonsh",
-];
+/// Shells that read command lines with POSIX `sh` quoting and `VAR=value` words.
+const POSIX_SHELL_PROGRAMS: [&str; 8] = ["sh", "ash", "dash", "bash", "zsh", "ksh", "mksh", "oksh"];
+const OTHER_SHELL_PROGRAMS: [&str; 6] = ["fish", "csh", "tcsh", "nu", "elvish", "xonsh"];
+
+/// Whether `name`, a process name as the multiplexer reports it, names a known shell; a login
+/// shell's leading `-` is ignored.
+#[must_use]
+pub fn is_known_shell_process(name: &str) -> bool {
+    is_known_shell_program(name.strip_prefix('-').unwrap_or(name))
+}
+
+/// Whether `program`, a program name without a login shell's leading `-`, is a known shell.
+#[must_use]
+pub fn is_known_shell_program(program: &str) -> bool {
+    is_posix_shell_program(program) || OTHER_SHELL_PROGRAMS.contains(&program)
+}
+
+/// Whether `program`, a program name without a login shell's leading `-`, is a shell of the
+/// POSIX family, which reads command lines written for `sh`.
+#[must_use]
+pub fn is_posix_shell_program(program: &str) -> bool {
+    POSIX_SHELL_PROGRAMS.contains(&program)
+}
 
 impl TerminalForeground {
     #[must_use]
     pub fn from_process_name(name: &str) -> Self {
-        let name = name.strip_prefix('-').unwrap_or(name);
-        if SHELL_PROCESS_NAMES.contains(&name) {
+        if is_known_shell_process(name) {
             return Self::Shell;
         }
+        let name = name.strip_prefix('-').unwrap_or(name);
         printable_text(name, TERMINAL_COMMAND_NAME_CHARS_MAX)
             .map_or(Self::Shell, |name| Self::Command(TerminalCommandName(name)))
     }

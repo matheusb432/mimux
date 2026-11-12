@@ -1,39 +1,50 @@
 //! The Mimux-owned tab row: one tab per session tab, a project-colored underline running beneath
-//! each run of one project's neighboring tabs, an optional notice, an upload's status, then the
-//! new-tab button.
+//! each run of one project's neighboring tabs, an optional notice, then an upload's status; the
+//! quake ends it with its new-tab button.
 //!
-//! Tabs share the row's width equally down to their minimum, the room of the session mark and the
-//! shown tab's close button, then scroll instead of widening the window; [`tab_fit`] decides what a
-//! narrow tab drops. A tab that comes grows into the row and one that goes shrinks out of it, as
+//! Tabs share the row's whole width equally down to their minimum, the room of the session mark
+//! and the shown tab's close button, then scroll instead of widening the window; other tabs show
+//! their close button only while hovered, without widening. [`tab_fit`] decides what a narrow tab
+//! drops, and [`strip_hold`] when tabs keep their widths while the pointer stays over them after
+//! one closed. A tab that comes grows into the row and one that goes shrinks out of it, as
 //! [`tab_motion`] decides and the [`tab_strip`] draws, along with the underlines. Tabs are reused
-//! by id and update only when their entry or host monogram changed.
+//! by id and update only when their entry or host monogram changed. A right click opens the tab's
+//! [`tab_menu`]. In a row whose tabs drag, a project's tab moves within its run, or the whole run
+//! among the runs, as [`tab_drag`] decides.
 
+mod strip_hold;
 mod strip_layout;
 mod tab_content;
+mod tab_drag;
 mod tab_fit;
+pub(crate) mod tab_menu;
 mod tab_motion;
 mod tab_strip;
 
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    rc::{Rc, Weak},
 };
 
-use gtk4::{glib, prelude::*};
+use gtk4::{gdk, glib, prelude::*};
+use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
 use mimux_gui::window_shell::{
     host_monogram::{HostMonogram, HostMonograms},
-    row::{HostBadge, TabRowEntry},
+    row::{HostBadge, TabRowEntry, TabRowKey},
     tabs::NativeTabId,
     uploads::UploadStatusView,
 };
 use mimux_models::{agents::SessionMark, rgb_color::RgbColor};
 
 use self::{
-    tab_content::{TabChildren, TabContent},
+    tab_content::{TabChildren, TabClose, TabContent},
+    tab_menu::{TabMenu, TabMenuHooks},
     tab_strip::{ProjectUnderline, StripEntry, TabStrip, UNDERLINE_ROOM_PX},
 };
 use crate::{
     motion,
+    overlay_layer::{OverlayLayer, PanelSide},
     project_icon::ProjectIconImage,
     session_mark::{SessionMarkView, mark_class, mark_description},
     tab_actions::TabAction,
@@ -41,23 +52,32 @@ use crate::{
     widget_parts::{HostMarker, MarkedMachine, set_class},
 };
 
+/// Receives a drop that moved tabs.
+pub(crate) type TabMoveHandler = Rc<dyn Fn(MoveDesktopTabs)>;
+
 const NOTICE_WIDTH_CHARS_MAX: i32 = 28;
+/// The style class of the scrolled strip holding the tabs.
+pub(crate) const STRIP_CSS_CLASS: &str = "tab-strip";
 /// The PWA's tabs draw their project icon this size.
 const TAB_ICON_PX: i32 = 15;
-const PRIMARY_BUTTON: u32 = 1;
-const MIDDLE_BUTTON: u32 = 2;
+/// What a tab outside every project shows where a project tab shows its icon, as the quake's
+/// list does for such a session.
+const SCRATCH_GLYPH_ICON: &str = "utilities-terminal-symbolic";
+const SETTINGS_GLYPH_ICON: &str = "emblem-system-symbolic";
 
 pub(crate) struct TabRow {
     row: gtk4::Box,
     strip: TabStrip,
     notice: gtk4::Label,
     upload: UploadStatus,
+    menu: Rc<TabMenu>,
     shown: RefCell<Vec<Tab>>,
     selected_shown: Cell<Option<NativeTabId>>,
 }
 
 impl TabRow {
-    pub(crate) fn new() -> Self {
+    /// A row whose tabs' menus open on `layer` on `menu_side` of a tab, toward the terminal.
+    pub(crate) fn new(layer: &OverlayLayer, menu_side: PanelSide, hooks: TabMenuHooks) -> Self {
         let strip = TabStrip::new();
         strip.set_hexpand(true);
         let viewport = gtk4::Viewport::builder().child(&strip).build();
@@ -66,6 +86,7 @@ impl TabRow {
             .vscrollbar_policy(gtk4::PolicyType::Never)
             .hexpand(true)
             .child(&viewport)
+            .css_classes([STRIP_CSS_CLASS])
             .build();
         let notice = gtk4::Label::builder()
             .ellipsize(gtk4::pango::EllipsizeMode::End)
@@ -76,14 +97,6 @@ impl TabRow {
             .visible(false)
             .build();
         let upload = UploadStatus::new(UNDERLINE_ROOM_PX);
-        let new_tab = gtk4::Button::builder()
-            .icon_name("list-add-symbolic")
-            .action_name(TabAction::New.detailed())
-            .tooltip_text("New tab")
-            .valign(gtk4::Align::Center)
-            .margin_bottom(UNDERLINE_ROOM_PX)
-            .css_classes(["flat"])
-            .build();
         let row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .css_classes(["tab-row"])
@@ -91,12 +104,13 @@ impl TabRow {
         row.append(&scroller);
         row.append(&notice);
         row.append(upload.widget());
-        row.append(&new_tab);
+        let menu = TabMenu::new(layer, menu_side, hooks);
         Self {
             row,
             strip,
             notice,
             upload,
+            menu,
             shown: RefCell::default(),
             selected_shown: Cell::new(None),
         }
@@ -106,8 +120,20 @@ impl TabRow {
         &self.row
     }
 
-    /// Names `notice` before the new-tab button, or nothing when it is empty. The quake, which has
-    /// no header, says here why a request failed or its server connection dropped.
+    /// Ends the row with a button, lined up with the tabs above their underlines.
+    pub(crate) fn append_button(&self, button: &gtk4::Button) {
+        button.set_valign(gtk4::Align::Center);
+        button.set_margin_bottom(UNDERLINE_ROOM_PX);
+        self.row.append(button);
+    }
+
+    /// Lets a project's tabs move by dragging them, handing each drop to `moved`.
+    pub(crate) fn enable_drag(&self, moved: TabMoveHandler) {
+        self.strip.enable_drag(moved);
+    }
+
+    /// Names `notice` after the tabs, or nothing when it is empty. The quake, which has no header,
+    /// says here why a request failed or its server connection dropped.
     pub(crate) fn show_notice(&self, notice: &str) {
         self.notice.set_label(notice);
         self.notice
@@ -115,9 +141,19 @@ impl TabRow {
         self.notice.set_visible(!notice.is_empty());
     }
 
-    /// Shows an upload's progress or result before the new-tab button, fading it out without one.
+    /// Shows an upload's progress or result after the tabs, fading it out without one.
     pub(crate) fn show_upload(&self, status: Option<&UploadStatusView>) {
         self.upload.show(status);
+    }
+
+    /// Opens tab `id`'s menu at its middle, as a right click there does.
+    pub(crate) fn open_menu(&self, id: NativeTabId) {
+        let shown = self.shown.borrow();
+        if let Some(tab) = shown.iter().find(|tab| tab.id == id) {
+            let content = tab.content.upcast_ref::<gtk4::Widget>();
+            self.menu
+                .open(id, content, f64::from(content.width()) / 2.0);
+        }
     }
 
     /// Shows `entries` in order, reusing the tabs of ids already shown, and keeps a newly
@@ -131,7 +167,7 @@ impl TabRow {
         for entry in entries {
             let tab = previous
                 .remove(&entry.id)
-                .unwrap_or_else(|| Tab::new(entry.id));
+                .unwrap_or_else(|| Tab::new(entry.id, Rc::downgrade(&self.menu)));
             tab.show(entry, monograms);
             strip_entries.push(tab.strip_entry(entry));
             shown.push(tab);
@@ -139,6 +175,7 @@ impl TabRow {
         for tab in previous.into_values() {
             tab.leave();
         }
+        self.menu.follow(entries.iter().map(|entry| entry.id));
         self.strip.show(strip_entries);
         let selected = entries.iter().find(|entry| entry.selected);
         let selected_id = selected.map(|entry| entry.id);
@@ -155,20 +192,31 @@ struct Tab {
     content: TabContent,
     mark: SessionMarkView,
     icon: ProjectIconImage,
+    glyph: gtk4::Image,
+    /// Holds the project icon or the scratch glyph, whichever shows.
+    icon_slot: gtk4::Box,
     name: gtk4::Label,
     program: gtk4::Label,
     host: HostMarker,
-    close: gtk4::Button,
     /// The entry and host monogram last shown.
     shown: RefCell<Option<(TabRowEntry, Option<HostMonogram>)>>,
 }
 
 impl Tab {
-    fn new(id: NativeTabId) -> Self {
+    fn new(id: NativeTabId, menu: Weak<TabMenu>) -> Self {
         let target = id.get().to_variant();
         let mark = SessionMarkView::new();
         let icon = ProjectIconImage::new(TAB_ICON_PX);
         icon.widget().set_visible(false);
+        let glyph = gtk4::Image::builder()
+            .pixel_size(TAB_ICON_PX)
+            .valign(gtk4::Align::Center)
+            .css_classes(["tab-glyph"])
+            .visible(false)
+            .build();
+        let icon_slot = gtk4::Box::builder().valign(gtk4::Align::Center).build();
+        icon_slot.append(icon.widget());
+        icon_slot.append(&glyph);
         let name = gtk4::Label::builder()
             .xalign(0.0)
             .css_classes(["tab-name"])
@@ -193,23 +241,24 @@ impl Tab {
         close.set_action_target_value(Some(&target));
         let content = TabContent::new(TabChildren {
             mark: mark.widget().clone().upcast(),
-            icon: icon.widget().clone().upcast(),
+            icon: icon_slot.clone().upcast(),
             name: name.clone(),
             program: program.clone(),
             host: host.widget().clone().upcast(),
-            close: close.clone().upcast(),
+            close: close.upcast(),
         });
         content.add_css_class("tab");
-        content.add_controller(click_gesture(id));
+        content.add_controller(click_gesture(id, menu));
         Self {
             id,
             content,
             mark,
             icon,
+            glyph,
+            icon_slot,
             name,
             program,
             host,
-            close,
             shown: RefCell::new(None),
         }
     }
@@ -231,13 +280,23 @@ impl Tab {
             .project
             .as_ref()
             .map(|project| (&project.appearance, project.appearance.terminal_tab_title()));
-        match tab_title {
+        let (icon_shown, glyph_shown) = match tab_title {
             Some((appearance, title)) if title.shows_icon() => {
                 self.icon.show(appearance.icon(), appearance.color());
-                self.icon.widget().set_visible(true);
+                (true, false)
             }
-            Some(_) | None => self.icon.widget().set_visible(false),
-        }
+            Some(_) => (false, false),
+            None => {
+                self.glyph.set_icon_name(Some(match entry.key {
+                    TabRowKey::Settings => SETTINGS_GLYPH_ICON,
+                    TabRowKey::Session(_) => SCRATCH_GLYPH_ICON,
+                }));
+                (false, true)
+            }
+        };
+        self.icon.widget().set_visible(icon_shown);
+        self.glyph.set_visible(glyph_shown);
+        self.icon_slot.set_visible(icon_shown || glyph_shown);
         let text_shown = tab_title.is_none_or(|(_, title)| title.shows_name());
         self.name.set_label(&entry.label.primary);
         self.name.set_visible(text_shown);
@@ -254,7 +313,11 @@ impl Tab {
         set_class(&self.content, "stopped", entry.stopped);
         self.content
             .set_tooltip_markup(Some(&tooltip_markup(entry)));
-        self.close.set_visible(entry.selected);
+        self.content.set_close(if entry.selected {
+            TabClose::Kept
+        } else {
+            TabClose::OnHover
+        });
         self.shown.replace(Some((entry.clone(), monogram)));
     }
 
@@ -281,7 +344,7 @@ impl Tab {
         content.remove_css_class("selected");
         content.set_has_tooltip(false);
         content.update_state(&[gtk4::accessible::State::Hidden(true)]);
-        self.close.set_visible(false);
+        self.content.set_close(TabClose::Never);
     }
 
     fn show_host(&self, badge: Option<&HostBadge>, monograms: &HostMonograms) {
@@ -301,27 +364,49 @@ fn marked_machine(badge: &HostBadge) -> MarkedMachine<'_> {
     }
 }
 
-/// A primary press selects the tab and a middle press closes it. The primary press stays
-/// unclaimed, since claiming it would cancel the close button's click.
-fn click_gesture(id: NativeTabId) -> gtk4::GestureClick {
+/// A primary click selects the tab, unless it lands on the close button, a middle press closes
+/// it, and a secondary press opens its menu. The primary press stays unclaimed, since claiming it
+/// would cancel the close button's click. It selects on release, so a press the strip's drag
+/// claims, which cancels this gesture, moves the tab without showing it, and the keyboard stays
+/// with the shown terminal.
+fn click_gesture(id: NativeTabId, menu: Weak<TabMenu>) -> gtk4::GestureClick {
     let gesture = gtk4::GestureClick::builder().button(0).build();
-    gesture.connect_pressed(move |gesture, _, _, _| {
-        let action = match gesture.current_button() {
-            PRIMARY_BUTTON => TabAction::Select,
-            MIDDLE_BUTTON => {
-                gesture.set_state(gtk4::EventSequenceState::Claimed);
-                TabAction::Close
+    gesture.connect_pressed(move |gesture, _, x, _| match gesture.current_button() {
+        gdk::BUTTON_MIDDLE => {
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            activate(gesture, TabAction::Close, id);
+        }
+        gdk::BUTTON_SECONDARY => {
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            if let (Some(menu), Some(widget)) = (menu.upgrade(), gesture.widget()) {
+                menu.open(id, &widget, x);
             }
-            _ => return,
+        }
+        _ => {}
+    });
+    gesture.connect_released(move |gesture, _, x, y| {
+        if gesture.current_button() != gdk::BUTTON_PRIMARY {
+            return;
+        }
+        let Some(content) = gesture.widget().and_downcast::<TabContent>() else {
+            return;
         };
-        if let Some(widget) = gesture.widget()
-            && let Err(error) =
-                widget.activate_action(action.detailed(), Some(&id.get().to_variant()))
-        {
-            eprintln!("activating {}: {error}", action.detailed());
+        let on_close = content
+            .pick(x, y, gtk4::PickFlags::DEFAULT)
+            .is_some_and(|picked| content.is_close(&picked));
+        if content.contains(x, y) && !on_close {
+            activate(gesture, TabAction::Select, id);
         }
     });
     gesture
+}
+
+fn activate(gesture: &gtk4::GestureClick, action: TabAction, id: NativeTabId) {
+    if let Some(widget) = gesture.widget()
+        && let Err(error) = widget.activate_action(action.detailed(), Some(&id.get().to_variant()))
+    {
+        eprintln!("activating {}: {error}", action.detailed());
+    }
 }
 
 /// The tab's name and program title, and where it runs, which a narrow tab's hidden monogram
@@ -358,4 +443,60 @@ fn tooltip_markup(entry: &TabRowEntry) -> String {
         "<b>{}</b>{program}{stopped}{host}{mark}",
         glib::markup_escape_text(&label.primary)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_gui::window_shell::{row::TabLabel, tabs::WindowTabs};
+    use mimux_models::RemoteHost;
+
+    use super::*;
+
+    fn entry(primary: &str, program: Option<&str>) -> TabRowEntry {
+        TabRowEntry {
+            id: WindowTabs::with_startup_picker().add_settings(0).unwrap(),
+            key: TabRowKey::Settings,
+            label: TabLabel {
+                primary: primary.to_owned(),
+                program: program.map(str::to_owned),
+            },
+            host: None,
+            project: None,
+            mark: None,
+            selected: false,
+            stopped: false,
+        }
+    }
+
+    #[test]
+    fn the_tooltip_names_the_tab_then_its_program_state_host_and_mark() {
+        assert_eq!(tooltip_markup(&entry("alpha", None)), "<b>alpha</b>");
+        let everything = TabRowEntry {
+            host: Some(HostBadge {
+                host: RemoteHost::try_new("laptop".to_owned()).unwrap(),
+                offline: true,
+            }),
+            mark: Some(SessionMark::NeedsOwner),
+            stopped: true,
+            ..entry("alpha", Some("vim"))
+        };
+        assert_eq!(
+            tooltip_markup(&everything),
+            "<b>alpha</b> <span alpha=\"50%\">— vim</span> (stopped)\n\
+             Runs on laptop, which is offline\nClaude needs you"
+        );
+        let bell = TabRowEntry {
+            mark: Some(SessionMark::Attention),
+            ..entry("alpha", None)
+        };
+        assert_eq!(tooltip_markup(&bell), "<b>alpha</b>");
+    }
+
+    #[test]
+    fn the_tooltip_escapes_the_names_it_shows() {
+        assert_eq!(
+            tooltip_markup(&entry("a<b>&c", Some("x < y"))),
+            "<b>a&lt;b&gt;&amp;c</b> <span alpha=\"50%\">— x &lt; y</span>"
+        );
+    }
 }

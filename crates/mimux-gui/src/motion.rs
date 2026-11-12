@@ -1,22 +1,26 @@
-//! Open and close motion for the window's overlays, cards, popovers, and side panels, after the
+//! Open and close motion for the window's overlays, cards, panels, and side panels, after the
 //! MUX-0315 defaults: a surface fades in while it rises into place and fades out while it sinks
 //! back, closing quicker than it opens; a side panel's content slides in from its edge instead.
-//! The tab row's tabs grow and shrink over the same durations.
+//! The tab row's tabs grow and shrink, and the glass beneath a surface [fades](fade), over the
+//! same durations, timed by [`FrameTime`].
 //!
 //! GTK's CSS transitions draw the motion, so it follows GNOME's reduce-animations setting
 //! (`gtk-enable-animations`) and an interrupted motion turns back from where it stands.
 //! [`Motion`] toggles their classes and owns what CSS cannot: the widget's visibility, which
 //! outlasts a closing fade, and its clicks and keyboard, which a closing surface gives up at once.
 
-use std::{cell::Cell, rc::Rc};
+mod fade;
+
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::side_panel::SidePanelSide;
 
+pub(crate) use self::fade::FadeDriver;
 use crate::widget_parts::set_class;
 
-pub(crate) const OPEN_DURATION_MS: i64 = 160;
-pub(crate) const CLOSE_DURATION_MS: i64 = 120;
+pub(crate) const OPEN_DURATION: Duration = Duration::from_millis(160);
+pub(crate) const CLOSE_DURATION: Duration = Duration::from_millis(120);
 /// How far a surface sinks below its place while closed.
 const RISE_PX: u32 = 8;
 /// How far a side panel's content sits beyond its place, toward its edge, while closed.
@@ -32,25 +36,23 @@ const SLIDE_CLASS: &str = "motion-slide";
 /// Slides a panel at the window's start in from the left.
 const SLIDE_START_CLASS: &str = "motion-slide-start";
 
-/// The rules that draw every [`Motion`] from its classes. A popover's `contents` rises, since GTK
-/// places the popover's own surface.
+/// The rules that draw every [`Motion`] from its classes.
 pub(crate) fn stylesheet() -> String {
     let rest_rise = format!("translate(0px, {RISE_PX}px)");
     let rest_slide = format!("translate({SLIDE_PX}px, 0px)");
     let rest_slide_start = format!("translate({}px, 0px)", -SLIDE_PX);
-    let opening = format!("{OPEN_DURATION_MS}ms ease-out");
-    let closing = format!("{CLOSE_DURATION_MS}ms ease-in");
+    let opening = format!("{}ms ease-out", OPEN_DURATION.as_millis());
+    let closing = format!("{}ms ease-in", CLOSE_DURATION.as_millis());
     format!(
         ".{MOTION_CLASS} {{ opacity: 0; }}
 .{MOTION_CLASS}.{OPEN_CLASS} {{ opacity: 1; transition: opacity {opening}, transform {opening}; }}
 .{MOTION_CLASS}.{CLOSING_CLASS} {{ transition: opacity {closing}, transform {closing}; }}
-.{RISE_CLASS}, popover.{MOTION_CLASS} > contents {{ transform: {rest_rise}; }}
+.{RISE_CLASS} {{ transform: {rest_rise}; }}
 .{SLIDE_CLASS} {{ transform: {rest_slide}; }}
 .{SLIDE_START_CLASS} {{ transform: {rest_slide_start}; }}
 .{OPEN_CLASS}.{RISE_CLASS}, .{OPEN_CLASS}.{SLIDE_CLASS}, .{OPEN_CLASS}.{SLIDE_START_CLASS},
-.{OPEN_CLASS} > .{RISE_CLASS},
-popover.{OPEN_CLASS} > contents {{ transform: translate(0px, 0px); }}
-.{OPEN_CLASS} > .{RISE_CLASS}, popover.{OPEN_CLASS} > contents {{ transition: transform {opening}; }}
+.{OPEN_CLASS} > .{RISE_CLASS} {{ transform: translate(0px, 0px); }}
+.{OPEN_CLASS} > .{RISE_CLASS} {{ transition: transform {opening}; }}
 .{CLOSING_CLASS} > .{RISE_CLASS} {{ transition: transform {closing}; }}
 "
     )
@@ -139,7 +141,7 @@ impl Motion {
                 self.restore_input();
                 self.fading.set_visible(true);
                 let motion = self.downgrade();
-                after_frames(&self.fading, 0, move || {
+                after_frames(&self.fading, Duration::ZERO, move || {
                     motion.follow(MotionRequest::FrameDrawn);
                 });
             }
@@ -156,7 +158,7 @@ impl Motion {
                 self.release_input();
                 self.fading.add_css_class(CLOSING_CLASS);
                 let motion = self.downgrade();
-                after_frames(&self.fading, CLOSE_DURATION_MS, move || {
+                after_frames(&self.fading, CLOSE_DURATION, move || {
                     motion.follow(MotionRequest::FadeEnded { ticket });
                 });
             }
@@ -224,39 +226,60 @@ impl WeakMotion {
     }
 }
 
-/// Fades and rises `popover` each time it pops up. It pops down at once: GTK and the compositor
-/// dismiss a popup, as on a click outside it, by unmapping its surface, which leaves no frame to
-/// fade.
-pub(crate) fn animate_popover(popover: &gtk4::Popover) {
-    popover.add_css_class(MOTION_CLASS);
-    let state: Rc<Cell<bool>> = Rc::default();
-    let shown = Rc::clone(&state);
-    popover.connect_map(move |popover| {
-        shown.set(true);
-        if !popover.settings().is_gtk_enable_animations() {
-            popover.add_css_class(OPEN_CLASS);
-            return;
-        }
-        let shown = Rc::clone(&shown);
-        let weak = popover.downgrade();
-        after_frames(popover.upcast_ref(), 0, move || {
-            if let Some(popover) = weak.upgrade()
-                && shown.get()
-            {
-                popover.add_css_class(OPEN_CLASS);
-            }
-        });
-    });
-    popover.connect_unmap(move |popover| {
-        state.set(false);
-        popover.remove_css_class(OPEN_CLASS);
-    });
-}
-
 /// Eases `progress`, from 0 to 1, out along a cubic: quick at first, then settling, as GTK's
 /// animated scrolling does.
 pub(crate) fn ease_out_cubic(progress: f64) -> f64 {
     1.0 - (1.0 - progress).powi(3)
+}
+
+/// A frame clock time in microseconds.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct FrameTime(i64);
+
+impl FrameTime {
+    /// Past every motion, where each stands at its end. A widget without a frame clock draws no
+    /// motion, so this is its time.
+    pub(crate) const SETTLED: Self = Self(i64::MAX);
+
+    pub(crate) const fn from_us(time_us: i64) -> Self {
+        Self(time_us)
+    }
+
+    /// `widget`'s frame clock time, or [`Self::SETTLED`] without a clock.
+    pub(crate) fn now(widget: &impl IsA<gtk4::Widget>) -> Self {
+        widget
+            .frame_clock()
+            .map_or(Self::SETTLED, |clock| Self::from_us(clock.frame_time()))
+    }
+
+    /// `widget`'s frame clock time while it draws motion, as [`animates`] decides; `None` where a
+    /// motion ends at once.
+    pub(crate) fn animating(widget: &impl IsA<gtk4::Widget>) -> Option<Self> {
+        let widget = widget.upcast_ref::<gtk4::Widget>();
+        widget
+            .frame_clock()
+            .filter(|_| animates(widget))
+            .map(|clock| Self::from_us(clock.frame_time()))
+    }
+
+    /// How far this time is along `duration` from `started`, from 0 to 1.
+    pub(crate) fn progress_since(self, started: Self, duration: Duration) -> f64 {
+        if duration.is_zero() {
+            return 1.0;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "frame times and motion durations far below f64's exact integer range"
+        )]
+        let progress = self.0.saturating_sub(started.0) as f64 / duration.as_micros() as f64;
+        progress.clamp(0.0, 1.0)
+    }
+
+    /// This time `duration` later, or [`Self::SETTLED`] past it.
+    pub(crate) fn saturating_add(self, duration: Duration) -> Self {
+        let duration_us = i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
+        Self(self.0.saturating_add(duration_us))
+    }
 }
 
 /// Whether `widget` draws its motion once shown: a hidden window or GNOME's reduce-animations
@@ -266,17 +289,30 @@ pub(crate) fn animates(widget: &gtk4::Widget) -> bool {
         && widget.settings().is_gtk_enable_animations()
 }
 
-/// Runs `ended` on the first frame at least `delay_ms` after the next one, never on the next one
+/// Runs `run` once the current signal returns, ahead of GTK's next redraw: a slow renderer
+/// drawing an animating custom shader keeps redraws queued back to back, which would hold off an
+/// idle of default priority for as long as the shader runs.
+pub(crate) fn after_signal(run: impl FnOnce() + 'static) {
+    let mut run = Some(run);
+    glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+        if let Some(run) = run.take() {
+            run();
+        }
+        glib::ControlFlow::Break
+    });
+}
+
+/// Runs `ended` on the first frame at least `delay` after the next one, never on the next one
 /// itself: GTK starts a CSS transition on the frame after its classes change, and draws a
 /// widget's starting style on the frame after it shows.
-pub(crate) fn after_frames(widget: &gtk4::Widget, delay_ms: i64, ended: impl FnOnce() + 'static) {
+pub(crate) fn after_frames(widget: &gtk4::Widget, delay: Duration, ended: impl FnOnce() + 'static) {
     let ended = Cell::new(Some(ended));
-    let first_frame_us = Cell::new(None);
+    let first_frame = Cell::new(None);
     widget.add_tick_callback(move |_, clock| {
-        let now_us = clock.frame_time();
-        let first_us = first_frame_us.get().unwrap_or(now_us);
-        first_frame_us.set(Some(first_us));
-        if now_us == first_us || now_us - first_us < delay_ms * 1000 {
+        let now = FrameTime::from_us(clock.frame_time());
+        let first = first_frame.get().unwrap_or(now);
+        first_frame.set(Some(first));
+        if now == first || now < first.saturating_add(delay) {
             return glib::ControlFlow::Continue;
         }
         if let Some(ended) = ended.take() {

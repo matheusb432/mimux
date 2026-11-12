@@ -34,15 +34,18 @@ pub struct TmuxOutputObserver {
     deferred_event: Option<TerminalOutputEvent>,
 }
 
-/// The tmux client arguments that attach to `name` in read-only control mode without sizing its
-/// windows. The caller runs them with `LC_ALL=C`.
+/// The tmux client arguments that attach to `name` in control mode without sizing its windows.
+/// The caller runs them with `LC_ALL=C`.
+///
+/// The client is not read-only: tmux 3.7 refuses `send-keys` whose target client is read-only,
+/// and a command run outside tmux targets the most recently active client, which an observer
+/// that attached last is. The observer sends no input of its own.
 pub(crate) fn observer_arguments(name: &SessionName) -> Vec<String> {
     [
         "-N",
         "-u",
         "-C",
         "attach-session",
-        "-r",
         "-f",
         "ignore-size,pause-after=1",
         "-t",
@@ -280,47 +283,21 @@ mod tests {
     use mimux_models::terminal_activity::TerminalNotification;
 
     use super::*;
-    use crate::tmux::Tmux;
+    use crate::tmux::private_server::PrivateTmux;
 
-    struct PrivateTmux(tempfile::TempDir);
-
-    impl PrivateTmux {
-        fn command(&self, args: &[&str]) -> String {
-            let output = std::process::Command::new("tmux")
-                .args([
-                    "-S",
-                    self.0.path().join("socket").to_str().unwrap(),
-                    "-f",
-                    "/dev/null",
-                ])
-                .args(args)
-                .env_remove("TMUX")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8(output.stdout).unwrap()
-        }
+    fn respawn_unselected_pane(private: &PrivateTmux, command: &str) {
+        private.command(&["respawn-pane", "-k", "-t", "=work:1.0", command]);
     }
 
-    impl PrivateTmux {
-        fn respawn_unselected_pane(&self, command: &str) {
-            self.command(&["respawn-pane", "-k", "-t", "=work:1.0", command]);
-        }
-
-        fn dimensions(&self) -> String {
-            self.command(&[
-                "list-panes",
-                "-s",
-                "-t",
-                "=work",
-                "-F",
-                "#{pane_id}:#{pane_width}:#{pane_height}",
-            ])
-        }
+    fn dimensions(private: &PrivateTmux) -> String {
+        private.command(&[
+            "list-panes",
+            "-s",
+            "-t",
+            "=work",
+            "-F",
+            "#{pane_id}:#{pane_width}:#{pane_height}",
+        ])
     }
 
     async fn event_within_two_seconds(observer: &mut TmuxOutputObserver) -> TerminalOutputEvent {
@@ -330,30 +307,12 @@ mod tests {
             .unwrap()
     }
 
-    impl Drop for PrivateTmux {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("tmux")
-                .args([
-                    "-N",
-                    "-S",
-                    self.0.path().join("socket").to_str().unwrap(),
-                    "kill-server",
-                ])
-                .output();
-        }
-    }
-
     #[tokio::test]
     async fn native_observer_reports_only_signals_from_unselected_panes_without_resizing() {
-        if std::process::Command::new("tmux")
-            .arg("-V")
-            .output()
-            .is_err()
-        {
+        let Some(private) = PrivateTmux::new() else {
             eprintln!("skipping native tmux observation: tmux is not installed");
             return;
-        }
-        let private = PrivateTmux(tempfile::tempdir().unwrap());
+        };
         private.command(&[
             "new-session",
             "-d",
@@ -368,15 +327,8 @@ mod tests {
         private.command(&["set-option", "-t", "work", "status-interval", "1"]);
         private.command(&["set-option", "-t", "work", "status-right", "%H:%M:%S"]);
         private.command(&["new-window", "-d", "-t", "=work:1", "sleep 30"]);
-        let before = private.dimensions();
-        let (_fixture, executable) = crate::multiplexer::tests::fixture_executable(
-            "tmux",
-            &format!(
-                "exec tmux -S '{}' -f /dev/null \"$@\"\n",
-                private.0.path().join("socket").display()
-            ),
-        );
-        let client = Tmux::at(executable);
+        let before = dimensions(&private);
+        let (_fixture, client) = private.client();
         let mut observer = client
             .observe_output(&SessionName::try_new("work".to_owned()).unwrap())
             .unwrap();
@@ -390,20 +342,26 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(private.dimensions(), before);
-        private.respawn_unselected_pane("printf '\\033]0;title\\007new information'; sleep 30");
+        assert_eq!(dimensions(&private), before);
+        respawn_unselected_pane(
+            &private,
+            "printf '\\033]0;title\\007new information'; sleep 30",
+        );
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
             TerminalOutputEvent::TitleSet
         );
-        private.respawn_unselected_pane("printf '\\033]777;notify;Build;done\\033\\\\'; sleep 30");
+        respawn_unselected_pane(
+            &private,
+            "printf '\\033]777;notify;Build;done\\033\\\\'; sleep 30",
+        );
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
             TerminalOutputEvent::Notification(
                 TerminalNotification::from_text("Build", "done").unwrap()
             )
         );
-        private.respawn_unselected_pane("printf 'done\\a'; sleep 30");
+        respawn_unselected_pane(&private, "printf 'done\\a'; sleep 30");
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
             TerminalOutputEvent::Bell
@@ -428,6 +386,45 @@ mod tests {
                 .await
                 .unwrap()
                 .is_err()
+        );
+        observer.shutdown().await;
+    }
+
+    /// tmux refuses `send-keys` while the client it takes as current, the most recently active
+    /// one, is read-only, which an observer that attached last is.
+    #[tokio::test]
+    async fn native_observer_leaves_its_session_open_to_typed_input() {
+        use mimux_application::ports::TerminalPaneClient as _;
+        use mimux_models::terminal::{TerminalInputText, TerminalPaneInput};
+
+        let Some(private) = PrivateTmux::new() else {
+            eprintln!("skipping native tmux observation: tmux is not installed");
+            return;
+        };
+        private.command(&["new-session", "-d", "-s", "work", "cat"]);
+        let (_fixture, client) = private.client();
+        let mut observer = client
+            .observe_output(&SessionName::try_new("work".to_owned()).unwrap())
+            .unwrap();
+        assert_eq!(
+            event_within_two_seconds(&mut observer).await,
+            TerminalOutputEvent::Ready
+        );
+        let pane = private.command(&["list-panes", "-t", "=work", "-F", "#{pane_id}"]);
+        let pane = TerminalPaneId::new(pane.trim().trim_start_matches('%').parse().unwrap());
+        let input = TerminalPaneInput::try_new(
+            Some(TerminalInputText::try_new("typed".to_owned()).unwrap()),
+            Vec::new(),
+            true,
+        )
+        .unwrap();
+
+        client.send_input(pane, &input).await.unwrap();
+
+        assert!(
+            private
+                .command(&["capture-pane", "-p", "-t", "=work:"])
+                .contains("typed")
         );
         observer.shutdown().await;
     }

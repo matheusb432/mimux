@@ -10,9 +10,11 @@ use thiserror::Error;
 use crate::ProjectId;
 
 pub mod appearance;
+mod project_order;
 mod projects_draft;
 
 use appearance::ProfileAppearance;
+pub use project_order::{ProjectBeside, move_project_beside};
 pub use projects_draft::{
     PROFILE_PROJECTS_MAX, ProfileProjectChoice, ProfileProjectMembership, ProfileProjectsDraft,
     ProfileProjectsDraftError,

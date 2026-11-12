@@ -154,6 +154,8 @@ enum Role {
     Transport,
     Frontend,
     RpcClient,
+    /// The Model Context Protocol server the installed CLI runs for coding agents.
+    Mcp,
     Client,
     NativeClient,
     TerminalEngine,
@@ -176,6 +178,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-gui-tests", Role::TestHarness),
     ("mimux-i18n", Role::Frontend),
     ("mimux-infra", Role::Infra),
+    ("mimux-mcp", Role::Mcp),
     ("mimux-native-service", Role::NativeService),
     ("mimux-migrator", Role::Migrator),
     ("mimux-models", Role::Models),
@@ -204,11 +207,12 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         return None;
     }
     Some(match (source, target) {
-        (Role::Server, Role::Frontend | Role::RpcClient | Role::Client | Role::Transport) => {
-            "server may not depend on frontend crates"
-        }
         (
-            Role::Frontend | Role::RpcClient | Role::Client | Role::Transport,
+            Role::Server,
+            Role::Frontend | Role::RpcClient | Role::Mcp | Role::Client | Role::Transport,
+        ) => "server may not depend on frontend crates",
+        (
+            Role::Frontend | Role::RpcClient | Role::Mcp | Role::Client | Role::Transport,
             Role::Server | Role::Application | Role::Infra | Role::BackendLibrary,
         ) => "frontend crates may not depend on backend crates",
         (Role::Models | Role::NativeService, _) => {
@@ -227,10 +231,13 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             "server may depend only on models, wire, application, infra, or backend libraries"
         }
         (Role::Cli, _) => {
-            "installed CLI may depend only on native service, models, wire, and the reusable gRPC client"
+            "installed CLI may depend only on native service, models, wire, the reusable gRPC client, and the MCP server"
         }
         (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
+        (Role::Mcp, _) => {
+            "the MCP server may depend only on models, wire, and the reusable gRPC client"
+        }
         (Role::Frontend | Role::RpcClient, _) => {
             "frontend crates may not depend on the client process root"
         }
@@ -282,8 +289,9 @@ fn allowed(source: Role, target: Role) -> bool {
         ),
         Role::Cli => matches!(
             target,
-            Role::NativeService | Role::RpcClient | Role::Models | Role::Wire
+            Role::NativeService | Role::RpcClient | Role::Mcp | Role::Models | Role::Wire
         ),
+        Role::Mcp => matches!(target, Role::Models | Role::Wire | Role::RpcClient),
         Role::NativeClient => matches!(
             target,
             Role::Models
@@ -409,6 +417,25 @@ mod tests {
         for target in [Role::Application, Role::Infra, ui_library] {
             assert!(forbidden_rule(Role::Cli, target).is_some());
         }
+    }
+
+    #[test]
+    fn mcp_server_is_a_frontend_the_installed_cli_runs() {
+        let mcp = classify("mimux-mcp").unwrap();
+        assert!(forbidden_rule(Role::Cli, mcp).is_none());
+        for target in [Role::Models, Role::Wire, Role::RpcClient] {
+            assert!(forbidden_rule(mcp, target).is_none());
+        }
+        for target in [
+            Role::Application,
+            Role::Infra,
+            Role::Server,
+            Role::Cli,
+            Role::NativeService,
+        ] {
+            assert!(forbidden_rule(mcp, target).is_some());
+        }
+        assert!(forbidden_rule(Role::Server, mcp).is_some());
     }
 
     #[test]

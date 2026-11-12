@@ -181,20 +181,16 @@ impl SettingsNavigation {
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalNavigation {
     other_sessions: Callback<()>,
-    details: Callback<()>,
     cancel_pending: Callback<()>,
     picker: Callback<()>,
     settings: Callback<()>,
     terminal: Callback<HostSession>,
+    created: Callback<HostSession>,
 }
 
 impl TerminalNavigation {
     pub(crate) fn other_sessions(self) {
         self.other_sessions.run(());
-    }
-
-    pub(crate) fn details(self) {
-        self.details.run(());
     }
 
     pub(crate) fn cancel_pending(self) {
@@ -211,6 +207,11 @@ impl TerminalNavigation {
 
     pub(crate) fn terminal(self, session_name: HostSession) {
         self.terminal.run(session_name);
+    }
+
+    /// Opens a session the server just created, before a remote listing can report it.
+    pub(crate) fn created(self, session: HostSession) {
+        self.created.run(session);
     }
 }
 
@@ -585,7 +586,6 @@ where
     let terminal_location = location.clone();
     TerminalNavigation {
         other_sessions: route_navigation(&navigate, AppRoute::OtherSessions),
-        details: route_navigation(&navigate, AppRoute::Details),
         cancel_pending: Callback::new(move |()| healthcheck_request.set(None)),
         picker: Callback::new({
             let navigate = navigate.clone();
@@ -605,6 +605,7 @@ where
                 );
             }
         }),
+        created: created_session_navigation(completion.clone(), healthcheck_request),
         terminal: Callback::new({
             move |session_name: HostSession| {
                 let request = TerminalNavigationRequest {
@@ -639,6 +640,28 @@ where
             }
         }),
     }
+}
+
+fn created_session_navigation<N>(
+    completion: TerminalNavigationCompletion<N>,
+    healthcheck_request: RwSignal<Option<TerminalNavigationRequest>>,
+) -> Callback<HostSession>
+where
+    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+{
+    let available = expect_context::<
+        crate::views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
+    >();
+    Callback::new(move |session: HostSession| {
+        healthcheck_request.set(None);
+        available.insert_created_session(&session);
+        completion.terminal_sessions.retry_terminal(&session);
+        let request = TerminalNavigationRequest {
+            source_url: current_url(&completion.location),
+            session_name: session,
+        };
+        completion.clone().handle(request, Ok(true));
+    })
 }
 
 fn route_navigation<N>(navigate: &N, route: AppRoute) -> Callback<()>

@@ -1,0 +1,263 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// Recordings of what this machine's tmux server, each session's processes, mimux itself, and the
+// system use, which the server samples from Linux /proc. docs/agents/backend.md describes the
+// contract. Every method fails with UNAVAILABLE and ERROR_REASON_RESOURCE_MONITOR_UNAVAILABLE on a
+// server that keeps no recordings: one not running on Linux, or one that started while another
+// server on this machine held its recordings. The message says which and what to do.
+service ResourceMonitorService {
+  // Starts a recording now and returns its ID; read it with GetResourceMonitor. Fails with
+  // INVALID_ARGUMENT for a schedule outside the bounds, with RESOURCE_EXHAUSTED and
+  // ERROR_REASON_RESOURCE_MONITOR_LIMIT_REACHED while 4 recordings run, and with UNAVAILABLE and
+  // ERROR_REASON_RESOURCE_MONITOR_UNAVAILABLE once the server is shutting down. Starting one
+  // deletes the oldest ended recordings beyond the newest 32.
+  rpc StartResourceMonitor(StartResourceMonitorRequest) returns (StartResourceMonitorResponse);
+  // Fails with NOT_FOUND and ERROR_REASON_RESOURCE_MONITOR_NOT_FOUND for an unknown recording.
+  rpc GetResourceMonitor(GetResourceMonitorRequest) returns (GetResourceMonitorResponse);
+  // Lists every kept recording, newest first.
+  rpc ListResourceMonitors(ListResourceMonitorsRequest) returns (ListResourceMonitorsResponse);
+  // Reports on the samples recorded so far, while it runs or after it ended. Fails as
+  // GetResourceMonitor does.
+  rpc GetResourceMonitorReport(GetResourceMonitorReportRequest) returns (GetResourceMonitorReportResponse);
+  // Ends a running recording as stopped. Fails as GetResourceMonitor does, and with
+  // FAILED_PRECONDITION and ERROR_REASON_RESOURCE_MONITOR_NOT_RUNNING once it ended.
+  rpc StopResourceMonitor(StopResourceMonitorRequest) returns (StopResourceMonitorResponse);
+  // Samples now outside any recording, measuring CPU shares over about a second. Fails with
+  // UNAVAILABLE and ERROR_REASON_RESOURCE_MONITOR_UNAVAILABLE when reading usage fails.
+  rpc GetResourceSnapshot(GetResourceSnapshotRequest) returns (GetResourceSnapshotResponse);
+}
+
+message StartResourceMonitorRequest {
+  // 60 to 86400.
+  uint32 duration_seconds = 1;
+  // 5 to 600, at most the duration, and at least the duration divided by 1440. Absent samples
+  // every 30 seconds, or less often when the duration needs it.
+  optional uint32 interval_seconds = 2;
+  // 1 to 64 characters without quotes, control characters, or bidirectional formatting
+  // characters.
+  optional string label = 3;
+}
+
+message StartResourceMonitorResponse {
+  // 8 lowercase hexadecimal digits.
+  string monitor_id = 1;
+}
+
+message GetResourceMonitorRequest {
+  string monitor_id = 1;
+}
+
+message GetResourceMonitorResponse {
+  ResourceMonitor monitor = 1;
+}
+
+message ListResourceMonitorsRequest {}
+
+message ListResourceMonitorsResponse {
+  repeated ResourceMonitor monitors = 1;
+}
+
+message GetResourceMonitorReportRequest {
+  string monitor_id = 1;
+  // How many sessions to show by CPU and by memory, 1 to 32; absent shows 8 of each.
+  optional uint32 top_count = 2;
+}
+
+message GetResourceMonitorReportResponse {
+  ResourceReport report = 1;
+  // The report as compact text for agents, a line per subject and per observation.
+  string text = 2;
+}
+
+message StopResourceMonitorRequest {
+  string monitor_id = 1;
+}
+
+message StopResourceMonitorResponse {}
+
+message GetResourceSnapshotRequest {
+  // As GetResourceMonitorReportRequest.top_count.
+  optional uint32 top_count = 1;
+}
+
+message GetResourceSnapshotResponse {
+  ResourceSnapshot snapshot = 1;
+  // The snapshot as compact text for agents.
+  string text = 2;
+}
+
+message ResourceMonitor {
+  string id = 1;
+  optional string label = 2;
+  ResourceMonitorState state = 3;
+  // Times are in microseconds since the Unix epoch.
+  int64 started_at_unix_micros = 4;
+  int64 deadline_unix_micros = 5;
+  uint32 duration_seconds = 6;
+  uint32 interval_seconds = 7;
+  uint32 sample_count = 8;
+  optional int64 last_sample_at_unix_micros = 9;
+  // Present once it ended.
+  optional int64 ended_at_unix_micros = 10;
+}
+
+enum ResourceMonitorState {
+  RESOURCE_MONITOR_STATE_UNSPECIFIED = 0;
+  RESOURCE_MONITOR_STATE_RUNNING = 1;
+  // It reached its deadline.
+  RESOURCE_MONITOR_STATE_FINISHED = 2;
+  RESOURCE_MONITOR_STATE_STOPPED = 3;
+  // The server was down when its deadline passed, or the recording grew as large as the server
+  // keeps one. A recording whose deadline is still ahead when the server starts again resumes
+  // instead, leaving a gap.
+  RESOURCE_MONITOR_STATE_INTERRUPTED = 4;
+}
+
+// CPU shares are percentages of one CPU, so 250 is two and a half CPUs busy. Memory is resident
+// memory in bytes, summed over a group's processes.
+message ResourceReport {
+  ResourceMonitor monitor = 1;
+  optional int64 first_sample_at_unix_micros = 2;
+  optional int64 last_sample_at_unix_micros = 3;
+  uint32 sample_count = 4;
+  // Pauses longer than two intervals, as while the server was down.
+  uint32 gap_count = 5;
+  uint64 gap_seconds = 6;
+  optional TmuxServerSummary tmux_server = 7;
+  // Every session any sample held.
+  uint32 session_count = 8;
+  // The busiest and largest sessions, busiest first.
+  repeated SessionSummary sessions = 9;
+  optional ProcessGroupSummary mimux_server = 10;
+  optional ProcessGroupSummary mimux_gui = 11;
+  optional SystemSummary system = 12;
+  // What the report singles out from explicit thresholds, one sentence each, at most 16.
+  repeated string observations = 13;
+}
+
+message CpuSummary {
+  float average_percent = 1;
+  float median_percent = 2;
+  float p95_percent = 3;
+  float max_percent = 4;
+  uint32 sample_count = 5;
+}
+
+message MemorySummary {
+  uint64 first_bytes = 1;
+  uint64 last_bytes = 2;
+  uint64 max_bytes = 3;
+}
+
+message TmuxServerSummary {
+  // The last server's.
+  uint32 pid = 1;
+  uint32 restarts = 2;
+  optional CpuSummary cpu = 3;
+  MemorySummary rss = 4;
+  uint32 threads_max = 5;
+  uint32 clients_last = 6;
+  uint32 clients_max = 7;
+  uint32 sessions_last = 8;
+  uint32 sessions_max = 9;
+}
+
+message SessionSummary {
+  string name = 1;
+  uint32 sample_count = 2;
+  optional CpuSummary cpu = 3;
+  MemorySummary rss = 4;
+  uint32 processes_last = 5;
+  uint32 processes_max = 6;
+  uint32 clients_last = 7;
+  uint32 clients_max = 8;
+  // At most 3: its busiest and largest processes across the samples that listed them.
+  repeated ProcessSummary top_processes = 9;
+}
+
+message ProcessSummary {
+  uint32 pid = 1;
+  string command = 2;
+  uint32 sample_count = 3;
+  optional float cpu_average_percent = 4;
+  optional float cpu_max_percent = 5;
+  uint64 rss_last_bytes = 6;
+  uint64 rss_max_bytes = 7;
+}
+
+message ProcessGroupSummary {
+  uint32 sample_count = 1;
+  optional CpuSummary cpu = 2;
+  MemorySummary rss = 3;
+  uint32 processes_last = 4;
+  uint32 processes_max = 5;
+}
+
+message SystemSummary {
+  uint32 cpu_count = 1;
+  // Of the 1-minute load average.
+  float load_average_mean = 2;
+  float load_average_max = 3;
+  uint64 memory_total_bytes = 4;
+  uint64 memory_available_min_bytes = 5;
+  uint64 memory_available_last_bytes = 6;
+}
+
+// CPU shares are absent where no earlier reading measured them.
+message ResourceSnapshot {
+  int64 sampled_at_unix_micros = 1;
+  uint32 window_millis = 2;
+  optional TmuxServerUsage tmux_server = 3;
+  // Every session the server held.
+  uint32 session_count = 4;
+  // The busiest and largest sessions, busiest first.
+  repeated SessionUsage sessions = 5;
+  optional ProcessGroupUsage mimux_server = 6;
+  optional ProcessGroupUsage mimux_gui = 7;
+  SystemUsage system = 8;
+}
+
+message TmuxServerUsage {
+  uint32 pid = 1;
+  optional float cpu_percent = 2;
+  uint64 rss_bytes = 3;
+  uint32 threads = 4;
+  // Clients drawing a session, apart from control-mode ones such as mimux's observers.
+  uint32 clients = 5;
+  uint32 control_clients = 6;
+}
+
+message SessionUsage {
+  string name = 1;
+  optional float cpu_percent = 2;
+  uint64 rss_bytes = 3;
+  uint32 processes = 4;
+  uint32 panes = 5;
+  uint32 clients = 6;
+  // At most 4: its busiest, then its largest, leaving out small idle ones.
+  repeated ProcessUsage top_processes = 7;
+}
+
+message ProcessUsage {
+  uint32 pid = 1;
+  string command = 2;
+  optional float cpu_percent = 3;
+  uint64 rss_bytes = 4;
+}
+
+message ProcessGroupUsage {
+  optional float cpu_percent = 1;
+  uint64 rss_bytes = 2;
+  uint32 processes = 3;
+}
+
+message SystemUsage {
+  uint32 cpu_count = 1;
+  float load_average_1m = 2;
+  float load_average_5m = 3;
+  float load_average_15m = 4;
+  uint64 memory_total_bytes = 5;
+  uint64 memory_available_bytes = 6;
+}

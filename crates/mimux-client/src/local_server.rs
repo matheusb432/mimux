@@ -9,14 +9,21 @@ use std::{
 };
 
 use directories::BaseDirs;
-use mimux_models::connections::{ConfiguredServerPort, HostCredentialError, HostCredentialFile};
+use mimux_models::{
+    connections::{ConfiguredServerPort, HostCredentialError, HostCredentialFile},
+    server_log::ServerLogFile,
+};
 use thiserror::Error;
 use toml_edit::DocumentMut;
 
 use crate::MimuxClient;
 
+pub mod ask;
+#[cfg(target_os = "linux")]
+pub mod pet_control;
 #[cfg(target_os = "linux")]
 pub mod pet_state;
+pub mod quake;
 pub mod shader_catalog;
 #[cfg(target_os = "linux")]
 pub mod usage_display;
@@ -42,6 +49,8 @@ pub enum LocalServerError {
     DataDirectoryUnavailable,
     #[error("the Mimux data directory is unavailable")]
     DatabaseDirectoryUnavailable,
+    #[error("the platform user state directory is unavailable; set XDG_STATE_HOME")]
+    StateDirectoryUnavailable,
     #[error("opening the host credential at {} failed: {error}; start Mimux first", path.display())]
     CredentialMissing { path: PathBuf, error: io::Error },
     #[error("reading host credential permissions failed: {0}")]
@@ -152,6 +161,39 @@ pub fn agent_report_spool_path() -> Result<PathBuf, LocalServerError> {
         .parent()
         .ok_or(LocalServerError::DatabaseDirectoryUnavailable)?
         .join(mimux_wire::agents::report_spool::AGENT_REPORT_SPOOL_FILE_NAME))
+}
+
+const ASK_HOME_DIRECTORY_NAME: &str = "ask";
+
+/// The Ask window's conversations' working directory, holding the persona and Claude Code settings
+/// the window writes; it lives beside the selected database.
+pub fn ask_home_path() -> Result<PathBuf, LocalServerError> {
+    Ok(database_path()?
+        .parent()
+        .ok_or(LocalServerError::DatabaseDirectoryUnavailable)?
+        .join(ASK_HOME_DIRECTORY_NAME))
+}
+
+/// The log an installed server writes, under the state root it selects outside hermetic mode:
+/// a non-empty `XDG_STATE_HOME` on Linux, else the platform state or local data directory.
+/// mimux-server's `paths` module owns the precedence, including the development root that debug
+/// builds use instead.
+pub fn server_log_path() -> Result<PathBuf, LocalServerError> {
+    let xdg_state_home = std::env::var_os("XDG_STATE_HOME")
+        .filter(|path| cfg!(target_os = "linux") && !path.is_empty())
+        .map(PathBuf::from);
+    let state_root = match xdg_state_home {
+        Some(root) => root,
+        None => BaseDirs::new()
+            .map(|directories| {
+                directories
+                    .state_dir()
+                    .unwrap_or(directories.data_local_dir())
+                    .to_path_buf()
+            })
+            .ok_or(LocalServerError::StateDirectoryUnavailable)?,
+    };
+    Ok(ServerLogFile::directory_in(&state_root).join(ServerLogFile::NAME))
 }
 
 /// Reads the private host credential that the server keeps beside the selected database.

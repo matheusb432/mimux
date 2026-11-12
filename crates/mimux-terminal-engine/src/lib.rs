@@ -46,7 +46,7 @@ pub use geometry::{
 pub use image::{FrameImages, ImageId, ImageLayer, ImagePixels, ImagePlacement};
 pub use input::{
     FocusChange, Key, KeyAction, KeyInput, Modifiers, MouseAction, MouseButton, MouseInput,
-    WheelTarget, codepoint_width, paste_is_safe,
+    WheelTarget, codepoint_width,
 };
 pub use search::{SearchMatch, SearchQuery};
 pub use selection::SelectionShape;

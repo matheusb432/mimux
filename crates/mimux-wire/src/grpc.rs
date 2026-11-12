@@ -2,9 +2,12 @@ pub(crate) mod agent_threads;
 pub(crate) mod agents;
 mod apps;
 pub(crate) mod claude_usage;
+mod client_start;
 mod connections;
 mod remote_hosts;
+mod resource_monitors;
 mod syntax_highlight;
+mod task_tracker;
 mod terminal_catalog;
 mod terminal_controls;
 

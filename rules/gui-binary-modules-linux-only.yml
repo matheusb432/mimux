@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ast-grep/ast-grep/main/schemas/rust_rule.json
+
+id: gui-binary-modules-linux-only
+language: rust
+severity: error
+message: 'Gate this module with #[cfg(target_os = "linux")], as every module of the mimux-gui binary is.'
+note: |
+  mimux-gui's modules use GTK, a Linux-only dependency, while the binary still builds elsewhere to
+  print that it supports only Linux, as the macOS and Windows checks build it. An ungated module
+  breaks those builds.
+files:
+  - crates/mimux-gui/src/main.rs
+rule:
+  kind: mod_item
+  not:
+    follows:
+      kind: attribute_item
+      regex: '^#\[cfg\(target_os = "linux"\)\]$'

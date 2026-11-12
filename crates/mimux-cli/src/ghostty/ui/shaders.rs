@@ -145,9 +145,14 @@ fn wrap(position: usize, count: usize, forward: bool) -> usize {
 pub(super) mod tests {
     use std::path::PathBuf;
 
-    use mimux_models::ghostty::shader_catalog::ShaderCatalogEntry;
+    use mimux_models::ghostty::{ShaderPath, shader_catalog::ShaderCatalogEntry};
 
     use super::*;
+
+    /// The file of [`catalog`]'s shader `name`.
+    pub(in crate::ghostty::ui) fn shader_path(name: &str) -> ShaderPath {
+        ShaderPath::try_new(PathBuf::from(format!("/shaders/{name}.glsl"))).unwrap()
+    }
 
     /// Trails `tail` (rendered last) and `stardust`, overlays `fireflies` and `aurora`, and the
     /// cursor `glow`.
@@ -194,8 +199,7 @@ pub(super) mod tests {
     #[test]
     fn exclusive_roles_preview_the_highlight_and_select_it_on_space() {
         let catalog = catalog();
-        let selection =
-            catalog.selection_of_names(&["tail.glsl".to_owned(), "glow.glsl".to_owned()]);
+        let selection = catalog.selection_of_paths(&[shader_path("tail"), shader_path("glow")]);
         let mut editor = ShaderEditor::new(&catalog, selection).unwrap();
         assert_eq!(editor.role(), ShaderRole::Trail);
         assert_eq!(names(&catalog, &editor.preview(&catalog)), ["glow", "tail"]);

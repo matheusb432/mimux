@@ -140,6 +140,7 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
         group,
         terminal,
     } = program;
+    channels.first_attached.get_or_init(std::time::Instant::now);
     channels.attachment.send_replace(AttachmentState::Attached);
     let mut buffer = vec![0; TERMINAL_DATA_BYTES_MAX].into_boxed_slice();
     let mut pending: Option<EngineInput> = None;
@@ -204,7 +205,13 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
                 continue;
             }
         };
-        match tokio::time::timeout(WRITE_TIMEOUT, terminal.write_all(input.as_bytes())).await {
+        let written = tokio::select! {
+            biased;
+            // The loop's close branch hangs the session up.
+            () = channels.close.cancelled() => continue,
+            written = tokio::time::timeout(WRITE_TIMEOUT, terminal.write_all(input.as_bytes())) => written,
+        };
+        match written {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::warn!(%error, "writing to the program's terminal failed"),
             Err(_) => tracing::warn!("dropped input the program did not read in time"),
@@ -347,7 +354,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        tab_terminal::{ProgramTerminalOptions, TabTerminal, TabTerminalEnd, UserInput},
+        tab_terminal::{
+            ProgramTerminalOptions, SendInputError, TabTerminal, TabTerminalEnd, UserInput,
+        },
         terminal_cells::terminal_defaults,
     };
 
@@ -418,6 +427,21 @@ mod tests {
             // Scripts write a partial file and rename it, so a present file is complete.
             fs::read_to_string(path).unwrap()
         }
+
+        /// Waits for the published frame to show `text`.
+        fn wait_for_screen(&self, text: &str) {
+            let frame = self.terminal.frame();
+            let deadline = Instant::now() + END_TIMEOUT;
+            while !frame
+                .with_frame(|frame| frame.rows().iter().any(|row| row.text().contains(text)))
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "the program never showed {text:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 
     fn process_exists(pid: &str) -> bool {
@@ -446,20 +470,7 @@ mod tests {
              head -c {} >\"$1/input.partial\" && mv \"$1/input.partial\" \"$1/input\"\n",
             expected.len()
         ));
-        let deadline = Instant::now() + END_TIMEOUT;
-        let shows_ready = || {
-            started
-                .terminal
-                .frame()
-                .with_frame(|frame| frame.rows().iter().any(|row| row.text().contains("ready")))
-        };
-        while !shows_ready() {
-            assert!(
-                Instant::now() < deadline,
-                "the program never drew its prompt"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        started.wait_for_screen("ready");
 
         let input = started.terminal.input();
         let key = KeyInput {
@@ -482,6 +493,26 @@ mod tests {
 
         assert_eq!(started.wait_for_file("input").as_bytes(), expected);
         assert!(matches!(started.finish(), TabTerminalEnd::SessionEnded));
+    }
+
+    #[test]
+    fn a_frame_stays_drawn_until_the_terminal_changes_it_again() {
+        let started = start("printf 'one'\nread -r _\nprintf 'two'\nexec sleep 600\n");
+        let frame = started.terminal.frame();
+        started.wait_for_screen("one");
+        assert!(frame.undrawn());
+
+        frame.draw(|_| ());
+        assert!(!frame.undrawn());
+
+        started
+            .terminal
+            .send_input(TerminalData::try_new(Bytes::from_static(b"\n")).unwrap())
+            .unwrap();
+        started.wait_for_screen("two");
+        assert!(frame.undrawn());
+        started.terminal.close();
+        assert!(matches!(started.finish(), TabTerminalEnd::Closed));
     }
 
     #[test]
@@ -511,6 +542,28 @@ mod tests {
         assert!(matches!(started.finish(), TabTerminalEnd::Closed));
         assert!(closed_at.elapsed() < HANGUP_GRACE);
         assert!(!process_exists(&pid));
+    }
+
+    #[test]
+    fn closing_ends_a_terminal_whose_program_stopped_reading_its_input() {
+        let started = start(
+            "stty raw -echo\n\
+             echo $$ >\"$1/pid.partial\" && mv \"$1/pid.partial\" \"$1/pid\"\nexec sleep 600\n",
+        );
+        started.wait_for_file("pid");
+        // Input fills the terminal, then the queue the program pump reads, then the terminal
+        // thread's own queue once that thread waits for room.
+        let chunk =
+            TerminalData::try_new(Bytes::from(vec![b'x'; TERMINAL_DATA_BYTES_MAX])).unwrap();
+        let input = started.terminal.input();
+        let deadline = Instant::now() + END_TIMEOUT;
+        while input.send(UserInput::Bytes(chunk.clone())) != Err(SendInputError::Full) {
+            assert!(Instant::now() < deadline, "the terminal kept taking input");
+        }
+        let closed_at = Instant::now();
+        started.terminal.close();
+        assert!(matches!(started.finish(), TabTerminalEnd::Closed));
+        assert!(closed_at.elapsed() < WRITE_TIMEOUT);
     }
 
     #[test]

@@ -90,7 +90,7 @@ pub struct ProjectRun {
 
 /// What a tab shows, which outlasts its native tab: reopening a stopped session or the Settings
 /// tab replaces its native tab with a new one, which the row keeps in the same place.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum TabRowKey {
     Session(HostSession),
     Settings,
@@ -132,15 +132,11 @@ pub fn project_runs(projects: &[Option<&ProjectId>]) -> Vec<ProjectRun> {
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        ProjectAppearance, ProjectName, SessionName,
-        project::terminal_tab_title::ProjectTerminalTabTitle,
+        ProjectAppearance, ProjectName, project::terminal_tab_title::ProjectTerminalTabTitle,
     };
 
     use super::*;
-
-    fn local(name: &str) -> HostSession {
-        HostSession::local(SessionName::try_new(name.to_owned()).unwrap())
-    }
+    use crate::test_fixtures::{local, project_id, remote};
 
     #[test]
     fn labels_set_program_titles_apart_from_session_names() {
@@ -160,10 +156,7 @@ mod tests {
 
     #[test]
     fn remote_labels_drop_their_host_and_keep_program_titles_per_mode() {
-        let remote = HostSession::remote(
-            RemoteHost::try_new("notebook".to_owned()).unwrap(),
-            SessionName::try_new("alpha-2".to_owned()).unwrap(),
-        );
+        let remote = remote("notebook", "alpha-2");
         let label = |title: &str| {
             let label = TabLabel::new(&remote, title);
             (label.primary, label.program)
@@ -191,7 +184,7 @@ mod tests {
     fn labels_name_what_the_project_tab_title_asks_for() {
         let alpha = local("alpha-2");
         let project = |tab_title| NativeTabProject {
-            id: ProjectId::try_new("ALP".to_owned()).unwrap(),
+            id: project_id("ALP"),
             name: ProjectName::try_new("Alpha".to_owned()).unwrap(),
             appearance: ProjectAppearance::default().with_terminal_tab_title(tab_title),
         };
@@ -221,8 +214,7 @@ mod tests {
 
     #[test]
     fn neighboring_tabs_of_one_project_share_a_run() {
-        let project = |id: &str| ProjectId::try_new(id.to_owned()).unwrap();
-        let (alpha, beta) = (project("ALP"), project("BET"));
+        let (alpha, beta) = (project_id("ALP"), project_id("BET"));
         let runs = project_runs(&[
             Some(&alpha),
             Some(&alpha),

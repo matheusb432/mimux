@@ -6,9 +6,11 @@
 //!
 //! The ignored test names each interval by creating `marker-<name>` in the directory
 //! `MIMUX_APPEARANCE_TRAFFIC_MARKS` names, so `strace -f -y` output splits at those opens, and
-//! writes what it timed into `recovery.json` there.
+//! writes what it timed into `recovery.json` there. Another ignored test times the parts of a
+//! panel's preview step a window's reload repeats into `preview-steps.json` there.
 
 use std::{
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -24,48 +26,21 @@ use mimux_gui::{
 };
 use mimux_models::{
     connections::ConfiguredServerPort,
-    ghostty::{Appearance, FontSize},
+    ghostty::{Appearance, FontSize, WindowAppearance},
 };
-use mimux_wire::ghostty::SavedSettings;
 use support::desktop::{Fixture, unconfigured_ghostty};
 
-mod support;
+use crate::{appearance::write_preview, support};
 
 const INTERVAL: Duration = Duration::from_secs(10);
 const RECOVERY_RUNS: usize = 5;
 const RECOVERY_WAIT_MAX: Duration = Duration::from_secs(10);
 
 fn font_size(points: u16) -> Appearance {
-    Appearance {
+    Appearance::uniform(WindowAppearance {
         font_size: Some(FontSize::try_new(points).unwrap()),
-        ..Appearance::default()
-    }
-}
-
-fn process_start(process: u32) -> String {
-    let stat = fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
-    stat.rsplit_once(')')
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .to_owned()
-}
-
-/// Writes the preview a settings picker running as `owner` would leave, applied by this process.
-fn write_preview(directory: &Path, owner: u32, appearance: Appearance) {
-    let process = std::process::id();
-    let preview = serde_json::json!({
-        "appearance": SavedSettings { profile: None, appearance },
-        "owner": owner,
-        "owner_start": process_start(owner),
-        "process": process,
-        "process_start": process_start(process),
-    });
-    let temporary = directory.join("generated-preview.tmp");
-    fs::write(&temporary, serde_json::to_vec(&preview).unwrap()).unwrap();
-    fs::rename(temporary, directory.join("appearance-preview.json")).unwrap();
+        ..WindowAppearance::default()
+    })
 }
 
 fn mark(marks: &Path, name: &str) {
@@ -117,9 +92,8 @@ async fn report_appearance_traffic() {
     .await
     .unwrap();
     let quake = peer.appearance_editor();
-    let (commands, _receiver) = tokio::sync::mpsc::channel(16);
     let stop = tokio_util::sync::CancellationToken::new();
-    let peer = tokio::spawn(peer.run_appearance(commands, stop.clone()));
+    let peer = tokio::spawn(peer.run_appearance(stop.clone()));
     fixture
         .window
         .during(tokio::time::sleep(Duration::from_secs(1)))
@@ -129,7 +103,11 @@ async fn report_appearance_traffic() {
     fixture.window.during(tokio::time::sleep(INTERVAL)).await;
     mark(&marks, "quiet-end");
 
-    quake.preview(font_size(22)).await.unwrap();
+    fixture
+        .window
+        .during(quake.preview(font_size(22)))
+        .await
+        .unwrap();
     fixture
         .window
         .during(tokio::time::sleep(Duration::from_secs(1)))
@@ -137,13 +115,13 @@ async fn report_appearance_traffic() {
     mark(&marks, "preview-start");
     fixture.window.during(tokio::time::sleep(INTERVAL)).await;
     mark(&marks, "preview-end");
-    quake.revert().await.unwrap();
+    fixture.window.during(quake.revert()).await.unwrap();
     fixture
         .window
         .during(tokio::time::sleep(Duration::from_secs(1)))
         .await;
 
-    let config = directory.join("appearance.ghostty");
+    let config = directory.join("appearance-main.ghostty");
     let mut recoveries_ms = Vec::new();
     for _ in 0..RECOVERY_RUNS {
         let mut owner = std::process::Command::new("sleep")
@@ -185,4 +163,119 @@ async fn report_appearance_traffic() {
 
     stop.cancel();
     fixture.window.during(peer).await.unwrap().unwrap();
+}
+
+/// Preview steps the report times, each a font size the last did not preview.
+const PREVIEW_STEPS: u16 = 8;
+/// An invented trail shader that draws the cursor's last move, about the size of a user's.
+const TRAIL_SHADER: &str = "\
+float segment(vec2 point, vec2 from, vec2 to) {
+    vec2 along = to - from;
+    float reach = clamp(dot(point - from, along) / max(dot(along, along), 1.0), 0.0, 1.0);
+    return length(point - from - along * reach);
+}
+
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    fragColor = texture(iChannel0, fragCoord / iResolution.xy);
+    vec2 current = iCurrentCursor.xy + vec2(iCurrentCursor.z, -iCurrentCursor.w) * 0.5;
+    vec2 previous = iPreviousCursor.xy + vec2(iPreviousCursor.z, -iPreviousCursor.w) * 0.5;
+    float age = clamp((iTime - iTimeCursorChange) / 0.3, 0.0, 1.0);
+    float width = iCurrentCursor.w * 0.5 * (1.0 - age);
+    float away = segment(fragCoord, mix(previous, current, age), current);
+    float glow = smoothstep(width + 2.0, width, away) * (1.0 - age);
+    fragColor.rgb = mix(fragColor.rgb, iCurrentCursorColor.rgb, glow * 0.6);
+}
+";
+/// An invented overlay shader that dims the terminal in moving scan lines.
+const OVERLAY_SHADER: &str = "\
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec2 uv = fragCoord / iResolution.xy;
+    vec4 terminal = texture(iChannel0, uv);
+    float scan = 0.92 + 0.08 * sin(fragCoord.y * 3.14159 + iTime * 4.0);
+    float vignette = 1.0 - 0.3 * length(uv - 0.5);
+    fragColor = vec4(terminal.rgb * scan * vignette, terminal.a);
+}
+";
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Times the parts of an Appearance panel's preview step outside the GTK window: the editor's
+/// transaction, which writes the window's configuration, and then the window's reload of it, a
+/// decode of the Ghostty files and a load of their two shaders, once translating them and once
+/// taking the translations of the load before.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "times real work for an external report"]
+async fn report_preview_steps() {
+    use mimux_gui::{
+        custom_shaders::{TranslatedShaders, load_custom_shaders, read_shader_file},
+        ghostty_sources::COLOR_SCHEME,
+    };
+    use mimux_wire::ghostty::config::{GhosttyConfigSources, load};
+
+    let marks = PathBuf::from(std::env::var_os("MIMUX_APPEARANCE_TRAFFIC_MARKS").unwrap());
+    let mut fixture = Fixture::start().await;
+    fixture.restored().await;
+    let main = fixture.appearance.take().unwrap();
+    let port = ConfiguredServerPort::try_new(fixture.server.port()).unwrap();
+    let directory = port_directory::path(&fixture.configuration.path().join("config.toml"), port);
+    let ghostty = tempfile::tempdir().unwrap();
+    let mut config = String::new();
+    for (name, source) in [("trail", TRAIL_SHADER), ("overlay", OVERLAY_SHADER)] {
+        let shader = ghostty.path().join(format!("{name}.glsl"));
+        fs::write(&shader, source).unwrap();
+        writeln!(config, "custom-shader = {}", shader.display()).unwrap();
+    }
+    fs::write(ghostty.path().join("config"), config).unwrap();
+    let sources = GhosttyConfigSources {
+        default_files: vec![ghostty.path().join("config")],
+        config_files: vec![directory.join("appearance-main.ghostty")],
+        color_scheme: COLOR_SCHEME,
+        ..GhosttyConfigSources::default()
+    };
+
+    let mut steps = Vec::new();
+    for step in 0..PREVIEW_STEPS {
+        let points = 12 + step;
+        let started = Instant::now();
+        fixture
+            .window
+            .during(main.preview(font_size(points)))
+            .await
+            .unwrap();
+        let transaction_ms = elapsed_ms(started);
+
+        let started = Instant::now();
+        let loaded = load(&sources, |path| fs::read_to_string(path));
+        let config_decode_ms = elapsed_ms(started);
+        assert_eq!(loaded.config.font_size.points(), f32::from(points));
+        let shaders = &loaded.config.custom_shaders;
+
+        let started = Instant::now();
+        let translated =
+            load_custom_shaders(shaders, read_shader_file, &TranslatedShaders::default());
+        let shaders_translated_ms = elapsed_ms(started);
+        assert!(translated.problems.is_empty(), "{:?}", translated.problems);
+        assert_eq!(translated.shaders.len(), 2);
+
+        let started = Instant::now();
+        let reused = load_custom_shaders(shaders, read_shader_file, &translated.translations);
+        let shaders_reused_ms = elapsed_ms(started);
+        assert_eq!(reused.shaders, translated.shaders);
+
+        steps.push(serde_json::json!({
+            "font_size": points,
+            "transaction_ms": transaction_ms,
+            "config_decode_ms": config_decode_ms,
+            "shaders_translated_ms": shaders_translated_ms,
+            "shaders_reused_ms": shaders_reused_ms,
+        }));
+    }
+    fixture.window.during(main.revert()).await.unwrap();
+    fs::write(
+        marks.join("preview-steps.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({ "steps": steps })).unwrap(),
+    )
+    .unwrap();
 }

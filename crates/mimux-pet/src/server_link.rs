@@ -1,7 +1,4 @@
-//! Follows the local Mimux server's agents, Claude usage, and projects for one pet process, on a
-//! thread of its own, and answers agents through it. Each process that shows sessions or usage
-//! keeps its own link; the desk, the dashboard, the answer panel, and the settings window share
-//! nothing but the server.
+//! Follows the local server's agents, usage, and projects for the desktop pet.
 
 pub mod projects;
 pub mod sessions;
@@ -14,19 +11,18 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_client::{
-    MimuxClient, host_request, local_server, request,
+    MimuxClient, local_server, request,
     streaming::{ClientStream, StreamConnection},
 };
 use mimux_models::{
     agents::AgentsSnapshot, claude_usage::ClaudeUsageSnapshot, connections::ConfiguredServerPort,
 };
-use mimux_wire::{agents::AgentAnswerRequest, pb};
+use mimux_wire::pb;
 use projects::ProjectCatalog;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::oneshot;
 
 const RECONNECT_DELAY_MIN: Duration = Duration::from_millis(500);
 const RECONNECT_DELAY_MAX: Duration = Duration::from_secs(5);
-const ANSWER_QUEUE_LENGTH_MAX: usize = 4;
 /// Bounds listing the projects, which holds up the link's other streams while it waits.
 const PROJECTS_LIST_DURATION_MAX: Duration = Duration::from_secs(5);
 /// How long a failed listing waits before the link lists the projects again.
@@ -79,59 +75,26 @@ pub struct LinkState {
     pub generation: u64,
 }
 
-struct AnswerJob {
-    request: AgentAnswerRequest,
-    reply: oneshot::Sender<Result<(), String>>,
-}
-
-/// A pending answer's outcome: the server's reason when it refused or could not deliver it.
-pub struct AnswerReply(oneshot::Receiver<Result<(), String>>);
-
-impl AnswerReply {
-    /// The outcome once it is known, without waiting.
-    pub fn try_take(&mut self) -> Option<Result<(), String>> {
-        match self.0.try_recv() {
-            Ok(outcome) => Some(outcome),
-            Err(oneshot::error::TryRecvError::Empty) => None,
-            Err(oneshot::error::TryRecvError::Closed) => {
-                Some(Err("the server link stopped".to_owned()))
-            }
-        }
-    }
-}
-
 /// One process's link; dropping it stops the thread at its next wake.
 pub struct ServerLink {
     state: Arc<Mutex<LinkState>>,
-    answers: mpsc::Sender<AnswerJob>,
-    retry: Arc<Notify>,
+    _stop: oneshot::Sender<()>,
 }
 
 impl ServerLink {
     pub fn start() -> anyhow::Result<Self> {
         let state = Arc::new(Mutex::new(LinkState::default()));
-        let (answers, jobs) = mpsc::channel(ANSWER_QUEUE_LENGTH_MAX);
+        let (stop, stopped) = oneshot::channel();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .context("could not start the server link's runtime")?;
-        let retry = Arc::new(Notify::new());
         let shared = Arc::clone(&state);
-        let retry_signal = Arc::clone(&retry);
         thread::Builder::new()
             .name("server-link".into())
-            .spawn(move || runtime.block_on(follow(&shared, jobs, &retry_signal)))
+            .spawn(move || runtime.block_on(follow(&shared, stopped)))
             .context("could not start the server link")?;
-        Ok(Self {
-            state,
-            answers,
-            retry,
-        })
-    }
-
-    /// Ends the wait before the next attempt on a lost server.
-    pub fn retry_now(&self) {
-        self.retry.notify_one();
+        Ok(Self { state, _stop: stop })
     }
 
     /// The latest state, cloned so the caller holds no lock while it draws.
@@ -148,22 +111,6 @@ impl ServerLink {
             .unwrap_or_else(PoisonError::into_inner)
             .generation
     }
-
-    /// Sends `request` to the server; the reply arrives once it typed the answer or refused it.
-    pub fn answer(&self, request: AgentAnswerRequest) -> AnswerReply {
-        let (reply, outcome) = oneshot::channel();
-        if let Err(error) = self.answers.try_send(AnswerJob { request, reply }) {
-            let job = match error {
-                mpsc::error::TrySendError::Full(job) | mpsc::error::TrySendError::Closed(job) => {
-                    job
-                }
-            };
-            let _ = job
-                .reply
-                .send(Err("another answer is still on its way".to_owned()));
-        }
-        AnswerReply(outcome)
-    }
 }
 
 fn update(state: &Mutex<LinkState>, change: impl FnOnce(&mut LinkState)) {
@@ -173,10 +120,10 @@ fn update(state: &Mutex<LinkState>, change: impl FnOnce(&mut LinkState)) {
 }
 
 /// Follows the server until the link is dropped, reconnecting with backoff.
-async fn follow(state: &Mutex<LinkState>, mut jobs: mpsc::Receiver<AnswerJob>, retry: &Notify) {
+async fn follow(state: &Mutex<LinkState>, mut stopped: oneshot::Receiver<()>) {
     let mut delay = RECONNECT_DELAY_MIN;
     loop {
-        let error = match connect_and_follow(state, &mut jobs, &mut delay).await {
+        let error = match connect_and_follow(state, &mut stopped, &mut delay).await {
             Ok(Stopped) => return,
             Err(error) => error,
         };
@@ -196,19 +143,9 @@ async fn follow(state: &Mutex<LinkState>, mut jobs: mpsc::Receiver<AnswerJob>, r
             state.usage = None;
             state.projects = ProjectCatalog::default();
         });
-        let waited = tokio::select! {
-            () = tokio::time::sleep(delay) => true,
-            () = retry.notified() => true,
-            job = jobs.recv() => match job {
-                Some(job) => {
-                    let _ = job.reply.send(Err("Mimux's server is not running".to_owned()));
-                    true
-                }
-                None => false,
-            },
-        };
-        if !waited {
-            return;
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            _ = &mut stopped => return,
         }
         delay = (delay * 2).min(RECONNECT_DELAY_MAX);
     }
@@ -251,11 +188,11 @@ async fn connect() -> anyhow::Result<Connected> {
 
 async fn connect_and_follow(
     state: &Mutex<LinkState>,
-    jobs: &mut mpsc::Receiver<AnswerJob>,
+    stopped: &mut oneshot::Receiver<()>,
     delay: &mut Duration,
 ) -> anyhow::Result<Stopped> {
     let connected = connect().await?;
-    let result = follow_streams(state, &connected, jobs, delay).await;
+    let result = follow_streams(state, &connected, stopped, delay).await;
     connected.connection.close().await;
     result
 }
@@ -267,7 +204,7 @@ async fn follow_streams(
         connection,
         port,
     }: &Connected,
-    jobs: &mut mpsc::Receiver<AnswerJob>,
+    stopped: &mut oneshot::Receiver<()>,
     delay: &mut Duration,
 ) -> anyhow::Result<Stopped> {
     let mut agents: ClientStream = connection
@@ -332,15 +269,7 @@ async fn follow_streams(
             () = sleep_until(projects_retry_at), if projects_retry_at.is_some() => {
                 projects_retry_at = list_projects(state, client).await;
             }
-            job = jobs.recv() => {
-                let Some(job) = job else {
-                    return Ok(Stopped);
-                };
-                let client = client.clone();
-                tokio::spawn(async move {
-                    let _ = job.reply.send(answer(&client, &job.request).await);
-                });
-            }
+            _ = &mut *stopped => return Ok(Stopped),
         }
     }
 }
@@ -372,14 +301,4 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
-}
-
-/// Answers within the request's deadline, which leaves another host's answer longer.
-async fn answer(client: &MimuxClient, answer: &AgentAnswerRequest) -> Result<(), String> {
-    client
-        .agents()
-        .answer_agent(host_request(pb::AnswerAgentRequest::from(answer)))
-        .await
-        .map(drop)
-        .map_err(|status| status.message().to_owned())
 }

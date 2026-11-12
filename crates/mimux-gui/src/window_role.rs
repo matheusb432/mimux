@@ -1,6 +1,7 @@
 use std::fmt;
 
-use mimux_models::connections::ConfiguredServerPort;
+use mimux_gui::tab_terminal::HiddenRemoteStream;
+use mimux_models::{connections::ConfiguredServerPort, ghostty::DesktopWindow};
 
 /// Base of every role's application id.
 const APPLICATION_ID_BASE: &str = "io.github.mimux.Gui";
@@ -12,9 +13,12 @@ const APPLICATION_ID_BASE: &str = "io.github.mimux.Gui";
 pub(crate) enum WindowRole {
     /// The session window, following the selected profile's saved tabs.
     Main,
-    /// The drop-down window that the `quake-terminal` GNOME extension places and toggles, with
-    /// its own sessions.
+    /// The drop-down window that Mimux's GNOME Shell extension docks and toggles, with its own
+    /// sessions.
     Quake,
+    /// The window a keybinding toggles, holding one Claude Code conversation per project and a
+    /// plain one.
+    Ask,
 }
 
 impl WindowRole {
@@ -24,6 +28,7 @@ impl WindowRole {
         match self {
             Self::Main => None,
             Self::Quake => Some("Quake"),
+            Self::Ask => Some("Ask"),
         }
     }
 
@@ -31,6 +36,7 @@ impl WindowRole {
         match self {
             Self::Main => "Mimux",
             Self::Quake => "Mimux Quake",
+            Self::Ask => "Mimux Ask",
         }
     }
 
@@ -38,6 +44,27 @@ impl WindowRole {
         match self {
             Self::Main => "main",
             Self::Quake => "quake",
+            Self::Ask => "ask",
+        }
+    }
+
+    /// Whether the role's hidden tabs on other hosts keep their attachments. The quake hides by
+    /// minimizing and spends most of its time hidden, so its remote tabs stay attached while it
+    /// runs and summoning it shows them at once; the other roles let theirs go after the grace
+    /// period.
+    pub(crate) const fn hidden_remote_stream(self) -> HiddenRemoteStream {
+        match self {
+            Self::Quake => HiddenRemoteStream::StaysAttached,
+            Self::Main | Self::Ask => HiddenRemoteStream::DetachesAfterGrace,
+        }
+    }
+
+    /// The window whose shader choices the role's terminals run.
+    pub(crate) const fn desktop_window(self) -> DesktopWindow {
+        match self {
+            Self::Main => DesktopWindow::Main,
+            Self::Quake => DesktopWindow::Quake,
+            Self::Ask => DesktopWindow::Ask,
         }
     }
 
@@ -46,6 +73,7 @@ impl WindowRole {
         match self {
             Self::Main => None,
             Self::Quake => Some("quake"),
+            Self::Ask => Some("ask"),
         }
     }
 }
@@ -85,13 +113,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quake_ids_differ_from_the_main_windows_and_stay_valid_bus_names() {
+    fn quake_and_ask_ids_differ_from_the_main_windows_and_stay_valid_bus_names() {
         let port = ConfiguredServerPort::try_new(7681).unwrap();
-        let id = ApplicationId::new(WindowRole::Quake, port);
-        assert_eq!(id.as_str(), "io.github.mimux.Gui.Quake.p7681");
-        assert_eq!(id.object_path(), "/io/github/mimux/Gui/Quake/p7681");
-        assert!(gtk4::gio::Application::id_is_valid(id.as_str()));
-        assert_ne!(id, ApplicationId::new(WindowRole::Main, port));
+        for (role, expected, path) in [
+            (
+                WindowRole::Quake,
+                "io.github.mimux.Gui.Quake.p7681",
+                "/io/github/mimux/Gui/Quake/p7681",
+            ),
+            (
+                WindowRole::Ask,
+                "io.github.mimux.Gui.Ask.p7681",
+                "/io/github/mimux/Gui/Ask/p7681",
+            ),
+        ] {
+            let id = ApplicationId::new(role, port);
+            assert_eq!(id.as_str(), expected);
+            assert_eq!(id.object_path(), path);
+            assert!(gtk4::gio::Application::id_is_valid(id.as_str()));
+            assert_ne!(id, ApplicationId::new(WindowRole::Main, port));
+        }
+    }
+
+    #[test]
+    fn only_the_quake_keeps_hidden_remote_tabs_attached() {
+        assert_eq!(
+            WindowRole::Quake.hidden_remote_stream(),
+            HiddenRemoteStream::StaysAttached
+        );
+        for role in [WindowRole::Main, WindowRole::Ask] {
+            assert_eq!(
+                role.hidden_remote_stream(),
+                HiddenRemoteStream::DetachesAfterGrace,
+                "{role:?}"
+            );
+        }
     }
 
     #[test]

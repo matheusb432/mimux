@@ -34,7 +34,9 @@ pub async fn execute(
 mod tests {
     use std::sync::atomic::Ordering;
 
-    use mimux_models::ghostty::{Appearance, FontSize, PreviewOwner, ShaderPath, ShaderStack};
+    use mimux_models::ghostty::{
+        Appearance, FontSize, PreviewOwner, ShaderPath, ShaderStack, WindowAppearance,
+    };
 
     use super::PreviewDesktopAppearance;
     use crate::ghostty::{
@@ -44,12 +46,22 @@ mod tests {
         test_support::{fixture, id},
     };
 
+    /// A shader only the Ask window runs, which every check covers as it covers the main
+    /// window's.
+    fn ask_shader() -> anyhow::Result<Appearance> {
+        let mut appearance = Appearance::default();
+        appearance.ask.shaders = Some(ShaderStack::try_new(vec![ShaderPath::try_new(
+            std::path::absolute("shader.glsl")?,
+        )?])?);
+        Ok(appearance)
+    }
+
     fn preview(owner: u32) -> PreviewDesktopAppearance {
         PreviewDesktopAppearance {
-            appearance: Appearance {
+            appearance: Appearance::uniform(WindowAppearance {
                 font_size: Some(FontSize::try_new(18).unwrap()),
-                ..Appearance::default()
-            },
+                ..WindowAppearance::default()
+            }),
             owner: PreviewOwner::try_new(owner).unwrap(),
         }
     }
@@ -107,7 +119,7 @@ mod tests {
         assert_eq!(saved.profile, Some(2));
         assert_eq!(saved.appearance, Appearance::default());
         assert_eq!(
-            fixture.desktop.state().appearance.font_size,
+            fixture.desktop.state().appearance.main.font_size,
             Some(FontSize::try_new(18)?)
         );
         assert!(fixture.desktop.state().previewing);
@@ -117,7 +129,7 @@ mod tests {
             &fixture.settings,
         )?;
         assert_eq!(
-            fixture.settings.load()?.appearance.font_size,
+            fixture.settings.load()?.appearance.main.font_size,
             Some(FontSize::try_new(18)?)
         );
         assert!(!fixture.desktop.state().previewing);
@@ -169,12 +181,7 @@ mod tests {
             assert!(
                 preview_desktop_appearance::execute(
                     PreviewDesktopAppearance {
-                        appearance: Appearance {
-                            shaders: Some(ShaderStack::try_new(vec![ShaderPath::try_new(
-                                std::path::absolute("shader.glsl")?,
-                            )?])?),
-                            ..Appearance::default()
-                        },
+                        appearance: ask_shader()?,
                         owner: PreviewOwner::try_new(7)?,
                     },
                     &mut fixture.desktop,
@@ -199,12 +206,7 @@ mod tests {
         *fixture.settings.shader_size.lock().unwrap() = Some(4 * 1024 * 1024);
         preview_desktop_appearance::execute(
             PreviewDesktopAppearance {
-                appearance: Appearance {
-                    shaders: Some(ShaderStack::try_new(vec![ShaderPath::try_new(
-                        std::path::absolute("shader.glsl")?,
-                    )?])?),
-                    ..Appearance::default()
-                },
+                appearance: ask_shader()?,
                 owner: PreviewOwner::try_new(7)?,
             },
             &mut fixture.desktop,

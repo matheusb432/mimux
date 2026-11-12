@@ -7,7 +7,6 @@ mod chrome;
 mod click;
 mod control;
 mod crowd;
-mod dashboard;
 mod drag;
 mod fall;
 mod flight;
@@ -16,14 +15,11 @@ mod hover;
 mod launch;
 mod menu;
 mod monitor;
-mod panel_process;
 mod place;
 mod restart;
 mod saved;
 mod scale;
-mod settings_panel;
 mod startup;
-mod tray;
 mod usage;
 mod waiting;
 mod window;
@@ -40,12 +36,7 @@ use std::{
 use bounds::{Bounds, Floor, WalkRange, WalkingArea};
 use click::ClickOutcome;
 use control::DeskControl;
-pub use control::{
-    DeskRequest, DeskSettings, FloorChoice, SendRequestError, WalkingChoice, read_settings,
-    send_request,
-};
 use crowd::Crowd;
-use dashboard::DashboardPanel;
 use drag::{Release, ThrowDrag};
 use fall::Fall;
 use flight::{Flight, FlightBounds, Throw};
@@ -58,22 +49,11 @@ use launch::{
 pub use launch::{hide, runtime_directory, show};
 use menu::{MenuAction, MenuSettings, MenuStatus};
 use mimux_models::{HostSession, connections::ConfiguredServerPort};
+use mimux_wire::pet::{DeskSettings, Scale};
 use monitor::Monitor;
 use place::{ScreenRect, WindowPosition, centre, format_position, parse_position};
 pub use restart::{restart, running_pet};
-pub use scale::Scale;
-use settings_panel::SettingsPanel;
-use tray::Tray;
-#[cfg(test)]
-pub use usage::Utilization;
-pub use usage::{
-    AccountUsage, TrackedUsage, UsageView, WindowView,
-    accounts_shown::{AccountVisibility, AccountsShown},
-    widget::{
-        WidgetPreview, attachment::Attachment, scale::WidgetScale, tag::WidgetStyle,
-        usage_widget_canvas,
-    },
-};
+use scale::ScaleLayout;
 use usage::{
     UsageMonitor,
     widget::{UsageWidget, attachment::PetAnchor},
@@ -88,7 +68,7 @@ use crate::{
     FrameSize,
     canvas::Canvas,
     director::CacheAlert,
-    paint::{DoneBadge, Look},
+    paint::DoneBadge,
     report::{CrowdReport, Report, SessionId},
     server_link::{
         ServerLink, ServerReach,
@@ -101,13 +81,17 @@ use crate::{
 /// The runtime directory's name keeps the legacy binary's: a `clawd-stage` pet finds Clawd's lock
 /// and socket under it.
 const RUNTIME_DIRECTORY_NAME: &str = "clawd-stage";
-const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+/// Clawd takes a new pose this often and holds it between, as sprite animation does; a held
+/// pose sends the X server nothing.
+const POSE_INTERVAL: Duration = Duration::from_millis(100);
+/// A thrown or dropped Clawd's window moves this often, smoother than his poses change.
+const FLIGHT_MOVE_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const DRAG_MOVE_INTERVAL: Duration = Duration::from_nanos(4_166_667);
 const LOG_FILE_NAME: &str = "desk.log";
 const HIDDEN_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Runs the pet in the foreground until it is stopped.
-pub fn desk(size: FrameSize, look: Look, mut notify_ready: bool) -> anyhow::Result<()> {
+pub fn desk(size: FrameSize, mut notify_ready: bool) -> anyhow::Result<()> {
     let process_id = std::process::id();
     let is_stopping = watch_stop_signals()?;
     let runtime_directory = runtime_directory()?;
@@ -122,28 +106,23 @@ pub fn desk(size: FrameSize, look: Look, mut notify_ready: bool) -> anyhow::Resu
     saved::copy_legacy_state();
 
     let mut control = DeskControl::open(&runtime_directory);
-    let (mut desk_window, mut usage_widget, mut interaction) =
-        open_windows(size, runtime_directory.join(LOG_FILE_NAME))?;
-    let mut tray = Tray::start(look, interaction.menu_settings(&usage_widget, true));
+    let (mut desk_window, mut usage_widget, mut interaction) = open_windows(size)?;
 
-    let mut stage = Stage::new(desk_window.layout(), look, seed(process_id));
+    let mut stage = Stage::new(desk_window.layout(), seed(process_id));
     let mut usage = UsageMonitor::start();
     let mut sessions = Sessions::new(&runtime_directory)?;
     let mut is_hidden = false;
-    let mut canvas = canvas_for(desk_window.size_base());
-    let mut last_presented = Canvas::new(canvas.width_px(), canvas.height_px());
+    let mut animation = Animation::new(desk_window.size_base(), Instant::now());
     let mut next_hidden_check = Instant::now();
-    let mut next_frame = Instant::now();
-    let mut last_frame = next_frame;
     while !is_stopping.load(Ordering::Relaxed) {
         sessions.follow_server();
         usage.poll(sessions.usage(), sessions.is_server_lost());
-        sessions.reap_panels(&desk_window);
+        sessions.reap_launches(&desk_window);
         let pet_control = interaction.poll(
             &mut desk_window,
             &mut usage_widget,
             &mut stage,
-            (&tray, &mut control),
+            &mut control,
             (&mut sessions, &usage),
             !is_hidden,
         )?;
@@ -169,39 +148,16 @@ pub fn desk(size: FrameSize, look: Look, mut notify_ready: bool) -> anyhow::Resu
         }
         usage_widget.follow_saved_accounts();
 
-        if resize_canvases(desk_window.size_base(), &mut canvas, &mut last_presented) {
-            next_frame = Instant::now();
-        }
-
-        let now = Instant::now();
-        let is_frame_due = now >= next_frame;
-        let delta = now.saturating_duration_since(last_frame);
-        advance_frame_clock(now, &mut last_frame, &mut next_frame);
-        if !is_hidden && is_frame_due {
-            let was_flying = matches!(interaction.motion, Motion::Flying(_));
-            let is_landing = interaction.advance_flight(&desk_window, &mut stage, now);
-            let cache_alert = sessions.cache_alert(SystemTime::now());
-            stage.advance(&sessions.hear(), cache_alert, delta.as_secs_f32().min(0.1));
-            canvas.clear();
-            stage.paint_into(
-                &mut canvas,
-                sessions.done_badge(),
-                sessions.is_server_lost(),
-            );
-            let is_changed = last_presented.bytes() != canvas.bytes();
-            if is_changed || was_flying || interaction.is_present_forced {
-                desk_window.present_at(&canvas, interaction.position, is_landing)?;
-                std::mem::swap(&mut canvas, &mut last_presented);
-                interaction.is_present_forced = false;
-            }
-        } else if !is_hidden && interaction.is_present_forced {
-            desk_window.present_at(&last_presented, interaction.position, false)?;
-            interaction.is_present_forced = false;
-        }
+        animation.advance(
+            Instant::now(),
+            is_hidden,
+            &mut desk_window,
+            (&mut stage, &mut sessions),
+            &mut interaction,
+        )?;
 
         let anchor = (!is_hidden).then(|| interaction.pet_anchor(&desk_window, &stage));
         usage_widget.present(&usage, anchor.as_ref())?;
-        tray.sync(interaction.menu_settings(&usage_widget, !is_hidden));
         control.publish(interaction.desk_settings(&usage_widget, !is_hidden));
 
         if notify_ready {
@@ -210,7 +166,7 @@ pub fn desk(size: FrameSize, look: Look, mut notify_ready: bool) -> anyhow::Resu
         }
 
         let timeout = interaction.next_input_wait(
-            (!is_hidden).then_some(next_frame),
+            (!is_hidden).then(|| animation.next_wake(&interaction.motion)),
             next_hidden_check,
             usage_widget.is_dragging(),
         );
@@ -241,13 +197,129 @@ fn follow_visibility_requests(
     Ok(should_hide)
 }
 
-fn advance_frame_clock(now: Instant, last_frame: &mut Instant, next_frame: &mut Instant) {
-    if now >= *next_frame {
-        *last_frame = now;
-        *next_frame += FRAME_INTERVAL;
-        if *next_frame <= now {
-            *next_frame = now + FRAME_INTERVAL;
+/// Clawd's poses as the window shows them: the canvas each is painted on, the frame the window
+/// holds, and when the next pose and the next move of a flight are due.
+struct Animation {
+    canvas: Canvas,
+    last_presented: Canvas,
+    pose_clock: PoseClock,
+    next_flight_move: Instant,
+}
+
+impl Animation {
+    fn new(size: FrameSize, now: Instant) -> Self {
+        Self {
+            canvas: canvas_for(size),
+            last_presented: canvas_for(size),
+            pose_clock: PoseClock::new(now),
+            next_flight_move: now,
         }
+    }
+
+    fn next_wake(&self, motion: &Motion) -> Instant {
+        match motion {
+            Motion::Flying(_) => self.pose_clock.next.min(self.next_flight_move),
+            Motion::Resting | Motion::Held(_) => self.pose_clock.next,
+        }
+    }
+
+    /// Takes the pose and the flight move due at `now`, and sends the window what changed: a
+    /// frame when his pixels differ from the ones it shows, a move while he only flies on, and
+    /// nothing while he holds a pose in place or is hidden.
+    fn advance(
+        &mut self,
+        now: Instant,
+        is_hidden: bool,
+        window: &mut DeskWindow,
+        (stage, sessions): (&mut Stage, &mut Sessions),
+        interaction: &mut Interaction,
+    ) -> anyhow::Result<()> {
+        if resize_canvases(
+            window.size_base(),
+            &mut self.canvas,
+            &mut self.last_presented,
+        ) {
+            self.pose_clock.next = now;
+        }
+        let was_flying = matches!(interaction.motion, Motion::Flying(_));
+        let mut pose_delta = self.pose_clock.take_due(now);
+        if is_hidden {
+            return Ok(());
+        }
+        let mut is_landing = false;
+        if pose_delta.is_some() || (was_flying && now >= self.next_flight_move) {
+            is_landing = interaction.advance_flight(window, stage, now);
+            self.next_flight_move = now + FLIGHT_MOVE_INTERVAL;
+            if is_landing && pose_delta.is_none() {
+                // Landing puts him elsewhere on his stage, which the frame that lands him shows.
+                pose_delta = Some(self.pose_clock.take_now(now));
+            }
+        }
+        let is_changed = pose_delta.is_some_and(|delta| self.take_pose(stage, sessions, delta));
+        if !(is_changed || is_landing || interaction.is_present_forced) {
+            if was_flying {
+                window.move_to(interaction.position)?;
+            }
+            return Ok(());
+        }
+        if pose_delta.is_some() {
+            std::mem::swap(&mut self.canvas, &mut self.last_presented);
+        }
+        window.present_at(&self.last_presented, interaction.position, is_landing)?;
+        interaction.is_present_forced = false;
+        Ok(())
+    }
+
+    /// Advances Clawd by `delta`, paints his pose, and reports whether it differs from the frame
+    /// the window shows.
+    fn take_pose(&mut self, stage: &mut Stage, sessions: &mut Sessions, delta: Duration) -> bool {
+        let cache_alert = sessions.cache_alert(SystemTime::now());
+        stage.advance(&sessions.hear(), cache_alert, delta.as_secs_f32());
+        self.canvas.clear();
+        stage.paint_into(
+            &mut self.canvas,
+            sessions.done_badge(),
+            sessions.is_server_lost(),
+        );
+        self.last_presented.bytes() != self.canvas.bytes()
+    }
+}
+
+/// When Clawd takes his poses: on a grid of `POSE_INTERVAL`, skipping the ones a stall missed.
+struct PoseClock {
+    last: Instant,
+    next: Instant,
+}
+
+impl PoseClock {
+    fn new(now: Instant) -> Self {
+        Self {
+            last: now,
+            next: now,
+        }
+    }
+
+    /// Takes the pose due at `now` and gives the time since the last one, or `None` before the
+    /// next is due.
+    fn take_due(&mut self, now: Instant) -> Option<Duration> {
+        if now < self.next {
+            return None;
+        }
+        let delta = now.saturating_duration_since(self.last);
+        self.last = now;
+        self.next += POSE_INTERVAL;
+        if self.next <= now {
+            self.next = now + POSE_INTERVAL;
+        }
+        Some(delta)
+    }
+
+    /// Takes a pose at `now`, off the grid, which starts again from it.
+    fn take_now(&mut self, now: Instant) -> Duration {
+        let delta = now.saturating_duration_since(self.last);
+        self.last = now;
+        self.next = now + POSE_INTERVAL;
+        delta
     }
 }
 
@@ -291,7 +363,7 @@ impl PetControl {
 
 /// Every agent the server reports, here and on its hosts, their merge the stage animates, the
 /// sessions waiting on the user and the projects that name them, the sessions done since the user
-/// last looked, the dashboard listing them, and the mimux-gui launches opening them.
+/// last looked, and the mimux-gui launches opening them.
 struct Sessions {
     link: ServerLink,
     generation_seen: Option<u64>,
@@ -303,7 +375,6 @@ struct Sessions {
     reach: ServerReach,
     usage: Option<mimux_models::claude_usage::ClaudeUsageSnapshot>,
     crowd: Crowd,
-    dashboard_panel: DashboardPanel,
     gui_launches: GuiLaunches,
 }
 
@@ -320,7 +391,6 @@ impl Sessions {
             reach: ServerReach::Connecting,
             usage: None,
             crowd: Crowd::new(),
-            dashboard_panel: DashboardPanel::new(runtime_directory.join(LOG_FILE_NAME)),
             gui_launches: GuiLaunches::new(runtime_directory.join(LOG_FILE_NAME)),
         })
     }
@@ -366,8 +436,7 @@ impl Sessions {
         &self.reports
     }
 
-    fn reap_panels(&mut self, window: &DeskWindow) {
-        self.dashboard_panel.reap();
+    fn reap_launches(&mut self, window: &DeskWindow) {
         self.gui_launches.reap(window);
     }
 
@@ -391,15 +460,12 @@ impl Sessions {
             );
             return false;
         };
-        self.gui_launches.open(session, port, time_ms, window)
-    }
-
-    /// Opens the only done session in mimux-gui as `open_in_gui` does; once the launch begins, the
-    /// user has looked, so it acknowledges the done sessions.
-    fn open_done_in_gui(&mut self, window: &DeskWindow, session: &HostSession, time_ms: u32) {
-        if self.open_in_gui(window, session, Some(time_ms)) {
-            self.crowd.acknowledge_done();
-        }
+        self.gui_launches.open(
+            &gui_launch::GuiTarget::Session(session.clone()),
+            Some(port),
+            time_ms,
+            window,
+        )
     }
 
     fn cache_alert(&self, now: SystemTime) -> CacheAlert {
@@ -419,34 +485,28 @@ impl Sessions {
         )
     }
 
-    /// Opens the sessions dashboard beside `near`, on the monitor holding its centre. The
-    /// dashboard marks the sessions done since the user last looked, so opening it acknowledges
-    /// them.
-    fn open_dashboard(&mut self, window: &DeskWindow, near: ScreenRect) {
-        let monitor = match monitor_near(window, near) {
-            Ok(monitor) => monitor,
-            Err(error) => {
-                eprintln!("could not place the sessions dashboard: {error:#}");
-                return;
+    fn open_relevant(&mut self, window: &DeskWindow, time_ms: Option<u32>) {
+        let outcome = click::click_outcome(
+            &self.waiting,
+            &click::done_sessions(&self.crowd.done_session_ids(), &self.reports),
+            &self.reports,
+            SystemTime::now(),
+        );
+        match outcome {
+            ClickOutcome::Session(session) => {
+                self.open_in_gui(window, &session, time_ms);
             }
-        };
-        let done_session_ids = self.crowd.done_session_ids();
-        if self.dashboard_panel.open(near, monitor, &done_session_ids) {
-            self.crowd.acknowledge_done();
+            ClickOutcome::DoneSession(session) => {
+                if self.open_in_gui(window, &session, time_ms) {
+                    self.crowd.acknowledge_session(&session, &self.reports);
+                }
+            }
+            ClickOutcome::Gui => {
+                self.gui_launches
+                    .open(&gui_launch::GuiTarget::Main, self.port, time_ms, window);
+            }
         }
     }
-}
-
-/// The monitor holding the centre of `near`, where a panel opened beside it goes.
-fn monitor_near(window: &DeskWindow, near: ScreenRect) -> anyhow::Result<ScreenRect> {
-    let near_position = WindowPosition {
-        x: near.x,
-        y: near.y,
-    };
-    Ok(window
-        .monitor_layout()?
-        .at(centre(near_position, near.width, near.height))
-        .rect)
 }
 
 /// What moves Clawd's window apart from his walk, one thing at a time: the pointer holding him, or
@@ -455,16 +515,6 @@ enum Motion {
     Resting,
     Held(ThrowDrag),
     Flying(Flight),
-}
-
-impl Motion {
-    /// Where the window goes as the pointer holding Clawd moves, while it holds him.
-    fn move_held(&mut self, pointer: (i32, i32), time_ms: u32) -> Option<WindowPosition> {
-        match self {
-            Self::Held(drag) => Some(drag.move_to(pointer, time_ms)),
-            Self::Resting | Self::Flying(_) => None,
-        }
-    }
 }
 
 enum GrabRelease {
@@ -494,7 +544,6 @@ struct Interaction {
     is_present_forced: bool,
     /// Whether the card of waiting sessions shows beside Clawd.
     hover: HoverCard,
-    settings_panel: SettingsPanel,
 }
 
 impl Interaction {
@@ -525,7 +574,6 @@ impl Interaction {
         bounds: Bounds,
         monitor: Monitor,
         position_path: Option<PathBuf>,
-        log_path: PathBuf,
     ) -> Self {
         Self {
             position,
@@ -541,7 +589,16 @@ impl Interaction {
             next_drag_move: Instant::now(),
             is_present_forced: true,
             hover: HoverCard::new(),
-            settings_panel: SettingsPanel::new(log_path),
+        }
+    }
+
+    fn track_drag(&mut self, pointer: (i32, i32), time_ms: u32) {
+        let Motion::Held(drag) = &mut self.motion else {
+            return;
+        };
+        let target = drag.move_to(pointer, time_ms);
+        if drag.is_dragging(self.scale) {
+            self.drag_target = Some(target);
         }
     }
 
@@ -550,28 +607,20 @@ impl Interaction {
         desk_window: &mut DeskWindow,
         usage_widget: &mut UsageWidget,
         stage: &mut Stage,
-        (tray, desk_control): (&Tray, &mut DeskControl),
+        desk_control: &mut DeskControl,
         (sessions, usage): (&mut Sessions, &UsageMonitor),
         is_pet_visible: bool,
     ) -> anyhow::Result<PetControl> {
         self.poll_picker(desk_window, stage);
-        self.settings_panel.reap();
         let mut control = PetControl::Continue;
         let mut is_drag_ended = false;
         let mut inputs = desk_window.poll_events()?;
-        inputs.extend(tray.poll().map(DeskInput::Action));
         inputs.extend(desk_control.poll());
         let widget_poll = usage_widget
             .poll(self.menu_settings(usage_widget, is_pet_visible), || {
                 sessions.menu_status(usage)
             })?;
         inputs.extend(widget_poll.inputs);
-        if let Some(near) = widget_poll.dashboard_near {
-            sessions.open_dashboard(desk_window, near);
-        }
-        if let Some(near) = widget_poll.settings_near {
-            self.open_settings(desk_window, near);
-        }
         for input in inputs {
             let (action, time_ms) = match input {
                 DeskInput::GrabStart { pointer, time_ms } => {
@@ -580,11 +629,10 @@ impl Interaction {
                         self.drag_target.unwrap_or(self.position),
                         time_ms,
                     ));
-                    stage.pick_up();
                     continue;
                 }
                 DeskInput::PointerMoved { pointer, time_ms } => {
-                    self.drag_target = self.motion.move_held(pointer, time_ms).or(self.drag_target);
+                    self.track_drag(pointer, time_ms);
                     continue;
                 }
                 DeskInput::GrabEnd { pointer, time_ms } => {
@@ -631,6 +679,11 @@ impl Interaction {
                 PetControl::Quit => return Ok(next_control),
                 _ => next_control,
             };
+        }
+        if let Motion::Held(drag) = &mut self.motion
+            && drag.pick_up_due(self.scale)
+        {
+            stage.pick_up();
         }
         if (is_drag_ended || Instant::now() >= self.next_drag_move)
             && let Some(target) = self
@@ -692,10 +745,15 @@ impl Interaction {
                 sessions.open_in_gui(desk_window, &session, time_ms);
             }
             MenuAction::OpenSessions => {
-                sessions.open_dashboard(desk_window, self.pet_rect(desk_window, stage));
+                sessions.open_relevant(desk_window, time_ms);
             }
             MenuAction::OpenSettings => {
-                self.open_settings(desk_window, self.pet_rect(desk_window, stage));
+                sessions.gui_launches.open(
+                    &gui_launch::GuiTarget::Settings,
+                    sessions.port,
+                    time_ms,
+                    desk_window,
+                );
             }
             MenuAction::SetBothVisible(is_visible) => {
                 usage_widget.set_visible(is_visible)?;
@@ -714,9 +772,6 @@ impl Interaction {
                 usage_widget.set_five_hour_shown(is_shown);
             }
             MenuAction::SetUsageScale(scale) => usage_widget.set_scale(scale),
-            MenuAction::SetUsageAccountVisibility(name, visibility) => {
-                usage_widget.set_account_visibility(name, visibility);
-            }
             MenuAction::SetPetVisible(true) => control = PetControl::Show,
             MenuAction::SetPetVisible(false) => control = PetControl::Hide,
             MenuAction::ResetPetPosition => {
@@ -784,25 +839,8 @@ impl Interaction {
     ) -> anyhow::Result<bool> {
         let release = self.release_drag(pointer, time_ms, window, stage)?;
         if matches!(release, GrabRelease::Clicked) {
-            let outcome = click::click_outcome(
-                &sessions.waiting,
-                &click::done_sessions(&sessions.crowd.done_session_ids(), sessions.reports()),
-                sessions.cache_alert(SystemTime::now()),
-            );
-            match outcome {
-                ClickOutcome::OpenSession(session) => {
-                    self.hover.dismiss();
-                    sessions.open_in_gui(window, &session, Some(time_ms));
-                }
-                ClickOutcome::OpenDoneSession(session) => {
-                    sessions.open_done_in_gui(window, &session, time_ms);
-                }
-                ClickOutcome::ShowCard => self.hover.show_now(),
-                ClickOutcome::OpenDashboard => {
-                    sessions.open_dashboard(window, self.pet_rect(window, stage));
-                }
-                ClickOutcome::Nothing => {}
-            }
+            self.hover.dismiss();
+            sessions.open_relevant(window, Some(time_ms));
         }
         Ok(!matches!(release, GrabRelease::NotHeld))
     }
@@ -828,7 +866,7 @@ impl Interaction {
     }
 
     fn desk_settings(&self, usage_widget: &UsageWidget, is_pet_visible: bool) -> DeskSettings {
-        let (floor, walking) = self.bounds.into();
+        let (floor, walking) = control::bounds_choices(self.bounds);
         DeskSettings {
             is_pet_visible,
             is_usage_visible: usage_widget.is_visible(),
@@ -837,18 +875,8 @@ impl Interaction {
             usage_attachment: usage_widget.attachment(),
             is_usage_five_hour_shown: usage_widget.is_five_hour_shown(),
             usage_scale: usage_widget.scale(),
-            usage_accounts: usage_widget.accounts_shown().clone(),
-            usage_accounts_drawn: usage_widget.accounts_drawn().to_vec(),
             floor,
             walking,
-        }
-    }
-
-    /// Opens the settings window beside `near`, on the monitor holding its centre.
-    fn open_settings(&mut self, window: &DeskWindow, near: ScreenRect) {
-        match monitor_near(window, near) {
-            Ok(monitor) => self.settings_panel.open(near, monitor),
-            Err(error) => eprintln!("could not place the settings window: {error:#}"),
         }
     }
 
@@ -862,14 +890,14 @@ impl Interaction {
             top_px: self.position.y,
             half_width_px: screen_coordinate(
                 0,
-                crate::pose::HALF_SPAN * window.layout().scale_px * factor,
+                f32::from(crate::pose::HALF_SPAN) * window.layout().scale_px * factor,
             ),
             monitor: self.monitor.rect,
         }
     }
 
-    /// Clawd's own column of his window, which panels open beside: the window spans his whole
-    /// walking area.
+    /// Clawd's own column of his window, which the hover card opens beside: the window spans his
+    /// whole walking area.
     fn pet_rect(&self, window: &DeskWindow, stage: &Stage) -> ScreenRect {
         let anchor = self.pet_anchor(window, stage);
         let half_width_px = anchor.half_width_px.max(0);
@@ -988,6 +1016,11 @@ impl Interaction {
             velocity,
             is_click,
         } = drag.release(pointer, time_ms, self.scale);
+        if is_click && self.position == self.home {
+            self.drag_target = None;
+            return Ok(GrabRelease::Clicked);
+        }
+        let dropped = if is_click { self.position } else { dropped };
         let dropped = self.move_to_drop_monitor(pointer, dropped, window, stage)?;
         let factor = window.pixel_repeat().factor();
         let art_scale_px = window.layout().scale_px * factor;
@@ -1227,10 +1260,7 @@ fn screen_coordinate(origin: i32, offset_px: f32) -> i32 {
 
 /// Opens Clawd and his usage line where they were saved; Clawd's window reports monitor changes
 /// from then on.
-fn open_windows(
-    size: FrameSize,
-    log_path: PathBuf,
-) -> anyhow::Result<(DeskWindow, UsageWidget, Interaction)> {
+fn open_windows(size: FrameSize) -> anyhow::Result<(DeskWindow, UsageWidget, Interaction)> {
     let position_path = saved::state_path(saved::POSITION_FILE_NAME);
     let saved_position = position_path
         .as_deref()
@@ -1248,15 +1278,7 @@ fn open_windows(
         &monitor,
         scale,
     )?;
-    let interaction = Interaction::new(
-        position,
-        size,
-        scale,
-        bounds,
-        monitor,
-        position_path,
-        log_path,
-    );
+    let interaction = Interaction::new(position, size, scale, bounds, monitor, position_path);
     // Saved coordinates belong to the saved monitor, so they are saved again with it.
     interaction.save_placement();
     Ok((desk_window, usage_widget, interaction))
@@ -1304,7 +1326,7 @@ fn place_and_open(
             anyhow::Ok((bounds, bounds.place(size, scale, anchor, monitor.rect)?))
         })?;
     let position = placed.position;
-    let desk_window = DeskWindow::open(placed.size, scale.pixel_repeat(), position, "Clawd")?;
+    let mut desk_window = DeskWindow::open(placed.size, scale.pixel_repeat(), position, "Clawd")?;
     desk_window.show()?;
     Ok((desk_window, position, bounds, monitor))
 }
@@ -1316,11 +1338,6 @@ fn set_visible(desk_window: &mut DeskWindow, is_visible: bool) -> anyhow::Result
     } else {
         desk_window.hide()
     }
-}
-
-/// The size the user picked for Clawd, which the desk panels scale by too.
-pub fn panel_scale_factor() -> f32 {
-    saved_scale().chrome_factor()
 }
 
 fn saved_scale() -> Scale {
@@ -1338,28 +1355,49 @@ fn seed(process_id: u32) -> u64 {
     (u64::from(process_id) << 32) ^ u64::from(nanoseconds)
 }
 
+/// Opens the GUI from the pet's view commands.
+pub fn open_gui(settings: bool) -> anyhow::Result<()> {
+    gui_launch::open_from_cli(&if settings {
+        gui_launch::GuiTarget::Settings
+    } else {
+        gui_launch::GuiTarget::Main
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_frame_clock_keeps_its_grid_and_skips_frames_it_fell_behind_on() {
+    fn the_pose_clock_keeps_its_grid_and_skips_poses_it_fell_behind_on() {
         let start = Instant::now();
-        let (mut last_frame, mut next_frame) = (start, start);
+        let mut clock = PoseClock::new(start);
 
-        advance_frame_clock(start, &mut last_frame, &mut next_frame);
-        assert_eq!(next_frame, start + FRAME_INTERVAL);
+        assert_eq!(clock.take_due(start), Some(Duration::ZERO));
+        assert_eq!(clock.next, start + POSE_INTERVAL);
 
-        let early = start + FRAME_INTERVAL / 2;
-        advance_frame_clock(early, &mut last_frame, &mut next_frame);
-        assert_eq!((last_frame, next_frame), (start, start + FRAME_INTERVAL));
+        let early = start + POSE_INTERVAL / 2;
+        assert_eq!(clock.take_due(early), None);
+        assert_eq!(clock.next, start + POSE_INTERVAL);
 
-        let late = start + FRAME_INTERVAL + FRAME_INTERVAL / 3;
-        advance_frame_clock(late, &mut last_frame, &mut next_frame);
-        assert_eq!((last_frame, next_frame), (late, start + 2 * FRAME_INTERVAL));
+        let late = start + POSE_INTERVAL + POSE_INTERVAL / 3;
+        assert_eq!(clock.take_due(late), Some(late - start));
+        assert_eq!(clock.next, start + 2 * POSE_INTERVAL);
 
-        let stalled = start + 10 * FRAME_INTERVAL;
-        advance_frame_clock(stalled, &mut last_frame, &mut next_frame);
-        assert_eq!(next_frame, stalled + FRAME_INTERVAL);
+        let stalled = start + 10 * POSE_INTERVAL;
+        assert_eq!(clock.take_due(stalled), Some(stalled - late));
+        assert_eq!(clock.next, stalled + POSE_INTERVAL);
+    }
+
+    #[test]
+    fn a_pose_taken_off_the_grid_starts_the_grid_again() {
+        let start = Instant::now();
+        let mut clock = PoseClock::new(start);
+        clock.take_due(start);
+
+        let landing = start + POSE_INTERVAL / 4;
+        assert_eq!(clock.take_now(landing), POSE_INTERVAL / 4);
+        assert_eq!(clock.take_due(start + POSE_INTERVAL), None);
+        assert_eq!(clock.take_due(landing + POSE_INTERVAL), Some(POSE_INTERVAL));
     }
 }

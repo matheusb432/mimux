@@ -2,6 +2,8 @@ use std::{fmt, num::NonZeroU16, str::FromStr, time::Duration};
 
 use thiserror::Error;
 
+pub mod client_start;
+
 /// A fixed listener port in persisted configuration or an installed command.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConfiguredServerPort(NonZeroU16);

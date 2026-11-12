@@ -90,13 +90,16 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                                 .into_any()
                         }
                         Some(Ok(actions)) => {
+                            let query = query
+                                .with(|query| {
+                                    crate::views::terminal::ui::action_chooser::ChooserQuery::new(
+                                        query,
+                                    )
+                                });
+                            let locale = i18n.get_locale();
                             let actions = actions
                                 .into_iter()
-                                .filter(|action| crate::views::terminal::ui::action_chooser::action_matches_query(
-                                    action,
-                                    i18n.get_locale(),
-                                    &query.get(),
-                                ))
+                                .filter(|action| query.matches_action(action, locale))
                                 .collect::<Vec<_>>();
                             let empty = actions.is_empty();
                             view! {

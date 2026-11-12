@@ -7,7 +7,7 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, list_files_error_message, list_profiles_error_message, use_i18n};
-use mimux_models::{FileSearchMatch, UploadDirectoryPath};
+use mimux_models::{FileSearchMatch, FileSearchMatcher, FileSearchQuery, UploadDirectoryPath};
 use mimux_ui_contracts::test_ids;
 use num_traits::ToPrimitive as _;
 
@@ -592,7 +592,12 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
 }
 
 fn ranked_profile_roots(roots: Vec<ProfileFileRoot>, query: &str) -> Vec<RankedProfileRoot> {
-    if file_search::is_absolute_query(query) || file_search::normalized_query(query).is_none() {
+    let query = if file_search::is_absolute_query(query) {
+        None
+    } else {
+        FileSearchQuery::try_new(query.to_owned()).ok()
+    };
+    let Some(query) = query else {
         return roots
             .into_iter()
             .map(|root| RankedProfileRoot {
@@ -601,12 +606,13 @@ fn ranked_profile_roots(roots: Vec<ProfileFileRoot>, query: &str) -> Vec<RankedP
                 matched: None,
             })
             .collect();
-    }
+    };
+    let search = FileSearchMatcher::default();
     let mut ranked = roots
         .into_iter()
         .filter_map(|root| {
             let label = profile_file_root_label(&root.path);
-            let matched = file_search::match_path(query, &label, &root.path)?;
+            let matched = search.match_path(&query, &label, &root.path)?;
             Some(RankedProfileRoot {
                 root,
                 label,
@@ -629,7 +635,7 @@ fn ranked_profile_roots(roots: Vec<ProfileFileRoot>, query: &str) -> Vec<RankedP
 fn ServerSearchRows(completed: CompletedFileSearch, disabled: bool) -> impl IntoView {
     let entries = completed.result.entries;
     let reasons = completed.result.incomplete_reasons;
-    let query = completed.request.query.into_inner();
+    let query = completed.request.query;
 
     view! {
         <SearchIncompleteNotice reasons />
@@ -645,11 +651,16 @@ fn ServerSearchRows(completed: CompletedFileSearch, disabled: bool) -> impl Into
 }
 
 #[component]
-fn ServerSearchRow(entry: SearchFileEntry, query: String, disabled: bool) -> impl IntoView {
+fn ServerSearchRow(
+    entry: SearchFileEntry,
+    query: FileSearchQuery,
+    disabled: bool,
+) -> impl IntoView {
     let files_state = expect_context::<FilesViewState>();
     let navigation = expect_context::<FilesRouteContext>();
     let location = entry.relative_location();
-    let matched = file_search::match_path(&query, &entry.name, &entry.relative_path);
+    let matched =
+        FileSearchMatcher::default().match_path(&query, &entry.name, &entry.relative_path);
     let name_indices = matched
         .as_ref()
         .map(|matched| matched.name_indices().to_vec())

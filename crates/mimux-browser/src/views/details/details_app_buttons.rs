@@ -1,6 +1,4 @@
-//! The apps' buttons in the Details screen's header, after the MUX-0337 "A button in the header"
-//! pick: each app's mark with a yellow count of its items that need the user, opening the app's
-//! full list on its own screen. Beyond two apps they fold into one Apps menu.
+//! App shortcuts on Home, with waiting counts and a menu for larger app lists.
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};

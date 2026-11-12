@@ -1,23 +1,44 @@
 //! Native Linux terminal application for Mimux.
 
 #[cfg(target_os = "linux")]
+mod agents_column;
 #[cfg(target_os = "linux")]
 mod agents_panel;
+#[cfg(target_os = "linux")]
+mod agents_resume_modal;
+#[cfg(target_os = "linux")]
 mod agents_sidebar;
 #[cfg(target_os = "linux")]
 mod appearance_panel_widget;
 #[cfg(target_os = "linux")]
 mod application;
 #[cfg(target_os = "linux")]
+mod ask_label;
+#[cfg(target_os = "linux")]
 mod backend;
+#[cfg(target_os = "linux")]
+mod choice_button;
 #[cfg(target_os = "linux")]
 mod config_reload;
 #[cfg(target_os = "linux")]
 mod content_area;
 #[cfg(target_os = "linux")]
+mod context_menu;
+#[cfg(target_os = "linux")]
 mod desktop_bus;
 #[cfg(target_os = "linux")]
 mod dev_agents;
+#[cfg(target_os = "linux")]
+mod dev_ask;
+#[cfg(target_os = "linux")]
+mod dev_scene;
+#[cfg(target_os = "linux")]
+mod dev_tab_drag;
+#[cfg(target_os = "linux")]
+mod dev_tab_menu;
+#[cfg(target_os = "linux")]
+mod dev_task_picker;
+#[cfg(target_os = "linux")]
 mod dev_terminal;
 #[cfg(target_os = "linux")]
 mod empty_page;
@@ -30,8 +51,11 @@ mod file_viewer_card;
 #[cfg(target_os = "linux")]
 mod gdk_environment;
 #[cfg(target_os = "linux")]
+mod glass_look;
+#[cfg(target_os = "linux")]
 mod harness_icon;
 #[cfg(target_os = "linux")]
+mod host_edge;
 #[cfg(target_os = "linux")]
 mod instance;
 #[cfg(target_os = "linux")]
@@ -39,12 +63,17 @@ mod invocation;
 #[cfg(target_os = "linux")]
 mod launch_log;
 #[cfg(target_os = "linux")]
+mod launch_timing;
+#[cfg(target_os = "linux")]
 mod launcher_entry;
 #[cfg(target_os = "linux")]
 mod lost_server_panel;
 #[cfg(target_os = "linux")]
 mod motion;
+#[cfg(target_os = "linux")]
 mod once_timer;
+#[cfg(target_os = "linux")]
+mod overlay_layer;
 #[cfg(target_os = "linux")]
 mod palette_keys;
 #[cfg(target_os = "linux")]
@@ -54,7 +83,11 @@ mod project_icon;
 #[cfg(target_os = "linux")]
 mod quake_keys;
 #[cfg(target_os = "linux")]
+mod quake_notice;
+#[cfg(target_os = "linux")]
 mod quake_overlay;
+#[cfg(target_os = "linux")]
+mod sentence;
 #[cfg(target_os = "linux")]
 mod server_check;
 #[cfg(target_os = "linux")]
@@ -70,6 +103,10 @@ mod shader_animation;
 #[cfg(target_os = "linux")]
 mod side_panel_view;
 #[cfg(target_os = "linux")]
+mod stage_card;
+#[cfg(target_os = "linux")]
+mod stage_card_glass;
+#[cfg(target_os = "linux")]
 mod style;
 #[cfg(target_os = "linux")]
 mod surface_layout;
@@ -79,6 +116,8 @@ mod surface_status;
 mod tab_actions;
 #[cfg(target_os = "linux")]
 mod tab_row;
+#[cfg(target_os = "linux")]
+mod task_picker_view;
 #[cfg(target_os = "linux")]
 mod terminal_clipboard;
 #[cfg(target_os = "linux")]
@@ -92,6 +131,8 @@ mod terminal_path_hover;
 #[cfg(target_os = "linux")]
 mod terminal_surface;
 #[cfg(target_os = "linux")]
+mod top_bar;
+#[cfg(target_os = "linux")]
 mod upload_feedback;
 #[cfg(target_os = "linux")]
 mod widget_parts;
@@ -104,8 +145,9 @@ mod window_view;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
+    let timing = launch_timing::LaunchTiming::from_process_start();
     gdk_environment::disable_gles();
-    match run() {
+    match run(timing) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("mimux-gui: {error:#}");
@@ -121,62 +163,182 @@ type InstanceCommand = fn(
     mimux_models::connections::ConfiguredServerPort,
 ) -> anyhow::Result<()>;
 
+/// Refuses `--port` and `--profile` for `command`, a development command that runs without a
+/// server, unless the invocation `serverless` names neither.
 #[cfg(target_os = "linux")]
-fn run() -> anyhow::Result<std::process::ExitCode> {
+fn ensure_serverless(serverless: bool, command: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        serverless,
+        "`--port` and `--profile` do not apply to `{command}`, which runs without a server"
+    );
+    Ok(())
+}
+
+/// Runs a development `command`, which draws without a server.
+#[cfg(target_os = "linux")]
+fn run_serverless(
+    serverless: bool,
+    command: &str,
+    run: impl FnOnce() -> anyhow::Result<std::process::ExitCode>,
+) -> anyhow::Result<std::process::ExitCode> {
+    ensure_serverless(serverless, command)?;
+    run()
+}
+
+/// Runs a development command, which draws invented state without a server.
+#[cfg(target_os = "linux")]
+fn run_development(
+    command: invocation::DevelopmentCommand,
+    serverless: bool,
+) -> anyhow::Result<std::process::ExitCode> {
+    use invocation::DevelopmentCommand;
+
+    match command {
+        DevelopmentCommand::Agents(arguments) => {
+            run_serverless(serverless, "dev-agents", || dev_agents::run(&arguments))
+        }
+        DevelopmentCommand::TabDrag(arguments) => {
+            run_serverless(serverless, "dev-tab-drag", || dev_tab_drag::run(&arguments))
+        }
+        DevelopmentCommand::TabMenu(arguments) => {
+            run_serverless(serverless, "dev-tab-menu", || dev_tab_menu::run(&arguments))
+        }
+        DevelopmentCommand::Terminal(arguments) => {
+            run_serverless(serverless, "dev-terminal", || dev_terminal::run(arguments))
+        }
+        DevelopmentCommand::Ask(arguments) => {
+            run_serverless(serverless, "dev-ask", || dev_ask::run(&arguments))
+        }
+        DevelopmentCommand::TaskPicker(arguments) => {
+            run_serverless(serverless, "dev-task-picker", || {
+                dev_task_picker::run(&arguments)
+            })
+        }
+    }
+}
+
+/// What an invocation asks of the port's window of a role.
+#[cfg(target_os = "linux")]
+enum RoleRequest {
+    /// A command about the running window instead of a launch.
+    Instance(window_role::WindowRole, InstanceCommand),
+    /// Launches the window or raises the running one, which shows `session` when given.
+    Launch {
+        role: window_role::WindowRole,
+        session: Option<mimux_models::HostSession>,
+    },
+}
+
+#[cfg(target_os = "linux")]
+impl RoleRequest {
+    const fn launch(role: window_role::WindowRole) -> Self {
+        Self::Launch {
+            role,
+            session: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn quake_request(arguments: invocation::QuakeArguments) -> anyhow::Result<RoleRequest> {
+    use invocation::QuakeCommand;
+    use window_role::WindowRole;
+
+    anyhow::ensure!(
+        !arguments.background || arguments.command.is_none(),
+        "`--background` applies only when starting the quake window"
+    );
+    Ok(match arguments.command {
+        None => RoleRequest::launch(WindowRole::Quake),
+        Some(QuakeCommand::Status) => RoleRequest::Instance(WindowRole::Quake, instance::status),
+        Some(QuakeCommand::Stop) => RoleRequest::Instance(WindowRole::Quake, instance::stop),
+        Some(QuakeCommand::Open(arguments)) => RoleRequest::Launch {
+            role: WindowRole::Quake,
+            session: Some(arguments.into_session()),
+        },
+    })
+}
+
+/// Whether the invocation toggles the Ask window, which reads the focused window's context first.
+#[cfg(target_os = "linux")]
+const fn toggles_ask(command: Option<&invocation::Command>) -> bool {
+    matches!(
+        command,
+        Some(invocation::Command::Ask(invocation::AskArguments {
+            command: Some(invocation::AskCommand::Toggle)
+        }))
+    )
+}
+
+/// Whether the invocation starts the quake for its GNOME Shell extension, which keeps it hidden.
+#[cfg(target_os = "linux")]
+const fn starts_in_background(command: Option<&invocation::Command>) -> bool {
+    matches!(
+        command,
+        Some(invocation::Command::Quake(invocation::QuakeArguments {
+            background: true,
+            ..
+        }))
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn ask_request(command: Option<&invocation::AskCommand>) -> RoleRequest {
+    use invocation::AskCommand;
+    use window_role::WindowRole;
+
+    match command {
+        None | Some(AskCommand::Toggle) => RoleRequest::launch(WindowRole::Ask),
+        Some(AskCommand::Status) => RoleRequest::Instance(WindowRole::Ask, instance::status),
+        Some(AskCommand::Stop) => RoleRequest::Instance(WindowRole::Ask, instance::stop),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::ExitCode> {
     use anyhow::Context as _;
     use clap::Parser as _;
-    use invocation::{Command, QuakeArguments, QuakeCommand};
+    use invocation::{AskArguments, Command};
     use mimux_client::local_server;
     use window_role::WindowRole;
 
     let invocation = invocation::Invocation::parse();
-    let (role, server_command, session) = match invocation.command {
-        Some(Command::DevAgents(arguments)) => {
-            anyhow::ensure!(
-                invocation.port.is_none() && invocation.profile.is_none(),
-                "`--port` and `--profile` do not apply to `dev-agents`, which runs without a server"
-            );
-            return dev_agents::run(&arguments);
-        }
-        Some(Command::DevTerminal(arguments)) => {
-            anyhow::ensure!(
-                invocation.port.is_none() && invocation.profile.is_none(),
-                "`--port` and `--profile` do not apply to `dev-terminal`, which runs without a server"
-            );
-            return dev_terminal::run(arguments);
-        }
-        Some(Command::Status) => (
-            WindowRole::Main,
-            Some(instance::status as InstanceCommand),
-            None,
-        ),
-        Some(Command::Stop) => (
-            WindowRole::Main,
-            Some(instance::stop as InstanceCommand),
-            None,
-        ),
+    let settings = matches!(invocation.command, Some(Command::Settings));
+    let serverless = invocation.port.is_none() && invocation.profile.is_none();
+    let toggle = toggles_ask(invocation.command.as_ref());
+    let background = starts_in_background(invocation.command.as_ref());
+    let request = match invocation.command {
+        Some(Command::Development(command)) => return run_development(command, serverless),
+        Some(Command::Status) => RoleRequest::Instance(WindowRole::Main, instance::status),
+        Some(Command::Stop) => RoleRequest::Instance(WindowRole::Main, instance::stop),
         Some(Command::Open(arguments)) => {
             anyhow::ensure!(
                 invocation.profile.is_none(),
                 "`--profile` does not apply to `open`, which shows the session in the window's profile"
             );
-            (WindowRole::Main, None, Some(arguments.into_session()))
+            RoleRequest::Launch {
+                role: WindowRole::Main,
+                session: Some(arguments.into_session()),
+            }
         }
-        Some(Command::Quake(QuakeArguments { command })) => {
+        Some(Command::Quake(arguments)) => {
             anyhow::ensure!(
                 invocation.profile.is_none(),
                 "`--profile` does not apply to the quake window, which keeps its own sessions"
             );
-            let command = command.map(|command| match command {
-                QuakeCommand::Status => instance::status as InstanceCommand,
-                QuakeCommand::Stop => instance::stop as InstanceCommand,
-            });
-            (WindowRole::Quake, command, None)
+            quake_request(arguments)?
         }
-        None => (WindowRole::Main, None, None),
+        Some(Command::Ask(AskArguments { command })) => {
+            anyhow::ensure!(
+                invocation.profile.is_none(),
+                "`--profile` does not apply to the Ask window, which keeps its own conversations"
+            );
+            ask_request(command.as_ref())
+        }
+        Some(Command::Settings) | None => RoleRequest::launch(WindowRole::Main),
     };
     anyhow::ensure!(
-        server_command.is_none() || invocation.profile.is_none(),
+        matches!(request, RoleRequest::Launch { .. }) || invocation.profile.is_none(),
         "`--profile` applies only when opening the window"
     );
     let configuration = local_server::configuration_path()?;
@@ -186,15 +348,23 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
         std::env::var("MIMUX_PORT").ok().as_deref(),
         local_server::configured_port(&document, &configuration)?,
     )?;
-    if let Some(command) = server_command {
-        command(role, port)?;
-        return Ok(std::process::ExitCode::SUCCESS);
-    }
+    let (role, session) = match request {
+        RoleRequest::Instance(role, command) => {
+            command(role, port)?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        RoleRequest::Launch { role, session } => (role, session),
+    };
+    // The window in focus decides before the Ask window takes the focus.
+    let summon = toggle.then(|| instance::summon_context(port)).transpose()?;
     let launch = application::Launch {
         role,
         port,
         profile: invocation.profile,
         session,
+        settings,
+        summon,
+        background,
         configuration,
         executable: std::env::current_exe().context("locating the mimux-gui executable")?,
         data: directories::BaseDirs::new()
@@ -203,7 +373,7 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
             .to_owned(),
     };
     Ok(
-        if application::run(launch)? == gtk4::glib::ExitCode::SUCCESS {
+        if application::run(launch, timing)? == gtk4::glib::ExitCode::SUCCESS {
             std::process::ExitCode::SUCCESS
         } else {
             std::process::ExitCode::FAILURE

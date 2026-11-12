@@ -11,7 +11,7 @@ use mimux_models::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{accounts::Account, panel_window::style::meter_cells_filled};
+use crate::accounts::Account;
 
 const NEARLY_SPENT_PERCENT_MIN: u8 = 90;
 /// Before the server's first usage, and before an account's first sample.
@@ -64,7 +64,7 @@ impl Utilization {
         self.0.round() as u8
     }
 
-    /// The share used as the widget and the dashboard print it, such as `62%`.
+    /// The share used as the widget prints it, such as `62%`.
     pub fn label(self) -> String {
         format!("{}%", self.percent_rounded())
     }
@@ -115,7 +115,7 @@ fn unavailable_label(reason: UsageUnavailableReason) -> &'static str {
     }
 }
 
-/// Every tracked account's usage as the widget and the sessions dashboard draw it, in the order
+/// Every tracked account's usage as the widget draws it, in the order
 /// the account list gives, or why none can be read.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TrackedUsage {
@@ -169,7 +169,7 @@ impl TrackedUsage {
     }
 }
 
-/// One account's usage as the widget and the sessions dashboard draw it.
+/// One account's usage as the widget draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UsageView {
     /// Why there is no usage to draw.
@@ -252,6 +252,18 @@ fn reset_countdown(seconds: i64) -> String {
     } else {
         format!("{minutes}m")
     }
+}
+
+fn meter_cells_filled(share: f32) -> u8 {
+    let share = if share.is_nan() {
+        0.0
+    } else {
+        share.clamp(0.0, 1.0)
+    };
+    let cells = (share * 10.0).round();
+    (0..=10)
+        .find(|count| f32::from(*count) >= cells)
+        .unwrap_or(10)
 }
 
 #[cfg(test)]

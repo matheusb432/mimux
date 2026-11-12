@@ -1,10 +1,14 @@
 use mimux_models::{
-    PROFILE_PROJECTS_MAX, TerminalTabTitleMode, ghostty::config::ShaderFrameRate,
+    PROFILE_PROJECTS_MAX, TerminalTabTitleMode,
+    ghostty::{
+        DesktopWindow,
+        config::{CustomShaderAnimation, ShaderFrameRate},
+    },
     rgb_color::RgbColor,
 };
 use mimux_wire::{
     ghostty::{SessionEntry, State},
-    usage_display::SidebarUsageWindows,
+    usage_display::{SidebarAgentRows, SidebarUsageWindows},
 };
 use ratatui::{
     Frame,
@@ -292,6 +296,7 @@ impl Picker {
                 Section::Profiles => self.render_profiles(frame, content),
                 Section::Appearance => self.render_appearance(frame, content),
                 Section::Usage => self.render_usage(frame, content),
+                Section::Pet => self.render_pet(frame, content),
             }
         } else {
             self.render_disconnected(frame, body);
@@ -391,20 +396,26 @@ impl Picker {
             Span::styled("─".repeat(usize::from(rule.width)), Style::new().fg(MUTED)),
             rule,
         );
-        let padded_width = Section::ALL
+        let titles_width = Section::ALL
             .into_iter()
-            .map(|section| text_width(section.title()) + 2 + TAB_GAP)
+            .map(|section| text_width(section.title()) + TAB_GAP)
             .sum::<u16>()
             .saturating_sub(TAB_GAP);
-        // Narrow pickers drop the padding around each title so every section stays reachable.
-        let padding = if padded_width <= labels.width {
-            " "
-        } else {
-            ""
-        };
+        let compact = titles_width > labels.width;
+        let padding =
+            if usize::from(titles_width) + 2 * Section::ALL.len() <= usize::from(labels.width) {
+                " "
+            } else {
+                ""
+            };
         let mut x = labels.x;
         for section in Section::ALL {
-            let label = format!("{padding}{}{padding}", section.title());
+            let title = if compact && section == Section::Appearance {
+                "Look"
+            } else {
+                section.title()
+            };
+            let label = format!("{padding}{title}{padding}");
             let width = text_width(&label);
             let label_area = Rect::new(x, labels.y, width, 1).intersection(labels);
             let selected = section == self.section;
@@ -916,7 +927,7 @@ impl Picker {
         let Some(desktop) = &self.desktop else {
             return;
         };
-        let values = appearance_values(desktop);
+        let values = appearance_values(desktop, self.edited_window);
         let intro_line = if desktop.owns_preview() {
             Line::styled(
                 "● Previewing unsaved changes on the desktop",
@@ -994,37 +1005,99 @@ impl Picker {
             ));
             self.targets
                 .push((next, Target::Adjust { row, forward: true }));
-            if *field == Field::TabTitle {
-                frame.render_widget(Line::styled("Mimux", Style::new().fg(MUTED)), source);
-            } else if *chosen {
-                frame.render_widget(Line::styled("custom ↺", Style::new().fg(ACCENT)), source);
-                self.targets.push((source, Target::Reset(row)));
-            } else {
-                frame.render_widget(Line::styled("Ghostty", Style::new().fg(MUTED)), source);
+            match field {
+                Field::TabTitle => {
+                    frame.render_widget(Line::styled("Mimux", Style::new().fg(MUTED)), source);
+                }
+                // The picker's choice of window has no source.
+                Field::EditedWindow => {}
+                _ if *chosen => {
+                    frame.render_widget(Line::styled("custom ↺", Style::new().fg(ACCENT)), source);
+                    self.targets.push((source, Target::Reset(row)));
+                }
+                _ => {
+                    frame.render_widget(Line::styled("Ghostty", Style::new().fg(MUTED)), source);
+                }
+            }
+        }
+    }
+
+    fn render_pet(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let Some(settings) = self.pet.settings.clone() else {
+            let message = self
+                .pet
+                .failure
+                .as_deref()
+                .unwrap_or("Clawd is not running. Start him with mimux-pet show.");
+            frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), area);
+            return;
+        };
+        let [intro, rows] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+        frame.render_widget(
+            Paragraph::new("Changes apply at once. Account visibility is in Usage.")
+                .style(Style::new().fg(MUTED))
+                .wrap(Wrap { trim: true }),
+            intro,
+        );
+        for (row, area, selected) in self.visible_rows(frame, rows) {
+            let Some(field) = super::pet::Field::ALL.get(row).copied() else {
+                continue;
+            };
+            let [label, previous, value, next] = Layout::horizontal([
+                Constraint::Percentage(50),
+                Constraint::Length(2),
+                Constraint::Min(0),
+                Constraint::Length(2),
+            ])
+            .spacing(1)
+            .areas(area);
+            frame.render_widget(
+                Span::styled(
+                    field.label(),
+                    if selected {
+                        Style::new().bold()
+                    } else {
+                        Style::new().fg(LABEL)
+                    },
+                ),
+                label,
+            );
+            frame.render_widget(Span::raw(field.value(&settings)), value);
+            if field.is_choice() {
+                frame.render_widget(Span::styled("◀", Style::new().fg(ACCENT)), previous);
+                frame.render_widget(Span::styled("▶", Style::new().fg(ACCENT)), next);
+                self.targets.push((
+                    previous,
+                    Target::Adjust {
+                        row,
+                        forward: false,
+                    },
+                ));
+                self.targets
+                    .push((next, Target::Adjust { row, forward: true }));
             }
         }
     }
 
     fn render_usage(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let rows = self.usage.rows();
-        if rows.is_empty() {
-            let (title, detail) = match self.usage.lost() {
-                Some(reason) if !self.usage.has_snapshot() => ("Usage unavailable", reason),
-                _ if !self.usage.has_snapshot() => {
-                    ("Loading usage", "Waiting for the server's usage stream.")
-                }
-                _ => (
-                    "No accounts tracked",
-                    "Claude Code and Codex sessions report their accounts here.",
-                ),
-            };
-            render_empty(frame, area, title, detail);
-            return;
-        }
         let intro_line = match self.usage.lost() {
+            Some(reason) if !self.usage.has_snapshot() => Line::styled(
+                format!("● Usage unavailable: {reason}"),
+                Style::new().fg(WARNING),
+            ),
             Some(reason) => Line::styled(
                 format!("● {reason}; reconnecting"),
                 Style::new().fg(WARNING),
+            ),
+            None if !self.usage.has_snapshot() => Line::styled(
+                "Loading usage: waiting for the server's usage stream.",
+                Style::new().fg(MUTED),
+            ),
+            None if !self.usage.has_accounts() => Line::styled(
+                "No accounts tracked; Claude Code and Codex sessions report them here.",
+                Style::new().fg(MUTED),
             ),
             None => Line::styled(
                 "Choices save at once for Clawd's usage widget and the Agents sidebar.",
@@ -1103,6 +1176,7 @@ impl Picker {
         };
         frame.render_widget(Span::styled(usage_row_name(usage_row), name_style), name);
         let (maker, choice_label) = match usage_row {
+            UsageRow::AgentRows(agent_rows) => ("", agent_rows.label()),
             UsageRow::SidebarWindows(windows) => ("", windows.label()),
             UsageRow::Account(account) => {
                 (account.harness.agent_name(), account.visibility.label())
@@ -1126,6 +1200,9 @@ impl Picker {
         self.targets
             .push((next, Target::Adjust { row, forward: true }));
         let status_line = match usage_row {
+            UsageRow::AgentRows(agent_rows) => {
+                Line::styled(agent_rows_detail(*agent_rows), secondary_text(selected))
+            }
             UsageRow::SidebarWindows(windows) => {
                 Line::styled(sidebar_windows_detail(*windows), secondary_text(selected))
             }
@@ -1163,6 +1240,10 @@ impl Picker {
                 Span::styled("Appearance", Style::new().fg(MUTED)),
                 Span::styled("  ›  ", Style::new().fg(MUTED)),
                 Span::styled("Shaders", Style::new().bold()),
+                Span::styled(
+                    format!("  for {}", self.edited_window.label()),
+                    Style::new().fg(MUTED),
+                ),
             ]),
             breadcrumb,
         );
@@ -1594,6 +1675,11 @@ impl Picker {
                     chip(PickerCommand::Cancel, dismiss),
                 ]
             }
+            super::Screen::Pet => vec![
+                pair(PickerCommand::Left, PickerCommand::Right, "Change"),
+                chip(PickerCommand::Activate, "Apply"),
+                chip(PickerCommand::Cancel, dismiss),
+            ],
             super::Screen::Usage => vec![
                 pair(PickerCommand::Left, PickerCommand::Right, "Change"),
                 chip(PickerCommand::NextSection, "Next section"),
@@ -1863,9 +1949,10 @@ fn dim(buffer: &mut Buffer) {
     }
 }
 
-fn appearance_values(desktop: &Connected) -> Vec<(String, bool)> {
+/// Each row's value and whether the draft sets it, for `edited_window`.
+fn appearance_values(desktop: &Connected, edited_window: DesktopWindow) -> Vec<(String, bool)> {
     let inherited = &desktop.state.inherited;
-    let draft = &desktop.draft;
+    let draft = desktop.draft.get(edited_window);
     Field::ALL
         .into_iter()
         .map(|field| match field {
@@ -1897,11 +1984,11 @@ fn appearance_values(desktop: &Connected) -> Vec<(String, bool)> {
             ),
             Field::Padding => (
                 format!(
-                    "{} px",
+                    "{} pt",
                     draft
                         .padding
                         .as_ref()
-                        .map_or(inherited.padding_pixels, |padding| *padding.as_ref())
+                        .map_or(inherited.padding_points, |padding| *padding.as_ref())
                 ),
                 draft.padding.is_some(),
             ),
@@ -1915,31 +2002,32 @@ fn appearance_values(desktop: &Connected) -> Vec<(String, bool)> {
                 ),
                 draft.opacity.is_some(),
             ),
-            Field::Shader => (
-                match &draft.shaders {
-                    Some(stack) => stack_label(
-                        &stack
-                            .paths()
-                            .iter()
+            Field::EditedWindow => (edited_window.label().to_owned(), false),
+            Field::Shader => {
+                let paths: Vec<_> = match &draft.shaders {
+                    Some(stack) => stack.paths().iter().collect(),
+                    None => inherited
+                        .shaders
+                        .iter()
+                        .map(|shader| &shader.path)
+                        .collect(),
+                };
+                (
+                    stack_label(
+                        &paths
+                            .into_iter()
                             .filter_map(|path| path.as_ref().file_stem())
                             .map(|name| name.to_string_lossy().into_owned())
                             .collect::<Vec<_>>(),
                     ),
-                    None => stack_label(
-                        &inherited
-                            .shader_names
-                            .iter()
-                            .map(|name| name.trim_end_matches(".glsl").to_owned())
-                            .collect::<Vec<_>>(),
-                    ),
-                },
-                draft.shaders.is_some(),
-            ),
+                    draft.shaders.is_some(),
+                )
+            }
             Field::Animation => (
-                if draft.animate.unwrap_or(inherited.animate) {
-                    "On"
-                } else {
-                    "Off"
+                match draft.animate.unwrap_or(inherited.animate) {
+                    CustomShaderAnimation::Focused => "While focused",
+                    CustomShaderAnimation::Always => "Always",
+                    CustomShaderAnimation::Disabled => "Off",
                 }
                 .to_owned(),
                 draft.animate.is_some(),
@@ -1974,8 +2062,17 @@ fn stack_label(names: &[String]) -> String {
 
 fn usage_row_name(row: &UsageRow) -> &str {
     match row {
-        UsageRow::SidebarWindows(_) => "Sidebar",
+        UsageRow::AgentRows(_) => "Agent rows",
+        UsageRow::SidebarWindows(_) => "Sidebar usage",
         UsageRow::Account(account) => account.name.as_ref(),
+    }
+}
+
+/// What each agent's row in the Agents sidebar shows under `agent_rows`.
+const fn agent_rows_detail(agent_rows: SidebarAgentRows) -> &'static str {
+    match agent_rows {
+        SidebarAgentRows::Detailed => "step, task, context, and how it ended",
+        SidebarAgentRows::Compact => "calm rows without details",
     }
 }
 

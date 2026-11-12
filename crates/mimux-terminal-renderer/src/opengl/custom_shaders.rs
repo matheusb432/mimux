@@ -360,7 +360,7 @@ impl ChainTextures {
 }
 
 /// Ghostty's `textureOptions` and `samplerOptions` filtering and wrapping.
-const LINEAR_CLAMPED: [(u32, u32); 4] = [
+pub(super) const LINEAR_CLAMPED: [(u32, u32); 4] = [
     (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
     (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
     (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
@@ -378,6 +378,22 @@ unsafe fn chain_texture(
     height: u32,
 ) -> Result<glow::Texture, CellRendererError> {
     // SAFETY: guaranteed by the caller.
+    unsafe { rgba_texture(gl, width, height, glow::SRGB8_ALPHA8) }
+}
+
+/// An RGBA texture of `width × height` in `internal_format`, filtered and wrapped as
+/// [`LINEAR_CLAMPED`], with undefined contents.
+///
+/// # Safety
+///
+/// A context must be current.
+pub(super) unsafe fn rgba_texture(
+    gl: &glow::Context,
+    width: u32,
+    height: u32,
+    internal_format: u32,
+) -> Result<glow::Texture, CellRendererError> {
+    // SAFETY: guaranteed by the caller.
     unsafe {
         let texture = gl.create_texture().map_err(CellRendererError::Create)?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
@@ -387,7 +403,7 @@ unsafe fn chain_texture(
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
-            gl_enum(glow::SRGB8_ALPHA8),
+            gl_enum(internal_format),
             gl_length(width),
             gl_length(height),
             0,

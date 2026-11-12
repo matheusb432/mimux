@@ -9,16 +9,21 @@ use std::{
     io::{self, Read as _},
     num::NonZeroU32,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use mimux_gui::{
-    custom_shaders::{CustomShaderLoad, load_custom_shaders, read_shader_file},
+    custom_shaders::{CustomShaderLoad, TranslatedShaders, load_custom_shaders, read_shader_file},
     ghostty_sources::{COLOR_SCHEME, user_sources},
     keybindings::{KeybindingReport, Keybindings},
+    port_directory,
 };
-use mimux_models::ghostty::{
-    InheritedAppearance, Theme,
-    config::{CustomShaderAnimation, GhosttyConfig, ThemeSelection},
+use mimux_models::{
+    connections::ConfiguredServerPort,
+    ghostty::{
+        DesktopWindow, InheritedAppearance, Theme,
+        config::{GhosttyConfig, ThemeSelection},
+    },
 };
 use mimux_terminal_engine::{CellPixelSize, Padding};
 use mimux_terminal_renderer::{
@@ -38,8 +43,8 @@ use crate::surface_layout::SurfaceMetrics;
 const CONFIG_FILE_BYTES_MAX: u64 = 1024 * 1024;
 /// The character whose face names the terminal font in the log.
 const FONT_SAMPLE: char = 'M';
-/// Shader names the Appearance panel learns at most.
-const INHERITED_SHADER_NAMES_MAX: usize = 32;
+/// Inherited shaders the Appearance panel learns at most.
+const INHERITED_SHADERS_MAX: usize = 32;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MeasureCellError {
@@ -78,6 +83,8 @@ pub(crate) struct TerminalConfigLoad {
     keybindings: KeybindingReport,
     font: MeasuredCell,
     shaders: CustomShaderLoad,
+    /// How long translating the custom shaders took.
+    shader_translation_duration: Duration,
 }
 
 /// A digest of what a load read from each configuration and shader file, and of the files it found
@@ -104,24 +111,90 @@ pub(crate) enum ConfigSource {
 }
 
 impl ConfigSource {
+    /// The user's configuration with the appearance choices of `window` for `port`, beside
+    /// Mimux's `configuration`.
+    pub(crate) fn user(
+        configuration: &Path,
+        port: ConfiguredServerPort,
+        window: DesktopWindow,
+    ) -> Self {
+        Self::User {
+            appearance: port_directory::appearance_config_path(configuration, port, window),
+        }
+    }
+
     /// Reads the configuration and measures its font's cell at `scale`. It reads files and opens
     /// fonts, so call it off the GTK thread.
     pub(crate) fn load(&self, scale: ContentScale) -> Result<TerminalConfigLoad, MeasureCellError> {
-        let sources = match self {
+        self.load_translated(scale, &TranslatedShaders::default())
+    }
+
+    /// Loads as [`Self::load`] does, taking the translations `translated` holds of the shader
+    /// contents it reads.
+    pub(crate) fn load_translated(
+        &self,
+        scale: ContentScale,
+        translated: &TranslatedShaders,
+    ) -> Result<TerminalConfigLoad, MeasureCellError> {
+        load_config(&self.sources(), scale, translated)
+    }
+
+    /// Translates the custom shaders the configuration names now on a thread of its own, so a
+    /// load that follows takes their translations; that load translates any shader whose contents
+    /// changed meanwhile, such as one the window's appearance choices name once rewritten.
+    pub(crate) fn prefetch_shaders(&self) -> ShaderPrefetch {
+        let sources = self.sources();
+        let translating = std::thread::Builder::new()
+            .name("mimux-gui-shaders".to_owned())
+            .spawn(move || {
+                let started = Instant::now();
+                let configured = load(&sources, read_config_file).config.custom_shaders;
+                PrefetchedShaders {
+                    translated: TranslatedShaders::translate(&configured, read_shader_file),
+                    duration: Some(started.elapsed()),
+                }
+            })
+            .inspect_err(|error| eprintln!("translating custom shaders ahead failed: {error}"))
+            .ok();
+        ShaderPrefetch(translating)
+    }
+
+    fn sources(&self) -> GhosttyConfigSources {
+        match self {
             Self::User { appearance } => with_appearance_choices(user_sources(), appearance),
             Self::File(file) => GhosttyConfigSources {
                 default_files: vec![file.clone()],
                 color_scheme: COLOR_SCHEME,
                 ..GhosttyConfigSources::default()
             },
-        };
-        load_config(&sources, scale)
+        }
+    }
+}
+
+/// Custom shaders translating on a thread of their own, ahead of a load.
+pub(crate) struct ShaderPrefetch(Option<std::thread::JoinHandle<PrefetchedShaders>>);
+
+/// The custom shaders a [`ShaderPrefetch`] translated, and how long that took.
+#[derive(Debug, Default)]
+pub(crate) struct PrefetchedShaders {
+    pub(crate) translated: TranslatedShaders,
+    /// `None` when the thread did not start or panicked.
+    pub(crate) duration: Option<Duration>,
+}
+
+impl ShaderPrefetch {
+    /// Waits for the translations; none when the thread did not start or panicked.
+    pub(crate) fn wait(self) -> PrefetchedShaders {
+        self.0
+            .and_then(|translating| translating.join().ok())
+            .unwrap_or_default()
     }
 }
 
 fn load_config(
     sources: &GhosttyConfigSources,
     scale: ContentScale,
+    translated: &TranslatedShaders,
 ) -> Result<TerminalConfigLoad, MeasureCellError> {
     let mut inputs = DefaultHasher::new();
     let loaded = load(sources, |path| {
@@ -129,9 +202,13 @@ fn load_config(
     });
     let grid_config = FontGridConfig::from_ghostty_config(&loaded.config, scale)?;
     let font = MeasuredCell::from_grid(&mut FontGrid::new(&grid_config)?)?;
-    let mut shaders = load_custom_shaders(&loaded.config.custom_shaders, |path| {
-        digested(&mut inputs, path, read_shader_file(path))
-    });
+    let translation_started = Instant::now();
+    let mut shaders = load_custom_shaders(
+        &loaded.config.custom_shaders,
+        |path| digested(&mut inputs, path, read_shader_file(path)),
+        translated,
+    );
+    let shader_translation_duration = translation_started.elapsed();
     let (keybindings, keybinding_report) = Keybindings::from_directives(&loaded.config.keybinds);
     Ok(TerminalConfigLoad {
         config: TerminalConfig {
@@ -148,6 +225,7 @@ fn load_config(
         keybindings: keybinding_report,
         font,
         shaders,
+        shader_translation_duration,
     })
 }
 
@@ -168,6 +246,16 @@ fn digested<T: AsRef<[u8]>>(
 impl TerminalConfigLoad {
     pub(crate) const fn inputs(&self) -> ConfigInputs {
         self.inputs
+    }
+
+    /// How long translating the custom shaders took.
+    pub(crate) const fn shader_translation_duration(&self) -> Duration {
+        self.shader_translation_duration
+    }
+
+    /// Takes the translations of the shaders this load ran, which a later load reuses.
+    pub(crate) fn take_translations(&mut self) -> TranslatedShaders {
+        std::mem::take(&mut self.shaders.translations)
     }
 
     /// Every file whose change changes the configuration: the files read, the files looked for
@@ -270,7 +358,8 @@ impl TerminalConfig {
         self.surface_metrics(self.initial_cell, self.initial_scale)
     }
 
-    /// The metrics of surfaces at `scale` whose font measures `cell` there.
+    /// The metrics of surfaces at `scale` whose font measures `cell` there, with no column over
+    /// their start edge.
     pub(crate) fn surface_metrics(
         &self,
         cell: CellPixelSize,
@@ -286,6 +375,7 @@ impl TerminalConfig {
                 left: scale.padding_pixels(config.window_padding_x.start_points),
             },
             padding_balance: config.window_padding_balance,
+            inset_left: 0,
         }
     }
 }
@@ -331,22 +421,23 @@ pub(crate) fn inherited_appearance() -> InheritedAppearance {
 }
 
 /// The values the panel shows as Ghostty's: the first regular font family, the theme as its
-/// setting writes it, and the left padding.
-fn inherited_from(config: &GhosttyConfig) -> InheritedAppearance {
+/// setting writes it, the left padding, and the shaders that run, which leaves out an optional
+/// one whose file is missing, so it reads whether the files of optional shaders exist.
+pub(crate) fn inherited_from(config: &GhosttyConfig) -> InheritedAppearance {
     InheritedAppearance {
         font: config.font_family.regular.first().cloned(),
         font_size_points: rounded(f64::from(config.font_size.points())),
         theme: config.theme.as_ref().and_then(theme_setting),
-        padding_pixels: u16::try_from(config.window_padding_x.start_points).unwrap_or(u16::MAX),
+        padding_points: u16::try_from(config.window_padding_x.start_points).unwrap_or(u16::MAX),
         opacity_percent: rounded(config.background_opacity.value() * 100.0),
-        shader_names: config
+        shaders: config
             .custom_shaders
             .iter()
-            .filter_map(|shader| shader.path.as_ref().file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .take(INHERITED_SHADER_NAMES_MAX)
+            .filter(|shader| !shader.optional || shader.path.as_ref().is_file())
+            .take(INHERITED_SHADERS_MAX)
+            .cloned()
             .collect(),
-        animate: config.custom_shader_animation != CustomShaderAnimation::Disabled,
+        animate: config.custom_shader_animation,
         shader_fps: config.custom_shader_fps,
     }
 }
@@ -411,7 +502,10 @@ fn read_config_file(path: &Path) -> io::Result<String> {
 mod tests {
     use std::fs;
 
-    use mimux_models::ghostty::{self, Appearance, FontFamily, ShaderStack, config::CursorStyle};
+    use mimux_models::ghostty::{
+        self, Appearance, FontFamily, ShaderStack, WindowAppearance,
+        config::{CursorStyle, CustomShader, CustomShaderAnimation},
+    };
     use mimux_wire::ghostty::appearance_config_text;
 
     use super::*;
@@ -463,7 +557,12 @@ mod tests {
         )
         .unwrap();
 
-        let load = load_config(&sources(&directories), ContentScale::UNSCALED).unwrap();
+        let load = load_config(
+            &sources(&directories),
+            ContentScale::UNSCALED,
+            &TranslatedShaders::default(),
+        )
+        .unwrap();
 
         let config = &load.config.ghostty;
         assert_eq!(config.font_size.points(), 14.0);
@@ -502,9 +601,13 @@ mod tests {
         let directories = directories();
         let sources = sources(&directories);
         let inputs = || {
-            load_config(&sources, ContentScale::UNSCALED)
-                .unwrap()
-                .inputs()
+            load_config(
+                &sources,
+                ContentScale::UNSCALED,
+                &TranslatedShaders::default(),
+            )
+            .unwrap()
+            .inputs()
         };
         let config = directories.config.join("config");
         let ripple = directories.config.join("ripple.glsl");
@@ -541,7 +644,7 @@ mod tests {
         .unwrap();
         let appearance = directories
             .config
-            .with_file_name("mimux/gui/7681/appearance.ghostty");
+            .with_file_name("mimux/gui/7681/appearance-quake.ghostty");
         let sources = with_appearance_choices(sources(&directories), &appearance);
 
         let unchosen = load(&sources, read_config_file);
@@ -550,12 +653,16 @@ mod tests {
         assert!(unchosen.absent_files.contains(&appearance));
 
         fs::create_dir_all(appearance.parent().unwrap()).unwrap();
-        let choices = Appearance {
+        let mut choices = Appearance::uniform(WindowAppearance {
             font_size: Some(ghostty::FontSize::try_new(18).unwrap()),
-            shaders: Some(ShaderStack::default()),
-            ..Appearance::default()
-        };
-        fs::write(&appearance, appearance_config_text(&choices)).unwrap();
+            ..WindowAppearance::default()
+        });
+        choices.quake.shaders = Some(ShaderStack::default());
+        fs::write(
+            &appearance,
+            appearance_config_text(&choices, DesktopWindow::Quake),
+        )
+        .unwrap();
         let chosen = load(&sources, read_config_file);
         assert_eq!(chosen.config.font_size.points(), 18.0);
         assert_eq!(chosen.config.custom_shaders, []);
@@ -566,11 +673,18 @@ mod tests {
     #[test]
     fn the_inherited_appearance_is_what_the_user_files_resolve_to() {
         let directories = directories();
+        fs::create_dir_all(directories.config.join("shaders")).unwrap();
+        fs::write(directories.config.join("shaders/trail.glsl"), "").unwrap();
         fs::write(
             directories.config.join("config"),
-            "font-family = Invented Mono\nfont-family = Invented Symbols\nfont-size = 13.6\ntheme = light:Paper,dark:Night\nwindow-padding-x = 5,9\nbackground-opacity = 0.85\ncustom-shader = shaders/ripple.glsl\ncustom-shader = ?/opt/invented/glow.glsl\ncustom-shader-animation = always\n",
+            "font-family = Invented Mono\nfont-family = Invented Symbols\nfont-size = 13.6\ntheme = light:Paper,dark:Night\nwindow-padding-x = 5,9\nbackground-opacity = 0.85\ncustom-shader = shaders/ripple.glsl\ncustom-shader = ?/opt/invented/glow.glsl\ncustom-shader = ?shaders/trail.glsl\ncustom-shader-animation = always\n",
         )
         .unwrap();
+        let shader = |name: &str, optional: bool| CustomShader {
+            path: ghostty::ShaderPath::try_new(directories.config.join("shaders").join(name))
+                .unwrap(),
+            optional,
+        };
 
         assert_eq!(
             inherited_from(&load(&sources(&directories), read_config_file).config),
@@ -578,10 +692,11 @@ mod tests {
                 font: Some(FontFamily::try_new("Invented Mono".to_owned()).unwrap()),
                 font_size_points: 14,
                 theme: Some(Theme::try_new("light:Paper,dark:Night".to_owned()).unwrap()),
-                padding_pixels: 5,
+                padding_points: 5,
                 opacity_percent: 85,
-                shader_names: vec!["ripple.glsl".to_owned(), "glow.glsl".to_owned()],
-                animate: true,
+                // A missing optional shader does not run; a missing required one fails.
+                shaders: vec![shader("ripple.glsl", false), shader("trail.glsl", true)],
+                animate: CustomShaderAnimation::Always,
                 shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             }
         );
@@ -596,7 +711,7 @@ mod tests {
             single_theme.theme,
             Some(Theme::try_new("Night".to_owned()).unwrap())
         );
-        assert!(!single_theme.animate);
+        assert_eq!(single_theme.animate, CustomShaderAnimation::Disabled);
 
         assert_eq!(
             inherited_from(&GhosttyConfig::default()),
@@ -604,10 +719,10 @@ mod tests {
                 font: None,
                 font_size_points: 12,
                 theme: None,
-                padding_pixels: 2,
+                padding_points: 2,
                 opacity_percent: 100,
-                shader_names: Vec::new(),
-                animate: true,
+                shaders: Vec::new(),
+                animate: CustomShaderAnimation::Focused,
                 shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
             }
         );

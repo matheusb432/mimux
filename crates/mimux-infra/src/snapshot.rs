@@ -30,6 +30,41 @@ const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 8] = [
     "DELETE FROM agent_sync_peer",
 ];
 
+/// The snapshot's profiles take this machine's ids for its profiles of the same name, and the
+/// rest ids above every id either side holds, so an id this machine keeps, such as its active
+/// profile or a window's remembered one, names the same profile after the handoff or none.
+/// Foreign keys stay deferred until commit while profile ids and memberships move.
+const PROFILE_ID_KEEP_STATEMENTS: [&str; 9] = [
+    "PRAGMA defer_foreign_keys = ON",
+    "CREATE TEMP TABLE profile_id_map ( \
+         snapshot_profile_id INTEGER PRIMARY KEY, \
+         local_profile_id INTEGER NOT NULL UNIQUE \
+     )",
+    "INSERT INTO temp.profile_id_map (snapshot_profile_id, local_profile_id) \
+     SELECT main_profile.profile_id, live_profile.profile_id \
+     FROM main.profile AS main_profile \
+     JOIN live.profile AS live_profile ON live_profile.name = main_profile.name",
+    "INSERT INTO temp.profile_id_map (snapshot_profile_id, local_profile_id) \
+     SELECT profile_id, \
+         max( \
+             ifnull((SELECT max(profile_id) FROM main.profile), 0), \
+             ifnull((SELECT max(profile_id) FROM live.profile), 0) \
+         ) + row_number() OVER (ORDER BY profile_id) \
+     FROM main.profile \
+     WHERE profile_id NOT IN (SELECT snapshot_profile_id FROM temp.profile_id_map)",
+    "UPDATE main.profile SET profile_id = -profile_id",
+    "UPDATE main.profile_project SET profile_id = -profile_id",
+    "UPDATE main.profile SET profile_id = ( \
+         SELECT local_profile_id FROM temp.profile_id_map \
+         WHERE snapshot_profile_id = -profile.profile_id \
+     )",
+    "UPDATE main.profile_project SET profile_id = ( \
+         SELECT local_profile_id FROM temp.profile_id_map \
+         WHERE snapshot_profile_id = -profile_project.profile_id \
+     )",
+    "DROP TABLE temp.profile_id_map",
+];
+
 const MACHINE_STATE_COPY_STATEMENTS: [&str; 6] = [
     "INSERT INTO main.paired_device (device_id, credential_hash, label, origin, created_at) \
      SELECT device_id, credential_hash, label, origin, created_at FROM live.paired_device",
@@ -47,9 +82,17 @@ const MACHINE_STATE_COPY_STATEMENTS: [&str; 6] = [
            AND live_state.active_profile_id IN (SELECT profile_id FROM main.profile) \
      ) \
      WHERE profile_state_id = 1",
-    "INSERT INTO main.project_terminal_tab (project_id, host, session_name) \
-     SELECT project_id, host, session_name FROM live.project_terminal_tab \
-     WHERE host IS NOT NULL AND project_id IN (SELECT project_id FROM main.project)",
+    // This machine's tabs on other hosts follow the snapshot's tabs of their project.
+    "INSERT INTO main.project_terminal_tab (project_id, host, session_name, position) \
+     SELECT live_tab.project_id, live_tab.host, live_tab.session_name, \
+         ifnull(( \
+             SELECT max(main_tab.position) + 1 FROM main.project_terminal_tab AS main_tab \
+             WHERE main_tab.project_id = live_tab.project_id \
+         ), 0) \
+         + row_number() OVER (PARTITION BY live_tab.project_id ORDER BY live_tab.position) - 1 \
+     FROM live.project_terminal_tab AS live_tab \
+     WHERE live_tab.host IS NOT NULL \
+       AND live_tab.project_id IN (SELECT project_id FROM main.project)",
 ];
 
 #[derive(Debug, Eq, PartialEq)]
@@ -218,7 +261,10 @@ async fn copy_machine_state(staged: &SqlitePool, database: &Path) -> anyhow::Res
 
 async fn copy_attached_machine_state(staged: &SqlitePool) -> anyhow::Result<()> {
     let mut transaction = staged.begin().await?;
-    for statement in MACHINE_STATE_COPY_STATEMENTS {
+    for statement in PROFILE_ID_KEEP_STATEMENTS
+        .into_iter()
+        .chain(MACHINE_STATE_COPY_STATEMENTS)
+    {
         sqlx::query(statement).execute(&mut *transaction).await?;
     }
     transaction.commit().await?;

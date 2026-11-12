@@ -204,22 +204,21 @@ impl NeedsYouRow {
 
 /// Merges waiting `items` into `agents`, the needs-you zone's agents with their pins leading and
 /// failed agents after the waiting ones: the pins keep the lead, and items join the waiting agents
-/// by the shared Details order, oldest first, ahead of the failed agents. `since` gives each
-/// agent's time in its state. Equals keep agents first, then each app's own order.
+/// by the shared Details order, oldest first, ahead of the failed agents. Each agent carries its
+/// time in its state. Equals keep agents first, then each app's own order.
 pub(super) fn merge_needs_you(
-    agents: Vec<AgentRowView>,
-    since: impl Fn(&AgentRowView) -> AgentTime,
+    agents: Vec<(AgentRowView, AgentTime)>,
     mut items: Vec<AppItemRowView>,
 ) -> Vec<NeedsYouRow> {
     items.sort_by_key(AppItemRowView::rank);
     let mut items = items.into_iter().peekable();
     let mut rows = Vec::with_capacity(agents.len() + items.len());
-    for agent in agents {
+    for (agent, since) in agents {
         if !agent.pinned {
             // A failed agent follows every waiting item.
-            let bound = (agent.state == AgentState::Waiting).then(|| DetailsRank {
+            let bound = (agent.state == AgentState::Waiting).then_some(DetailsRank {
                 urgency: DetailsUrgency::NeedsYou,
-                since: Some(since(&agent)),
+                since: Some(since),
             });
             while let Some(item) =
                 items.next_if(|item| bound.is_none_or(|bound| item.rank() < bound))

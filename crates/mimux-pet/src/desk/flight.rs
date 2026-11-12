@@ -1,6 +1,8 @@
 use std::time::Instant;
 
-use super::{drag::Velocity, fall::Fall, place::WindowPosition, scale::Scale};
+use mimux_wire::pet::Scale;
+
+use super::{drag::Velocity, fall::Fall, place::WindowPosition};
 
 /// Shared by drops and throws, so both fall alike.
 pub(super) const GRAVITY_ART_S2: f64 = 250.0;

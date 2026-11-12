@@ -14,7 +14,10 @@ use mimux_wire::pb::{
     WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
 };
 
-use super::terminal_state::TerminalSessionsContext;
+use super::{
+    terminal_model::project_sessions::project_for_session,
+    terminal_state::{TerminalSessions, TerminalSessionsContext},
+};
 use crate::{
     shared::{
         error::{log_error, log_warning},
@@ -22,7 +25,9 @@ use crate::{
         grpc::RequestError,
         unsaved_changes::use_guarded_navigate,
     },
-    views::profiles::api::query::use_get_active_profile,
+    views::{
+        profiles::api::query::use_get_active_profile, projects::api::query::use_list_projects,
+    },
 };
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
@@ -39,20 +44,39 @@ pub(crate) struct ProfileTerminalTabsContext {
     tabs: RwSignal<Option<ProfileTerminalTabs>>,
     active_profile_id: RwSignal<Option<ProfileId>>,
     active_profile_loaded: RwSignal<bool>,
-    project_selections: RwSignal<HashMap<(ProfileId, ProjectId), HostSession>>,
+    project_selections: RwSignal<HashMap<(Option<ProfileId>, ProjectId), HostSession>>,
 }
 
 impl ProfileTerminalTabsContext {
     fn track_project_selection(self, terminal_sessions: TerminalSessionsContext) {
+        let projects = use_list_projects();
         Effect::new(move |_| {
-            let Some(active) = terminal_sessions.active_terminal.get() else {
+            let profile_id = self.active_profile_id.get();
+            if !self.active_profile_loaded.get()
+                || self
+                    .tabs
+                    .with(|tabs| tabs.as_ref().map(ProfileTerminalTabs::profile_id))
+                    != profile_id
+            {
                 return;
-            };
-            let Some(key) = self.tabs.with(|tabs| {
-                let tabs = tabs.as_ref()?;
-                let project_id = tabs.project_id_for_session(&active)?.clone();
-                Some((tabs.profile_id(), project_id))
-            }) else {
+            }
+            let open = terminal_sessions.sessions.with(TerminalSessions::names);
+            let active = terminal_sessions
+                .active_terminal
+                .get()
+                .filter(|active| open.contains(active));
+            let selected = projects.with(|projects| {
+                let active = active.as_ref()?;
+                let catalog = projects.as_ref()?.as_ref().ok()?;
+                let project = project_for_session(catalog, active)?;
+                Some(((profile_id, project.id().clone()), active.clone()))
+            });
+            self.project_selections.maybe_update(|selections| {
+                let previous_len = selections.len();
+                prune_closed_selections(selections, profile_id, &open);
+                selections.len() != previous_len
+            });
+            let Some((key, active)) = selected else {
                 return;
             };
             if self
@@ -105,16 +129,16 @@ impl ProfileTerminalTabsContext {
 
     #[must_use]
     pub(crate) fn project_selections(self) -> HashMap<ProjectId, HostSession> {
-        let tabs = self.tabs.get();
+        let profile_id = self.active_profile_id.get();
         self.project_selections
-            .with(|selections| selections_for_profile(tabs.as_ref(), selections))
+            .with(|selections| selections_for_profile(profile_id, selections))
     }
 
     #[must_use]
     pub(crate) fn project_selections_untracked(self) -> HashMap<ProjectId, HostSession> {
-        let tabs = self.tabs.get_untracked();
+        let profile_id = self.active_profile_id.get_untracked();
         self.project_selections
-            .with_untracked(|selections| selections_for_profile(tabs.as_ref(), selections))
+            .with_untracked(|selections| selections_for_profile(profile_id, selections))
     }
 
     #[must_use]
@@ -170,26 +194,23 @@ fn adjacent_remaining_tab(
 }
 
 fn selections_for_profile(
-    tabs: Option<&ProfileTerminalTabs>,
-    selections: &HashMap<(ProfileId, ProjectId), HostSession>,
+    active_profile_id: Option<ProfileId>,
+    selections: &HashMap<(Option<ProfileId>, ProjectId), HostSession>,
 ) -> HashMap<ProjectId, HostSession> {
-    let Some(tabs) = tabs else {
-        return HashMap::new();
-    };
     selections
         .iter()
-        .filter(|((profile_id, _), _)| *profile_id == tabs.profile_id())
+        .filter(|((profile_id, _), _)| *profile_id == active_profile_id)
         .map(|((_, project_id), session_name)| (project_id.clone(), session_name.clone()))
         .collect()
 }
 
 fn prune_closed_selections(
-    selections: &mut HashMap<(ProfileId, ProjectId), HostSession>,
-    tabs: &ProfileTerminalTabs,
+    selections: &mut HashMap<(Option<ProfileId>, ProjectId), HostSession>,
+    active_profile_id: Option<ProfileId>,
+    open: &[HostSession],
 ) {
-    selections.retain(|(profile_id, project_id), session_name| {
-        *profile_id != tabs.profile_id()
-            || tabs.project_id_for_session(session_name) == Some(project_id)
+    selections.retain(|(profile_id, _), session_name| {
+        *profile_id != active_profile_id || open.contains(session_name)
     });
 }
 
@@ -427,9 +448,6 @@ fn apply_tabs(
     if previous.as_ref() == Some(&tabs) {
         return;
     }
-    context
-        .project_selections
-        .update(|selections| prune_closed_selections(selections, &tabs));
     let previous_profile_id = previous.as_ref().map(ProfileTerminalTabs::profile_id);
     terminal_sessions
         .sessions
@@ -520,7 +538,7 @@ fn reconcile_active_terminal(
 fn replacement_after_update(
     previous: Option<&ProfileTerminalTabs>,
     tabs: &ProfileTerminalTabs,
-    selections: &HashMap<(ProfileId, ProjectId), HostSession>,
+    selections: &HashMap<(Option<ProfileId>, ProjectId), HostSession>,
     active: &HostSession,
 ) -> Option<HostSession> {
     let previous = previous?;
@@ -531,7 +549,7 @@ fn replacement_after_update(
     let previous_project_id = previous.project_id_for_session(active)?;
     let select_project = |project_id: &ProjectId| {
         selections
-            .get(&(tabs.profile_id(), project_id.clone()))
+            .get(&(Some(tabs.profile_id()), project_id.clone()))
             .filter(|selected| {
                 tabs.tabs_for_project(project_id)
                     .any(|tab| tab.session() == *selected)
@@ -565,6 +583,7 @@ pub(crate) async fn persist_open_terminal(
             profile_id: *profile_id.as_ref(),
             session_name: session_name.name().to_string(),
             host: session_name.host().map(ToString::to_string),
+            insert_after: None,
         }))
         .await;
     match result {
@@ -633,7 +652,7 @@ mod tests {
         let remaining = tabs(&[("MUX", "mux"), ("LOM", "loom")]);
         let selections = HashMap::from([(
             (
-                ProfileId::try_new(1).unwrap(),
+                Some(ProfileId::try_new(1).unwrap()),
                 ProjectId::try_new("MUX".to_owned()).unwrap(),
             ),
             HostSession::local(mimux_models::SessionName::try_new("mux".to_owned()).unwrap()),
@@ -670,10 +689,37 @@ mod tests {
     }
 
     #[test]
+    fn open_outside_profile_context_keeps_its_browser_selection() {
+        let profile_id = Some(ProfileId::try_new(1).unwrap());
+        let project_id = ProjectId::try_new("BIR".to_owned()).unwrap();
+        let selected = HostSession::local(
+            mimux_models::SessionName::try_new("birdsong-1".to_owned()).unwrap(),
+        );
+        let mut selections = HashMap::from([((profile_id, project_id.clone()), selected.clone())]);
+
+        prune_closed_selections(&mut selections, profile_id, std::slice::from_ref(&selected));
+
+        assert_eq!(
+            selections_for_profile(profile_id, &selections).get(&project_id),
+            Some(&selected)
+        );
+        prune_closed_selections(&mut selections, profile_id, &[]);
+        assert!(selections_for_profile(profile_id, &selections).is_empty());
+
+        selections.insert((None, project_id.clone()), selected.clone());
+        prune_closed_selections(&mut selections, None, std::slice::from_ref(&selected));
+        assert_eq!(
+            selections_for_profile(None, &selections).get(&project_id),
+            Some(&selected)
+        );
+        assert!(selections_for_profile(profile_id, &selections).is_empty());
+    }
+
+    #[test]
     fn closed_tabs_clear_only_their_profiles_browser_local_selection() {
-        let profile_id = ProfileId::try_new(1).unwrap();
+        let profile_id = Some(ProfileId::try_new(1).unwrap());
         let project_id = ProjectId::try_new("MUX".to_owned()).unwrap();
-        let other_profile_id = ProfileId::try_new(2).unwrap();
+        let other_profile_id = Some(ProfileId::try_new(2).unwrap());
         let mut selections = HashMap::from([
             (
                 (profile_id, project_id.clone()),
@@ -685,7 +731,14 @@ mod tests {
             ),
         ]);
 
-        prune_closed_selections(&mut selections, &tabs(&[("MUX", "mux")]));
+        prune_closed_selections(
+            &mut selections,
+            profile_id,
+            &tabs(&[("MUX", "mux")])
+                .sessions()
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
 
         assert!(
             !selections.contains_key(&(profile_id, ProjectId::try_new("MUX".to_owned()).unwrap()))

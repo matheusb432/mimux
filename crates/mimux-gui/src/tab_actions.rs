@@ -9,13 +9,12 @@ use mimux_gui::window_shell::status_card::StatusCardAction;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TabAction {
-    /// Shows the session palette, the window's session picker.
+    /// Shows the session palette, the window's session picker, listing sessions without a tab.
     New,
+    /// Shows the session palette with every session, or hides it when a tab can take its place.
+    TogglePalette,
     /// Shows the palette's project editor for the selected profile.
     EditProjects,
-    CloseSelected,
-    Previous,
-    Next,
     Select,
     Close,
     /// Opens a stopped tab's session again.
@@ -25,12 +24,10 @@ pub(crate) enum TabAction {
 }
 
 impl TabAction {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::New,
+        Self::TogglePalette,
         Self::EditProjects,
-        Self::CloseSelected,
-        Self::Previous,
-        Self::Next,
         Self::Select,
         Self::Close,
         Self::Reopen,
@@ -41,10 +38,8 @@ impl TabAction {
     pub(crate) const fn detailed(self) -> &'static str {
         match self {
             Self::New => "win.new-tab",
+            Self::TogglePalette => "win.toggle-palette",
             Self::EditProjects => "win.edit-projects",
-            Self::CloseSelected => "win.close-selected-tab",
-            Self::Previous => "win.previous-tab",
-            Self::Next => "win.next-tab",
             Self::Select => "win.select-tab",
             Self::Close => "win.close-tab",
             Self::Reopen => "win.reopen-tab",
@@ -64,9 +59,7 @@ impl TabAction {
             Self::Select | Self::Close | Self::Reopen | Self::Retry => {
                 Some(glib::VariantTy::UINT64)
             }
-            Self::New | Self::EditProjects | Self::CloseSelected | Self::Previous | Self::Next => {
-                None
-            }
+            Self::New | Self::TogglePalette | Self::EditProjects => None,
         }
     }
 }

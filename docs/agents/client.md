@@ -1,23 +1,9 @@
 # Client work
 
-Read the [Leptos skill](../../.agents/skills/leptos-client/SKILL.md) before changing client code; it owns framework mechanics.
-This guide covers source layout, navigation, and shared product UI.
+[Browser instructions](../../crates/mimux-browser/AGENTS.md) own source layout, modules, stylesheets, and framework guidance.
+This guide owns navigation and shared product UI contracts.
 
-## Source ownership
-
-The dependency direction is `app -> views -> shared`.
-
-- `app` owns providers, routing, persistent navigation, global styles, and application-lifetime browser resources.
-- `views/<feature>` owns route views, components, state, API operations, browser adapters, and that feature's settings.
-- `shared` owns domain-free UI and browser infrastructure.
-- `views/settings` owns global settings and settings navigation.
-
-A feature directory may contain reusable product code without owning a route.
-Keep browser APIs and resource lifetimes in component shells and decisions pure and host-testable.
-Features may consume another feature's reusable modules through their defining paths.
-Keep those modules independent of consuming screens and private state.
-Pass navigation and actions through callbacks; do not import the caller or `app` upward.
-Do not add separate `entities`, `features`, or `widgets` layers.
+## Connections and shared state
 
 [Computer selection](../../crates/mimux-browser/src/views/connections/computers.rs) chooses the computer the client calls before the application mounts, through [the launch gate](../../crates/mimux-browser/src/views/connections/computer_launch.rs); [the reachability monitor](../../crates/mimux-browser/src/views/connections/computer_monitor.rs) reloads on another computer after an outage.
 Keep failover decisions in [the pure policy](../../crates/mimux-browser/src/views/connections/computer_failover.rs); [When a computer is off](../connections.md#when-a-computer-is-off) describes the user-facing contract.
@@ -27,40 +13,13 @@ Streams that receive a frame they cannot decode request that check through [the 
 Every RPC takes its deadline from [the shared client's request helpers](../../crates/mimux-client/src/lib.rs), which size it for the slowest legitimate case: a request that names another host waits for that host's Mimux, and a file read for what it can return over a slow link; [the browser transport](../../crates/mimux-client/src/deadline.rs) aborts a fetch at its deadline, as tonic's channel ends native requests.
 The launch check's answer for the chosen computer is [the authentication gate's](../../crates/mimux-browser/src/views/connections/authentication_gate.rs) first check, and the gate's first answer carries the upload limit to [the upload constraints](../../crates/mimux-browser/src/views/files/upload_file/constraints.rs), which request it on their own only from a computer that did not report it.
 
-[Terminal availability](../../crates/mimux-browser/src/views/terminal/available_terminal_sessions.rs)
-follows remote host snapshots while visible and lists sessions again on foreground, which also asks the server to list the configured hosts again. Its local
-listing reads and remote stream snapshots have separate generations, so a late RPC cannot
-replace newer remote observations or undo a session creation or deletion.
-[SSH host inspection](../../crates/mimux-browser/src/views/connections/remote_ssh_hosts.rs) belongs
-to Connections; it uses that same availability owner rather than another discovery loop.
+[Terminal availability](../../crates/mimux-browser/src/views/terminal/available_terminal_sessions.rs) follows remote snapshots while visible and refreshes listings on foreground.
+Keep local RPC and remote snapshot generations separate so late reads cannot undo observations or session mutations.
+[SSH host inspection](../../crates/mimux-browser/src/views/connections/remote_ssh_hosts.rs) reuses this owner.
 
 [The service worker](../../crates/mimux-browser/pwa/sw.js) falls back to the newest shell the server returned, so a failed or slow launch cannot start an older deployment.
 A window started from that fallback reloads once the server returns a different shell.
 Service-worker activation finishes after cache cleanup; it must not await page navigation, whose fetches wait for activation.
-
-## Stylesheets
-
-[The SCSS entrypoint](../../crates/mimux-browser/src/app/styles/app.scss) and its assembly modules own stylesheet ordering; the base reset, theme tokens, and shared motion stay central.
-Place component styles beside their Rust owner with the same filename stem; closely related components may share their owner's stylesheet.
-Keep the static document styles beside [the HTML shell](../../crates/mimux-browser/index.scss).
-Colocated styles expose explicit Sass mixins, which the assembly modules include in cascade order within the owning layer.
-Use semantic component and element classes in Rust markup, with data or ARIA attributes for states.
-Keep related declarations together and nest state selectors and media queries in their owning component rule.
-Use [shared mixins](../../crates/mimux-browser/src/shared/styles/_mixins.scss) for repeated styling behavior; do not add utility class catalogs or utility-string interpreters.
-These are ordinary SCSS modules; reserve `.module.scss` for a build that implements CSS Modules.
-The `components` layer owns shared controls; `compositions` owns their feature-specific layout and presentation overrides.
-[The native stylesheet compiler](../../xtask/src/verbs/styles.rs) builds the generated CSS consumed by both [the application](../../crates/mimux-browser/Trunk.toml) and [the component gallery](../../crates/mimux-browser/dev/Trunk.toml).
-Generated output stays outside source watchers, and identical output preserves its timestamp.
-Trunk's selected profile controls expanded development output or compressed release output with browser compatibility fallbacks.
-Webfonts are client assets with [their provenance](../../crates/mimux-browser/src/app/assets/fonts/PROVENANCE) and licenses, which the service worker precaches, so the application shell needs no third-party origin.
-
-## Modules
-
-Use sibling module roots: `foo.rs` declares children from `foo/` with the narrowest useful visibility.
-Do not add `mod.rs`.
-Prefer qualified defining-module paths; reserve re-export facades for deliberate cohesive APIs.
-Name routable components `XView` and place them in `x_view.rs` under the owning feature.
-Wasm builds set Leptos's `erase_components` cfg in [the Cargo configuration](../../.cargo/config.toml), which erases component return types there but not in host tests; name a trait used only in a component's return type by its path, since an import would be unused in one of the two builds.
 
 ## Workspace navigation
 
@@ -85,6 +44,8 @@ Holding a gesture must not navigate or recenter.
 Activation centers the tab once; later manual scrolling stays under user control until another activation.
 Pending indicators keep fixed geometry and map progress linearly to opacity, with one active underline or session segment.
 Home remains fixed beside the scrolling rail.
+The rail lists profile projects, then other active projects with open contexts, then standalone sessions.
+Opening a project outside the profile keeps its workspace controls and browser-local selected context without changing profile membership; its extra rail entry leaves when the last context closes.
 
 [The drawer](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs/drawer.rs) overlays content without reducing terminal height and exposes context selection, the Terminal and Files sections, and one section per configured app, with its mark and name, through its chevron handle.
 A context's tab wears the mark of the app it shows, in the rail and among the drawer's contexts.
@@ -100,9 +61,18 @@ Feeds reopen their streams through [the shared session](../../crates/mimux-brows
 ## Profile and project management
 
 [The picker](../../crates/mimux-browser/src/views/terminal/terminal_picker_view.rs) owns Home's profile switching, profile creation, Manage profile, Projects, Browse files, and Other sessions entries.
-[Home's Details row](../../crates/mimux-browser/src/views/details/details_summary_row.rs) leads Home to [the Details screen](../../crates/mimux-browser/src/views/details/details_view.rs), which the MUX-0337 specification, in that pwf task's docs, describes; [Apps](apps.md#details) owns its sources.
-[The agents feed](../../crates/mimux-browser/src/views/agents/agents_feed.rs) follows the agents' summary, which holds their counts and session marks, and [the app items feed](../../crates/mimux-browser/src/views/details/app_items_feed.rs) each app's counts; each follows its details only while a screen that calls `show_details` is mounted, on the shared streaming session.
-Details reuses [the agent rows](../../crates/mimux-browser/src/views/agents/agent_row.rs) and [what lists them](../../crates/mimux-browser/src/views/agents/agent_list.rs); [the grouping](../../crates/mimux-browser/src/views/details/details_groups.rs) files agents and items under projects and decides what each folded row and the Home row say, and the rows, projects and header buttons stay presentational so the gallery's Details story renders them without feeds.
+[Home's project activity](../../crates/mimux-browser/src/views/terminal/home_projects.rs) lists the active profile's unpaused projects and files activity outside them under Other.
+Projects and Other with activity come first, ordered by their first row as mimux-gui's Agents sidebar would list it, and idle projects follow in profile order; the tab rail keeps profile order.
+Project headings open their selected workspace context; agent and app rows stay expanded beneath them, including review actions.
+A project without activity keeps a plain list row's height, and one with activity becomes a card around its heading and rows.
+The retired `/details` and `/agents` routes redirect to Home.
+[Apps](apps.md#home-activity) owns the feed sources and matching.
+[The agents feed](../../crates/mimux-browser/src/views/agents/agents_feed.rs) follows the agents' summary, which holds their counts and session marks, and [the app items feed](../../crates/mimux-browser/src/views/details/app_items_feed.rs) each app's counts; each follows its details while Home calls `show_details`, on the shared streaming session.
+Home joins live agents with thread history through [the shared lifecycle zones](../../crates/mimux-models/src/agents/thread_zones.rs) and renders [thread rows](../../crates/mimux-browser/src/views/agents/agent_thread_row.rs); [the grouping](../../crates/mimux-browser/src/views/details/details_groups.rs) files agents and items under projects and builds their summaries.
+The rows, projects, and app buttons stay presentational so the gallery's Home stories render them without feeds.
+Each project orders needs you, with failed turns after what waits, to review, working, then settled app items. Review rows stay at full opacity. Close also appears on failed rows with no running subagents; it records a review without killing the session, and new activity revives the thread.
+[The Closed list](../../crates/mimux-browser/src/views/details/details_lifecycle.rs) sits below the projects, labels each row's project, and lists the newest closed threads within [the shared bound](../../crates/mimux-models/src/agents/thread_history.rs). It starts collapsed and remembers expansion in this browser. Reopen returns a thread to its active zone.
+[Resume](../../crates/mimux-browser/src/views/agents/agent_resume_dialog.rs) checks an ended thread's session on opening its custom confirmation, shows the host, directory, and command, and offers Open session if it still runs. A successful resume inserts the confirmed session into the browser's available sessions and opens it through normal tab persistence without waiting for a remote catalog refresh. The gallery's [lifecycle story](../../crates/mimux-browser/dev/stories/details/thread_lifecycle.rs) renders the production rows, disclosure, and dialog with invented data.
 An agent's row has no Open button: a click anywhere on it outside another button opens its session, unless it ends a drag that selected text, and its head stays the focusable button keyboards and screen readers open it with; an agent that needs its owner shows its request and answers in place.
 Manage profile combines layout selection and project membership; appearance and details expand in place.
 Projects opens the catalog for creation, editing, and deletion.

@@ -3,12 +3,14 @@
 pub mod agents;
 pub mod appearance_icons;
 pub mod apps;
+pub mod ask;
 pub mod claude_usage;
 pub mod cmd_palette;
 pub mod connections;
 pub mod details;
 pub mod file_preview;
 pub mod files;
+mod fuzzy_match;
 pub mod ghostty;
 pub mod host_path;
 pub mod patch_field;
@@ -16,9 +18,14 @@ pub mod profile_terminal_tabs;
 pub mod profiles;
 pub mod project;
 pub mod push_notifications;
+pub mod quake;
+pub mod resource_monitors;
 pub mod rgb_color;
+pub mod server_log;
 pub mod set_field;
 pub mod system_settings;
+pub mod task_session;
+pub mod task_tracker;
 pub mod terminal;
 pub mod terminal_action;
 pub mod terminal_activity;
@@ -42,11 +49,12 @@ pub use files::{
 pub use patch_field::PatchField;
 pub use profile_terminal_tabs::{
     PROFILE_TERMINAL_TABS_MAX, ProfileTerminalTab, ProfileTerminalTabs, ProfileTerminalTabsError,
+    reorder_sessions_in_place,
 };
 pub use profiles::{
     PROFILE_PROJECTS_MAX, Profile, ProfileError, ProfileFileFilter, ProfileFileFilterError,
     ProfileId, ProfileIdError, ProfileName, ProfileNameError, ProfileProject, ProfileProjectsDraft,
-    ProfileProjectsDraftError, ProjectMoveDirection,
+    ProfileProjectsDraftError, ProjectBeside, ProjectMoveDirection, move_project_beside,
 };
 pub use project::{
     Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode, ProjectFileIgnoreModeError,
@@ -58,6 +66,7 @@ pub use project::{
     changes::ProjectChanges,
     new_project::NewProject,
     quick_read::{ProjectQuickReadMode, ProjectQuickReadModeError, ProjectQuickReadPolicy},
+    reference::{ProjectReference, ProjectReferenceError},
     session_index::{ProjectSessionIndex, find_project_session_owner},
     update_warnings::{ProjectUpdateWarning, ProjectUpdateWarnings},
 };

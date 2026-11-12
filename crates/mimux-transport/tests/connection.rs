@@ -514,6 +514,29 @@ fn a_session_out_of_view_waits_to_reconnect_until_it_is_shown() {
 }
 
 #[test]
+fn a_session_out_of_view_at_start_attaches_once_it_is_shown() {
+    let mut client = ConnCore::new(1, ResumeStrategy::Probe);
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Retained, 0));
+    client.handle_input(ConnInput::Connect(0));
+    assert_eq!(
+        drain_client(&mut client),
+        [ConnEffect::StateChanged(ConnState::Paused)]
+    );
+    assert_eq!(
+        client.poll_effect(),
+        ConnEffect::Deadline(ConnectionDeadline::Inactive)
+    );
+
+    client.handle_input(ConnInput::DemandChanged(StreamDemand::Shown, 5_000));
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
+    assert_eq!(
+        active_deadline(&client.poll_effect()),
+        5_000 + CONNECTION_READY_TIMEOUT_MS
+    );
+}
+
+#[test]
 fn hiding_a_reconnecting_session_stops_its_retries() {
     let mut client = connected_with_resume_probe();
     client.handle_input(ConnInput::SocketClosed(10));

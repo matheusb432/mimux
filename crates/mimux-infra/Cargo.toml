@@ -6,6 +6,11 @@ description = "Infrastructure layer for Mimux: the application database and conc
 license.workspace = true
 repository.workspace = true
 publish = ["crates-io"]
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 if-addrs = { workspace = true }
@@ -44,7 +49,7 @@ rustix = { workspace = true }
 sysinfo = { version = "0.39.6", default-features = false, features = ["system"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 
 [lints]
 workspace = true

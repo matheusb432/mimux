@@ -43,3 +43,16 @@ pub enum Error {
         diagnostic: String,
     },
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn command_diagnostic(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        return stderr.trim().to_owned();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.trim().is_empty() {
+        return stdout.trim().to_owned();
+    }
+    format!("process exited with {}", output.status)
+}

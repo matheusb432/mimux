@@ -23,7 +23,6 @@ use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
     views::{
         apps::app_screen_view::{APP_PARAMETER, APPS_SEGMENT, AppScreenView},
-        details::details_view::DetailsView,
         profiles::profile_settings_view::{ProfileSettingsView, profile_detail::ProfileDetailView},
         projects::{
             project_settings_view::{
@@ -162,27 +161,27 @@ impl AsPath for AppRoute {
 }
 
 #[component]
+fn HomeRedirectView() -> impl IntoView {
+    view! {
+        <Redirect
+            path=AppRoute::TerminalPicker.path()
+            options=NavigateOptions {
+                replace: true,
+                ..NavigateOptions::default()
+            }
+        />
+    }
+}
+
+#[component]
 pub(super) fn AppRoutes() -> impl IntoView {
     view! {
         <Routes fallback=NotFoundView>
             <ParentRoute path=StaticSegment(AppRoute::TerminalPicker) view=AppLayout>
                 <Route path=() view=TerminalPickerView />
                 <Route path=StaticSegment(AppRoute::OtherSessions) view=OtherSessionsView />
-                <Route path=StaticSegment(AppRoute::Details) view=DetailsView />
-                <Route
-                    path=StaticSegment(AppRoute::AGENTS_SEGMENT)
-                    view=|| {
-                        view! {
-                            <Redirect
-                                path=AppRoute::Details.path()
-                                options=NavigateOptions {
-                                    replace: true,
-                                    ..NavigateOptions::default()
-                                }
-                            />
-                        }
-                    }
-                />
+                <Route path=StaticSegment(AppRoute::Details) view=HomeRedirectView />
+                <Route path=StaticSegment(AppRoute::AGENTS_SEGMENT) view=HomeRedirectView />
                 <Route
                     path=(StaticSegment(APPS_SEGMENT), ParamSegment(APP_PARAMETER))
                     view=AppScreenView

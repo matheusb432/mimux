@@ -1,26 +1,20 @@
-//! What a click on Clawd does, decided from the sessions alone: it opens the only session waiting
-//! on the user in mimux-gui and shows the card of them while several wait. While none waits, it
-//! opens the only done session in mimux-gui, or else opens the sessions dashboard while several
-//! sessions are done or a prompt cache is cooling.
+//! Chooses the GUI destination for a click, prioritizing waiting and completed sessions.
 
 use std::collections::{BTreeMap, HashSet};
 
 use mimux_models::HostSession;
 
 use crate::{
-    director::CacheAlert,
     report::{Report, SessionId},
     server_link::sessions::WaitingSession,
 };
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ClickOutcome {
-    OpenSession(HostSession),
-    /// Opens the only done session, which acknowledges it once the launch begins.
-    OpenDoneSession(HostSession),
-    ShowCard,
-    OpenDashboard,
-    Nothing,
+    Session(HostSession),
+    /// Acknowledges this session once its launch begins.
+    DoneSession(HostSession),
+    Gui,
 }
 
 /// The multiplexer sessions the done agents run in, each once, since agents sharing one are one
@@ -41,15 +35,21 @@ pub(super) fn done_sessions(
 pub(super) fn click_outcome(
     waiting: &[WaitingSession],
     done_sessions: &[HostSession],
-    cache_alert: CacheAlert,
+    reports: &BTreeMap<SessionId, Report>,
+    now: std::time::SystemTime,
 ) -> ClickOutcome {
-    match (waiting, done_sessions) {
-        ([only], _) => ClickOutcome::OpenSession(only.session.clone()),
-        ([_, _, ..], _) => ClickOutcome::ShowCard,
-        ([], [only]) => ClickOutcome::OpenDoneSession(only.clone()),
-        ([], [_, _, ..]) => ClickOutcome::OpenDashboard,
-        ([], []) if cache_alert == CacheAlert::Cooling => ClickOutcome::OpenDashboard,
-        ([], []) => ClickOutcome::Nothing,
+    if let Some(first) = waiting.first() {
+        return ClickOutcome::Session(first.session.clone());
+    }
+    if let Some(first) = done_sessions.first() {
+        return ClickOutcome::DoneSession(first.clone());
+    }
+    match reports
+        .values()
+        .find(|report| super::cache::is_cooling(report, now))
+    {
+        Some(report) => ClickOutcome::Session(report.session.clone()),
+        None => ClickOutcome::Gui,
     }
 }
 
@@ -75,57 +75,23 @@ mod tests {
     }
 
     #[test]
-    fn a_click_opens_the_only_waiting_session_before_anything_else() {
-        assert_eq!(
-            click_outcome(
-                &waiting(&["orchard"]),
-                &[session("shed")],
-                CacheAlert::Cooling
-            ),
-            ClickOutcome::OpenSession(session("orchard"))
-        );
-    }
-
-    #[test]
-    fn a_click_shows_the_card_while_several_sessions_wait_even_with_a_session_done() {
+    fn clicks_prioritize_the_first_waiting_then_done_session_and_fall_back_to_the_gui() {
+        let reports = BTreeMap::new();
+        let now = std::time::SystemTime::now();
         assert_eq!(
             click_outcome(
                 &waiting(&["orchard", "shed"]),
                 &[session("barn")],
-                CacheAlert::Cooling
+                &reports,
+                now
             ),
-            ClickOutcome::ShowCard
-        );
-    }
-
-    #[test]
-    fn with_nothing_waiting_a_click_opens_the_only_done_session_even_with_a_cooling_cache() {
-        for cache_alert in [CacheAlert::Quiet, CacheAlert::Cooling] {
-            assert_eq!(
-                click_outcome(&[], &[session("orchard")], cache_alert),
-                ClickOutcome::OpenDoneSession(session("orchard"))
-            );
-        }
-    }
-
-    #[test]
-    fn with_nothing_waiting_a_click_opens_the_dashboard_for_several_done_or_a_cooling_cache() {
-        assert_eq!(
-            click_outcome(
-                &[],
-                &[session("orchard"), session("shed")],
-                CacheAlert::Quiet
-            ),
-            ClickOutcome::OpenDashboard
+            ClickOutcome::Session(session("orchard"))
         );
         assert_eq!(
-            click_outcome(&[], &[], CacheAlert::Cooling),
-            ClickOutcome::OpenDashboard
+            click_outcome(&[], &[session("orchard"), session("shed")], &reports, now),
+            ClickOutcome::DoneSession(session("orchard"))
         );
-        assert_eq!(
-            click_outcome(&[], &[], CacheAlert::Quiet),
-            ClickOutcome::Nothing
-        );
+        assert_eq!(click_outcome(&[], &[], &reports, now), ClickOutcome::Gui);
     }
 
     #[test]

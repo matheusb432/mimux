@@ -1,0 +1,173 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/agent_service.proto";
+
+// The owner's pwf tasks and the choices of `pwf session`, which starts an agent on them, as this
+// machine's `pwf` command reports them, and adding tasks through it; docs/agents/backend.md
+// describes the adapter. Every method answers for this machine, and only AddTrackedTask changes
+// what pwf holds. Each fails with FAILED_PRECONDITION and ERROR_REASON_TASK_TRACKER_NOT_INSTALLED
+// when this machine has no `pwf` command, and with UNAVAILABLE and
+// ERROR_REASON_TASK_TRACKER_UNREACHABLE when pwf cannot reach its server or the server never
+// answered, pwf's reason in the message. Other failures carry ERROR_REASON_TASK_TRACKER_FAILED
+// and say why in the message: FAILED_PRECONDITION when pwf exits with another error, with pwf's
+// reason, such as invalid settings, a project pwf does not know or has paused, or shorthand
+// without a title; UNAVAILABLE when pwf does not finish within the server's time bound, or when
+// pwf reports adding a task it then failed to read back, with pwf's reason;
+// RESOURCE_EXHAUSTED when it prints more than the server reads; DATA_LOSS when the server cannot
+// read what it printed; INTERNAL when `pwf` cannot run. A request field that is not well formed
+// fails with INVALID_ARGUMENT and ERROR_REASON_INVALID_ARGUMENT before pwf runs.
+// crates/mimux-infra/src/pwf.rs owns the time and output bounds.
+service TaskTrackerService {
+  // Lists the active tasks of every pwf project, whatever project scope this machine's pwf
+  // defaults to. It is not paged; the server's output bound limits the listing.
+  rpc ListTrackedTasks(ListTrackedTasksRequest) returns (ListTrackedTasksResponse);
+  // Reads the choices `pwf session` accepts and what a session that leaves them out uses.
+  rpc GetTaskSessionOptions(GetTaskSessionOptionsRequest) returns (GetTaskSessionOptionsResponse);
+  // Adds a task to a pwf project from shorthand, as `pwf task add` does; a retry with the same
+  // request_id returns the first task instead of adding another. A failure with UNAVAILABLE, such
+  // as pwf adding the task but failing to read it back, or a request that got no answer, may come
+  // after pwf added the task, which retrying with the same request_id returns.
+  rpc AddTrackedTask(AddTrackedTaskRequest) returns (AddTrackedTaskResponse);
+  // Renders shorthand as the task pwf would add, adding nothing.
+  rpc DraftTrackedTask(DraftTrackedTaskRequest) returns (DraftTrackedTaskResponse);
+}
+
+message ListTrackedTasksRequest {}
+
+message ListTrackedTasksResponse {
+  // In the order pwf lists them.
+  repeated TrackedTask tasks = 1;
+  // Listed tasks left out because a field could not be read, such as an effort tier this server
+  // does not know; the others still list.
+  uint32 skipped_task_count = 2;
+}
+
+message TrackedTask {
+  // Such as MUX-0378.
+  string id = 1;
+  // Printable text on one line.
+  string title = 2;
+  // Absent when the task has none.
+  optional TrackedTaskTier effort = 3;
+  // Absent when the task has none.
+  optional TrackedTaskTier priority = 4;
+  // The day pwf created the task, as YYYY-MM-DD.
+  string created_on = 5;
+  // Direct prerequisites by ID, done ones included, which pwf counts as satisfied.
+  repeated string blocked_by = 6;
+  // The agent running the task now; absent when none claims it.
+  optional TrackedTaskClaim claim = 7;
+  // Markdown, cut on a character boundary to the preview bound that
+  // crates/mimux-models/src/task_tracker.rs owns.
+  string body = 8;
+  // Whether the task's body goes on past `body`.
+  bool body_cut = 9;
+}
+
+enum TrackedTaskTier {
+  TRACKED_TASK_TIER_UNSPECIFIED = 0;
+  TRACKED_TASK_TIER_LOW = 1;
+  TRACKED_TASK_TIER_MEDIUM = 2;
+  TRACKED_TASK_TIER_HIGH = 3;
+  TRACKED_TASK_TIER_HIGHEST = 4;
+}
+
+message TrackedTaskClaim {
+  // The agent pwf names, such as `claude`.
+  string agent = 1;
+  // The pwf box the claim was granted on; absent when pwf names none.
+  optional string box_name = 2;
+}
+
+message AddTrackedTaskRequest {
+  // The pwf project's code, such as MUX, which is also its mimux project's ID.
+  string project_id = 1;
+  // Passed verbatim as pwf's shorthand: a title, then body items after ` / ` and section markers
+  // such as `/d`. It is not blank, holds no NUL, and stays within the bound that
+  // crates/mimux-models/src/task_tracker.rs owns.
+  string shorthand = 2;
+  // Names this add attempt, kept by the client across its retries: 1 to 64 ASCII letters,
+  // digits, `-`, `_`, or `.`.
+  string request_id = 3;
+}
+
+message AddTrackedTaskResponse {
+  // The added task, or the task an earlier request with the same request_id added.
+  TrackedTask task = 1;
+}
+
+message DraftTrackedTaskRequest {
+  // As in AddTrackedTaskRequest.
+  string project_id = 1;
+  // As in AddTrackedTaskRequest.
+  string shorthand = 2;
+}
+
+message DraftTrackedTaskResponse {
+  // Printable text on one line, as TrackedTask's.
+  string title = 1;
+  // Markdown, cut as TrackedTask's body is.
+  string body = 2;
+  // Whether the body goes on past `body`.
+  bool body_cut = 3;
+}
+
+message GetTaskSessionOptionsRequest {}
+
+message GetTaskSessionOptionsResponse {
+  // In pwf's order: `w` first, then the configured snippets by ID. `pwf session --with` adds
+  // them in the order it is given.
+  repeated TaskSessionSnippet snippets = 1;
+  // In pwf's order. Agents this server cannot run are left out.
+  repeated TaskSessionAgent agents = 2;
+  // From least to most effort. Efforts this server does not know are left out.
+  repeated TaskSessionEffort efforts = 3;
+  TaskSessionDefaults defaults = 4;
+}
+
+message TaskSessionSnippet {
+  // `pwf session --with` takes it.
+  string id = 1;
+  // What the snippet adds to the prompt; absent for a built-in snippet such as `w`.
+  optional string text = 2;
+}
+
+message TaskSessionAgent {
+  AgentHarness harness = 1;
+  // By name; `pwf session --agent` takes `AGENT:ACCOUNT`.
+  repeated string accounts = 2;
+}
+
+enum TaskSessionEffort {
+  TASK_SESSION_EFFORT_UNSPECIFIED = 0;
+  TASK_SESSION_EFFORT_LOW = 1;
+  TASK_SESSION_EFFORT_MEDIUM = 2;
+  TASK_SESSION_EFFORT_HIGH = 3;
+  TASK_SESSION_EFFORT_XHIGH = 4;
+  TASK_SESSION_EFFORT_MAX = 5;
+}
+
+// What a session given no agent, model, or effort uses.
+message TaskSessionDefaults {
+  // The agent given no `--agent`.
+  AgentHarness agent = 1;
+  // The account given no `--agent`; naming the agent alone runs it without one. Absent when
+  // pwf sets none.
+  optional string account = 2;
+  // The model of `agent` given no `--model`; absent leaves the model to the agent. Another agent
+  // given no `--model` uses its own.
+  optional string model = 3;
+  // The effort of `model` given no `--effort`.
+  TaskSessionEffort effort = 4;
+  // The effort of other models given no `--effort`, by model name.
+  repeated TaskSessionModelEffort model_efforts = 5;
+  // The effort of a model `model_efforts` does not list, given no `--effort`.
+  TaskSessionEffort effort_fallback = 6;
+}
+
+message TaskSessionModelEffort {
+  string model = 1;
+  TaskSessionEffort effort = 2;
+}

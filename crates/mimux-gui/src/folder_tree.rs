@@ -4,6 +4,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    ops::Range,
     path::Path,
 };
 
@@ -141,6 +142,37 @@ impl FolderTree {
     }
 }
 
+/// How shown rows become the next rows: those before `start` and after the removed ones stay,
+/// and the next rows in `inserted` take the removed ones' place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RowSplice {
+    pub start: usize,
+    pub removed: usize,
+    pub inserted: Range<usize>,
+}
+
+/// The splice that keeps the start and end `shown` and `next` share, so opening or closing a
+/// folder, or its listing arriving, redraws only its own rows.
+#[must_use]
+pub fn row_splice(shown: &[TreeRow], next: &[TreeRow]) -> RowSplice {
+    let start = shown
+        .iter()
+        .zip(next)
+        .take_while(|(shown, next)| shown == next)
+        .count();
+    let end = shown[start..]
+        .iter()
+        .rev()
+        .zip(next[start..].iter().rev())
+        .take_while(|(shown, next)| shown == next)
+        .count();
+    RowSplice {
+        start,
+        removed: shown.len() - start - end,
+        inserted: start..next.len() - end,
+    }
+}
+
 fn child_path(folder: &AbsoluteFilePath, name: &str) -> Option<AbsoluteFilePath> {
     let path = Path::new(folder.as_str()).join(name).to_str()?.to_owned();
     AbsoluteFilePath::try_new(path).ok()
@@ -206,6 +238,65 @@ mod tests {
         assert_eq!(tree.toggle(&fixtures), None);
         assert_eq!(shown(&tree).len(), 3);
         assert!(!tree.listed(&fixtures, Ok(listing(&[]))));
+    }
+
+    #[test]
+    fn opening_a_folder_splices_in_only_its_own_rows() {
+        use TerminalPathKind::{Directory, File};
+        let mut tree = FolderTree::new(path("/srv"));
+        let empty = tree.rows();
+        tree.listed(
+            &path("/srv"),
+            Ok(listing(&[
+                ("a", Directory),
+                ("b", Directory),
+                ("c.rs", File),
+            ])),
+        );
+        let listed = tree.rows();
+        assert_eq!(
+            row_splice(&empty, &listed),
+            RowSplice {
+                start: 0,
+                removed: 1,
+                inserted: 0..3,
+            }
+        );
+
+        tree.toggle(&path("/srv/b"));
+        let opened = tree.rows();
+        assert_eq!(
+            row_splice(&listed, &opened),
+            RowSplice {
+                start: 1,
+                removed: 1,
+                inserted: 1..3,
+            }
+        );
+        tree.listed(&path("/srv/b"), Ok(listing(&[("d.rs", File)])));
+        let filled = tree.rows();
+        assert_eq!(
+            row_splice(&opened, &filled),
+            RowSplice {
+                start: 2,
+                removed: 1,
+                inserted: 2..3,
+            }
+        );
+
+        tree.toggle(&path("/srv/b"));
+        let closed = tree.rows();
+        assert_eq!(closed, listed);
+        let splice = row_splice(&filled, &closed);
+        assert_eq!(
+            splice,
+            RowSplice {
+                start: 1,
+                removed: 2,
+                inserted: 1..2,
+            }
+        );
+        assert_eq!(row_splice(&closed, &closed).removed, 0);
     }
 
     #[test]

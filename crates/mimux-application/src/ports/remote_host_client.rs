@@ -1,6 +1,7 @@
 use mimux_models::{
     ProjectId, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes, UploadFileName,
-    files::AbsoluteFilePath, terminal::dimensions::TerminalDimensions,
+    files::AbsoluteFilePath,
+    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
 use thiserror::Error;
 
@@ -50,7 +51,8 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         file_bytes: &UploadFileBytes,
     ) -> impl Future<Output = Result<AbsoluteFilePath, RemoteProjectUploadError>> + Send;
 
-    /// Attaches a terminal to the host's session.
+    /// Attaches a terminal to the host's session; a `Hidden` attachment starts without sizing the
+    /// session's windows there.
     ///
     /// # Errors
     ///
@@ -60,6 +62,7 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         host: &RemoteHost,
         session: &SessionName,
         dimensions: TerminalDimensions,
+        visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
 }
 

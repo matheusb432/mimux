@@ -1,7 +1,8 @@
-use super::{
-    place::{Drag, WindowPosition},
-    scale::Scale,
-};
+use std::time::{Duration, Instant};
+
+use mimux_wire::pet::Scale;
+
+use super::place::{Drag, WindowPosition};
 
 const SAMPLE_WINDOW_MS: u32 = 100;
 const SAMPLE_COUNT_MAX: usize = 16;
@@ -22,6 +23,8 @@ pub(super) struct ThrowDrag {
     count: usize,
     press: Sample,
     travel_px_max: u32,
+    pressed_at: Instant,
+    is_picked_up: bool,
 }
 
 /// Where a released drag puts Clawd, and whether the press was a click rather than a drag.
@@ -47,6 +50,8 @@ impl ThrowDrag {
             count: 1,
             press,
             travel_px_max: 0,
+            pressed_at: Instant::now(),
+            is_picked_up: false,
         }
     }
 
@@ -79,10 +84,24 @@ impl ThrowDrag {
         f64::from(self.travel_px_max) > f64::from(CLICK_TRAVEL_PX_MAX) * f64::from(scale.factor())
     }
 
+    /// Starts the held reaction after a drag or a stationary long press.
+    pub(super) fn pick_up_due(&mut self, scale: Scale) -> bool {
+        if self.is_picked_up
+            || (!self.is_dragging(scale)
+                && self.pressed_at.elapsed()
+                    < Duration::from_millis(u64::from(CLICK_DURATION_MS_MAX)))
+        {
+            return false;
+        }
+        self.is_picked_up = true;
+        true
+    }
+
     pub(super) fn release(mut self, pointer: (i32, i32), time_ms: u32, scale: Scale) -> Release {
         let position = self.move_to(pointer, time_ms);
         let velocity = self.velocity(pointer, time_ms, scale);
-        let is_click = !self.is_dragging(scale)
+        let is_click = !self.is_picked_up
+            && !self.is_dragging(scale)
             && time_ms.wrapping_sub(self.press.time_ms) <= CLICK_DURATION_MS_MAX;
         Release {
             position,

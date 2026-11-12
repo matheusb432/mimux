@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 repository.workspace = true
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 http = "1.4.2"
@@ -34,6 +39,9 @@ tonic = { workspace = true, features = ["transport"] }
 toml_edit = { version = "0.25.13", optional = true }
 wtransport = { version = "0.7.2", default-features = false, features = ["ring"], optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { workspace = true, optional = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 tonic-web-wasm-client = { workspace = true, optional = true }
 
@@ -54,6 +62,8 @@ grpc-web = [
 ]
 local-server = ["dep:directories", "dep:serde", "dep:serde_json", "dep:toml_edit"]
 native-streaming = ["dep:wtransport", "dep:tokio", "dep:tokio-util", "dep:bytes", "dep:futures-util"]
+# The settings bus that mimux-gui serves on Linux; elsewhere it enables nothing.
+desktop-bus = ["dep:zbus", "dep:serde_json"]
 
 [lints]
 workspace = true

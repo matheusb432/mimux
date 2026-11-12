@@ -19,6 +19,45 @@ service ConnectionService {
   rpc PairDevice(PairDeviceRequest) returns (PairDeviceResponse);
   rpc ListPairedDevices(ListPairedDevicesRequest) returns (ListPairedDevicesResponse);
   rpc RevokePairedDevice(RevokePairedDeviceRequest) returns (RevokePairedDeviceResponse);
+  rpc ReportClientStart(ReportClientStartRequest) returns (ReportClientStartResponse);
+}
+
+// How a paired browser page started, which the server logs so a page the system ended can be told
+// apart from one the app or the user reloaded. Each report adds one log event.
+message ReportClientStartRequest {
+  ClientPageNavigation navigation = 1;
+  ClientPreviousPageEnd previous_page_end = 2;
+  // Why the app replaced the previous page; absent when it did not.
+  optional ClientPageRestartReason restart_reason = 3;
+}
+
+message ReportClientStartResponse {}
+
+enum ClientPageNavigation {
+  CLIENT_PAGE_NAVIGATION_UNSPECIFIED = 0;
+  CLIENT_PAGE_NAVIGATION_NAVIGATE = 1;
+  CLIENT_PAGE_NAVIGATION_RELOAD = 2;
+  CLIENT_PAGE_NAVIGATION_BACK_FORWARD = 3;
+}
+
+enum ClientPreviousPageEnd {
+  CLIENT_PREVIOUS_PAGE_END_UNSPECIFIED = 0;
+  // No earlier page of the app ran in this browsing session.
+  CLIENT_PREVIOUS_PAGE_END_NONE = 1;
+  // The earlier page unloaded, as a navigation or reload does.
+  CLIENT_PREVIOUS_PAGE_END_UNLOADED = 2;
+  // The earlier page ended without unloading, as when the system ends its process.
+  CLIENT_PREVIOUS_PAGE_END_VANISHED = 3;
+}
+
+enum ClientPageRestartReason {
+  CLIENT_PAGE_RESTART_REASON_UNSPECIFIED = 0;
+  CLIENT_PAGE_RESTART_REASON_SERVER_CONTRACT_CHANGED = 1;
+  CLIENT_PAGE_RESTART_REASON_CONNECTION_RESTORED = 2;
+  CLIENT_PAGE_RESTART_REASON_PAIRED = 3;
+  CLIENT_PAGE_RESTART_REASON_COMPUTER_SWITCHED = 4;
+  CLIENT_PAGE_RESTART_REASON_COMPUTER_FELL_BACK = 5;
+  CLIENT_PAGE_RESTART_REASON_COMPUTER_FORGOTTEN = 6;
 }
 
 message GetConnectionAuthenticationRequest {}

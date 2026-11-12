@@ -1,0 +1,19 @@
+id: gui-binary-modules-linux-only
+valid:
+  - |
+    #[cfg(target_os = "linux")]
+    mod once_timer;
+  - |
+    #[cfg(target_os = "linux")]
+    mod agents_column;
+    #[cfg(target_os = "linux")]
+    mod agents_panel;
+invalid:
+  - "mod once_timer;"
+  - |
+    #[cfg(target_os = "linux")]
+    mod agents_column;
+    mod agents_sidebar;
+  - |
+    #[cfg(test)]
+    mod tests;

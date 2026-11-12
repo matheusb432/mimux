@@ -1,0 +1,644 @@
+//! `mimux terminal panes|capture|send|run`: the panes of this machine's or a host's tmux
+//! sessions, which agents and scripts read, type into, and run commands in.
+
+use clap::Args;
+use mimux_client::host_request;
+use mimux_models::{
+    ProjectId, ProjectPath, RemoteHost, ScratchSessionBase, SessionName,
+    connections::ConfiguredServerPort,
+    terminal::{
+        TerminalCaptureLineCount, TerminalCommandLine, TerminalInputKey, TerminalInputText,
+        TerminalPaneInput,
+    },
+    terminal_activity::TerminalPaneId,
+};
+use mimux_wire::pb::{self, run_terminal_command_request};
+use serde::Serialize;
+
+use super::{parse_remote_host, parse_session_name};
+use crate::{
+    cli::parse_project_id,
+    error::Error,
+    output::{ExitCode, Outcome},
+    rpc,
+};
+
+#[derive(Debug, Args)]
+pub(super) struct PanesArguments {
+    /// A configured `[remote] hosts` alias whose own Mimux lists its panes.
+    #[arg(long, value_parser = parse_remote_host)]
+    host: Option<RemoteHost>,
+    /// Print each session and its panes as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct CaptureArguments {
+    #[arg(value_parser = parse_session_name)]
+    session: SessionName,
+    /// A pane of the session, such as `%3`; defaults to the pane the session shows.
+    #[arg(long, value_parser = parse_pane)]
+    pane: Option<TerminalPaneId>,
+    /// Print the last N lines of the pane's history and screen instead of its screen.
+    #[arg(long, value_parser = parse_line_count)]
+    lines: Option<TerminalCaptureLineCount>,
+    /// A configured `[remote] hosts` alias that runs the session.
+    #[arg(long, value_parser = parse_remote_host)]
+    host: Option<RemoteHost>,
+    /// Print the pane, the text, and whether the server's bound dropped earlier lines as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct SendArguments {
+    #[arg(value_parser = parse_session_name)]
+    session: SessionName,
+    /// Text typed literally before any keys; besides tab and newline, control keys go in `--key`.
+    #[arg(value_parser = parse_input_text)]
+    text: Option<TerminalInputText>,
+    /// A tmux key name typed after the text, in order: `Enter`, `Escape`, `Tab`, `BTab`,
+    /// `BSpace`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PPage`, `NPage`, `IC`, `DC`, `F1`
+    /// to `F12`, or `C-a` to `C-z`, in any case.
+    #[arg(long = "key", value_parser = parse_input_key)]
+    keys: Vec<TerminalInputKey>,
+    /// Press Enter after the text and keys.
+    #[arg(long)]
+    enter: bool,
+    /// A pane of the session, such as `%3`; defaults to the pane the session shows.
+    #[arg(long, value_parser = parse_pane)]
+    pane: Option<TerminalPaneId>,
+    /// A configured `[remote] hosts` alias that runs the session.
+    #[arg(long, value_parser = parse_remote_host)]
+    host: Option<RemoteHost>,
+}
+
+#[derive(Debug, Args)]
+pub(super) struct RunArguments {
+    #[command(flatten)]
+    target: RunTarget,
+    /// An existing absolute directory for a new session; defaults to the project's directory or
+    /// the home directory.
+    #[arg(long = "dir", value_parser = parse_directory, conflicts_with = "session")]
+    directory: Option<ProjectPath>,
+    /// A configured `[remote] hosts` alias whose own Mimux runs the command.
+    #[arg(long, value_parser = parse_remote_host)]
+    host: Option<RemoteHost>,
+    /// Type into the session even when its pane runs something other than a shell.
+    #[arg(long, conflicts_with_all = ["project", "scratch"])]
+    allow_busy: bool,
+    /// Print the session, its pane, and whether the command started it as JSON.
+    #[arg(long)]
+    json: bool,
+    /// The command line after `--`: its words, joined with spaces, are typed into the shell as
+    /// written, so the shell expands and splits them again.
+    #[arg(last = true, required = true, num_args = 1.., value_name = "COMMAND")]
+    command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+struct RunTarget {
+    /// Start a new session of this project under its first free session name.
+    #[arg(long, value_parser = parse_project_id)]
+    project: Option<ProjectId>,
+    /// Type into the pane this running session shows, which must run a shell.
+    #[arg(long, value_parser = parse_session_name)]
+    session: Option<SessionName>,
+    /// Start a new session outside every project named BASE or the first free BASE-<n>.
+    #[arg(long, value_name = "BASE", value_parser = parse_scratch_base)]
+    scratch: Option<ScratchSessionBase>,
+}
+
+fn parse_pane(value: &str) -> Result<TerminalPaneId, String> {
+    let digits = value.strip_prefix('%').unwrap_or(value);
+    digits
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+        .map(TerminalPaneId::new)
+        .ok_or_else(|| format!("a pane is a tmux pane id such as %3, not {value:?}"))
+}
+
+fn parse_line_count(value: &str) -> Result<TerminalCaptureLineCount, String> {
+    value
+        .parse()
+        .ok()
+        .and_then(|count| TerminalCaptureLineCount::try_new(count).ok())
+        .ok_or_else(|| {
+            format!(
+                "a capture reads from 1 to {} lines",
+                mimux_models::terminal::TERMINAL_CAPTURE_LINES_MAX
+            )
+        })
+}
+
+fn parse_input_text(value: &str) -> Result<TerminalInputText, String> {
+    TerminalInputText::try_new(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn parse_input_key(value: &str) -> Result<TerminalInputKey, String> {
+    value
+        .parse()
+        .map_err(|error: mimux_models::terminal::TerminalInputKeyError| error.to_string())
+}
+
+fn parse_directory(value: &str) -> Result<ProjectPath, String> {
+    ProjectPath::try_new(value.into()).map_err(|_| "the directory must be absolute".to_owned())
+}
+
+fn parse_scratch_base(value: &str) -> Result<ScratchSessionBase, String> {
+    let base = parse_session_name(value)?;
+    ScratchSessionBase::try_new(base).map_err(|error| error.to_string())
+}
+
+fn pane_label(pane_id: u32) -> String {
+    format!("%{pane_id}")
+}
+
+#[derive(Serialize)]
+struct SessionPanesJson {
+    session_name: String,
+    attached_clients: u32,
+    panes: Vec<PaneJson>,
+}
+
+#[derive(Serialize)]
+struct PaneJson {
+    pane_id: String,
+    window_index: u32,
+    active: bool,
+    pid: u32,
+    foreground_command: String,
+    foreground_shell: bool,
+    current_directory: Option<String>,
+    title: Option<String>,
+}
+
+pub(super) async fn panes(
+    port: ConfiguredServerPort,
+    arguments: PanesArguments,
+) -> Result<Outcome, Error> {
+    let client = rpc::connect(port).await?;
+    let sessions = client
+        .terminal_sessions()
+        .list_terminal_panes(host_request(pb::ListTerminalPanesRequest {
+            host: arguments.host.as_ref().map(ToString::to_string),
+        }))
+        .await
+        .map_err(|status| rpc::error(&status))?
+        .into_inner()
+        .sessions;
+    if arguments.json {
+        let sessions = sessions
+            .into_iter()
+            .map(|session| SessionPanesJson {
+                session_name: session.session_name,
+                attached_clients: session.attached_clients,
+                panes: session
+                    .panes
+                    .into_iter()
+                    .map(|pane| PaneJson {
+                        pane_id: pane_label(pane.pane_id),
+                        window_index: pane.window_index,
+                        active: pane.active,
+                        pid: pane.pid,
+                        foreground_command: pane.foreground_command,
+                        foreground_shell: pane.foreground_shell,
+                        current_directory: pane.current_directory,
+                        title: pane.title,
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        return Outcome::json(ExitCode::Success, &sessions);
+    }
+    let mut lines = Vec::new();
+    for session in sessions {
+        lines.push(format!(
+            "{} ({} attached)",
+            session.session_name, session.attached_clients
+        ));
+        lines.extend(session.panes.into_iter().map(pane_line));
+    }
+    Ok(Outcome {
+        code: ExitCode::Success,
+        stdout: lines.into_iter().map(|line| line + "\n").collect(),
+        stderr: String::new(),
+    })
+}
+
+/// One pane as `%3 window 1 active cargo /home/ana/projects "title"`.
+fn pane_line(pane: pb::TerminalPane) -> String {
+    format!(
+        "  {} window {}{} {} {}{}",
+        pane_label(pane.pane_id),
+        pane.window_index,
+        if pane.active { " active" } else { "" },
+        if pane.foreground_command.is_empty() {
+            "-"
+        } else {
+            &pane.foreground_command
+        },
+        pane.current_directory.as_deref().unwrap_or("-"),
+        pane.title
+            .map(|title| format!(" \"{title}\""))
+            .unwrap_or_default(),
+    )
+}
+
+pub(super) async fn capture(
+    port: ConfiguredServerPort,
+    arguments: CaptureArguments,
+) -> Result<Outcome, Error> {
+    let client = rpc::connect(port).await?;
+    let captured = client
+        .terminal_sessions()
+        .capture_terminal_session(host_request(pb::CaptureTerminalSessionRequest {
+            session_name: arguments.session.to_string(),
+            host: arguments.host.as_ref().map(ToString::to_string),
+            pane_id: arguments.pane.map(TerminalPaneId::get),
+            line_count: arguments.lines.map(|lines| lines.get().into()),
+        }))
+        .await
+        .map_err(|status| rpc::error(&status))?
+        .into_inner();
+    if arguments.json {
+        return Outcome::json(
+            ExitCode::Success,
+            &serde_json::json!({
+                "session_name": arguments.session.to_string(),
+                "pane_id": pane_label(captured.pane_id),
+                "text": captured.text,
+                "truncated": captured.truncated,
+            }),
+        );
+    }
+    Ok(Outcome {
+        code: ExitCode::Success,
+        stdout: captured.text,
+        stderr: if captured.truncated {
+            "mimux: the text exceeded the server's bound, so earlier lines were dropped\n"
+                .to_owned()
+        } else {
+            String::new()
+        },
+    })
+}
+
+pub(super) async fn send(
+    port: ConfiguredServerPort,
+    arguments: SendArguments,
+) -> Result<Outcome, Error> {
+    let SendArguments {
+        session,
+        text,
+        keys,
+        enter,
+        pane,
+        host,
+    } = arguments;
+    let input = TerminalPaneInput::try_new(text, keys, enter)
+        .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
+    let client = rpc::connect(port).await?;
+    let pane = client
+        .terminal_sessions()
+        .send_terminal_input(host_request(pb::SendTerminalInputRequest {
+            session_name: session.to_string(),
+            host: host.as_ref().map(ToString::to_string),
+            pane_id: pane.map(TerminalPaneId::get),
+            text: input.text().map(|text| text.as_ref().to_owned()),
+            keys: input.keys().iter().map(ToString::to_string).collect(),
+            submit: input.submit(),
+        }))
+        .await
+        .map_err(|status| rpc::error(&status))?
+        .into_inner()
+        .pane_id;
+    Ok(Outcome::success(format!(
+        "Typed into {session} {}",
+        pane_label(pane)
+    )))
+}
+
+pub(super) async fn run(
+    port: ConfiguredServerPort,
+    arguments: RunArguments,
+) -> Result<Outcome, Error> {
+    let RunArguments {
+        target,
+        directory,
+        host,
+        allow_busy,
+        json,
+        command,
+    } = arguments;
+    let command = TerminalCommandLine::try_new(command.join(" "))
+        .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
+    let target = match target {
+        RunTarget {
+            project: Some(project),
+            ..
+        } => run_terminal_command_request::Target::ProjectId(project.into_inner()),
+        RunTarget {
+            session: Some(session),
+            ..
+        } => run_terminal_command_request::Target::SessionName(session.into_inner()),
+        RunTarget {
+            scratch: Some(base),
+            ..
+        } => run_terminal_command_request::Target::ScratchNameBase(
+            base.as_session_name().to_string(),
+        ),
+        RunTarget { .. } => {
+            return Err(Error::InvalidInvocation(
+                "name --project, --session, or --scratch".to_owned(),
+            ));
+        }
+    };
+    let client = rpc::connect(port).await?;
+    let ran = client
+        .terminal_sessions()
+        .run_terminal_command(host_request(pb::RunTerminalCommandRequest {
+            host: host.as_ref().map(ToString::to_string),
+            target: Some(target),
+            directory: directory.map(|directory| directory.to_string()),
+            command: command.as_ref().to_owned(),
+            busy_allowed: allow_busy,
+            posix_shell_required: false,
+        }))
+        .await
+        .map_err(|status| run_error(&status, host.as_ref()))?
+        .into_inner();
+    if json {
+        return Outcome::json(
+            ExitCode::Success,
+            &serde_json::json!({
+                "session_name": ran.session_name,
+                "pane_id": pane_label(ran.pane_id),
+                "created": ran.created,
+            }),
+        );
+    }
+    Ok(Outcome::success(format!(
+        "Ran in {} session {}, pane {}",
+        if ran.created { "new" } else { "existing" },
+        ran.session_name,
+        pane_label(ran.pane_id)
+    )))
+}
+
+/// Names the session a run started without typing its command, which a retry would not reuse.
+fn run_error(status: &tonic::Status, host: Option<&RemoteHost>) -> Error {
+    let error = mimux_client::RpcError::from_status(status);
+    match error
+        .detail()
+        .and_then(|detail| detail.session_name.as_deref())
+    {
+        Some(session) if error.reason() == Some(pb::ErrorReason::TerminalCommandNotTyped) => {
+            let host = host
+                .map(|host| format!(" --host {host}"))
+                .unwrap_or_default();
+            Error::Conflict(format!(
+                "{}; read it with `mimux terminal capture {session}{host}` before running the \
+                 command again",
+                error.message()
+            ))
+        }
+        _ => rpc::error(status),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+    use mimux_models::TerminalNamedKey;
+
+    use super::*;
+    use crate::{
+        cli::{Cli, Command},
+        terminal::{TerminalArgs, TerminalCommand},
+    };
+
+    fn parse(arguments: &[&str]) -> Option<TerminalCommand> {
+        let cli = Cli::try_parse_from(std::iter::once("mimux").chain(arguments.iter().copied()));
+        match cli.ok()?.command {
+            Command::Terminal(TerminalArgs { command }) => Some(command),
+            _ => None,
+        }
+    }
+
+    fn capture(arguments: &[&str]) -> Option<CaptureArguments> {
+        match parse(arguments)? {
+            TerminalCommand::Capture(capture) => Some(capture),
+            _ => None,
+        }
+    }
+
+    fn send(arguments: &[&str]) -> Option<SendArguments> {
+        match parse(arguments)? {
+            TerminalCommand::Send(send) => Some(send),
+            _ => None,
+        }
+    }
+
+    fn run(arguments: &[&str]) -> Option<RunArguments> {
+        match parse(arguments)? {
+            TerminalCommand::Run(run) => Some(run),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn capture_and_send_parse_panes_line_counts_text_and_keys() {
+        let capture_arguments = capture(&[
+            "terminal", "capture", "work", "--pane", "%3", "--lines", "200",
+        ])
+        .unwrap();
+        assert_eq!(capture_arguments.pane, Some(TerminalPaneId::new(3)));
+        assert_eq!(
+            capture_arguments.lines.map(TerminalCaptureLineCount::get),
+            Some(200)
+        );
+        for invalid in [
+            &["terminal", "capture", "work", "--lines", "0"][..],
+            &["terminal", "capture", "work", "--lines", "2001"],
+            &["terminal", "capture", "work", "--pane", "%x"],
+            &["terminal", "capture", "work", "--pane", "+3"],
+            &["terminal", "capture", "bad:name"],
+        ] {
+            assert!(capture(invalid).is_none(), "{invalid:?}");
+        }
+
+        let send_arguments = send(&[
+            "terminal",
+            "send",
+            "work",
+            "git status",
+            "--key",
+            "C-c",
+            "--key",
+            "pageup",
+            "--enter",
+        ])
+        .unwrap();
+        assert_eq!(
+            send_arguments.text.as_ref().map(AsRef::as_ref),
+            Some("git status")
+        );
+        assert_eq!(
+            send_arguments.keys,
+            [
+                "C-c".parse::<TerminalInputKey>().unwrap(),
+                TerminalInputKey::Named(TerminalNamedKey::PageUp)
+            ]
+        );
+        assert!(send_arguments.enter);
+        for invalid in [
+            &["terminal", "send", "work", "--key", "Hyper"][..],
+            &["terminal", "send", "work", "\u{1b}[A"],
+        ] {
+            assert!(send(invalid).is_none(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn run_takes_one_target_and_the_command_after_its_separator() {
+        let project = run(&[
+            "terminal",
+            "run",
+            "--project",
+            "MUX",
+            "--dir",
+            "/srv/mux",
+            "--",
+            "cargo",
+            "test",
+            "--",
+            "--nocapture",
+        ])
+        .unwrap();
+        assert_eq!(project.command, ["cargo", "test", "--", "--nocapture"]);
+        assert_eq!(
+            project.directory.as_ref().map(ProjectPath::as_path),
+            Some(std::path::Path::new("/srv/mux"))
+        );
+        let session = run(&[
+            "terminal",
+            "run",
+            "--session",
+            "work",
+            "--allow-busy",
+            "--",
+            "ls",
+        ])
+        .unwrap();
+        assert!(session.allow_busy);
+        assert!(run(&["terminal", "run", "--scratch", "agents", "--", "ls"]).is_some());
+        for invalid in [
+            &["terminal", "run", "--", "ls"][..],
+            &[
+                "terminal",
+                "run",
+                "--project",
+                "MUX",
+                "--session",
+                "work",
+                "--",
+                "ls",
+            ],
+            &[
+                "terminal",
+                "run",
+                "--session",
+                "work",
+                "--dir",
+                "/srv",
+                "--",
+                "ls",
+            ],
+            &[
+                "terminal",
+                "run",
+                "--project",
+                "MUX",
+                "--allow-busy",
+                "--",
+                "ls",
+            ],
+            &[
+                "terminal",
+                "run",
+                "--project",
+                "MUX",
+                "--dir",
+                "relative",
+                "--",
+                "ls",
+            ],
+            &["terminal", "run", "--scratch", "scratch-work", "--", "ls"],
+            &["terminal", "run", "--project", "MUX"],
+        ] {
+            assert!(run(invalid).is_none(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_started_a_session_without_typing_names_it() {
+        use prost::Message as _;
+
+        let detail = pb::ErrorDetail {
+            reason: pb::ErrorReason::TerminalCommandNotTyped.into(),
+            session_name: Some("work-1".to_owned()),
+            ..pb::ErrorDetail::default()
+        };
+        let status = tonic::Status::with_details(
+            tonic::Code::Aborted,
+            "session work-1 started, but the command was not typed into it",
+            detail.encode_to_vec().into(),
+        );
+        let error = run_error(&status, None);
+        assert_eq!(error.exit_code(), ExitCode::Conflict);
+        assert!(
+            error
+                .to_string()
+                .contains("; read it with `mimux terminal capture work-1` before"),
+            "{error}"
+        );
+        let notebook = RemoteHost::try_new("notebook".to_owned()).unwrap();
+        assert!(
+            run_error(&status, Some(&notebook))
+                .to_string()
+                .contains("`mimux terminal capture work-1 --host notebook`"),
+        );
+    }
+
+    #[test]
+    fn session_verbs_take_a_host() {
+        let notebook = Some(RemoteHost::try_new("notebook".to_owned()).unwrap());
+        for arguments in [
+            &["terminal", "list", "--host", "notebook"][..],
+            &["terminal", "check", "work", "--host", "notebook"],
+            &["terminal", "scratch", "agents", "--host", "notebook"],
+            &["terminal", "delete", "work", "--host", "notebook"],
+        ] {
+            let host = match parse(arguments).unwrap() {
+                TerminalCommand::List { host, .. }
+                | TerminalCommand::Check { host, .. }
+                | TerminalCommand::Scratch { host, .. }
+                | TerminalCommand::Delete { host, .. } => host,
+                _ => None,
+            };
+            assert_eq!(host, notebook, "{arguments:?}");
+        }
+        let panes = match parse(&["terminal", "panes", "--host", "notebook", "--json"]).unwrap() {
+            TerminalCommand::Panes(panes) => Some(panes),
+            _ => None,
+        }
+        .unwrap();
+        assert_eq!(panes.host, notebook);
+        assert!(panes.json);
+    }
+}

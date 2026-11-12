@@ -48,22 +48,25 @@ impl Ssh {
             .arg("--")
             .arg(host.as_ref())
             .arg(remote_tmux_command(INSPECTION_ARGUMENTS));
-        let output =
-            run_inspection(command, LIST_DURATION_MAX)
-                .await
-                .map_err(|error| match error {
-                    TerminalActivityInspectionError::Timeout => {
-                        anyhow::anyhow!("{host} did not answer within {LIST_DURATION_MAX:?}")
-                    }
-                    error => anyhow::Error::new(error).context(format!("running ssh for {host}")),
-                })?;
-        let stderr = shown_stderr(&output.stderr);
+        let output = run_inspection(command, LIST_DURATION_MAX, |status, stderr| {
+            status.code() == Some(1) && means_no_tmux_server(&shown_stderr(stderr))
+        })
+        .await
+        .map_err(|error| match error {
+            TerminalActivityInspectionError::Timeout => {
+                anyhow::anyhow!("{host} did not answer within {LIST_DURATION_MAX:?}")
+            }
+            error => anyhow::Error::new(error).context(format!("running ssh for {host}")),
+        })?;
         if output.status.success() {
             return parse_output(&output.stdout)
                 .with_context(|| format!("tmux on {host} listed panes this Mimux cannot read"));
         }
+        if output.failure_expected {
+            return Ok(Vec::new());
+        }
+        let stderr = shown_stderr(&output.stderr);
         match output.status.code() {
-            Some(1) if means_no_tmux_server(&stderr) => Ok(Vec::new()),
             Some(SSH_FAILURE_EXIT_CODE) => anyhow::bail!("cannot reach {host}: {stderr}"),
             _ => anyhow::bail!(
                 "listing tmux panes on {host} failed with {}: {stderr}",
@@ -84,8 +87,8 @@ impl Ssh {
         })
     }
 
-    /// Attaches a read-only tmux control client to the host's session on its own connection, so
-    /// stopping the observer ends the remote client even when it has to be killed.
+    /// Attaches a tmux control client that does not size the host's session to it, on its own
+    /// connection, so stopping the observer ends the remote client even when it has to be killed.
     pub fn observe_tmux_output(
         &self,
         host: &RemoteHost,
@@ -247,7 +250,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observation_attaches_a_read_only_control_client_on_its_own_connection() {
+    async fn observation_attaches_a_control_client_on_its_own_connection() {
         let (directory, ssh) = fake_ssh(
             r"
 read -r command
@@ -273,7 +276,7 @@ exec cat
         assert!(arguments.contains(&"BatchMode=yes".to_owned()));
         assert_eq!(
             arguments.last().unwrap(),
-            "'env' 'LC_ALL=C' 'tmux' '-N' '-u' '-C' 'attach-session' '-r' '-f' \
+            "'env' 'LC_ALL=C' 'tmux' '-N' '-u' '-C' 'attach-session' '-f' \
              'ignore-size,pause-after=1' '-t' '=work'"
         );
     }

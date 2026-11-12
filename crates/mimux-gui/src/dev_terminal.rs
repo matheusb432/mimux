@@ -20,7 +20,7 @@ use std::{
 };
 
 use anyhow::{Context as _, ensure};
-use gtk4::{gio, glib, prelude::*};
+use gtk4::{glib, prelude::*};
 use mimux_gui::{
     keybindings::WindowAction,
     tab_terminal::{
@@ -35,9 +35,10 @@ use crate::{
     application,
     backend::{Backend, terminal_settings},
     config_reload::ConfigReload,
+    dev_scene,
     invocation::DevTerminalArguments,
     session_window,
-    style::{self, TerminalBackground},
+    style::{self, ChromeColors},
     terminal_clipboard,
     terminal_config::{ConfigSource, TerminalConfig, TerminalConfigLoad},
     terminal_input::{BindingWindow, perform_toplevel_action},
@@ -76,14 +77,7 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         config.display()
     );
 
-    glib::set_prgname(Some(APPLICATION_ID));
-    let application = libadwaita::Application::builder()
-        .application_id(APPLICATION_ID)
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-    application
-        .register(gio::Cancellable::NONE)
-        .context("registering the window's application")?;
+    let application = dev_scene::register(APPLICATION_ID)?;
     let source = ConfigSource::File(config);
     let loaded = source
         .load(application::expected_content_scale())
@@ -105,7 +99,6 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
     let terminal = Rc::new(terminal);
     let events = RefCell::new(Some(events));
     let size = window_size(layout, application::expected_scale_factor());
-    libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
 
     let pending = RefCell::new(Some((config, source, config_files)));
     let window = Rc::new(RefCell::new(None));
@@ -196,7 +189,7 @@ fn open_window(
     events: TabTerminalEvents,
     (width, height): (i32, i32),
 ) -> DevWindow {
-    let background = TerminalBackground::from_config(&config.ghostty);
+    let colors = ChromeColors::from_config(&config.ghostty);
     let surface = Rc::new(TerminalSurface::new(config));
     // libadwaita windows always draw client-side decorations, whose frame would shrink the
     // surface, so the undecorated window is a plain GTK one.
@@ -208,8 +201,8 @@ fn open_window(
         .default_height(height)
         .child(surface.widget())
         .build();
-    let provider = style::load(&WidgetExt::display(&window), background);
-    style::show_window_background(&window, background);
+    let provider = style::load(&WidgetExt::display(&window), colors);
+    style::show_window_background(&window, colors);
     let bindings = Rc::new(DevBindings {
         window: window.downgrade(),
         surface: Rc::downgrade(&surface),
@@ -234,12 +227,14 @@ fn open_window(
             surface.update_focus();
         }
     });
-    surface.show(Some(&ShownTerminal {
+    if surface.show(Some(&ShownTerminal {
         id: (),
         frame: terminal.frame(),
         frame_updates: terminal.frame_updates(),
         input: terminal.input(),
-    }));
+    })) {
+        surface.widget().grab_focus();
+    }
     answer_clipboard_requests(&window, terminal, events);
     let finished = terminal.finished();
     glib::spawn_future_local(glib::clone!(
@@ -262,7 +257,7 @@ fn open_window(
 /// Applies each reloaded configuration while the window lives.
 fn reload_handler(
     bindings: Weak<DevBindings>,
-    provider: gtk4::CssProvider,
+    provider: style::Stylesheet,
 ) -> impl Fn(TerminalConfigLoad) + 'static {
     move |load| {
         if let Some(bindings) = bindings.upgrade() {
@@ -280,7 +275,7 @@ struct DevBindings {
 }
 
 impl DevBindings {
-    fn apply_config(&self, provider: &gtk4::CssProvider, load: TerminalConfigLoad) {
+    fn apply_config(&self, provider: &style::Stylesheet, load: TerminalConfigLoad) {
         let (Some(window), Some(surface), Some(terminal)) = (
             self.window.upgrade(),
             self.surface.upgrade(),
@@ -289,9 +284,9 @@ impl DevBindings {
             return;
         };
         let config = load.config;
-        let background = TerminalBackground::from_config(&config.ghostty);
-        style::set_background(provider, background);
-        style::show_window_background(&window, background);
+        let colors = ChromeColors::from_config(&config.ghostty);
+        style::set_colors(provider, colors);
+        style::show_window_background(&window, colors);
         terminal.set_settings(terminal_settings(&config));
         surface.apply_config(config);
         relayout(&surface, &terminal);
@@ -323,6 +318,8 @@ impl BindingWindow for DevBindings {
                 .is_some_and(|window| perform_toplevel_action(&window, action)),
             WindowAction::OpenPalette
             | WindowAction::ToggleAgentsPanel
+            | WindowAction::TogglePin
+            | WindowAction::ToggleTaskPicker
             | WindowAction::OpenSettings
             | WindowAction::TogglePalette
             | WindowAction::CloseTab(_)

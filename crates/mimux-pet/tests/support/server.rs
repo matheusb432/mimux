@@ -33,6 +33,7 @@ const AGENT_PANES: [(&str, u32); 4] = [("garden", 5), ("alpha", 6), ("beta", 7),
 const TMUX_STUB: &str = r#"#!/bin/sh
 case "$*" in
   -V) echo 'tmux 3.7c' ;;
+  'list-sessions -F #{session_name}:#{session_attached}') printf 'garden:0\nalpha:0\nbeta:0\norchard:0\n' ;;
   *list-panes*) printf '%%5\tgarden\t1\tclaude\t\n%%6\talpha\t1\tclaude\t\n%%7\tbeta\t1\tclaude\t\n%%8\torchard\t1\tclaude\t\n' ;;
   *list-sessions*) printf 'garden\nalpha\nbeta\norchard\n' ;;
 esac
@@ -138,6 +139,26 @@ impl MimuxServer {
             tmux_socket,
             runtime,
             client,
+        })
+    }
+
+    /// Gives the real GUI a profile to open after the server returns.
+    pub fn create_active_profile(&self) -> anyhow::Result<()> {
+        self.runtime.block_on(async {
+            let profile_id = self
+                .client
+                .profiles()
+                .create_profile(pb::CreateProfileRequest {
+                    profile_name: "Pet test".to_owned(),
+                })
+                .await?
+                .into_inner()
+                .profile_id;
+            self.client
+                .profiles()
+                .set_active_profile(pb::SetActiveProfileRequest { profile_id })
+                .await?;
+            anyhow::Ok(())
         })
     }
 

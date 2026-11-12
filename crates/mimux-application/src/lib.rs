@@ -14,7 +14,9 @@ pub mod profile_terminal_tabs;
 pub mod profiles;
 pub mod projects;
 pub mod push_notifications;
+pub mod resource_monitors;
 pub mod system_settings;
+pub mod task_tracker;
 pub mod terminal;
 pub mod terminal_actions;
 

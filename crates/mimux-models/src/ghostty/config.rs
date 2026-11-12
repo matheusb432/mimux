@@ -379,6 +379,11 @@ pub enum CustomShaderAnimation {
     Always,
 }
 
+impl CustomShaderAnimation {
+    /// What the appearance editors offer, in order.
+    pub const CHOICES: [Self; 3] = [Self::Focused, Self::Always, Self::Disabled];
+}
+
 /// How often an animated shader draws on its own; a terminal that changes draws regardless.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ShaderFrameRate {

@@ -16,12 +16,9 @@ pub fn addresses() -> std::io::Result<Vec<Ipv4Addr>> {
         })
         .collect::<Vec<_>>();
     addresses.sort_unstable();
-    let mut seen = std::collections::BTreeSet::new();
-    Ok(addresses
-        .into_iter()
-        .filter(|address| seen.insert(*address))
-        .take(16)
-        .collect())
+    addresses.dedup();
+    addresses.truncate(16);
+    Ok(addresses)
 }
 
 fn is_lan_interface(interface: &if_addrs::Interface, default_route: Option<&DefaultRoute>) -> bool {

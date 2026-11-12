@@ -1,9 +1,11 @@
 //! The path-shaped token under one cell of a terminal row, which a session's machine resolves to
 //! a file or folder there.
 
-use std::ops::Range;
+use std::{ffi::OsStr, ops::Range, path::Path};
 
 use thiserror::Error;
+
+use crate::files::FilePathSuffix;
 
 /// Bounds a row well past the widest grid a desktop window shows.
 const TERMINAL_ROW_CELLS_MAX: usize = 2048;
@@ -149,6 +151,22 @@ impl TerminalPathToken {
     pub fn columns(&self) -> Range<u16> {
         self.columns.clone()
     }
+
+    /// The file this token names without saying where it lies, as agents name a file they
+    /// changed by its name alone: plain names, the last ending in an extension with a letter, so
+    /// numbers such as `3.6` and words name no file.
+    #[must_use]
+    pub fn file_path_suffix(&self) -> Option<FilePathSuffix> {
+        let path = Path::new(&self.text);
+        let has_lettered_extension = path
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|extension| extension.chars().any(char::is_alphabetic));
+        if !has_lettered_extension || self.text.ends_with('/') {
+            return None;
+        }
+        FilePathSuffix::try_new(path.to_path_buf()).ok()
+    }
 }
 
 #[cfg(test)]
@@ -184,6 +202,22 @@ mod tests {
         assert_eq!(token(&line, 23), Some(("../".to_owned(), 23..26)));
         assert_eq!(token(&line, 31), Some(("./.".to_owned(), 31..34)));
         assert_eq!(token(&row(".."), 0), Some(("..".to_owned(), 0..2)));
+    }
+
+    #[test]
+    fn file_names_with_a_lettered_extension_name_a_file_to_look_for() {
+        let line =
+            row("applied 2026_11_12_add.sql and updates/add.sql, ./add.sql in 3.6 s, see db/ API");
+        let suffix = |column| {
+            line.path_token_at(column)
+                .and_then(|token| token.file_path_suffix())
+                .map(|suffix| suffix.as_path().to_owned())
+        };
+        assert_eq!(suffix(8), Some("2026_11_12_add.sql".into()));
+        assert_eq!(suffix(31), Some("updates/add.sql".into()));
+        for column in [49, 61, 69, 74, 77] {
+            assert_eq!(suffix(column), None, "{column}");
+        }
     }
 
     #[test]

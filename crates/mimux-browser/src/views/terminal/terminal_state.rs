@@ -705,7 +705,7 @@ impl TerminalSessionsContext {
         self.release_keyboard_focus();
     }
 
-    pub(in crate::views::terminal) fn retry_terminal(self, name: &HostSession) {
+    pub(crate) fn retry_terminal(self, name: &HostSession) {
         let generation = self
             .sessions
             .with_untracked(|sessions| sessions.find(name).map(|session| session.generation));

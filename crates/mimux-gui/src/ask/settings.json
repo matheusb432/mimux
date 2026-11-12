@@ -1,0 +1,25 @@
+{
+  "env": {
+    "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false"
+  },
+  "promptSuggestionEnabled": false,
+  "effortLevel": "medium",
+  "skillOverrides": {
+    "drill": "on",
+    "quiz": "on",
+    "note-taking": "on",
+    "tutor": "on"
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "mimux ask context || true"
+          }
+        ]
+      }
+    ]
+  }
+}

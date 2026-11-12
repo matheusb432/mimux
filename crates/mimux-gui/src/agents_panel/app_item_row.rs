@@ -1,29 +1,41 @@
-//! A waiting app item's row in the needs-you shelf, such as a Heron round waiting for picks: its
+//! A waiting app item's card in the needs-you zone, such as a Heron round waiting for picks: its
 //! project's icon, its title, the app's mark and how long it has waited, then its detail. Clicking
 //! it anywhere asks the app to show it in the app's own window; the row says why when it did not.
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gtk4::{gdk, glib, prelude::*};
 use mimux_gui::window_shell::agents::app_items::AppItemRowView;
 use mimux_models::apps::{AppId, items::AppIcon};
 
 use super::{
-    AgentsPanelCommand, AgentsPanelHandler, MAKER_MARK_PX, PROJECT_ICON_PX, RowFrame, line_label,
+    AgentsPanelCommand, AgentsPanelHandler, MAKER_MARK_PX, PROJECT_ICON_PX, RowColumn, RowFrame,
+    ask_detail_label, line_label, notice_label, show_text,
 };
 use crate::project_icon::ProjectIconImage;
 
 /// The mark an app without a usable icon wears.
 const APP_MARK_FALLBACK_ICON: &str = "application-x-executable-symbolic";
+/// The most lines an item's detail shows; its tooltip holds the rest.
+const DETAIL_LINES_MAX: i32 = 2;
 
-/// Each app's mark, decoded once for every row that shows it and again only when the app serves
-/// another icon.
+/// The apps' decoded marks while their items are visible, shared by rows from the same app.
 #[derive(Default)]
 pub(super) struct AppMarks {
     decoded: RefCell<HashMap<AppId, (AppIcon, Option<gdk::Texture>)>>,
 }
 
 impl AppMarks {
+    pub(super) fn retain(&self, apps: &HashSet<&AppId>) {
+        self.decoded
+            .borrow_mut()
+            .retain(|app, _| apps.contains(app));
+    }
+
     fn texture(&self, app: &AppId, icon: &AppIcon) -> Option<gdk::Texture> {
         let mut decoded = self.decoded.borrow_mut();
         if let Some((shown, texture)) = decoded.get(app)
@@ -56,8 +68,6 @@ pub(super) struct AppItemRow {
 impl AppItemRow {
     pub(super) fn new(handler: &AgentsPanelHandler) -> Rc<Self> {
         let project = ProjectIconImage::new(PROJECT_ICON_PX);
-        project.widget().add_css_class("agent-mark");
-        project.widget().set_valign(gtk4::Align::Start);
         let title = line_label("agent-session");
         title.set_hexpand(true);
         let app_mark = gtk4::Image::builder()
@@ -75,38 +85,21 @@ impl AppItemRow {
         top.append(&title);
         top.append(&app_mark);
         top.append(&elapsed);
-        let detail = gtk4::Label::builder()
-            .wrap(true)
-            .wrap_mode(gtk4::pango::WrapMode::WordChar)
-            .lines(2)
-            .ellipsize(gtk4::pango::EllipsizeMode::End)
-            .xalign(0.0)
-            .css_classes(["agent-ask-detail"])
-            .build();
-        let notice = gtk4::Label::builder()
-            .wrap(true)
-            .xalign(0.0)
-            .visible(false)
-            .css_classes(["agent-notice"])
-            .build();
-        let hint = line_label("agent-answer-hint");
-        let lines = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .hexpand(true)
-            .build();
-        lines.append(&top);
-        lines.append(&detail);
-        lines.append(&notice);
-        lines.append(&hint);
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(10)
-            .css_classes(["agent-row", "needs", "waiting", "app-item-row"])
-            .build();
-        root.append(project.widget());
-        root.append(&lines);
+        let detail = ask_detail_label(DETAIL_LINES_MAX);
+        let notice = notice_label();
+        let hint = line_label("app-item-hint");
+        let frame = RowFrame::new(
+            project.widget().upcast_ref(),
+            &[
+                top.upcast_ref(),
+                detail.upcast_ref(),
+                notice.upcast_ref(),
+                hint.upcast_ref(),
+            ],
+            &["zone-needs", "waiting", "app-item-row"],
+        );
         let row = Rc::new(Self {
-            frame: RowFrame::new(root),
+            frame,
             project,
             title,
             app_mark,
@@ -128,38 +121,51 @@ impl AppItemRow {
         let handler = handler.clone();
         click.connect_released(move |gesture, _, _, _| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
-            let Some(view) = row.upgrade().and_then(|row| row.view.borrow().clone()) else {
+            let command = row.upgrade().and_then(|row| {
+                row.view
+                    .borrow()
+                    .as_ref()
+                    .map(|view| AgentsPanelCommand::Reveal {
+                        item: view.key.clone(),
+                        link: view.link.clone(),
+                    })
+            });
+            let Some(command) = command else {
                 return;
             };
-            handler(AgentsPanelCommand::Reveal {
-                item: view.key,
-                link: view.link,
-            });
+            handler(command);
         });
         self.frame.root.add_controller(click);
     }
 
-    pub(super) fn widget(&self) -> &gtk4::Revealer {
-        &self.frame.revealer
+    pub(super) fn widget(&self) -> &gtk4::Box {
+        &self.frame.root
     }
 
     pub(super) fn place(
         &self,
-        container: &gtk4::Box,
+        container: &RowColumn,
         previous: Option<&gtk4::Widget>,
         animate: bool,
     ) {
         self.frame.place(container, previous, animate);
     }
 
-    pub(super) fn leave(&self, animate: bool) {
-        self.frame.leave(animate);
+    pub(super) fn leave(&self) {
+        self.frame.leave();
     }
 
     /// Draws `view`, leaving what did not change alone so the pointer keeps its tooltip.
     pub(super) fn show(&self, view: &AppItemRowView, marks: &AppMarks) {
-        if self.view.borrow().as_ref() == Some(view) {
-            return;
+        if let Some(drawn) = self.view.borrow_mut().as_mut() {
+            if drawn.elapsed != view.elapsed {
+                self.elapsed.set_label(&view.elapsed);
+                self.elapsed.set_visible(!view.elapsed.is_empty());
+                drawn.elapsed.clone_from(&view.elapsed);
+            }
+            if drawn == view {
+                return;
+            }
         }
         self.project
             .show(view.appearance.icon(), view.appearance.color());
@@ -179,10 +185,36 @@ impl AppItemRow {
         self.detail.set_label(&view.detail);
         self.detail.set_tooltip_text(Some(&view.detail));
         self.detail.set_visible(!view.detail.is_empty());
-        self.notice
-            .set_label(view.notice.as_deref().unwrap_or_default());
-        self.notice.set_visible(view.notice.is_some());
+        show_text(&self.notice, view.notice.as_deref());
         self.hint.set_label(&format!("Show in {}", view.app_name));
         self.view.replace(Some(view.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::apps::items::AppIconFormat;
+
+    use super::*;
+
+    #[test]
+    fn decoded_marks_follow_the_apps_with_visible_items() {
+        let marks = AppMarks::default();
+        let icon = AppIcon::try_new(
+            AppIconFormat::Svg,
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><circle cx="6" cy="6" r="4"/></svg>"#.to_vec(),
+        )
+        .unwrap();
+        let active = AppId::try_new("active-fixture".to_owned()).unwrap();
+        let texture = marks.texture(&active, &icon).unwrap();
+        for index in 0..20 {
+            let departed = AppId::try_new(format!("departed-fixture-{index}")).unwrap();
+            marks.texture(&departed, &icon).unwrap();
+            marks.retain(&HashSet::from([&active]));
+            assert_eq!(marks.decoded.borrow().len(), 1);
+            assert_eq!(marks.texture(&active, &icon), Some(texture.clone()));
+        }
+        marks.retain(&HashSet::new());
+        assert!(marks.decoded.borrow().is_empty());
     }
 }

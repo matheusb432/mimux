@@ -1,5 +1,6 @@
-//! The Details screen and Home's Details row with invented projects, agents and rounds, after the
-//! MUX-0337 picks.
+//! Home project activity with invented projects, agents, and rounds.
+
+mod thread_lifecycle;
 
 use std::collections::HashSet;
 
@@ -14,7 +15,7 @@ use mimux_models::{
     },
     apps::{
         AppId, AppName,
-        items::{AppIcon, AppIconFormat, AppItemCountLabel, AppItemNoun, AppItemState},
+        items::{AppIcon, AppIconFormat, AppItemState},
     },
     terminal_activity::TerminalPaneId,
 };
@@ -35,7 +36,6 @@ use crate::{
             details_app_buttons::{DetailsApp, DetailsAppButtons},
             details_labels::item_since_text,
             details_project::{DetailsProject, DetailsSummarySegment, DetailsSummaryTone},
-            details_row::{DetailsRow, DetailsRowState, DetailsRowText, DetailsTally},
         },
     },
 };
@@ -69,9 +69,9 @@ fn agent(
     host: Option<&str>,
     activity: AgentActivity,
     minutes: i64,
-) -> Option<ListedAgent> {
+) -> Option<Box<ListedAgent>> {
     let working = matches!(activity, AgentActivity::Working);
-    Some(ListedAgent {
+    Some(Box::new(ListedAgent {
         host: host.and_then(|host| RemoteHost::try_new(host.to_owned()).ok()),
         status: AgentStatus {
             thread: AgentThreadKey {
@@ -94,12 +94,13 @@ fn agent(
             running_tool: None,
             answering: false,
             live_subagents: 0,
+            live_subagent_types: Vec::new(),
             prompt_cache: None,
             context_tokens: None,
             title: None,
             claude_home: None,
         },
-    })
+    }))
 }
 
 fn permission() -> Option<AgentActivity> {
@@ -131,7 +132,7 @@ fn input() -> Option<AgentActivity> {
     )?)))
 }
 
-fn with_task(listed: Option<ListedAgent>, id: &str, title: &str) -> Option<ListedAgent> {
+fn with_task(listed: Option<Box<ListedAgent>>, id: &str, title: &str) -> Option<Box<ListedAgent>> {
     let mut listed = listed?;
     listed.status.tasks = vec![AgentTask {
         id: AgentTaskId::try_new(id.to_owned()).ok()?,
@@ -146,7 +147,7 @@ fn with_task(listed: Option<ListedAgent>, id: &str, title: &str) -> Option<Liste
 #[derive(Clone)]
 enum StoryEntry {
     /// `None` only if the invented agent breaks a model rule.
-    Agent(Option<ListedAgent>),
+    Agent(Option<Box<ListedAgent>>),
     Round {
         title: &'static str,
         detail: &'static str,
@@ -292,10 +293,7 @@ fn story_app(id: &str, name: &str, needs_you: usize) -> Option<DetailsApp> {
 #[derive(Clone)]
 enum StoryBody {
     Status(&'static str, StatusStateVariant),
-    Projects {
-        projects: Vec<StoryProject>,
-        open: usize,
-    },
+    Projects { projects: Vec<StoryProject> },
 }
 
 #[component]
@@ -307,8 +305,8 @@ fn DetailsScreenDemo(
     view! {
         <ComponentPreview wide>
             <div data-component-preview-fill data-details-story>
-                <AppBar title="Details" on_back=Callback::new(|()| {})>
-                    <div class="details-header-actions">
+                <AppBar title="Home">
+                    <div class="home-apps">
                         <DetailsAppButtons
                             apps=Signal::stored(apps.into_iter().flatten().collect())
                             on_open=Callback::new(|_| {})
@@ -320,8 +318,8 @@ fn DetailsScreenDemo(
                         StoryBody::Status(message, variant) => {
                             view! { <StatusState message variant /> }.into_any()
                         }
-                        StoryBody::Projects { projects, open } => {
-                            view! { <StoryProjects projects open /> }.into_any()
+                        StoryBody::Projects { projects } => {
+                            view! { <StoryProjects projects /> }.into_any()
                         }
                     }}
                 </ScreenBody>
@@ -331,21 +329,18 @@ fn DetailsScreenDemo(
 }
 
 #[component]
-fn StoryProjects(projects: Vec<StoryProject>, open: usize) -> impl IntoView {
-    let open = RwSignal::new(Some(open));
+fn StoryProjects(projects: Vec<StoryProject>) -> impl IntoView {
     let rows = AgentRowActions {
         now: RwSignal::new(AgentTime::from_unix_micros(NOW_MICROS)).read_only(),
         answering: Signal::stored(HashSet::new()),
         open: Callback::new(|_| {}),
-        show_task: Callback::new(|_| {}),
         answer: Callback::new(|_| {}),
     };
     view! {
         <div class="details-list">
             {projects
                 .into_iter()
-                .enumerate()
-                .map(|(index, project)| {
+                .map(|project| {
                     let mark = match project.mark {
                         Some((icon, color)) => {
                             ViewFn::from(move || {
@@ -389,12 +384,8 @@ fn StoryProjects(projects: Vec<StoryProject>, open: usize) -> impl IntoView {
                             name=project.name.to_owned()
                             summary=summary
                             needs_you=project.needs_you
-                            open=Signal::derive(move || open.get() == Some(index))
-                            on_toggle=Callback::new(move |()| {
-                                open.update(|open| {
-                                    *open = (*open != Some(index)).then_some(index);
-                                });
-                            })
+                            has_entries=!entries.is_empty()
+                            on_open=project.mark.map(|_| Callback::new(|()| {}))
                         >
                             {entries
                                 .clone()
@@ -414,6 +405,7 @@ fn StoryEntryRow(entry: StoryEntry, rows: AgentRowActions) -> impl IntoView {
     match entry {
         StoryEntry::Agent(agent) => agent
             .map(|agent| {
+                let agent = *agent;
                 let key = agent.hosted().key();
                 view! { <AgentRow agent key rows /> }
             })
@@ -457,7 +449,6 @@ fn mixed() -> AnyView {
         <DetailsScreenDemo
             body=StoryBody::Projects {
                 projects: all_projects(),
-                open: 0,
             }
             apps=vec![heron(3)]
         />
@@ -471,7 +462,6 @@ fn mixed_on_desktop() -> AnyView {
         <DetailsScreenDemo
             body=StoryBody::Projects {
                 projects: all_projects(),
-                open: 0,
             }
             apps=vec![heron(3)]
             wide=true
@@ -480,18 +470,26 @@ fn mixed_on_desktop() -> AnyView {
     .into_any()
 }
 
+/// The project without activity, which renders as a plain row.
+fn idle(mut project: StoryProject) -> StoryProject {
+    project.summary.clear();
+    project.needs_you = 0;
+    project.entries.clear();
+    project
+}
+
 #[variant]
-fn another_project_opened() -> AnyView {
-    view! {
-        <DetailsScreenDemo
-            body=StoryBody::Projects {
-                projects: all_projects(),
-                open: 2,
-            }
-            apps=vec![heron(3)]
-        />
-    }
-    .into_any()
+fn idle_projects() -> AnyView {
+    let body = StoryBody::Projects {
+        projects: vec![
+            idle(quill()),
+            idle(kestrel()),
+            atlas(),
+            idle(lumen()),
+            other(),
+        ],
+    };
+    view! { <DetailsScreenDemo body /> }.into_any()
 }
 
 #[variant]
@@ -499,7 +497,6 @@ fn agents_only() -> AnyView {
     view! {
         <DetailsScreenDemo body=StoryBody::Projects {
             projects: vec![lumen(), quill()],
-            open: 0,
         } />
     }
     .into_any()
@@ -511,7 +508,6 @@ fn items_only() -> AnyView {
         <DetailsScreenDemo
             body=StoryBody::Projects {
                 projects: vec![kestrel(), other()],
-                open: 0,
             }
             apps=vec![heron(2)]
         />
@@ -525,7 +521,6 @@ fn three_apps_fold_into_a_menu() -> AnyView {
         <DetailsScreenDemo
             body=StoryBody::Projects {
                 projects: vec![kestrel(), other()],
-                open: 0,
             }
             apps=vec![
                 heron(2),
@@ -573,88 +568,15 @@ fn unavailable() -> AnyView {
     .into_any()
 }
 
-#[story(id = "details", name = "Details")]
+#[story(id = "details", name = "Home / project activity")]
 const DETAILS: () = &[
     mixed,
     mixed_on_desktop,
-    another_project_opened,
+    idle_projects,
     agents_only,
     items_only,
     three_apps_fold_into_a_menu,
     loading,
     empty,
     unavailable,
-];
-
-fn rounds() -> Option<AppItemCountLabel> {
-    Some(AppItemCountLabel {
-        one: AppItemNoun::try_new("round".to_owned()).ok()?,
-        other: AppItemNoun::try_new("rounds".to_owned()).ok()?,
-    })
-}
-
-#[component]
-fn DetailsRowDemo(state: DetailsRowState) -> impl IntoView {
-    let text = DetailsRowText::new(mimux_i18n::Locale::en, &state);
-    view! {
-        <ComponentPreview>
-            <div data-component-preview-fill data-details-story>
-                <ScreenBody presentation=ScreenBodyPresentation::Picker>
-                    <DetailsRow text=Signal::stored(text) on_open=Callback::new(|()| {}) />
-                </ScreenBody>
-            </div>
-        </ComponentPreview>
-    }
-}
-
-#[variant]
-fn agents_and_rounds_wait() -> AnyView {
-    view! {
-        <DetailsRowDemo state=DetailsRowState::Known(DetailsTally {
-            agents_need_you: 3,
-            apps_need_you: vec![(3, rounds())],
-            working: 3,
-            done: 3,
-        }) />
-    }
-    .into_any()
-}
-
-#[variant]
-fn only_a_round_waits() -> AnyView {
-    view! {
-        <DetailsRowDemo state=DetailsRowState::Known(DetailsTally {
-            agents_need_you: 0,
-            apps_need_you: vec![(1, rounds())],
-            working: 3,
-            done: 2,
-        }) />
-    }
-    .into_any()
-}
-
-#[variant]
-fn nothing_waits() -> AnyView {
-    view! {
-        <DetailsRowDemo state=DetailsRowState::Known(DetailsTally {
-            agents_need_you: 0,
-            apps_need_you: vec![(0, rounds())],
-            working: 3,
-            done: 3,
-        }) />
-    }
-    .into_any()
-}
-
-#[variant]
-fn checking() -> AnyView {
-    view! { <DetailsRowDemo state=DetailsRowState::Loading /> }.into_any()
-}
-
-#[story(id = "details-row", name = "Details / Home row")]
-const DETAILS_ROW: () = &[
-    agents_and_rounds_wait,
-    only_a_round_waits,
-    nothing_waits,
-    checking,
 ];

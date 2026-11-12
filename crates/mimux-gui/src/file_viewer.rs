@@ -1,8 +1,9 @@
 //! What the session window's file viewer shows, independent of GTK: a path clicked in a tab's
-//! terminal, as a file or as a folder's tree whose files open in the same viewer. A file read or
-//! folder listing updates the viewer only while it still shows what asked for it.
+//! terminal, as a file or as a folder's tree whose files open in the same viewer, and what the
+//! shown file's header says, such as Open in app bringing it from another host. A file read,
+//! folder listing, or copy updates the viewer only while it still shows what asked for it.
 
-use mimux_models::{HostSession, files::AbsoluteFilePath, terminal::TerminalPathKind};
+use mimux_models::{HostSession, RemoteHost, files::AbsoluteFilePath, terminal::TerminalPathKind};
 
 use crate::{
     folder_tree::FolderTree, session_files::FolderListing, window_shell::tabs::NativeTabId,
@@ -28,6 +29,23 @@ pub enum ViewerRequest {
     List(FolderLoad),
 }
 
+/// Open in app bringing the shown file from its session's host, which may update the viewer only
+/// while that file still shows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileCopy {
+    read: FileRead,
+    host: RemoteHost,
+}
+
+/// What the shown file's header says beyond its preview.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FileNotice {
+    /// Open in app is bringing the file from this host.
+    Copying(RemoteHost),
+    /// Why bringing or opening the file, or a link it holds, failed.
+    Failed(String),
+}
+
 #[derive(Debug, Default)]
 pub struct FileViewer {
     generation: u64,
@@ -40,7 +58,19 @@ struct Opened {
     tab: NativeTabId,
     session: HostSession,
     tree: Option<FolderTree>,
-    file: Option<FileRead>,
+    file: Option<ShownFile>,
+}
+
+#[derive(Debug)]
+struct ShownFile {
+    read: FileRead,
+    notice: Option<FileNotice>,
+}
+
+impl ShownFile {
+    const fn new(read: FileRead) -> Self {
+        Self { read, notice: None }
+    }
 }
 
 impl FileViewer {
@@ -56,7 +86,11 @@ impl FileViewer {
         let (tree, file, request) = match kind {
             TerminalPathKind::File => {
                 let read = FileRead { generation, path };
-                (None, Some(read.clone()), ViewerRequest::Read(read))
+                (
+                    None,
+                    Some(ShownFile::new(read.clone())),
+                    ViewerRequest::Read(read),
+                )
             }
             TerminalPathKind::Directory => {
                 let load = FolderLoad {
@@ -81,7 +115,7 @@ impl FileViewer {
         let generation = self.next_generation();
         let opened = self.opened.as_mut()?;
         let read = FileRead { generation, path };
-        opened.file = Some(read.clone());
+        opened.file = Some(ShownFile::new(read.clone()));
         Some(read)
     }
 
@@ -110,9 +144,66 @@ impl FileViewer {
 
     #[must_use]
     pub fn is_current(&self, read: &FileRead) -> bool {
+        self.shown_read() == Some(read)
+    }
+
+    /// The shown file's read, which an action on the file names so its result reaches only it.
+    #[must_use]
+    pub fn shown_read(&self) -> Option<&FileRead> {
+        let file = self.opened.as_ref()?.file.as_ref()?;
+        Some(&file.read)
+    }
+
+    /// Starts bringing the shown file from its session's host for Open in app; `None` while no
+    /// file of another host shows or a copy of it already runs.
+    pub fn begin_copy(&mut self) -> Option<FileCopy> {
+        let opened = self.opened.as_mut()?;
+        let host = opened.session.host()?.clone();
+        let file = opened.file.as_mut()?;
+        if matches!(file.notice, Some(FileNotice::Copying(_))) {
+            return None;
+        }
+        file.notice = Some(FileNotice::Copying(host.clone()));
+        Some(FileCopy {
+            read: file.read.clone(),
+            host,
+        })
+    }
+
+    /// Ends `copy`, with why it failed or without; returns whether its file still shows, so a
+    /// finished copy should open.
+    pub fn copy_finished(&mut self, copy: &FileCopy, failure: Option<String>) -> bool {
+        let Some(file) = self.shown_file(&copy.read) else {
+            return false;
+        };
+        file.notice = failure.map(FileNotice::Failed);
+        true
+    }
+
+    /// Says why acting on `read`'s file failed, while that file still shows.
+    pub fn file_failed(&mut self, read: &FileRead, message: String) {
+        if let Some(file) = self.shown_file(read) {
+            file.notice = Some(FileNotice::Failed(message));
+        }
+    }
+
+    #[must_use]
+    pub fn file_notice(&self) -> Option<&FileNotice> {
+        self.opened.as_ref()?.file.as_ref()?.notice.as_ref()
+    }
+
+    /// Whether Open in app is bringing the shown file from its host.
+    #[must_use]
+    pub fn copying(&self) -> bool {
+        matches!(self.file_notice(), Some(FileNotice::Copying(_)))
+    }
+
+    fn shown_file(&mut self, read: &FileRead) -> Option<&mut ShownFile> {
         self.opened
-            .as_ref()
-            .is_some_and(|opened| opened.file.as_ref() == Some(read))
+            .as_mut()?
+            .file
+            .as_mut()
+            .filter(|file| file.read == *read)
     }
 
     /// Returns from a file to the tree it opened from; false when there is none.
@@ -151,10 +242,7 @@ impl FileViewer {
     /// The shown file, or `None` while the tree or nothing shows.
     #[must_use]
     pub fn file(&self) -> Option<&AbsoluteFilePath> {
-        self.opened
-            .as_ref()
-            .and_then(|opened| opened.file.as_ref())
-            .map(FileRead::path)
+        self.shown_read().map(FileRead::path)
     }
 
     #[must_use]
@@ -172,6 +260,18 @@ impl FileRead {
     #[must_use]
     pub const fn path(&self) -> &AbsoluteFilePath {
         &self.path
+    }
+}
+
+impl FileCopy {
+    #[must_use]
+    pub const fn host(&self) -> &RemoteHost {
+        &self.host
+    }
+
+    #[must_use]
+    pub const fn path(&self) -> &AbsoluteFilePath {
+        self.read.path()
     }
 }
 
@@ -253,6 +353,63 @@ mod tests {
         assert!(!viewer.is_current(&file));
         assert_eq!(viewer.file(), None);
         assert_eq!(viewer.tree().unwrap().rows().len(), 1);
+    }
+
+    fn notebook() -> RemoteHost {
+        RemoteHost::try_new("notebook".to_owned()).unwrap()
+    }
+
+    #[test]
+    fn open_in_app_copies_another_hosts_file_once_and_reports_only_while_it_shows() {
+        let tab = NativeTabId::for_tests(1);
+        let mut viewer = FileViewer::default();
+        viewer.open(tab, session(), path("a.md"), TerminalPathKind::File);
+        assert_eq!(viewer.begin_copy(), None, "a file here opens in place");
+
+        let remote = HostSession::remote(
+            notebook(),
+            SessionName::try_new("atlas".to_owned()).unwrap(),
+        );
+        let shown = read(viewer.open(tab, remote, path("a.md"), TerminalPathKind::File));
+        let copy = viewer.begin_copy().unwrap();
+        assert_eq!((copy.host(), copy.path()), (&notebook(), shown.path()));
+        assert_eq!(viewer.file_notice(), Some(&FileNotice::Copying(notebook())));
+        assert!(viewer.copying());
+        assert_eq!(viewer.begin_copy(), None, "one copy runs at a time");
+
+        let partial = "the host sent only part of the file".to_owned();
+        assert!(viewer.copy_finished(&copy, Some(partial.clone())));
+        assert_eq!(viewer.file_notice(), Some(&FileNotice::Failed(partial)));
+        let again = viewer.begin_copy().unwrap();
+        assert!(viewer.copy_finished(&again, None));
+        assert_eq!(viewer.file_notice(), None);
+
+        let left = viewer.begin_copy().unwrap();
+        viewer.select_file(path("b.md")).unwrap();
+        assert!(!viewer.copy_finished(&left, None));
+        assert!(!viewer.copying());
+    }
+
+    #[test]
+    fn a_failure_reaches_only_the_file_that_still_shows() {
+        let tab = NativeTabId::for_tests(1);
+        let mut viewer = FileViewer::default();
+        let first = read(viewer.open(tab, session(), path("a.md"), TerminalPathKind::File));
+        viewer.file_failed(&first, "no application handles it".to_owned());
+        assert_eq!(
+            viewer.file_notice(),
+            Some(&FileNotice::Failed("no application handles it".to_owned()))
+        );
+
+        let second = viewer.select_file(path("a.md")).unwrap();
+        assert_eq!(viewer.file_notice(), None);
+        viewer.file_failed(&first, "late".to_owned());
+        assert_eq!(viewer.file_notice(), None);
+        viewer.file_failed(&second, "now".to_owned());
+        assert_eq!(
+            viewer.file_notice(),
+            Some(&FileNotice::Failed("now".to_owned()))
+        );
     }
 
     #[test]

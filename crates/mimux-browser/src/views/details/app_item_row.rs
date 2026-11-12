@@ -1,5 +1,4 @@
-//! An app's item on the Details screen, beside its project's agents: the app's mark, the item's
-//! title and detail, and how long it has waited, worked, or been done.
+//! An app item beside its project's agents, opening the item's link.
 
 use leptos::prelude::*;
 use mimux_models::apps::items::{AppIcon, AppItemState};

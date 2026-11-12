@@ -1334,6 +1334,52 @@ fn apps_list_reports_each_configured_app_through_the_running_server() -> TestRes
 }
 
 #[test]
+fn monitor_commands_start_report_stop_and_wait_through_the_running_server() -> TestResult {
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let too_short = fixture.api_failure(server.port, &["monitor", "start", "--for", "10s"], 2)?;
+    assert!(stderr(&too_short).contains("1 minute to 24 hours"));
+
+    let started = fixture.api_json(
+        server.port,
+        &[
+            "monitor", "start", "--for", "1m", "--every", "5s", "--label", "check", "--json",
+        ],
+    )?;
+    let monitor = &started["monitor"];
+    let id = monitor["id"]
+        .as_str()
+        .ok_or("the started monitor has no ID")?;
+    assert_eq!(monitor["state"], "running");
+    assert_eq!(monitor["label"], "check");
+    assert_eq!(monitor["interval_seconds"], 5);
+
+    let report = fixture.api_command(server.port, &["monitor", "report", id])?;
+    assert!(report.status.success(), "{}", stderr(&report));
+    let text = String::from_utf8(report.stdout)?;
+    assert!(
+        text.starts_with(&format!("monitor: {id} running \"check\" started ")),
+        "{text}"
+    );
+    let report = fixture.api_json(server.port, &["monitor", "report", id, "--json"])?;
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["report"]["monitor"]["id"], id);
+
+    let stopped = fixture.api_command(server.port, &["monitor", "stop", id])?;
+    assert_eq!(
+        String::from_utf8(stopped.stdout)?,
+        format!("Stopped: {id}\n")
+    );
+    let waited = fixture.api_command(server.port, &["monitor", "wait", id])?;
+    assert_eq!(waited.status.code(), Some(3), "{}", stderr(&waited));
+    assert!(String::from_utf8(waited.stdout)?.starts_with(&format!("{id} stopped \"check\"")),);
+    fixture.api_failure(server.port, &["monitor", "stop", id], 4)?;
+    let listed = fixture.api_json(server.port, &["monitor", "list", "--json"])?;
+    assert_eq!(listed["monitors"][0]["state"], "stopped");
+    Ok(())
+}
+
+#[test]
 fn connection_commands_control_the_running_server_without_restarting_it() -> TestResult {
     let fixture = Fixture::new()?;
     let mut server = fixture.start_server()?;

@@ -16,10 +16,11 @@ use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
     DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalRecentFilesUpdate,
-    TerminalServerFrame, TerminalServerFrameEncoder, decode_terminal_client_frame,
-    encode_terminal_server_frame, quick_read::TerminalQuickReadIngestor,
+    TerminalServerFrame, TerminalServerFrameEncoder, TerminalVisibility,
+    decode_terminal_client_frame, encode_terminal_server_frame,
+    quick_read::TerminalQuickReadIngestor,
 };
-use tokio::sync::mpsc::Sender;
+use tokio::sync::{mpsc::Sender, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -260,6 +261,12 @@ pub(crate) async fn bridge(
         quick_read_ingestor,
         candidate_sender,
     );
+    let (visibility, visibility_requests) = watch::channel(None);
+    let visibility_worker = tokio::spawn(apply_visibility(
+        visibility_control,
+        visibility_requests,
+        stop.clone(),
+    ));
     let (control_sender, control_receiver) =
         tokio::sync::mpsc::channel(limits::CONTROL_CHANNEL_DEPTH);
     let mut output = tokio::spawn(forward_output(
@@ -282,7 +289,7 @@ pub(crate) async fn bridge(
                 let frame = decode_terminal_client_frame(encoded);
                 let mut peer_state = PeerState {
                     session: session.as_mut(),
-                    visibility_control: &visibility_control,
+                    visibility: &visibility,
                     input: &input,
                     control: &control_sender,
                     access_cancellation: &access_cancellation,
@@ -310,6 +317,7 @@ pub(crate) async fn bridge(
     tracing::info!(?reason, "terminal bridge stopped");
 
     stop.cancel();
+    let _ = visibility_worker.await;
     drop(control_sender);
     drop(input);
     // A finished output task has already dropped its writer, and its handle cannot be polled again.
@@ -328,7 +336,8 @@ pub(crate) async fn bridge(
 /// The session is borrowed mutably because `TerminalSession` is `Send` but not `Sync`.
 struct PeerState<'bridge> {
     session: &'bridge mut dyn TerminalSession,
-    visibility_control: &'bridge Arc<dyn TerminalVisibilityControl>,
+    /// The peer's latest visibility, which [`apply_visibility`] applies.
+    visibility: &'bridge watch::Sender<Option<TerminalVisibility>>,
     input: &'bridge TerminalInput,
     control: &'bridge Sender<TerminalServerFrame>,
     access_cancellation: &'bridge crate::connections::ConnectionCancellation,
@@ -345,7 +354,7 @@ impl PeerState<'_> {
             Ok(TerminalClientFrame::Input(data)) => {
                 // A full input queue stops peer reads, so QUIC flow control reaches the client.
                 tokio::select! {
-                    sent = self.input.send(data.into_bytes().to_vec()) => {
+                    sent = self.input.send(Vec::from(data.into_bytes())) => {
                         sent.is_err().then_some(BridgeStop::InputClosed)
                     }
                     () = self.access_cancellation.cancelled() => Some(BridgeStop::AccessEnded),
@@ -371,24 +380,53 @@ impl PeerState<'_> {
                     .then_some(BridgeStop::ControlSaturated)
             }
             Ok(TerminalClientFrame::Visibility(visibility)) => {
-                // Awaiting keeps successive changes in order; a failure leaves the stream open.
-                let control = Arc::clone(self.visibility_control);
-                match tokio::task::spawn_blocking(move || control.set_visibility(visibility)).await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => tracing::warn!(
-                        ?visibility,
-                        error = format!("{error:#}"),
-                        "terminal visibility change failed"
-                    ),
-                    Err(error) => tracing::warn!(%error, "terminal visibility worker failed"),
-                }
+                self.visibility.send_replace(Some(visibility));
                 None
             }
             Err(error) => {
                 tracing::warn!(%error, "terminal peer protocol error");
                 Some(BridgeStop::ProtocolViolation)
             }
+        }
+    }
+}
+
+/// Applies the peer's latest visibility to the attachment off the bridge's loop, so a slow
+/// control, such as `ssh` to another host, holds back neither input nor output. Changes apply in
+/// order, and one that arrives while another applies replaces any not yet applied; a failure
+/// leaves the stream open.
+async fn apply_visibility(
+    control: Arc<dyn TerminalVisibilityControl>,
+    mut requested: watch::Receiver<Option<TerminalVisibility>>,
+    stop: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            changed = requested.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+        let Some(visibility) = *requested.borrow_and_update() else {
+            continue;
+        };
+        let control = Arc::clone(&control);
+        let applying = tokio::task::spawn_blocking(move || control.set_visibility(visibility));
+        // A stopping bridge leaves a change already applying to finish within its control's bound.
+        let applied = tokio::select! {
+            () = stop.cancelled() => return,
+            applied = applying => applied,
+        };
+        match applied {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(
+                ?visibility,
+                error = format!("{error:#}"),
+                "terminal visibility change failed"
+            ),
+            Err(error) => tracing::warn!(%error, "terminal visibility worker failed"),
         }
     }
 }

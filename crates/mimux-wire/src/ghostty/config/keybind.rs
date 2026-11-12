@@ -388,11 +388,14 @@ impl<'a> Action<'a> {
             .ok_or_else(|| format!("`{}` needs an integer, not `{parameter}`", self.name))
     }
 
+    /// A finite number: Rust's parser also accepts `nan` and `inf`, which no font size means.
     fn float(&self) -> Result<f32, String> {
         let parameter = self.required()?;
         parameter
             .parse()
-            .map_err(|_| format!("`{}` needs a number, not `{parameter}`", self.name))
+            .ok()
+            .filter(|value: &f32| value.is_finite())
+            .ok_or_else(|| format!("`{}` needs a number, not `{parameter}`", self.name))
     }
 
     fn table(&self) -> Result<KeyTableName, String> {
@@ -680,6 +683,9 @@ mod tests {
             "a=new_window:now",
             "a=goto_split",
             "a=copy_to_clipboard:rtf",
+            "a=set_font_size:nan",
+            "a=increase_font_size:inf",
+            "a=decrease_font_size:-infinity",
         ] {
             assert!(decode(value).is_err(), "{value}");
         }

@@ -6,6 +6,11 @@ description = "Mimux terminal engine: VT parsing, terminal state, render snapsho
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 # Linux only: the engine serves the Linux desktop client, and other platforms' workspace builds
 # should not need Zig or the Ghostty source.

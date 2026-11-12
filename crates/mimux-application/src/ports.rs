@@ -4,6 +4,7 @@ pub mod agent_client;
 pub mod app_db;
 pub mod autostart_manager;
 pub mod claude_usage_client;
+pub mod file_name_indexes;
 pub mod file_system;
 pub mod file_upload_store;
 pub mod local_app_sockets;
@@ -11,18 +12,20 @@ pub mod local_app_starter;
 pub mod project_file_visibility;
 pub mod push_gateway;
 pub mod remote_host_client;
+pub mod resource_reader;
+pub mod task_tracker;
 pub mod terminal_activity_client;
 pub mod terminal_client;
+pub mod terminal_pane_client;
 pub mod upload_staging;
 
-pub use agent_client::{
-    AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient, TaskTracker, TrackedTask,
-};
+pub use agent_client::{AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient};
 pub use autostart_manager::{AutostartManager, AutostartManagerError};
 pub use claude_usage_client::{
     ClaudeCredentialsFingerprint, ClaudeRenewalFailure, ClaudeUsageClient, ClaudeUsageFailure,
     ClaudeUsageFetchError,
 };
+pub use file_name_indexes::{FileListingBounds, FileNameIndexSnapshot, FileNameIndexes};
 pub use file_system::{
     BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
     FileSystemErrorKind, FileSystemProbe, OpenedPath,
@@ -33,9 +36,12 @@ pub use local_app_starter::{AppStartError, LocalAppStarter};
 pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
 pub use remote_host_client::{RemoteHostClient, RemoteProjectUploadError};
+pub use resource_reader::{ResourceReadError, ResourceReader};
+pub use task_tracker::{TaskTracker, TaskTrackerError, TrackedTaskSummary};
 pub use terminal_client::{
     TerminalClient, TerminalClientError, TerminalInput, TerminalIo, TerminalSession,
     TerminalTarget, TerminalVisibilityControl, TerminalWorkingDirectory,
     TerminalWorkingDirectoryError,
 };
+pub use terminal_pane_client::TerminalPaneClient;
 pub use upload_staging::{UploadStaging, UploadStagingError};

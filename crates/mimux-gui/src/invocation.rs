@@ -11,8 +11,8 @@ pub(crate) struct Invocation {
     /// configuration, then the server's default.
     #[arg(long, global = true)]
     pub port: Option<ConfiguredServerPort>,
-    /// Profile to select, by name or id. A running window switches to it. The quake window has
-    /// no profile of its own.
+    /// Profile to select, by name or id. A running window switches to it. The quake and Ask
+    /// windows have no profile of their own.
     #[arg(long)]
     pub profile: Option<String>,
     #[command(subcommand)]
@@ -29,18 +29,93 @@ pub(crate) enum Command {
     /// tab, reattaches a stopped one, or opens it, adding its project to the profile. Raises the
     /// running window, or starts one that opens the session once it restored its tabs.
     Open(OpenArguments),
-    /// Opens the quake window for the port, a drop-down terminal with its own sessions that the
-    /// `quake-terminal` GNOME extension places and toggles, or raises the one already open.
+    /// Opens the Settings tab in the main window.
+    Settings,
+    /// Opens the quake window for the port, a drop-down terminal with its own sessions that
+    /// Mimux's GNOME Shell extension docks and toggles, or raises the one already open.
     Quake(QuakeArguments),
+    /// Opens the Ask window for the port, which holds a Claude Code conversation for each project
+    /// and a plain one, or raises the one already open.
+    Ask(AskArguments),
+    /// Development only: draws invented state without a server.
+    #[command(flatten)]
+    Development(DevelopmentCommand),
+}
+
+/// Commands that draw invented state without a server, for development checks.
+#[derive(Debug, Subcommand)]
+pub(crate) enum DevelopmentCommand {
     /// Development only: draws the Agents sidebar with invented agents, without a server, and
     /// writes it to a PNG file.
-    #[command(hide = true)]
-    DevAgents(DevAgentsArguments),
+    #[command(name = "dev-agents", hide = true)]
+    Agents(DevAgentsArguments),
+    /// Development only: draws the tab row with invented sessions, opens one tab's menu, without a
+    /// server, and writes the window with its menu to a PNG file.
+    #[command(name = "dev-tab-menu", hide = true)]
+    TabMenu(DevTabMenuArguments),
+    /// Development only: draws the tab row with invented project tabs, without a server, drags
+    /// them with xdotool, and writes the window mid-drag and after each drop to PNG files.
+    #[command(name = "dev-tab-drag", hide = true)]
+    TabDrag(DevTabDragArguments),
     /// Development only: runs a program on a local pseudo-terminal in a window that draws it as
     /// a session tab does, configured only by one Ghostty configuration file and without a
     /// server. The window closes when the program exits.
-    #[command(hide = true)]
-    DevTerminal(DevTerminalArguments),
+    #[command(name = "dev-terminal", hide = true)]
+    Terminal(DevTerminalArguments),
+    /// Development only: draws the Ask window's label row over invented conversation text,
+    /// without a server, and writes the window to a PNG file.
+    #[command(name = "dev-ask", hide = true)]
+    Ask(DevAskArguments),
+    /// Development only: opens the task picker on invented pwf tasks and options over invented
+    /// terminal text, without a server, and writes the window to a PNG file.
+    #[command(name = "dev-task-picker", hide = true)]
+    TaskPicker(DevTaskPickerArguments),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DevTaskPickerArguments {
+    /// What the picker shows.
+    #[arg(long, value_enum)]
+    pub scene: DevTaskPickerScene,
+    /// Where to write the picture.
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum DevTaskPickerScene {
+    /// The tasks with the first highlighted and its preview beside them.
+    Default,
+    /// Two tasks marked, several snippets, an agent, an effort, a model, and a prompt chosen, and
+    /// another project's task refused a mark.
+    Options,
+    /// pwf's server does not answer, so neither tasks nor options read.
+    Failed,
+    /// The default scene in a window too narrow for the preview.
+    Narrow,
+    /// The options scene in a small window, which the card shrinks into.
+    Small,
+    /// A title two tasks still match, with Page Down on the New task row after them and pwf's
+    /// draft of it in the preview.
+    NewTitle,
+    /// A title with a shorthand body that no task matches, so the New task row is alone, with
+    /// pwf's draft of it.
+    NewShorthand,
+    /// The shorthand while the shown tab is outside every project, which blocks the New task row.
+    NewOutside,
+    /// The shorthand with two tasks marked, which the new task joins, and options chosen.
+    NewMarked,
+    /// After Alt+Enter added the title: the search cleared and the new task listed.
+    NewAdded,
+    /// After Ctrl+Enter on the shorthand, whose add got no answer from pwf.
+    NewFailed,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DevAskArguments {
+    /// Where to write the picture.
+    #[arg(long)]
+    pub output: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -54,25 +129,141 @@ pub(crate) struct DevAgentsArguments {
     /// Where to write the picture.
     #[arg(long)]
     pub output: PathBuf,
+    /// Glass scenes: the blur's radius in logical pixels, as CSS `blur()` takes it.
+    #[arg(long)]
+    pub blur_radius: Option<f32>,
+    /// Glass scenes: the Kawase passes that reach the radius.
+    #[arg(long)]
+    pub blur_passes: Option<u8>,
+    /// Glass scenes: the blurred picture's saturation, as CSS `saturate()` takes it.
+    #[arg(long)]
+    pub saturation: Option<f32>,
+    /// Glass scenes: the blurred picture's brightness, as CSS `brightness()` takes it.
+    #[arg(long)]
+    pub brightness: Option<f32>,
+    /// Glass scenes: the tint over the blurred picture, a CSS color.
+    #[arg(long)]
+    pub tint: Option<String>,
+    /// Glass scenes with a shader: a custom shader file that runs instead of the invented
+    /// landscape; repeat it to chain shaders in order, as Ghostty's `custom-shader` does.
+    #[arg(long = "shader")]
+    pub shaders: Vec<PathBuf>,
+    /// Glass scenes: the terminal runs no custom shader, so the glass tints its flat background
+    /// and panels and cards turn opaque.
+    #[arg(long)]
+    pub plain: bool,
+    /// Glass scenes: a stylesheet loaded over the window's own, such as an audition's tuning.
+    #[arg(long)]
+    pub stylesheet: Option<PathBuf>,
+    /// Glass scenes: drags the column's edge with xdotool, which needs an X display of its own,
+    /// writes what each drawn frame showed to this file, and fails if the edge strays from the
+    /// pointer or the grid reflows other than once as the drag ends.
+    #[arg(long)]
+    pub drag_log: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum DevAgentsScene {
-    /// Agents that need the owner, one row with its details open, and working and done agents.
+    /// Agents that need the owner, threads to review, working agents with one delegating, and
+    /// the folded Closed list, in Detailed rows.
     Triage,
-    /// Nothing needs the owner.
+    /// Nothing needs the owner; the rows' rings show low, mid, high, and unknown context shares,
+    /// and their task links end their last lines.
     Calm,
+    /// The triage agents in Compact rows.
+    Compact,
+    /// Threads to review that ended, one offering Resume, and the Closed list open.
+    Review,
+    /// A host that is not connected, whose last known threads are stale.
+    Stale,
+    /// The Resume confirmation over the stage.
+    Resume,
     /// More agents than fit.
     Busy,
     /// No agents at all.
     Empty,
-    /// The shelf closes and reopens, and a row's pin moves it twice before the row leaves, all
-    /// after their timers fired.
+    /// The needs-you zone empties and fills again, and a row's pin moves it twice before the row
+    /// leaves, all after their timers fired.
     Reopen,
+    /// The column over a stage, where a working agent comes to need the owner with a long ask
+    /// that changes while the column narrows and widens, ending on an ask cut short at its last
+    /// line in a narrow column; fails when a row or zone spills out of its box.
+    Arrival,
     /// A draw panics once, and the sidebar starts over.
     Restart,
     /// Every draw panics, and the sidebar stops at its limit.
     RestartLimit,
+    /// The triage agents in the glass column over a terminal running an animated shader.
+    GlassTriage,
+    /// The calm agents in the glass column over a terminal running an animated shader.
+    GlassCalm,
+    /// The triage agents in Compact rows in the glass column over the animated shader.
+    GlassCompact,
+    /// The Resume confirmation over the glass column and the animated shader.
+    GlassResume,
+    /// The calm agents in the glass column over a terminal without a shader.
+    GlassPlain,
+    /// The triage agents' glass column in the session window's chrome over the animated shader,
+    /// with no panel open, so nothing covers the header, the tab row, or the column.
+    PanelChrome,
+    /// The same window with the usage details open beside the column over the animated shader.
+    PanelUsage,
+    /// The same window with a question's options open beside the column.
+    PanelAnswers,
+    /// The same window with the header's profile selector open.
+    PanelProfile,
+    /// The same window with the menu of a tab whose session runs two agents open.
+    PanelTabMenu,
+    /// The same window with the Appearance panel beside the terminal and its Animation choices
+    /// open.
+    PanelAppearance,
+    /// The same window with the Agents column closed and the session palette open on invented
+    /// sessions.
+    PanelPalette,
+    /// The same window with the Agents column closed and the task picker open on invented tasks.
+    PanelTaskPicker,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DevTabMenuArguments {
+    /// Which tab's menu to open.
+    #[arg(long, value_enum)]
+    pub scene: DevTabMenuScene,
+    /// Where to write the picture.
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DevTabDragArguments {
+    /// The directory to write the pictures into.
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum DevTabMenuScene {
+    /// A running project session's tab, which offers a new session, Close, and Kill.
+    Live,
+    /// A stopped project session's tab, which offers Reopen instead of Kill.
+    Stopped,
+    /// A tab whose session runs two agents, a pinned session with a task.
+    Agent,
+    /// The live tab's menu after one click on Kill, asking to confirm.
+    Kill,
+    /// A tab on a host that stopped answering, whose actions say why they wait.
+    Offline,
+    /// A stopped scratch session's tab in the quake, which offers Reopen, Close, and Kill.
+    Quake,
+    /// The agents tab's menu after one click on Kill, asking to confirm.
+    AgentKill,
+    /// The quake's stopped tab nearest its right edge, in a quake too short for the menu, which
+    /// scrolls.
+    QuakeShort,
+    /// The quake's session list, opened on the shown tab, in place of a menu.
+    QuakeList,
+    /// The quake's session list after Ctrl+Delete on the shown tab, asking to confirm the kill.
+    QuakeListKill,
 }
 
 #[derive(Debug, Args)]
@@ -95,6 +286,11 @@ impl OpenArguments {
 
 #[derive(Debug, Args)]
 pub(crate) struct QuakeArguments {
+    /// Starts the quake for the GNOME Shell extension, which keeps it hidden until toggled: leaves
+    /// a running quake as it is, and exits when the server does not answer instead of opening the
+    /// recovery window.
+    #[arg(long)]
+    pub background: bool,
     #[command(subcommand)]
     pub command: Option<QuakeCommand>,
 }
@@ -104,6 +300,28 @@ pub(crate) enum QuakeCommand {
     /// Reports whether the quake window for the port is running.
     Status,
     /// Closes the quake window for the port and waits until it exits.
+    Stop,
+    /// Shows a session in the quake window for the port, adding it to the quake's sessions.
+    /// Raises the running quake, or starts one that shows the session once it restored its own.
+    Open(OpenArguments),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AskArguments {
+    #[command(subcommand)]
+    pub command: Option<AskCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AskCommand {
+    /// Hides the Ask window for the port while it has focus. Otherwise shows the conversation of
+    /// the project whose tab the port's focused session or quake window shows, or the plain
+    /// conversation, starting it when its session ended, and raises the window, starting one
+    /// when none runs.
+    Toggle,
+    /// Reports whether the Ask window for the port is running.
+    Status,
+    /// Closes the Ask window for the port and waits until it exits.
     Stop,
 }
 
@@ -150,7 +368,10 @@ mod tests {
             let invocation = Invocation::try_parse_from(arguments).unwrap();
             assert!(matches!(
                 invocation.command,
-                Some(Command::Quake(QuakeArguments { command: None }))
+                Some(Command::Quake(QuakeArguments {
+                    background: false,
+                    command: None
+                }))
             ));
             assert_eq!(invocation.port.map(ConfiguredServerPort::get), Some(7700));
         }
@@ -158,9 +379,68 @@ mod tests {
         assert!(matches!(
             stop.command,
             Some(Command::Quake(QuakeArguments {
-                command: Some(QuakeCommand::Stop)
+                command: Some(QuakeCommand::Stop),
+                background: false,
             }))
         ));
+        let background =
+            Invocation::try_parse_from(["mimux-gui", "quake", "--background"]).unwrap();
+        assert!(matches!(
+            background.command,
+            Some(Command::Quake(QuakeArguments {
+                background: true,
+                command: None
+            }))
+        ));
+        let open = Invocation::try_parse_from([
+            "mimux-gui",
+            "--port",
+            "7700",
+            "quake",
+            "open",
+            "--host",
+            "gus",
+            "--",
+            "-dash",
+        ])
+        .unwrap();
+        let opened = match open.command {
+            Some(Command::Quake(QuakeArguments {
+                command: Some(QuakeCommand::Open(arguments)),
+                ..
+            })) => Some(arguments.into_session()),
+            _ => None,
+        };
+        assert_eq!(
+            opened,
+            Some(HostSession::remote(
+                RemoteHost::try_new("gus".to_owned()).unwrap(),
+                SessionName::try_new("-dash".to_owned()).unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn the_ask_window_launches_toggles_reports_or_stops() {
+        let command = |arguments: &[&str]| match Invocation::try_parse_from(arguments)
+            .map(|invocation| invocation.command)
+        {
+            Ok(Some(Command::Ask(AskArguments { command }))) => Ok(command),
+            _ => Err(()),
+        };
+        assert!(matches!(
+            command(&["mimux-gui", "--port", "7700", "ask"]),
+            Ok(None)
+        ));
+        assert!(matches!(
+            command(&["mimux-gui", "ask", "toggle", "--port", "7700"]),
+            Ok(Some(AskCommand::Toggle))
+        ));
+        assert!(matches!(
+            command(&["mimux-gui", "ask", "stop"]),
+            Ok(Some(AskCommand::Stop))
+        ));
+        assert!(command(&["mimux-gui", "ask", "open", "alpha"]).is_err());
     }
 
     #[test]
@@ -227,7 +507,7 @@ mod tests {
         ])
         .unwrap();
         let arguments = match invocation.command {
-            Some(Command::DevTerminal(arguments)) => Some(arguments),
+            Some(Command::Development(DevelopmentCommand::Terminal(arguments))) => Some(arguments),
             _ => None,
         }
         .unwrap();

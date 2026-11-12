@@ -4,7 +4,7 @@ use std::process::Stdio;
 
 use mimux_models::connections::PairingState;
 
-mod support;
+use crate::support;
 
 #[tokio::test]
 async fn unpaired_clients_see_the_wire_contract_but_cannot_open_terminal_connections() {
@@ -28,6 +28,12 @@ async fn unpaired_clients_see_the_wire_contract_but_cannot_open_terminal_connect
         .get_pairing_status(mimux_wire::pb::GetPairingStatusRequest {
             credential: "000000".to_owned(),
         })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unauthenticated);
+    let error = anonymous_client(server.port())
+        .await
+        .report_client_start(client_start_report())
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::Unauthenticated);
@@ -523,6 +529,54 @@ async fn expired_pairing_does_not_authorize_a_browser() {
             .devices,
         Vec::<mimux_wire::pb::PairedDevice>::new()
     );
+}
+
+fn client_start_report() -> mimux_wire::pb::ReportClientStartRequest {
+    use mimux_models::connections::client_start::{
+        ClientStart, PageNavigation, PageRestartReason, PreviousPageEnd,
+    };
+    ClientStart {
+        navigation: PageNavigation::Reload,
+        previous_page_end: PreviousPageEnd::Vanished,
+        restart_reason: Some(PageRestartReason::ConnectionRestored),
+    }
+    .into()
+}
+
+#[tokio::test]
+async fn a_page_start_report_reaches_the_server_log() {
+    let workspace = tempfile::tempdir().unwrap();
+    support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
+    let server = spawn_hermetic(workspace.path());
+    mimux_wire::pb::connection_service_client::ConnectionServiceClient::new(
+        support::connect(server.port()).await,
+    )
+    .report_client_start(client_start_report())
+    .await
+    .unwrap();
+
+    let logged = logged_client_start(workspace.path()).await.unwrap();
+    assert_eq!(logged["navigation"], "Reload");
+    assert_eq!(logged["previous_page_end"], "Vanished");
+    assert_eq!(logged["restart_reason"], "Some(ConnectionRestored)");
+}
+
+/// Waits for the hermetic server's log to record a page start, returning its fields.
+async fn logged_client_start(workspace: &std::path::Path) -> Option<serde_json::Value> {
+    let log = workspace.join(".run/dev-state/logs/mimux-server.jsonl");
+    for _ in 0..100 {
+        let found = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .map(|event| event["fields"].clone())
+            .find(|fields| fields["message"] == "client page started");
+        if found.is_some() {
+            return found;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    None
 }
 
 fn spawn_hermetic(workspace: &std::path::Path) -> support::ServerProcess {

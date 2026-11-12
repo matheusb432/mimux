@@ -1,18 +1,36 @@
-use std::{cell::RefCell, num::NonZeroU32, path::PathBuf, rc::Rc};
+mod startup;
+
+use std::{
+    cell::RefCell,
+    io::IsTerminal as _,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use anyhow::Context as _;
 use gtk4::{gdk, gio, glib, prelude::*};
-use mimux_models::{HostSession, connections::ConfiguredServerPort, ghostty::ActivationToken};
+use mimux_client::local_server::quake::placement::read_quake_placement;
+use mimux_gui::{
+    quake::{dock::QuakeDock, dock_bus::QuakeDockBus},
+    summon_context::{SummonContext, SummonTab},
+};
+use mimux_models::{
+    HostSession, connections::ConfiguredServerPort, ghostty::ActivationToken,
+    quake::placement::QuakePlacement,
+};
 use mimux_terminal_renderer::font::ContentScale;
 
 use crate::{
-    backend::{Backend, WindowLink},
+    backend::{Backend, DesktopStart, WindowLink},
     desktop_bus,
-    instance::QUIT_ACTION,
+    instance::{QUIT_ACTION, SummonRead},
     launch_log,
+    launch_timing::{LaunchStep, LaunchTiming},
     launcher_entry::LauncherEntry,
     server_check,
     session_window::{self, SessionWindow},
+    terminal_config::{ConfigSource, ShaderPrefetch},
     window_role::{ApplicationId, WindowRole},
 };
 
@@ -21,8 +39,19 @@ const ACTIVATION_TOKEN_ACTION: &str = "use-activation-token";
 /// Selects a profile by name or id; its state is the selected profile's id, empty before the
 /// desktop reports one.
 const SELECT_PROFILE_ACTION: &str = "select-profile";
-/// Shows a session in the session window as the Agents panel's Open does; its parameter is the
-/// session's [`HostSession::key`].
+/// Publishes whether the window is active and what its shown tab shows, for `mimux-gui ask
+/// toggle` to read; its state is a [`SummonContext`] that only the window changes.
+pub(crate) const CONTEXT_ACTION: &str = "context";
+const OPEN_SETTINGS_ACTION: &str = "open-settings";
+/// Hides the Ask window while it is active, and otherwise shows the conversation its parameter,
+/// the [`SummonContext`] of the window in focus, calls for, once the activation that follows
+/// presents it.
+const ASK_TOGGLE_ACTION: &str = "toggle";
+/// Writes its parameter, why a forwarded `mimux-gui ask toggle` skipped a window, to the Ask
+/// window's log.
+const SUMMON_WARNING_ACTION: &str = "summon-warning";
+/// Shows a session in the window as the Agents panel's Open does, or in the quake window as it
+/// opens its own sessions; its parameter is the session's [`HostSession::key`].
 const OPEN_SESSION_ACTION: &str = "open-session";
 /// Variables through which launchers pass an activation token, in precedence order: Wayland's
 /// `xdg-activation`, then X11 startup notification.
@@ -34,23 +63,50 @@ pub(crate) struct Launch {
     pub profile: Option<String>,
     /// The session the session window shows once it can.
     pub session: Option<HostSession>,
+    pub settings: bool,
+    /// What the window in focus showed when `mimux-gui ask toggle` ran, which the Ask window
+    /// toggles with, and the windows whose context it did not read, which the Ask window logs.
+    pub summon: Option<SummonRead>,
+    /// The quake starts for its GNOME Shell extension, which keeps it hidden: a running quake
+    /// stays as it is, and a server that does not answer ends the launch without the recovery
+    /// window.
+    pub background: bool,
     pub configuration: PathBuf,
     pub executable: PathBuf,
     pub data: PathBuf,
 }
 
+enum LaunchTarget {
+    Session(HostSession),
+    Settings,
+}
+
+/// A summon of the Ask window, waiting for the activation that presents or hides it.
+struct AskToggle {
+    /// The tab the user viewed, whose project's conversation the Ask window shows.
+    tab: Option<SummonTab>,
+}
+
 struct WindowState {
     role: WindowRole,
+    pending_target: RefCell<Option<LaunchTarget>>,
+    /// The Ask window's next toggle; a new Ask window first shows the conversation its launch
+    /// calls for.
+    ask_toggle: RefCell<Option<AskToggle>>,
     activation_token: RefCell<Option<ActivationToken>>,
     /// The desktop and window shell, until the first activation builds the window around them.
     link: RefCell<Option<WindowLink>>,
+    /// The launch's timing, until the first activation hands it to the window it builds.
+    launch_timing: RefCell<Option<LaunchTiming>>,
+    /// The quake's dock, which the quake window serves once the first activation builds it.
+    quake_bus: RefCell<Option<Rc<QuakeDockBus>>>,
     window: RefCell<Option<Rc<SessionWindow>>>,
 }
 
 /// Becomes the role's single instance for the port, or forwards the launch to the running one.
 /// The running instance raises its window with the launcher's activation token, so the shell
-/// lets it take focus.
-pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
+/// lets it take focus. The primary instance records its launch's steps in `timing`.
+pub(crate) fn run(launch: Launch, mut timing: LaunchTiming) -> anyhow::Result<glib::ExitCode> {
     let id = ApplicationId::new(launch.role, launch.port);
     // X11 window managers read WM_CLASS from the program name; GNOME matches it to the entry.
     glib::set_prgname(Some(id.as_str()));
@@ -60,11 +116,36 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
         .build();
     let state = Rc::new(WindowState {
         role: launch.role,
+        pending_target: RefCell::new(
+            launch
+                .session
+                .clone()
+                .map(LaunchTarget::Session)
+                .or_else(|| launch.settings.then_some(LaunchTarget::Settings)),
+        ),
+        ask_toggle: RefCell::new((launch.role == WindowRole::Ask).then(|| {
+            AskToggle {
+                tab: launch
+                    .summon
+                    .as_ref()
+                    .and_then(|read| read.context.tab.clone()),
+            }
+        })),
         activation_token: RefCell::default(),
         link: RefCell::default(),
+        launch_timing: RefCell::default(),
+        quake_bus: RefCell::default(),
         window: RefCell::default(),
     });
     install_actions(&application, &state);
+    // Translating the configured shaders takes about as long as GTK takes to start, which
+    // registering a primary instance does; a launch that forwards drops the translations.
+    let shaders = ConfigSource::user(
+        &launch.configuration,
+        launch.port,
+        launch.role.desktop_window(),
+    )
+    .prefetch_shaders();
     application.connect_activate(glib::clone!(
         #[strong]
         state,
@@ -74,32 +155,65 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
         .register(gio::Cancellable::NONE)
         .context("registering the window on the session bus")?;
     if application.is_remote() {
+        if launch.background {
+            println!(
+                "The {} window for port {} is already running.",
+                launch.role.launcher_name(),
+                launch.port
+            );
+            return Ok(glib::ExitCode::SUCCESS);
+        }
         return raise_existing(&application, &launch);
     }
+    timing.finish(LaunchStep::Toolkit);
 
-    server_check::check(launch.port, launch.profile.as_deref())?;
-    let entry = launcher_entry(launch.role, &launch)?;
-    // The quake extension launches the quake through its entry, so the session window registers
-    // it before the quake ever ran.
-    let quake_entry = (launch.role == WindowRole::Main)
-        .then(|| launcher_entry(WindowRole::Quake, &launch))
-        .transpose()?;
+    // A launcher shows none of the window's output, so the desktop says why it did not start.
+    let interactive = std::io::stderr().is_terminal();
+    let role = launch.role;
+    run_primary(&application, &state, launch, timing, shaders, &id).inspect_err(|error| {
+        if !interactive {
+            notify_launch_failure(&application, role, error);
+        }
+    })
+}
+
+/// Runs the role's window as the port's single instance, until it closes.
+fn run_primary(
+    application: &libadwaita::Application,
+    state: &Rc<WindowState>,
+    launch: Launch,
+    mut timing: LaunchTiming,
+    shaders: ShaderPrefetch,
+    id: &ApplicationId,
+) -> anyhow::Result<glib::ExitCode> {
+    libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
+    let entry = register_launcher_entries(&launch)?;
+    if launch.background {
+        if let Err(error) = server_check::check(launch.port, None) {
+            anyhow::ensure!(server_check::can_retry(&error), error);
+            eprintln!(
+                "mimux-gui: not starting the {} window in the background, since the server on port {} does not answer: {error:#}",
+                launch.role.launcher_name(),
+                launch.port
+            );
+            return Ok(glib::ExitCode::SUCCESS);
+        }
+    } else if !startup::check(application, launch.port, launch.profile.as_deref())? {
+        return Ok(glib::ExitCode::SUCCESS);
+    }
+    timing.finish(LaunchStep::ServerChecked);
     let backend = Backend::new()?;
     let mut desktop = backend.start_desktop(
-        launch.role,
-        launch.port,
-        launch.profile,
-        launch.configuration.clone(),
-        expected_content_scale(),
+        DesktopStart {
+            role: launch.role,
+            port: launch.port,
+            profile: launch.profile,
+            configuration: launch.configuration.clone(),
+            scale: expected_content_scale(),
+            shaders,
+        },
+        &mut timing,
     )?;
-    for entry in std::iter::once(&entry).chain(&quake_entry) {
-        entry.register_if_missing().with_context(|| {
-            format!(
-                "registering the launcher entry `{}`",
-                entry.path().display()
-            )
-        })?;
-    }
     let log_path = launch_log::path(&launch.configuration, launch.port, launch.role);
     let log = launch_log::rotate(&log_path)
         .with_context(|| format!("creating `{}`", log_path.display()))?;
@@ -116,28 +230,41 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
         );
     }
     launch_log::redirect_output(&log).context("redirecting output to the log")?;
+    launch_log::trace_warnings();
     eprintln!(
         "started {id} (pid {}) for the server on port {}",
         std::process::id(),
         launch.port
     );
+    for warning in launch.summon.iter().flat_map(|read| &read.skipped) {
+        tracing::warn!("{warning}");
+    }
     desktop.log_terminal_config();
     // Only the session window's desktop keeps the appearance choices the settings picker edits.
     let desktop_bus = match launch.role {
-        WindowRole::Main => desktop_bus::serve(&application, launch.port, &mut desktop),
-        WindowRole::Quake => None,
+        WindowRole::Main => desktop_bus::serve(application, launch.port, &mut desktop),
+        WindowRole::Quake | WindowRole::Ask => None,
     };
-
-    state.link.replace(Some(backend.link_window(desktop)));
-    if let Some(session) = launch.session {
-        state.open_session(session);
+    if launch.role == WindowRole::Quake {
+        state.quake_bus.replace(
+            serve_quake_dock(application, id, &launch.configuration, launch.port).map(Rc::new),
+        );
     }
-    // The terminal background is dark, so the window chrome is too.
-    libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
+
+    let link = backend.link_window(desktop);
+    timing.follow_shell(&link.shell);
+    state.link.replace(Some(link));
+    state.launch_timing.replace(Some(timing));
+    match state.pending_target.take() {
+        Some(LaunchTarget::Session(session)) => state.open_session(session),
+        Some(LaunchTarget::Settings) => state.open_settings(),
+        None => {}
+    }
     let exit_code = application.run_with_args(&[id.as_str()]);
     // Dropping the shell closes any terminal a deadline left running before the runtime stops.
     state.link.take();
     state.window.take();
+    state.quake_bus.take();
     drop(desktop_bus);
     backend.shut_down();
     if let Err(error) = entry.refresh() {
@@ -148,6 +275,85 @@ pub(crate) fn run(launch: Launch) -> anyhow::Result<glib::ExitCode> {
     }
     eprintln!("stopped {id}");
     Ok(exit_code)
+}
+
+/// Registers the launch's role's entry, and the session window the quake's too, returning the
+/// role's entry, which the window refreshes once it closes.
+fn register_launcher_entries(launch: &Launch) -> anyhow::Result<LauncherEntry> {
+    let entry = launcher_entry(launch.role, launch)?;
+    // The quake extension launches the quake through its entry, so the session window registers
+    // it before the quake ever ran.
+    let quake_entry = (launch.role == WindowRole::Main)
+        .then(|| launcher_entry(WindowRole::Quake, launch))
+        .transpose()?;
+    // GNOME Shell drops the notifications of an application without an entry, so registering
+    // first lets a start that fails below say why. The quake has no window yet and no pinned
+    // launcher, so it brings its entry up to date, with the action its extension starts it by.
+    for entry in std::iter::once(&entry).chain(&quake_entry) {
+        let registered = if launch.role == WindowRole::Quake {
+            entry.refresh()
+        } else {
+            entry.register_if_missing()
+        };
+        registered.with_context(|| {
+            format!(
+                "registering the launcher entry `{}`",
+                entry.path().display()
+            )
+        })?;
+    }
+    Ok(entry)
+}
+
+/// Serves the quake's dock with the placement Mimux's configuration sets, falling back to the
+/// default placement when the configuration is invalid.
+fn serve_quake_dock(
+    application: &libadwaita::Application,
+    id: &ApplicationId,
+    configuration: &Path,
+    port: ConfiguredServerPort,
+) -> Option<QuakeDockBus> {
+    let placement = read_quake_placement(configuration).unwrap_or_else(|error| {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "docking the quake by default, since its placement is invalid"
+        );
+        QuakePlacement::default()
+    });
+    let (dock, failure) = QuakeDock::load(configuration, port, placement);
+    if let Some(error) = failure {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "the quake remembers no resized size"
+        );
+    }
+    let Some(connection) = application.dbus_connection() else {
+        tracing::warn!("the quake has no session bus, so the GNOME Shell extension cannot dock it");
+        return None;
+    };
+    QuakeDockBus::serve(&connection, id.as_str(), dock)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "the quake's dock interface did not register");
+        })
+        .ok()
+}
+
+/// Shows the error that stopped the window from starting as a desktop notification.
+fn notify_launch_failure(
+    application: &libadwaita::Application,
+    role: WindowRole,
+    error: &anyhow::Error,
+) {
+    let notification = gio::Notification::new(&format!("{} could not start", role.launcher_name()));
+    notification.set_body(Some(&format!("{error:#}")));
+    notification.set_priority(gio::NotificationPriority::High);
+    application.send_notification(Some("launch-failed"), &notification);
+    // The process exits next, so the notification leaves before it does.
+    if let Some(connection) = application.dbus_connection()
+        && let Err(flush) = connection.flush_sync(gio::Cancellable::NONE)
+    {
+        eprintln!("sending the launch failure notification failed: {flush}");
+    }
 }
 
 /// The launcher entry that relaunches `role` for the launch's port and configuration.
@@ -178,9 +384,9 @@ pub(crate) fn expected_scale_factor() -> NonZeroU32 {
         .unwrap_or(NonZeroU32::MIN)
 }
 
-/// Forwards the profile, the session, and the activation token as actions, then the activation
-/// itself; the bus delivers them in order, so the running window presents itself with this
-/// launch's token.
+/// Forwards the profile, the session, the Ask toggle, and the activation token as actions, then
+/// the activation itself; the bus delivers them in order, so the running window presents itself
+/// with this launch's token.
 fn raise_existing(
     application: &libadwaita::Application,
     launch: &Launch,
@@ -191,6 +397,15 @@ fn raise_existing(
     }
     if let Some(session) = &launch.session {
         application.activate_action(OPEN_SESSION_ACTION, Some(&session.key().to_variant()));
+    }
+    if launch.settings {
+        application.activate_action(OPEN_SETTINGS_ACTION, None);
+    }
+    if let Some(read) = &launch.summon {
+        for warning in &read.skipped {
+            application.activate_action(SUMMON_WARNING_ACTION, Some(&warning.to_variant()));
+        }
+        application.activate_action(ASK_TOGGLE_ACTION, Some(&read.context.to_variant()));
     }
     let environment = std::fs::read("/proc/self/environ")
         .context("reading the launch environment for an activation token")?;
@@ -203,8 +418,13 @@ fn raise_existing(
         .as_ref()
         .map(|session| format!(" to open {session}"))
         .unwrap_or_default();
+    let verb = if launch.summon.is_some() {
+        "Toggled"
+    } else {
+        "Raised"
+    };
     println!(
-        "Raised the {} window running for port {}{opening}.",
+        "{verb} the {} window running for port {}{opening}.",
         launch.role.launcher_name(),
         launch.port
     );
@@ -259,6 +479,13 @@ fn install_actions(application: &libadwaita::Application, state: &Rc<WindowState
             }
         }
     ));
+    let context = gio::SimpleAction::new_stateful(
+        CONTEXT_ACTION,
+        None,
+        &SummonContext::default().to_variant(),
+    );
+    // Handling `change-state` keeps the bus from setting the state the window publishes.
+    context.connect_change_state(|_, _| {});
     let open_session = gio::SimpleAction::new(OPEN_SESSION_ACTION, Some(glib::VariantTy::STRING));
     open_session.connect_activate(glib::clone!(
         #[strong]
@@ -274,6 +501,17 @@ fn install_actions(application: &libadwaita::Application, state: &Rc<WindowState
             }
         }
     ));
+    let open_settings = gio::SimpleAction::new(OPEN_SETTINGS_ACTION, None);
+    open_settings.connect_activate(glib::clone!(
+        #[strong]
+        state,
+        move |_, _| state.open_settings()
+    ));
+    application.add_action(&open_settings);
+    if state.role == WindowRole::Ask {
+        application.add_action(&ask_toggle_action(state));
+        application.add_action(&summon_warning_action());
+    }
     let quit = gio::SimpleAction::new(QUIT_ACTION, None);
     quit.connect_activate(glib::clone!(
         #[weak]
@@ -285,20 +523,71 @@ fn install_actions(application: &libadwaita::Application, state: &Rc<WindowState
             let window = state.window.borrow().clone();
             match window {
                 Some(window) => window.close(),
-                None => application.quit(),
+                None => match application.active_window() {
+                    Some(window) => window.close(),
+                    None => application.quit(),
+                },
             }
         }
     ));
     application.add_action(&activation_token);
     application.add_action(&select_profile);
-    // `mimux-gui open` targets the session window only.
-    if state.role == WindowRole::Main {
-        application.add_action(&open_session);
-    }
+    application.add_action(&context);
+    // `mimux-gui open` targets the session window and `mimux-gui quake open` the quake, which the
+    // session window runs to show a resumed thread's session outside every project.
+    application.add_action(&open_session);
     application.add_action(&quit);
 }
 
+/// Writes a warning from a forwarded `mimux-gui ask toggle` to the log.
+fn summon_warning_action() -> gio::SimpleAction {
+    let warning = gio::SimpleAction::new(SUMMON_WARNING_ACTION, Some(glib::VariantTy::STRING));
+    warning.connect_activate(|_, parameter| {
+        if let Some(text) = parameter.and_then(glib::Variant::str) {
+            tracing::warn!("{text}");
+        }
+    });
+    warning
+}
+
+/// Keeps a forwarded `mimux-gui ask toggle` for the activation that follows it.
+fn ask_toggle_action(state: &Rc<WindowState>) -> gio::SimpleAction {
+    let toggle = gio::SimpleAction::new(
+        ASK_TOGGLE_ACTION,
+        Some(&SummonContext::static_variant_type()),
+    );
+    toggle.connect_activate(glib::clone!(
+        #[strong]
+        state,
+        move |_, parameter| {
+            let Some(parameter) = parameter else {
+                return;
+            };
+            match SummonContext::try_from(parameter) {
+                Ok(context) => {
+                    state
+                        .ask_toggle
+                        .replace(Some(AskToggle { tab: context.tab }));
+                }
+                Err(error) => eprintln!("ignored a toggle with an invalid context: {error}"),
+            }
+        }
+    ));
+    toggle
+}
+
 impl WindowState {
+    fn open_settings(&self) {
+        let window = self.window.borrow().clone();
+        if let Some(window) = window {
+            window.open_settings();
+        } else if let Some(link) = self.link.borrow_mut().as_mut() {
+            link.shell.open_settings_when_connected();
+        } else {
+            self.pending_target.replace(Some(LaunchTarget::Settings));
+        }
+    }
+
     /// Shows `session` once the desktop connected, through the window or, before the first
     /// activation built it, its shell.
     fn open_session(&self, session: HostSession) {
@@ -309,7 +598,10 @@ impl WindowState {
         }
         match self.link.borrow_mut().as_mut() {
             Some(link) => link.shell.open_session_when_connected(session),
-            None => eprintln!("ignored opening `{session}` after the window closed"),
+            None => {
+                self.pending_target
+                    .replace(Some(LaunchTarget::Session(session)));
+            }
         }
     }
 }
@@ -317,7 +609,12 @@ impl WindowState {
 fn present_window(application: &libadwaita::Application, state: &WindowState) {
     let existing = state.window.borrow().clone();
     let Some(window) = existing.or_else(|| build_window(application, state)) else {
-        eprintln!("ignored an activation after the window closed");
+        if let Some(window) = application.active_window() {
+            if let Some(token) = state.activation_token.take() {
+                window.set_startup_id(token.as_ref());
+            }
+            window.present();
+        }
         return;
     };
     let token = state.activation_token.take();
@@ -326,18 +623,36 @@ fn present_window(application: &libadwaita::Application, state: &WindowState) {
     } else {
         eprintln!("raising the window without an activation token");
     }
-    window.present(token.as_ref());
+    match state.ask_toggle.take() {
+        Some(toggle) => window.toggle_ask(toggle.tab, token.as_ref()),
+        None => window.present(token.as_ref()),
+    }
 }
 
 fn build_window(
     application: &libadwaita::Application,
     state: &WindowState,
 ) -> Option<Rc<SessionWindow>> {
-    let profile_action = application
-        .lookup_action(SELECT_PROFILE_ACTION)
-        .and_downcast::<gio::SimpleAction>()?;
+    let action = |name| {
+        application
+            .lookup_action(name)
+            .and_downcast::<gio::SimpleAction>()
+    };
+    let actions = session_window::WindowActions {
+        profile: action(SELECT_PROFILE_ACTION)?,
+        context: action(CONTEXT_ACTION)?,
+    };
     let link = state.link.take()?;
-    let window = SessionWindow::new(application, state.role, link, profile_action);
+    let window = SessionWindow::new(
+        application,
+        state.role,
+        link,
+        actions,
+        state.launch_timing.take(),
+    );
+    if let Some(bus) = state.quake_bus.borrow().clone() {
+        window.attach_quake_bus(bus);
+    }
     state.window.replace(Some(Rc::clone(&window)));
     Some(window)
 }

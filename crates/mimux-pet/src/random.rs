@@ -20,10 +20,6 @@ impl Random {
         f32::from(top_16_bits) / 65_536.0
     }
 
-    pub fn range(&mut self, low: f32, high: f32) -> f32 {
-        low + (high - low) * self.unit()
-    }
-
     /// Uniform in `[low, high]`.
     pub fn count_between(&mut self, low: u32, high: u32) -> u32 {
         let span = u64::from(high.saturating_sub(low)) + 1;
@@ -32,9 +28,5 @@ impl Random {
 
     pub fn chance(&mut self, probability: f32) -> bool {
         self.unit() < probability
-    }
-
-    pub fn sign(&mut self) -> f32 {
-        if self.chance(0.5) { -1.0 } else { 1.0 }
     }
 }

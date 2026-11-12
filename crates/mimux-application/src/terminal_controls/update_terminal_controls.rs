@@ -4,7 +4,7 @@ use mimux_models::{
     terminal_controls::{TerminalControlsChanges, TerminalControlsId, TerminalControlsRevision},
 };
 
-use super::{TerminalControlsError, write_error, write_variants};
+use super::{TerminalControlsError, require_revision, write_error, write_variants};
 
 #[derive(Debug)]
 pub struct UpdateTerminalControls {
@@ -20,17 +20,7 @@ pub async fn execute(
     let mut transaction = crate::database::begin_write(connection)
         .await
         .context("starting control arrangement update")?;
-    let revision = sqlx::query_scalar!(
-        "SELECT revision FROM terminal_controls WHERE terminal_controls_id = ?1",
-        command.id.as_ref()
-    )
-    .fetch_optional(&mut *transaction)
-    .await
-    .context("reading control arrangement revision")?
-    .ok_or(TerminalControlsError::NotFound)?;
-    if revision != *command.expected_revision.as_ref() {
-        return Err(TerminalControlsError::Conflict);
-    }
+    require_revision(command.id, command.expected_revision, &mut transaction).await?;
     let title = command
         .changes
         .title

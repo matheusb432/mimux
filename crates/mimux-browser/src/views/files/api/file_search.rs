@@ -56,15 +56,6 @@ pub(in crate::views::files) fn ranked_entries(
     scored_entries
 }
 
-pub(in crate::views::files) fn match_path(
-    query: &str,
-    name: &str,
-    relative_path: &str,
-) -> Option<FileSearchMatch> {
-    let query = FileSearchQuery::try_new(query.to_owned()).ok()?;
-    FileSearchMatcher::default().match_path(&query, name, relative_path)
-}
-
 pub(in crate::views::files) fn normalized_query(query: &str) -> Option<String> {
     FileSearchQuery::try_new(query.to_owned())
         .ok()

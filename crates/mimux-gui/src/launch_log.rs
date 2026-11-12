@@ -7,6 +7,9 @@ use mimux_models::connections::ConfiguredServerPort;
 
 use crate::window_role::WindowRole;
 
+/// Selects what the window logs, in `tracing`'s filter syntax, such as `mimux_gui=info`.
+const FILTER_ENVIRONMENT_VARIABLE: &str = "MIMUX_LOG";
+
 /// Log of one role on one port, under `gui/<port>/` beside the Mimux configuration.
 pub(crate) fn path(configuration: &Path, port: ConfiguredServerPort, role: WindowRole) -> PathBuf {
     mimux_gui::port_directory::path(configuration, port).join(format!("{}.log", role.log_name()))
@@ -31,6 +34,21 @@ pub(crate) fn rotate(path: &Path) -> io::Result<fs::File> {
 pub(crate) fn redirect_output(log: &fs::File) -> rustix::io::Result<()> {
     rustix::stdio::dup2_stdout(log)?;
     rustix::stdio::dup2_stderr(log)
+}
+
+/// Writes the warnings and errors that the window and its libraries trace to standard error,
+/// which [`redirect_output`] sends to the log, or what [`FILTER_ENVIRONMENT_VARIABLE`] selects,
+/// as the server reads it.
+pub(crate) fn trace_warnings() {
+    let filter = tracing_subscriber::EnvFilter::try_from_env(FILTER_ENVIRONMENT_VARIABLE)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_env_filter(filter)
+        .finish();
+    if let Err(error) = tracing::subscriber::set_global_default(subscriber) {
+        eprintln!("writing traced warnings to the log failed: {error}");
+    }
 }
 
 #[cfg(test)]

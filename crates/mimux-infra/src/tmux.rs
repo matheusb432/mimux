@@ -26,6 +26,10 @@ use crate::{
 pub(crate) mod activity;
 mod agent_input;
 pub(crate) mod output;
+mod panes;
+#[cfg(all(test, unix))]
+mod private_server;
+mod resource_layout;
 mod server_socket;
 
 /// Drives the `tmux` executable.
@@ -96,7 +100,7 @@ fn exact_target(name: &SessionName) -> String {
 }
 
 /// A client flagged `ignore-size` stops sizing its windows while unflagged clients remain.
-fn size_flag(visibility: TerminalVisibility) -> &'static str {
+pub(crate) const fn size_flag(visibility: TerminalVisibility) -> &'static str {
     match visibility {
         TerminalVisibility::Shown => "!ignore-size",
         TerminalVisibility::Hidden => "ignore-size",

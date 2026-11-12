@@ -3,17 +3,23 @@
 use std::{future::Future, pin::Pin};
 
 use anyhow::Context as _;
-use mimux_client::{MimuxClient, request};
-use mimux_models::{ProfileId, TerminalTabTitleMode};
-use mimux_wire::pb;
+use mimux_client::{
+    MimuxClient,
+    desktop_bus::{self, DesktopRequestError},
+    request,
+};
+use mimux_models::{
+    ProfileId, TerminalTabTitleMode, connections::ConfiguredServerPort, ghostty::Appearance,
+};
+use mimux_wire::{
+    ghostty::{Action, State},
+    pb,
+};
 
 use super::{
     Connected, Focus, Notice, Picker, Section, cycle, profile_projects::ProfileProjectsEditor,
 };
-use crate::{
-    error::Error,
-    ghostty::desktop::{self, Action, DesktopRequestError, State},
-};
+use crate::error::Error;
 
 type RequestCompletion = Box<dyn FnOnce(&mut Picker) -> anyhow::Result<bool>>;
 
@@ -84,7 +90,7 @@ impl Picker {
                 self.disconnect();
                 Ok(false)
             }
-            Err(DesktopRequestError::Failed(error)) => Err(error),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -160,7 +166,7 @@ impl Picker {
                     let _ = editor.reload(&client).await;
                 }
                 let refreshed = match saved {
-                    Ok(_) => desktop::send(port.get(), Action::Refresh)
+                    Ok(_) => desktop_bus::send(port, &Action::Refresh)
                         .await
                         .map_err(anyhow::Error::from)
                         .with_context(|| {
@@ -257,9 +263,9 @@ impl Picker {
                         .map_err(|status| crate::rpc::error(&status))?;
                     Some(client)
                 };
-                let state = desktop::send(
-                    port.get(),
-                    Action::Open {
+                let state = desktop_bus::send(
+                    port,
+                    &Action::Open {
                         session: entry.session,
                         host: entry.host,
                     },
@@ -314,7 +320,7 @@ impl Picker {
         };
         self.queue_request(
             RequestKind::Mutation,
-            desktop::send(port.get(), action),
+            async move { desktop_bus::send(port, &action).await },
             move |picker, result| {
                 if picker.finish_send(result)? {
                     picker.notice = Some(Notice::Success(format!("Killed {session}.")));
@@ -336,7 +342,7 @@ impl Picker {
         let port = self.port;
         self.queue_request(
             RequestKind::Mutation,
-            desktop::save_draft(port.get(), appearance, std::process::id()),
+            save_draft(port, appearance, std::process::id()),
             move |picker, result| {
                 picker.update(result?);
                 if picker.shader_editor.is_some() {
@@ -364,12 +370,15 @@ impl Picker {
         let port = self.port;
         self.queue_request(
             RequestKind::Mutation,
-            desktop::send(
-                port.get(),
-                Action::Revert {
-                    owner: std::process::id(),
-                },
-            ),
+            async move {
+                desktop_bus::send(
+                    port,
+                    &Action::Revert {
+                        owner: std::process::id(),
+                    },
+                )
+                .await
+            },
             move |picker, result| picker.finish_revert(revision, result),
         );
     }
@@ -394,9 +403,10 @@ impl Picker {
         if !self.ready_for_request() {
             return;
         }
+        let port = self.port;
         self.queue_request(
             RequestKind::Mutation,
-            desktop::send(self.port.get(), action),
+            async move { desktop_bus::send(port, &action).await },
             |picker, result| picker.finish_send(result).map(drop),
         );
     }
@@ -411,7 +421,7 @@ impl Picker {
         self.pending = Some(PendingRequest {
             kind: RequestKind::Refresh,
             future: Box::pin(async move {
-                let result = desktop::state(port).await;
+                let result = desktop_bus::state(port).await;
                 Box::new(move |picker: &mut Picker| Ok(picker.finish_refresh(result)))
                     as RequestCompletion
             }),
@@ -422,8 +432,8 @@ impl Picker {
         match result {
             Ok(state) => self.update(state),
             Err(DesktopRequestError::NotRunning) => self.disconnect(),
-            Err(DesktopRequestError::Failed(error)) => {
-                let notice = Some(Notice::Failure(format!("Desktop unavailable: {error:#}")));
+            Err(error) => {
+                let notice = Some(Notice::Failure(format!("Desktop unavailable: {error}")));
                 let changed = self.notice != notice;
                 self.notice = notice;
                 changed
@@ -433,9 +443,9 @@ impl Picker {
 
     pub(super) async fn release_preview(&self) {
         if self.desktop.as_ref().is_some_and(Connected::owns_preview) {
-            let _ = desktop::send(
-                self.port.get(),
-                Action::Revert {
+            let _ = desktop_bus::send(
+                self.port,
+                &Action::Revert {
                     owner: std::process::id(),
                 },
             )
@@ -481,6 +491,20 @@ impl Picker {
             },
         );
     }
+}
+
+/// Previews the whole draft under the picker's preview and saves it.
+async fn save_draft(
+    port: ConfiguredServerPort,
+    appearance: Appearance,
+    owner: u32,
+) -> Result<State, DesktopRequestError> {
+    let preview = Action::Preview {
+        appearance: Box::new(appearance),
+        owner,
+    };
+    desktop_bus::send(port, &preview).await?;
+    desktop_bus::send(port, &Action::Save { owner }).await
 }
 
 #[cfg(test)]

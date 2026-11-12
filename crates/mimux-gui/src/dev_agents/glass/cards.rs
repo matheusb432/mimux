@@ -1,0 +1,137 @@
+//! The card scenes of `mimux-gui dev-agents`: the session palette or the task picker over the
+//! glass scenes' terminal in the session window's chrome, with the Agents column closed, so the
+//! terminal alone lies beneath the card. The terminal blurs beneath the card as the session
+//! window's does, and the card draws its tint for glass there; without a shader it stays opaque.
+
+use std::rc::{Rc, Weak};
+
+use mimux_gui::window_shell::{
+    ShellCommand, host_monogram::HostMonograms, palette::PaletteView, task_picker::TaskPickerView,
+};
+use mimux_models::{
+    HostSession, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectName, SessionName,
+    terminal_catalog::{TerminalCatalog, TerminalCatalogSession},
+};
+
+use crate::{
+    dev_task_picker, glass_look,
+    invocation::DevTaskPickerScene,
+    session_palette::SessionPalette,
+    stage_card_glass::{CardBackdrop, StageCardGlass},
+    task_picker_view::TaskPickerOverlay,
+    terminal_surface::TerminalSurface,
+};
+
+/// Which card a scene opens.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::dev_agents) enum CardKind {
+    Palette,
+    TaskPicker,
+}
+
+/// A card over the stage with what it shows once opened.
+pub(super) enum SceneCard {
+    Palette(Rc<SessionPalette>, Box<PaletteView>),
+    TaskPicker(Rc<TaskPickerOverlay>, Box<TaskPickerView>),
+}
+
+impl SceneCard {
+    /// The closed card of `kind` over `stage`, the terminal `surface` blurring beneath it.
+    pub(super) fn new(
+        kind: CardKind,
+        stage: &gtk4::Overlay,
+        surface: &Rc<TerminalSurface<()>>,
+    ) -> anyhow::Result<Self> {
+        let card = match kind {
+            CardKind::Palette => {
+                let palette = SessionPalette::new(Rc::new(|_| {}));
+                stage.add_overlay(palette.widget());
+                palette
+                    .glass()
+                    .follow_backdrop(stage, glass_follower(surface));
+                Self::Palette(palette, Box::new(palette_view()?))
+            }
+            CardKind::TaskPicker => {
+                let picker = TaskPickerOverlay::new(Rc::new(|_| {}));
+                stage.add_overlay(picker.widget());
+                picker
+                    .glass()
+                    .follow_backdrop(stage, glass_follower(surface));
+                let view = dev_task_picker::picker_view(DevTaskPickerScene::Default)?;
+                Self::TaskPicker(picker, Box::new(view))
+            }
+        };
+        Ok(card)
+    }
+
+    /// Opens the card over a terminal, as the session window does.
+    pub(super) fn open(&self) {
+        match self {
+            Self::Palette(palette, view) => {
+                palette.show(Some(view), true, &HostMonograms::default());
+            }
+            Self::TaskPicker(picker, view) => {
+                picker.show(Some(view), true);
+            }
+        }
+    }
+}
+
+/// Blurs the terminal beneath the card while the terminal alone lies beneath it.
+fn glass_follower(
+    surface: &Rc<TerminalSurface<()>>,
+) -> impl Fn(&StageCardGlass, Option<CardBackdrop>) -> bool + 'static {
+    let surface: Weak<TerminalSurface<()>> = Rc::downgrade(surface);
+    move |glass, backdrop| {
+        let Some(surface) = surface.upgrade() else {
+            return false;
+        };
+        let pane = backdrop
+            .filter(|_| surface.blurs_glass())
+            .and_then(|backdrop| glass_look::card_glass(glass, surface.widget(), backdrop));
+        surface.set_card_glass(glass.card_kind(), pane);
+        pane.is_some()
+    }
+}
+
+/// The palette as a fresh window opens it on invented sessions: Atlas's two running sessions
+/// first, Orbit's on its own, Harbor's to start, and Quill's outside the profile, then the
+/// window's commands.
+fn palette_view() -> anyhow::Result<PaletteView> {
+    let session = |project: (&str, &str, &str, (u8, u8, u8)), name: &str, live, in_profile| {
+        let (id, project_name, icon, (red, green, blue)) = project;
+        anyhow::Ok(TerminalCatalogSession {
+            project: ProjectId::try_new(id.to_owned())?,
+            project_name: ProjectName::try_new(project_name.to_owned())?,
+            session: HostSession::local(SessionName::try_new(name.to_owned())?),
+            appearance: ProjectAppearance::with_inherited_color(
+                ProjectIcon::try_new(icon.to_owned())?,
+                ProjectColor::from_rgb(red, green, blue),
+            ),
+            live,
+            in_profile,
+            host_offer: false,
+        })
+    };
+    let atlas = ("ATL", "Atlas", "compass", (0xe5, 0x60, 0x4f));
+    let orbit = ("ORB", "Orbit", "orbit", (0x4d, 0xb6, 0xe6));
+    let harbor = ("HAR", "Harbor", "anchor", (0x45, 0xc4, 0xa0));
+    let quill = ("QUI", "Quill", "feather", (0xd8, 0xa6, 0x57));
+    let catalog = TerminalCatalog {
+        profiles: Vec::new(),
+        sessions: vec![
+            session(atlas, "atlas", true, true)?,
+            session(atlas, "atlas-2", true, true)?,
+            session(orbit, "orbit", true, true)?,
+            session(harbor, "harbor", false, true)?,
+            session(quill, "quill", true, false)?,
+        ],
+        remote_hosts: Vec::new(),
+    };
+    dev_task_picker::with_headless_shell(|shell, _| {
+        shell.handle(ShellCommand::Catalog(catalog));
+        shell
+            .palette_view()
+            .ok_or_else(|| anyhow::anyhow!("a fresh window shows no palette"))
+    })
+}

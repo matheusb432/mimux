@@ -3,19 +3,27 @@
 use std::path::Path;
 
 use gtk4::{pango, prelude::*};
-use mimux_gui::file_preview::{FilePreview, FilePreviewContent};
+use mimux_gui::{
+    file_preview::{FilePreview, FilePreviewContent},
+    file_viewer::FileNotice,
+};
 use mimux_models::{
     file_preview::{DocumentFormat, FilePreviewKind},
     files::AbsoluteFilePath,
 };
 
-use crate::{file_preview_view::MarkdownMode, widget_parts::keycap};
+use crate::{
+    file_preview_view::MarkdownMode,
+    widget_parts::{keycap, set_class},
+};
 
 pub(super) struct ViewerHeader {
     root: gtk4::Box,
     filename: gtk4::Label,
     icon: gtk4::Image,
     path: gtk4::Label,
+    /// What happens to the shown file beyond the preview, such as copying it from its host.
+    notice: gtk4::Label,
     metadata: gtk4::Label,
     modes: gtk4::Box,
     pub(super) escape: EscapeHint,
@@ -85,6 +93,7 @@ impl ViewerHeader {
             .selectable(true)
             .css_classes(["file-viewer-path"])
             .build();
+        let notice = notice_label();
         let metadata = gtk4::Label::builder()
             .css_classes(["file-viewer-metadata"])
             .build();
@@ -94,6 +103,7 @@ impl ViewerHeader {
             .css_classes(["file-viewer-path-bar"])
             .build();
         bar.append(&path);
+        bar.append(&notice);
         bar.append(&metadata);
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -105,6 +115,7 @@ impl ViewerHeader {
             filename,
             icon,
             path,
+            notice,
             metadata,
             modes,
             escape,
@@ -130,6 +141,21 @@ impl ViewerHeader {
         self.path.set_tooltip_text(Some(path.as_str()));
         self.metadata.set_label("");
         self.show_mode(None);
+    }
+
+    pub(super) fn show_notice(&self, notice: Option<&FileNotice>) {
+        let Some(notice) = notice else {
+            self.notice.set_visible(false);
+            return;
+        };
+        let (text, failed) = match notice {
+            FileNotice::Copying(host) => (format!("Copying from {}…", host.as_ref()), false),
+            FileNotice::Failed(message) => (message.clone(), true),
+        };
+        set_class(&self.notice, "failed", failed);
+        self.notice.set_label(&text);
+        self.notice.set_tooltip_text(Some(&text));
+        self.notice.set_visible(true);
     }
 
     pub(super) fn show_metadata(&self, preview: &FilePreview) {
@@ -161,6 +187,8 @@ pub(super) struct TreeHeader {
     root: gtk4::Box,
     name: gtk4::Label,
     path: gtk4::Label,
+    /// Why Open in app did not open the folder.
+    failure: gtk4::Label,
     pub(super) escape: EscapeHint,
     pub(super) open: gtk4::Button,
     pub(super) copy: gtk4::Button,
@@ -180,6 +208,8 @@ impl TreeHeader {
             .selectable(true)
             .css_classes(["file-viewer-path"])
             .build();
+        let failure = notice_label();
+        failure.add_css_class("failed");
         let escape = EscapeHint::new();
         let open = icon_button("adw-external-link-symbolic", "Open in app");
         let copy = icon_button("edit-copy-symbolic", "Copy path");
@@ -191,6 +221,7 @@ impl TreeHeader {
             .build();
         root.append(&name);
         root.append(&path);
+        root.append(&failure);
         root.append(escape.widget());
         root.append(&open);
         root.append(&copy);
@@ -199,6 +230,7 @@ impl TreeHeader {
             root,
             name,
             path,
+            failure,
             escape,
             open,
             copy,
@@ -214,7 +246,24 @@ impl TreeHeader {
         self.name.set_label(&file_name(folder));
         self.path.set_label(folder.as_str());
         self.path.set_tooltip_text(Some(folder.as_str()));
+        self.failure.set_visible(false);
     }
+
+    pub(super) fn show_failure(&self, text: &str) {
+        self.failure.set_label(text);
+        self.failure.set_tooltip_text(Some(text));
+        self.failure.set_visible(true);
+    }
+}
+
+/// A short line beside a path that says what happens to it, hidden until it has something to
+/// say.
+fn notice_label() -> gtk4::Label {
+    gtk4::Label::builder()
+        .visible(false)
+        .ellipsize(pango::EllipsizeMode::End)
+        .css_classes(["file-viewer-notice"])
+        .build()
 }
 
 /// Says where Esc goes: `Esc` on a keycap, then `back to` the session or folder.

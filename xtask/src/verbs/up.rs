@@ -63,9 +63,9 @@ fn plan(root: &Path, release: bool) -> UpPlan {
     }
 
     let backend_binary = if release {
-        "target/release/mimux-server"
+        "target/release/mimux-dev"
     } else {
-        "target/debug/mimux-server"
+        "target/debug/mimux-dev"
     };
     UpPlan {
         build_backend: Step::new("build backend", "cargo", build_args),
@@ -199,7 +199,7 @@ mod tests {
         );
         assert_eq!(
             plan.run_backend.program,
-            Path::new("target/debug/mimux-server")
+            Path::new("target/debug/mimux-dev")
         );
         assert_eq!(plan.run_backend.args, ["--hermetic", "--port", "7683"]);
         assert_eq!(
@@ -231,7 +231,7 @@ mod tests {
         );
         assert_eq!(
             plan.run_backend.program,
-            Path::new("target/release/mimux-server")
+            Path::new("target/release/mimux-dev")
         );
         assert!(
             plan.serve_client

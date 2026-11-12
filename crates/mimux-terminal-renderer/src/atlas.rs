@@ -242,9 +242,11 @@ impl Atlas {
         let bytes_per_pixel = self.format.bytes_per_pixel();
         let mut pixels = vec![0; pixel_index(size, size, 0, bytes_per_pixel)];
         let old_row_bytes = pixel_index(self.size, 1, 0, bytes_per_pixel);
-        for (row, old_row) in self.pixels.chunks_exact(old_row_bytes).enumerate() {
-            let start = row * pixel_index(size, 1, 0, bytes_per_pixel);
-            pixels[start..start + old_row_bytes].copy_from_slice(old_row);
+        if old_row_bytes > 0 {
+            for (row, old_row) in self.pixels.chunks_exact(old_row_bytes).enumerate() {
+                let start = row * pixel_index(size, 1, 0, bytes_per_pixel);
+                pixels[start..start + old_row_bytes].copy_from_slice(old_row);
+            }
         }
         let old_size = self.size;
         self.pixels = pixels;
@@ -455,6 +457,40 @@ mod tests {
                 height: 14
             }
         );
+    }
+
+    #[test]
+    fn growing_an_atlas_too_small_for_a_border_makes_it_usable() {
+        for format in [AtlasFormat::Grayscale, AtlasFormat::Rgba] {
+            for size in 0..3 {
+                let mut atlas = Atlas::new(format, size);
+                let bitmap =
+                    Bitmap::new(3, 3, format, vec![7; 9 * format.bytes_per_pixel()]).unwrap();
+                assert!(matches!(
+                    atlas.insert(&bitmap),
+                    Err(AtlasInsertError::Full { .. })
+                ));
+
+                atlas.grow(5);
+
+                assert_eq!(atlas.size(), 5);
+                assert_eq!(atlas.pixels().len(), 25 * format.bytes_per_pixel());
+                assert_eq!(
+                    atlas.insert(&bitmap).unwrap(),
+                    AtlasRegion {
+                        x: 1,
+                        y: 1,
+                        width: 3,
+                        height: 3
+                    }
+                );
+                let start = 6 * format.bytes_per_pixel();
+                assert_eq!(
+                    &atlas.pixels()[start..start + 3 * format.bytes_per_pixel()],
+                    &bitmap.pixels()[..3 * format.bytes_per_pixel()]
+                );
+            }
+        }
     }
 
     #[test]

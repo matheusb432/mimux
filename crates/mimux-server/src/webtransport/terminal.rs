@@ -1,6 +1,6 @@
 //! Terminal PTY stream opening and handshake.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use futures_util::SinkExt as _;
@@ -222,16 +222,20 @@ async fn handle_remote_terminal_socket(
     host: RemoteHost,
     session_name: SessionName,
     dimensions: TerminalDimensions,
+    visibility: TerminalVisibility,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     let label = format!("{host}:{session_name}");
+    let started = Instant::now();
     // Held through publication, so this observation cannot replace a newer create or delete's.
     let host_operation = state.remote_hosts.lock_host_operation(&host).await;
+    let locked = Instant::now();
     let opened = open_remote_terminal::execute(
         OpenRemoteTerminal {
             host,
             session_name,
             dimensions,
+            visibility,
         },
         &state.remote_hosts.snapshot(),
         &state.remote_hosts.client,
@@ -244,6 +248,13 @@ async fn handle_remote_terminal_socket(
         opened.session
     });
     drop(host_operation);
+    tracing::info!(
+        session = %label,
+        host_lock_wait_ms = locked.duration_since(started).as_millis(),
+        open_ms = locked.elapsed().as_millis(),
+        opened = opened.is_ok(),
+        "remote terminal open finished"
+    );
     let session = match opened {
         Ok(session) => session,
         Err(OpenRemoteTerminalError::SessionNotFound(session)) => {
@@ -343,6 +354,7 @@ pub(super) async fn handle_terminal_socket(
                     host.clone(),
                     session.name().clone(),
                     dimensions,
+                    visibility,
                     cancellation,
                 )
                 .await

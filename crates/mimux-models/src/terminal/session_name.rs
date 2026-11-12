@@ -54,6 +54,15 @@ impl SessionName {
     pub(crate) fn from_scratch_suffix(base: &Self, index: u32) -> Self {
         Self(format!("{base}-{index}"))
     }
+
+    /// `name`, or `name-<project>` for a project's. Callers pass a fixed `name` of session-name
+    /// characters; a project's canonical session name holds only such characters.
+    pub(crate) fn from_fixed_name(
+        name: &'static str,
+        project: Option<&crate::ProjectMuxSessionName>,
+    ) -> Self {
+        Self(project.map_or_else(|| name.to_owned(), |project| format!("{name}-{project}")))
+    }
 }
 
 impl AsRef<str> for SessionName {

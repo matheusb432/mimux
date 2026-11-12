@@ -1,49 +1,51 @@
-use std::f32::consts::PI;
+//! Clawd in the user's hands: held, he kicks and flaps, happy under a heart; dropped, he falls
+//! wide-eyed with his arms flung up; put down, he lands with a squash.
 
 use crate::{
     director::{Direction, HEART},
-    particles::{Anchor, Glyph, HEAD_MARK_LIFE_S, Particle},
-    pose::{Arm, Eyes},
-    rig::Intent,
+    marks::{Glyph, Mark},
+    pose::{Arm, Body, Eyes, GazeX, GazeY, Legs, Pose},
 };
 
-const LANDING_DURATION_S: f32 = 0.6;
+/// How high in his window he hangs while held or falling.
+const CARRIED_LIFT: u8 = 3;
+const LANDING_TICKS: u32 = 6;
 
 enum Phase {
     Held,
     Falling,
-    Landing { elapsed_s: f32 },
+    Landing { into: u32 },
 }
 
 pub(super) struct Carry {
-    x: f32,
-    elapsed_s: f32,
-    movement: (f32, f32),
+    x: i32,
+    ticks: u32,
+    /// How far the pointer moved him across since the last tick, in art pixels.
+    movement_x: f32,
     phase: Phase,
 }
 
 impl Carry {
-    pub(super) fn place_x(&mut self, x: f32) {
-        self.x = x;
-    }
-
-    pub(super) fn new(x: f32) -> Self {
+    pub(super) fn new(x: i32) -> Self {
         Self {
             x,
-            elapsed_s: 0.0,
-            movement: (0.0, 0.0),
+            ticks: 0,
+            movement_x: 0.0,
             phase: Phase::Held,
         }
     }
 
-    pub(super) fn move_by(&mut self, movement: (f32, f32)) {
-        self.movement.0 += movement.0;
-        self.movement.1 += movement.1;
+    pub(super) fn place_x(&mut self, x: i32) {
+        self.x = x;
+    }
+
+    pub(super) fn move_by(&mut self, movement_x: f32) {
+        self.movement_x += movement_x;
     }
 
     pub(super) fn release(&mut self) {
         if matches!(self.phase, Phase::Held | Phase::Falling) {
-            self.phase = Phase::Landing { elapsed_s: 0.0 };
+            self.phase = Phase::Landing { into: 0 };
         }
     }
 
@@ -51,91 +53,89 @@ impl Carry {
         self.phase = Phase::Falling;
     }
 
-    pub(super) fn advance(&mut self, delta_s: f32) -> Option<Direction> {
-        self.elapsed_s += delta_s;
-        let mut intent = Intent::standing(self.x);
-        intent.walk_speed = 0.0;
-        intent.stride = 0.0;
-        intent.eyes = Eyes::Happy;
-        let mut head_mark = None;
+    /// His pose for the next tick, or `None` once he has landed.
+    pub(super) fn advance(&mut self) -> Option<Direction> {
+        let tick = self.ticks;
+        self.ticks += 1;
+        let carried = Pose {
+            lift: CARRIED_LIFT,
+            blush: true,
+            ..Pose::standing(self.x)
+        };
         match &mut self.phase {
             Phase::Held => {
-                let wiggle = (self.elapsed_s * 12.0).sin();
-                intent.lift = 2.6 + (self.elapsed_s * 5.0).sin() * 0.2;
-                intent.squash = -0.12 + (self.movement.1 * 0.012).clamp(-0.06, 0.06);
-                intent.lean = (self.movement.0 * 0.12).clamp(-1.8, 1.8) + wiggle * 0.25;
-                intent.gaze = ((self.movement.0 * 0.05).clamp(-0.6, 0.6), 0.4);
-                intent.blush = 0.85;
-                intent.arms = [
-                    Arm {
-                        raise: 0.65 + wiggle * 0.18,
-                        reach: 0.4,
-                        inward: 0.0,
-                    },
-                    Arm {
-                        raise: 0.65 - wiggle * 0.18,
-                        reach: 0.4,
-                        inward: 0.0,
-                    },
-                ];
-                intent.leg_taps = [
-                    0.45 + wiggle * 0.45,
-                    0.45 - wiggle * 0.45,
-                    0.45 + wiggle * 0.45,
-                    0.45 - wiggle * 0.45,
-                ];
-                if self.elapsed_s < 0.2 {
-                    intent.eyes = Eyes::Wide;
-                }
-                let mut heart = Particle::new(
-                    Glyph::Heart,
-                    HEART,
-                    Anchor::Head,
-                    (0.0, 2.2 + (self.elapsed_s * 5.0).sin() * 0.25),
-                    HEAD_MARK_LIFE_S,
-                );
-                heart.age_s = self.elapsed_s;
-                head_mark = Some(heart);
-                self.movement = (0.0, 0.0);
+                let toward = if self.movement_x > 0.5 {
+                    GazeX::Right
+                } else if self.movement_x < -0.5 {
+                    GazeX::Left
+                } else {
+                    GazeX::Middle
+                };
+                self.movement_x = 0.0;
+                Some(held(carried, tick, toward))
             }
-            Phase::Falling => {
-                let flutter = (self.elapsed_s * 18.0).sin();
-                intent.eyes = Eyes::Wide;
-                intent.squash = -0.16;
-                intent.gaze = (0.0, -0.7);
-                intent.blush = 0.4;
-                intent.arms = [
-                    Arm {
-                        raise: 1.1 + flutter * 0.12,
-                        reach: 0.5,
-                        inward: 0.0,
-                    },
-                    Arm {
-                        raise: 1.1 - flutter * 0.12,
-                        reach: 0.5,
-                        inward: 0.0,
-                    },
-                ];
-                intent.leg_taps = [
-                    0.3 + flutter * 0.3,
-                    0.3 - flutter * 0.3,
-                    0.3 + flutter * 0.3,
-                    0.3 - flutter * 0.3,
-                ];
-            }
-            Phase::Landing { elapsed_s } => {
-                *elapsed_s += delta_s;
-                if *elapsed_s >= LANDING_DURATION_S {
-                    return None;
-                }
-                intent.blush = 0.85 * (1.0 - *elapsed_s / LANDING_DURATION_S);
-                intent.squash = 0.18 * (PI * (*elapsed_s / 0.35).min(1.0)).sin();
+            Phase::Falling => Some(Direction::bare(falling(carried, tick))),
+            Phase::Landing { into } => {
+                let landing = *into;
+                *into += 1;
+                (landing < LANDING_TICKS).then(|| Direction::bare(landed(carried, landing)))
             }
         }
-        Some(Direction {
-            intent,
-            prop: None,
-            head_mark,
-        })
     }
+}
+
+/// Held, he flaps his arms and kicks in turn, happy and blushing under a bobbing heart, looking
+/// the way he is carried; the first ticks he is startled.
+fn held(mut pose: Pose, tick: u32, toward: GazeX) -> Direction {
+    let flap = (tick / 2).is_multiple_of(2);
+    if tick < 2 {
+        pose.body = Body::Stretch;
+        pose.arms = [Arm::Up; 2];
+        pose.legs = Legs::Kick;
+        pose.eyes = Eyes::Wide;
+    } else {
+        pose.arms = if flap {
+            [Arm::Up, Arm::Raise]
+        } else {
+            [Arm::Raise, Arm::Up]
+        };
+        pose.legs = if flap { Legs::StepA } else { Legs::StepB };
+        pose.eyes = Eyes::Happy;
+    }
+    pose.gaze = (toward, GazeY::Up);
+    let bob = i32::from(!(tick / 5).is_multiple_of(2));
+    Direction {
+        pose,
+        prop: None,
+        head_mark: Some(Mark::over_head(Glyph::Heart, HEART, 2 + bob)),
+    }
+}
+
+fn falling(mut pose: Pose, tick: u32) -> Pose {
+    let flutter = tick.is_multiple_of(2);
+    pose.body = Body::Stretch;
+    pose.eyes = Eyes::Wide;
+    pose.gaze = (GazeX::Middle, GazeY::Down);
+    pose.arms = [if flutter { Arm::Upright } else { Arm::Up }; 2];
+    pose.legs = if flutter { Legs::StepA } else { Legs::StepB };
+    pose
+}
+
+/// Put down, he lands wide, squashes, springs up, and settles, his blush fading.
+fn landed(mut pose: Pose, landing: u32) -> Pose {
+    pose.lift = 0;
+    pose.blush = landing < 4;
+    match landing {
+        0 => {
+            pose.body = Body::Wide;
+            pose.arms = [Arm::Low; 2];
+        }
+        1 => {
+            pose.body = Body::Squash;
+            pose.arms = [Arm::Low; 2];
+        }
+        2 => pose.body = Body::Stretch,
+        _ => {}
+    }
+    pose
 }

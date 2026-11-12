@@ -155,6 +155,14 @@ mod tests {
             self.typed.lock().unwrap().push(input);
             std::future::ready(Ok(()))
         }
+
+        fn send_resume_command(
+            &self,
+            _session: &mimux_models::SessionName,
+            _command: &mimux_models::agents::AgentResumeCommand,
+        ) -> impl Future<Output = anyhow::Result<()>> + Send {
+            std::future::ready(Ok(()))
+        }
     }
 
     impl RemoteAgentClient for Fakes {

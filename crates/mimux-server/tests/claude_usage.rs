@@ -18,7 +18,7 @@ use mimux_wire::{
     pb::{self, usage_service_client::UsageServiceClient},
 };
 
-mod support;
+use crate::support;
 
 const FIXTURE_RUNNER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

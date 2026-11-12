@@ -95,10 +95,17 @@ impl Crowd {
             .count()
     }
 
-    /// Only sessions already done are acknowledged: one whose agents still work was never shown.
-    pub fn acknowledge_done(&mut self) {
-        for seen in self.sessions_seen.values_mut() {
-            if seen.is_done() {
+    pub fn acknowledge_session(
+        &mut self,
+        session: &mimux_models::HostSession,
+        reports: &BTreeMap<SessionId, Report>,
+    ) {
+        for (id, seen) in &mut self.sessions_seen {
+            if seen.is_done()
+                && reports
+                    .get(id)
+                    .is_some_and(|report| &report.session == session)
+            {
                 seen.is_finished = false;
             }
         }
@@ -185,7 +192,6 @@ mod tests {
             activity,
             prompt_serial,
             ended_turn,
-            question: None,
             ..Report::idle()
         }
     }
@@ -613,7 +619,7 @@ mod tests {
         )]);
         crowd.hear(&first_ending, *START);
 
-        crowd.acknowledge_done();
+        crowd.acknowledge_session(&Report::idle().session, &first_ending);
         crowd.hear(&first_ending, *START);
         assert_eq!(done_stems(&crowd), Vec::<String>::new());
 
@@ -640,7 +646,10 @@ mod tests {
         );
 
         crowd.hear(&sessions([("a", finished_with_agents(2))]), *START);
-        crowd.acknowledge_done();
+        crowd.acknowledge_session(
+            &Report::idle().session,
+            &sessions([("a", finished_with_agents(2))]),
+        );
         assert_eq!(done_stems(&crowd), Vec::<String>::new());
 
         crowd.hear(&sessions([("a", finished_with_agents(0))]), *START);

@@ -48,6 +48,8 @@ struct HookInput {
     tool_use_id: Option<String>,
     /// Present only for a subagent's hooks.
     agent_id: Option<String>,
+    /// The subagent's kind, such as `worker`, with `agent_id`.
+    agent_type: Option<String>,
 }
 
 /// Reads a hook's input.
@@ -72,7 +74,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             .and_then(|id| AgentToolUseId::try_new(id).ok())
     };
     let by_subagent = input.agent_id.is_some();
-    let calling = || calling_subagent(input.agent_id.as_deref()).ok();
+    let calling = || calling_subagent(input.agent_id.as_deref(), input.agent_type.as_deref()).ok();
     let subagent = || {
         input
             .agent_id
@@ -95,7 +97,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             interrupted: false,
             subagent: calling()?,
         },
-        "SubagentStart" => AgentEvent::SubagentStarted(subagent()?),
+        "SubagentStart" => AgentEvent::SubagentStarted(calling()??),
         "SubagentStop" => AgentEvent::SubagentStopped(subagent()?),
         "Stop" if !by_subagent => AgentEvent::TurnStopped {
             background_subagents: None,
@@ -222,7 +224,10 @@ pub fn session_index_title(tail: &[u8], conversation: &AgentConversationId) -> O
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::agents::{AgentContextUse, AgentSessionEndReason, AgentSessionStartSource};
+    use mimux_models::agents::{
+        AgentContextUse, AgentSessionEndReason, AgentSessionStartSource, AgentSubagent,
+        AgentSubagentType,
+    };
 
     use super::*;
 
@@ -339,14 +344,16 @@ mod tests {
 
     #[test]
     fn subagents_count_without_starting_or_ending_their_parents_turn() {
+        let worker = |agent_type: Option<&str>| AgentSubagent {
+            id: AgentSubagentId::try_new("agent-7".to_owned()).unwrap(),
+            agent_type: agent_type.and_then(AgentSubagentType::from_text),
+        };
         assert_eq!(
             decode(&hook(
                 "SubagentStart",
                 r#","agent_id":"agent-7","agent_type":"worker""#
             )),
-            AgentSubagentId::try_new("agent-7".to_owned())
-                .ok()
-                .map(AgentEvent::SubagentStarted)
+            Some(AgentEvent::SubagentStarted(worker(Some("worker"))))
         );
         assert_eq!(
             decode(&hook(
@@ -358,12 +365,12 @@ mod tests {
         assert_eq!(
             decode(&hook(
                 "PreToolUse",
-                r#","agent_id":"agent-7","tool_name":"Bash","tool_input":{"command":"ls"}"#
+                r#","agent_id":"agent-7","agent_type":"worker","tool_name":"Bash","tool_input":{"command":"ls"}"#
             )),
             Some(AgentEvent::ToolStarted {
                 step: step("Bash", Some("ls")),
                 tool_use: None,
-                subagent: AgentSubagentId::try_new("agent-7".to_owned()).ok(),
+                subagent: Some(worker(Some("worker"))),
             })
         );
         assert_eq!(
@@ -374,7 +381,7 @@ mod tests {
             Some(AgentEvent::ToolFinished {
                 tool_use: AgentToolUseId::try_new("call_3".to_owned()).ok(),
                 interrupted: false,
-                subagent: AgentSubagentId::try_new("agent-7".to_owned()).ok(),
+                subagent: Some(worker(None)),
             })
         );
         assert_eq!(

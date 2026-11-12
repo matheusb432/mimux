@@ -18,7 +18,7 @@ pub enum ConnState {
     Reconnecting {
         attempt: ReconnectAttempt,
     },
-    /// Detached while out of view; showing the session opens a fresh stream.
+    /// Detached, or not yet attached, while out of view; showing the session opens a fresh stream.
     Paused,
     Failed,
 }
@@ -118,8 +118,12 @@ impl ConnCore {
     pub fn handle_input(&mut self, input: ConnInput) {
         match input {
             ConnInput::Connect(now) => {
-                self.transition(ConnState::Connecting);
-                self.request_socket_open(now);
+                if self.demand == StreamDemand::Shown {
+                    self.transition(ConnState::Connecting);
+                    self.request_socket_open(now);
+                } else {
+                    self.pause();
+                }
             }
             ConnInput::VisibilityResumed(now) => self.resume_visibility(now),
             ConnInput::Retry(now) => {
@@ -201,7 +205,7 @@ impl ConnCore {
         self.reopen_after_resume(now);
     }
 
-    /// Only a shown session reconnects; one out of view waits until it is shown again.
+    /// Only a shown session connects or reconnects; one out of view waits until it is shown.
     fn change_demand(&mut self, demand: StreamDemand, now: Millis) {
         self.demand = demand;
         match demand {

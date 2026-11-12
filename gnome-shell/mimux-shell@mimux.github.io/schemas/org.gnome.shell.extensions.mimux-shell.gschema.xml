@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.mimux-shell" path="/org/gnome/shell/extensions/mimux-shell/">
+    <key name="toggle-shortcut" type="as">
+      <default><![CDATA[['<Control>space']]]></default>
+      <summary>Toggle the quake</summary>
+      <description>Shows the quake, focuses it when it shows without focus, and hides it when it has focus; pressed again while its modifiers stay held, it reaches the quake, which opens its session list.</description>
+    </key>
+    <key name="waiting-agent-shortcut" type="as">
+      <default><![CDATA[['<Control><Shift>space']]]></default>
+      <summary>Show the quake on the agent that waited longest</summary>
+      <description>Shows the quake and asks it for the agent that has waited longest for an answer.</description>
+    </key>
+    <key name="port" type="u">
+      <default>0</default>
+      <summary>Server port of the quake the shortcuts summon</summary>
+      <description>0 picks the only installed quake launcher entry, or the lowest port's.</description>
+    </key>
+  </schema>
+</schemalist>

@@ -5,8 +5,10 @@
 
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita::prelude::*;
-use mimux_gui::tab_terminal::{ClipboardRequest, UserInput, UserInputSender};
+use mimux_gui::tab_terminal::{ClipboardRequest, PasteRisk, UserInput, UserInputSender};
 use mimux_terminal_engine::ClipboardDestination;
+
+use crate::overlay_layer;
 
 const PASTE_RESPONSE: &str = "paste";
 const CANCEL_RESPONSE: &str = "cancel";
@@ -34,7 +36,7 @@ pub(crate) fn handle(
         ClipboardRequest::Paste(source) => {
             paste(widget, source, input);
         }
-        ClipboardRequest::ConfirmPaste(text) => confirm_paste(widget, text, input),
+        ClipboardRequest::ConfirmPaste { text, risk } => confirm_paste(widget, text, risk, input),
     }
 }
 
@@ -79,12 +81,25 @@ fn clipboard(widget: &impl IsA<gtk4::Widget>, destination: ClipboardDestination)
     }
 }
 
-/// Shows `text` and pastes it confirmed once the user chooses Paste.
-fn confirm_paste(widget: &impl IsA<gtk4::Widget>, text: String, input: UserInputSender) {
-    let dialog = libadwaita::AlertDialog::new(
-        Some("Paste text that may run commands?"),
-        Some("The text contains a line break, so the program may run it as soon as it arrives."),
-    );
+/// Shows `text` with the risk it holds and pastes it confirmed once the user chooses Paste.
+fn confirm_paste(
+    widget: &impl IsA<gtk4::Widget>,
+    text: String,
+    risk: PasteRisk,
+    input: UserInputSender,
+) {
+    let (heading, reason) = match risk {
+        PasteRisk::LineBreak => (
+            "Paste text that may run commands?",
+            "The text contains a line break, so the program may run it as soon as it arrives.",
+        ),
+        PasteRisk::BracketedPasteEnd => (
+            "Paste text with a bracketed paste terminator?",
+            "The text contains the sequence that ends a bracketed paste. Its escape is pasted as \
+             a space, so the program does not receive the sequence.",
+        ),
+    };
+    let dialog = libadwaita::AlertDialog::new(Some(heading), Some(reason));
     dialog.add_responses(&[(CANCEL_RESPONSE, "Cancel"), (PASTE_RESPONSE, "Paste")]);
     dialog.set_response_appearance(PASTE_RESPONSE, libadwaita::ResponseAppearance::Destructive);
     dialog.set_default_response(Some(CANCEL_RESPONSE));
@@ -96,6 +111,8 @@ fn confirm_paste(widget: &impl IsA<gtk4::Widget>, text: String, input: UserInput
         .wrap_mode(gtk4::WrapMode::WordChar)
         .build();
     preview.buffer().set_text(&text);
+    // The dialog lies outside the window's overlay layer, which handles text everywhere else.
+    overlay_layer::refuse_own_popups(&preview);
     let scrolled = gtk4::ScrolledWindow::builder()
         .child(&preview)
         .propagate_natural_height(true)

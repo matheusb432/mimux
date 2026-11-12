@@ -1,0 +1,360 @@
+// Mimux's GNOME Shell extension: docks, shows, and hides the quake terminal. The quake's policy
+// lives in mimux-gui, which serves it as `io.github.mimux.Quake1`; the extension executes it and
+// serves `io.github.mimux.Shell1` for the quake, the CLI, and scripts.
+
+import Gio from "gi://Gio";
+import GLib from "gi://GLib";
+import Meta from "gi://Meta";
+import Shell from "gi://Shell";
+
+import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
+import * as Main from "resource:///org/gnome/shell/ui/main.js";
+
+import { delay, MonitorConnectors } from "./monitors.js";
+import {
+  defaultQuakeId,
+  QUAKE_ID_NAMESPACE,
+  quakePort,
+} from "./policy/quake-id.js";
+import { QuakeState } from "./policy/toggle.js";
+import { QuakeController } from "./quake.js";
+
+/** The contract version `Shell1` and `Quake1` share. */
+const CONTRACT_VERSION = 1;
+const SHELL_PATH = "/io/github/mimux/Shell";
+const SHELL_INTERFACE_XML = `<node>
+  <interface name="io.github.mimux.Shell1">
+    <property name="Version" type="u" access="read"/>
+    <property name="Build" type="s" access="read"/>
+    <property name="State" type="s" access="read"/>
+    <method name="Toggle"><arg type="a{sv}" direction="in" name="options"/></method>
+    <method name="Show"><arg type="a{sv}" direction="in" name="options"/></method>
+    <method name="Hide"><arg type="a{sv}" direction="in" name="options"/></method>
+    <signal name="StateChanged">
+      <arg type="s" name="application_id"/>
+      <arg type="s" name="state"/>
+    </signal>
+  </interface>
+</node>`;
+/** How long after login the quake starts hidden, so it does not compete with the login. */
+const PRELAUNCH_DELAY_MS = 3000;
+/** How long a window's application id may take to arrive, as on Wayland after its creation. */
+const IDENTITY_WAIT_MS = 2000;
+
+function applicationIdOf(window) {
+  return (
+    window.get_gtk_application_id() ??
+    window.get_wm_class_instance() ??
+    window.get_wm_class()
+  );
+}
+
+function stringOption(options, key) {
+  const value = options?.[key];
+  return value instanceof GLib.Variant ? value.unpack() : (value ?? null);
+}
+
+export default class MimuxShell extends Extension {
+  enable() {
+    this._settings = this.getSettings();
+    this._monitors = new MonitorConnectors();
+    this._quakes = new Map();
+    this._identities = new Map();
+    this._prelaunchTimer = 0;
+    this._startupSignal = 0;
+
+    this._displaySignals = [
+      global.display.connect("window-created", (_display, window) =>
+        this._trackWindow(window, { fresh: true }),
+      ),
+      global.display.connect("notify::focus-window", () => {
+        for (const quake of this._quakes.values()) {
+          quake.focusChanged();
+        }
+      }),
+      global.display.connect("grab-op-begin", (_display, window) => {
+        for (const quake of this._quakes.values()) {
+          quake.grabBegan(window);
+        }
+      }),
+      global.display.connect("grab-op-end", (_display, window) => {
+        for (const quake of this._quakes.values()) {
+          quake.grabEnded(window);
+        }
+      }),
+    ];
+    this._nameSubscription = Gio.DBus.session.signal_subscribe(
+      "org.freedesktop.DBus",
+      "org.freedesktop.DBus",
+      "NameOwnerChanged",
+      "/org/freedesktop/DBus",
+      QUAKE_ID_NAMESPACE,
+      Gio.DBusSignalFlags.MATCH_ARG0_NAMESPACE,
+      (_connection, _sender, _path, _interface, _signal, parameters) => {
+        const [name, , owner] = parameters.deepUnpack();
+        this._nameChanged(name, owner !== "");
+      },
+    );
+    this._readRunningQuakes();
+    for (const window of global.display.list_all_windows()) {
+      this._trackWindow(window, { fresh: false });
+    }
+
+    const modes = Shell.ActionMode.NORMAL | Shell.ActionMode.OVERVIEW;
+    Main.wm.addKeybinding(
+      "toggle-shortcut",
+      this._settings,
+      Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+      modes,
+      () => this._defaultQuake()?.toggle(),
+    );
+    Main.wm.addKeybinding(
+      "waiting-agent-shortcut",
+      this._settings,
+      Meta.KeyBindingFlags.IGNORE_AUTOREPEAT,
+      modes,
+      () => this._defaultQuake()?.show("waiting-agent"),
+    );
+
+    this._service = Gio.DBusExportedObject.wrapJSObject(
+      SHELL_INTERFACE_XML,
+      this._serviceImplementation(),
+    );
+    this._service.export(Gio.DBus.session, SHELL_PATH);
+
+    if (Main.layoutManager._startingUp) {
+      this._startupSignal = Main.layoutManager.connect(
+        "startup-complete",
+        () => {
+          Main.layoutManager.disconnect(this._startupSignal);
+          this._startupSignal = 0;
+          this._schedulePrelaunch();
+        },
+      );
+    } else {
+      this._schedulePrelaunch();
+    }
+  }
+
+  disable() {
+    Main.wm.removeKeybinding("toggle-shortcut");
+    Main.wm.removeKeybinding("waiting-agent-shortcut");
+    this._service.unexport();
+    this._service = null;
+    if (this._startupSignal) {
+      Main.layoutManager.disconnect(this._startupSignal);
+    }
+    if (this._prelaunchTimer) {
+      GLib.Source.remove(this._prelaunchTimer);
+    }
+    for (const signal of this._displaySignals) {
+      global.display.disconnect(signal);
+    }
+    Gio.DBus.session.signal_unsubscribe(this._nameSubscription);
+    for (const window of this._identities.keys()) {
+      this._forgetIdentity(window);
+    }
+    for (const quake of this._quakes.values()) {
+      quake.destroy();
+    }
+    this._quakes.clear();
+    this._monitors.destroy();
+    this._monitors = null;
+    this._settings = null;
+  }
+
+  // Quakes, by application id.
+
+  _quake(applicationId) {
+    let quake = this._quakes.get(applicationId);
+    if (!quake) {
+      quake = new QuakeController({
+        applicationId,
+        monitors: this._monitors,
+        isDefault: (id) => id === this._defaultQuakeId(),
+        onStateChanged: (changed) => this._stateChanged(changed),
+      });
+      this._quakes.set(applicationId, quake);
+    }
+    return quake;
+  }
+
+  _defaultQuakeId() {
+    const installedIds = Gio.AppInfo.get_all().map(
+      (info) => info.get_id() ?? "",
+    );
+    return defaultQuakeId({
+      configuredPort: this._settings.get_uint("port"),
+      installedIds,
+    });
+  }
+
+  /** The quake the shortcuts summon, or null while no quake entry is installed. */
+  _defaultQuake() {
+    const id = this._defaultQuakeId();
+    if (id === null) {
+      console.warn(
+        "mimux-shell: no quake to summon; start the Mimux session window once to register it",
+      );
+      return null;
+    }
+    return this._quake(id);
+  }
+
+  _readRunningQuakes() {
+    Gio.DBus.session.call(
+      "org.freedesktop.DBus",
+      "/org/freedesktop/DBus",
+      "org.freedesktop.DBus",
+      "ListNames",
+      null,
+      null,
+      Gio.DBusCallFlags.NONE,
+      -1,
+      null,
+      (connection, result) => {
+        if (this._settings === null) {
+          return;
+        }
+        const [names] = connection.call_finish(result).deepUnpack();
+        for (const name of names) {
+          if (quakePort(name) !== null) {
+            this._nameChanged(name, true);
+          }
+        }
+      },
+    );
+  }
+
+  _nameChanged(name, owned) {
+    if (quakePort(name) === null) {
+      return;
+    }
+    const quake = this._quake(name);
+    if (owned) {
+      quake.nameAppeared();
+    } else {
+      quake.nameVanished();
+    }
+  }
+
+  // Windows: each window of a quake's application goes to that quake.
+
+  _trackWindow(window, { fresh }) {
+    const id = applicationIdOf(window);
+    if (quakePort(id) !== null) {
+      this._quake(id).considerWindow(window, { fresh });
+      return;
+    }
+    if (id !== null || this._identities.has(window)) {
+      return;
+    }
+    // Wayland clients name their application just after Mutter creates their window.
+    const identified = () => {
+      const named = applicationIdOf(window);
+      if (named === null) {
+        return;
+      }
+      this._forgetIdentity(window);
+      if (quakePort(named) !== null) {
+        this._quake(named).considerWindow(window, { fresh });
+      }
+    };
+    this._identities.set(window, {
+      signals: [
+        window.connect("notify::gtk-application-id", identified),
+        window.connect("notify::gtk-window-object-path", identified),
+        window.connect("notify::wm-class", identified),
+        window.connect("unmanaged", () => this._forgetIdentity(window)),
+      ],
+      timer: delay(IDENTITY_WAIT_MS, () => {
+        this._identities.get(window).timer = 0;
+        this._forgetIdentity(window);
+      }),
+    });
+  }
+
+  _forgetIdentity(window) {
+    const identity = this._identities.get(window);
+    if (!identity) {
+      return;
+    }
+    this._identities.delete(window);
+    for (const signal of identity.signals) {
+      window.disconnect(signal);
+    }
+    if (identity.timer) {
+      GLib.Source.remove(identity.timer);
+    }
+  }
+
+  // Startup.
+
+  _schedulePrelaunch() {
+    this._prelaunchTimer = delay(PRELAUNCH_DELAY_MS, () => {
+      this._prelaunchTimer = 0;
+      const id = this._defaultQuakeId();
+      if (id !== null && this._quake(id).state === QuakeState.ABSENT) {
+        this._quake(id).launch("hidden");
+      }
+    });
+  }
+
+  // io.github.mimux.Shell1
+
+  _stateChanged(quake) {
+    if (this._service === null || this._service === undefined) {
+      return;
+    }
+    this._service.emit_signal(
+      "StateChanged",
+      new GLib.Variant("(ss)", [quake.applicationId, quake.state]),
+    );
+    if (quake.applicationId === this._defaultQuakeId()) {
+      this._service.emit_property_changed(
+        "State",
+        new GLib.Variant("s", quake.state),
+      );
+    }
+  }
+
+  _quakeFor(options) {
+    const id = stringOption(options, "application-id");
+    if (id === null) {
+      return this._defaultQuake();
+    }
+    if (quakePort(id) === null) {
+      throw new Error(`${id} names no quake`);
+    }
+    return this._quake(id);
+  }
+
+  _serviceImplementation() {
+    const extension = this;
+    return {
+      get Version() {
+        return CONTRACT_VERSION;
+      },
+      get Build() {
+        return extension.metadata["mimux-build"] ?? "source";
+      },
+      get State() {
+        const id = extension._defaultQuakeId();
+        return id === null
+          ? QuakeState.ABSENT
+          : (extension._quakes.get(id)?.state ?? QuakeState.ABSENT);
+      },
+      Toggle(options) {
+        extension._quakeFor(options)?.toggle();
+      },
+      Show(options) {
+        extension
+          ._quakeFor(options)
+          ?.show(stringOption(options, "reason") ?? "request");
+      },
+      Hide(options) {
+        extension._quakeFor(options)?.hide();
+      },
+    };
+  }
+}

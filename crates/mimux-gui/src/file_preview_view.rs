@@ -13,15 +13,21 @@ use std::{
 };
 
 use gtk4::{gdk, gio, glib, pango, prelude::*};
-use mimux_gui::file_preview::{
-    FilePreview, FilePreviewContent, HighlightedText, ReadFilePreviewError,
-    markdown::{
-        MarkdownBlock, MarkdownDocument, MarkdownHeadingLevel, MarkdownInline, MarkdownStyle,
+use mimux_gui::{
+    file_preview::{
+        FilePreview, FilePreviewContent, HighlightedText,
+        markdown::{
+            MarkdownBlock, MarkdownDocument, MarkdownHeadingLevel, MarkdownInline, MarkdownStyle,
+        },
     },
+    session_files::ReadFilePreviewError,
 };
-use mimux_models::file_preview::{markdown::MarkdownLink, syntax_tokens::SyntaxTokenClass};
+use mimux_models::{
+    file_preview::{markdown::MarkdownLink, syntax_tokens::SyntaxTokenClass},
+    files::AbsoluteFilePath,
+};
 
-use crate::file_actions;
+use crate::{file_actions, sentence::capitalized};
 
 const PAGE_SOURCE: &str = "source";
 const PAGE_RENDERED: &str = "rendered";
@@ -37,19 +43,6 @@ const INDENT_DEPTH_MAX: u8 = 8;
 const SUPERSCRIPT_RISE_PANGO: i32 = 4 * pango::SCALE;
 const WEIGHT_BOLD: i32 = 700;
 
-/// Colors chosen for the window's dark style, after the browser's default syntax theme.
-const SYNTAX_COLORS: [(SyntaxTokenClass, &str); 10] = [
-    (SyntaxTokenClass::Keyword, "#ffad66"),
-    (SyntaxTokenClass::String, "#d5ff80"),
-    (SyntaxTokenClass::Comment, "#8a96a8"),
-    (SyntaxTokenClass::Type, "#73d0ff"),
-    (SyntaxTokenClass::Function, "#ffd173"),
-    (SyntaxTokenClass::Number, "#dfbfff"),
-    (SyntaxTokenClass::Constant, "#dfbfff"),
-    (SyntaxTokenClass::Operator, "#f29e74"),
-    (SyntaxTokenClass::Tag, "#5ccfe6"),
-    (SyntaxTokenClass::Variable, "#f28779"),
-];
 const LINK_COLOR: &str = "#7ab4f5";
 const DIM_COLOR: &str = "rgba(255, 255, 255, 0.55)";
 const QUOTE_COLOR: &str = "rgba(255, 255, 255, 0.72)";
@@ -80,7 +73,7 @@ pub(crate) struct FilePreviewView {
     /// Advances with every shown preview, so a late image decode cannot replace a newer one.
     generation: Cell<u64>,
     on_link: FileLinkHandler,
-    /// The no-preview state's Open in app, offered only for files on this machine.
+    /// The no-preview state's Open in app, which the view's owner acts on.
     open_in_app: RefCell<Option<gtk4::Button>>,
 }
 
@@ -147,11 +140,18 @@ impl FilePreviewView {
         &self.pages
     }
 
-    /// Whether the files shown from now on are on this machine, where Open in app reaches them.
-    pub(crate) fn set_local(&self, local: bool) {
-        if let Some(open) = self.open_in_app.borrow().as_ref() {
-            open.set_visible(local);
-        }
+    /// The no-preview state's Open in app, which does nothing until its owner connects it.
+    pub(crate) fn open_in_app_button(&self) -> Option<gtk4::Button> {
+        self.open_in_app.borrow().clone()
+    }
+
+    /// The shown preview's file size, when it shows `path`.
+    pub(crate) fn shown_size_bytes(&self, path: &AbsoluteFilePath) -> Option<u64> {
+        self.shown
+            .borrow()
+            .as_ref()
+            .filter(|preview| preview.path() == path)
+            .and_then(|preview| u64::try_from(preview.byte_length()).ok())
     }
 
     pub(crate) fn show_loading(&self) {
@@ -243,14 +243,27 @@ impl FilePreviewView {
         generation
     }
 
+    /// Inserts the text whole, then colors it walking one iterator forward, which takes about a
+    /// third of the time inserting it piece by piece took for 512 KiB of highlighted source.
     fn fill_source(&self, text: &HighlightedText) {
+        let shown = text.shown();
         let buffer = gtk4::TextBuffer::new(Some(&self.tags.table));
-        let mut end = buffer.end_iter();
-        for (piece, class) in text.segments() {
-            match class {
-                Some(class) => buffer.insert_with_tags(&mut end, piece, &[self.tags.syntax(class)]),
-                None => buffer.insert(&mut end, piece),
-            }
+        buffer.set_text(&shown.text);
+        let mut at = buffer.start_iter();
+        let mut at_chars = 0;
+        for (chars, class) in shown.classes {
+            let (Ok(gap), Ok(length)) = (
+                i32::try_from(chars.start - at_chars),
+                i32::try_from(chars.len()),
+            ) else {
+                break;
+            };
+            at.forward_chars(gap);
+            let mut end = at;
+            end.forward_chars(length);
+            buffer.apply_tag(&self.tags.syntax(class), &at, &end);
+            at = end;
+            at_chars = chars.end;
         }
         buffer.apply_tag(&self.tags.source, &buffer.start_iter(), &buffer.end_iter());
         self.truncated.set_visible(text.is_truncated());
@@ -295,15 +308,6 @@ impl FilePreviewView {
             .label("Copy path")
             .css_classes(["pill"])
             .build();
-        let view = Rc::downgrade(self);
-        open.connect_clicked(move |button| {
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            if let Some(preview) = view.shown.borrow().as_ref() {
-                file_actions::open_in_app(button, preview.path().as_path());
-            }
-        });
         let view = Rc::downgrade(self);
         copy.connect_clicked(move |button| {
             let Some(view) = view.upgrade() else {
@@ -440,7 +444,11 @@ fn show_from_start(view: &gtk4::TextView, buffer: &gtk4::TextBuffer) {
     view.set_buffer(Some(buffer));
 }
 
-fn fill_rendered(buffer: &gtk4::TextBuffer, document: &MarkdownDocument, tags: &PreviewTags) {
+pub(crate) fn fill_rendered(
+    buffer: &gtk4::TextBuffer,
+    document: &MarkdownDocument,
+    tags: &PreviewTags,
+) {
     let mut end = buffer.end_iter();
     let mut applied = Vec::new();
     for run in document.runs() {
@@ -450,16 +458,10 @@ fn fill_rendered(buffer: &gtk4::TextBuffer, document: &MarkdownDocument, tags: &
     }
 }
 
-fn capitalized(message: &str) -> String {
-    let mut characters = message.chars();
-    characters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(characters).collect()
-    })
-}
-
 /// The tags both text views share, created once in priority order: later tags win where they
-/// overlap, so links and syntax colors show inside quotes.
-struct PreviewTags {
+/// overlap, so links and syntax colors show inside quotes. The task picker's preview draws
+/// Markdown with them too.
+pub(crate) struct PreviewTags {
     table: gtk4::TextTagTable,
     /// Source text's monospace font, which the theme's `monospace` class may not provide.
     source: gtk4::TextTag,
@@ -475,13 +477,14 @@ struct PreviewTags {
     superscript: gtk4::TextTag,
     marker: gtk4::TextTag,
     link: gtk4::TextTag,
-    syntax: HashMap<SyntaxTokenClass, gtk4::TextTag>,
+    /// Syntax colors, created as text first needs them, so they win over every other tag.
+    syntax: RefCell<HashMap<SyntaxTokenClass, gtk4::TextTag>>,
     /// Left margins by quote and list depth, created as documents nest.
     indents: RefCell<HashMap<(u8, u8), gtk4::TextTag>>,
 }
 
 impl PreviewTags {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let table = gtk4::TextTagTable::new();
         let add = |tag: gtk4::TextTag| {
             table.add(&tag);
@@ -520,15 +523,6 @@ impl PreviewTags {
             .foreground(LINK_COLOR)
             .underline(pango::Underline::Single)
             .build());
-        let syntax = SYNTAX_COLORS
-            .into_iter()
-            .map(|(class, color)| {
-                (
-                    class,
-                    add(gtk4::TextTag::builder().foreground(color).build()),
-                )
-            })
-            .collect();
         Self {
             table,
             source,
@@ -544,13 +538,27 @@ impl PreviewTags {
             superscript,
             marker,
             link,
-            syntax,
+            syntax: RefCell::default(),
             indents: RefCell::default(),
         }
     }
 
-    fn syntax(&self, class: SyntaxTokenClass) -> &gtk4::TextTag {
-        &self.syntax[&class]
+    pub(crate) const fn table(&self) -> &gtk4::TextTagTable {
+        &self.table
+    }
+
+    fn syntax(&self, class: SyntaxTokenClass) -> gtk4::TextTag {
+        self.syntax
+            .borrow_mut()
+            .entry(class)
+            .or_insert_with(|| {
+                let tag = gtk4::TextTag::builder()
+                    .foreground(syntax_color(class))
+                    .build();
+                self.table.add(&tag);
+                tag
+            })
+            .clone()
     }
 
     /// Replaces `applied` with the tags that draw `style`.
@@ -584,7 +592,7 @@ impl PreviewTags {
             }
         }
         if let Some(class) = style.syntax {
-            applied.push(self.syntax(class).clone());
+            applied.push(self.syntax(class));
         }
     }
 
@@ -612,6 +620,21 @@ impl PreviewTags {
             })
             .clone();
         Some(tag)
+    }
+}
+
+/// Colors chosen for the window's dark style, after the browser's default syntax theme.
+const fn syntax_color(class: SyntaxTokenClass) -> &'static str {
+    match class {
+        SyntaxTokenClass::Keyword => "#ffad66",
+        SyntaxTokenClass::String => "#d5ff80",
+        SyntaxTokenClass::Comment => "#8a96a8",
+        SyntaxTokenClass::Type => "#73d0ff",
+        SyntaxTokenClass::Function => "#ffd173",
+        SyntaxTokenClass::Number | SyntaxTokenClass::Constant => "#dfbfff",
+        SyntaxTokenClass::Operator => "#f29e74",
+        SyntaxTokenClass::Tag => "#5ccfe6",
+        SyntaxTokenClass::Variable => "#f28779",
     }
 }
 

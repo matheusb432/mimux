@@ -1,36 +1,34 @@
 use std::{
     fs,
-    num::{NonZeroU16, NonZeroU32},
     os::unix::fs::PermissionsExt as _,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use mimux_application::ghostty::ports::{NativeSessionTab, NativeTabProject};
-use mimux_client::MimuxClient;
 use mimux_models::{
-    ProjectIcon, ProjectId, ProjectName, SessionName,
-    agents::{
-        AgentActivity, AgentConversationId, AgentHarness, AgentStatus, AgentStatuses,
-        AgentThreadKey,
-    },
-    connections::{ConfiguredServerPort, ConnectionOrigin},
-    ghostty::config::GhosttyConfig,
+    ProjectAppearance, ProjectIcon, ProjectName,
+    agents::{AgentHarness, AgentStatuses, AgentTaskId, AgentTime},
+    connections::ConfiguredServerPort,
     project::terminal_tab_title::ProjectTerminalTabTitle,
-    terminal_activity::TerminalPaneId,
+    task_session::{AgentChoice, TaskSessionDefaults, TaskSessionEffort, TaskSessionOptions},
+    task_tracker::{TrackedTask, TrackedTaskBody, TrackedTaskListing, TrackedTaskTitle},
     terminal_catalog::TerminalCatalogSession,
 };
-use mimux_terminal_engine::{CellPixelSize, GridSize, Padding};
 use mimux_wire::terminal::TerminalRejection;
 
 use super::{
+    palette::{AppearanceOffer, PaletteCommand, PaletteEffect, PaletteSection, SettingsOffer},
     settings_program::{ProgramSearch, SettingsProgram},
+    task_picker::{
+        TaskPickerCommand, TaskPickerCommandLine, TaskPickerDispatchOutcome, TaskPickerFetched,
+        TaskPickerTab, TaskPickerTarget,
+    },
     *,
 };
-use crate::terminal_cells::terminal_defaults;
+use crate::test_fixtures::{
+    HeadlessWindow, agent_status, local, project_id, session_name, session_tab,
+};
 
-/// Nothing answers here, so session tabs keep reattaching without a server.
-const NO_SERVER: &str = "http://127.0.0.1:9";
 const WAIT_MAX: Duration = Duration::from_secs(10);
 /// A picker that stays open until its terminal hangs up.
 const PICKER_STAYS: &str = "exec sleep 600";
@@ -47,22 +45,10 @@ struct Window {
 /// `mimux` records its arguments, `MIMUX_CONFIG`, and `TERM` in `call` and appends its process
 /// id to `pids`, then runs `script`; `None` installs no `mimux`.
 fn window(script: Option<&str>, sessions: WindowSessions) -> Window {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
     let directory = tempfile::tempdir().unwrap();
     if let Some(script) = script {
         install_mimux(directory.path(), script);
     }
-    let connector = {
-        let _context = runtime.enter();
-        TerminalStreamConnector::new(
-            MimuxClient::connect_lazy(NO_SERVER.to_owned()).unwrap(),
-            ConnectionOrigin::parse(NO_SERVER).unwrap(),
-        )
-    };
     let settings = (sessions == WindowSessions::ProfileTabs).then(|| {
         SettingsProgram::new(
             ConfiguredServerPort::try_new(7681).unwrap(),
@@ -70,26 +56,12 @@ fn window(script: Option<&str>, sessions: WindowSessions) -> Window {
             ProgramSearch::new(Some(&directory.path().join("mimux-gui")), None),
         )
     });
-    let launcher = TerminalLauncher {
-        runtime: runtime.handle().clone(),
-        connector,
-        engine: EngineOptions {
-            layout: SurfaceLayout {
-                grid: GridSize::new(NonZeroU16::new(80).unwrap(), NonZeroU16::new(24).unwrap()),
-                cell: CellPixelSize::new(
-                    NonZeroU32::new(10).unwrap(),
-                    NonZeroU32::new(20).unwrap(),
-                ),
-                padding: Padding::default(),
-            },
-            scrollback_bytes_max: 0,
-        },
-        defaults: terminal_defaults(&GhosttyConfig::default()),
-        settings,
-    };
-    let (events_sender, events) = mpsc::unbounded_channel();
-    let (mut shell, notices) = WindowShell::new(launcher, events_sender, sessions);
-    shell.set_window_visible(true);
+    let HeadlessWindow {
+        shell,
+        events,
+        notices,
+        runtime,
+    } = HeadlessWindow::with_settings(sessions, settings);
     Window {
         shell,
         events,
@@ -136,15 +108,7 @@ impl Window {
     fn update(&mut self, close: &[NativeTabId], create: &[&str], order: &[&str]) {
         let update = NativeTabUpdate {
             close: close.iter().map(|id| id.get()).collect(),
-            create: create
-                .iter()
-                .map(|name| NativeSessionTab {
-                    key: format!("1:{name}"),
-                    session: HostSession::local(SessionName::try_new((*name).to_owned()).unwrap()),
-                    title: (*name).to_owned(),
-                    project: None,
-                })
-                .collect(),
+            create: create.iter().map(|name| session_tab(name, None)).collect(),
             order: order.iter().map(|name| format!("1:{name}")).collect(),
         };
         self.render(|reply| RenderRequest::UpdateTabs(update, reply));
@@ -217,10 +181,6 @@ impl Window {
             .filter(|event| matches!(event, ShellEvent::Closed { .. }))
             .count()
     }
-}
-
-fn process_exists(pid: &str) -> bool {
-    Path::new("/proc").join(pid).exists()
 }
 
 #[test]
@@ -296,21 +256,6 @@ fn the_desktops_pickers_and_batches_leave_the_settings_tab_alone() {
 }
 
 #[test]
-fn closing_the_settings_tab_hangs_its_picker_up_without_telling_the_desktop() {
-    let mut window = window(Some(PICKER_STAYS), WindowSessions::ProfileTabs);
-    window.update(&[], &["alpha"], &["alpha"]);
-    assert!(window.shell.open_settings());
-    let pid = window.recorded("pids").remove(0);
-    window.shell.close_by_user(window.settings());
-    assert_eq!(window.row(), ["*alpha"]);
-    assert!(!window.shell.retired());
-    window.until_finished();
-    assert!(window.shell.retired());
-    assert!(!process_exists(&pid));
-    assert_eq!(window.closes_reported(), 0);
-}
-
-#[test]
 fn the_settings_tab_closes_once_its_picker_quits() {
     let mut window = window(Some("exit 0"), WindowSessions::ProfileTabs);
     window.update(&[], &["alpha"], &["alpha"]);
@@ -375,6 +320,22 @@ fn a_missing_mimux_leaves_the_settings_tab_stopped_until_it_is_installed() {
 }
 
 #[test]
+fn the_palette_asks_the_desktop_for_a_listed_profile_by_its_id() {
+    let mut window = window(None, WindowSessions::ProfileTabs);
+    std::iter::from_fn(|| window.events.try_recv().ok()).for_each(drop);
+    let profile = ProfileId::try_new(2).unwrap();
+
+    window
+        .shell
+        .apply_palette_effect(Some(PaletteEffect::SelectProfile(profile)));
+
+    assert_eq!(
+        window.events.try_recv().ok(),
+        Some(ShellEvent::SelectProfile(RequestedProfile::Id(profile)))
+    );
+}
+
+#[test]
 fn a_window_keeping_its_own_sessions_offers_the_appearance_panel_but_no_settings_tab() {
     let mut window = window(Some(PICKER_STAYS), WindowSessions::Own);
     assert!(!window.shell.open_settings());
@@ -400,6 +361,68 @@ fn a_window_keeping_its_own_sessions_offers_the_appearance_panel_but_no_settings
         window.shell.palette_context().appearance,
         AppearanceOffer::Open
     );
+}
+
+#[test]
+fn the_new_tab_picker_lists_sessions_without_a_tab_and_the_picker_lists_every_session() {
+    let mut window = window(None, WindowSessions::ProfileTabs);
+    window.update(&[], &["alpha"], &["alpha"]);
+    let startup_picker = window.shell.tabs().picker().unwrap();
+    window.render(|reply| RenderRequest::CloseTab(startup_picker.get(), reply));
+    assert!(!window.shell.palette_shown());
+    let row = |name: &str, live: bool| TerminalCatalogSession {
+        project: project_id("ALP"),
+        project_name: ProjectName::try_new("Alpha".to_owned()).unwrap(),
+        session: local(name),
+        appearance: ProjectAppearance::default(),
+        live,
+        in_profile: true,
+        host_offer: false,
+    };
+    window.shell.handle(ShellCommand::Catalog(TerminalCatalog {
+        profiles: Vec::new(),
+        sessions: vec![row("alpha", true), row("alpha-1", false)],
+        remote_hosts: Vec::new(),
+    }));
+    let titles = |window: &Window| {
+        let view = window.shell.palette_view().unwrap();
+        let titles: Vec<String> = view
+            .rows
+            .iter()
+            .filter(|row| row.section != PaletteSection::Commands)
+            .map(|row| row.title.text.clone())
+            .collect();
+        (
+            titles,
+            view.selected_row().map(|row| row.title.text.clone()),
+        )
+    };
+
+    while window.events.try_recv().is_ok() {}
+    window.shell.request_new_tab_picker();
+    assert_eq!(window.events.try_recv().ok(), Some(ShellEvent::NewTab));
+    window.render(RenderRequest::CreatePickerTab);
+    assert_eq!(
+        titles(&window),
+        (
+            vec!["New alpha-1".to_owned()],
+            Some("New alpha-1".to_owned())
+        )
+    );
+    window.shell.palette_command(PaletteCommand::Dismiss);
+    assert!(!window.shell.palette_shown());
+
+    window.shell.request_picker();
+    window.render(RenderRequest::CreatePickerTab);
+    assert_eq!(
+        titles(&window),
+        (
+            vec!["alpha".to_owned(), "New alpha-1".to_owned()],
+            Some("alpha".to_owned())
+        )
+    );
+    window.shell.request_new_tab_picker();
+    assert_eq!(titles(&window).0, ["New alpha-1"]);
 }
 
 #[test]
@@ -478,6 +501,18 @@ fn a_window_keeping_its_own_sessions_offers_only_the_appearance_panel() {
 }
 
 #[test]
+fn the_ask_window_offers_the_appearance_panel_alone() {
+    let mut window = window(None, WindowSessions::Conversations);
+    assert!(!window.shell.open_side_panel(SidePanel::Agents));
+    assert_eq!(window.shell.side_panel(SidePanelSide::Start), None);
+    assert!(window.shell.toggle_side_panel(SidePanel::Appearance));
+    assert_eq!(
+        window.shell.side_panel(SidePanelSide::End),
+        Some(SidePanel::Appearance)
+    );
+}
+
+#[test]
 fn a_closing_window_opens_no_panel() {
     let mut window = window(None, WindowSessions::ProfileTabs);
     window.shell.teardown();
@@ -488,9 +523,28 @@ fn a_closing_window_opens_no_panel() {
 }
 
 #[test]
+fn a_closing_window_tells_the_desktop_it_closes_and_then_nothing() {
+    let mut window = window_with_tabs(&["alpha"]);
+    let alpha = window.session("alpha");
+    let session = local("alpha");
+    std::iter::from_fn(|| window.events.try_recv().ok()).for_each(drop);
+
+    window.shell.teardown();
+    window.shell.teardown();
+    window.shell.open_session(session.clone());
+    window.shell.kill_session(session);
+    window.shell.summarize_profiles();
+    window.shell.request_picker();
+    window.shell.close_by_user(alpha);
+
+    let sent: Vec<_> = std::iter::from_fn(|| window.events.try_recv().ok()).collect();
+    assert_eq!(sent, [ShellEvent::WindowClosing]);
+}
+
+#[test]
 fn only_a_session_end_rejection_or_failure_stops_a_tab() {
     let missing = TerminalRejection::SessionNotFound {
-        session_name: SessionName::try_new("alpha".to_owned()).unwrap(),
+        session_name: session_name("alpha"),
     };
     assert_eq!(TabStop::from_end(&TabTerminalEnd::Closed), None);
     assert_eq!(
@@ -513,7 +567,6 @@ fn an_agents_session_shows_its_attached_tab_and_reattaches_a_stopped_one() {
     window.update(&[], &["alpha", "beta"], &["alpha", "beta"]);
     let beta = window.session("beta");
     window.shell.select(beta);
-    let session = |name: &str| HostSession::local(SessionName::try_new(name.to_owned()).unwrap());
     let agent_requests = |window: &mut Window| -> Vec<agents::AgentRequestKind> {
         std::iter::from_fn(|| window.events.try_recv().ok())
             .filter_map(|event| match event {
@@ -524,7 +577,7 @@ fn an_agents_session_shows_its_attached_tab_and_reattaches_a_stopped_one() {
     };
     agent_requests(&mut window);
 
-    window.shell.open_agent_session(session("alpha"));
+    window.shell.open_agent_session(local("alpha"));
     assert_eq!(window.row(), ["*alpha", "beta"]);
     assert_eq!(agent_requests(&mut window), []);
 
@@ -532,29 +585,20 @@ fn an_agents_session_shows_its_attached_tab_and_reattaches_a_stopped_one() {
         .shell
         .terminal_notice(TerminalNotice::Finished(beta, TabTerminalEnd::SessionEnded));
     assert_eq!(window.row(), ["*alpha", "beta!"]);
-    window.shell.open_agent_session(session("beta"));
+    window.shell.open_agent_session(local("beta"));
     assert_eq!(
         agent_requests(&mut window),
-        [agents::AgentRequestKind::Open(session("beta"))]
+        [agents::AgentRequestKind::Open(local("beta"))]
     );
 }
 
 #[test]
 fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
     let mut window = window(None, WindowSessions::ProfileTabs);
-    let atlas = HostSession::local(SessionName::try_new("atlas".to_owned()).unwrap());
+    let atlas = local("atlas");
     let update = NativeTabUpdate {
         close: Vec::new(),
-        create: vec![NativeSessionTab {
-            key: "1:atlas".to_owned(),
-            session: atlas.clone(),
-            title: "atlas".to_owned(),
-            project: Some(NativeTabProject {
-                id: ProjectId::try_new("ATL".to_owned()).unwrap(),
-                name: ProjectName::try_new("Atlas".to_owned()).unwrap(),
-                appearance: ProjectAppearance::default(),
-            }),
-        }],
+        create: vec![session_tab("atlas", Some("ATL"))],
         order: vec!["1:atlas".to_owned()],
     };
     window.render(|reply| RenderRequest::UpdateTabs(update, reply));
@@ -566,7 +610,7 @@ fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
     let mut catalog = TerminalCatalog {
         profiles: Vec::new(),
         sessions: vec![TerminalCatalogSession {
-            project: ProjectId::try_new("ATL".to_owned()).unwrap(),
+            project: project_id("ATL"),
             project_name: ProjectName::try_new("Atlas".to_owned()).unwrap(),
             session: atlas,
             appearance: rocket.clone(),
@@ -584,9 +628,9 @@ fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
 
     let flame =
         ProjectAppearance::default().with_icon(ProjectIcon::try_new("flame".to_owned()).unwrap());
-    let quill = HostSession::local(SessionName::try_new("quill".to_owned()).unwrap());
+    let quill = local("quill");
     catalog.sessions.push(TerminalCatalogSession {
-        project: ProjectId::try_new("QUI".to_owned()).unwrap(),
+        project: project_id("QUI"),
         project_name: ProjectName::try_new("Quill".to_owned()).unwrap(),
         session: quill,
         appearance: flame.clone(),
@@ -597,9 +641,9 @@ fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
     window.shell.handle(ShellCommand::Catalog(catalog));
     window.shell.handle(ShellCommand::Agents(AgentsSnapshot {
         local: AgentStatuses::try_new(vec![
-            working_agent("atlas"),
-            working_agent("quill"),
-            working_agent("lumen"),
+            agent_status("atlas"),
+            agent_status("quill"),
+            agent_status("lumen"),
         ])
         .unwrap(),
         remote_hosts: Vec::new(),
@@ -627,47 +671,12 @@ fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
     assert_eq!(appearance("lumen"), Some(ProjectAppearance::default()));
 }
 
-fn working_agent(session: &str) -> AgentStatus {
-    AgentStatus {
-        thread: AgentThreadKey {
-            harness: AgentHarness::ClaudeCode,
-            conversation: AgentConversationId::try_new(format!("conversation-{session}")).unwrap(),
-        },
-        session: SessionName::try_new(session.to_owned()).unwrap(),
-        pane: TerminalPaneId::new(1),
-        activity: AgentActivity::Working,
-        activity_revision: AgentActivityRevision::new(1),
-        step: None,
-        turn_started_at: None,
-        activity_changed_at: AgentTime::from_unix_micros(0),
-        context: None,
-        tasks: Vec::new(),
-        running_tool: None,
-        answering: false,
-        live_subagents: 0,
-        prompt_cache: None,
-        context_tokens: None,
-        title: None,
-        claude_home: None,
-    }
-}
-
 #[test]
 fn a_finished_upload_pastes_nothing_into_a_terminal_that_is_not_attached() {
     let mut window = window(None, WindowSessions::ProfileTabs);
-    let project = NativeTabProject {
-        id: ProjectId::try_new("ATL".to_owned()).unwrap(),
-        name: ProjectName::try_new("Atlas".to_owned()).unwrap(),
-        appearance: ProjectAppearance::default(),
-    };
     let update = NativeTabUpdate {
         close: Vec::new(),
-        create: vec![NativeSessionTab {
-            key: "1:atlas".to_owned(),
-            session: HostSession::local(SessionName::try_new("atlas".to_owned()).unwrap()),
-            title: "atlas".to_owned(),
-            project: Some(project),
-        }],
+        create: vec![session_tab("atlas", Some("ATL"))],
         order: vec!["1:atlas".to_owned()],
     };
     window.render(|reply| RenderRequest::UpdateTabs(update, reply));
@@ -714,7 +723,40 @@ fn a_finished_upload_pastes_nothing_into_a_terminal_that_is_not_attached() {
 }
 
 #[test]
-fn enter_reopens_the_shown_stopped_tab_unless_the_palette_or_lost_server_panel_covers_its_card() {
+fn closing_the_tab_an_upload_lands_on_cancels_it_and_closing_another_does_not() {
+    let mut window = window(None, WindowSessions::ProfileTabs);
+    let update = NativeTabUpdate {
+        close: Vec::new(),
+        create: vec![
+            session_tab("atlas", Some("ATL")),
+            session_tab("quill", Some("ATL")),
+        ],
+        order: vec!["1:atlas".to_owned(), "1:quill".to_owned()],
+    };
+    window.render(|reply| RenderRequest::UpdateTabs(update, reply));
+    let atlas = window.session("atlas");
+    let quill = window.session("quill");
+    window.shell.select(atlas);
+    assert!(
+        window
+            .shell
+            .drop_files(vec![PathBuf::from("/tmp/notes.md")])
+    );
+    let cancellation = std::iter::from_fn(|| window.events.try_recv().ok())
+        .find_map(|event| match event {
+            ShellEvent::Upload(UploadRequest::Send(batch)) => Some(batch.cancellation),
+            _ => None,
+        })
+        .unwrap();
+
+    window.shell.close_by_user(quill);
+    assert!(!cancellation.is_cancelled());
+    window.shell.close_by_user(atlas);
+    assert!(cancellation.is_cancelled());
+}
+
+#[test]
+fn enter_reopens_the_shown_stopped_tab_unless_a_picker_or_the_lost_server_panel_covers_its_card() {
     let mut window = window(None, WindowSessions::ProfileTabs);
     window.update(&[], &["alpha", "beta"], &["alpha", "beta"]);
     let alpha = window.session("alpha");
@@ -741,6 +783,11 @@ fn enter_reopens_the_shown_stopped_tab_unless_the_palette_or_lost_server_panel_c
     window.shell.palette_command(PaletteCommand::Dismiss);
     assert_eq!(press(&mut window.shell), reopen);
 
+    assert!(window.shell.open_task_picker());
+    assert_eq!(press(&mut window.shell), EnterOutcome::Pass);
+    window.shell.close_task_picker();
+    assert_eq!(press(&mut window.shell), reopen);
+
     window.shell.set_server_reach(ServerReach::Lost {
         cause: "invented outage".to_owned(),
         retry_at: Instant::now(),
@@ -755,4 +802,212 @@ fn enter_reopens_the_shown_stopped_tab_unless_the_palette_or_lost_server_panel_c
         press(&mut window.shell),
         EnterOutcome::Perform(_, StatusCardAction::Reopen)
     ));
+}
+
+/// The task picker's requests the window sent the desktop since the last call.
+fn task_picker_requests(window: &mut Window) -> Vec<TaskPickerRequest> {
+    std::iter::from_fn(|| window.events.try_recv().ok())
+        .filter_map(|event| match event {
+            ShellEvent::TaskPicker(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn only_the_session_window_opens_the_task_picker_which_runs_commands_through_the_desktop() {
+    let mut quake = window(None, WindowSessions::Own);
+    assert!(!quake.shell.toggle_task_picker());
+    assert_eq!(quake.shell.task_picker_view(), None);
+    assert_eq!(task_picker_requests(&mut quake), []);
+
+    let mut window = window(None, WindowSessions::ProfileTabs);
+    window.update(&[], &["alpha"], &["alpha"]);
+    assert!(window.shell.palette_shown());
+    assert!(window.shell.toggle_task_picker());
+    assert!(
+        !window.shell.palette_shown(),
+        "the palette gives way to the picker"
+    );
+    let fetch = match task_picker_requests(&mut window)[..] {
+        [TaskPickerRequest::Fetch(fetch)] => Some(fetch),
+        _ => None,
+    }
+    .unwrap();
+    let task = TrackedTask {
+        id: AgentTaskId::try_new("ZED-0001".to_owned()).unwrap(),
+        title: TrackedTaskTitle::try_new("invented task".to_owned()).unwrap(),
+        effort: None,
+        priority: None,
+        created_on: "2026-11-01".parse().unwrap(),
+        blocked_by: Vec::new(),
+        claim: None,
+        body: TrackedTaskBody::from_text(String::new()),
+    };
+    let options = TaskSessionOptions {
+        snippets: Vec::new(),
+        agents: Vec::new(),
+        efforts: Vec::new(),
+        defaults: TaskSessionDefaults {
+            agent: AgentChoice {
+                harness: AgentHarness::ClaudeCode,
+                account: None,
+            },
+            model: None,
+            effort: TaskSessionEffort::High,
+            model_efforts: Vec::new(),
+            effort_fallback: TaskSessionEffort::High,
+        },
+    };
+    window
+        .shell
+        .handle(ShellCommand::TaskPicker(TaskPickerReply::Fetched(
+            TaskPickerFetched {
+                id: fetch,
+                tasks: Ok(TrackedTaskListing {
+                    tasks: vec![task],
+                    skipped_task_count: 0,
+                }),
+                options: Ok(options),
+            },
+        )));
+    assert_eq!(
+        window.shell.task_picker_view().unwrap().command_line,
+        TaskPickerCommandLine::Ready("pwf session ZED-0001 -y".to_owned())
+    );
+
+    window
+        .shell
+        .task_picker_command(TaskPickerCommand::Dispatch(TaskPickerTab::Current));
+    let dispatch = match &task_picker_requests(&mut window)[..] {
+        [TaskPickerRequest::Dispatch(dispatch)] => Some(dispatch.clone()),
+        _ => None,
+    }
+    .unwrap();
+    assert_eq!(
+        dispatch.target,
+        TaskPickerTarget::CurrentSession(local("alpha"))
+    );
+    window
+        .shell
+        .handle(ShellCommand::TaskPicker(TaskPickerReply::Dispatched {
+            id: dispatch.id,
+            outcome: TaskPickerDispatchOutcome::Started,
+        }));
+    assert!(!window.shell.task_picker_shown());
+    assert!(matches!(
+        &task_picker_requests(&mut window)[..],
+        [TaskPickerRequest::Save(_)]
+    ));
+}
+
+/// A window whose startup picker gave way to session tabs `names`, the first one shown.
+fn window_with_tabs(names: &[&str]) -> Window {
+    let mut window = window(None, WindowSessions::ProfileTabs);
+    window.update(&[], names, names);
+    let picker = window.shell.tabs().picker().unwrap();
+    window.render(|reply| RenderRequest::CloseTab(picker.get(), reply));
+    let first = window.session(names[0]);
+    window.shell.select(first);
+    window
+}
+
+#[test]
+fn stepping_wraps_around_the_row_and_reports_only_a_changed_selection() {
+    let mut window = window_with_tabs(&["alpha", "beta", "gamma"]);
+    assert!(window.shell.step_tab(TabStep::Previous));
+    assert_eq!(window.row(), ["alpha", "beta", "*gamma"]);
+    assert!(window.shell.step_tab(TabStep::Next));
+    assert_eq!(window.row(), ["*alpha", "beta", "gamma"]);
+    assert!(window.shell.step_tab(TabStep::Next));
+    assert_eq!(window.row(), ["alpha", "*beta", "gamma"]);
+
+    let mut window = window_with_tabs(&["alpha"]);
+    assert!(!window.shell.step_tab(TabStep::Next));
+    assert!(!window.shell.step_tab(TabStep::Previous));
+    assert_eq!(window.row(), ["*alpha"]);
+}
+
+#[test]
+fn stepping_from_the_palette_shows_the_first_or_last_tab_and_dismisses_it() {
+    let mut window = window_with_tabs(&["alpha", "beta", "gamma"]);
+    window.shell.request_picker();
+    window.render(RenderRequest::CreatePickerTab);
+    assert!(window.shell.palette_shown());
+    assert!(window.shell.step_tab(TabStep::Previous));
+    assert!(!window.shell.palette_shown());
+    assert_eq!(window.row(), ["alpha", "beta", "*gamma"]);
+}
+
+#[test]
+fn going_to_a_position_past_the_last_tab_shows_the_last_and_zero_shows_none() {
+    let mut window = window_with_tabs(&["alpha", "beta", "gamma"]);
+    assert!(window.shell.goto_tab(2));
+    assert_eq!(window.row(), ["alpha", "*beta", "gamma"]);
+    assert!(!window.shell.goto_tab(2));
+    assert!(window.shell.goto_tab(8));
+    assert_eq!(window.row(), ["alpha", "beta", "*gamma"]);
+    assert!(!window.shell.goto_tab(usize::MAX));
+    assert!(!window.shell.goto_tab(0));
+    assert_eq!(window.row(), ["alpha", "beta", "*gamma"]);
+}
+
+#[test]
+fn an_empty_row_has_no_adjacent_tab_and_no_tab_at_any_position() {
+    assert_eq!(adjacent_tab::<u8>(&[], None, TabStep::Next), None);
+    assert_eq!(adjacent_tab::<u8>(&[], None, TabStep::Previous), None);
+    assert_eq!(tab_at::<u8>(&[], 1), None);
+}
+
+#[test]
+fn closing_this_other_or_right_tabs_closes_them_as_the_user_did() {
+    let mut window = window_with_tabs(&["alpha", "beta", "gamma", "delta"]);
+    let beta = window.session("beta");
+    window.shell.select(beta);
+    assert!(window.shell.close_tabs(CloseTabMode::Right));
+    assert_eq!(window.row(), ["alpha", "*beta"]);
+    assert_eq!(window.closes_reported(), 2);
+    assert!(!window.shell.close_tabs(CloseTabMode::Right));
+
+    assert!(window.shell.close_tabs(CloseTabMode::Other));
+    assert_eq!(window.row(), ["*beta"]);
+    assert_eq!(window.closes_reported(), 1);
+    assert!(!window.shell.close_tabs(CloseTabMode::Other));
+
+    let mut window = window_with_tabs(&["alpha", "beta"]);
+    assert!(window.shell.close_tabs(CloseTabMode::This));
+    assert_eq!(window.row(), ["*beta"]);
+    assert_eq!(window.closes_reported(), 1);
+}
+
+#[test]
+fn closing_this_tab_while_the_palette_shows_dismisses_the_palette_and_closes_no_tab() {
+    let mut window = window_with_tabs(&["alpha", "beta"]);
+    window.shell.request_picker();
+    window.render(RenderRequest::CreatePickerTab);
+    assert!(window.shell.palette_shown());
+    assert!(window.shell.close_tabs(CloseTabMode::This));
+    assert!(!window.shell.palette_shown());
+    assert_eq!(window.row(), ["*alpha", "beta"]);
+    assert_eq!(window.closes_reported(), 0);
+}
+
+#[test]
+fn a_tab_rings_again_only_once_the_window_handled_or_dropped_its_waiting_bell() {
+    let bells = BellGate::default();
+    let dropped = bells.ring().unwrap();
+    assert!(bells.ring().is_none());
+    drop(dropped);
+    let (notices, mut queue) = mpsc::channel(1);
+    notices
+        .try_send(TerminalNotice::Bell(
+            NativeTabId::for_tests(1),
+            bells.ring().unwrap(),
+        ))
+        .unwrap();
+    assert!(bells.ring().is_none());
+    let notice = queue.try_recv().unwrap();
+    assert!(bells.ring().is_none());
+    drop(notice);
+    assert!(bells.ring().is_some());
 }

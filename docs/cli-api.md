@@ -20,7 +20,7 @@ Settings acknowledgements return the updated setting by name.
 Project add/pause/resume retain their existing `id` and `status` acknowledgements.
 The existing versioned connection reports retain their schemas.
 Diagnostics go to stderr and failed mutations leave stdout empty.
-[Exit codes](../crates/mimux-cli/src/output.rs) and [structured RPC classification](../crates/mimux-cli/src/rpc.rs) own failure categories.
+[Exit codes](../crates/mimux-cli/src/output.rs) and [structured RPC classification](../crates/mimux-cli/src/rpc.rs), over the [shared error kinds](../crates/mimux-client/src/lib.rs), own failure categories.
 
 Use `mimux <resource> <action> --help` for arguments and examples.
 Terminal resources live under `mimux terminal`: `action`, `layout`, `keybar`, `menu`, and `controls`.
@@ -79,6 +79,8 @@ The [update operation](../crates/mimux-application/src/projects/update_project.r
 | `UpdateProfileTerminalLayout` | `profile layout ID JSON` | Changes layout selection with an observed-selection precondition. |
 | `OpenProfileTerminalTab` | `profile tabs open ID SESSION` | Saves open-tab intent for a session managed by the profile. |
 | `CloseProfileTerminalTabs` | `profile tabs close ID SESSION...` | Removes saved-tab intent while preserving session processes. |
+
+`ReorderProjectTerminalTabs` has no CLI action; [Terminal](agents/terminal.md#tab-intent-and-navigation) describes the saved tab order.
 
 Inspect with `profile list --json`, `profile get ID`, `profile active`, and `profile tabs list ID`.
 `profile active` is a read; `ensure-active` can write.
@@ -222,14 +224,16 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | RPC or action | State boundary | CLI access |
 | -- | -- | -- |
 | `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. | `project sessions ID SESSION...` |
-| `StartScratchTerminalSession` | Starts a session outside every project in the home directory through the selected multiplexer; no database write. | `terminal scratch BASE` |
-| `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION` |
+| `StartScratchTerminalSession` | Starts a session outside every project in the home directory through the selected multiplexer; no database write. | `terminal scratch BASE [--host HOST]` |
+| `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION [--host HOST]` |
 | `UploadFile` | Creates a filesystem file without overwriting. | `file upload SOURCE --to DIRECTORY [--name NAME]` |
 | `UploadProjectFile` | Writes to the project upload destination on this machine or a configured host, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE [--to DIRECTORY] [--name NAME]` |
 | `EnableTailscaleAccess`, `DisableTailscaleAccess` | Changes the external Tailscale Serve mapping; no Mimux database write. | `tailscale enable/disable` |
-| `ListTerminalSessions`, `CheckTerminalSession` | Reads the selected terminal lifecycle. | `terminal list --json`, `terminal check SESSION` |
+| `ListTerminalSessions`, `CheckTerminalSession` | Reads the selected terminal lifecycle, or a configured host's latest listing. | `terminal list [--host HOST] --json`, `terminal check SESSION [--host HOST]` |
 | `GetUploadFileConstraints` | Reads upload constraints. | `file constraints` |
 | `ListApps` | Reads the configured local apps and connects to each socket without starting it. | `apps list [--json]` |
+| `ListTrackedTasks`, `GetTaskSessionOptions`, `DraftTrackedTask` | Reads this machine's pwf through its `pwf` command, as [Backend](agents/backend.md#pwf-tasks) describes; no database write. | mimux-gui; no CLI command, since `pwf task list`, `pwf session-options`, and `pwf task add --dry-run` answer directly. |
+| `AddTrackedTask` | Adds a pwf task through this machine's `pwf` command at most once per request ID; no database write. | mimux-gui; no CLI command, since `pwf task add` adds directly. |
 | `MountApp` | Creates an in-memory grant for the calling device and may run the app's start command; no database write. | Browser app frames; no CLI command, since a grant serves one frame. |
 | `GetProfileFileScope`, `ListDirectory`, `SearchFiles`, `ReadFile` | Reads file scope or the filesystem. | PWA RPCs; this mutation API does not add file browsing commands. |
 | `GetPairingStatus`, `GetConnectionAuthentication`, `OpenStreamConnection` | Reads pairing/authentication state or creates transient stream connection state. | Existing client/connection flows; tabs list uses stream bootstrap. |
@@ -243,6 +247,49 @@ An upload `SOURCE` of `-` reads standard input and requires `--name`.
 The CLI uploads through its own server; the RPC's `host` reaches another host by running this command there, as [the Files guide](agents/files.md#browsing-and-uploads) describes.
 Session creation can partially succeed and reports already-created session names on failure.
 [File commands](../crates/mimux-cli/src/file.rs) bound upload reads, and [terminal commands](../crates/mimux-cli/src/terminal.rs) preserve session-process semantics.
+
+## Terminal panes
+
+These RPCs serve agents and scripts rather than PWA screens; [Terminal](agents/terminal.md#reading-and-typing-into-panes) owns their contract and [pane commands](../crates/mimux-cli/src/terminal/panes.rs) their CLI.
+None writes the database, and each takes `--host HOST` for a configured host, whose own Mimux answers.
+
+| RPC | CLI action | Effect |
+| -- | -- | -- |
+| `ListTerminalPanes` | `terminal panes [--json]` | Reads every tmux pane: session and attached clients, pane ID, window, active pane, process, foreground command and whether it is a shell, directory, and title. |
+| `CaptureTerminalSession` | `terminal capture SESSION [--pane %N] [--lines N] [--json]` | Reads a pane's screen, or its last lines of history and screen, as plain text. |
+| `SendTerminalInput` | `terminal send SESSION [TEXT] [--key KEY]... [--enter] [--pane %N]` | Types literal text, then tmux-named keys such as `C-c` or `Escape`, then Enter, into a pane, whatever it runs. |
+| `RunTerminalCommand` | `terminal run (--project ID \| --scratch BASE \| --session SESSION) [--dir DIRECTORY] [--allow-busy] [--json] -- COMMAND...` | Types one command line and Enter into a new project or scratch session's shell, or a running session's pane when it runs a shell or `--allow-busy` is given. |
+
+`terminal capture` prints the text and reports dropped lines on stderr; its `--json` report holds `session_name`, `pane_id`, `text`, and `truncated`.
+`terminal run` joins the words after `--` with spaces and types them into the shell as written, so the shell expands and splits them again; quote for the shell, not only for the calling one.
+Its `--json` report holds `session_name`, `pane_id`, and `created`; pane IDs print as tmux's `%N`.
+Without `--allow-busy`, a session whose pane runs something other than a shell refuses the command as a conflict, with the reason `TERMINAL_SESSION_BUSY`.
+[Input values](../crates/mimux-models/src/terminal/pane_input.rs) own the key names and text and command bounds, and [the capture operation](../crates/mimux-application/src/terminal/capture_terminal_session.rs) its byte bound.
+
+## Resource monitors
+
+[RPC contract](../crates/mimux-wire/proto/mimux/v1/resource_monitor_service.proto), [CLI owner](../crates/mimux-cli/src/monitor.rs).
+Recordings live in the server's state files rather than its database, and the PWA does not show them; [Backend](agents/backend.md#resource-monitors) owns sampling, storage, limits, and report thresholds.
+
+| RPC | CLI action | Effect |
+| -- | -- | -- |
+| `StartResourceMonitor` | `monitor start [--for DURATION] [--every INTERVAL] [--label LABEL]` | Starts a recording and prints it, read back through `GetResourceMonitor`. |
+| `ListResourceMonitors` | `monitor list` | Reads the kept recordings, newest first. |
+| `GetResourceMonitorReport` | `monitor report ID [--top N]` | Reads the server's text report of the samples so far, running or ended. |
+| `StopResourceMonitor` | `monitor stop ID` | Ends a running recording as stopped; its samples stay readable. |
+| `GetResourceMonitor` | `monitor wait ID` | Polls until the recording ends and prints it. |
+| `GetResourceSnapshot` | `monitor snapshot [--top N]` | Samples now, measuring CPU over about a second, without recording. |
+
+Durations read as `30s`, `90m`, `2h`, or `1h30m` in whole seconds; [the CLI owner](../crates/mimux-cli/src/monitor.rs) owns the defaults.
+`wait` exits 0 when the recording finished and 3 when it was stopped or interrupted, rides out a server restart, and fails as unavailable once the recording runs well past its deadline, naming the server's last failure when the server could not answer.
+Agents run it as a background process and read the report once it returns.
+`--json` returns a versioned report, `schema_version: 1`, holding `monitor`, `monitors`, `report`, or `snapshot` records with RFC 3339 times, while `stop --json` returns the acknowledged `id`.
+
+```sh
+mimux monitor start --for 2h --every 30s --label tmux-audit
+mimux monitor wait a1b2c3d4
+mimux monitor report a1b2c3d4 --top 5
+```
 
 ## Concurrency and verification
 

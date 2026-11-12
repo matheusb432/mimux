@@ -139,6 +139,19 @@ impl ChildProcessLog {
         }
     }
 
+    /// Logs an unsuccessful exit its caller reads as an answer, such as a lookup that found
+    /// nothing, at the routine verbosity.
+    pub(crate) fn exited_with_expected_failure(&self, pid: Option<u32>, exit: &ChildExit) {
+        child_event!(
+            self.verbosity,
+            program = %self.program,
+            args = %self.args,
+            pid,
+            exit_code = exit.exit_code,
+            "child process exited with an expected failure"
+        );
+    }
+
     pub(crate) fn wait_failed(&self, pid: Option<u32>, error: &io::Error) {
         tracing::warn!(
             target: TARGET,
@@ -169,8 +182,8 @@ pub(crate) fn run_logged_output_within(
         .inspect_err(|error| log.spawn_failed(error))?;
     let pid = Some(child.id());
     log.spawned(pid);
-    let stdout = read_bounded_in_background(child.stdout.take());
-    let stderr = read_bounded_in_background(child.stderr.take());
+    let stdout = read_bounded_in_background(child.stdout.take(), BOUNDED_OUTPUT_BYTES_MAX);
+    let stderr = read_bounded_in_background(child.stderr.take(), BOUNDED_OUTPUT_BYTES_MAX);
     let deadline = Instant::now() + duration_max;
     // Most multiplexer commands exit within a few milliseconds, so polling starts fast.
     let mut poll_interval = BOUNDED_OUTPUT_POLL_INTERVAL_MIN;
@@ -214,15 +227,110 @@ pub(crate) fn run_logged_output_within(
     })
 }
 
+/// A child's standard output, cut at a byte bound.
+#[derive(Debug)]
+pub(crate) struct BoundedStdout {
+    pub(crate) stdout: Vec<u8>,
+    /// Whether the child wrote past the bound, which killed it.
+    pub(crate) is_truncated: bool,
+    pub(crate) success: bool,
+}
+
+/// Runs a short-lived command for its standard output, keeping its first `stdout_bytes_max` bytes
+/// and killing it once it writes more or outlives `duration_max`. Its standard error is
+/// discarded, and an unsuccessful exit is logged as an answer its caller reads.
+pub(crate) fn run_logged_stdout_within(
+    command: &mut Command,
+    verbosity: ChildProcessVerbosity,
+    duration_max: Duration,
+    stdout_bytes_max: u64,
+) -> io::Result<BoundedStdout> {
+    let log = ChildProcessLog::for_command(command, verbosity);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .inspect_err(|error| log.spawn_failed(error))?;
+    let pid = Some(child.id());
+    log.spawned(pid);
+    let stdout =
+        read_bounded_in_background(child.stdout.take(), stdout_bytes_max.saturating_add(1));
+    let deadline = Instant::now() + duration_max;
+    let timed_out = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("child process exceeded {duration_max:?}"),
+        )
+    };
+    let mut poll_interval = BOUNDED_OUTPUT_POLL_INTERVAL_MIN;
+    while !stdout.is_finished() {
+        if Instant::now() >= deadline {
+            kill_logged(&mut child, &log, pid)?;
+            return Err(timed_out());
+        }
+        std::thread::sleep(poll_interval);
+        poll_interval = (poll_interval * 2).min(BOUNDED_OUTPUT_POLL_INTERVAL_MAX);
+    }
+    let mut stdout = join_reader(stdout)?;
+    let is_truncated = u64::try_from(stdout.len()).unwrap_or(u64::MAX) > stdout_bytes_max;
+    if is_truncated {
+        stdout.truncate(usize::try_from(stdout_bytes_max).unwrap_or(usize::MAX));
+        let status = kill_logged(&mut child, &log, pid)?;
+        return Ok(BoundedStdout {
+            stdout,
+            is_truncated,
+            success: status.success(),
+        });
+    }
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .inspect_err(|error| log.wait_failed(pid, error))?
+        {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            kill_logged(&mut child, &log, pid)?;
+            return Err(timed_out());
+        }
+        std::thread::sleep(poll_interval);
+    };
+    let exit = ChildExit::from(status);
+    if exit.success {
+        log.exited(pid, &exit);
+    } else {
+        log.exited_with_expected_failure(pid, &exit);
+    }
+    Ok(BoundedStdout {
+        stdout,
+        is_truncated,
+        success: exit.success,
+    })
+}
+
+fn kill_logged(
+    child: &mut std::process::Child,
+    log: &ChildProcessLog,
+    pid: Option<u32>,
+) -> io::Result<ExitStatus> {
+    log.signaled(pid, "SIGKILL");
+    child.kill()?;
+    let status = child
+        .wait()
+        .inspect_err(|error| log.wait_failed(pid, error))?;
+    log.exited(pid, &ChildExit::from(status));
+    Ok(status)
+}
+
 fn read_bounded_in_background(
     stream: Option<impl Read + Send + 'static>,
+    bytes_max: u64,
 ) -> JoinHandle<io::Result<Vec<u8>>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(stream) = stream {
-            stream
-                .take(BOUNDED_OUTPUT_BYTES_MAX)
-                .read_to_end(&mut bytes)?;
+            stream.take(bytes_max).read_to_end(&mut bytes)?;
         }
         Ok(bytes)
     })
@@ -309,6 +417,45 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_stdout_keeps_the_output_within_its_bound() {
+        let run = |script: &str| {
+            run_logged_stdout_within(
+                Command::new("sh").args(["-c", script]),
+                ChildProcessVerbosity::Debug,
+                Duration::from_secs(5),
+                4,
+            )
+            .unwrap()
+        };
+
+        let whole = run("printf abcd; printf err >&2; exit 3");
+        assert_eq!(whole.stdout, b"abcd");
+        assert!(!whole.is_truncated);
+        assert!(!whole.success);
+
+        let started = Instant::now();
+        let truncated = run("printf abcdef; exec sleep 30");
+        assert_eq!(truncated.stdout, b"abcd");
+        assert!(truncated.is_truncated);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_stdout_kills_a_child_that_outlives_its_deadline() {
+        let error = run_logged_stdout_within(
+            Command::new("sh").args(["-c", "printf ab; exec sleep 30"]),
+            ChildProcessVerbosity::Debug,
+            Duration::from_millis(100),
+            4,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

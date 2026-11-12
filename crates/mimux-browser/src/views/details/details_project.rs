@@ -1,16 +1,12 @@
-//! A project on the Details screen, after the MUX-0337 "Projects fold, the most urgent opens"
-//! pick: a row with its mark, its most urgent entry named and the rest counted, and a yellow count
-//! of what needs the user, over its entries while it is open.
+//! A Home project heading and its visible activity.
 
 use leptos::prelude::*;
 
-use crate::shared::ui::{
-    guided_tour::GuidedTourAnchor, list_row::ListRow, lucide_icon::LucideIcon,
-};
+use crate::shared::ui::{chevron::Chevron, guided_tour::GuidedTourAnchor, list_row::ListRow};
 
-pub(crate) const PROJECT_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("details-project");
+pub(crate) const PROJECT_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("home-project");
 
-/// How a part of a folded project's line reads.
+/// How a part of a project's line reads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DetailsSummaryTone {
     Plain,
@@ -30,7 +26,7 @@ impl DetailsSummaryTone {
     }
 }
 
-/// One part of a folded project's line, such as "atlas-2 wants permission" or "1 working".
+/// One part of a project's line, such as "atlas-2 wants permission" or "1 working".
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DetailsSummarySegment {
     pub(crate) text: String,
@@ -44,21 +40,19 @@ pub(crate) fn DetailsProject(
     #[prop(into)] name: Signal<String>,
     #[prop(into)] summary: Signal<Vec<DetailsSummarySegment>>,
     #[prop(into)] needs_you: Signal<usize>,
-    #[prop(into)] open: Signal<bool>,
-    on_toggle: Callback<()>,
-    /// The project's entries, mounted while it is open.
+    #[prop(into)] has_entries: Signal<bool>,
+    #[prop(optional_no_strip)] on_open: Option<Callback<()>>,
+    #[prop(optional_no_strip)] session_name: Option<String>,
+    #[prop(optional)] status: ViewFn,
+    /// The project's entries.
     children: ChildrenFn,
 ) -> impl IntoView {
-    view! {
-        <section class="details-project" data-open=move || open.get().to_string()>
-            <ListRow
-                on_click=on_toggle
-                attr:aria-expanded=move || open.get().to_string()
-                attr:data-tour=PROJECT_ANCHOR.value()
-            >
-                {mark.run()}
-                <span class="details-project-text">
-                    <span class="details-project-name">{name}</span>
+    let heading = ViewFn::from(move || {
+        view! {
+            {mark.run()}
+            <span class="details-project-text">
+                <span class="details-project-name">{name}</span>
+                <Show when=move || summary.with(|summary| !summary.is_empty())>
                     <span class="details-project-summary">
                         {move || {
                             summary
@@ -74,15 +68,33 @@ pub(crate) fn DetailsProject(
                                 .collect_view()
                         }}
                     </span>
-                </span>
-                <Show when=move || { needs_you.get() > 0 }>
-                    <span class="details-project-count">{move || needs_you.get()}</span>
                 </Show>
-                <span class="details-project-chevron" aria-hidden="true">
-                    <LucideIcon icon=icondata::LuChevronDown size=18 />
-                </span>
-            </ListRow>
-            <Show when=move || open.get()>
+            </span>
+            <Show when=move || { needs_you.get() > 0 }>
+                <span class="details-project-count">{move || needs_you.get()}</span>
+            </Show>
+            {status.run()}
+        }
+    });
+    view! {
+        <section class="details-project" data-has-entries=move || has_entries.get().to_string()>
+            {if let Some(on_open) = on_open {
+                view! {
+                    <ListRow
+                        on_click=on_open
+                        test_id=mimux_ui_contracts::test_ids::SESSION_BUTTON.value()
+                        data_tab_name=session_name.unwrap_or_default()
+                        attr:data-tour=PROJECT_ANCHOR.value()
+                    >
+                        {heading.run()}
+                        <Chevron />
+                    </ListRow>
+                }
+                    .into_any()
+            } else {
+                view! { <div class="details-project-heading">{heading.run()}</div> }.into_any()
+            }}
+            <Show when=move || has_entries.get()>
                 <div class="details-project-entries">{children()}</div>
             </Show>
         </section>

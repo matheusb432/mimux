@@ -443,7 +443,7 @@ pub enum WindowAction {
     GotoTab(usize),
     ReloadConfig,
     /// Ghostty's `open_config`: the window's Settings tab, which runs the settings picker; the
-    /// quake, which has no Settings tab, toggles its Appearance panel instead.
+    /// quake and Ask windows, which have no Settings tab, toggle their Appearance panel instead.
     OpenSettings,
     FontSize(FontSizeChange),
     Paste(ClipboardDestination),
@@ -453,6 +453,11 @@ pub enum WindowAction {
     /// Ghostty's `toggle_tab_overview`: the session window's Agents panel, which overviews the
     /// sessions agents run in.
     ToggleAgentsPanel,
+    /// Ghostty's `toggle_window_float_on_top`: pins the quake, which autohide then leaves shown.
+    TogglePin,
+    /// Ghostty's `new_split`, in any direction: the session window's task picker, which starts
+    /// agents on pwf tasks in new tabs or the shown one.
+    ToggleTaskPicker,
 }
 
 /// A font size binding, applied to the window's terminals.
@@ -557,6 +562,8 @@ fn other_effect(action: &OtherKeybindAction) -> BindingEffect {
         "toggle_maximize" => BindingEffect::Window(WindowAction::ToggleMaximize),
         "open_config" => BindingEffect::Window(WindowAction::OpenSettings),
         "toggle_tab_overview" => BindingEffect::Window(WindowAction::ToggleAgentsPanel),
+        "toggle_window_float_on_top" => BindingEffect::Window(WindowAction::TogglePin),
+        "new_split" => BindingEffect::Window(WindowAction::ToggleTaskPicker),
         // mimux-gui has one window, so quitting closes it.
         "close_window" | "quit" => BindingEffect::Window(WindowAction::CloseWindow),
         name => BindingEffect::Unsupported(name),

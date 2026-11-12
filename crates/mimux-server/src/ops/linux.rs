@@ -298,7 +298,7 @@ fn parse_listen_line(line: &str) -> Option<(u16, IpAddr)> {
 /// Matches the Linux process name used to guard against stale PID reuse.
 #[must_use]
 pub fn is_mimux_server(comm: Option<&str>) -> bool {
-    matches!(comm, Some(c) if c.trim() == "mimux-server")
+    matches!(comm, Some(c) if matches!(c.trim(), "mimux-server" | "mimux-dev"))
 }
 
 #[cfg(test)]
@@ -397,6 +397,8 @@ mod tests {
     #[test]
     fn pid_is_live_mimux_server_requires_comm_match() {
         assert!(is_mimux_server(Some("mimux-server\n")));
+        assert!(is_mimux_server(Some("mimux-dev\n")));
+        assert!(!is_mimux_server(Some("mimux-dev-other\n")));
         assert!(!is_mimux_server(Some("nginx\n")));
         assert!(!is_mimux_server(None));
     }

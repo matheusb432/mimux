@@ -86,7 +86,7 @@ pub enum DeskInput {
         target: HoverTarget,
         is_inside: bool,
     },
-    /// An action without a user's click behind it, as the tray and the settings window send.
+    /// An action without an X11 click behind it, such as one from the settings picker.
     Action(MenuAction),
     /// An action a row of the menu or the card was chosen for, at the X time of that input.
     Chosen {
@@ -171,6 +171,9 @@ pub struct DeskWindow {
     graphics: Gcontext,
     back_buffer: Pixmap,
     previous_opaque: Option<Rectangle>,
+    /// Whether the window may show something other than the back buffer, as after it opens,
+    /// resizes, maps, or is exposed.
+    is_window_stale: bool,
     position: WindowPosition,
     max_request_bytes: usize,
     has_shape: bool,
@@ -253,6 +256,7 @@ impl DeskWindow {
             graphics,
             back_buffer,
             previous_opaque: None,
+            is_window_stale: true,
             position,
             max_request_bytes,
             has_shape,
@@ -300,6 +304,7 @@ impl DeskWindow {
         self.conn
             .free_pixmap(std::mem::replace(&mut self.back_buffer, back_buffer))?;
         self.previous_opaque = None;
+        self.is_window_stale = true;
         self.last_input_shape = None;
         self.conn
             .configure_window(
@@ -351,8 +356,9 @@ impl DeskWindow {
             .context("could not watch the monitors")
     }
 
-    pub fn show(&self) -> anyhow::Result<()> {
+    pub fn show(&mut self) -> anyhow::Result<()> {
         self.conn.map_window(self.window)?;
+        self.is_window_stale = true;
         self.raise()
     }
 
@@ -413,21 +419,32 @@ impl DeskWindow {
         let opaque = rects
             .as_ref()
             .and_then(|rects| rects.iter().copied().reduce(union_rects));
+        let mut stale = None;
         if let Some(dirty) = self
             .previous_opaque
             .into_iter()
             .chain(opaque)
             .reduce(union_rects)
         {
+            let dirty_window = scaled_rect(dirty, self.pixel_repeat)?;
             premultiplied_bgra(canvas, self.pixel_repeat, dirty, &mut self.pixels)?;
             put_bands(
                 &self.conn,
                 self.back_buffer,
                 self.graphics,
                 self.max_request_bytes,
-                scaled_rect(dirty, self.pixel_repeat)?,
+                dirty_window,
                 &self.pixels,
             )?;
+            stale = Some(dirty_window);
+        }
+        if self.is_window_stale {
+            stale = Some(Rectangle {
+                x: 0,
+                y: 0,
+                width: self.size.width_px,
+                height: self.size.height_px,
+            });
         }
         self.previous_opaque = opaque;
         if let Some(rects) = &mut rects {
@@ -436,22 +453,34 @@ impl DeskWindow {
             }
         }
 
-        // Upload before grabbing the server so other clients never wait for pixel conversion.
-        self.conn.grab_server()?;
-        let presented = self.copy_frame(position, rects, is_relocated);
-        let ungrabbed = self.conn.ungrab_server();
+        // The compositor takes a move with its pixels and input shape as one change only under a
+        // grab, which stalls every other client; a frame in place goes without one. The upload
+        // above stays outside it, so no client waits for pixel conversion.
+        let is_moving = position != self.position;
+        if is_moving {
+            self.conn.grab_server()?;
+        }
+        let presented = self.copy_frame(position, rects, is_relocated, stale);
+        let ungrabbed = if is_moving {
+            self.conn.ungrab_server().map(|_| ())
+        } else {
+            Ok(())
+        };
         let flushed = self.conn.flush();
         presented?;
         ungrabbed?;
         flushed?;
+        self.is_window_stale = false;
         Ok(())
     }
 
+    /// Moves the window to `position` and copies the back buffer's `stale` rectangle into it.
     fn copy_frame(
         &mut self,
         position: WindowPosition,
         rects: Option<Vec<Rectangle>>,
         is_relocated: bool,
+        stale: Option<Rectangle>,
     ) -> anyhow::Result<()> {
         let remap = is_relocated && position.x != self.position.x;
         if remap {
@@ -472,17 +501,17 @@ impl DeskWindow {
         }
         if remap {
             self.conn.map_window(self.window)?;
-        } else {
+        } else if let Some(stale) = stale {
             self.conn.copy_area(
                 self.back_buffer,
                 self.window,
                 self.graphics,
-                0,
-                0,
-                0,
-                0,
-                self.size.width_px,
-                self.size.height_px,
+                stale.x,
+                stale.y,
+                stale.x,
+                stale.y,
+                stale.width,
+                stale.height,
             )?;
         }
         self.apply_input_shape(rects)
@@ -598,6 +627,7 @@ impl DeskWindow {
                     are_monitors_changed = true;
                 }
                 Event::Expose(expose) if expose.window == self.window => {
+                    self.is_window_stale = true;
                     inputs.extend(to_desk_input(&event));
                 }
                 // Ahead of the menu, whose grab moves the pointer off Clawd.

@@ -35,7 +35,13 @@ pub async fn execute(
             change_desktop_profile::execute(profile, desktop, client, settings).await?;
         }
         ExecuteDesktopAction::Open(session) => {
-            open_desktop_session::execute(session, desktop, client, renderer).await?;
+            open_desktop_session::execute(
+                open_desktop_session::OpenDesktopSession::new(session),
+                desktop,
+                client,
+                renderer,
+            )
+            .await?;
         }
         ExecuteDesktopAction::Close(session) => {
             close_desktop_session::execute(session, desktop, client, renderer).await?;

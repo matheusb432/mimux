@@ -7,7 +7,7 @@ pub mod update_terminal_controls;
 
 use anyhow::Context as _;
 use mimux_models::terminal_controls::{
-    TerminalControlTarget, TerminalControlVariants, TerminalControlsId,
+    TerminalControlTarget, TerminalControlVariants, TerminalControlsId, TerminalControlsRevision,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +43,26 @@ fn write_error(error: sqlx::Error) -> TerminalControlsError {
         ),
     }
 }
+
+async fn require_revision(
+    id: TerminalControlsId,
+    expected_revision: TerminalControlsRevision,
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<(), TerminalControlsError> {
+    let revision = sqlx::query_scalar!(
+        "SELECT revision FROM terminal_controls WHERE terminal_controls_id = ?1",
+        id.as_ref()
+    )
+    .fetch_optional(connection)
+    .await
+    .context("reading control arrangement revision")?
+    .ok_or(TerminalControlsError::NotFound)?;
+    if revision != *expected_revision.as_ref() {
+        return Err(TerminalControlsError::Conflict);
+    }
+    Ok(())
+}
+
 async fn write_variants(
     id: TerminalControlsId,
     variants: &TerminalControlVariants,

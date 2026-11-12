@@ -1,6 +1,6 @@
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName,
-    terminal::dimensions::TerminalDimensions,
+    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
 use thiserror::Error;
 
@@ -10,6 +10,7 @@ pub struct OpenRemoteTerminal {
     pub host: RemoteHost,
     pub session_name: SessionName,
     pub dimensions: TerminalDimensions,
+    pub visibility: TerminalVisibility,
 }
 
 pub struct OpenedRemoteTerminal {
@@ -72,7 +73,12 @@ pub async fn execute(
     };
     let client = client.clone();
     let session = tokio::task::spawn_blocking(move || {
-        client.open(&command.host, &command.session_name, command.dimensions)
+        client.open(
+            &command.host,
+            &command.session_name,
+            command.dimensions,
+            command.visibility,
+        )
     })
     .await
     .map_err(OpenRemoteTerminalError::Worker)??;
@@ -170,6 +176,7 @@ mod tests {
             _: &RemoteHost,
             _: &SessionName,
             _: TerminalDimensions,
+            _: TerminalVisibility,
         ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
             self.opened.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(Session))
@@ -198,6 +205,7 @@ mod tests {
                 host: host(),
                 session_name: session(name),
                 dimensions: TerminalDimensions::try_new(80, 24).unwrap(),
+                visibility: TerminalVisibility::Shown,
             },
             &[RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),

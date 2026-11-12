@@ -5,14 +5,18 @@ use mimux_client::{MimuxClient, request};
 use mimux_i18n::use_i18n;
 use mimux_models::connections::{
     ConnectionLabel, PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId, PairingCredential,
-    PairingGrant, parse_pairing_url,
+    PairingGrant, client_start::PageRestartReason, parse_pairing_url,
 };
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::{self, ErrorReason};
 
 use super::{
-    computer_launch::LaunchReachability, computer_monitor::follow_computer_reachability,
-    computers::ComputerSelection, contract_reload::reload_for_contract, pair_device,
+    computer_launch::LaunchReachability,
+    computer_monitor::follow_computer_reachability,
+    computers::ComputerSelection,
+    contract_reload::reload_for_contract,
+    page_start::{record_page_restart, report_page_start},
+    pair_device,
 };
 use crate::{
     shared::{
@@ -201,7 +205,19 @@ fn reload_for_checked_contract(
     {
         return false;
     }
+    record_page_restart(PageRestartReason::ServerContractChanged);
     window.location().reload().is_ok()
+}
+
+/// Reports how this page started once its server recognizes the pairing, from within the gate.
+pub(crate) fn report_page_start_once_paired() {
+    let session = expect_context::<ConnectionSession>();
+    let client = expect_context::<MimuxClient>();
+    Effect::new(move || {
+        if session.state.get() == AuthenticationState::Paired {
+            report_page_start(&client);
+        }
+    });
 }
 
 fn restore_application(previous: AuthenticationState) {
@@ -210,9 +226,11 @@ fn restore_application(previous: AuthenticationState) {
     };
     match previous {
         AuthenticationState::Unpaired => {
+            record_page_restart(PageRestartReason::Paired);
             let _ = window.location().set_href("/");
         }
         AuthenticationState::Disconnected => {
+            record_page_restart(PageRestartReason::ConnectionRestored);
             let _ = window.location().reload();
         }
         AuthenticationState::Checking | AuthenticationState::Paired => {}

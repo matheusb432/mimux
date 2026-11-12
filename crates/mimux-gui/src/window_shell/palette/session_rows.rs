@@ -1,5 +1,6 @@
 //! The Sessions page's rows: the catalog's sessions ranked against the search, each naming its
-//! host and what Enter does, then the Upload files, Settings, and Appearance rows.
+//! host and what Enter does, then the Upload files, Settings, and Appearance rows. Listing only
+//! sessions without a tab, an empty search selects the shown tab's project's first one.
 
 use std::collections::HashMap;
 
@@ -13,7 +14,8 @@ use mimux_models::{
 
 use super::{
     AppearanceOffer, Highlighted, HostChip, KillConfirmation, PageRows, PaletteContext, PaletteRow,
-    PaletteSection, RowAction, RowIcon, RowKey, SettingsOffer, TabContext, UploadOffer,
+    PaletteSection, RowAction, RowIcon, RowKey, SessionsScope, SettingsOffer, TabContext,
+    UploadOffer,
 };
 use crate::window_shell::tabs::{SETTINGS_SUMMARY, SETTINGS_TITLE};
 
@@ -22,12 +24,14 @@ const APPEARANCE_TITLE: &str = "Appearance";
 /// What the Appearance panel the Appearance row shows edits.
 const APPEARANCE_SUMMARY: &str = "Font, theme, shaders, and tab titles beside the terminal";
 
-/// Existing sessions, then sessions Enter would start, each in search order.
+/// Existing sessions, then sessions Enter would start, each in search order; `scope` leaves out
+/// sessions with a tab.
 pub(super) fn session_rows(
     catalog: &TerminalCatalog,
     context: &PaletteContext<'_>,
     query: &str,
     chosen_offer_hosts: &HashMap<ProjectId, RemoteHost>,
+    scope: SessionsScope,
 ) -> PageRows {
     let sessions = &catalog.sessions;
     let matches = search::collapse_host_offers(sessions, search::rank(sessions, query), |entry| {
@@ -39,9 +43,13 @@ pub(super) fn session_rows(
         let Some(entry) = sessions.get(matched.catalog_row) else {
             continue;
         };
+        let tabbed = context.tabs.iter().any(|tab| tab.session == &entry.session);
+        if tabbed && scope == SessionsScope::WithoutTab {
+            continue;
+        }
         if let Some(host) = entry.session.host()
             && offline_reason(catalog, host).is_some()
-            && !context.tabs.iter().any(|tab| tab.session == &entry.session)
+            && !tabbed
             && query.trim().to_lowercase() != host.as_ref().to_lowercase()
         {
             continue;
@@ -52,19 +60,49 @@ pub(super) fn session_rows(
             _ => existing.push((rank, row)),
         }
     }
-    let ranks: Vec<usize> = existing.iter().chain(&new).map(|(rank, _)| *rank).collect();
-    PageRows {
-        rows: existing
-            .into_iter()
-            .chain(new)
-            .map(|(_, row)| row)
-            .collect(),
-        closest: ranks
+    let ranked: Vec<(usize, PaletteRow)> = existing.into_iter().chain(new).collect();
+    let next_session = match (scope, context.shown) {
+        (SessionsScope::WithoutTab, Some(shown)) if query.trim().is_empty() => {
+            next_session_index(catalog, shown, &ranked)
+        }
+        _ => None,
+    };
+    let closest = next_session.or_else(|| {
+        ranked
             .iter()
             .enumerate()
-            .min_by_key(|(_, rank)| *rank)
-            .map(|(index, _)| index),
+            .min_by_key(|(_, (rank, _))| *rank)
+            .map(|(index, _)| index)
+    });
+    PageRows {
+        rows: ranked.into_iter().map(|(_, row)| row).collect(),
+        closest,
     }
+}
+
+/// The index of the shown session's project's first row in catalog order, which lists a
+/// project's sessions on each machine by their number, preferring a row on the shown session's
+/// machine; `ranked` holds each row with its catalog order, as an empty search ranks it.
+fn next_session_index(
+    catalog: &TerminalCatalog,
+    shown: &HostSession,
+    ranked: &[(usize, PaletteRow)],
+) -> Option<usize> {
+    let project = &catalog
+        .sessions
+        .iter()
+        .find(|entry| &entry.session == shown)?
+        .project;
+    ranked
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, row))| row.project.as_ref() == Some(project))
+        .min_by_key(|(_, (rank, row))| {
+            let elsewhere =
+                !matches!(&row.key, RowKey::Session(session) if session.host() == shown.host());
+            (elsewhere, *rank)
+        })
+        .map(|(index, _)| index)
 }
 
 /// The Upload files row's title.

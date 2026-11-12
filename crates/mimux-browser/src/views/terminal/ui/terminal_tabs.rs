@@ -29,12 +29,15 @@ use super::{
 };
 use crate::{
     app::application_navigation::use_app_navigation,
-    shared::ui::{
-        disclosure::Disclosure,
-        lucide_icon::LucideIcon,
-        tab_rail::{
-            TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
-            TabRailItemTrigger, TabRailLabel, TabRailPresentation, drawer::TabRailDrawer,
+    shared::{
+        text_presentation::request_text_presentation,
+        ui::{
+            disclosure::Disclosure,
+            lucide_icon::LucideIcon,
+            tab_rail::{
+                TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
+                TabRailItemTrigger, TabRailLabel, TabRailPresentation, drawer::TabRailDrawer,
+            },
         },
     },
     views::{
@@ -82,7 +85,7 @@ pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<Visibl
     })
 }
 
-/// Renders one tab per profile project and groups its available terminal sessions.
+/// Renders project tabs and groups their available terminal sessions.
 #[component]
 pub(in crate::views::terminal) fn TerminalTabs(
     visible_terminal_tabs: Memo<Vec<VisibleTerminalTab>>,
@@ -301,9 +304,11 @@ fn TerminalTabTitle(
                         let label = move || {
                             terminal_title
                                 .with(|title| {
-                                    title_mode
-                                        .get()
-                                        .label(&session_name.to_string(), title.as_ref())
+                                    request_text_presentation(
+                                        &title_mode
+                                            .get()
+                                            .label(&session_name.to_string(), title.as_ref()),
+                                    )
                                 })
                         };
                         view! {

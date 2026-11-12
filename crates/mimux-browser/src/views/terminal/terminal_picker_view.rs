@@ -1,32 +1,26 @@
-use std::collections::HashMap;
-
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
 use mimux_client::MimuxClient;
 use mimux_i18n::{list_profiles_error_message, list_projects_error_message, use_i18n};
-use mimux_models::{HostSession, Project, ProjectAppearance};
+use mimux_models::{HostSession, Project};
 use mimux_ui_contracts::test_ids;
 
 use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
+    home_projects::{HomeApps, HomeProjectList, provide_home_projects},
     home_tour, other_sessions_tour,
     profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
     terminal_activity::TerminalActivityContext,
-    terminal_model::{
-        project_sessions::project_for_session,
-        terminal_tabs::{VisibleTerminalTab, visible_tabs},
-    },
+    terminal_model::project_sessions::project_for_session,
     terminal_state::{TerminalSessions, TerminalSessionsContext, TerminalStatus},
-    ui::{
-        manage_projects_action::ManageProjectsAction, profile_switcher::ProfileSwitcher,
-        terminal_status::TerminalSessionStatusGlyph,
-    },
+    ui::{manage_projects_action::ManageProjectsAction, profile_switcher::ProfileSwitcher},
 };
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
         error::log_error,
         grpc::RequestError,
+        text_presentation::request_text_presentation,
         toast::toast_context::ToastContext,
         ui::{
             app_bar::AppBar,
@@ -44,13 +38,9 @@ use crate::{
         },
     },
     views::{
-        details::details_summary_row::DetailsSummaryRow,
+        agents::usage_strip::UsageStrip,
         profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
-        projects::{
-            active_projects,
-            api::query::{invalidate_project_queries, use_list_projects},
-            project_appearance::ProjectAppearanceMark,
-        },
+        projects::api::query::{invalidate_project_queries, use_list_projects},
         settings::system_settings::SystemSettingsContext,
     },
 };
@@ -66,24 +56,8 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
     let navigation = use_app_navigation();
     let profile = use_get_active_profile();
     let projects = use_list_projects();
-    let sessions = expect_context::<TerminalSessionsContext>().sessions;
     let available = expect_context::<AvailableTerminalSessionsContext>();
-    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-    let project_tabs = Memo::new(move |_| {
-        let profile = profile.get().and_then(Result::ok).flatten();
-        let projects = active_projects(projects.get().and_then(Result::ok).unwrap_or_default());
-        visible_tabs(
-            profile.as_ref().map(mimux_models::Profile::projects),
-            profile_tabs.tabs().as_ref(),
-            Some(&profile_tabs.project_selections()),
-            &projects,
-            &available.session_names_or_empty(),
-            &sessions.with(TerminalSessions::names),
-        )
-        .into_iter()
-        .filter(|tab| tab.project_id.is_some())
-        .collect::<Vec<_>>()
-    });
+    let now = provide_home_projects();
     let title = Signal::derive(move || {
         profile.get().and_then(Result::ok).flatten().map_or_else(
             || t_string!(i18n, workspace.projects).to_owned(),
@@ -138,7 +112,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 </div>
             </AppBar>
             <ScreenBody presentation=ScreenBodyPresentation::Picker>
-                <DetailsSummaryRow on_open=Callback::new(move |()| navigation.terminal.details()) />
+                <HomeApps />
                 <Show when=loading>
                     <StatusState
                         message=t_string!(i18n, terminal.loading_sessions)
@@ -175,17 +149,20 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                         })
                 }}
                 <Show when=move || {
-                    !loading() && error.get().is_none() && project_tabs.get().is_empty()
+                    !loading() && error.get().is_none()
+                        && projects
+                            .with(|projects| {
+                                projects
+                                    .as_ref()
+                                    .and_then(|result| result.as_ref().ok())
+                                    .is_some_and(|projects| {
+                                        !projects.iter().any(Project::is_active)
+                                    })
+                            })
                 }>
                     <StatusState message=t_string!(i18n, workspace.no_projects) />
                 </Show>
-                <ProfileProjectList
-                    tabs=project_tabs
-                    projects
-                    on_select=Callback::new(move |target| {
-                        navigation.terminal.terminal(target);
-                    })
-                />
+                <HomeProjectList />
                 <div
                     class="terminal-picker-sessions"
                     data-tour=home_tour::MORE_PLACES_ANCHOR.value()
@@ -226,6 +203,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 </div>
                 <CloseAllTerminalTabs />
             </ScreenBody>
+            <UsageStrip now />
         </Screen>
     }
 }
@@ -311,85 +289,6 @@ fn CloseAllTerminalTabs() -> impl IntoView {
                 </DialogActions>
             </ConfirmationDialogContent>
         </ConfirmationDialog>
-    }
-}
-
-#[derive(Clone, Eq, PartialEq)]
-struct ProfileProjectListEntry {
-    name: HostSession,
-    activation_name: HostSession,
-    session_names: Vec<HostSession>,
-    label: String,
-    appearance: ProjectAppearance,
-}
-
-#[component]
-fn ProfileProjectList(
-    tabs: Memo<Vec<VisibleTerminalTab>>,
-    projects: LocalResource<Result<Vec<Project>, RequestError>>,
-    on_select: Callback<HostSession>,
-) -> impl IntoView {
-    let entries = Memo::new(move |_| {
-        let tabs = tabs.get();
-        projects.with(|projects| {
-            projects
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .map_or_else(Vec::new, |projects| {
-                    profile_project_list_entries(tabs, projects)
-                })
-        })
-    });
-
-    view! {
-        <div class="terminal-picker-entries">
-            <For each=move || entries.get() key=|entry| entry.name.clone() let:entry>
-                <ProfileProjectRow entry on_select />
-            </For>
-        </div>
-    }
-}
-
-fn profile_project_list_entries(
-    tabs: Vec<VisibleTerminalTab>,
-    projects: &[Project],
-) -> Vec<ProfileProjectListEntry> {
-    let projects_by_id = projects
-        .iter()
-        .map(|project| (project.id(), project))
-        .collect::<HashMap<_, _>>();
-    tabs.into_iter()
-        .filter_map(|tab| {
-            let project = projects_by_id.get(tab.project_id.as_ref()?).copied()?;
-            Some(ProfileProjectListEntry {
-                name: tab.name,
-                activation_name: tab.activation_name,
-                session_names: tab.session_names,
-                label: project.display_name().to_string(),
-                appearance: project.appearance().clone(),
-            })
-        })
-        .collect()
-}
-
-#[component]
-fn ProfileProjectRow(
-    entry: ProfileProjectListEntry,
-    on_select: Callback<HostSession>,
-) -> impl IntoView {
-    let target = entry.activation_name.clone();
-    view! {
-        <ListRow
-            attr:data-tour=home_tour::PROJECT_ANCHOR.value()
-            test_id=test_ids::SESSION_BUTTON.value()
-            data_tab_name=entry.name.to_string()
-            on_click=Callback::new(move |()| on_select.run(target.clone()))
-        >
-            <ProjectAppearanceMark appearance=entry.appearance size=20 />
-            <span class="terminal-picker-label">{entry.label}</span>
-            <TerminalSessionStatusGlyph names=entry.session_names selected=entry.activation_name />
-            <Chevron />
-        </ListRow>
     }
 }
 
@@ -546,9 +445,11 @@ fn OtherSessionRow(name: HostSession) -> impl IntoView {
     let target = name.clone();
     let data_tab_name = name.to_string();
     let label = move || {
-        title_mode
-            .get()
-            .label(&name.to_string(), activity.title(&name).as_ref())
+        request_text_presentation(
+            &title_mode
+                .get()
+                .label(&name.to_string(), activity.title(&name).as_ref()),
+        )
     };
     view! {
         <ListRow

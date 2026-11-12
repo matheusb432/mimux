@@ -9,8 +9,10 @@ mod session_mark;
 mod summary;
 mod thread;
 mod thread_history;
+mod thread_resume;
 mod thread_review;
 mod thread_sync;
+pub mod thread_zones;
 
 use std::{fmt, time::Duration};
 
@@ -35,15 +37,16 @@ pub use summary::{
 };
 use thiserror::Error;
 pub use thread::{
-    AgentHostName, AgentOwnerEpoch, AgentRowMerge, AgentStoreIncarnation, AgentSubagents,
-    AgentSyncRevision, AgentThread, AgentThreadAdoption, AgentThreadEnd, AgentThreadEndReason,
-    AgentThreadKey, AgentThreadOwnership, AgentThreadVersion,
+    AgentHostName, AgentOwnerEpoch, AgentRowMerge, AgentStoreIncarnation, AgentSubagentStop,
+    AgentSubagents, AgentSyncRevision, AgentThread, AgentThreadAdoption, AgentThreadEnd,
+    AgentThreadEndReason, AgentThreadKey, AgentThreadOwnership, AgentThreadVersion,
 };
 pub use thread_history::{
-    AGENT_CLOSED_THREADS_PAGE_MAX, AGENT_THREADS_CLOSED_SHOWN, AGENT_THREADS_UNCLOSED_SHOWN_MAX,
-    AgentClosedThreadsCursor, AgentClosedThreadsPage, AgentHostSync, AgentThreadHistory,
-    AgentThreadHost, AgentThreadListing, AgentThreadPeers,
+    AGENT_CLOSED_THREADS_PAGE_DEFAULT, AGENT_CLOSED_THREADS_PAGE_MAX, AGENT_THREADS_CLOSED_SHOWN,
+    AGENT_THREADS_UNCLOSED_SHOWN_MAX, AgentClosedThreadsCursor, AgentClosedThreadsPage,
+    AgentHostSync, AgentThreadHistory, AgentThreadHost, AgentThreadListing, AgentThreadPeers,
 };
+pub use thread_resume::{AgentResumeCommand, AgentResumedSession, AgentResumedSessionKind};
 pub use thread_review::{
     AGENT_THREAD_SETTLE_AFTER, AgentReviewEpoch, AgentThreadReview, AgentThreadReviewDecision,
     AgentThreadReviewState,
@@ -56,7 +59,7 @@ pub use thread_sync::{
 use crate::{
     RemoteHost, SessionName,
     terminal_activity::{TerminalNotification, TerminalPaneId},
-    text::printable_text,
+    text::bounded_text,
 };
 
 /// Bounds the agents one machine reports.
@@ -71,6 +74,7 @@ const AGENT_IDENTIFIER_BYTES_MAX: usize = 128;
 const AGENT_PATH_BYTES_MAX: usize = 4096;
 const AGENT_TASK_ID_BYTES_MAX: usize = 32;
 const AGENT_TOOL_NAME_CHARS_MAX: usize = 64;
+const AGENT_SUBAGENT_TYPE_CHARS_MAX: usize = 64;
 const AGENT_TEXT_CHARS_MAX: usize = 256;
 
 fn is_identifier(value: &str, bytes_max: usize) -> bool {
@@ -271,6 +275,15 @@ impl AgentHarness {
             Self::Codex => "Codex",
         }
     }
+
+    /// The command that runs the agent in a shell.
+    #[must_use]
+    pub const fn command(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::Codex => "codex",
+        }
+    }
 }
 
 /// A pwf task ID such as `MUX-0290`.
@@ -336,46 +349,6 @@ pub enum AgentTaskIdsError {
     Repeated,
 }
 
-macro_rules! bounded_text {
-    ($(#[$meta:meta])* $name:ident, $error:ident, $chars_max:expr, $message:literal) => {
-        $(#[$meta])*
-        #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-        pub struct $name(String);
-
-        impl $name {
-            /// Returns `None` when the text has nothing printable.
-            #[must_use]
-            pub fn from_text(raw: &str) -> Option<Self> {
-                printable_text(raw, $chars_max).map(Self)
-            }
-
-            /// Accepts only text that [`Self::from_text`] would keep unchanged.
-            pub fn try_new(value: String) -> Result<Self, $error> {
-                match Self::from_text(&value) {
-                    Some(text) if text.0 == value => Ok(text),
-                    _ => Err($error),
-                }
-            }
-        }
-
-        impl AsRef<str> for $name {
-            fn as_ref(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(&self.0)
-            }
-        }
-
-        #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
-        #[error($message)]
-        pub struct $error;
-    };
-}
-
 bounded_text!(
     /// Bounded printable text an agent reported, such as a command, question, or error message.
     AgentText,
@@ -391,6 +364,22 @@ bounded_text!(
     AGENT_TOOL_NAME_CHARS_MAX,
     "tool names are empty, unprintable, or too long"
 );
+
+bounded_text!(
+    /// What kind of agent a subagent is, its hooks' `agent_type`, such as `general-purpose` or
+    /// `Explore`.
+    AgentSubagentType,
+    AgentSubagentTypeError,
+    AGENT_SUBAGENT_TYPE_CHARS_MAX,
+    "subagent types are empty, unprintable, or too long"
+);
+
+/// A subagent a hook names, with its type when the hook names one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentSubagent {
+    pub id: AgentSubagentId,
+    pub agent_type: Option<AgentSubagentType>,
+}
 
 /// A tool call: its tool and a one-line summary such as its command, path, or URL.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -715,7 +704,7 @@ pub enum AgentEvent {
         tool_use: Option<AgentToolUseId>,
         /// The subagent that made the call, whose calls the main thread's activity does not
         /// follow.
-        subagent: Option<AgentSubagentId>,
+        subagent: Option<AgentSubagent>,
     },
     PermissionRequested(AgentStep),
     QuestionsAsked {
@@ -726,13 +715,13 @@ pub enum AgentEvent {
         tool_use: Option<AgentToolUseId>,
         /// The owner interrupted the call, which ends the turn.
         interrupted: bool,
-        subagent: Option<AgentSubagentId>,
+        subagent: Option<AgentSubagent>,
     },
     /// The main thread started writing a message.
     AnswerStarted,
     /// The main thread finished writing a message.
     AnswerFinished,
-    SubagentStarted(AgentSubagentId),
+    SubagentStarted(AgentSubagent),
     SubagentStopped(AgentSubagentId),
     /// Claude waited a minute at its prompt.
     Idle,
@@ -764,7 +753,7 @@ impl AgentEvent {
     }
 
     /// The subagent whose tool call the event reports.
-    const fn calling_subagent(&self) -> Option<&AgentSubagentId> {
+    const fn calling_subagent(&self) -> Option<&AgentSubagent> {
         match self {
             Self::ToolStarted { subagent, .. } | Self::ToolFinished { subagent, .. } => {
                 subagent.as_ref()
@@ -821,6 +810,9 @@ pub struct AgentStatus {
     pub answering: bool,
     /// Subagents and background agents still running, even while the agent is done.
     pub live_subagents: u32,
+    /// The types of the live subagents whose hooks named one, in the order they started; a
+    /// machine that predates them sends none, so clients show the count alone.
+    pub live_subagent_types: Vec<AgentSubagentType>,
     pub prompt_cache: Option<AgentPromptCache>,
     pub context_tokens: Option<AgentContextTokens>,
     /// The conversation's title, which Claude generates and `/rename` replaces.

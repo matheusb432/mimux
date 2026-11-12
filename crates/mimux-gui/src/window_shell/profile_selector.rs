@@ -91,16 +91,12 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
     use mimux_models::{
-        HostSession, Profile, ProfileFileFilter, ProfileName, ProjectAppearance, ProjectIcon,
-        ProjectName, SessionName, profiles::appearance::ProfileAppearance,
-        terminal_catalog::TerminalCatalogSession,
+        Profile, ProfileFileFilter, ProfileName, ProjectAppearance, ProjectIcon, ProjectName,
+        profiles::appearance::ProfileAppearance, terminal_catalog::TerminalCatalogSession,
     };
 
     use super::*;
-
-    fn project_id(id: &str) -> ProjectId {
-        ProjectId::try_new(id.to_owned()).unwrap()
-    }
+    use crate::test_fixtures::{local, project_id};
 
     fn profile(id: i64, name: &str, projects: &[&str]) -> Profile {
         Profile::try_new(
@@ -117,7 +113,7 @@ mod tests {
         TerminalCatalogSession {
             project: project_id(project),
             project_name: ProjectName::try_new(project.to_owned()).unwrap(),
-            session: HostSession::local(SessionName::try_new(project.to_lowercase()).unwrap()),
+            session: local(&project.to_lowercase()),
             appearance: ProjectAppearance::with_inherited_color(ProjectIcon::default(), color),
             live: true,
             in_profile: true,

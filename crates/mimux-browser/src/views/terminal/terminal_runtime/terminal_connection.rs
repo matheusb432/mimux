@@ -201,7 +201,7 @@ fn start_connection_attempt(
 }
 
 impl TerminalConnection {
-    /// Subscribes to foreground events and opens the first stream.
+    /// Subscribes to foreground events and opens the first stream once the terminal is shown.
     #[must_use]
     pub fn start(config: TerminalConnectionConfig) -> Self {
         let TerminalConnectionConfig {
@@ -217,16 +217,23 @@ impl TerminalConnection {
             on_state,
         } = config;
 
+        let visibility_since = wall_clock_ms();
+        let visibility = StreamVisibility::new(
+            resume_eligibility(),
+            foreground.is_visible_untracked(),
+            visibility_since,
+        );
         let mut core = ConnCore::new(jitter_seed(), resume_strategy);
+        // A terminal out of view, such as every tab but the one shown when the page starts, opens
+        // its first stream once shown.
+        core.handle_input(ConnInput::DemandChanged(
+            visibility.demand(visibility_since),
+            now_ms(),
+        ));
         start_connection_attempt(
             &mut core,
             ConnInput::Connect(now_ms()),
             reconnect_policy_initial,
-        );
-        let visibility = StreamVisibility::new(
-            resume_eligibility(),
-            foreground.is_visible_untracked(),
-            wall_clock_ms(),
         );
         let connection = Rc::new(TerminalConnectionInner {
             core: RefCell::new(core),
@@ -262,7 +269,7 @@ impl TerminalConnection {
         install_callbacks(&connection);
         subscribe_foreground(&connection);
 
-        // The core produced the initial OpenSocket effect before browser callbacks were installed.
+        // The core produced its initial effects before browser callbacks were installed.
         apply_pending_effects(&connection);
         reconcile_demand(&connection);
 

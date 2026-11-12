@@ -9,10 +9,11 @@ use thiserror::Error;
 use crate::{
     ports::{RemoteHostClient, TerminalClient, TerminalClientError, app_db::AppDb},
     projects::project_store::ProjectReadStore as _,
+    terminal::{
+        SESSION_CREATION_ATTEMPTS_MAX, SessionCreationError, create_first_free_session,
+        live_session_names,
+    },
 };
-
-/// Bounds the names tried when concurrent creators keep taking the chosen one first.
-const CREATION_ATTEMPTS_MAX: usize = 4;
 
 #[derive(Debug)]
 pub struct StartScratchTerminalSession {
@@ -105,37 +106,27 @@ pub async fn execute(
     if let Some(project) = owner(base.as_session_name()) {
         return Err(StartScratchTerminalSessionError::BaseOwned { project, base });
     }
-    let live = {
-        let terminal = Arc::clone(&terminal);
-        tokio::task::spawn_blocking(move || terminal.session_names())
-            .await
-            .map_err(StartScratchTerminalSessionError::Worker)?
-            .map_err(StartScratchTerminalSessionError::Terminal)?
-    };
-    // Each running session and each project claims at most one candidate.
-    let candidates_max = live.len() + active_projects.len() + CREATION_ATTEMPTS_MAX;
-    let candidates = base
-        .session_names()
-        .take(candidates_max)
-        .filter(|name| !live.contains(name) && owner(name).is_none())
-        .take(CREATION_ATTEMPTS_MAX)
-        .collect::<Vec<_>>();
-    for session_name in candidates {
-        let terminal = Arc::clone(&terminal);
-        let (name, directory) = (session_name.clone(), home.clone());
-        match tokio::task::spawn_blocking(move || terminal.create(&name, &directory))
-            .await
-            .map_err(StartScratchTerminalSessionError::Worker)?
-        {
-            Ok(()) => {
-                return Ok(StartedScratchTerminalSession {
-                    session_name,
-                    observation: None,
-                });
-            }
-            Err(TerminalClientError::AlreadyExists { .. }) => {}
-            Err(error) => return Err(StartScratchTerminalSessionError::Terminal(error)),
+    let live = live_session_names(&terminal).await?;
+    let candidates = base.free_session_names(
+        &active_projects,
+        |project| project.mux_session_name(),
+        &live,
+        SESSION_CREATION_ATTEMPTS_MAX,
+    );
+    match create_first_free_session(&terminal, candidates, home).await? {
+        Some(session_name) => Ok(StartedScratchTerminalSession {
+            session_name,
+            observation: None,
+        }),
+        None => Err(StartScratchTerminalSessionError::NamesTaken(base)),
+    }
+}
+
+impl From<SessionCreationError> for StartScratchTerminalSessionError {
+    fn from(error: SessionCreationError) -> Self {
+        match error {
+            SessionCreationError::Terminal(error) => Self::Terminal(error),
+            SessionCreationError::Worker(error) => Self::Worker(error),
         }
     }
-    Err(StartScratchTerminalSessionError::NamesTaken(base))
 }

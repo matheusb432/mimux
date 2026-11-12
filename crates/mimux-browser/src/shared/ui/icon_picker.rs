@@ -21,7 +21,7 @@ use super::{
 const ICON_PICKER_PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(30).unwrap();
 
 /// Describes one selectable icon without assigning product meaning to its identifier.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct IconPickerOption {
     id: &'static str,
     label: &'static str,
@@ -75,7 +75,7 @@ pub fn IconPicker(
     let option_test_id = StoredValue::new(option_test_id);
     let query = RwSignal::new(String::new());
     let category = RwSignal::new(IconPickerCategory::default());
-    let filtered_options = Signal::derive(move || {
+    let filtered_options = Memo::new(move |_| {
         let query = query.get().trim().to_ascii_lowercase();
         let category = category.get();
         options.with_value(|options| {
@@ -125,7 +125,7 @@ pub fn IconPicker(
                     search_test_id=search_test_id.get_value()
                 />
                 <IconPickerChoices
-                    filtered_options
+                    filtered_options=Signal::from(filtered_options)
                     pagination_data
                     selected_id
                     selected_color

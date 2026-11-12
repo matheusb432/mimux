@@ -4,12 +4,19 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use mimux_application::ghostty::ports::DesktopClient;
-use mimux_client::{MimuxClient, host_request, request, streaming::StreamConnection};
+use mimux_client::{MimuxClient, RpcError, host_request, request, streaming::StreamConnection};
 use mimux_models::{
-    HostSession, Profile, ProfileId, Project, ProjectId, RemoteHost, ScratchSessionBase,
-    SessionName, TerminalShellLifecycle, TerminalTabTitleMode, terminal_catalog::TerminalCatalog,
+    HostSession, Profile, ProfileId, Project, ProjectId, ProjectPath, RemoteHost,
+    ScratchSessionBase, SessionName, TerminalShellLifecycle, TerminalTabTitleMode,
+    task_session::TaskSessionOptions,
+    task_tracker::{
+        TrackedTask, TrackedTaskDraft, TrackedTaskListing, TrackedTaskRequestId,
+        TrackedTaskShorthand,
+    },
+    terminal::TerminalCommandLine,
+    terminal_catalog::TerminalCatalog,
 };
-use mimux_wire::pb;
+use mimux_wire::{DecodeModelError, pb};
 
 use crate::{
     server_access::ServerAccess,
@@ -25,9 +32,42 @@ const PROFILE_SUMMARIES_DURATION_MAX: Duration = Duration::from_secs(10);
 /// Bounds the profiles whose saved tabs one summary reads.
 const SUMMARIZED_PROFILES_MAX: usize = 64;
 
+/// Cloning shares the connection.
+#[derive(Clone)]
 pub struct RpcDesktopClient {
     access: ServerAccess,
     client: MimuxClient,
+}
+
+/// Why the server could not answer for this machine's pwf.
+#[derive(Debug, thiserror::Error)]
+pub enum TaskTrackerRequestError {
+    #[error(transparent)]
+    Rpc(#[from] RpcError),
+    #[error("the server answered in a form this window can't read")]
+    Undecodable(#[from] DecodeModelError),
+}
+
+/// The shell on this machine that [`RpcDesktopClient::run_command`] types into.
+#[derive(Clone, Copy, Debug)]
+pub enum CommandShell<'a> {
+    /// A new session of the project under its first free session name, in its directory.
+    NewProjectSession(&'a ProjectId),
+    /// The pane the running session shows, which must wait at an idle shell.
+    IdleSession(&'a SessionName),
+}
+
+/// Why [`RpcDesktopClient::start_scratch_session_with_command`] did not run its command.
+#[derive(Debug, thiserror::Error)]
+pub enum ScratchCommandError {
+    /// The server started `session` but did not type the command into it.
+    #[error("session {session} started without its command")]
+    Untyped {
+        session: SessionName,
+        source: mimux_client::RpcError,
+    },
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
 }
 
 impl RpcDesktopClient {
@@ -81,6 +121,21 @@ impl DesktopClient for RpcDesktopClient {
             .collect::<Result<_, _>>()?)
     }
 
+    async fn projects(&self) -> anyhow::Result<Vec<Project>> {
+        let response = self
+            .client
+            .projects()
+            .list_projects(request(pb::ListProjectsRequest {}))
+            .await
+            .map_err(rpc_error)?
+            .into_inner();
+        Ok(response
+            .projects
+            .into_iter()
+            .map(Project::try_from)
+            .collect::<Result<_, _>>()?)
+    }
+
     async fn catalog(&self, profile_id: ProfileId) -> anyhow::Result<TerminalCatalog> {
         let response = self
             .client
@@ -131,13 +186,19 @@ impl DesktopClient for RpcDesktopClient {
         }
     }
 
-    async fn open_tab(&self, profile: ProfileId, session: &HostSession) -> anyhow::Result<()> {
+    async fn open_tab(
+        &self,
+        profile: ProfileId,
+        session: &HostSession,
+        insert_after: Option<&HostSession>,
+    ) -> anyhow::Result<()> {
         self.client
             .profile_terminal_tabs()
             .open_profile_terminal_tab(request(pb::OpenProfileTerminalTabRequest {
                 profile_id: *profile.as_ref(),
                 session_name: session.name().to_string(),
                 host: session.host().map(ToString::to_string),
+                insert_after: insert_after.map(pb::HostSessionName::from),
             }))
             .await?;
         Ok(())
@@ -169,6 +230,53 @@ impl DesktopClient for RpcDesktopClient {
             .map_err(rpc_error)?;
         Ok(())
     }
+
+    async fn reorder_project_tabs(
+        &self,
+        project: &ProjectId,
+        sessions: &[HostSession],
+        sessions_observed: &[HostSession],
+    ) -> anyhow::Result<()> {
+        let names = |sessions: &[HostSession]| {
+            sessions
+                .iter()
+                .map(pb::HostSessionName::from)
+                .collect::<Vec<_>>()
+        };
+        self.client
+            .profile_terminal_tabs()
+            .reorder_project_terminal_tabs(request(pb::ReorderProjectTerminalTabsRequest {
+                project_id: project.to_string(),
+                sessions: names(sessions),
+                sessions_observed: names(sessions_observed),
+            }))
+            .await
+            .map_err(|status| {
+                conflict_or_rpc_error(
+                    status,
+                    pb::ErrorReason::ProjectTerminalTabOrderConflict,
+                    "another client changed these tabs first",
+                )
+            })?;
+        Ok(())
+    }
+
+    async fn reorder_profile_projects(
+        &self,
+        profile: ProfileId,
+        projects: &[ProjectId],
+        projects_observed: &[ProjectId],
+    ) -> anyhow::Result<()> {
+        self.replace_profile_projects(profile, projects, projects_observed)
+            .await
+            .map_err(|status| {
+                conflict_or_rpc_error(
+                    status,
+                    pb::ErrorReason::ProjectOrderConflict,
+                    "another client changed the profile's projects first",
+                )
+            })
+    }
 }
 
 impl RpcDesktopClient {
@@ -195,6 +303,152 @@ impl RpcDesktopClient {
             Some(host) => HostSession::remote(host.clone(), session_name),
             None => HostSession::local(session_name),
         })
+    }
+
+    /// Starts a session outside every project on this machine, named after `base`, in
+    /// `directory`, and types `command` into its shell, which must be of the POSIX family; returns
+    /// the session's name.
+    pub async fn start_scratch_session_with_command(
+        &self,
+        base: &ScratchSessionBase,
+        directory: &ProjectPath,
+        command: &TerminalCommandLine,
+    ) -> Result<SessionName, ScratchCommandError> {
+        let session_name = self
+            .client
+            .terminal_sessions()
+            .run_terminal_command(host_request(pb::RunTerminalCommandRequest {
+                host: None,
+                target: Some(pb::run_terminal_command_request::Target::ScratchNameBase(
+                    base.to_string(),
+                )),
+                directory: Some(directory.to_string()),
+                command: command.as_ref().to_owned(),
+                busy_allowed: false,
+                posix_shell_required: true,
+            }))
+            .await
+            .map_err(scratch_command_error)?
+            .into_inner()
+            .session_name;
+        Ok(SessionName::try_new(session_name).map_err(anyhow::Error::from)?)
+    }
+
+    pub async fn project(&self, project: &ProjectId) -> anyhow::Result<Project> {
+        let project = self
+            .client
+            .projects()
+            .get_project(request(pb::GetProjectRequest {
+                project_id: project.to_string(),
+            }))
+            .await
+            .map_err(rpc_error)?
+            .into_inner()
+            .project
+            .with_context(|| format!("project {project} no longer exists"))?;
+        Ok(Project::try_from(project)?)
+    }
+
+    /// The active tasks of every pwf project, as this machine's pwf lists them.
+    pub async fn tracked_tasks(&self) -> Result<TrackedTaskListing, TaskTrackerRequestError> {
+        let response = self
+            .client
+            .task_tracker()
+            .list_tracked_tasks(request(pb::ListTrackedTasksRequest {}))
+            .await
+            .map_err(RpcError::from)?
+            .into_inner();
+        Ok(TrackedTaskListing::try_from(response)?)
+    }
+
+    /// The choices `pwf session` accepts on this machine.
+    pub async fn task_session_options(
+        &self,
+    ) -> Result<TaskSessionOptions, TaskTrackerRequestError> {
+        let response = self
+            .client
+            .task_tracker()
+            .get_task_session_options(request(pb::GetTaskSessionOptionsRequest {}))
+            .await
+            .map_err(RpcError::from)?
+            .into_inner();
+        Ok(TaskSessionOptions::try_from(response)?)
+    }
+
+    /// Adds a task to `project` from `shorthand` through this machine's pwf, as `pwf task add`
+    /// does. A retry with the same `request_id` returns the task the first attempt added instead
+    /// of adding another, so keep it across the retries of one add, including after a failure
+    /// that may have added the task.
+    pub async fn add_tracked_task(
+        &self,
+        project: &ProjectId,
+        shorthand: &TrackedTaskShorthand,
+        request_id: &TrackedTaskRequestId,
+    ) -> Result<TrackedTask, TaskTrackerRequestError> {
+        let response = self
+            .client
+            .task_tracker()
+            .add_tracked_task(request(pb::AddTrackedTaskRequest {
+                project_id: project.to_string(),
+                shorthand: shorthand.as_str().to_owned(),
+                request_id: request_id.to_string(),
+            }))
+            .await
+            .map_err(RpcError::from)?
+            .into_inner();
+        Ok(TrackedTask::try_from(response)?)
+    }
+
+    /// The task adding `shorthand` to `project` would add, as this machine's pwf renders it;
+    /// adds nothing.
+    pub async fn draft_tracked_task(
+        &self,
+        project: &ProjectId,
+        shorthand: &TrackedTaskShorthand,
+    ) -> Result<TrackedTaskDraft, TaskTrackerRequestError> {
+        let response = self
+            .client
+            .task_tracker()
+            .draft_tracked_task(request(pb::DraftTrackedTaskRequest {
+                project_id: project.to_string(),
+                shorthand: shorthand.as_str().to_owned(),
+            }))
+            .await
+            .map_err(RpcError::from)?
+            .into_inner();
+        Ok(TrackedTaskDraft::try_from(response)?)
+    }
+
+    /// Types `command` and Enter into `shell` on this machine, a shell of the POSIX family;
+    /// returns the session it ran in.
+    pub async fn run_command(
+        &self,
+        shell: CommandShell<'_>,
+        command: &TerminalCommandLine,
+    ) -> Result<SessionName, RpcError> {
+        let target = match shell {
+            CommandShell::NewProjectSession(project) => {
+                pb::run_terminal_command_request::Target::ProjectId(project.to_string())
+            }
+            CommandShell::IdleSession(session) => {
+                pb::run_terminal_command_request::Target::SessionName(session.to_string())
+            }
+        };
+        let session_name = self
+            .client
+            .terminal_sessions()
+            .run_terminal_command(host_request(pb::RunTerminalCommandRequest {
+                host: None,
+                target: Some(target),
+                directory: None,
+                command: command.as_ref().to_owned(),
+                busy_allowed: false,
+                posix_shell_required: true,
+            }))
+            .await?
+            .into_inner()
+            .session_name;
+        SessionName::try_new(session_name).map_err(|_| RpcError::invalid_response())
     }
 
     /// The sessions this machine runs.
@@ -258,16 +512,36 @@ impl RpcDesktopClient {
         &self,
         update: &ProfileProjectsUpdate,
     ) -> anyhow::Result<()> {
+        self.replace_profile_projects(update.profile_id, &update.project_ids, &update.observed)
+            .await
+            .map_err(|status| {
+                conflict_or_rpc_error(
+                    status,
+                    pb::ErrorReason::ProjectOrderConflict,
+                    "another client changed them first. Your changes stay; save again to replace \
+                     theirs",
+                )
+            })
+    }
+
+    /// Replaces a profile's members with `project_ids` in order, unless they differ from
+    /// `observed`.
+    async fn replace_profile_projects(
+        &self,
+        profile_id: ProfileId,
+        project_ids: &[ProjectId],
+        observed: &[ProjectId],
+    ) -> Result<(), tonic::Status> {
         let ids = |ids: &[ProjectId]| pb::ProfileProjectIds {
             project_ids: ids.iter().map(ToString::to_string).collect(),
         };
         let mut request_value = pb::UpdateProfileRequest {
-            profile_id: *update.profile_id.as_ref(),
+            profile_id: *profile_id.as_ref(),
             changes: Some(pb::ProfileChanges {
-                projects: Some(ids(&update.project_ids)),
+                projects: Some(ids(project_ids)),
             }),
             preconditions: Some(pb::ProfilePreconditions {
-                projects: Some(ids(&update.observed)),
+                projects: Some(ids(observed)),
             }),
             ..pb::UpdateProfileRequest::default()
         };
@@ -279,18 +553,7 @@ impl RpcDesktopClient {
         self.client
             .profiles()
             .update_profile(request(request_value))
-            .await
-            .map_err(|status| {
-                let error = mimux_client::RpcError::from(status);
-                if error.reason() == Some(pb::ErrorReason::ProjectOrderConflict) {
-                    anyhow::anyhow!(
-                        "another client changed them first. Your changes stay; save again to \
-                         replace theirs"
-                    )
-                } else {
-                    error.into()
-                }
-            })?;
+            .await?;
         Ok(())
     }
 }
@@ -367,4 +630,35 @@ async fn saved_tab_count(
 
 fn rpc_error(status: tonic::Status) -> anyhow::Error {
     mimux_client::RpcError::from(status).into()
+}
+
+/// Names the session a refused command started, which the server left without the command.
+fn scratch_command_error(status: tonic::Status) -> ScratchCommandError {
+    let error = mimux_client::RpcError::from(status);
+    let untyped = error
+        .detail()
+        .and_then(|detail| detail.session_name.clone())
+        .filter(|_| error.reason() == Some(pb::ErrorReason::TerminalCommandNotTyped))
+        .and_then(|session| SessionName::try_new(session).ok());
+    match untyped {
+        Some(session) => ScratchCommandError::Untyped {
+            session,
+            source: error,
+        },
+        None => ScratchCommandError::Failed(error.into()),
+    }
+}
+
+/// Says `conflict` when the server refused for `reason`, and what it said otherwise.
+fn conflict_or_rpc_error(
+    status: tonic::Status,
+    reason: pb::ErrorReason,
+    conflict: &'static str,
+) -> anyhow::Error {
+    let error = mimux_client::RpcError::from(status);
+    if error.reason() == Some(reason) {
+        anyhow::anyhow!(conflict)
+    } else {
+        error.into()
+    }
 }

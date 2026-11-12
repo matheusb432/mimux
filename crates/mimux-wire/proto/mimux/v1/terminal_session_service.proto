@@ -15,6 +15,10 @@ service TerminalSessionService {
   rpc CheckTerminalSession(CheckTerminalSessionRequest) returns (CheckTerminalSessionResponse);
   rpc ListTerminalSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
   rpc ResolveTerminalPath(ResolveTerminalPathRequest) returns (ResolveTerminalPathResponse);
+  rpc ListTerminalPanes(ListTerminalPanesRequest) returns (ListTerminalPanesResponse);
+  rpc CaptureTerminalSession(CaptureTerminalSessionRequest) returns (CaptureTerminalSessionResponse);
+  rpc SendTerminalInput(SendTerminalInputRequest) returns (SendTerminalInputResponse);
+  rpc RunTerminalCommand(RunTerminalCommandRequest) returns (RunTerminalCommandResponse);
 }
 
 message GetTerminalCatalogRequest {
@@ -152,4 +156,146 @@ enum TerminalPathKind {
   TERMINAL_PATH_KIND_UNSPECIFIED = 0;
   TERMINAL_PATH_KIND_FILE = 1;
   TERMINAL_PATH_KIND_DIRECTORY = 2;
+}
+
+// Lists every pane of the tmux sessions on this machine or, through its own Mimux, on a configured
+// host. Read-only. Lifecycles other than tmux return FAILED_PRECONDITION. An unknown host returns
+// INVALID_ARGUMENT, an unreachable one UNAVAILABLE, and a host whose Mimux predates pane requests
+// FAILED_PRECONDITION; the other pane requests answer for hosts the same way.
+message ListTerminalPanesRequest {
+  // A configured SSH host, absent for this machine.
+  optional string host = 1;
+}
+
+message ListTerminalPanesResponse {
+  // Sessions in tmux's order, skipping names Mimux cannot address.
+  repeated TerminalSessionPanes sessions = 1;
+  // The socket of the tmux server that runs these panes, which a process in one of them finds
+  // in `TMUX`; absent where the platform has no tmux socket.
+  optional string tmux_socket_path = 2;
+}
+
+message TerminalSessionPanes {
+  string session_name = 1;
+  // The clients attached to the session, such as the terminal tabs that show it.
+  uint32 attached_clients = 2;
+  // By window, then position.
+  repeated TerminalPane panes = 3;
+}
+
+message TerminalPane {
+  // The tmux pane id `%N`, without its `%`.
+  uint32 pane_id = 1;
+  uint32 window_index = 2;
+  // Whether the session shows this pane: the active pane of its active window.
+  bool active = 3;
+  // The process the pane started, usually its shell.
+  uint32 pid = 4;
+  // The pane's foreground process as tmux names it; empty when it names none.
+  string foreground_command = 5;
+  // Whether the pane waits at a shell, which RunTerminalCommand types into: its foreground
+  // process is a known shell or the program the session starts in new panes, and on Linux no
+  // other process group leads its terminal.
+  bool foreground_shell = 6;
+  // Absent when tmux names no absolute directory.
+  optional string current_directory = 7;
+  // The title a program set; absent when none did.
+  optional string title = 8;
+}
+
+// Reads a session's pane as plain text without escape sequences, on this machine or through a
+// configured host's own Mimux: its visible screen, or the last `line_count` lines of its history
+// and screen. Wrapped rows join into one line, line ends lose trailing whitespace, and trailing
+// blank lines are dropped. Text beyond the server's byte bound keeps its last lines. Read-only.
+// A session that is not running or a pane outside it returns NOT_FOUND, and a line count outside
+// the server's bound INVALID_ARGUMENT.
+message CaptureTerminalSessionRequest {
+  string session_name = 1;
+  // A configured SSH host, absent for this machine.
+  optional string host = 2;
+  // A pane of the session, `%N` without its `%`; absent for the pane the session shows.
+  optional uint32 pane_id = 3;
+  // How many lines to read from the end of the pane's history and screen; absent for the screen.
+  optional uint32 line_count = 4;
+}
+
+message CaptureTerminalSessionResponse {
+  // The pane read.
+  uint32 pane_id = 1;
+  // Each line ends in a newline.
+  string text = 2;
+  // Whether the byte bound dropped earlier lines.
+  bool truncated = 3;
+}
+
+// Types into a session's pane, on this machine or through a configured host's own Mimux: the
+// literal text, then each named key, then Enter when `submit` is set. It types whatever the pane
+// runs. Input that types nothing, text with control characters other than tab and newline or
+// beyond the server's bound, an unknown key name, or too many keys return INVALID_ARGUMENT; a
+// session that is not running or a pane outside it returns NOT_FOUND.
+message SendTerminalInputRequest {
+  string session_name = 1;
+  // A configured SSH host, absent for this machine.
+  optional string host = 2;
+  // A pane of the session, `%N` without its `%`; absent for the pane the session shows.
+  optional uint32 pane_id = 3;
+  // Typed literally, before the keys.
+  optional string text = 4;
+  // tmux key names, typed in order after the text, such as `Enter`, `Escape`, `Tab`, `BTab`,
+  // `BSpace`, `Up`, `PPage`, `F5`, or `C-c`, in any case.
+  repeated string keys = 5;
+  // Presses Enter after the text and keys.
+  bool submit = 6;
+}
+
+message SendTerminalInputResponse {
+  // The pane typed into.
+  uint32 pane_id = 1;
+}
+
+// Types `command` and Enter into a shell, on this machine or through a configured host's own
+// Mimux: a new session of a project or outside every project, or the pane an existing session
+// shows. A new project session takes the project's first free session name, and a new session
+// outside every project the first free name of `scratch_name_base`, as
+// StartScratchTerminalSession names them; the command is typed once its shell prints something
+// or a few seconds pass. Saved tabs are unaffected. A blank or multi-line command or one beyond
+// the server's bound, a missing target, a relative directory, or a directory for an existing
+// session returns INVALID_ARGUMENT. An unknown project (reason PROJECT_NOT_FOUND) or a session
+// that is not running returns NOT_FOUND. A paused project, a base a project owns, a directory
+// that does not exist or a missing home directory (reason NOT_DIRECTORY), an existing session
+// whose pane runs something other than a shell without `busy_allowed` (reason
+// TERMINAL_SESSION_BUSY, with `session_name`), a shell outside the POSIX family when
+// `posix_shell_required` (reason TERMINAL_SHELL_NOT_POSIX), and lifecycles other than tmux return
+// FAILED_PRECONDITION; a new session refused for its shell is ended again. ABORTED
+// means other sessions took every name tried, or, with reason TERMINAL_COMMAND_NOT_TYPED and
+// `session_name`, that the request started that session but typing into it failed.
+message RunTerminalCommandRequest {
+  // A configured SSH host, absent for this machine.
+  optional string host = 1;
+  oneof target {
+    // An active project, whose new session starts in `directory` or the project's directory.
+    string project_id = 2;
+    // A new session outside every project, started in `directory` or the home directory.
+    string scratch_name_base = 3;
+    // A running session, whose shown pane receives the command.
+    string session_name = 4;
+  }
+  // An existing absolute directory for a new session.
+  optional string directory = 5;
+  // One shell command line, typed as written.
+  string command = 6;
+  // Types into an existing session's pane even when it runs something other than a shell;
+  // ignored for new sessions.
+  bool busy_allowed = 7;
+  // Types only when the shell that reads the command is of the POSIX family (sh, ash, dash,
+  // bash, zsh, ksh, mksh, oksh): the one the pane waits at, else the session's default shell.
+  bool posix_shell_required = 8;
+}
+
+message RunTerminalCommandResponse {
+  string session_name = 1;
+  // The pane the command was typed into, `%N` without its `%`.
+  uint32 pane_id = 2;
+  // Whether the request started the session.
+  bool created = 3;
 }

@@ -1,0 +1,8 @@
+{
+  "uuid": "mimux-shell@mimux.github.io",
+  "name": "Mimux Shell",
+  "description": "Docks, shows, and hides Mimux's quake terminal: its toggle and waiting-agent shortcuts, a slide from the docked edge, autohide, and per-monitor sizes, on X11 and Wayland.",
+  "shell-version": ["46"],
+  "settings-schema": "org.gnome.shell.extensions.mimux-shell",
+  "version": 1
+}

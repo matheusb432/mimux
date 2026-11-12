@@ -19,7 +19,9 @@ use mimux_models::{
 };
 use mimux_wire::{
     pb,
-    usage_display::{AccountVisibility, SidebarUsageWindows, UsageDisplayChoices},
+    usage_display::{
+        AccountVisibility, SidebarAgentRows, SidebarUsageWindows, UsageDisplayChoices,
+    },
 };
 use tokio::sync::watch;
 use tonic::Request;
@@ -154,9 +156,11 @@ impl SampleState {
     }
 }
 
-/// One row of the section: the sidebar's windows first, then each tracked account.
+/// One row of the section: the sidebar's agent rows first, then, once accounts are tracked, the
+/// sidebar's usage windows and each account.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum UsageRow {
+    AgentRows(SidebarAgentRows),
     SidebarWindows(SidebarUsageWindows),
     Account(UsageAccountRow),
 }
@@ -240,14 +244,23 @@ impl UsageSection {
         self.lost.as_deref()
     }
 
-    /// The sidebar's row and each account's, or none before any account is tracked.
+    /// Whether the server tracks any account, whose rows follow the agent rows'.
+    pub(super) fn has_accounts(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.accounts.is_empty())
+    }
+
+    /// The agent rows' row, then the sidebar's usage row and each account's once any account is
+    /// tracked.
     pub(super) fn rows(&self) -> Vec<UsageRow> {
+        let agent_rows = UsageRow::AgentRows(self.choices.agent_rows);
         let accounts = self
             .snapshot
             .as_ref()
             .map_or(&[][..], |snapshot| &snapshot.accounts[..]);
         if accounts.is_empty() {
-            return Vec::new();
+            return vec![agent_rows];
         }
         let sidebar = UsageRow::SidebarWindows(self.choices.sidebar_windows);
         let accounts = accounts.iter().map(|account| {
@@ -261,7 +274,7 @@ impl UsageSection {
                 sample: SampleState::of(&account.usage),
             })
         });
-        std::iter::once(sidebar).chain(accounts).collect()
+        [agent_rows, sidebar].into_iter().chain(accounts).collect()
     }
 
     pub(super) fn row_count(&self) -> usize {
@@ -270,8 +283,8 @@ impl UsageSection {
             .as_ref()
             .map(|snapshot| snapshot.accounts.len())
         {
-            None | Some(0) => 0,
-            Some(account_count) => account_count + 1,
+            None | Some(0) => 1,
+            Some(account_count) => account_count + 2,
         }
     }
 
@@ -286,6 +299,10 @@ impl UsageSection {
             .as_ref()
             .ok_or(SaveUsageWidgetError::StateHomeUnknown)?;
         match row {
+            UsageRow::AgentRows(current) => {
+                let next = cycled(&SidebarAgentRows::ALL, current, forward);
+                self.choices = usage_display::save_agent_rows_in(state, next)?;
+            }
             UsageRow::SidebarWindows(current) => {
                 let next = cycled(&SidebarUsageWindows::ALL, current, forward);
                 self.choices = usage_display::save_sidebar_windows_in(state, next)?;
@@ -323,6 +340,7 @@ pub(super) mod tests {
     };
     use mimux_wire::usage_display::{
         AccountVisibility::{Hide, OnlyWhenCurrent, Show},
+        SidebarAgentRows::{Compact, Detailed},
         SidebarUsageWindows::{Fuller, WeekWithFiveHour},
     };
 
@@ -338,7 +356,7 @@ pub(super) mod tests {
             .into_iter()
             .filter_map(|row| match row {
                 UsageRow::Account(account) => Some(account),
-                UsageRow::SidebarWindows(_) => None,
+                UsageRow::AgentRows(_) | UsageRow::SidebarWindows(_) => None,
             })
             .collect()
     }
@@ -388,7 +406,7 @@ pub(super) mod tests {
             usage_display::save_account_visibility_in(&state, name(text), visibility)?;
         }
         let (_, mut section) = section_in(&home);
-        assert_eq!(section.row_count(), 0);
+        assert_eq!(section.row_count(), 1);
         assert!(section.follow(UsageFeed::Following(snapshot(&[
             ("main", AgentHarness::ClaudeCode, sampled()),
             (
@@ -402,7 +420,8 @@ pub(super) mod tests {
 
         let rows = account_rows(&section);
 
-        assert_eq!(section.rows()[0], UsageRow::SidebarWindows(Fuller));
+        assert_eq!(section.rows()[0], UsageRow::AgentRows(Detailed));
+        assert_eq!(section.rows()[1], UsageRow::SidebarWindows(Fuller));
         let listed: Vec<_> = rows
             .iter()
             .map(|row| {
@@ -448,11 +467,11 @@ pub(super) mod tests {
             sampled(),
         )])));
         assert!(section.follow(UsageFeed::Lost("the server stopped".to_owned())));
-        assert_eq!(section.row_count(), 2);
+        assert_eq!(section.row_count(), 3);
         assert_eq!(section.lost(), Some("the server stopped"));
         assert!(!section.follow(UsageFeed::Lost("the server stopped".to_owned())));
         section.follow(UsageFeed::Following(ClaudeUsageSnapshot::default()));
-        assert_eq!((section.row_count(), section.lost()), (0, None));
+        assert_eq!((section.row_count(), section.lost()), (1, None));
     }
 
     #[test]
@@ -468,7 +487,7 @@ pub(super) mod tests {
         )])));
         let mut saved = Vec::new();
         for forward in [true, true, true, false] {
-            section.cycle(1, forward)?;
+            section.cycle(2, forward)?;
             saved.push(usage_display::read_accounts_shown(&state).visibility(&name("main")));
         }
 
@@ -511,13 +530,14 @@ pub(super) mod tests {
             AgentHarness::ClaudeCode,
             sampled(),
         )])));
-        for row in [0, 1] {
+        for row in [0, 1, 2] {
             assert!(matches!(
                 section.cycle(row, true),
                 Err(SaveUsageWidgetError::StateHomeUnknown)
             ));
         }
-        assert_eq!(section.rows()[0], UsageRow::SidebarWindows(Fuller));
+        assert_eq!(section.rows()[0], UsageRow::AgentRows(Detailed));
+        assert_eq!(section.rows()[1], UsageRow::SidebarWindows(Fuller));
         assert_eq!(account_rows(&section)[0].visibility, Show);
     }
 
@@ -534,16 +554,39 @@ pub(super) mod tests {
         )])));
         let mut saved = Vec::new();
         for forward in [true, true, false] {
-            section.cycle(0, forward)?;
+            section.cycle(1, forward)?;
             saved.push(usage_display::read_choices(&state).sidebar_windows);
         }
 
         assert_eq!(saved, [WeekWithFiveHour, Fuller, WeekWithFiveHour]);
         assert_eq!(
-            section.rows()[0],
+            section.rows()[1],
             UsageRow::SidebarWindows(WeekWithFiveHour)
         );
         assert_eq!(account_rows(&section)[0].visibility, Hide);
+        Ok(())
+    }
+
+    #[test]
+    fn the_agent_rows_row_shows_without_accounts_and_saves_each_choice_keeping_the_others()
+    -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let (state, mut section) = section_in(&home);
+        usage_display::save_sidebar_windows_in(&state, WeekWithFiveHour)?;
+        section.follow_saved();
+        assert_eq!(section.rows(), [UsageRow::AgentRows(Detailed)]);
+        let mut saved = Vec::new();
+        for forward in [true, true, false] {
+            section.cycle(0, forward)?;
+            saved.push(usage_display::read_choices(&state).agent_rows);
+        }
+
+        assert_eq!(saved, [Compact, Detailed, Compact]);
+        assert_eq!(section.rows(), [UsageRow::AgentRows(Compact)]);
+        assert_eq!(
+            usage_display::read_choices(&state).sidebar_windows,
+            WeekWithFiveHour
+        );
         Ok(())
     }
 }

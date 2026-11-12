@@ -26,7 +26,7 @@ pub struct SavedAgentThreads {
 }
 
 /// Stores the host's threads in one transaction, each at the host's next sync revision with the
-/// instant it counts as closed, and closes each that `/clear` ended with the host's review. A
+/// instant it counts as closed, and closes each whose end closes it with the host's review. A
 /// thread whose row another host's claim took since the registry held it, and outranks the
 /// host's, stays as that host stored it.
 #[cqrsy::command]
@@ -100,14 +100,14 @@ pub async fn execute(
     Ok(SavedAgentThreads { sync_rev, moved })
 }
 
-/// The review by `host` that closes a thread `/clear` ended, unless the held review already closes
-/// its version.
+/// The review by `host` that closes a thread whose end closes it, unless the held review already
+/// closes its version.
 fn closing_review(
     thread: &AgentThread,
     held: Option<&AgentThreadReview>,
     host: &AgentHostName,
 ) -> Option<AgentThreadReview> {
-    let end = thread.ended.filter(|end| end.reason.closes_thread())?;
+    let end = thread.closing_end()?;
     let closed = held.is_some_and(|held| {
         matches!(held.decision, AgentThreadReviewDecision::Closed(version) if version >= thread.version)
     });

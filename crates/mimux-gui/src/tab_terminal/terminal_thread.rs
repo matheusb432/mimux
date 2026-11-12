@@ -2,19 +2,17 @@
 //! engine, applies user input and surface layouts, and publishes frames and program state without
 //! blocking.
 
-use std::{
-    sync::{Arc, Mutex, TryLockError},
-    time::Duration,
-};
+use std::{sync::TryLockError, time::Duration};
 
 use mimux_terminal_engine::{
-    EngineError, EngineOptions, RenderFrame, SurfaceLayout, TerminalEngine, TerminalEvent,
+    EngineError, EngineOptions, FrameDamage, SurfaceLayout, TerminalEngine, TerminalEvent,
 };
 use mimux_wire::terminal::{TERMINAL_DATA_BYTES_MAX, TerminalData, TerminalDimensions};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
-    ClipboardRequest, ProgramState, TabTerminalEvent, TerminalSettings, replace_if_changed,
+    ClipboardRequest, FrameSlot, ProgramState, TabTerminalEvent, TerminalSettings,
+    replace_if_changed,
     user_input::{InputEffects, SELECTION_AUTOSCROLL_INTERVAL, SurfaceInput, UserInput},
 };
 
@@ -60,7 +58,7 @@ pub(super) struct TerminalThread {
     pub(super) replies: mpsc::Sender<TerminalData>,
     pub(super) events: mpsc::Sender<TabTerminalEvent>,
     pub(super) program: watch::Sender<ProgramState>,
-    pub(super) frame: Arc<Mutex<RenderFrame>>,
+    pub(super) frame: FrameSlot,
     pub(super) frame_updates: watch::Sender<()>,
 }
 
@@ -94,6 +92,8 @@ impl TerminalThread {
 
     async fn serve(&mut self, engine: &mut TerminalEngine) -> Result<(), TerminalThreadError> {
         let mut frame_pending = true;
+        // Whether the engine applied any of the program's output, which later frames show.
+        let mut output_applied = false;
         let mut layout_open = true;
         let mut settings_open = true;
         let mut user_input_open = true;
@@ -102,11 +102,14 @@ impl TerminalThread {
         let mut autoscroll_at: Option<tokio::time::Instant> = None;
         loop {
             if frame_pending {
-                frame_pending = !self.publish_frame(engine)?;
+                frame_pending = !self.publish_frame(engine, output_applied)?;
             }
             let autoscroll_deadline = autoscroll_at.unwrap_or_else(far_future);
-            // A playing kitty animation's next frame needs a frame update to advance.
-            let image_frame_due = engine.image_frame_due().map(tokio::time::Instant::from_std);
+            let frame_wake = frame_wake_at(
+                frame_pending,
+                engine.image_frame_due().map(tokio::time::Instant::from_std),
+                tokio::time::Instant::now(),
+            );
             tokio::select! {
                 biased;
                 // Input first: a flood of output must not delay typing.
@@ -135,12 +138,12 @@ impl TerminalThread {
                     let Some(input) = input else {
                         return Ok(());
                     };
-                    self.apply(engine, input);
+                    output_applied |= self.apply(engine, input);
                     for _ in 1..OUTPUT_BATCH_MAX {
                         let Ok(input) = self.output.try_recv() else {
                             break;
                         };
-                        self.apply(engine, input);
+                        output_applied |= self.apply(engine, input);
                     }
                     frame_pending = true;
                 }
@@ -174,11 +177,10 @@ impl TerminalThread {
                         .then(|| autoscroll_deadline + SELECTION_AUTOSCROLL_INTERVAL);
                     frame_pending = true;
                 }
-                () = tokio::time::sleep_until(image_frame_due.unwrap_or_else(far_future)),
-                    if image_frame_due.is_some() => {
+                () = tokio::time::sleep_until(frame_wake.unwrap_or_else(far_future)),
+                    if frame_wake.is_some() => {
                     frame_pending = true;
                 }
-                () = tokio::time::sleep(FRAME_RETRY_INTERVAL), if frame_pending => {}
             }
         }
     }
@@ -189,8 +191,9 @@ impl TerminalThread {
             let Ok(data) = TerminalData::try_new(bytes::Bytes::copy_from_slice(chunk)) else {
                 continue;
             };
-            // The stream drains its input queue even while it reattaches, so this waits at most
-            // for one send; a stopped stream ends this thread through its output.
+            // The stream drains its input queue even while it connects or reattaches, so this
+            // waits at most for one send; a source that stopped dropped the queue, which ends the
+            // wait.
             if self.program_input.send(data).await.is_err() {
                 return;
             }
@@ -200,12 +203,14 @@ impl TerminalThread {
         }
     }
 
-    fn apply(&self, engine: &mut TerminalEngine, input: EngineInput) {
-        let events = match input {
-            EngineInput::Output(data) => engine.feed(data.as_bytes()),
-            EngineInput::Reset => engine.feed(FULL_RESET),
+    /// Feeds `input` to the engine; returns whether it was the program's output.
+    fn apply(&self, engine: &mut TerminalEngine, input: EngineInput) -> bool {
+        let (events, output) = match input {
+            EngineInput::Output(data) => (engine.feed(data.as_bytes()), true),
+            EngineInput::Reset => (engine.feed(FULL_RESET), false),
         };
         self.handle_events(events);
+        output
     }
 
     fn handle_events(&self, events: Vec<TerminalEvent>) {
@@ -270,15 +275,26 @@ impl TerminalThread {
 
     /// Copies changed rows into the shared frame unless the renderer holds it; returns whether
     /// the frame is current. Skipped damage stays in the engine for the next attempt.
-    fn publish_frame(&self, engine: &mut TerminalEngine) -> Result<bool, EngineError> {
-        let mut frame = match self.frame.try_lock() {
-            Ok(frame) => frame,
+    /// `output_applied` tells whether the engine has shown the program's output.
+    fn publish_frame(
+        &self,
+        engine: &mut TerminalEngine,
+        output_applied: bool,
+    ) -> Result<bool, EngineError> {
+        let mut published = match self.frame.frame.try_lock() {
+            Ok(published) => published,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return Ok(false),
         };
-        let damage = engine.update_frame(&mut frame)?;
-        drop(frame);
-        if damage != mimux_terminal_engine::FrameDamage::Clean {
+        let changed = engine.update_frame(&mut published.frame)? != FrameDamage::Clean;
+        published.undrawn |= changed;
+        if output_applied {
+            self.frame
+                .output_published
+                .get_or_init(std::time::Instant::now);
+        }
+        drop(published);
+        if changed {
             self.frame_updates.send_replace(());
         }
         Ok(true)
@@ -310,7 +326,43 @@ fn next_autoscroll(
     scheduled.or_else(|| Some(tokio::time::Instant::now() + SELECTION_AUTOSCROLL_INTERVAL))
 }
 
+/// When the loop publishes a frame without new input: shortly after the renderer held the pending
+/// one, or when a playing kitty animation's next frame is due, which only a frame update
+/// advances. An animation frame overdue while the renderer holds the frame still waits for the
+/// retry, since it stays overdue until a frame update succeeds.
+fn frame_wake_at(
+    frame_pending: bool,
+    image_frame_due: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    if frame_pending {
+        return Some(now + FRAME_RETRY_INTERVAL);
+    }
+    image_frame_due
+}
+
 /// A deadline for a disabled timer branch, which `select!` evaluates but never polls.
 fn far_future() -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_hours(24)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_frame_retries_after_its_interval_even_with_an_animation_frame_overdue() {
+        let now = tokio::time::Instant::now();
+        let overdue = now - Duration::from_millis(5);
+        assert_eq!(
+            frame_wake_at(true, Some(overdue), now),
+            Some(now + FRAME_RETRY_INTERVAL)
+        );
+        assert_eq!(
+            frame_wake_at(true, None, now),
+            Some(now + FRAME_RETRY_INTERVAL)
+        );
+        assert_eq!(frame_wake_at(false, Some(overdue), now), Some(overdue));
+        assert_eq!(frame_wake_at(false, None, now), None);
+    }
 }

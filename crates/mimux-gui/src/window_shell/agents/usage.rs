@@ -1,6 +1,6 @@
 //! Claude and Codex usage as the Agents sidebar shows it, after the MUX-0325 and MUX-0330 picks:
 //! one line at its foot with each account's fuller window, or its week with the 5-hour share faint
-//! beside it as [`SidebarUsageWindows`] chooses, and both windows with their resets in a popover.
+//! beside it as [`SidebarUsageWindows`] chooses, and both windows with their resets in a panel.
 
 use mimux_models::{
     agents::{AgentElapsed, AgentHarness, AgentTime},
@@ -49,8 +49,6 @@ pub struct UsageWindowView {
     /// `5h` or `wk`, which tags its share.
     pub kind: &'static str,
     pub percent: u8,
-    /// Close to its limit, so it draws as a warning.
-    pub high: bool,
     /// Such as `1h 52m`.
     pub resets_in: Option<String>,
 }
@@ -127,7 +125,6 @@ fn window_view(
             UsageWindowKind::SevenDay => "wk",
         },
         percent: used.whole(),
-        high: used.is_high(),
         resets_in: window
             .resets_at
             .map(|resets_at| elapsed_label(AgentElapsed::between(now, resets_at))),
@@ -241,15 +238,9 @@ mod tests {
             .unwrap()
         };
         assert_eq!(view.accounts[0].name.as_deref(), Some("main"));
-        assert_eq!(
-            (fuller(0).kind, fuller(0).percent, fuller(0).high),
-            ("5h", 64, false)
-        );
+        assert_eq!((fuller(0).kind, fuller(0).percent), ("5h", 64));
         assert_eq!(fuller(0).resets_in.as_deref(), Some("2h 00m"));
-        assert_eq!(
-            (fuller(1).kind, fuller(1).percent, fuller(1).high),
-            ("wk", 91, true)
-        );
+        assert_eq!((fuller(1).kind, fuller(1).percent), ("wk", 91));
         assert_eq!(fuller(1).resets_in.as_deref(), Some("2d 2h"));
         assert_eq!(
             lines(&view)[..2],

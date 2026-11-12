@@ -1,24 +1,30 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
-//! Reads invented files and folders through a real server into what the viewer shows, and
-//! resolves paths in a session's terminal rows.
+//! Reads invented files and folders through a real server into what the viewer shows, resolves
+//! paths in a session's terminal rows, and copies another host's files here for applications.
 
 use std::path::Path;
 
 use mimux_gui::{
-    file_preview::{FilePreview, FilePreviewContent, ReadFilePreviewError},
-    session_files::{FolderEntry, FolderListing, ResolvedTerminalPath, SessionFiles},
+    file_preview::{FilePreview, FilePreviewContent, PREVIEW_TEXT_BYTES_MAX},
+    remote_file_copies::RemoteFileCopies,
+    session_files::{
+        CopyHostFileError, FolderEntry, FolderListing, ReadFileError, ReadFilePreviewError,
+        ResolvedTerminalPath, SessionFiles,
+    },
 };
 use mimux_models::{
-    HostSession, SessionName,
+    HostSession, RemoteHost, SessionName,
     file_preview::{markdown::MarkdownLink, syntax_tokens::SyntaxTokenClass},
     files::AbsoluteFilePath,
     terminal::{TerminalCell, TerminalPathKind, TerminalRowCells},
 };
+use mimux_wire::{host_forward::encode_host_forward_reply, pb};
+use prost::Message as _;
 use support::{Server, write_executable};
 
-mod support;
+use crate::support;
 
 fn server() -> (tempfile::TempDir, Server) {
     let executables = tempfile::tempdir().unwrap();
@@ -103,6 +109,31 @@ async fn text_files_preview_as_text_whatever_their_names_suggest() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_past_the_bound_shows_its_start_even_when_a_character_straddles_the_bound() {
+    let (_executables, server) = server();
+    let files = tempfile::tempdir().unwrap();
+    let path = files.path().join("long.txt");
+    // After one ASCII byte, three-byte characters end one byte short of the bound and of the
+    // byte after it, so the server's start ends on a whole character before the bound.
+    let text = format!("a{}", "€".repeat(PREVIEW_TEXT_BYTES_MAX / "€".len() + 1));
+    std::fs::write(&path, &text).unwrap();
+    let reader = SessionFiles::new(server.client().await, tokio::runtime::Handle::current());
+
+    let preview = read(&reader, &path).await;
+
+    assert_eq!(preview.byte_length(), text.len());
+    let shown = match preview.content() {
+        FilePreviewContent::Text(shown) => Some(shown),
+        _ => None,
+    }
+    .unwrap();
+    assert!(shown.is_truncated());
+    let shown_text: String = shown.segments().map(|(text, _)| text).collect();
+    assert!(shown_text.starts_with("a€€"));
+    assert!(shown_text.replace('\n', "").len() < PREVIEW_TEXT_BYTES_MAX);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn missing_files_and_directories_fail_with_their_reasons() {
     let (_executables, server) = server();
     let files = tempfile::tempdir().unwrap();
@@ -113,7 +144,7 @@ async fn missing_files_and_directories_fail_with_their_reasons() {
         .await
         .unwrap_err();
     assert!(
-        matches!(missing, ReadFilePreviewError::NotFound),
+        matches!(missing, ReadFilePreviewError::Read(ReadFileError::NotFound)),
         "{missing:?}"
     );
     let directory = reader
@@ -121,7 +152,10 @@ async fn missing_files_and_directories_fail_with_their_reasons() {
         .await
         .unwrap_err();
     assert!(
-        matches!(directory, ReadFilePreviewError::NotFile),
+        matches!(
+            directory,
+            ReadFilePreviewError::Read(ReadFileError::NotFile)
+        ),
         "{directory:?}"
     );
 }
@@ -183,4 +217,125 @@ async fn paths_in_a_terminal_row_resolve_and_their_folders_list() {
             truncated: false,
         }
     );
+}
+
+/// The `ssh` of a host whose Mimux keeps each `read-file` request it receives in
+/// `forwarded-read-file` beside it and answers with `reply-read-file`; other commands fail.
+const READ_FILE_SSH: &str = r#"#!/bin/sh
+for argument in "$@"; do remote="$argument"; done
+case "$remote" in
+  *"'mimux' 'forward' 'read-file'"*)
+    cat > "$(dirname "$0")/forwarded-read-file"
+    cat "$(dirname "$0")/reply-read-file" ;;
+  *) exit 255 ;;
+esac
+"#;
+
+/// A server configured with the host `notebook`, which answers reads through [`READ_FILE_SSH`].
+fn remote_server() -> (tempfile::TempDir, Server) {
+    let executables = tempfile::tempdir().unwrap();
+    write_executable(executables.path(), "tmux", "#!/bin/sh\nexit 0\n");
+    write_executable(executables.path(), "ssh", READ_FILE_SSH);
+    let server = Server::start(executables.path(), "[remote]\nhosts = [\"notebook\"]\n");
+    (executables, server)
+}
+
+fn reply_to_read(executables: &Path, reply: Result<pb::ReadFileResponse, &tonic::Status>) {
+    let reply = encode_host_forward_reply(reply.map(|response| response.encode_to_vec()));
+    std::fs::write(executables.join("reply-read-file"), reply).unwrap();
+}
+
+fn notebook() -> RemoteHost {
+    RemoteHost::try_new("notebook".to_owned()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_hosts_file_arrives_whole_as_a_local_copy() {
+    let (executables, server) = remote_server();
+    let copies = tempfile::tempdir().unwrap();
+    let bytes = b"%PDF-1.7 invented report".to_vec();
+    reply_to_read(
+        executables.path(),
+        Ok(pb::ReadFileResponse {
+            content_type: "application/pdf".to_owned(),
+            data: bytes.clone(),
+            data_kind: pb::ReadFileDataKind::Whole.into(),
+            size_bytes: Some(u64::try_from(bytes.len()).unwrap()),
+            ..pb::ReadFileResponse::default()
+        }),
+    );
+    let files = SessionFiles::new(server.client().await, tokio::runtime::Handle::current());
+    let path = AbsoluteFilePath::try_new("/srv/notes/report.pdf".to_owned()).unwrap();
+
+    let copy = files
+        .copy_from_host(
+            notebook(),
+            path,
+            None,
+            RemoteFileCopies::new(copies.path().to_owned()),
+        )
+        .await
+        .unwrap();
+
+    assert!(copy.starts_with(copies.path()), "{}", copy.display());
+    assert_eq!(copy.file_name().unwrap(), "report.pdf");
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+    let forwarded = std::fs::read(executables.path().join("forwarded-read-file")).unwrap();
+    assert_eq!(
+        pb::ReadFileRequest::decode(forwarded.as_slice()).unwrap(),
+        pb::ReadFileRequest {
+            path: "/srv/notes/report.pdf".to_owned(),
+            host: None,
+            preview: None,
+            version_known: None,
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copies_fail_with_the_hosts_reasons_and_refuse_partial_files() {
+    let (executables, server) = remote_server();
+    let copies = tempfile::tempdir().unwrap();
+    let files = SessionFiles::new(server.client().await, tokio::runtime::Handle::current());
+    let copy = || {
+        files.copy_from_host(
+            notebook(),
+            AbsoluteFilePath::try_new("/srv/notes/long.log".to_owned()).unwrap(),
+            Some(4),
+            RemoteFileCopies::new(copies.path().to_owned()),
+        )
+    };
+    let missing = tonic::Status::with_details(
+        tonic::Code::NotFound,
+        "no such file",
+        pb::ErrorDetail {
+            reason: pb::ErrorReason::NotFound.into(),
+            ..pb::ErrorDetail::default()
+        }
+        .encode_to_vec()
+        .into(),
+    );
+    reply_to_read(executables.path(), Err(&missing));
+
+    let error = copy().await.unwrap_err();
+
+    assert!(
+        matches!(error, CopyHostFileError::Read(ReadFileError::NotFound)),
+        "{error:?}"
+    );
+
+    reply_to_read(
+        executables.path(),
+        Ok(pb::ReadFileResponse {
+            content_type: "text/plain".to_owned(),
+            data: b"star".to_vec(),
+            data_kind: pb::ReadFileDataKind::Start.into(),
+            ..pb::ReadFileResponse::default()
+        }),
+    );
+
+    let error = copy().await.unwrap_err();
+
+    assert!(matches!(error, CopyHostFileError::Partial), "{error:?}");
+    assert_eq!(std::fs::read_dir(copies.path()).unwrap().count(), 0);
 }

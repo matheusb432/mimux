@@ -1,4 +1,7 @@
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
 
 use mimux_application::ports::terminal_activity_client::{
     TerminalActivityClient, TerminalActivityInspectionError, TerminalPaneInspection,
@@ -27,7 +30,9 @@ pub(crate) const INSPECTION_ARGUMENTS: [&str; 6] =
 pub(crate) struct InspectionOutput {
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
-    pub(crate) status: std::process::ExitStatus,
+    pub(crate) status: ExitStatus,
+    /// Whether the caller reads this unsuccessful exit as an answer, such as finding nothing.
+    pub(crate) failure_expected: bool,
 }
 
 impl TerminalActivityClient for Tmux {
@@ -51,10 +56,13 @@ impl TerminalActivityClient for Tmux {
         // Dropping the caller's nested `TMUX` keeps this on the socket the no-server rule probes.
         let mut command = tokio::process::Command::from(self.command(None));
         command.args(INSPECTION_ARGUMENTS).env("LC_ALL", "C");
-        let output = run_inspection(command, INSPECTION_TIMEOUT).await?;
+        let output = run_inspection(command, INSPECTION_TIMEOUT, |status, _| {
+            self.exit_means_no_server(status)
+        })
+        .await?;
         if output.status.success() {
             parse_output(&output.stdout)
-        } else if self.exit_means_no_server(output.status) {
+        } else if output.failure_expected {
             Ok(Vec::new())
         } else {
             Err(TerminalActivityInspectionError::CommandFailed)
@@ -63,11 +71,65 @@ impl TerminalActivityClient for Tmux {
 }
 
 /// Runs `command` to completion within `duration_max`, bounding its output and killing it when
-/// it overruns.
+/// it overruns. An unsuccessful exit that `failure_expected` accepts from its status and stderr
+/// logs as routine rather than as a process failure.
 pub(crate) async fn run_inspection(
+    command: tokio::process::Command,
+    duration_max: Duration,
+    failure_expected: impl FnOnce(ExitStatus, &[u8]) -> bool,
+) -> Result<InspectionOutput, TerminalActivityInspectionError> {
+    run_inspection_within(
+        command,
+        duration_max,
+        INSPECTION_OUTPUT_BYTES_MAX,
+        failure_expected,
+    )
+    .await
+}
+
+/// Runs `command` as [`run_inspection`] does, failing once either output exceeds
+/// `output_bytes_max`.
+pub(crate) async fn run_inspection_within(
+    command: tokio::process::Command,
+    duration_max: Duration,
+    output_bytes_max: u64,
+    failure_expected: impl FnOnce(ExitStatus, &[u8]) -> bool,
+) -> Result<InspectionOutput, TerminalActivityInspectionError> {
+    run_bounded(command, duration_max, output_bytes_max, failure_expected)
+        .await
+        .map_err(|error| match error {
+            BoundedCommandError::Spawn(source) | BoundedCommandError::Io(source) => {
+                TerminalActivityInspectionError::Process(source)
+            }
+            BoundedCommandError::Timeout => TerminalActivityInspectionError::Timeout,
+            BoundedCommandError::OutputTooLarge { .. } => {
+                TerminalActivityInspectionError::InvalidOutput
+            }
+        })
+}
+
+/// Why a bounded command left no output to read.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BoundedCommandError {
+    #[error("starting the command")]
+    Spawn(#[source] std::io::Error),
+    #[error("the command did not finish in time")]
+    Timeout,
+    #[error("the command printed more than {bytes_max} bytes")]
+    OutputTooLarge { bytes_max: u64 },
+    #[error("waiting on the command or reading its output")]
+    Io(#[source] std::io::Error),
+}
+
+/// Runs `command` to completion within `duration_max`, killing it when it overruns or either of
+/// its outputs exceeds `output_bytes_max`. An unsuccessful exit that `failure_expected` accepts
+/// from its status and stderr logs as routine rather than as a process failure.
+pub(crate) async fn run_bounded(
     mut command: tokio::process::Command,
     duration_max: Duration,
-) -> Result<InspectionOutput, TerminalActivityInspectionError> {
+    output_bytes_max: u64,
+    failure_expected: impl FnOnce(ExitStatus, &[u8]) -> bool,
+) -> Result<InspectionOutput, BoundedCommandError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -77,30 +139,36 @@ pub(crate) async fn run_inspection(
     let mut child = command
         .spawn()
         .inspect_err(|error| log.spawn_failed(error))
-        .map_err(TerminalActivityInspectionError::Process)?;
+        .map_err(BoundedCommandError::Spawn)?;
     let pid = child.id();
     log.spawned(pid);
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
+    let unpiped = || BoundedCommandError::Io(std::io::Error::other("output was not piped"));
+    let stdout = child.stdout.take().ok_or_else(unpiped)?;
+    let stderr = child.stderr.take().ok_or_else(unpiped)?;
     let result = tokio::time::timeout(duration_max, async {
-        tokio::try_join!(read_bounded(stdout), read_bounded(stderr), child.wait())
+        tokio::try_join!(
+            read_bounded(stdout, output_bytes_max),
+            read_bounded(stderr, output_bytes_max),
+            async { child.wait().await.map_err(BoundedCommandError::Io) }
+        )
     })
     .await
-    .map_err(|_| TerminalActivityInspectionError::Timeout)
-    .and_then(|result| result.map_err(TerminalActivityInspectionError::Process));
+    .map_err(|_| BoundedCommandError::Timeout)
+    .and_then(|result| result);
     match result {
         Ok((stdout, stderr, status)) => {
-            log.exited(pid, &ChildExit::from(status));
+            let exit = ChildExit::from(status);
+            let failure_expected = !status.success() && failure_expected(status, &stderr);
+            if failure_expected {
+                log.exited_with_expected_failure(pid, &exit);
+            } else {
+                log.exited(pid, &exit);
+            }
             Ok(InspectionOutput {
                 stdout,
                 stderr,
                 status,
+                failure_expected,
             })
         }
         Err(error) => {
@@ -116,16 +184,18 @@ pub(crate) async fn run_inspection(
     }
 }
 
-async fn read_bounded(reader: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+async fn read_bounded(
+    reader: impl AsyncRead + Unpin,
+    bytes_max: u64,
+) -> Result<Vec<u8>, BoundedCommandError> {
     let mut output = Vec::new();
     reader
-        .take(INSPECTION_OUTPUT_BYTES_MAX + 1)
+        .take(bytes_max + 1)
         .read_to_end(&mut output)
-        .await?;
-    if output.len() as u64 > INSPECTION_OUTPUT_BYTES_MAX {
-        return Err(std::io::Error::other(
-            "tmux activity output exceeded its bound",
-        ));
+        .await
+        .map_err(BoundedCommandError::Io)?;
+    if output.len() as u64 > bytes_max {
+        return Err(BoundedCommandError::OutputTooLarge { bytes_max });
     }
     Ok(output)
 }
@@ -251,6 +321,30 @@ mod tests {
         ] {
             assert!(parse_output(invalid).is_err());
         }
+    }
+
+    /// Runs `script`, accepting an exit with `accepted_code` that printed `nothing` to stderr.
+    #[cfg(unix)]
+    async fn inspect_accepting(script: &str, accepted_code: i32) -> InspectionOutput {
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", script]);
+        let accepts = move |status: ExitStatus, stderr: &[u8]| {
+            status.code() == Some(accepted_code) && stderr == b"nothing\n"
+        };
+        run_inspection(command, Duration::from_secs(5), accepts)
+            .await
+            .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_an_unsuccessful_exit_the_caller_accepts_is_an_expected_failure() {
+        let expected = inspect_accepting("echo nothing >&2; exit 1", 1).await;
+        assert!(expected.failure_expected);
+        let unexpected = inspect_accepting("echo nothing >&2; exit 2", 1).await;
+        assert!(!unexpected.failure_expected);
+        let succeeded = inspect_accepting("echo nothing >&2; exit 0", 0).await;
+        assert!(!succeeded.failure_expected);
     }
 
     #[cfg(unix)]

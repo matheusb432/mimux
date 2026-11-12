@@ -1,12 +1,8 @@
 use mimux_models::HostSession;
+use mimux_wire::pet::{Attachment, Scale, WidgetScale, WidgetStyle};
 
 use super::{
-    scale::Scale,
-    usage::{
-        TrackedUsage, UsageView, Utilization, WindowView,
-        accounts_shown::AccountVisibility,
-        widget::{attachment::Attachment, scale::WidgetScale, tag::WidgetStyle},
-    },
+    usage::{TrackedUsage, UsageView, Utilization, WindowView},
     waiting::WaitingRow,
 };
 use crate::accounts::AccountName;
@@ -26,7 +22,6 @@ pub(super) enum MenuAction {
     SetUsageAttachment(Attachment),
     SetUsageFiveHourShown(bool),
     SetUsageScale(WidgetScale),
-    SetUsageAccountVisibility(AccountName, AccountVisibility),
     ResetPetPosition,
     ResetUsagePosition,
     SetScale(Scale),
@@ -38,7 +33,7 @@ pub(super) enum MenuAction {
     Quit,
 }
 
-/// What the right-click and tray menus show: the visibility switches, and the size their text
+/// What the right-click menus show: the visibility switches, and the size their text
 /// takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MenuSettings {
@@ -150,8 +145,8 @@ pub(super) enum MenuItem {
 }
 
 impl MenuSettings {
-    /// The menu's groups: the sessions waiting on the user, the panels, the visibility switches,
-    /// and quitting. Every other setting lives in the settings window.
+    /// The menu's groups: the sessions waiting on the user, the GUI destinations, the visibility
+    /// switches, and quitting. The GUI’s settings picker owns the remaining settings.
     pub(super) fn groups(self, waiting: &[WaitingRow]) -> Vec<Vec<MenuItem>> {
         let sessions = waiting.iter().cloned().map(MenuItem::Session).collect();
         let is_any_visible = self.is_pet_visible || self.is_usage_visible;
@@ -178,7 +173,7 @@ impl MenuSettings {
         [
             sessions,
             vec![
-                action(MenuAction::OpenSessions, "Sessions"),
+                action(MenuAction::OpenSessions, "Open Mimux"),
                 action(MenuAction::OpenSettings, "Settings…"),
             ],
             views,

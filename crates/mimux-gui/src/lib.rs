@@ -3,20 +3,31 @@
 
 pub mod appearance_choices;
 pub mod appearance_panel;
+pub mod ask;
+pub mod atomic_write;
+mod controller;
 pub mod custom_shaders;
 pub mod desktop;
 pub mod file_preview;
 pub mod file_viewer;
 pub mod folder_tree;
 pub mod ghostty_sources;
+pub mod key_classes;
 pub mod keybindings;
 pub mod path_hover;
 pub mod port_directory;
+pub mod port_state_file;
 pub mod quake;
+pub mod remote_file_copies;
 pub mod server_access;
 pub mod server_link;
 pub mod session_files;
 pub mod session_window_state;
+pub mod summon_context;
 pub mod tab_terminal;
+pub mod task_picker_keys;
+pub mod task_picker_state;
 pub mod terminal_cells;
+#[cfg(test)]
+mod test_fixtures;
 pub mod window_shell;

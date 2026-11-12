@@ -69,7 +69,7 @@ struct Picker {
     process: Process,
     terminal: AsyncFd<File>,
     slave: File,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 impl Picker {
@@ -85,9 +85,14 @@ impl Picker {
             None,
         )?;
         let slave = File::from(pty.slave);
-        let process = Command::new(env!("CARGO_BIN_EXE_mimux"))
+        let process = Command::new(env!("CARGO_BIN_EXE_mimux-cli"))
             .args(["ghostty", "settings"])
             .args(arguments)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", directory.path())
+            .env("XDG_RUNTIME_DIR", directory.path())
+            .env("XDG_STATE_HOME", directory.path())
             .env("DBUS_SESSION_BUS_ADDRESS", address)
             .env("MIMUX_PORT", PORT.to_string())
             .env("MIMUX_CONFIG", directory.path().join("config.toml"))
@@ -104,7 +109,7 @@ impl Picker {
             process: Process(process),
             terminal: AsyncFd::new(master)?,
             slave,
-            _directory: directory,
+            directory,
         })
     }
 
@@ -202,10 +207,10 @@ fn state() -> State {
             font: None,
             font_size_points: 14,
             theme: None,
-            padding_pixels: 0,
+            padding_points: 0,
             opacity_percent: 100,
-            shader_names: Vec::new(),
-            animate: false,
+            shaders: Vec::new(),
+            animate: mimux_models::ghostty::config::CustomShaderAnimation::Disabled,
             shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
         },
         previewing: false,
@@ -303,5 +308,49 @@ async fn delayed_desktop_keeps_input_and_resize_live_and_serializes_changes() ->
     appearance.see("Font size").await?;
     appearance.type_keys(b"\x03")?;
     appearance.exited().await?;
+
+    pet_controls_reach_the_running_pet(address.trim(), &mut calls).await
+}
+
+async fn pet_controls_reach_the_running_pet(
+    address: &str,
+    calls: &mut mpsc::UnboundedReceiver<Call>,
+) -> anyhow::Result<()> {
+    let mut pet = Picker::start(address, &["--section", "pet"])?;
+    let runtime = pet.directory.path().join("clawd-stage");
+    std::fs::create_dir(&runtime)?;
+    let socket = tokio::net::UnixDatagram::bind(runtime.join("desk.sock"))?;
+    std::fs::write(
+        runtime.join("desk-settings.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "isPetVisible": true,
+            "isUsageVisible": true,
+            "scale": 1,
+            "usageStyle": "card",
+            "usageAttachment": "free",
+            "isUsageFiveHourShown": false,
+            "usageScale": 100,
+            "floor": "screen-bottom",
+            "walking": "default-width"
+        }))?,
+    )?;
+    next(calls)
+        .await?
+        .reply
+        .send(state())
+        .map_err(|_| anyhow::anyhow!("picker lost initial response"))?;
+    pet.see("Pet size").await?;
+    pet.type_keys(b"\x1b[B\x1b[C")?;
+    let mut request = [0; 1024];
+    let count = timeout(DEADLINE, socket.recv(&mut request)).await??;
+    anyhow::ensure!(
+        serde_json::from_slice::<mimux_wire::pet::DeskRequest>(&request[..count])?
+            == mimux_wire::pet::DeskRequest::SetScale {
+                scale: mimux_wire::pet::Scale::OneAndHalf,
+            },
+        "Pet size did not reach the control socket"
+    );
+    pet.type_keys(b"\x03")?;
+    pet.exited().await?;
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! Terminal feature operations.
 
+pub mod capture_terminal_session;
 pub mod check_remote_terminal_session;
 pub mod check_terminal_session;
 pub mod delete_remote_terminal_session;
@@ -7,20 +8,71 @@ pub mod delete_terminal_session;
 pub mod ensure_terminal_session;
 pub mod get_terminal_catalog;
 pub mod inspect_terminal_activity;
+pub mod list_terminal_panes;
 pub mod list_terminal_sessions;
 pub mod open_remote_terminal;
 pub mod open_terminal;
 pub mod quick_read;
 pub mod resolve_terminal_path;
+pub mod run_terminal_command;
+pub mod send_terminal_input;
 pub mod start_scratch_terminal_session;
+
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use mimux_models::{
     ProjectMuxSessionName, ProjectPath, SessionName, TerminalShellLifecycle,
     find_project_session_owner,
 };
+use thiserror::Error;
 
-use crate::ports::TerminalTarget;
+use crate::ports::{TerminalClient, TerminalClientError, TerminalTarget};
+
+/// Bounds the names a new session tries when concurrent creators keep taking the chosen one
+/// first.
+pub(crate) const SESSION_CREATION_ATTEMPTS_MAX: usize = 4;
+
+#[derive(Debug, Error)]
+pub(crate) enum SessionCreationError {
+    #[error(transparent)]
+    Terminal(TerminalClientError),
+    #[error("terminal worker failed")]
+    Worker(#[source] tokio::task::JoinError),
+}
+
+/// Lists the running sessions' names off the asynchronous workers.
+pub(crate) async fn live_session_names(
+    terminal: &Arc<dyn TerminalClient>,
+) -> Result<Vec<SessionName>, SessionCreationError> {
+    let terminal = Arc::clone(terminal);
+    tokio::task::spawn_blocking(move || terminal.session_names())
+        .await
+        .map_err(SessionCreationError::Worker)?
+        .map_err(SessionCreationError::Terminal)
+}
+
+/// Creates a detached session in `directory` under the first of `candidates` that no concurrent
+/// creator takes first; `None` when they took every one.
+pub(crate) async fn create_first_free_session(
+    terminal: &Arc<dyn TerminalClient>,
+    candidates: Vec<SessionName>,
+    directory: &ProjectPath,
+) -> Result<Option<SessionName>, SessionCreationError> {
+    for session_name in candidates {
+        let terminal = Arc::clone(terminal);
+        let (name, directory) = (session_name.clone(), directory.clone());
+        match tokio::task::spawn_blocking(move || terminal.create(&name, &directory))
+            .await
+            .map_err(SessionCreationError::Worker)?
+        {
+            Ok(()) => return Ok(Some(session_name)),
+            Err(TerminalClientError::AlreadyExists { .. }) => {}
+            Err(error) => return Err(SessionCreationError::Terminal(error)),
+        }
+    }
+    Ok(None)
+}
 
 struct ProjectShellConfiguration {
     canonical_session_name: ProjectMuxSessionName,

@@ -16,17 +16,18 @@ use mimux_models::ghostty::config::{
 use mimux_terminal_engine::{
     ClipboardDestination, ClipboardWrite, EngineError, FocusChange, Key, KeyAction, KeyInput,
     Modifiers, MouseAction, MouseButton, MouseInput, SelectionAutoscroll, SelectionDrag,
-    SelectionPress, SelectionShape, SurfacePoint, TerminalEngine, WheelTarget, paste_is_safe,
+    SelectionPress, SelectionShape, SurfacePoint, TerminalEngine, WheelTarget,
 };
 use mimux_wire::terminal::TerminalData;
 
-use super::{ClipboardRequest, TabTerminalEvent};
+use super::{ClipboardRequest, PasteRisk, TabTerminalEvent};
 
 /// How often a selection dragged past the surface's edge scrolls one row, as Ghostty's
 /// `selection_scroll_ms` in `src/termio/Thread.zig`.
 pub(super) const SELECTION_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(15);
-/// The bracketed paste terminator; a bracketed paste containing it could escape the brackets.
 const BRACKETED_PASTE_END: &str = "\x1b[201~";
+/// What a program without bracketed paste reads as Enter, as Ghostty's `isSafe` counts them.
+const LINE_BREAKS: [char; 2] = ['\r', '\n'];
 /// Where Ghostty reports a pointer that left the surface.
 const POINTER_OUTSIDE: SurfacePoint = SurfacePoint { x: -1.0, y: -1.0 };
 /// Buttons in Ghostty's order, which picks the first held one for motion reports.
@@ -352,8 +353,13 @@ impl SurfaceInput {
     /// Remembers the key a release must follow when focus leaves, as Ghostty's `pressed_key`.
     fn track_pressed_key(&mut self, key: &KeyInput) {
         let mut pressed = KeyInput {
+            key: key.key,
+            action: key.action,
+            modifiers: key.modifiers,
+            consumed_modifiers: key.consumed_modifiers,
             text: None,
-            ..key.clone()
+            unshifted: key.unshifted,
+            composing: key.composing,
         };
         if key.action == KeyAction::Release {
             let Some(previous) = &self.pressed_key else {
@@ -700,8 +706,8 @@ fn copy_selection(
     Ok(true)
 }
 
-/// Pastes `text` unless it could run commands unconfirmed: unbracketed text with a line break,
-/// or bracketed text that could end the brackets early.
+/// Pastes `text` unless it holds a [`PasteRisk`] and is not `confirmed`. A line break the program
+/// would read as Enter outranks the bracketed paste terminator, as the danger the user is told of.
 fn paste(
     engine: &mut TerminalEngine,
     text: String,
@@ -711,17 +717,17 @@ fn paste(
     if text.is_empty() {
         return Ok(());
     }
-    let unsafe_paste = if engine.bracketed_paste()? {
-        text.contains(BRACKETED_PASTE_END)
+    let risk = if !engine.bracketed_paste()? && text.contains(LINE_BREAKS) {
+        Some(PasteRisk::LineBreak)
+    } else if text.contains(BRACKETED_PASTE_END) {
+        Some(PasteRisk::BracketedPasteEnd)
     } else {
-        !paste_is_safe(&text)
+        None
     };
-    if unsafe_paste && !confirmed {
-        effects
-            .events
-            .push(TabTerminalEvent::Clipboard(ClipboardRequest::ConfirmPaste(
-                text,
-            )));
+    if let Some(risk) = risk.filter(|_| !confirmed) {
+        effects.events.push(TabTerminalEvent::Clipboard(
+            ClipboardRequest::ConfirmPaste { text, risk },
+        ));
         return Ok(());
     }
     engine.scroll_viewport_to_bottom();
@@ -1060,25 +1066,41 @@ mod tests {
     }
 
     #[test]
-    fn pastes_that_could_run_commands_wait_for_confirmation() {
+    fn risky_pastes_wait_for_confirmation_naming_their_risk() {
         let mut surface = Surface::new(20, 3);
         let paste = |text: &str, confirmed| UserInput::Paste {
             text: text.to_owned(),
             confirmed,
         };
+        let confirmation = |text: &str, risk| {
+            [TabTerminalEvent::Clipboard(
+                ClipboardRequest::ConfirmPaste {
+                    text: text.to_owned(),
+                    risk,
+                },
+            )]
+        };
+        let breaking_and_terminating = "x\x1b[201~\nrm -rf build";
 
         assert_eq!(surface.apply(paste("ls -la", false)).program, b"ls -la");
         let risky = surface.apply(paste("rm -rf build\n", false));
         assert_eq!(risky.program, b"");
         assert_eq!(
             risky.events,
-            [TabTerminalEvent::Clipboard(ClipboardRequest::ConfirmPaste(
-                "rm -rf build\n".to_owned()
-            ))]
+            confirmation("rm -rf build\n", PasteRisk::LineBreak)
         );
         assert_eq!(
             surface.apply(paste("rm -rf build\n", true)).program,
             b"rm -rf build\r"
+        );
+        // Without bracketed paste, the line break is what could run a command.
+        assert_eq!(
+            surface.apply(paste(breaking_and_terminating, false)).events,
+            confirmation(breaking_and_terminating, PasteRisk::LineBreak)
+        );
+        assert_eq!(
+            surface.apply(paste("x\x1b[201~y", false)).events,
+            confirmation("x\x1b[201~y", PasteRisk::BracketedPasteEnd)
         );
 
         // Bracketed paste frames line breaks, but not its own terminator.
@@ -1087,7 +1109,17 @@ mod tests {
             surface.apply(paste("one\ntwo", false)).program,
             b"\x1b[200~one\ntwo\x1b[201~"
         );
-        assert_eq!(surface.apply(paste("x\x1b[201~y", false)).program, b"");
+        let escaping = surface.apply(paste(breaking_and_terminating, false));
+        assert_eq!(escaping.program, b"");
+        assert_eq!(
+            escaping.events,
+            confirmation(breaking_and_terminating, PasteRisk::BracketedPasteEnd)
+        );
+        // A confirmed terminator reaches the program with its escape replaced, inside the frame.
+        assert_eq!(
+            surface.apply(paste(breaking_and_terminating, true)).program,
+            b"\x1b[200~x [201~\nrm -rf build\x1b[201~"
+        );
     }
 
     fn binding(actions: Vec<BindingAction>) -> UserInput {

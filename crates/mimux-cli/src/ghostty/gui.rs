@@ -13,10 +13,10 @@ use std::{
     time::Duration,
 };
 
+use mimux_client::desktop_bus::{self, DesktopRequestError};
 use mimux_models::connections::ConfiguredServerPort;
 use tokio::{io::AsyncReadExt as _, process::Child, time::Instant};
 
-use super::desktop::{self, DesktopRequestError};
 use crate::error::Error;
 
 const PROGRAM_NAME: &str = "mimux-gui";
@@ -58,12 +58,10 @@ pub(super) async fn start(port: ConfiguredServerPort, configuration: &Path) -> R
         })? {
             return startup_result(status, &mut child).await;
         }
-        match desktop::state(port).await {
+        match desktop_bus::state(port).await {
             Ok(_) => return Ok(()),
             Err(DesktopRequestError::NotRunning) => {}
-            Err(DesktopRequestError::Failed(error)) => {
-                return Err(Error::Unavailable(format!("{error:#}")));
-            }
+            Err(error) => return Err(Error::Unavailable(error.to_string())),
         }
         if Instant::now() >= deadline {
             return Err(Error::Unavailable(format!(

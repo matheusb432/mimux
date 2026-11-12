@@ -11,6 +11,10 @@ use crate::database;
 pub struct OpenProfileTerminalTab {
     pub profile_id: ProfileId,
     pub session: HostSession,
+    /// A tab of the session's project that a new tab follows. Without one, or once it is no
+    /// longer one of the project's tabs, a new tab goes after the project's others; an open
+    /// tab keeps its place.
+    pub insert_after: Option<HostSession>,
 }
 
 #[derive(Debug, Error)]
@@ -74,9 +78,12 @@ pub async fn execute(
     .context("checking existing profile terminal tab")?;
     if !exists {
         ensure_capacity(&mut transaction, &owner.project_id).await?;
+        let mut sessions =
+            persistence::load_project_tab_sessions(&mut transaction, &owner.project_id).await?;
         sqlx::query(
-            "INSERT INTO project_terminal_tab (project_id, host, session_name) \
-             VALUES (?1, ?2, ?3)",
+            "INSERT INTO project_terminal_tab (project_id, host, session_name, position) \
+             SELECT ?1, ?2, ?3, ifnull(max(position) + 1, 0) \
+             FROM project_terminal_tab WHERE project_id = ?1",
         )
         .bind(owner.project_id.as_ref())
         .bind(host)
@@ -84,6 +91,17 @@ pub async fn execute(
         .execute(&mut *transaction)
         .await
         .context("opening profile terminal tab")?;
+        let anchor_index = command
+            .insert_after
+            .as_ref()
+            .and_then(|anchor| sessions.iter().position(|session| session == anchor));
+        if let Some(anchor_index) = anchor_index
+            && anchor_index + 1 < sessions.len()
+        {
+            sessions.insert(anchor_index + 1, command.session);
+            persistence::store_project_tab_order(&mut transaction, &owner.project_id, &sessions)
+                .await?;
+        }
     }
 
     let tabs = persistence::load_tabs(&mut transaction, command.profile_id)

@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ast-grep/ast-grep/main/schemas/rust_rule.json
+
+id: no-gtk-popup-surface
+language: rust
+severity: error
+message: "This GTK widget draws a popup surface of its own: open a panel on the window's overlay layer instead."
+note: |
+  A popup surface lies outside the window and holds a pointer and keyboard grab while it shows, so
+  screenshots, clicks outside it, and the rest of the window stop working. mimux-gui opens menus,
+  lists, and details as panels on its overlay layer (crates/mimux-gui/src/overlay_layer.rs), and a
+  list of choices as a ChoiceButton (crates/mimux-gui/src/choice_button.rs); the layer also replaces
+  the context menus of text widgets.
+files:
+  - crates/mimux-gui/src/**/*.rs
+rule:
+  any:
+    - kind: scoped_identifier
+    - kind: scoped_type_identifier
+  regex: "^(gtk4|gtk|libadwaita|adw)::(Popover|PopoverMenu|PopoverMenuBar|MenuButton|DropDown|ComboBox|ComboBoxText|EntryCompletion|EmojiChooser|AppChooserButton|SplitButton|ComboRow)$"

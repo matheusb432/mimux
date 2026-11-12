@@ -1,12 +1,13 @@
 use std::{
     collections::{HashSet, VecDeque},
     fmt::{self, Debug, Formatter},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use fuzzy_matcher::skim::SkimMatcherV2;
 use thiserror::Error;
 
+pub mod file_name_index;
 pub mod upload_session;
 
 /// A UTF-8 absolute host path received from a file request.
@@ -97,6 +98,34 @@ impl AbsolutePath {
 #[derive(Clone, Debug, Eq, PartialEq, Error)]
 #[error("path must be absolute: {path:?}")]
 pub struct AbsolutePathError {
+    pub path: PathBuf,
+}
+
+/// The end of a file's path: one or more plain names, without a root or traversal components,
+/// which a search beneath a folder matches against the last components of each file's path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FilePathSuffix(PathBuf);
+
+impl FilePathSuffix {
+    pub fn try_new(value: PathBuf) -> Result<Self, FilePathSuffixError> {
+        let mut components = value.components().peekable();
+        let is_plain = components.peek().is_some()
+            && components.all(|component| matches!(component, Component::Normal(_)));
+        if !is_plain {
+            return Err(FilePathSuffixError { path: value });
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[error("a file path suffix holds only plain names: {path:?}")]
+pub struct FilePathSuffixError {
     pub path: PathBuf,
 }
 
@@ -888,6 +917,22 @@ mod tests {
                 path: PathBuf::from("srv/uploads"),
             }),
         );
+    }
+
+    #[test]
+    fn file_path_suffixes_hold_only_plain_names() {
+        for suffix in ["schema.sql", "db/updates/schema.sql"] {
+            assert!(FilePathSuffix::try_new(suffix.into()).is_ok(), "{suffix}");
+        }
+        for suffix in [
+            "",
+            "/db/schema.sql",
+            "./schema.sql",
+            "../schema.sql",
+            "db/../x",
+        ] {
+            assert!(FilePathSuffix::try_new(suffix.into()).is_err(), "{suffix}");
+        }
     }
 
     #[test]

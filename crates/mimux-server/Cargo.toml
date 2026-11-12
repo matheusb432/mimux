@@ -7,9 +7,14 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 include = ["src/**", "browser-dist/**"]
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [[bin]]
-name = "mimux-server"
+name = "mimux-dev"
 path = "src/main.rs"
 
 [lib]
@@ -73,7 +78,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-reqwest = { workspace = true, features = ["blocking"] }
+reqwest = { workspace = true }
 prost = { workspace = true }
 prost-types = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "test-util"] }

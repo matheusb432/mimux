@@ -1,5 +1,5 @@
 //! Answers one request another machine's server relays over SSH, through this machine's server,
-//! for this machine's files and sessions.
+//! for this machine's files, sessions, and agent threads.
 
 use std::io::Read as _;
 
@@ -20,7 +20,8 @@ use crate::{
     rpc,
 };
 
-/// Bounds a relayed request, which carries a path, a terminal row, or a page token.
+/// Bounds a relayed request, which carries a path, a terminal row, a page token, a thread, or
+/// terminal input.
 const REQUEST_BYTES_MAX: u64 = 1024 * 1024;
 
 #[derive(Debug, Args)]
@@ -60,6 +61,46 @@ pub(crate) async fn run(
                 let response = client.files().list_directory(request(forwarded)).await?;
                 Ok(response.into_inner().encode_to_vec())
             }
+            HostForwardMethod::ResumeAgentThread => {
+                let forwarded = local_request::<pb::ResumeAgentThreadRequest>(&encoded)?;
+                let response = client
+                    .agents()
+                    .resume_agent_thread(request(forwarded))
+                    .await?;
+                Ok(response.into_inner().encode_to_vec())
+            }
+            HostForwardMethod::ListTerminalPanes => {
+                let forwarded = local_request::<pb::ListTerminalPanesRequest>(&encoded)?;
+                let response = client
+                    .terminal_sessions()
+                    .list_terminal_panes(request(forwarded))
+                    .await?;
+                Ok(response.into_inner().encode_to_vec())
+            }
+            HostForwardMethod::CaptureTerminalSession => {
+                let forwarded = local_request::<pb::CaptureTerminalSessionRequest>(&encoded)?;
+                let response = client
+                    .terminal_sessions()
+                    .capture_terminal_session(request(forwarded))
+                    .await?;
+                Ok(response.into_inner().encode_to_vec())
+            }
+            HostForwardMethod::SendTerminalInput => {
+                let forwarded = local_request::<pb::SendTerminalInputRequest>(&encoded)?;
+                let response = client
+                    .terminal_sessions()
+                    .send_terminal_input(request(forwarded))
+                    .await?;
+                Ok(response.into_inner().encode_to_vec())
+            }
+            HostForwardMethod::RunTerminalCommand => {
+                let forwarded = local_request::<pb::RunTerminalCommandRequest>(&encoded)?;
+                let response = client
+                    .terminal_sessions()
+                    .run_terminal_command(request(forwarded))
+                    .await?;
+                Ok(response.into_inner().encode_to_vec())
+            }
         }
     }
     .await;
@@ -95,6 +136,36 @@ impl ForwardedRequest for pb::ResolveTerminalPathRequest {
 }
 
 impl ForwardedRequest for pb::ReadFileRequest {
+    fn names_host(&self) -> bool {
+        self.host.is_some()
+    }
+}
+
+impl ForwardedRequest for pb::ResumeAgentThreadRequest {
+    fn names_host(&self) -> bool {
+        self.host.is_some()
+    }
+}
+
+impl ForwardedRequest for pb::ListTerminalPanesRequest {
+    fn names_host(&self) -> bool {
+        self.host.is_some()
+    }
+}
+
+impl ForwardedRequest for pb::CaptureTerminalSessionRequest {
+    fn names_host(&self) -> bool {
+        self.host.is_some()
+    }
+}
+
+impl ForwardedRequest for pb::SendTerminalInputRequest {
+    fn names_host(&self) -> bool {
+        self.host.is_some()
+    }
+}
+
+impl ForwardedRequest for pb::RunTerminalCommandRequest {
     fn names_host(&self) -> bool {
         self.host.is_some()
     }

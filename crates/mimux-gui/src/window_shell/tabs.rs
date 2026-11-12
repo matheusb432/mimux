@@ -378,6 +378,17 @@ impl WindowTabs {
         applied
     }
 
+    /// Orders the session tabs as `order` lists their sessions; tabs it leaves out follow in
+    /// their order.
+    pub fn arrange_sessions(&mut self, order: &[HostSession]) {
+        self.sessions.sort_by_key(|tab| {
+            order
+                .iter()
+                .position(|session| *session == tab.session)
+                .unwrap_or(order.len())
+        });
+    }
+
     /// Selects the open picker, opening one first.
     pub fn open_picker(&mut self) {
         let id = match self.picker {
@@ -526,14 +537,13 @@ const fn validate_title(title: &str) -> Result<(), UpdateTabsError> {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::SessionName;
-
     use super::*;
+    use crate::test_fixtures::local;
 
     fn tab(key: &str) -> NativeSessionTab {
         NativeSessionTab {
             key: format!("1:{key}"),
-            session: HostSession::local(SessionName::try_new(key.to_owned()).unwrap()),
+            session: local(key),
             title: key.to_owned(),
             project: None,
         }

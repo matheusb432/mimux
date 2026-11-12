@@ -1,13 +1,10 @@
 # CLI work
 
-[Native streaming](../../crates/mimux-client/src/streaming.rs) owns the reusable
-authenticated WebTransport client.
-[Terminal attachment](../../crates/mimux-cli/src/terminal/attach.rs) drains transport closure
-before its runtime exits, including signal cancellation, so detaching promptly releases the
-server attachment.
+[CLI instructions](../../crates/mimux-cli/AGENTS.md) own invocation, configuration, effect, and output rules.
+[Native streaming](../../crates/mimux-client/src/streaming.rs) owns the reusable authenticated WebTransport client; [terminal attachment](../../crates/mimux-cli/src/terminal/attach.rs) drains transport closure before exit so detaching releases the server attachment.
 
 Use [Clap definitions](../../crates/mimux-cli/src/cli.rs) for checkout syntax and `mimux <command> --help` for the installed binary.
-The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource command and documents payloads, concurrency, and other state boundaries.
+The [CLI API map](../cli-api.md) maps PWA database mutations to a resource command and documents payloads, concurrency, and other state boundaries.
 [Private access](../tailscale-access.md) and [platform installation](../platform-installation.md) describe user-facing setup.
 
 ## Source owners
@@ -23,53 +20,51 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 | Tailscale state and handler classification | [Tailscale adapter](../../crates/mimux-cli/src/tailscale.rs) |
 | Connection and device commands | [CLI adapter](../../crates/mimux-cli/src/connections.rs) and [server command](../../crates/mimux-server/src/connections/command.rs) |
 | Project JSON input and shared defaults | [ProjectAddJson](../../crates/mimux-cli/src/project/add.rs) and [NewProject](../../crates/mimux-models/src/project/new_project.rs) |
-| Resource output and RPC error classification | [Output](../../crates/mimux-cli/src/output.rs) and [RPC adapter](../../crates/mimux-cli/src/rpc.rs) |
+| Resource output and RPC error classification | [Output](../../crates/mimux-cli/src/output.rs) and [RPC adapter](../../crates/mimux-cli/src/rpc.rs), over the [shared error kinds](../../crates/mimux-client/src/lib.rs) |
 | Profile membership, appearance, layouts, and saved tabs | [Profile commands](../../crates/mimux-cli/src/profile.rs) |
-| Terminal actions, layouts, keybars, menus, and controls | [Terminal commands](../../crates/mimux-cli/src/terminal.rs) |
-| Settings picker layout, mouse targets, key bindings, and requests | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), [usage account choices](../../crates/mimux-cli/src/ghostty/ui/usage.rs), [request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs), [settings bus client](../../crates/mimux-cli/src/ghostty/desktop.rs), [mimux-gui launcher](../../crates/mimux-cli/src/ghostty/gui.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
+| Terminal actions, layouts, keybars, menus, and controls, and session listing, checks, scratch starts, and deletion | [Terminal commands](../../crates/mimux-cli/src/terminal.rs) |
+| Listing, reading, typing into, and running commands in terminal panes | [Pane commands](../../crates/mimux-cli/src/terminal/panes.rs); [Terminal](terminal.md#reading-and-typing-into-panes) owns the contract |
+| Settings picker layout, mouse targets, key bindings, and requests | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), [usage account choices](../../crates/mimux-cli/src/ghostty/ui/usage.rs), [request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs), [settings bus client](../../crates/mimux-client/src/desktop_bus.rs), [mimux-gui launcher](../../crates/mimux-cli/src/ghostty/gui.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
 | Persisted system settings and push subscriptions | [Settings](../../crates/mimux-cli/src/settings.rs) and [Push](../../crates/mimux-cli/src/push.rs) |
 | Ordinary and project uploads | [File commands](../../crates/mimux-cli/src/file.rs) |
 | Portable snapshots and handoff | [CLI sequencing](../../crates/mimux-cli/src/data.rs) and [server data operations](../../crates/mimux-server/src/data.rs) |
 | Agent reports and status-line usage reports, the agent stream for observing hosts, and answers | [Agent commands](../../crates/mimux-cli/src/agents.rs); [Agent status](terminal.md#agent-status) owns the contract |
 | Closing and reopening agent threads, syncing hosts, and listing threads and closed history with their resume commands | [Thread commands](../../crates/mimux-cli/src/agents/threads.rs); [Agent status](terminal.md#agent-status) owns the contract |
+| Waiting until an agent of named sessions needs its owner, is done, or ends, as a background process | [Agent waits](../../crates/mimux-cli/src/agents/wait.rs); [Agent status](terminal.md#agent-status) owns the contract |
 | Hook registration in a Claude home's `settings.json` | [Hook installation](../../crates/mimux-cli/src/agents/install.rs), which owns the hook list and keeps other settings as written |
+| The Ask conversations' `UserPromptSubmit` hook, `mimux ask context` | [Ask commands](../../crates/mimux-cli/src/ask.rs), over [the context pointer](../../crates/mimux-wire/src/ask.rs) the Ask window writes |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
 | Local app listing | [App commands](../../crates/mimux-cli/src/apps.rs); [Apps](apps.md) owns the contract |
-| Requests another machine's server relays to this one | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
+| The MCP server coding agents run as `mimux mcp` | [MCP crate](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns the contract |
+| Resource monitor recordings, reports, waits, and snapshots | [Monitor commands](../../crates/mimux-cli/src/monitor.rs); [Backend](backend.md#resource-monitors) owns the contract |
+| Requests another machine's server relays to this one, for files, terminal paths, terminal panes, and thread resumes | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
 
 ## Implementation boundaries
 
-The CLI owns local configuration and command sequencing.
-Use `mimux-native-service` for service lifecycle and `mimux-client` for authenticated resource RPCs.
 The `mimux` distribution crate supplies the installed binaries; Cargo owns binary installation and replacement.
+The CLI and server crates build `mimux-cli` and `mimux-dev` for checkout commands and integration tests; the distribution supplies the public `mimux` and `mimux-server` commands.
 On Linux, the [root update recipe](../../justfile) also installs `mimux-gui` from its own crate.
-Its Gus step sends this box's built files to gus, which installs them without compiling when it fast-forwards to the same commit and builds its own otherwise.
+Its other-box step sends this box's built files to the other box, gus or the tower, which installs them without compiling when it fast-forwards to the same commit and builds its own otherwise.
 The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features.
-Parse the complete invocation before effects.
-Gather command configuration and transport inputs in the shell.
-Resource API commands use RPCs without starting the service or reading rows directly.
-One-shot stream reads close and drain their connection before the CLI runtime exits, including failed reads.
 The [settings picker](../gui.md#settings-picker) reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
-It asks mimux-gui's session window over [the settings bus](../../crates/mimux-wire/src/ghostty/desktop_bus.rs) only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes.
-Its Usage section follows the server's usage stream for the tracked accounts and saves the sidebar windows and account visibility through [the shared usage display file](pet.md#shared-usage-display-choices), never through the pet.
+It asks mimux-gui's session window over [the settings bus](../../crates/mimux-wire/src/ghostty/desktop_bus.rs) only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes; [the bus client](../../crates/mimux-client/src/desktop_bus.rs) fails a call the window leaves unanswered past the window's own reply timeout.
+Its Usage section follows the server's usage stream for the tracked accounts and saves the Agents sidebar's rows, its usage windows, and account visibility through [the shared usage display file](pet.md#shared-usage-display-choices), never through the pet.
+Its Pet section uses the [local pet control boundary](../../crates/mimux-client/src/local_server/pet_control.rs) for the running pet’s own choices, as [Desktop pet work](pet.md) describes.
 The picker requires terminal input and output; redirected invocations fail before loading catalogs or enabling terminal modes.
 Its request scheduler keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
 Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
 Connection management and portable-data commands delegate to the sibling `mimux-server` executable; device pairing exchanges call the authenticated RPC directly.
+Commands that another host's server runs over SSH with machine-made input, `forward`, `agents answer`, `agents watch`, and `terminal activity watch`, stay out of help and keep their syntax, since hosts of different versions run each other's.
+The terminal session verbs take `--host` for a configured host, which the server reaches through that host's own Mimux or, for `list` and `check`, answers from its latest listing.
 
 ## Configuration and lifecycle
-
-Use `directories::BaseDirs` consistently with the server's data root; `ProjectDirs` would nest extra directories on Windows.
-Commands consuming configuration validate TOML before acting.
-`up` and `down` operate on the registered service so broken configuration cannot prevent shutdown.
-Keep port precedence as flag, environment, configuration, then default; the installed CLI does not load dotenv files.
-Path overrides and default locations belong to the configuration source.
 
 Setup validates the matching sibling `mimux-server` and prerequisites before stopping an existing service.
 Validate tmux or zellij only when the database selects that lifecycle; missing settings use shell.
 Setup registers the service without starting it and preserves persisted autostart; autostart is opt-in.
-On Linux, [the unit](../../crates/mimux-native-service/src/platform/linux.rs) stops only the server, so its terminal streams end as lost before the attachments it started exit, and clients reattach once it returns; a unit registered earlier takes this on the next setup.
+On Linux, [the unit](../../crates/mimux-native-service/src/platform/linux.rs) sends the initial stop signal to the server, so its terminal streams end as lost before the attachments it started exit, and clients reattach once it returns.
 [`just ship`](../../xtask/src/verbs/ship.rs) deploys copies of the release executables and registers the service from them, so later builds cannot change what a restart runs.
+`just update` registers the service from the installed executables again before restarting a running server.
 Autostart changes serialize against settings, update native registration, and commit the database value; persistence failure attempts restoration of native state.
 Startup migrations are transactional, without binary or application-data rollback machinery.
 
@@ -80,47 +75,31 @@ Status requires one `mimux-server` process to own every listener on the configur
 
 ## RPC and portable-data boundaries
 
-Resource JSON payloads validate shape and local domain values before configuration, credentials, or connection effects and reject unknown fields.
 The input decoder accepts a subset of project settings; read `ProjectAddJson` for fields and `NewProject::new` for shared defaults.
 The server owns uniqueness, referenced profiles/layouts, and atomic profile membership.
-Use structured `ErrorReason` details for RPC failures, never status-message text.
-Preserve observed values and revisions supplied by callers; follow [the API concurrency contract](../cli-api.md#concurrency-and-verification) when adding mutations.
 All project JSON identifies the project with `id`; preserve terminal-aware ID colors and `NO_COLOR` precedence.
 
 Connection commands invoke the validated sibling `mimux-server connections` command with its private host credential.
 `connect` skips setup and lifecycle calls when the server is healthy.
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
-Exclude host credentials, machine/device identity, the active profile, `remote.name`, `remote.hosts`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import; mimux-gui's window state under `gui/<port>/` stays outside snapshots.
+Exclude host credentials, machine/device identity, the active profile, `remote.name`, `remote.hosts`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import.
+Import gives the snapshot's profiles the target's ids for its profiles of the same name and the rest ids none of the target's hold, so the ids the target keeps, its active profile and mimux-gui's remembered profiles included, name the same profile or none.
+The window state mimux-gui keeps under `gui/<port>/`, the Ask window's conversations and context pointers included, and the Ask home beside the database stay outside snapshots.
 Snapshots keep agent threads but not the agent store's identity or its peers' cursors, so an imported database starts another incarnation.
 Stage and forward-migrate imports before stopping the service; reject newer or diverging histories before mutation.
 Use the ordinary stop/start paths for the swap and restart only when previously active.
 
 ## Tailscale constraints
 
-Tailscale access and server lifecycle are independent.
-Setup/startup do not inspect or mutate Tailscale; enabling Serve does not require or start the server.
-Mimux owns only the node HTTPS root handler targeting its configured loopback port.
-The [command runner](../../crates/mimux-cli/src/process.rs) applies one shared deadline to command execution and output collection, including pipes retained by descendants.
-
-- Keep enable, status, and disable explicit.
-- Never install/authenticate Tailscale, invoke `sudo`, create auth keys, change tailnet policy, or enable Funnel.
-- Refuse foreign root targets, Funnel, TCP forwarding on 443, or mixed 443 handlers without a force path.
-- Accept both `127.0.0.1` and equivalent `localhost` targets as Mimux-owned.
-- Disable the explicit root path and preserve unrelated handlers; never call `tailscale serve reset`.
-- Ignore unrelated ports and named Tailscale Services.
+[CLI instructions](../../crates/mimux-cli/AGENTS.md#effects-and-output) own Tailscale effect boundaries.
+The [command runner](../../crates/mimux-cli/src/process.rs) shares one deadline across execution and output collection, including pipes retained by descendants.
+[Handler classification](../../crates/mimux-cli/src/tailscale.rs) accepts equivalent loopback targets and refuses foreign roots, Funnel, TCP forwarding on 443, and mixed 443 handlers without a force path.
 
 ## Output and verification
-
-Status reports belong on stdout, including expected inactive, conflict, and unavailable JSON states.
-Failed-action diagnostics and unexpected errors belong on stderr.
-Tailscale JSON actions return the resulting typed status even for conflict or unavailable outcomes.
-Portable-data commands keep stdout empty and progress on stderr.
-Preserve report schema versions and exit classifications from their source and tests.
 
 [Executable tests](../../crates/mimux-cli/tests/cli.rs) use external-command fixtures and isolated listeners to verify arguments, output routing, idempotency, conflicts, and unrelated-handler preservation.
 [Distribution tests](../../crates/mimux/tests/installation.rs) verify resource RPCs against the real server and disposable persisted state, including reads after restart.
 When changing install features, test `mimux` and `mimux-cli` separately with defaults, `--no-default-features`, and explicit feature selection so workspace feature unification cannot hide missing forwarding.
-Keep health and Serve classification tests effect-free.
 For live Tailscale checks, inspect and restore the exact original handler, using an explicit temporary unrelated sentinel instead of reset.
 [Verification](verification.md) owns gates and disposable native-host smoke checks.

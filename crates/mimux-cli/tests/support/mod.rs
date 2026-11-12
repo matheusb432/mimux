@@ -47,7 +47,7 @@ impl CliFixture {
     }
 
     pub fn command(&self) -> TestResult<Command> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mimux"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-cli"));
         command
             .env("PATH", path_with(&self.bin_directory)?)
             .env("MIMUX_CONFIG", &self.configuration)
@@ -159,7 +159,7 @@ impl MimuxServerFixture {
         let ready_file = directory.path().join("listener-ready");
         symlink(std::env::current_exe()?, &executable)?;
         let mut child = Command::new(executable)
-            .args(["--ignored", "--exact", "mimux_server_listener_fixture"])
+            .args(["--ignored", "--exact", "cli::mimux_server_listener_fixture"])
             .env("MIMUX_TEST_LISTENER_READY", &ready_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

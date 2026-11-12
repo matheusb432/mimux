@@ -139,9 +139,11 @@ fn promote(
     Ok(())
 }
 
-/// Encodes on every core; the release wasm's brotli pass bounds the wall time.
+/// Shares pending files across workers; the release wasm's brotli pass bounds the wall time.
 fn encode_all(pending: Vec<PendingEncoding>, effort: CompressionEffort) -> Result<()> {
-    let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(pending.len());
     let queue = Mutex::new(pending.into_iter());
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..worker_count)

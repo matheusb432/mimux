@@ -1,7 +1,5 @@
 //! Inline text with character-accurate search-match emphasis.
 
-use std::collections::BTreeSet;
-
 use leptos::prelude::*;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -35,12 +33,25 @@ pub fn HighlightedText(
         .collect_view()
 }
 
-fn segments(text: String, indices: Vec<usize>) -> Vec<Segment> {
-    let text = text.into_boxed_str();
-    let matched = indices.into_iter().collect::<BTreeSet<_>>();
+fn segments(text: String, mut indices: Vec<usize>) -> Vec<Segment> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if indices.is_empty() {
+        return vec![Segment {
+            text,
+            matched: false,
+        }];
+    }
+    indices.sort_unstable();
+    indices.dedup();
+    let mut matched = indices.into_iter().peekable();
     let mut segments: Vec<Segment> = Vec::new();
     for (index, character) in text.chars().enumerate() {
-        let is_matched = matched.contains(&index);
+        let is_matched = matched.peek() == Some(&index);
+        if is_matched {
+            matched.next();
+        }
         if let Some(segment) = segments.last_mut()
             && segment.matched == is_matched
         {
@@ -82,5 +93,18 @@ mod tests {
                 },
             ],
         );
+    }
+
+    #[test]
+    fn repeated_unordered_and_out_of_range_offsets_preserve_text_and_matches() {
+        assert_eq!(
+            segments("você.md".to_owned(), vec![99, 4, 0, 3, 3]),
+            segments("você.md".to_owned(), vec![0, 3, 4]),
+        );
+        assert_eq!(
+            segments("você.md".to_owned(), vec![99]),
+            segments("você.md".to_owned(), vec![]),
+        );
+        assert_eq!(segments(String::new(), vec![0]), Vec::<Segment>::new());
     }
 }

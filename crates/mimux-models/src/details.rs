@@ -1,5 +1,4 @@
-//! The Details screen's order, which every client shares: projects most urgent first, each
-//! holding its agents and apps' items most urgent first, and Other last.
+//! Shared urgency and age ranks for agent and app activity, with optional project grouping.
 
 use std::cmp::Ordering;
 
@@ -12,6 +11,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum DetailsUrgency {
     NeedsYou,
+    ToReview,
     Working,
     Settled,
 }
@@ -48,16 +48,13 @@ pub struct DetailsRank {
 
 impl Ord for DetailsRank {
     fn cmp(&self, other: &Self) -> Ordering {
-        let timed = |rank: &Self| {
-            rank.since.map(|since| match rank.urgency {
-                DetailsUrgency::NeedsYou | DetailsUrgency::Working => since.unix_micros(),
-                DetailsUrgency::Settled => since.unix_micros().saturating_neg(),
-            })
-        };
         self.urgency
             .cmp(&other.urgency)
-            .then_with(|| match (timed(self), timed(other)) {
-                (Some(own), Some(other)) => own.cmp(&other),
+            .then_with(|| match (self.since, other.since) {
+                (Some(own), Some(other)) => match self.urgency {
+                    DetailsUrgency::NeedsYou | DetailsUrgency::Working => own.cmp(&other),
+                    DetailsUrgency::ToReview | DetailsUrgency::Settled => other.cmp(&own),
+                },
                 (Some(_), None) => Ordering::Less,
                 (None, Some(_)) => Ordering::Greater,
                 (None, None) => Ordering::Equal,
@@ -78,26 +75,6 @@ pub struct DetailsGroup<P, E> {
     pub entries: Vec<E>,
 }
 
-/// Orders `groups`, given in Home's project order: groups without entries go, projects with
-/// something more urgent come first, equals keep Home's order, and Other comes last. Each group's
-/// entries order by `rank`, equals keeping their given order.
-pub fn order_details<P, E>(
-    mut groups: Vec<DetailsGroup<P, E>>,
-    rank: impl Fn(&E) -> DetailsRank,
-) -> Vec<DetailsGroup<P, E>> {
-    groups.retain(|group| !group.entries.is_empty());
-    for group in &mut groups {
-        group.entries.sort_by_key(&rank);
-    }
-    groups.sort_by_key(|group| {
-        (
-            group.project.is_none(),
-            group.entries.first().map(|entry| rank(entry).urgency),
-        )
-    });
-    groups
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,83 +86,22 @@ mod tests {
         }
     }
 
-    type Entry = (&'static str, DetailsRank);
-
-    fn group(
-        project: Option<&'static str>,
-        entries: Vec<Entry>,
-    ) -> DetailsGroup<&'static str, Entry> {
-        DetailsGroup { project, entries }
-    }
-
-    fn names(
-        groups: &[DetailsGroup<&'static str, Entry>],
-    ) -> Vec<(Option<&'static str>, Vec<&'static str>)> {
-        groups
-            .iter()
-            .map(|group| {
-                (
-                    group.project,
-                    group.entries.iter().map(|(name, _)| *name).collect(),
-                )
-            })
-            .collect()
-    }
-
     #[test]
-    fn projects_order_most_urgent_first_keeping_homes_order_and_other_last() {
+    fn ranks_put_the_longest_waiting_and_working_and_the_latest_settled_first() {
         use DetailsUrgency::{NeedsYou, Settled, Working};
-        let ordered = order_details(
-            vec![
-                group(Some("quill"), vec![("q-done", rank(Settled, Some(1)))]),
-                group(Some("empty"), Vec::new()),
-                group(Some("lumen"), vec![("l-work", rank(Working, Some(5)))]),
-                group(None, vec![("other-wait", rank(NeedsYou, Some(1)))]),
-                group(
-                    Some("atlas"),
-                    vec![
-                        ("a-work", rank(Working, Some(3))),
-                        ("a-round", rank(NeedsYou, Some(13))),
-                        ("a-agent", rank(NeedsYou, Some(1))),
-                    ],
-                ),
-                group(Some("kestrel"), vec![("k-wait", rank(NeedsYou, None))]),
-            ],
-            |(_, rank)| *rank,
-        );
+        let mut ranked = [
+            ("settled-untimed", rank(Settled, None)),
+            ("settled-old", rank(Settled, Some(1))),
+            ("settled-new", rank(Settled, Some(9))),
+            ("working-new", rank(Working, Some(9))),
+            ("working-old", rank(Working, Some(1))),
+            ("waiting-untimed", rank(NeedsYou, None)),
+            ("waiting-new", rank(NeedsYou, Some(9))),
+            ("waiting-old", rank(NeedsYou, Some(1))),
+        ];
+        ranked.sort_by_key(|(_, rank)| *rank);
         assert_eq!(
-            names(&ordered),
-            [
-                (Some("atlas"), vec!["a-agent", "a-round", "a-work"]),
-                (Some("kestrel"), vec!["k-wait"]),
-                (Some("lumen"), vec!["l-work"]),
-                (Some("quill"), vec!["q-done"]),
-                (None, vec!["other-wait"]),
-            ]
-        );
-    }
-
-    #[test]
-    fn entries_put_the_longest_waiting_and_working_and_the_latest_settled_first() {
-        use DetailsUrgency::{NeedsYou, Settled, Working};
-        let ordered = order_details(
-            vec![group(
-                Some("atlas"),
-                vec![
-                    ("settled-untimed", rank(Settled, None)),
-                    ("settled-old", rank(Settled, Some(1))),
-                    ("settled-new", rank(Settled, Some(9))),
-                    ("working-new", rank(Working, Some(9))),
-                    ("working-old", rank(Working, Some(1))),
-                    ("waiting-untimed", rank(NeedsYou, None)),
-                    ("waiting-new", rank(NeedsYou, Some(9))),
-                    ("waiting-old", rank(NeedsYou, Some(1))),
-                ],
-            )],
-            |(_, rank)| *rank,
-        );
-        assert_eq!(
-            names(&ordered)[0].1,
+            ranked.map(|(name, _)| name),
             [
                 "waiting-old",
                 "waiting-new",
@@ -213,5 +129,23 @@ mod tests {
             DetailsUrgency::from(AppItemState::Done),
             DetailsUrgency::Settled
         );
+    }
+
+    #[test]
+    fn recent_first_ranks_distinguish_the_earliest_representable_timestamps() {
+        for urgency in [DetailsUrgency::ToReview, DetailsUrgency::Settled] {
+            let earliest = DetailsRank {
+                urgency,
+                since: Some(AgentTime::from_unix_micros(i64::MIN)),
+            };
+            let later = DetailsRank {
+                urgency,
+                since: Some(AgentTime::from_unix_micros(i64::MIN + 1)),
+            };
+
+            assert_ne!(earliest, later);
+            assert!(later < earliest);
+            assert_eq!(earliest.cmp(&later), Ordering::Greater);
+        }
     }
 }

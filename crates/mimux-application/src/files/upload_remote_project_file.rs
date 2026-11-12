@@ -48,7 +48,10 @@ pub async fn execute(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use mimux_models::{ScratchSessionBase, SessionName, terminal::dimensions::TerminalDimensions};
+    use mimux_models::{
+        ScratchSessionBase, SessionName,
+        terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    };
 
     use super::*;
     use crate::{
@@ -137,6 +140,7 @@ mod tests {
             _: &RemoteHost,
             _: &SessionName,
             _: TerminalDimensions,
+            _: TerminalVisibility,
         ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
             Err(TerminalClientError::Open(anyhow::anyhow!(
                 "uploading attaches no terminal"

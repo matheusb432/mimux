@@ -1,10 +1,12 @@
 //! Reports Claude Code and Codex agents from their hooks, streams this machine's agents to the
 //! hosts that observe it, and answers agents for them.
 
+mod claude_session;
 mod codex_client;
 mod install;
 mod spool;
 mod threads;
+mod wait;
 
 use std::{
     io::{Read as _, Seek as _},
@@ -74,6 +76,7 @@ enum AgentsCommand {
     /// Stream this machine's agents as length-prefixed protobuf snapshots until input closes,
     /// for the servers that observe this host over SSH, with this machine's thread rows for
     /// those that replicate them.
+    #[command(hide = true)]
     Watch,
     /// Close a thread, this machine's or another host's, until it is active again.
     Close(threads::ThreadArguments),
@@ -86,7 +89,19 @@ enum AgentsCommand {
     Threads,
     /// List closed threads, latest first, with their directories and resume commands.
     History(threads::HistoryArguments),
-    /// Answer a waiting or failed agent on this machine.
+    /// Wait until an agent in one of the named sessions on this machine waits on you, is done, or
+    /// failed, or its thread ends, then print the sessions' agents as JSON.
+    ///
+    /// Returns at once when one already waits, is done, or failed, unless `--seen` names it at its
+    /// current revision and state. Each agent's `token` is what `--seen` takes.
+    ///
+    /// Exits 0 when an agent settles or a thread the wait saw ends, 3 when the timeout passes
+    /// first, 5 when the server cannot be reached or ends the agent stream, as a server restart
+    /// does, and 6 when this machine runs no session of one of the names.
+    Wait(wait::WaitArguments),
+    /// Answer a waiting or failed agent on this machine, at the activity revision it was chosen
+    /// for, as another host's Mimux relays an answer here.
+    #[command(hide = true)]
     Answer(AnswerArguments),
     /// Register the hooks that report a Claude Code home's agents in its `settings.json`, keeping
     /// every other setting; running it again changes nothing.
@@ -169,7 +184,7 @@ pub(crate) async fn run(
                     stderr: format!("mimux agents report: {error}\n"),
                 });
             }
-            Ok(silent())
+            Ok(Outcome::silent())
         }
         AgentsCommand::Watch => watch(port).await,
         AgentsCommand::Close(thread) => threads::close(port, thread).await,
@@ -177,6 +192,7 @@ pub(crate) async fn run(
         AgentsCommand::Sync => threads::sync(port).await,
         AgentsCommand::Threads => threads::threads(port).await,
         AgentsCommand::History(arguments) => threads::history(port, arguments).await,
+        AgentsCommand::Wait(arguments) => wait::wait(port, arguments).await,
         AgentsCommand::Install { home } => {
             let installed = install::install(&install::settings_path(home)?)?;
             Ok(Outcome {
@@ -205,17 +221,8 @@ pub(crate) async fn run(
                 .answer_agent(host_request(pb::AnswerAgentRequest::from(&answer)))
                 .await
                 .map_err(|status| rpc::error(&status))?;
-            Ok(silent())
+            Ok(Outcome::silent())
         }
-    }
-}
-
-/// Succeeds without output, which a hook, a status line, or an observing host would misread.
-const fn silent() -> Outcome {
-    Outcome {
-        code: ExitCode::Success,
-        stdout: String::new(),
-        stderr: String::new(),
     }
 }
 
@@ -280,6 +287,14 @@ async fn report(
     let claude_home = std::env::var("CLAUDE_CONFIG_DIR")
         .ok()
         .and_then(|directory| session_environment::claude_home(&directory));
+    // A session nested in another one in the same pane, such as a `claude -p` an agent runs,
+    // would take over the pane's agent.
+    let decoded = decoded.filter(|report| {
+        !claude_session::runs_nested(
+            report.conversation.as_ref(),
+            environment.tmux_pane.as_deref(),
+        )
+    });
     let agent = target.zip(decoded).map(
         |(
             (socket, pane),
@@ -447,11 +462,10 @@ async fn send_reports(
     }
 }
 
-/// The environment of the client that shows the hook's conversation. A conversation whose
-/// client cannot be told apart reports nothing rather than land on another agent's pane, except
-/// its end, which the server applies by conversation wherever it reports from.
+/// The environment of the client that shows the hook's conversation. A conversation without a
+/// client it can tell apart reports nothing rather than land on another agent's pane, except its
+/// end, which the server applies by conversation wherever it reports from.
 fn codex_client_environment(hook: &codex_hook::CodexHookReport) -> Option<ClientEnvironment> {
-    let own = ClientEnvironment::current();
     let processes = codex_client::codex_processes();
     let working_directory = hook.working_directory.as_ref().map(|directory| {
         let directory = directory.as_ref();
@@ -461,12 +475,10 @@ fn codex_client_environment(hook: &codex_hook::CodexHookReport) -> Option<Client
         &processes,
         hook.conversation.as_ref(),
         working_directory.as_deref(),
-        own.tmux_pane.as_deref(),
     ) {
         ClientMatch::Client(environment) => Some(environment.clone()),
-        ClientMatch::Unobserved => Some(own),
         ClientMatch::Unattended | ClientMatch::Unknown => {
-            matches!(hook.event, Some(AgentEvent::SessionEnded(_))).then_some(own)
+            matches!(hook.event, Some(AgentEvent::SessionEnded(_))).then(ClientEnvironment::current)
         }
     }
 }
@@ -561,7 +573,7 @@ async fn watch(port: ConfiguredServerPort) -> Result<Outcome, Error> {
         }
     };
     connection.close().await;
-    result.map(|()| silent())
+    result.map(|()| Outcome::silent())
 }
 
 #[cfg(test)]

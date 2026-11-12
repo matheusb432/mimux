@@ -1,4 +1,5 @@
-//! Reads the JSON that Claude Code hands its hooks and status line on standard input.
+//! Reads the JSON that Claude Code hands its hooks and status line on standard input, and writes
+//! what a hook hands back.
 
 use std::io::Read;
 
@@ -7,12 +8,13 @@ use mimux_models::{
         AGENT_QUESTION_OPTIONS_MAX, AGENT_QUESTIONS_MAX, AgentCacheTtl, AgentContextTokens,
         AgentContextUse, AgentConversationId, AgentEvent, AgentFailure, AgentPromptCache,
         AgentQuestion, AgentQuestions, AgentSessionEndReason, AgentSessionStartSource,
-        AgentStatusLine, AgentStep, AgentSubagentId, AgentSubagentIdError, AgentSubagentIds,
-        AgentText, AgentTime, AgentToolName, AgentToolUseId, AgentWorkingDirectory,
+        AgentStatusLine, AgentStep, AgentSubagent, AgentSubagentId, AgentSubagentIdError,
+        AgentSubagentIds, AgentSubagentType, AgentText, AgentTime, AgentToolName, AgentToolUseId,
+        AgentWorkingDirectory,
     },
     claude_usage::{UsagePercent, UsageWindow, UsageWindows},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -75,6 +77,9 @@ struct HookInput {
     last_assistant_message: Option<Value>,
     /// Present only for a subagent's hooks.
     agent_id: Option<String>,
+    /// The subagent's kind, such as `Explore`, with `agent_id`; also present without it in a
+    /// session started as an agent, which this version does not read.
+    agent_type: Option<String>,
     /// `MessageDisplay`'s flush of a message, counted from zero.
     index: Option<u64>,
     #[serde(rename = "final")]
@@ -111,6 +116,33 @@ struct PromptCacheInput {
     expires_at: Option<i64>,
 }
 
+/// What a `UserPromptSubmit` hook prints on standard output to add text to the prompt it ran
+/// for.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudePromptContext<'a> {
+    hook_specific_output: PromptContextOutput<'a>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptContextOutput<'a> {
+    hook_event_name: &'static str,
+    additional_context: &'a str,
+}
+
+impl<'a> ClaudePromptContext<'a> {
+    #[must_use]
+    pub const fn new(additional_context: &'a str) -> Self {
+        Self {
+            hook_specific_output: PromptContextOutput {
+                hook_event_name: "UserPromptSubmit",
+                additional_context,
+            },
+        }
+    }
+}
+
 /// Reads a hook's input. Returns `None` for events that report nothing.
 pub fn decode_hook(input: impl Read) -> Result<Option<ClaudeHookReport>, ClaudeHookError> {
     let input: HookInput = serde_json::from_reader(input.take(HOOK_INPUT_BYTES_MAX))
@@ -125,18 +157,37 @@ pub fn decode_hook(input: impl Read) -> Result<Option<ClaudeHookReport>, ClaudeH
     }))
 }
 
+#[derive(Deserialize)]
+struct HookConversation {
+    session_id: String,
+}
+
+/// Reads the conversation a hook ran for, its input's `session_id`, ignoring the rest.
+pub fn decode_hook_conversation(input: impl Read) -> Result<AgentConversationId, ClaudeHookError> {
+    let input: HookConversation = serde_json::from_reader(input.take(HOOK_INPUT_BYTES_MAX))
+        .map_err(ClaudeHookError::Unreadable)?;
+    AgentConversationId::try_new(input.session_id).map_err(|_| ClaudeHookError::InvalidConversation)
+}
+
 /// A hook's `cwd`, unless it is not an absolute path.
 pub(super) fn working_directory(cwd: Option<String>) -> Option<AgentWorkingDirectory> {
     cwd.and_then(|cwd| AgentWorkingDirectory::try_new(cwd).ok())
 }
 
-/// The subagent a hook's `agent_id` names, none for the main thread. A call whose ID this version
-/// cannot read reports nothing rather than pass for the main thread's.
+/// The subagent a hook's `agent_id` names, with the type its `agent_type` names, none for the
+/// main thread. A call whose ID this version cannot read reports nothing rather than pass for the
+/// main thread's; a type it cannot read leaves the subagent untyped.
 pub(super) fn calling_subagent(
     agent_id: Option<&str>,
-) -> Result<Option<AgentSubagentId>, AgentSubagentIdError> {
+    agent_type: Option<&str>,
+) -> Result<Option<AgentSubagent>, AgentSubagentIdError> {
     agent_id
-        .map(|id| AgentSubagentId::try_new(id.to_owned()))
+        .map(|id| {
+            AgentSubagentId::try_new(id.to_owned()).map(|id| AgentSubagent {
+                id,
+                agent_type: agent_type.and_then(AgentSubagentType::from_text),
+            })
+        })
         .transpose()
 }
 
@@ -266,6 +317,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             .flatten()
     };
     let by_subagent = input.agent_id.is_some();
+    let calling = || calling_subagent(input.agent_id.as_deref(), input.agent_type.as_deref());
     let subagent = || {
         input
             .agent_id
@@ -284,7 +336,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             None => AgentEvent::ToolStarted {
                 step: step(input)?,
                 tool_use: tool_use(),
-                subagent: calling_subagent(input.agent_id.as_deref()).ok()?,
+                subagent: calling().ok()?,
             },
         },
         "PermissionRequest" => match questions() {
@@ -297,12 +349,12 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
         "PostToolUse" => AgentEvent::ToolFinished {
             tool_use: tool_use(),
             interrupted: false,
-            subagent: calling_subagent(input.agent_id.as_deref()).ok()?,
+            subagent: calling().ok()?,
         },
         "PostToolUseFailure" => AgentEvent::ToolFinished {
             tool_use: tool_use(),
             interrupted: input.is_interrupt == Some(true),
-            subagent: calling_subagent(input.agent_id.as_deref()).ok()?,
+            subagent: calling().ok()?,
         },
         // Every flush runs the hook; only a main-thread message's first and last report.
         "MessageDisplay" if !by_subagent => match (input.index, input.final_flush) {
@@ -310,7 +362,7 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
             (Some(0), _) => AgentEvent::AnswerStarted,
             _ => return None,
         },
-        "SubagentStart" => AgentEvent::SubagentStarted(subagent()?),
+        "SubagentStart" => AgentEvent::SubagentStarted(calling().ok()??),
         "SubagentStop" => AgentEvent::SubagentStopped(subagent()?),
         "Notification" => match input.notification_type.as_deref()? {
             "idle_prompt" => AgentEvent::Idle,
@@ -723,12 +775,16 @@ mod tests {
         );
         assert_eq!(display(r#","index":0,"final":false,"agent_id":"a1""#), None);
         let subagent = |raw: &str| AgentSubagentId::try_new(raw.to_owned()).unwrap();
+        let typed = |raw: &str, agent_type: Option<&str>| AgentSubagent {
+            id: subagent(raw),
+            agent_type: agent_type.and_then(AgentSubagentType::from_text),
+        };
         assert_eq!(
             decode(&hook(
                 "SubagentStart",
                 r#","agent_id":"a1","agent_type":"Explore""#
             )),
-            Some(AgentEvent::SubagentStarted(subagent("a1")))
+            Some(AgentEvent::SubagentStarted(typed("a1", Some("Explore"))))
         );
         assert_eq!(
             decode(&hook(
@@ -749,12 +805,12 @@ mod tests {
         assert_eq!(
             decode(&hook(
                 "PreToolUse",
-                r#","agent_id":"a2","tool_name":"Grep","tool_input":{"pattern":"fn"}"#
+                r#","agent_id":"a2","agent_type":"general-purpose","tool_name":"Grep","tool_input":{"pattern":"fn"}"#
             )),
             Some(AgentEvent::ToolStarted {
                 step: step("Grep", Some("fn")),
                 tool_use: None,
-                subagent: Some(subagent("a2")),
+                subagent: Some(typed("a2", Some("general-purpose"))),
             })
         );
         assert_eq!(
@@ -765,7 +821,7 @@ mod tests {
             Some(AgentEvent::ToolFinished {
                 tool_use: AgentToolUseId::try_new("toolu_2".to_owned()).ok(),
                 interrupted: false,
-                subagent: Some(subagent("a2")),
+                subagent: Some(typed("a2", None)),
             })
         );
         // A subagent's call never passes for the main thread's.

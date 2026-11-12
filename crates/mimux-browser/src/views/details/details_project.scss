@@ -1,19 +1,35 @@
 @use "../../shared/styles/mixins" as ui;
 
 @mixin details-project-components {
-  .details-project {
-    border-bottom: 1px solid var(--line);
+  .details-list {
+    display: flex;
+    flex-direction: column;
+  }
 
-    &[data-open="true"] {
+  .details-project {
+    & > .list-row {
+      border-bottom: 0;
+      border-radius: var(--radius-xl);
+      padding-inline: ui.space(3);
+    }
+
+    &[data-has-entries="false"] + &[data-has-entries="false"] {
+      border-top: 1px solid var(--line);
+    }
+
+    &[data-has-entries="true"] {
       margin-block: ui.space(1.5);
-      border-bottom-width: 0px;
       border-radius: var(--radius-xl);
       @include ui.alpha(background-color, var(--surface), 45%);
     }
+  }
 
-    &:last-child {
-      border-bottom-width: 0px;
-    }
+  .details-project-heading {
+    display: flex;
+    min-height: ui.space(14);
+    align-items: center;
+    gap: ui.space(3);
+    padding: ui.space(1.5) ui.space(3);
   }
 
   .details-project-text {
@@ -62,20 +78,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .details-project-chevron {
-    display: grid;
-    flex: none;
-    place-items: center;
-    color: var(--faint);
-    @include ui.transition(transform);
-
-    .details-project[data-open="true"] & {
-      transform: rotate(180deg);
-    }
-  }
-
   .details-project-entries {
-    padding: 0 ui.space(1.5) ui.space(1.5) ui.space(4);
+    padding: 0 ui.space(1.5) ui.space(1.5);
 
     & > :first-child {
       border-top: 1px solid var(--line);

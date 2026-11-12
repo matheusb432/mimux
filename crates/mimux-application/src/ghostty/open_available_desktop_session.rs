@@ -1,8 +1,8 @@
 use anyhow::Context as _;
-use mimux_models::HostSession;
 
 use super::{
-    Desktop, open_desktop_session,
+    Desktop,
+    open_desktop_session::{self, OpenDesktopSession},
     ports::{DesktopClient, DesktopRenderer},
 };
 
@@ -12,7 +12,7 @@ use super::{
 /// tab, which would close that tab again.
 #[cqrsy::command]
 pub async fn execute(
-    session: HostSession,
+    command: OpenDesktopSession,
     desktop: &mut Desktop,
     client: &impl DesktopClient,
     renderer: &impl DesktopRenderer,
@@ -25,15 +25,15 @@ pub async fn execute(
     let entry = catalog
         .sessions
         .iter()
-        .find(|entry| entry.session == session)
+        .find(|entry| entry.session == command.session)
         .context("session belongs to no active project")?;
     if entry.in_profile {
-        return open_desktop_session::execute(session, desktop, client, renderer).await;
+        return open_desktop_session::execute(command, desktop, client, renderer).await;
     }
     client
         .add_profile_project(desktop.profile_id, &entry.project)
         .await?;
-    open_desktop_session::execute(session, desktop, client, renderer).await?;
+    open_desktop_session::execute(command, desktop, client, renderer).await?;
     desktop.generation = desktop
         .generation
         .checked_add(1)
@@ -47,6 +47,7 @@ mod tests {
 
     use crate::ghostty::{
         DesktopEvent, open_available_desktop_session,
+        open_desktop_session::OpenDesktopSession,
         test_support::{fixture, id, session},
     };
 
@@ -61,7 +62,7 @@ mod tests {
             .await?;
 
         open_available_desktop_session::execute(
-            HostSession::local(session("beta")),
+            OpenDesktopSession::new(HostSession::local(session("beta"))),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -119,7 +120,7 @@ mod tests {
             })
             .await?;
         open_available_desktop_session::execute(
-            HostSession::local(session("beta")),
+            OpenDesktopSession::new(HostSession::local(session("beta"))),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,

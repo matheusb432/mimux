@@ -80,10 +80,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-
-    fn host(name: &str) -> RemoteHost {
-        RemoteHost::try_new(name.to_owned()).unwrap()
-    }
+    use crate::test_fixtures::host;
 
     fn lost(retry_at: Instant) -> ServerReach {
         ServerReach::Lost {

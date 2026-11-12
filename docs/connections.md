@@ -16,7 +16,7 @@ At the HTTPS address, add Mimux to the phone's Home Screen before pairing, then 
 
 LAN is opt-in, unencrypted HTTP on private IPv4 networks. Paired browsers have access to the computer user's files; terminal streams also require a secure page, such as the Tailscale HTTPS address. Use a network you trust. The application requires a credential even when a caller reaches it through loopback or a Tailscale proxy.
 
-Mimux saves a separate LAN port and reports the computer's LAN IP addresses. On Linux, address selection uses the default-route interface so container bridges and secondary VPN interfaces do not become phone addresses. Automatic local hostname discovery is deferred to MUX-0224.
+Mimux saves a separate LAN port and reports the computer's LAN IP addresses. On Linux, address selection uses the default-route interface so container bridges and secondary VPN interfaces do not become phone addresses.
 
 Enabling or disabling LAN preserves the loopback listener, Tailscale target, and named shell manager. Disabling LAN closes its clients but retains named shells. Restarting the server process still ends direct shells.
 
@@ -73,7 +73,7 @@ mimux pair --via tailscale
 
 Pair separately at the HTTPS origin. LAN and Tailscale have separate browser storage and home-screen installations.
 
-LAN HTTP still serves files and ordinary requests. Terminal, activity, profile-tab, and pairing updates now use WebTransport, which requires the page to use HTTPS or a browser-trusted loopback origin. Use the Tailscale HTTPS address for the phone PWA. Clipboard APIs, push notifications, and service-worker caching also require a secure page. At the Tailscale HTTPS address, use the browser's Add to Home Screen or Install action. After successful caching, Mimux can open a disconnected screen when the server is down or the proxy fails; terminal and file operations still require the computer.
+LAN HTTP still serves files and ordinary requests. Terminal, activity, profile-tab, and pairing updates use WebTransport, which requires the page to use HTTPS or a browser-trusted loopback origin. Use the Tailscale HTTPS address for the phone PWA. Clipboard APIs, push notifications, and service-worker caching also require a secure page. At the Tailscale HTTPS address, use the browser's Add to Home Screen or Install action. After successful caching, Mimux can open a disconnected screen when the server is down or the proxy fails; terminal and file operations still require the computer.
 
 ## Several computers in one app
 

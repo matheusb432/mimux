@@ -169,6 +169,21 @@ impl ShaderCatalog {
         &self.shaders[index.0]
     }
 
+    /// The shader at `index`, or `None` when `index` came from a catalog with fewer shaders.
+    #[must_use]
+    pub fn get(&self, index: CatalogShaderIndex) -> Option<&CatalogShader> {
+        self.shaders.get(index.0)
+    }
+
+    /// The index of the shader whose file is `path`.
+    #[must_use]
+    pub fn index_of(&self, path: &ShaderPath) -> Option<CatalogShaderIndex> {
+        self.shaders
+            .iter()
+            .position(|shader| shader.path == *path)
+            .map(CatalogShaderIndex)
+    }
+
     /// Every shader with its index, in stack order.
     pub fn indexed(&self) -> impl Iterator<Item = (CatalogShaderIndex, &CatalogShader)> {
         self.shaders
@@ -195,26 +210,16 @@ impl ShaderCatalog {
     /// Selects the catalog shaders `stack` names; shaders outside the catalog are dropped.
     #[must_use]
     pub fn selection_of(&self, stack: &ShaderStack) -> ShaderSelection {
-        let mut selection = ShaderSelection::default();
-        for path in stack.paths() {
-            if let Some((index, _)) = self.indexed().find(|(_, shader)| shader.path == *path) {
-                selection.enable(self, index);
-            }
-        }
-        selection
+        self.selection_of_paths(stack.paths())
     }
 
-    /// Selects the catalog shaders whose files carry the imported configuration's names.
+    /// Selects the catalog shaders among `paths`, such as those a configuration runs; shaders
+    /// outside the catalog are dropped.
     #[must_use]
-    pub fn selection_of_names(&self, names: &[String]) -> ShaderSelection {
+    pub fn selection_of_paths(&self, paths: &[ShaderPath]) -> ShaderSelection {
         let mut selection = ShaderSelection::default();
-        for name in names {
-            let found = self.indexed().find(|(_, shader)| {
-                shader.path.as_ref().file_name() == Some(OsStr::new(name.as_str()))
-            });
-            if let Some((index, _)) = found {
-                selection.enable(self, index);
-            }
+        for index in paths.iter().filter_map(|path| self.index_of(path)) {
+            selection.enable(self, index);
         }
         selection
     }
@@ -356,6 +361,10 @@ mod tests {
         .unwrap()
     }
 
+    fn path(name: &str) -> ShaderPath {
+        ShaderPath::try_new(PathBuf::from(format!("/shaders/{name}.glsl"))).unwrap()
+    }
+
     fn index(catalog: &ShaderCatalog, name: &str) -> CatalogShaderIndex {
         catalog
             .indexed()
@@ -444,8 +453,7 @@ mod tests {
     #[test]
     fn exclusive_roles_hold_one_shader_and_highlights_stand_in_for_them() {
         let catalog = catalog();
-        let mut selection =
-            catalog.selection_of_names(&["tail.glsl".to_owned(), "glow.glsl".to_owned()]);
+        let mut selection = catalog.selection_of_paths(&[path("tail"), path("glow")]);
         assert_eq!(names(&catalog, &selection), ["glow", "tail"]);
         let stardust = index(&catalog, "stardust");
         assert_eq!(
@@ -514,5 +522,19 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(names(&catalog, &catalog.selection_of(&stack)), ["tail"]);
+    }
+
+    #[test]
+    fn shaders_are_found_by_file_and_an_index_from_a_longer_catalog_finds_none() {
+        let catalog = catalog();
+        let tail = ShaderPath::try_new(PathBuf::from("/shaders/tail.glsl")).unwrap();
+        let tail_index = catalog.index_of(&tail).unwrap();
+        assert_eq!(catalog.get(tail_index).unwrap().name, "tail");
+        let unlisted = ShaderPath::try_new(PathBuf::from("/shaders/unlisted.glsl")).unwrap();
+        assert_eq!(catalog.index_of(&unlisted), None);
+
+        let shorter = ShaderCatalog::from_files(&files()[..1]);
+        let last = catalog.indexed().last().unwrap().0;
+        assert_eq!(shorter.get(last), None);
     }
 }

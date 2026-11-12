@@ -12,6 +12,7 @@ use super::{
     AgentTaskIds, AgentTaskSummary, AgentThread, AgentThreadAdoption, AgentThreadEnd,
     AgentThreadEndReason, AgentThreadKey, AgentThreadOwnership, AgentThreadVersion, AgentTime,
     AgentToolName, AgentToolUseId, AgentTurnEnding, AgentWorkingDirectory, ClaudeHome,
+    thread::runs_nothing,
 };
 use crate::{
     SessionName,
@@ -669,7 +670,7 @@ impl AgentRegistry {
                 return self.follow_subagent(&thread, |subagents| subagents.start(id, observed_at));
             }
             AgentEvent::SubagentStopped(id) => {
-                return self.follow_subagent(&thread, |subagents| subagents.stop(id));
+                return self.follow_subagent(&thread, |subagents| subagents.stop(id, observed_at));
             }
             _ => {}
         }
@@ -963,6 +964,23 @@ impl AgentRegistry {
         true
     }
 
+    /// The live threads in `session` that nothing runs for, with the versions the registry holds
+    /// them at, which a review closing them covers even once the session's end ends them.
+    #[must_use]
+    pub fn idle_threads_in(
+        &self,
+        session: &SessionName,
+    ) -> Vec<(AgentThreadKey, AgentThreadVersion)> {
+        self.agents
+            .iter()
+            .filter(|(_, record)| {
+                record.session.as_ref() == Some(session)
+                    && runs_nothing(&record.activity, &record.subagents)
+            })
+            .map(|(thread, record)| (thread.clone(), record.version()))
+            .collect()
+    }
+
     /// The session of an agent whose pane an inspection has found.
     #[must_use]
     pub fn session_of(&self, thread: &AgentThreadKey) -> Option<&SessionName> {
@@ -1021,6 +1039,7 @@ impl AgentRegistry {
                     running_tool: record.running_tools.last().map(|(_, tool)| tool.clone()),
                     answering: record.answering,
                     live_subagents: record.subagents.count(),
+                    live_subagent_types: record.subagents.live_types().cloned().collect(),
                     prompt_cache: record.status_line.prompt_cache,
                     context_tokens: record.status_line.context_tokens,
                     title: record.status_line.session_name.clone(),
@@ -1037,8 +1056,8 @@ mod tests {
     use super::*;
     use crate::agents::{
         AgentAnswer, AgentCacheTtl, AgentContextTokens, AgentContextUse, AgentConversationId,
-        AgentFailure, AgentHarness, AgentPromptCache, AgentQuestion, AgentQuestions,
-        AgentSubagentId, AgentSubagentIds, AgentText,
+        AgentFailure, AgentHarness, AgentPromptCache, AgentQuestion, AgentQuestions, AgentSubagent,
+        AgentSubagentId, AgentSubagentIds, AgentSubagentStop, AgentSubagentType, AgentText,
     };
 
     fn thread(raw: &str) -> AgentThreadKey {
@@ -1431,7 +1450,6 @@ mod tests {
             reason: AgentThreadEndReason::Clear,
         };
         assert_eq!(drained_ends(&mut registry), [("new".to_owned(), cleared)]);
-        assert!(cleared.reason.closes_thread());
     }
 
     #[test]
@@ -1570,7 +1588,7 @@ mod tests {
         AgentEvent::ToolStarted {
             step: step(tool, id),
             tool_use: tool_use(id),
-            subagent: by.map(subagent),
+            subagent: by.map(untyped),
         }
     }
 
@@ -1578,12 +1596,27 @@ mod tests {
         AgentEvent::ToolFinished {
             tool_use: tool_use(id),
             interrupted: false,
-            subagent: by.map(subagent),
+            subagent: by.map(untyped),
         }
     }
 
     fn subagent(raw: &str) -> AgentSubagentId {
         AgentSubagentId::try_new(raw.to_owned()).unwrap()
+    }
+
+    /// A subagent whose hooks name no type.
+    fn untyped(raw: &str) -> AgentSubagent {
+        AgentSubagent {
+            id: subagent(raw),
+            agent_type: None,
+        }
+    }
+
+    fn typed(raw: &str, agent_type: &str) -> AgentSubagent {
+        AgentSubagent {
+            id: subagent(raw),
+            agent_type: AgentSubagentType::from_text(agent_type),
+        }
     }
 
     /// The agent as clients see it, once a pane inspection named its session.
@@ -1659,11 +1692,11 @@ mod tests {
     fn subagents_count_while_running_and_each_stopped_turn_lists_the_rest() {
         let mut registry = AgentRegistry::default();
         registry.apply(report(1, AgentEvent::PromptSubmitted));
-        registry.apply(report(2, AgentEvent::SubagentStarted(subagent("a"))));
-        registry.apply(report(3, AgentEvent::SubagentStarted(subagent("b"))));
+        registry.apply(report(2, AgentEvent::SubagentStarted(untyped("a"))));
+        registry.apply(report(3, AgentEvent::SubagentStarted(untyped("b"))));
         // A stop that arrives before its start keeps the subagent stopped.
         registry.apply(report(5, AgentEvent::SubagentStopped(subagent("c"))));
-        registry.apply(report(4, AgentEvent::SubagentStarted(subagent("c"))));
+        registry.apply(report(4, AgentEvent::SubagentStarted(untyped("c"))));
         assert_eq!(status(&mut registry).live_subagents, 2);
         // A turn whose subagents still work has not finished for its owner yet.
         assert_eq!(
@@ -1677,7 +1710,7 @@ mod tests {
         );
         assert_eq!(status(&mut registry).live_subagents, 1);
         // A start older than the stopped turn's list is covered by it.
-        registry.apply(report(5, AgentEvent::SubagentStarted(subagent("d"))));
+        registry.apply(report(5, AgentEvent::SubagentStarted(untyped("d"))));
         assert_eq!(status(&mut registry).live_subagents, 1);
         assert_eq!(
             registry.apply(report(7, AgentEvent::SubagentStopped(subagent("b")))),
@@ -1861,8 +1894,11 @@ mod tests {
             context: AgentContextUse::try_new(40).ok(),
             context_tokens: Some(AgentContextTokens::new(150_000)),
             subagents: AgentSubagents::new(
-                &AgentSubagentIds::from_ids([id("survey")]),
-                &AgentSubagentIds::from_ids([id("lint")]),
+                [typed("survey", "Explore")],
+                [AgentSubagentStop {
+                    id: id("lint"),
+                    at: at(5),
+                }],
                 Some(at(4)),
             ),
             first_seen_at: at(1),
@@ -1953,8 +1989,8 @@ mod tests {
         let delegating = registry.statuses().into_vec().remove(0);
         assert!(delegating.is_delegating());
         assert_eq!(delegating.live_subagents, 2);
-        // A stopped subagent's late call does not count it again.
-        registry.apply(in_pane(9, tool_started("call-8", "Read", Some("lint"))));
+        // A stopped subagent's late call, observed before its stop, does not count it again.
+        registry.apply(in_pane(4, tool_started("call-8", "Read", Some("lint"))));
         assert_eq!(registry.statuses().as_slice()[0].live_subagents, 2);
 
         registry.apply(in_pane(10, AgentEvent::SubagentStopped(subagent("survey"))));
@@ -1965,6 +2001,50 @@ mod tests {
             done.activity,
             AgentActivity::Done(Some(AgentTurnEnding::Answered))
         );
+    }
+
+    #[test]
+    fn a_subagent_resumed_after_its_stop_counts_again_from_its_hooks() {
+        let mut registry = AgentRegistry::default();
+        registry.apply(report(1, AgentEvent::PromptSubmitted));
+        registry.apply(report(2, AgentEvent::SubagentStarted(untyped("a"))));
+        registry.apply(report(5, AgentEvent::SubagentStopped(subagent("a"))));
+        // A call observed before the stop is late, not a resumed run.
+        registry.apply(report(4, tool_started("call-1", "Read", Some("a"))));
+        assert_eq!(status(&mut registry).live_subagents, 0);
+        registry.apply(report(
+            6,
+            AgentEvent::TurnStopped {
+                background_subagents: Some(AgentSubagentIds::default()),
+            },
+        ));
+        assert_eq!(
+            registry.apply(report(7, tool_started("call-2", "Read", Some("a")))),
+            AgentReportOutcome::Changed
+        );
+        let delegating = status(&mut registry);
+        assert!(delegating.is_delegating());
+        assert_eq!(delegating.live_subagents, 1);
+        registry.apply(report(8, AgentEvent::SubagentStopped(subagent("a"))));
+        assert_eq!(status(&mut registry).live_subagents, 0);
+    }
+
+    #[test]
+    fn a_turn_that_lists_a_resumed_subagent_has_not_finished() {
+        let mut registry = AgentRegistry::default();
+        registry.apply(report(1, AgentEvent::PromptSubmitted));
+        registry.apply(report(2, AgentEvent::SubagentStarted(untyped("a"))));
+        registry.apply(report(5, AgentEvent::SubagentStopped(subagent("a"))));
+        assert_eq!(
+            registry.apply(report(
+                6,
+                AgentEvent::TurnStopped {
+                    background_subagents: Some(AgentSubagentIds::from_ids([subagent("a")])),
+                },
+            )),
+            AgentReportOutcome::Changed
+        );
+        assert_eq!(status(&mut registry).live_subagents, 1);
     }
 
     #[test]
@@ -2040,7 +2120,7 @@ mod tests {
                 session_name: Some(text("orchard")),
                 ..AgentStatusLine::default()
             }),
-            AgentEvent::SubagentStarted(subagent("survey")),
+            AgentEvent::SubagentStarted(untyped("survey")),
             AgentEvent::PermissionRequested(step("Bash", "rm")),
         ];
         for (at, event) in (6..).zip(durable) {
@@ -2069,7 +2149,7 @@ mod tests {
     fn a_session_end_ends_the_thread_for_the_drain_instead_of_forgetting_it() {
         let mut registry = AgentRegistry::default();
         registry.apply(report(1, AgentEvent::PromptSubmitted));
-        registry.apply(report(2, AgentEvent::SubagentStarted(subagent("survey"))));
+        registry.apply(report(2, AgentEvent::SubagentStarted(untyped("survey"))));
         assert_eq!(
             registry.apply(report(
                 3,

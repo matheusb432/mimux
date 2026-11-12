@@ -17,6 +17,15 @@
 //!
 //! A reloaded configuration replaces the font, colors, padding, cursor settings, custom shaders,
 //! and keybindings of every tab at once; a font size a binding chose survives it, as in Ghostty.
+//! It opens the font's faces anew only when it chooses other faces, and compiles the custom
+//! shaders anew only when they changed.
+//!
+//! A column over the area's start edge, such as the Agents sidebar, insets the grid of every
+//! tab, and so does a band over its top edge, such as the session window's top bar. The area
+//! blurs its custom shader picture beneath the column's glass, beneath the band, beneath a panel
+//! the window's overlay layer shows over it, and beneath the cards over the stage, each in its
+//! own pane. Focus within the column counts as the terminal's for `custom-shader-animation`, so
+//! the picture behind the glass keeps moving.
 //!
 //! Tabs are keyed by `Id`: the session window's tab ids, or `()` for the development window's
 //! one terminal.
@@ -42,19 +51,24 @@ use mimux_gui::{
     terminal_cells::CursorView,
 };
 use mimux_models::{ghostty::config::GhosttyConfig, terminal::TerminalCell};
-use mimux_terminal_engine::{RenderFrame, SurfaceLayout, SurfacePoint};
+use mimux_terminal_engine::{CellPixelSize, RenderFrame, SurfaceLayout, SurfacePoint};
 use mimux_terminal_renderer::{
     cells::{Preedit, TerminalCells},
     font::ContentScale,
-    opengl::{CellFrame, CellRenderer, CellRendererError, SurfaceGeometry, SurfacePadding},
+    opengl::{
+        CellFrame, CellRenderer, CellRendererError, GLASS_PANES_MAX, GlassPane, SurfaceGeometry,
+        SurfacePadding,
+    },
     shadertoy::{CustomShader, cursor_motion::CursorMotion},
 };
 use tokio::sync::{Notify, watch};
 
 use crate::{
+    glass_look::{BandGlass, ColumnGlass, PanelGlass},
     shader_animation::{CursorHopFrames, ShaderAnimation, animation_allowed},
-    surface_layout::{SurfacePixels, surface_layout},
-    terminal_config::{MeasureCellError, TerminalConfig},
+    stage_card_glass::StageCard,
+    surface_layout::{StartColumn, SurfaceMetrics, SurfacePixels, surface_layout_below},
+    terminal_config::TerminalConfig,
     terminal_font::TerminalFont,
     terminal_input::{BindingWindow, ImeCursor, PathPointer, TerminalInput},
 };
@@ -88,6 +102,21 @@ pub(crate) struct TerminalSurface<Id> {
     rendered: Rc<Notify>,
     frame_watcher: RefCell<Option<FrameWatcher>>,
     cursor_hops: CursorHopFrames,
+    /// Runs once a painted frame first showed a tab's program output.
+    output_painted: OutputPaintedHook<Id>,
+}
+
+/// Receives the tab whose program output a painted frame first showed, and when it painted.
+type OutputPaintedHook<Id> = Rc<RefCell<Option<Box<dyn FnOnce(Id, Instant)>>>>;
+
+/// When the renderer started for the area's GL context, and how long that took.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RendererStart {
+    pub(crate) finished: Instant,
+    /// Starting the renderer, the custom shaders' compilation included.
+    pub(crate) setup: Duration,
+    /// Compiling and linking the custom shaders' programs.
+    pub(crate) shader_compile: Duration,
 }
 
 impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
@@ -118,9 +147,15 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             font_size_adjusted: false,
             shaders_changed: false,
             cursor_motion: None,
+            start_column: StartColumn::default(),
+            glass: None,
+            top_band: None,
+            panes_glass: PanesGlass::default(),
+            focus_beside: false,
             tabs: HashMap::new(),
             shown: None,
             gpu: None,
+            renderer_start: None,
         }));
         let cursor = Rc::new(SurfaceCursor::new(&area));
         let input = TerminalInput::attach(&area, keybindings, {
@@ -132,6 +167,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             }
         });
         let rendered = Rc::new(Notify::new());
+        let output_painted: OutputPaintedHook<Id> = Rc::default();
         area.connect_realize({
             let state = Rc::clone(&state);
             move |area| realize(area, &state)
@@ -145,14 +181,16 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             let cursor = Rc::clone(&cursor);
             let input = Rc::clone(&input);
             let rendered = Rc::clone(&rendered);
+            let output_painted = Rc::clone(&output_painted);
             let animation = ShaderAnimation::new(&area);
             move |area, _| {
                 let view = cursor.view();
-                let blinking =
+                let drawn =
                     state
                         .borrow_mut()
                         .render(surface_pixels(area), view, input.preedit().as_ref());
-                cursor.set_blinking(blinking);
+                cursor.set_blinking(drawn.cursor_blinks);
+                report_output_painted(area, drawn.output_of, &output_painted);
                 let animating = state.borrow().shader_animates(view.focused);
                 let rate = state.borrow().config.ghostty.custom_shader_fps;
                 animation.frame_drawn(animating, rate);
@@ -175,7 +213,20 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             rendered,
             frame_watcher: RefCell::new(None),
             cursor_hops,
+            output_painted,
         }
+    }
+
+    /// Runs `hook` once, after the first painted frame that shows a tab's program output, with
+    /// that tab and when the frame painted.
+    pub(crate) fn on_first_output_painted(&self, hook: impl FnOnce(Id, Instant) + 'static) {
+        self.output_painted.replace(Some(Box::new(hook)));
+    }
+
+    /// When the renderer started for the area's GL context; `None` before the area realized or
+    /// when its renderer did not start.
+    pub(crate) fn renderer_start(&self) -> Option<RendererStart> {
+        self.state.borrow().renderer_start
     }
 
     pub(crate) const fn widget(&self) -> &gtk4::GLArea {
@@ -197,19 +248,103 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             }
             None => state.config.initial_metrics().cell,
         };
-        surface_layout(pixels, state.config.surface_metrics(cell, scale))
+        state.grid_layout(cell, scale, pixels)
     }
 
-    /// Draws `shown` from now on, or the background without it, and focuses a newly shown tab,
-    /// which receives the area's input.
-    pub(crate) fn show(&self, shown: Option<&ShownTerminal<Id>>) {
+    /// Keeps every tab's grid beside `column` from the next layout on; returns whether that
+    /// changes anything, in which case the caller lays the shown terminal out again.
+    pub(crate) fn set_start_column(&self, column: StartColumn) -> bool {
+        let changed = self.state.borrow_mut().start_column != column;
+        if changed {
+            self.state.borrow_mut().start_column = column;
+            self.area.queue_render();
+        }
+        changed
+    }
+
+    /// Keeps every tab's grid below `band` from the next layout on and blurs the custom shader
+    /// picture beneath it from the next frame on, or neither; returns whether that moves the
+    /// grid, in which case the caller lays the shown terminal out again.
+    pub(crate) fn set_top_band(&self, band: Option<BandGlass>) -> bool {
+        let previous = std::mem::replace(&mut self.state.borrow_mut().top_band, band);
+        if previous == band {
+            return false;
+        }
+        self.area.queue_render();
+        previous.map(|band| band.height) != band.map(|band| band.height)
+    }
+
+    /// Blurs the custom shader picture beneath `glass` from the next frame on, or nothing.
+    pub(crate) fn set_glass(&self, glass: Option<ColumnGlass>) {
+        let changed = self.state.borrow().glass != glass;
+        if changed {
+            self.state.borrow_mut().glass = glass;
+            self.area.queue_render();
+        }
+    }
+
+    /// Blurs the custom shader picture beneath a panel's `glass` from the next frame on, or
+    /// nothing.
+    pub(crate) fn set_panel_glass(&self, glass: Option<PanelGlass>) {
+        // Bound first, since a borrow in the call's argument would outlive it.
+        let panes = PanesGlass {
+            panel: glass,
+            ..self.state.borrow().panes_glass
+        };
+        self.set_panes_glass(panes);
+    }
+
+    /// Blurs the custom shader picture beneath `card`'s `glass` from the next frame on, or
+    /// nothing.
+    pub(crate) fn set_card_glass(&self, card: StageCard, glass: Option<PanelGlass>) {
+        let mut panes = self.state.borrow().panes_glass;
+        match card {
+            StageCard::Palette => panes.palette = glass,
+            StageCard::TaskPicker => panes.task_picker = glass,
+        }
+        self.set_panes_glass(panes);
+    }
+
+    fn set_panes_glass(&self, panes: PanesGlass) {
+        let changed = self.state.borrow().panes_glass != panes;
+        if changed {
+            self.state.borrow_mut().panes_glass = panes;
+            self.area.queue_render();
+        }
+    }
+
+    /// Whether the area blurs what lies beneath glass over it: a tab shows, and its renderer runs
+    /// custom shaders whose glass passes work.
+    pub(crate) fn blurs_glass(&self) -> bool {
+        let state = self.state.borrow();
+        state.shown.is_some()
+            && state
+                .gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.renderer.draws_glass())
+    }
+
+    /// Follows whether the keyboard is within a widget beside the terminal, such as the Agents
+    /// column, which counts as the terminal's focus for animating custom shaders.
+    pub(crate) fn set_focus_beside(&self, focused: bool) {
+        let changed =
+            std::mem::replace(&mut self.state.borrow_mut().focus_beside, focused) != focused;
+        if changed {
+            self.area.queue_render();
+        }
+    }
+
+    /// Draws `shown` from now on, or the background without it; the area's input reaches it.
+    /// Returns whether it shows a tab it did not show before, which the caller gives the keyboard
+    /// unless something over the terminal holds it.
+    pub(crate) fn show(&self, shown: Option<&ShownTerminal<Id>>) -> bool {
         self.input
             .set_target(shown.map(|shown| shown.input.clone()));
         let id = shown.map(|shown| shown.id);
         {
             let mut state = self.state.borrow_mut();
             if state.shown.as_ref().map(|frame| frame.id) == id {
-                return;
+                return false;
             }
             state.shown = shown.map(|shown| ShownFrame {
                 id: shown.id,
@@ -221,13 +356,12 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
                 self.area.downgrade(),
                 Rc::downgrade(&self.cursor),
                 Rc::clone(&self.rendered),
+                shown.frame.clone(),
                 shown.frame_updates.clone(),
             ),
         }));
-        if shown.is_some() {
-            self.area.grab_focus();
-        }
         self.area.queue_render();
+        shown.is_some()
     }
 
     /// Releases the cells of tabs the shell no longer lists.
@@ -319,19 +453,20 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         self.input.set_keybindings(config.keybindings.clone());
         {
             let mut state = self.state.borrow_mut();
-            let current = state.font.as_ref();
-            let scale = current.map_or(config.initial_scale(), TerminalFont::scale);
-            let adjusted_points = current
-                .filter(|_| state.font_size_adjusted)
-                .map(TerminalFont::points);
-            match reloaded_font(&config.ghostty, scale, adjusted_points) {
-                Ok(font) => state.font = Some(font),
-                Err(error) => {
-                    eprintln!("the reloaded terminal font did not load, so it stays: {error}");
+            let state = &mut *state;
+            let reloaded = match state.font.as_mut() {
+                Some(font) => {
+                    let adjusted_points = state.font_size_adjusted.then(|| font.points());
+                    font.reconfigure(&config.ghostty, adjusted_points)
                 }
+                None => TerminalFont::new(&config.ghostty, config.initial_scale())
+                    .map(|font| state.font = Some(font)),
+            };
+            if let Err(error) = reloaded {
+                eprintln!("the reloaded terminal font did not load, so it stays: {error}");
             }
+            state.shaders_changed |= state.config.custom_shaders != config.custom_shaders;
             state.config = config;
-            state.shaders_changed = true;
         }
         self.area.queue_render();
     }
@@ -347,10 +482,66 @@ struct SurfaceState<Id> {
     shaders_changed: bool,
     /// Moves the cursor custom shaders read while a shader preview asks for motion.
     cursor_motion: Option<CursorMotion>,
+    /// The column over the area's start edge that every grid lies beside.
+    start_column: StartColumn,
+    /// The glass beneath that column, whose picture the area blurs.
+    glass: Option<ColumnGlass>,
+    /// The band over the area's top edge that every grid lies below, whose picture the area
+    /// blurs.
+    top_band: Option<BandGlass>,
+    /// The glass beneath a panel and the stage's cards over the area.
+    panes_glass: PanesGlass,
+    /// Whether the keyboard is within a widget beside the terminal.
+    focus_beside: bool,
     tabs: HashMap<Id, TerminalCells>,
     shown: Option<ShownFrame<Id>>,
     /// Present while the area is realized with a usable context.
     gpu: Option<Gpu>,
+    /// When the renderer first started.
+    renderer_start: Option<RendererStart>,
+}
+
+/// The glass beneath the overlay layer's panel and each card over the stage, which blur in their
+/// own panes after the top band's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PanesGlass {
+    panel: Option<PanelGlass>,
+    palette: Option<PanelGlass>,
+    task_picker: Option<PanelGlass>,
+}
+
+impl PanesGlass {
+    /// The panes on a surface of `pixels`: `band`'s, then the panel's and each card's.
+    fn panes(
+        self,
+        band: Option<BandGlass>,
+        pixels: SurfacePixels,
+    ) -> [Option<GlassPane>; GLASS_PANES_MAX] {
+        let [panel, palette, task_picker] = [self.panel, self.palette, self.task_picker]
+            .map(|glass| glass.map(|glass| glass.pane(pixels)));
+        [
+            band.map(|band| band.pane(pixels)),
+            panel,
+            palette,
+            task_picker,
+        ]
+    }
+}
+
+/// What one render drew.
+#[derive(Clone, Copy, Debug)]
+struct Drawn<Id> {
+    /// Whether the drawn cursor blinks.
+    cursor_blinks: bool,
+    /// The shown tab, when the frame drawn for it shows its program's output.
+    output_of: Option<Id>,
+}
+
+impl<Id> Drawn<Id> {
+    const NOTHING: Self = Self {
+        cursor_blinks: false,
+        output_of: None,
+    };
 }
 
 struct ShownFrame<Id> {
@@ -360,15 +551,15 @@ struct ShownFrame<Id> {
 
 impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
     /// Draws the shown tab with `preedit` at its cursor, or the configured background without a
-    /// tab; returns whether the drawn cursor blinks.
+    /// tab.
     fn render(
         &mut self,
         pixels: Option<SurfacePixels>,
         view: CursorView,
         preedit: Option<&Preedit>,
-    ) -> bool {
+    ) -> Drawn<Id> {
         let Some(gpu) = self.gpu.as_mut() else {
-            return false;
+            return Drawn::NOTHING;
         };
         // Tabs the shell stopped listing lost their cells; their image textures go with them.
         let tabs = &self.tabs;
@@ -382,30 +573,40 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
         let (Some(shown), Some(font), Some(pixels)) = (&self.shown, self.font.as_mut(), pixels)
         else {
             gpu.clear(background);
-            return false;
+            return Drawn::NOTHING;
         };
         let cells = self.tabs.entry(shown.id).or_default();
-        let rebuilt = shown.slot.with_frame(|frame| {
+        let rebuilt = shown.slot.draw(|frame| {
             // The slot holds an empty frame until the terminal thread publishes one.
             if frame.columns() == 0 {
                 return None;
             }
             font.rebuild(cells, frame, view, preedit);
-            frame.clear_damage();
-            Some(shows_blinking_cursor(frame))
+            Some(Drawn {
+                cursor_blinks: shows_blinking_cursor(frame),
+                output_of: shown.slot.output_published().map(|_| shown.id),
+            })
         });
-        let Some(blinking) = rebuilt else {
+        let Some(drawn) = rebuilt else {
             gpu.clear(background);
-            return false;
+            return Drawn::NOTHING;
         };
-        let metrics = self.config.surface_metrics(font.cell(), font.scale());
-        let layout = surface_layout(pixels, metrics);
-        gpu.draw(&font.cell_frame(cells, surface_geometry(pixels, layout)));
-        blinking
+        let metrics = surface_metrics(
+            &self.config,
+            self.start_column,
+            (font.cell(), font.scale()),
+            pixels,
+        );
+        let layout = surface_layout_below(pixels, metrics, band_inset(self.top_band, pixels));
+        let glass = self.glass.map(|glass| glass.strip(pixels));
+        let panes = self.panes_glass.panes(self.top_band, pixels);
+        gpu.draw(&font.cell_frame(cells, surface_geometry(pixels, layout), glass, panes));
+        drawn
     }
 
     /// Whether an animated custom shader should keep the shown tab drawing; a cursor motion
-    /// counts as focus, since the preview asking for it holds the window's focus.
+    /// counts as focus, since the preview asking for it holds the window's focus, and so does
+    /// focus within a widget beside the terminal.
     fn shader_animates(&self, focused: bool) -> bool {
         self.shown.is_some()
             && self
@@ -414,20 +615,32 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
                 .is_some_and(|gpu| gpu.renderer.has_animated_shaders())
             && animation_allowed(
                 self.config.ghostty.custom_shader_animation,
-                focused || self.cursor_motion.is_some(),
+                focused || self.focus_beside || self.cursor_motion.is_some(),
             )
     }
 }
 
 impl<Id> SurfaceState<Id> {
+    /// The layout of a surface of `pixels` whose font measures `cell` at `scale`, beside the
+    /// start column and below the top band.
+    fn grid_layout(
+        &self,
+        cell: CellPixelSize,
+        scale: ContentScale,
+        pixels: SurfacePixels,
+    ) -> SurfaceLayout {
+        surface_layout_below(
+            pixels,
+            surface_metrics(&self.config, self.start_column, (cell, scale), pixels),
+            band_inset(self.top_band, pixels),
+        )
+    }
+
     /// The shown terminal's cursor cell on a surface of `pixels`, in physical pixels.
     fn ime_cursor(&self, pixels: Option<SurfacePixels>) -> Option<ImeCursor> {
         let (shown, font, pixels) = (self.shown.as_ref()?, self.font.as_ref()?, pixels?);
         let position = shown.slot.with_frame(|frame| frame.cursor().position)?;
-        let layout = surface_layout(
-            pixels,
-            self.config.surface_metrics(font.cell(), font.scale()),
-        );
+        let layout = self.grid_layout(font.cell(), font.scale(), pixels);
         let (width, height) = (layout.cell.width(), layout.cell.height());
         let offset = |index: u16, size: u32, padding: u32| {
             f64::from(
@@ -455,24 +668,7 @@ impl<Id> SurfaceCells<Id> {
     /// The cell drawn at `point`, in physical pixels, with its row; `None` over the padding or
     /// without a shown terminal.
     pub(crate) fn pointed_cell(&self, point: SurfacePoint) -> Option<PointedCell> {
-        let layout = self.layout()?;
-        let index = |position: f32, padding: u32, size: u32| {
-            let offset = f64::from(position) - f64::from(padding);
-            if offset < 0.0 {
-                return None;
-            }
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "the offset is non-negative and the frame bounds the index"
-            )]
-            let index = (offset / f64::from(size)).floor().min(f64::from(u16::MAX)) as u16;
-            Some(index)
-        };
-        let cell = TerminalCell {
-            column: index(point.x, layout.padding.left, layout.cell.width())?,
-            row: index(point.y, layout.padding.top, layout.cell.height())?,
-        };
+        let cell = cell_at(&self.layout()?, point)?;
         let state = self.state.borrow();
         state
             .shown
@@ -506,15 +702,36 @@ impl<Id> SurfaceCells<Id> {
         let pixels = surface_pixels(&self.area.upgrade()?)?;
         let state = self.state.borrow();
         let font = state.font.as_ref()?;
-        Some(surface_layout(
-            pixels,
-            state.config.surface_metrics(font.cell(), font.scale()),
-        ))
+        Some(state.grid_layout(font.cell(), font.scale(), pixels))
     }
 }
 
+/// The cell `layout` draws at `point`, in physical pixels; `None` over the padding before the
+/// grid, which holds any column over the start edge. The frame bounds the cell beyond the grid.
+fn cell_at(layout: &SurfaceLayout, point: SurfacePoint) -> Option<TerminalCell> {
+    let index = |position: f32, padding: u32, size: u32| {
+        let offset = f64::from(position) - f64::from(padding);
+        if offset < 0.0 {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the offset is non-negative and the frame bounds the index"
+        )]
+        let index = (offset / f64::from(size)).floor().min(f64::from(u16::MAX)) as u16;
+        Some(index)
+    };
+    Some(TerminalCell {
+        column: index(point.x, layout.padding.left, layout.cell.width())?,
+        row: index(point.y, layout.padding.top, layout.cell.height())?,
+    })
+}
+
 /// Queues a render whenever the shown tab's terminal publishes a frame, then waits for that
-/// render, so a terminal publishing faster than the display draws costs one render per frame.
+/// render, so a terminal publishing faster than the display draws costs one render per frame. An
+/// update a render already drew, as when the terminal published again before the queued render,
+/// queues none.
 struct FrameWatcher {
     task: glib::JoinHandle<()>,
 }
@@ -529,6 +746,7 @@ fn watch_frames(
     area: glib::WeakRef<gtk4::GLArea>,
     cursor: Weak<SurfaceCursor>,
     rendered: Rc<Notify>,
+    frame: FrameSlot,
     mut frame_updates: watch::Receiver<()>,
 ) -> glib::JoinHandle<()> {
     glib::spawn_future_local(async move {
@@ -537,6 +755,9 @@ fn watch_frames(
                 return;
             };
             cursor.output_arrived();
+            if !frame.undrawn() {
+                continue;
+            }
             // A waiter registers when created, so the render cannot slip in before it.
             let render_finished = rendered.notified();
             area.queue_render();
@@ -726,10 +947,18 @@ fn realize<Id>(area: &gtk4::GLArea, state: &RefCell<SurfaceState<Id>>) {
         eprintln!("the terminal has no OpenGL context, so it draws nothing: {error}");
         return;
     }
+    let started = Instant::now();
     match Gpu::new() {
         Ok(mut gpu) => {
             let mut state = state.borrow_mut();
+            let compile_started = Instant::now();
             gpu.set_custom_shaders(&state.config.custom_shaders);
+            let finished = Instant::now();
+            state.renderer_start.get_or_insert(RendererStart {
+                finished,
+                setup: finished.saturating_duration_since(started),
+                shader_compile: finished.saturating_duration_since(compile_started),
+            });
             gpu.renderer.set_cursor_motion(state.cursor_motion);
             state.shaders_changed = false;
             state.gpu = Some(gpu);
@@ -754,19 +983,6 @@ fn unrealize<Id>(area: &gtk4::GLArea, state: &RefCell<SurfaceState<Id>>) {
         None => gpu.destroy(),
         Some(error) => eprintln!("the terminal renderer's GPU objects leaked: {error}"),
     }
-}
-
-/// The configured font at `scale`, at `adjusted_points` when a binding chose the size.
-fn reloaded_font(
-    config: &GhosttyConfig,
-    scale: ContentScale,
-    adjusted_points: Option<f32>,
-) -> Result<TerminalFont, MeasureCellError> {
-    let mut font = TerminalFont::new(config, scale)?;
-    if let Some(points) = adjusted_points {
-        font.set_points(points);
-    }
-    Ok(font)
 }
 
 /// libepoxy exports each GL function as a function-pointer variable named `epoxy_<name>`.
@@ -833,10 +1049,68 @@ fn window_is_active(widget: &impl IsA<gtk4::Widget>) -> bool {
         .is_some_and(|window| window.is_active())
 }
 
+/// Hands the hook the tab `output_of`, when the frame just drawn first showed its output, once
+/// that frame painted.
+fn report_output_painted<Id: 'static>(
+    area: &gtk4::GLArea,
+    output_of: Option<Id>,
+    hook: &OutputPaintedHook<Id>,
+) {
+    let Some(id) = output_of else {
+        return;
+    };
+    if let Some(hook) = hook.borrow_mut().take() {
+        after_next_paint(area, move |painted| hook(id, painted));
+    }
+}
+
+/// Runs `then` with the time once the area's frame clock finished painting its next frame, or at
+/// once without a frame clock.
+fn after_next_paint(area: &gtk4::GLArea, then: impl FnOnce(Instant) + 'static) {
+    let Some(clock) = area.frame_clock() else {
+        then(Instant::now());
+        return;
+    };
+    let then = RefCell::new(Some(then));
+    let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+    let id = clock.connect_after_paint({
+        let handler = Rc::clone(&handler);
+        move |clock| {
+            if let Some(then) = then.take() {
+                then(Instant::now());
+            }
+            if let Some(id) = handler.take() {
+                clock.disconnect(id);
+            }
+        }
+    });
+    handler.set(Some(id));
+}
+
 /// Whether `frame` shows a cursor that blinks; one scrolled out of view or hidden does not.
 fn shows_blinking_cursor(frame: &RenderFrame) -> bool {
     let cursor = frame.cursor();
     cursor.position.is_some() && cursor.visible && cursor.blinking
+}
+
+/// The configured metrics of a surface of `pixels` whose font measures `cell` at its scale,
+/// inset by `column`'s width there.
+fn surface_metrics(
+    config: &TerminalConfig,
+    column: StartColumn,
+    (cell, scale): (CellPixelSize, ContentScale),
+    pixels: SurfacePixels,
+) -> SurfaceMetrics {
+    let width = column.width_beside(pixels.width / pixels.scale.get());
+    SurfaceMetrics {
+        inset_left: width.saturating_mul(pixels.scale.get()),
+        ..config.surface_metrics(cell, scale)
+    }
+}
+
+/// The rows `band` covers on a surface of `pixels`; none without a band.
+fn band_inset(band: Option<BandGlass>, pixels: SurfacePixels) -> u32 {
+    band.map_or(0, |band| band.inset(pixels))
 }
 
 fn surface_geometry(pixels: SurfacePixels, layout: SurfaceLayout) -> SurfaceGeometry {
@@ -866,4 +1140,49 @@ fn premultiplied_background(config: &GhosttyConfig) -> [f32; 4] {
         .components()
         .map(|component| f32::from(component) / 255.0 * alpha);
     [red, green, blue, alpha]
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_terminal_engine::Padding;
+
+    use super::*;
+    use crate::surface_layout::{SurfaceMetrics, surface_layout};
+
+    #[test]
+    fn the_pointer_finds_the_cells_of_a_grid_beside_a_column() {
+        let layout = surface_layout(
+            SurfacePixels {
+                width: 1600,
+                height: 600,
+                scale: NonZeroU32::new(2).unwrap(),
+            },
+            SurfaceMetrics {
+                cell: CellPixelSize::new(
+                    NonZeroU32::new(16).unwrap(),
+                    NonZeroU32::new(32).unwrap(),
+                ),
+                padding: Padding {
+                    top: 4,
+                    right: 4,
+                    bottom: 4,
+                    left: 4,
+                },
+                padding_balance: false,
+                inset_left: 800,
+            },
+        );
+        assert_eq!(layout.grid.columns(), 49);
+        let point = |x, y| SurfacePoint { x, y };
+        assert_eq!(cell_at(&layout, point(400.0, 100.0)), None);
+        assert_eq!(cell_at(&layout, point(803.0, 100.0)), None);
+        assert_eq!(
+            cell_at(&layout, point(804.0, 4.0)),
+            Some(TerminalCell { column: 0, row: 0 })
+        );
+        assert_eq!(
+            cell_at(&layout, point(804.0 + 16.0 * 3.5, 4.0 + 32.0 * 2.5)),
+            Some(TerminalCell { column: 3, row: 2 })
+        );
+    }
 }

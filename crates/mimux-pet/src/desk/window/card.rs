@@ -3,6 +3,7 @@
 //! works in. `model` decides where everything sits and `paint` draws it; the `Card` window here
 //! shows it and reports the pointer crossing it and the row it clicks.
 
+use mimux_wire::pet::Scale;
 mod model;
 mod paint;
 
@@ -31,7 +32,7 @@ use crate::{
     desk::{
         chrome::{ChromeMetrics, typeface::Typesetter},
         place::{ScreenRect, WindowPosition},
-        scale::{PixelRepeat, Scale},
+        scale::PixelRepeat,
         waiting::WaitingRow,
     },
 };

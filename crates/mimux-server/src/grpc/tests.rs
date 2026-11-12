@@ -4,9 +4,10 @@ use mimux_wire::pb::{
     AddProfileProjectsRequest, CloseProfileTerminalTabsRequest, CreateProfileRequest,
     CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
     ErrorReason, FileIconTheme, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
-    GetUploadFileConstraintsResponse, MoveProfileProjectRequest, OpenProfileTerminalTabRequest,
-    ProjectMoveDirection, SetFileIconThemeRequest, SetTerminalTabTitleModeRequest,
-    TerminalTabTitleMode, WatchProfileTerminalTabsRequest, file_service_client::FileServiceClient,
+    GetUploadFileConstraintsResponse, HostSessionName, MoveProfileProjectRequest,
+    OpenProfileTerminalTabRequest, ProjectMoveDirection, ReorderProjectTerminalTabsRequest,
+    SetFileIconThemeRequest, SetTerminalTabTitleModeRequest, TerminalTabTitleMode,
+    WatchProfileTerminalTabsRequest, file_service_client::FileServiceClient,
     profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
@@ -39,10 +40,12 @@ const SERVICE_NAMES: &[&str] = &[
     "mimux.v1.TerminalActionService",
     "mimux.v1.ConnectionService",
     "mimux.v1.PushNotificationService",
+    "mimux.v1.ResourceMonitorService",
     "mimux.v1.ProfileService",
     "mimux.v1.ProfileTerminalTabService",
     "mimux.v1.ProjectService",
     "mimux.v1.SystemSettingsService",
+    "mimux.v1.TaskTrackerService",
     "mimux.v1.TerminalSessionService",
 ];
 const TEST_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(250);
@@ -382,6 +385,7 @@ fn open_local_tab(profile_id: i64, session_name: &str) -> OpenProfileTerminalTab
         profile_id,
         session_name: session_name.to_owned(),
         host: None,
+        insert_after: None,
     }
 }
 
@@ -410,6 +414,7 @@ async fn profile_terminal_tabs_stream_follows_project_reordering() -> TestResult
             profile_id,
             session_name: session_name.to_owned(),
             host: None,
+            insert_after: None,
         })
         .await?;
     }
@@ -442,6 +447,107 @@ async fn profile_terminal_tabs_stream_follows_project_reordering() -> TestResult
         session_names(&next_tabs(&mut updates).await?),
         ["two", "one"]
     );
+
+    server.stop().await
+}
+
+#[tokio::test]
+async fn profile_terminal_tabs_stream_follows_anchored_opens_and_tab_reorders() -> TestResult {
+    let server = TestServer::start().await?;
+    create_project(&server.channel, "ONE", "one").await?;
+    let mut profiles = ProfileServiceClient::new(server.channel.clone());
+    let profile_id = profiles
+        .create_profile(CreateProfileRequest {
+            profile_name: "work".to_owned(),
+        })
+        .await?
+        .into_inner()
+        .profile_id;
+    profiles
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id,
+            project_ids: vec!["ONE".to_owned()],
+        })
+        .await?;
+    let mut tabs = ProfileTerminalTabServiceClient::new(server.channel.clone());
+    for session_name in ["one", "one-1", "one-2"] {
+        tabs.open_profile_terminal_tab(open_local_tab(profile_id, session_name))
+            .await?;
+    }
+    let mut updates = super::profile_terminal_tabs::watch(
+        &server.state,
+        WatchProfileTerminalTabsRequest { profile_id },
+    )
+    .await?;
+    let session_names = |tabs: &mimux_wire::pb::ProfileTerminalTabs| {
+        tabs.tabs
+            .iter()
+            .map(|tab| tab.session_name.clone())
+            .collect::<Vec<_>>()
+    };
+    let names = |sessions: &[&str]| {
+        sessions
+            .iter()
+            .map(|name| HostSessionName::from(&local_session(name)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        session_names(&next_tabs(&mut updates).await?),
+        ["one", "one-1", "one-2"]
+    );
+
+    tabs.open_profile_terminal_tab(OpenProfileTerminalTabRequest {
+        insert_after: Some(HostSessionName::from(&local_session("one"))),
+        ..open_local_tab(profile_id, "one-3")
+    })
+    .await?;
+    assert_eq!(
+        session_names(&next_tabs(&mut updates).await?),
+        ["one", "one-3", "one-1", "one-2"]
+    );
+
+    let reorder = ReorderProjectTerminalTabsRequest {
+        project_id: "ONE".to_owned(),
+        sessions: names(&["one-2", "one", "one-3", "one-1"]),
+        sessions_observed: names(&["one", "one-3", "one-1", "one-2"]),
+    };
+    tabs.reorder_project_terminal_tabs(reorder.clone()).await?;
+    assert_eq!(
+        session_names(&next_tabs(&mut updates).await?),
+        ["one-2", "one", "one-3", "one-1"]
+    );
+
+    let stale = tabs
+        .reorder_project_terminal_tabs(ReorderProjectTerminalTabsRequest {
+            sessions: names(&["one-1", "one", "one-3", "one-2"]),
+            ..reorder
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), Code::Aborted);
+    assert_eq!(
+        ErrorReason::try_from(ErrorDetail::decode(stale.details())?.reason)?,
+        ErrorReason::ProjectTerminalTabOrderConflict
+    );
+
+    let unknown = tabs
+        .reorder_project_terminal_tabs(ReorderProjectTerminalTabsRequest {
+            project_id: "TWO".to_owned(),
+            sessions: Vec::new(),
+            sessions_observed: Vec::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code(), Code::NotFound);
+    let differing = tabs
+        .reorder_project_terminal_tabs(ReorderProjectTerminalTabsRequest {
+            project_id: "ONE".to_owned(),
+            sessions: names(&["one"]),
+            sessions_observed: names(&["one-1"]),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(differing.code(), Code::InvalidArgument);
 
     server.stop().await
 }

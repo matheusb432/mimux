@@ -20,6 +20,7 @@ pub mod picker;
 mod process_root;
 mod recent_files;
 mod remote_hosts;
+mod resource_monitors;
 mod retry_delay;
 pub mod state;
 pub mod stream;

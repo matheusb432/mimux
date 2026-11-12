@@ -1,34 +1,124 @@
 //! The Agents panel's requests the desktop answers off its loop: answering an agent, which may
-//! wait on another host over SSH, reading a linked task from this machine's pwf, and asking an
-//! app to show one of its items.
+//! wait on another host over SSH, closing, reopening, and resuming threads, and asking an app to
+//! show one of its items.
 
 use std::time::Duration;
 
 use anyhow::Context as _;
 use mimux_client::{RpcError, host_request, request};
 use mimux_models::{
-    agents::AgentTaskId,
+    RemoteHostSessions, SessionName,
+    agents::{AgentResumedSession, AgentThreadKey},
     apps::{AppId, AppLink},
 };
 use mimux_wire::{
-    agents::AgentAnswerRequest,
+    agents::{AgentAnswerRequest, AgentResumeRequest},
     pb::{self, ErrorReason},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tonic::Code;
 
 use crate::{
     server_access::ServerAccess,
     window_shell::{
         ShellCommand,
-        agents::{
-            AgentOutcome, AgentReply, AgentRequestId, AgentTaskDetails, app_items::AppRevealFailure,
-        },
+        agents::{AgentOutcome, AgentReply, AgentRequestId, app_items::AppRevealFailure},
     },
 };
 
 /// Bounds one request, which the server bounds again for another host's answer.
 const AGENT_REQUEST_DURATION_MAX: Duration = Duration::from_secs(30);
+/// Bounds the wait for another host's listing to show the session a thread resumed in, which
+/// its tab needs before it opens.
+const RESUMED_LISTING_WAIT_MAX: Duration = Duration::from_secs(5);
+
+/// A review this host writes of a thread.
+pub(crate) enum Review {
+    Close(AgentThreadKey),
+    Reopen(AgentThreadKey),
+}
+
+/// Closes or reopens a thread with this host's review and tells the window how that went.
+pub(crate) async fn review(
+    access: ServerAccess,
+    id: AgentRequestId,
+    review: Review,
+    commands: mpsc::Sender<ShellCommand>,
+) {
+    let result = bounded(async {
+        let client = access.connect().await?;
+        let mut agents = client.agents();
+        match &review {
+            Review::Close(thread) => agents
+                .close_agent_thread(request(pb::CloseAgentThreadRequest {
+                    thread: Some(thread.into()),
+                }))
+                .await
+                .map(drop),
+            Review::Reopen(thread) => agents
+                .reopen_agent_thread(request(pb::ReopenAgentThreadRequest {
+                    thread: Some(thread.into()),
+                }))
+                .await
+                .map(drop),
+        }
+        .map_err(RpcError::from)?;
+        anyhow::Ok(AgentOutcome::Done)
+    })
+    .await;
+    reply(&commands, id, result).await;
+}
+
+/// Resumes a thread on the host that owns it and tells the window the session it resumed in,
+/// once another host's listing shows that session, so its tab can open.
+pub(crate) async fn resume(
+    access: ServerAccess,
+    id: AgentRequestId,
+    resume: AgentResumeRequest,
+    commands: mpsc::Sender<ShellCommand>,
+) {
+    let result = bounded(async {
+        let client = access.connect().await?;
+        let response = client
+            .agents()
+            .resume_agent_thread(host_request(pb::ResumeAgentThreadRequest::from(&resume)))
+            .await
+            .map_err(RpcError::from)?
+            .into_inner();
+        let resumed = AgentResumedSession::try_from(response)
+            .context("the server named the resumed session in a form this window can't read")?;
+        if let Some(host) = &resume.host {
+            let listings = access.link().remote_hosts();
+            // Without a refresh, the host's next periodic listing may still show the session
+            // within the wait.
+            if let Err(status) = client
+                .terminal_sessions()
+                .refresh_remote_hosts(request(pb::RefreshRemoteHostsRequest {}))
+                .await
+            {
+                tracing::debug!(%host, error = %RpcError::from(status), "refreshing hosts after a resume failed");
+            }
+            wait_for_listing(listings, host, &resumed.session).await;
+        }
+        anyhow::Ok(AgentOutcome::Resumed(resumed))
+    })
+    .await;
+    reply(&commands, id, result).await;
+}
+
+/// Waits, at most [`RESUMED_LISTING_WAIT_MAX`], until `host`'s listing shows `session`.
+async fn wait_for_listing(
+    mut listings: watch::Receiver<Vec<RemoteHostSessions>>,
+    host: &mimux_models::RemoteHost,
+    session: &SessionName,
+) {
+    let listed = listings.wait_for(|hosts| {
+        hosts
+            .iter()
+            .any(|state| state.host == *host && state.listing.runs(session))
+    });
+    let _ = tokio::time::timeout(RESUMED_LISTING_WAIT_MAX, listed).await;
+}
 
 /// Answers an agent and tells the window how that went.
 pub(crate) async fn answer(
@@ -46,35 +136,6 @@ pub(crate) async fn answer(
             .await
             .map_err(mimux_client::RpcError::from)?;
         anyhow::Ok(AgentOutcome::Done)
-    })
-    .await;
-    reply(&commands, id, result).await;
-}
-
-/// Reads a linked task and tells the window.
-pub(crate) async fn task(
-    access: ServerAccess,
-    id: AgentRequestId,
-    task: AgentTaskId,
-    commands: mpsc::Sender<ShellCommand>,
-) {
-    let result = bounded(async {
-        let response = access
-            .connect()
-            .await?
-            .agents()
-            .get_agent_task(request(pb::GetAgentTaskRequest {
-                task_id: task.to_string(),
-            }))
-            .await
-            .map_err(mimux_client::RpcError::from)?
-            .into_inner();
-        anyhow::Ok(AgentOutcome::Task(AgentTaskDetails {
-            title: response.title,
-            status: response.status,
-            body: response.body,
-            path: response.path.into(),
-        }))
     })
     .await;
     reply(&commands, id, result).await;

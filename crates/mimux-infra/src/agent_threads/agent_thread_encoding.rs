@@ -1,14 +1,17 @@
 //! The encoding of a thread's durable state beyond its queried columns, which only this adapter
 //! reads.
 
+use std::collections::BTreeMap;
+
 use anyhow::Context as _;
 use mimux_models::{
     SessionName,
     agents::{
         AgentActivity, AgentContextTokens, AgentContextUse, AgentFailure, AgentHarness,
-        AgentPending, AgentQuestion, AgentQuestions, AgentStep, AgentSubagentId, AgentSubagentIds,
-        AgentSubagents, AgentTaskId, AgentTaskIds, AgentText, AgentThread, AgentThreadEndReason,
-        AgentTime, AgentToolName, AgentTurnEnding, AgentWorkingDirectory, ClaudeHome,
+        AgentPending, AgentQuestion, AgentQuestions, AgentStep, AgentSubagent, AgentSubagentId,
+        AgentSubagentStop, AgentSubagentType, AgentSubagents, AgentTaskId, AgentTaskIds, AgentText,
+        AgentThread, AgentThreadEndReason, AgentTime, AgentToolName, AgentTurnEnding,
+        AgentWorkingDirectory, ClaudeHome,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -107,7 +110,15 @@ enum TurnEnding {
 #[derive(Deserialize, Serialize)]
 struct Subagents {
     live: Vec<String>,
+    /// The types of the live subagents whose hooks named one, by ID; absent from states stored
+    /// before types were.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    live_types: BTreeMap<String, String>,
     stopped: Vec<String>,
+    /// When each stopped one stopped, by ID; absent from states stored before stop times were,
+    /// whose stops count from the thread's last report.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    stopped_at: BTreeMap<String, i64>,
     listed_at: Option<i64>,
 }
 
@@ -142,8 +153,30 @@ impl ThreadState {
             context_percent: thread.context.map(AgentContextUse::percent),
             context_tokens: thread.context_tokens.map(AgentContextTokens::get),
             subagents: Subagents {
-                live: thread.subagents.live().iter().map(text).collect(),
-                stopped: thread.subagents.stopped().map(text).collect(),
+                live: thread
+                    .subagents
+                    .live()
+                    .iter()
+                    .map(|subagent| text(&subagent.id))
+                    .collect(),
+                live_types: thread
+                    .subagents
+                    .live()
+                    .iter()
+                    .filter_map(|subagent| {
+                        Some((text(&subagent.id), text(subagent.agent_type.as_ref()?)))
+                    })
+                    .collect(),
+                stopped: thread
+                    .subagents
+                    .stopped()
+                    .map(|stop| text(&stop.id))
+                    .collect(),
+                stopped_at: thread
+                    .subagents
+                    .stopped()
+                    .map(|stop| (text(&stop.id), stop.at.unix_micros()))
+                    .collect(),
                 listed_at: thread.subagents.listed_at().map(AgentTime::unix_micros),
             },
             first_seen_at: thread.first_seen_at.unix_micros(),
@@ -165,12 +198,7 @@ impl ThreadState {
 
     /// The thread's fields this state holds, around its key, owner, version, and end.
     pub(super) fn into_parts(self) -> anyhow::Result<ThreadParts> {
-        let subagent_ids = |ids: Vec<String>| {
-            ids.into_iter()
-                .map(|id| AgentSubagentId::try_new(id).context("decoding a stored subagent"))
-                .collect::<anyhow::Result<Vec<_>>>()
-                .map(AgentSubagentIds::from_ids)
-        };
+        let reported_at = AgentTime::from_unix_micros(self.reported_at);
         let tasks = self
             .tasks
             .into_iter()
@@ -198,7 +226,7 @@ impl ThreadState {
             activity: self.activity.decode()?,
             turn_started_at: self.turn_started_at.map(AgentTime::from_unix_micros),
             activity_changed_at: AgentTime::from_unix_micros(self.activity_changed_at),
-            reported_at: AgentTime::from_unix_micros(self.reported_at),
+            reported_at,
             context: self
                 .context_percent
                 .map(AgentContextUse::try_new)
@@ -206,13 +234,57 @@ impl ThreadState {
                 .context("decoding a stored context use")?,
             context_tokens: self.context_tokens.map(AgentContextTokens::new),
             subagents: AgentSubagents::new(
-                &subagent_ids(self.subagents.live)?,
-                &subagent_ids(self.subagents.stopped)?,
+                live_subagents(self.subagents.live, self.subagents.live_types)?,
+                subagent_stops(
+                    self.subagents.stopped,
+                    self.subagents.stopped_at,
+                    reported_at,
+                )?,
                 self.subagents.listed_at.map(AgentTime::from_unix_micros),
             ),
             first_seen_at: AgentTime::from_unix_micros(self.first_seen_at),
         })
     }
+}
+
+/// The live subagents a state names, each with the type `types` holds for it by ID.
+fn live_subagents(
+    ids: Vec<String>,
+    mut types: BTreeMap<String, String>,
+) -> anyhow::Result<Vec<AgentSubagent>> {
+    ids.into_iter()
+        .map(|id| {
+            let agent_type = types
+                .remove(&id)
+                .map(AgentSubagentType::try_new)
+                .transpose()
+                .context("decoding a stored subagent type")?;
+            Ok(AgentSubagent {
+                id: AgentSubagentId::try_new(id).context("decoding a stored subagent")?,
+                agent_type,
+            })
+        })
+        .collect()
+}
+
+/// The stops a state names, each at the time `times` holds for it by ID, or at `unrecorded_at`
+/// when it holds none, as a state stored before stop times were does.
+fn subagent_stops(
+    ids: Vec<String>,
+    mut times: BTreeMap<String, i64>,
+    unrecorded_at: AgentTime,
+) -> anyhow::Result<Vec<AgentSubagentStop>> {
+    ids.into_iter()
+        .map(|id| {
+            let at = times
+                .remove(&id)
+                .map_or(unrecorded_at, AgentTime::from_unix_micros);
+            Ok(AgentSubagentStop {
+                id: AgentSubagentId::try_new(id).context("decoding a stored subagent")?,
+                at,
+            })
+        })
+        .collect()
 }
 
 /// The decoded fields of a thread's state.

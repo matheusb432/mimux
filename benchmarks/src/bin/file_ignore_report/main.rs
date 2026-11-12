@@ -354,7 +354,7 @@ fn server_executable() -> Result<PathBuf> {
     let executable = current
         .parent()
         .context("benchmark executable has no parent directory")?
-        .join("mimux-server");
+        .join("mimux-dev");
     ensure!(
         executable.is_file(),
         "release server is missing at {}; run `just bench-files`",

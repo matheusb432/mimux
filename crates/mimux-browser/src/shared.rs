@@ -3,13 +3,13 @@
 pub(crate) mod browser_storage;
 pub(crate) mod clipboard;
 pub(crate) mod error;
-pub(crate) mod expansion;
 pub(crate) mod field_errors;
 pub(crate) mod file;
 pub(crate) mod foreground;
 pub(crate) mod grpc;
 pub(crate) mod haptic_feedback;
 pub(crate) mod sequence;
+pub(crate) mod text_presentation;
 pub(crate) mod theme;
 pub(crate) mod toast;
 pub(crate) mod ui;

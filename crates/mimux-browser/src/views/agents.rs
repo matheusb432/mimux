@@ -4,10 +4,14 @@
 
 pub(crate) mod agent_labels;
 pub(crate) mod agent_list;
+pub(crate) mod agent_resume_dialog;
 pub(crate) mod agent_row;
-pub(crate) mod agent_task_dialog;
+pub(crate) mod agent_thread_row;
+pub(crate) mod agent_threads;
 pub(crate) mod agents_feed;
 mod api;
 mod harness_mark;
+pub(crate) mod resume_confirmation;
+pub(crate) mod thread_review;
 mod usage_feed;
 pub(crate) mod usage_strip;

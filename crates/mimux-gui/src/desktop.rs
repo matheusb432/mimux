@@ -14,6 +14,7 @@ pub(crate) mod renderer;
 pub mod requests;
 pub(crate) mod server_updates;
 pub(crate) mod settings;
+mod task_picker;
 pub(crate) mod uploads;
 
 use std::{path::PathBuf, time::Duration};
@@ -23,7 +24,10 @@ use mimux_application::ghostty::{
     Desktop, DesktopEvent, DesktopSubscription, apply_desktop_event, change_desktop_profile,
     execute_desktop_action::{self, ExecuteDesktopAction},
     initialize_desktop::{self, InitializeDesktop},
-    kill_desktop_session, open_available_desktop_session, open_desktop_session,
+    kill_desktop_session,
+    move_desktop_tabs::{self, MoveDesktopTabs},
+    open_available_desktop_session,
+    open_desktop_session::{self, OpenDesktopSession},
     select_desktop_profile::{self, SelectDesktopProfile},
 };
 use mimux_models::{
@@ -47,22 +51,23 @@ use self::{
     client::RpcDesktopClient,
     renderer::ShellRenderer,
     requests::{DesktopRequest, DesktopRequests, PickerAction},
-    server_updates::{Interests, ServerUpdate, follow_server_updates},
+    server_updates::{AgentsInterest, Interests, ServerUpdate},
     settings::DesktopSettingsFile,
+    task_picker::{StartedTaskSession, TaskDrafts},
 };
 use crate::{
+    controller::{PublishedOnce, ServerFollower, replace_if_changed},
     server_access::ServerAccess,
+    task_picker_state::TaskPickerStateFile,
     window_shell::{
-        DesktopStatus, ProfileChoice, ShellCommand, ShellEvent,
+        DesktopStatus, ProfileChoice, RequestedProfile, ShellCommand, ShellEvent,
         agents::{AgentOutcome, AgentReply, AgentRequest, AgentRequestKind},
         palette::{PaletteOutcome, PaletteReply, PaletteRequest, PaletteRequestKind},
     },
 };
 
-/// Server updates waiting for the desktop; a full queue holds the streams back.
-const UPDATE_CAPACITY: usize = 16;
-/// How long a stopping desktop lets its streams close before abandoning them.
-const UPDATES_STOP_TIMEOUT: Duration = Duration::from_secs(1);
+/// New sessions waiting for their tabs; the task picker runs one dispatch at a time.
+const TASK_SESSION_CAPACITY: usize = 4;
 /// How often a task checks that the preview it shows still has its processes, so that, with a
 /// window's reload settling after it, a preview whose owner stopped ends within a second.
 const PREVIEW_LIVENESS_INTERVAL: Duration = Duration::from_millis(250);
@@ -74,7 +79,8 @@ pub struct DesktopOptions {
     /// A profile name or id from `--profile`; without one, the remembered profile, then the
     /// server's active profile.
     pub profile: Option<String>,
-    /// Mimux's configuration file; the desktop keeps its settings beside it under `gui/<port>/`.
+    /// Mimux's configuration file; the desktop keeps its settings and what the task picker
+    /// remembers beside it under `gui/<port>/`.
     pub configuration: PathBuf,
     /// Reads the appearance the user's Ghostty configuration resolves to without the appearance
     /// choices. It reads files, so the desktop calls it off the runtime's workers.
@@ -86,6 +92,7 @@ pub struct DesktopTask {
     access: ServerAccess,
     client: RpcDesktopClient,
     settings: DesktopSettingsFile,
+    task_picker_state: TaskPickerStateFile,
     desktop: Desktop,
     read_inherited: fn() -> InheritedAppearance,
     requests: Option<DesktopRequests>,
@@ -100,7 +107,8 @@ impl DesktopTask {
         Self::start_with_settings(options, false).await
     }
 
-    /// Initializes the quake's appearance editor without remembering a main-window profile.
+    /// Initializes the quake's or Ask window's appearance editor without remembering a main-window
+    /// profile.
     pub async fn start_appearance(options: DesktopOptions) -> anyhow::Result<Self> {
         Self::start_with_settings(options, true).await
     }
@@ -120,6 +128,7 @@ impl DesktopTask {
             .await
             .with_context(|| format!("connecting to the Mimux server on port {port}"))?;
         let mut settings = DesktopSettingsFile::new(&configuration, port);
+        let task_picker_state = TaskPickerStateFile::new(&configuration, port);
         if keep_profile {
             settings.keep_profile();
         }
@@ -138,6 +147,7 @@ impl DesktopTask {
             access,
             client,
             settings,
+            task_picker_state,
             desktop,
             read_inherited,
             requests: None,
@@ -164,151 +174,210 @@ impl DesktopTask {
     }
 
     /// Runs until the window reports [`ShellEvent::WindowClosing`] or drops its event sender,
-    /// leaving saved tabs as they are. `commands` reaches the window shell on the GTK main thread.
+    /// leaving saved tabs as they are. `commands` reaches the window shell on the GTK main thread;
+    /// it first tells the window what the task picker remembered at the last launch.
     pub async fn run(
         mut self,
         commands: mpsc::Sender<ShellCommand>,
         events: mpsc::UnboundedReceiver<ShellEvent>,
     ) -> anyhow::Result<()> {
-        let summaries_commands = commands.clone();
-        let renderer = ShellRenderer::new(commands);
-        let mut viewed: Option<HostSession> = None;
-        let mut summarizing: Option<JoinHandle<()>> = None;
+        let renderer = ShellRenderer::new(commands.clone());
         let (subscription, subscription_interest) = watch::channel(self.desktop.subscription());
         let (activity, activity_interest) =
             watch::channel(self.desktop.activity_subscriptions(None));
-        let (updates_sender, updates) = mpsc::channel(UPDATE_CAPACITY);
-        let follower = follow(
-            &self.access,
-            subscription_interest,
-            activity_interest,
-            updates_sender,
-        );
+        let follower = follow(&self.access, subscription_interest, activity_interest);
+        let (task_sessions_sender, task_sessions) = mpsc::channel(TASK_SESSION_CAPACITY);
+        let task_drafts = TaskDrafts::start(self.client.clone(), commands.clone());
+        let mut window = WindowRequests {
+            viewed: None,
+            summarizing: None,
+            palette_reply: None,
+            commands,
+            task_sessions: task_sessions_sender,
+            task_drafts,
+        };
         let mut published = Published::default();
-        let mut reply: Option<PaletteReply> = None;
         let mut sources = InputSources {
             events,
-            updates,
+            follower,
+            task_sessions,
             shared_appearance: self.watch_shared_appearance().await?,
             preview_liveness: preview_liveness_timer(),
         };
         let shared = self.read_shared_appearance().await;
         self.report(shared);
+        renderer
+            .notify(ShellCommand::RestoreTaskPicker(
+                self.remembered_task_picker(),
+            ))
+            .await;
         loop {
-            self.publish(&mut published, reply.take(), &renderer).await;
-            let result = match self.next_input(&mut sources).await {
+            self.publish(&mut published, window.palette_reply.take(), &renderer)
+                .await;
+            let result = match self.next_input(&mut sources, published.previewing()).await {
                 Input::Window(None | Some(ShellEvent::WindowClosing)) => break,
-                Input::Window(Some(ShellEvent::Viewed(session))) => {
-                    viewed = session;
-                    Ok(())
+                Input::Window(Some(event)) => {
+                    self.answer_window(event, &mut window, &renderer).await
                 }
-                Input::Window(Some(ShellEvent::Closed { key, reason })) => {
-                    self.apply(DesktopEvent::Closed { key, reason }, &renderer)
-                        .await
-                }
-                Input::Window(Some(ShellEvent::NewTab)) => {
-                    self.apply(DesktopEvent::NewTab, &renderer).await
-                }
-                Input::Window(Some(ShellEvent::Open(session))) => {
-                    open_desktop_session::execute(
-                        session,
-                        &mut self.desktop,
-                        &self.client,
-                        &renderer,
-                    )
-                    .await
-                }
-                Input::Window(Some(ShellEvent::SelectProfile(profile))) => {
-                    self.select_profile(profile).await
-                }
-                // The session window's palette starts sessions in projects only.
-                Input::Window(Some(ShellEvent::StartScratch(_))) => Ok(()),
                 Input::SharedAppearanceChanged => self.read_shared_appearance().await,
-                Input::PreviewLiveness => self.end_preview_without_processes().await,
-                Input::Window(Some(ShellEvent::SummarizeProfiles)) => {
-                    self.summarize_profiles(&mut summarizing, &summaries_commands);
-                    Ok(())
-                }
-                Input::Window(Some(ShellEvent::Palette(request))) => {
-                    reply = Some(self.answer_palette(request, &renderer).await);
-                    Ok(())
-                }
-                Input::Window(Some(ShellEvent::Upload(request))) => {
-                    uploads::answer(&self.access, request, &summaries_commands);
-                    Ok(())
-                }
-                Input::Window(Some(ShellEvent::Agent(request))) => {
-                    self.answer_agent_panel(request, &renderer, &summaries_commands)
-                        .await
+                Input::PreviewLiveness => {
+                    self.end_preview_without_processes().await.unwrap_or(Ok(()))
                 }
                 Input::Server(update) => self.follow(update, &renderer).await,
                 Input::Request(request) => {
                     self.answer_request(request, &renderer).await;
                     Ok(())
                 }
-                Input::Editor(request) => self.answer_editor(request, &renderer).await,
+                Input::Editor(request) => self.answer_editor(request).await,
+                Input::TaskSession(started) => {
+                    self.open_task_session(started, &renderer).await;
+                    Ok(())
+                }
             };
             self.report(result);
-            replace_if_changed(&subscription, self.desktop.subscription());
-            replace_if_changed(
-                &activity,
-                self.desktop.activity_subscriptions(viewed.as_ref()),
-            );
+            self.update_interests(&subscription, &activity, window.viewed.as_ref());
         }
-        drop(sources);
-        self.end_preview(&renderer).await;
-        if let Some(summarizing) = summarizing {
+        let follower = sources.into_follower();
+        if let Some(summarizing) = window.summarizing {
             summarizing.abort();
         }
-        stop_following(follower).await;
+        window.task_drafts.drafting.abort();
+        tokio::join!(self.end_preview(), follower.stop());
         Ok(())
     }
 
-    /// Answers the quake's editor without following or changing the main window's saved tabs.
+    /// Answers one of the window's events; the window closing ends the loop before it gets here.
+    async fn answer_window(
+        &mut self,
+        event: ShellEvent,
+        window: &mut WindowRequests,
+        renderer: &ShellRenderer,
+    ) -> anyhow::Result<()> {
+        match event {
+            ShellEvent::Viewed(session) => {
+                window.viewed = session;
+                Ok(())
+            }
+            ShellEvent::Closed { key, reason } => {
+                self.apply(DesktopEvent::Closed { key, reason }, renderer)
+                    .await
+            }
+            ShellEvent::NewTab => self.apply(DesktopEvent::NewTab, renderer).await,
+            ShellEvent::Open(open) => {
+                open_desktop_session::execute(open, &mut self.desktop, &self.client, renderer).await
+            }
+            ShellEvent::MoveTabs(drop) => self.move_tabs(drop, renderer).await,
+            ShellEvent::SelectProfile(profile) => self.select_profile(profile).await,
+            ShellEvent::Kill(session) => self.kill(session, renderer).await,
+            ShellEvent::SummarizeProfiles => {
+                self.summarize_profiles(&mut window.summarizing, &window.commands);
+                Ok(())
+            }
+            ShellEvent::Palette(request) => {
+                window.palette_reply = Some(self.answer_palette(request, renderer).await);
+                Ok(())
+            }
+            ShellEvent::Upload(request) => {
+                uploads::answer(&self.access, request, &window.commands);
+                Ok(())
+            }
+            ShellEvent::Agent(request) => {
+                self.answer_agent_panel(request, renderer, &window.commands)
+                    .await;
+                Ok(())
+            }
+            ShellEvent::TaskPicker(request) => {
+                self.answer_task_picker(request, window);
+                Ok(())
+            }
+            // The session window starts sessions in projects through its palette, a window that
+            // keeps its own sessions lists them, and only the Ask window is summoned.
+            ShellEvent::StartScratch { .. }
+            | ShellEvent::StartProjectShell { .. }
+            | ShellEvent::OpenProjectSession { .. }
+            | ShellEvent::RefreshSessions
+            | ShellEvent::Summon(_)
+            | ShellEvent::WindowClosing => Ok(()),
+        }
+    }
+
+    /// Tells the server follower the profile and the sessions the window follows now.
+    fn update_interests(
+        &self,
+        subscription: &watch::Sender<DesktopSubscription>,
+        activity: &watch::Sender<TerminalActivitySubscriptions>,
+        viewed: Option<&HostSession>,
+    ) {
+        replace_if_changed(subscription, self.desktop.subscription());
+        replace_if_changed(activity, self.desktop.activity_subscriptions(viewed));
+    }
+
+    /// Answers the quake's or Ask window's editor without following or changing the main
+    /// window's saved tabs, until `stop`. Failing to follow the shared appearance is logged, once
+    /// until the failure changes or ends, and the editor carries on, as the session window's
+    /// desktop does; only failing to watch the shared appearance ends it early.
     pub async fn run_appearance(
         mut self,
-        commands: mpsc::Sender<ShellCommand>,
         stop: tokio_util::sync::CancellationToken,
     ) -> anyhow::Result<()> {
-        let renderer = ShellRenderer::new(commands);
         let (_activity, activity_interest) =
             watch::channel(TerminalActivitySubscriptions::default());
-        let (updates_sender, mut updates) = mpsc::channel(UPDATE_CAPACITY);
-        let follower = tokio::spawn(follow_server_updates(
-            self.access.clone(),
+        // The window's own follower reports whether it reaches the server; this one only
+        // learns the tab title setting.
+        let mut follower = ServerFollower::spawn(
+            self.access.with_separate_link(),
             Interests {
                 subscription: None,
                 activity: activity_interest,
-                agents: false,
+                agents: AgentsInterest::None,
                 usage: false,
                 app_items: false,
             },
-            updates_sender,
-        ));
+        );
         let shared_appearance = self.watch_shared_appearance().await?;
         let mut preview_liveness = preview_liveness_timer();
-        self.read_shared_appearance().await?;
+        let mut failures = FailureLog::default();
+        let mut shared_result = Some(self.read_shared_appearance().await);
         loop {
+            match shared_result.and_then(|result| failures.record(result)) {
+                Some(FailureLogEntry::Failed(error)) => tracing::warn!(
+                    error,
+                    "the appearance editor could not follow the shared appearance"
+                ),
+                Some(FailureLogEntry::Recovered) => {
+                    tracing::info!("the appearance editor follows the shared appearance again");
+                }
+                None => {}
+            }
             let state = self.desktop.state();
             let previewing = state.preview_owner.is_some();
             if let Some(appearance) = &self.appearance {
                 appearance.publish(&state, self.desktop.saved_appearance());
             }
-            tokio::select! {
+            shared_result = tokio::select! {
                 () = stop.cancelled() => break,
-                request = next_editor_request(&mut self.appearance) => { self.answer_editor(request, &renderer).await?; }
-                Some(ServerUpdate::Desktop(DesktopEvent::TabTitleMode(mode))) = updates.recv() => {
-                    self.desktop.synchronize_tab_title_mode(mode);
+                request = next_editor_request(&mut self.appearance) => match request {
+                    // The editor shows its own requests' failures.
+                    Some(request) => {
+                        self.answer_appearance_editor(request).await;
+                        None
+                    }
+                    None => Some(self.release_appearance_editor().await),
+                },
+                Some(update) = follower.next() => {
+                    if let ServerUpdate::Desktop(DesktopEvent::TabTitleMode(mode)) = update {
+                        self.desktop.synchronize_tab_title_mode(mode);
+                    }
+                    None
                 }
-                () = shared_appearance.changed() => self.read_shared_appearance().await?,
+                () = shared_appearance.changed() => Some(self.read_shared_appearance().await),
                 _ = preview_liveness.tick(), if previewing => {
-                    self.end_preview_without_processes().await?;
+                    self.end_preview_without_processes().await
                 }
-            }
+            };
         }
-        self.end_preview(&renderer).await;
-        drop(updates);
-        stop_following(follower).await;
+        self.end_preview().await;
+        follower.stop().await;
         Ok(())
     }
 
@@ -317,23 +386,37 @@ impl DesktopTask {
     }
 
     async fn read_shared_appearance(&mut self) -> anyhow::Result<()> {
-        shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
+        self.change_shared_appearance(shared::Change::Read).await
     }
 
-    /// Reads the shared appearance, which ends the preview, once its processes are gone.
-    async fn end_preview_without_processes(&mut self) -> anyhow::Result<()> {
-        if shared::preview_ended(&self.settings) {
-            self.read_shared_appearance().await
-        } else {
-            Ok(())
+    async fn change_shared_appearance(&mut self, change: shared::Change) -> anyhow::Result<()> {
+        shared::execute(&mut self.desktop, &self.settings, change).await
+    }
+
+    /// Reads the inherited appearance again, so pickers and the editor follow edits of the Ghostty
+    /// configuration; the last appearance read stays when reading panicked.
+    async fn refresh_inherited(&mut self) {
+        if let Ok(inherited) = read_inherited_appearance(self.read_inherited).await {
+            self.desktop.set_inherited(inherited);
         }
     }
 
-    async fn next_input(&mut self, sources: &mut InputSources) -> Input {
-        let previewing = self.desktop.state().preview_owner.is_some();
+    /// Reads the shared appearance, which ends the preview, once its processes are gone; `None`
+    /// while they run.
+    async fn end_preview_without_processes(&mut self) -> Option<anyhow::Result<()>> {
+        if shared::preview_ended(&self.settings) {
+            Some(self.read_shared_appearance().await)
+        } else {
+            None
+        }
+    }
+
+    /// The next input; the preview liveness timer runs only while the desktop is `previewing`.
+    async fn next_input(&mut self, sources: &mut InputSources, previewing: bool) -> Input {
         tokio::select! {
             event = sources.events.recv() => Input::Window(event),
-            Some(update) = sources.updates.recv() => Input::Server(update),
+            Some(update) = sources.follower.next() => Input::Server(update),
+            Some(started) = sources.task_sessions.recv() => Input::TaskSession(started),
             Some(request) = next_request(&mut self.requests) => Input::Request(request),
             request = next_editor_request(&mut self.appearance) => Input::Editor(request),
             () = sources.shared_appearance.changed() => Input::SharedAppearanceChanged,
@@ -350,20 +433,14 @@ impl DesktopTask {
         renderer: &ShellRenderer,
     ) {
         let state = self.desktop.state();
-        let status = desktop_status(&state);
-        if published.status.as_ref() != Some(&status)
-            && renderer.notify(ShellCommand::Status(status.clone())).await
-        {
-            published.status = Some(status);
-        }
-        let catalog = self.desktop.catalog();
-        if published.catalog.as_ref() != Some(catalog)
-            && renderer
-                .notify(ShellCommand::Catalog(catalog.clone()))
-                .await
-        {
-            published.catalog = Some(catalog.clone());
-        }
+        published
+            .status
+            .notify(renderer, &desktop_status(&state), ShellCommand::Status)
+            .await;
+        published
+            .catalog
+            .notify(renderer, self.desktop.catalog(), ShellCommand::Catalog)
+            .await;
         // After the catalog, so the palette lists what its request changed.
         if let Some(reply) = reply {
             renderer.notify(ShellCommand::Palette(reply)).await;
@@ -380,13 +457,10 @@ impl DesktopTask {
     }
 
     /// A preview ends with the window, so the quake and the next launch load the saved choices.
-    async fn end_preview(&mut self, _renderer: &ShellRenderer) {
-        if let Err(error) = shared::execute(
-            &mut self.desktop,
-            &self.settings,
-            shared::Change::ReleaseProcess,
-        )
-        .await
+    async fn end_preview(&mut self) {
+        if let Err(error) = self
+            .change_shared_appearance(shared::Change::ReleaseProcess)
+            .await
         {
             tracing::warn!(
                 error = format!("{error:#}"),
@@ -410,57 +484,22 @@ impl DesktopTask {
     /// also shows. The inherited appearance is read again first, so the picker follows edits of
     /// the Ghostty configuration.
     async fn answer_request(&mut self, request: DesktopRequest, renderer: &ShellRenderer) {
-        // The last appearance read stays when reading panicked.
-        if let Ok(inherited) = read_inherited_appearance(self.read_inherited).await {
-            self.desktop.set_inherited(inherited);
-        }
+        self.refresh_inherited().await;
         let result = match request.action {
-            PickerAction::State => {
-                shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
-            }
-            PickerAction::Preview { appearance, owner } => {
-                shared::execute(
-                    &mut self.desktop,
-                    &self.settings,
-                    shared::Change::Preview { appearance, owner },
-                )
-                .await
-            }
-            PickerAction::Save(owner) => {
-                shared::execute(
-                    &mut self.desktop,
-                    &self.settings,
-                    shared::Change::Save {
-                        appearance: None,
-                        owner,
-                    },
-                )
-                .await
-            }
-            PickerAction::Revert(owner) => {
-                shared::execute(
-                    &mut self.desktop,
-                    &self.settings,
-                    shared::Change::Revert(owner),
-                )
-                .await
-            }
-            PickerAction::Desktop(action) => {
-                match shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
-                {
-                    Err(error) => Err(error),
-                    Ok(()) => {
-                        execute_desktop_action::execute(
-                            action,
-                            &mut self.desktop,
-                            &mut self.client,
-                            renderer,
-                            &self.settings,
-                        )
-                        .await
-                    }
+            PickerAction::Appearance(change) => self.change_shared_appearance(change).await,
+            PickerAction::Desktop(action) => match self.read_shared_appearance().await {
+                Ok(()) => {
+                    execute_desktop_action::execute(
+                        action,
+                        &mut self.desktop,
+                        &mut self.client,
+                        renderer,
+                        &self.settings,
+                    )
+                    .await
                 }
-            }
+                Err(error) => Err(error),
+            },
         };
         let answer = match result {
             Ok(()) => Ok(self.desktop.state()),
@@ -473,61 +512,40 @@ impl DesktopTask {
     }
 
     /// Answers the appearance editor, or reverts its preview once it is gone.
-    async fn answer_editor(
-        &mut self,
-        request: Option<AppearanceRequest>,
-        renderer: &ShellRenderer,
-    ) -> anyhow::Result<()> {
+    async fn answer_editor(&mut self, request: Option<AppearanceRequest>) -> anyhow::Result<()> {
         match request {
             Some(request) => {
-                self.answer_appearance_editor(request, renderer).await;
+                self.answer_appearance_editor(request).await;
                 Ok(())
             }
-            None => self.release_appearance_editor(renderer).await,
+            None => self.release_appearance_editor().await,
         }
     }
 
     /// Answers the appearance editor; its failures go back to it instead of the status, as the
     /// palette's do. The inherited appearance is read again first, as for settings pickers.
-    async fn answer_appearance_editor(
-        &mut self,
-        request: AppearanceRequest,
-        _renderer: &ShellRenderer,
-    ) {
-        if let Ok(inherited) = read_inherited_appearance(self.read_inherited).await {
-            self.desktop.set_inherited(inherited);
-        }
+    async fn answer_appearance_editor(&mut self, request: AppearanceRequest) {
+        self.refresh_inherited().await;
         let owner = self.editor_owner;
         let result = match request.kind {
-            AppearanceRequestKind::Refresh => {
-                shared::execute(&mut self.desktop, &self.settings, shared::Change::Read).await
-            }
+            AppearanceRequestKind::Refresh => self.read_shared_appearance().await,
             AppearanceRequestKind::Preview(appearance) => {
-                shared::execute(
-                    &mut self.desktop,
-                    &self.settings,
-                    shared::Change::Preview { appearance, owner },
-                )
+                self.change_shared_appearance(shared::Change::Preview {
+                    appearance: Box::new(appearance),
+                    owner,
+                })
                 .await
             }
             AppearanceRequestKind::Save(appearance) => {
-                shared::execute(
-                    &mut self.desktop,
-                    &self.settings,
-                    shared::Change::Save {
-                        appearance: Some(appearance),
-                        owner,
-                    },
-                )
+                self.change_shared_appearance(shared::Change::Save {
+                    appearance: Some(Box::new(appearance)),
+                    owner,
+                })
                 .await
             }
             AppearanceRequestKind::Revert => {
-                shared::execute(
-                    &mut self.desktop,
-                    &self.settings,
-                    shared::Change::Revert(owner),
-                )
-                .await
+                self.change_shared_appearance(shared::Change::Revert(owner))
+                    .await
             }
             AppearanceRequestKind::TabTitle(mode) => self.client.set_tab_title_mode(mode).await,
         };
@@ -537,17 +555,13 @@ impl DesktopTask {
     }
 
     /// Stops answering a dropped appearance editor and reverts the preview it held.
-    async fn release_appearance_editor(&mut self, _renderer: &ShellRenderer) -> anyhow::Result<()> {
+    async fn release_appearance_editor(&mut self) -> anyhow::Result<()> {
         self.appearance = None;
         if self.desktop.state().preview_owner != Some(*self.editor_owner.as_ref()) {
             return Ok(());
         }
-        shared::execute(
-            &mut self.desktop,
-            &self.settings,
-            shared::Change::Revert(self.editor_owner),
-        )
-        .await
+        self.change_shared_appearance(shared::Change::Revert(self.editor_owner))
+            .await
     }
 
     async fn follow(
@@ -569,6 +583,10 @@ impl DesktopTask {
                 renderer.notify(ShellCommand::Agents(snapshot)).await;
                 Ok(())
             }
+            ServerUpdate::AgentThreads(history) => {
+                renderer.notify(ShellCommand::AgentThreads(history)).await;
+                Ok(())
+            }
             ServerUpdate::Usage(snapshot) => {
                 renderer.notify(ShellCommand::Usage(snapshot)).await;
                 Ok(())
@@ -585,18 +603,18 @@ impl DesktopTask {
     }
 
     /// Opens an agent's session as the palette opens a session outside the profile, here and
-    /// now; answers and task reads run in the background, since an answer may wait on another
-    /// host.
+    /// now; answers, reviews, resumes, and task reads run in the background, since an answer or a
+    /// resume may wait on another host.
     async fn answer_agent_panel(
         &mut self,
         request: AgentRequest,
         renderer: &ShellRenderer,
         commands: &mpsc::Sender<ShellCommand>,
-    ) -> anyhow::Result<()> {
+    ) {
         match request.kind {
             AgentRequestKind::Open(session) => {
                 let result = open_available_desktop_session::execute(
-                    session,
+                    OpenDesktopSession::new(session),
                     &mut self.desktop,
                     &self.client,
                     renderer,
@@ -621,14 +639,6 @@ impl DesktopTask {
                     commands.clone(),
                 ));
             }
-            AgentRequestKind::Task(task) => {
-                tokio::spawn(agents::task(
-                    self.access.clone(),
-                    request.id,
-                    task,
-                    commands.clone(),
-                ));
-            }
             AgentRequestKind::Reveal { app, link } => {
                 tokio::spawn(agents::reveal(
                     self.access.clone(),
@@ -638,8 +648,31 @@ impl DesktopTask {
                     commands.clone(),
                 ));
             }
+            AgentRequestKind::Close(thread) => {
+                tokio::spawn(agents::review(
+                    self.access.clone(),
+                    request.id,
+                    agents::Review::Close(thread),
+                    commands.clone(),
+                ));
+            }
+            AgentRequestKind::Reopen(thread) => {
+                tokio::spawn(agents::review(
+                    self.access.clone(),
+                    request.id,
+                    agents::Review::Reopen(thread),
+                    commands.clone(),
+                ));
+            }
+            AgentRequestKind::Resume(resume) => {
+                tokio::spawn(agents::resume(
+                    self.access.clone(),
+                    request.id,
+                    resume,
+                    commands.clone(),
+                ));
+            }
         }
-        Ok(())
     }
 
     /// Reads what the profile selector lists beyond the catalog in the background, so the
@@ -678,15 +711,20 @@ impl DesktopTask {
         }));
     }
 
-    async fn select_profile(&mut self, profile: String) -> anyhow::Result<()> {
-        let profile_id = select_desktop_profile::execute(
-            SelectDesktopProfile {
-                requested: Some(profile),
-                remembered: None,
-            },
-            &self.client,
-        )
-        .await?;
+    async fn select_profile(&mut self, profile: RequestedProfile) -> anyhow::Result<()> {
+        let profile_id = match profile {
+            RequestedProfile::Id(profile_id) => profile_id,
+            RequestedProfile::NameOrId(requested) => {
+                select_desktop_profile::execute(
+                    SelectDesktopProfile {
+                        requested: Some(requested),
+                        remembered: None,
+                    },
+                    &self.client,
+                )
+                .await?
+            }
+        };
         change_desktop_profile::execute(profile_id, &mut self.desktop, &self.client, &self.settings)
             .await
     }
@@ -700,22 +738,24 @@ impl DesktopTask {
         let done = |result: anyhow::Result<()>| result.map(|()| PaletteOutcome::Done);
         let outcome = match request.kind {
             PaletteRequestKind::Open(session) => done(
-                open_desktop_session::execute(session, &mut self.desktop, &self.client, renderer)
-                    .await,
-            ),
-            PaletteRequestKind::OpenAvailable(session) => done(
-                open_available_desktop_session::execute(
-                    session,
+                open_desktop_session::execute(
+                    OpenDesktopSession::new(session),
                     &mut self.desktop,
                     &self.client,
                     renderer,
                 )
                 .await,
             ),
-            PaletteRequestKind::Kill(session) => done(
-                kill_desktop_session::execute(session, &mut self.desktop, &self.client, renderer)
-                    .await,
+            PaletteRequestKind::OpenAvailable(session) => done(
+                open_available_desktop_session::execute(
+                    OpenDesktopSession::new(session),
+                    &mut self.desktop,
+                    &self.client,
+                    renderer,
+                )
+                .await,
             ),
+            PaletteRequestKind::Kill(session) => done(self.kill(session, renderer).await),
             PaletteRequestKind::LoadProfileProjects(profile_id) => self
                 .client
                 .profile_projects(profile_id)
@@ -745,6 +785,28 @@ impl DesktopTask {
         }
     }
 
+    /// Saves a drop on the tab row, which the window already shows; when the save fails, the
+    /// tabs return to the server's order and the window says why at its tab row's end.
+    async fn move_tabs(
+        &mut self,
+        drop: MoveDesktopTabs,
+        renderer: &ShellRenderer,
+    ) -> anyhow::Result<()> {
+        let moved =
+            move_desktop_tabs::execute(drop, &mut self.desktop, &self.client, renderer).await;
+        if let Err(error) = &moved {
+            renderer
+                .notify(ShellCommand::MoveFailed(format!("{error:#}")))
+                .await;
+        }
+        moved
+    }
+
+    /// Ends a profile session on its machine, as the palette and a tab's menu ask.
+    async fn kill(&mut self, session: HostSession, renderer: &ShellRenderer) -> anyhow::Result<()> {
+        kill_desktop_session::execute(session, &mut self.desktop, &self.client, renderer).await
+    }
+
     fn report(&mut self, result: anyhow::Result<()>) {
         if let Err(error) = result {
             self.desktop.report_error(&error);
@@ -755,14 +817,24 @@ impl DesktopTask {
 /// What the window, settings pickers, and the appearance editor last learned of the desktop.
 #[derive(Default)]
 struct Published {
-    status: Option<DesktopStatus>,
-    catalog: Option<TerminalCatalog>,
+    status: PublishedOnce<DesktopStatus>,
+    catalog: PublishedOnce<TerminalCatalog>,
     state: Option<State>,
+}
+
+impl Published {
+    /// Whether the published state shows a preview; once published, the desktop's state is it.
+    fn previewing(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| state.preview_owner.is_some())
+    }
 }
 
 /// What the desktop waits on: the window's events, `None` once it dropped their sender, the
 /// server's updates, settings pickers' requests, the appearance editor's requests, `None` once
-/// it is dropped, and the time to read the shared appearance again.
+/// it is dropped, the time to read the shared appearance again, and a session the task picker
+/// started, whose tab opens.
 enum Input {
     Window(Option<ShellEvent>),
     Server(ServerUpdate),
@@ -770,43 +842,60 @@ enum Input {
     Editor(Option<AppearanceRequest>),
     SharedAppearanceChanged,
     PreviewLiveness,
+    TaskSession(StartedTaskSession),
 }
 
-/// The window's events, the server's updates, and when to read the shared appearance again.
+/// The window's events, the server's updates, sessions the task picker started, and when to read
+/// the shared appearance again.
 struct InputSources {
     events: mpsc::UnboundedReceiver<ShellEvent>,
-    updates: mpsc::Receiver<ServerUpdate>,
+    follower: ServerFollower,
+    task_sessions: mpsc::Receiver<StartedTaskSession>,
     shared_appearance: SharedAppearanceWatch,
     preview_liveness: tokio::time::Interval,
 }
 
+impl InputSources {
+    /// Stops taking input but keeps the follower, which then stops in turn.
+    fn into_follower(self) -> ServerFollower {
+        self.follower
+    }
+}
+
+/// What the desktop keeps between the window's events, and where work it answers off its loop
+/// reports.
+struct WindowRequests {
+    /// The session the window shows, which the server counts as viewed.
+    viewed: Option<HostSession>,
+    /// Reads what the profile selector lists beyond the catalog.
+    summarizing: Option<JoinHandle<()>>,
+    /// The palette's answer, which the window takes after the catalog its request changed.
+    palette_reply: Option<PaletteReply>,
+    /// Reaches the window from work the desktop answers off its loop.
+    commands: mpsc::Sender<ShellCommand>,
+    /// Hands the loop a session the task picker started, whose tab it opens.
+    task_sessions: mpsc::Sender<StartedTaskSession>,
+    /// Drafts the task picker's New task row's task.
+    task_drafts: TaskDrafts,
+}
+
 /// Follows the selected profile's saved tabs, the activity of the sessions the window shows,
-/// and every agent, for the Agents panel.
+/// and every agent with the thread history, for the Agents panel.
 fn follow(
     access: &ServerAccess,
     subscription: watch::Receiver<DesktopSubscription>,
     activity: watch::Receiver<TerminalActivitySubscriptions>,
-    updates: mpsc::Sender<ServerUpdate>,
-) -> JoinHandle<()> {
-    let interests = Interests {
-        subscription: Some(subscription),
-        activity,
-        agents: true,
-        usage: true,
-        app_items: true,
-    };
-    tokio::spawn(follow_server_updates(access.clone(), interests, updates))
-}
-
-/// Lets the streams close once the desktop stopped listening, abandoning them after
-/// [`UPDATES_STOP_TIMEOUT`].
-async fn stop_following(mut follower: JoinHandle<()>) {
-    if tokio::time::timeout(UPDATES_STOP_TIMEOUT, &mut follower)
-        .await
-        .is_err()
-    {
-        follower.abort();
-    }
+) -> ServerFollower {
+    ServerFollower::spawn(
+        access.clone(),
+        Interests {
+            subscription: Some(subscription),
+            activity,
+            agents: AgentsInterest::AgentsAndThreads,
+            usage: true,
+            app_items: true,
+        },
+    )
 }
 
 /// The next settings picker's request; never, when the window serves none.
@@ -835,20 +924,39 @@ async fn read_inherited_appearance(
         .context("reading the appearance of the Ghostty configuration")
 }
 
+/// Decides which results of a retried operation to log: a failure that repeats on every retry,
+/// such as each preview liveness tick, is logged once, and so is the first success after it.
+#[derive(Debug, Default)]
+struct FailureLog {
+    logged: Option<String>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum FailureLogEntry {
+    Failed(String),
+    Recovered,
+}
+
+impl FailureLog {
+    fn record(&mut self, result: anyhow::Result<()>) -> Option<FailureLogEntry> {
+        match result {
+            Ok(()) => self.logged.take().map(|_| FailureLogEntry::Recovered),
+            Err(error) => {
+                let error = format!("{error:#}");
+                if self.logged.as_ref() == Some(&error) {
+                    return None;
+                }
+                self.logged = Some(error.clone());
+                Some(FailureLogEntry::Failed(error))
+            }
+        }
+    }
+}
+
 fn preview_liveness_timer() -> tokio::time::Interval {
     let mut timer = tokio::time::interval(PREVIEW_LIVENESS_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     timer
-}
-
-fn replace_if_changed<T: PartialEq>(sender: &watch::Sender<T>, next: T) {
-    sender.send_if_modified(|current| {
-        let changed = *current != next;
-        if changed {
-            *current = next;
-        }
-        changed
-    });
 }
 
 /// The window header's view of the desktop's state.
@@ -878,10 +986,37 @@ fn desktop_status(state: &State) -> DesktopStatus {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{TerminalTabTitleMode, ghostty::Appearance};
     use mimux_wire::ghostty::{Catalog, OfflineHost, ProfileEntry};
 
     use super::*;
+    use crate::test_fixtures::{desktop_state, host};
+
+    #[test]
+    fn a_repeated_failure_is_logged_once_until_it_changes_or_ends() {
+        let mut log = FailureLog::default();
+        let unreadable = || Err(anyhow::anyhow!("desktop.json is unreadable"));
+
+        assert_eq!(log.record(Ok(())), None);
+        assert_eq!(
+            log.record(unreadable()),
+            Some(FailureLogEntry::Failed(
+                "desktop.json is unreadable".to_owned()
+            ))
+        );
+        assert_eq!(log.record(unreadable()), None);
+        assert_eq!(
+            log.record(Err(anyhow::anyhow!("the lock is held"))),
+            Some(FailureLogEntry::Failed("the lock is held".to_owned()))
+        );
+        assert_eq!(log.record(Ok(())), Some(FailureLogEntry::Recovered));
+        assert_eq!(log.record(Ok(())), None);
+        assert_eq!(
+            log.record(unreadable()),
+            Some(FailureLogEntry::Failed(
+                "desktop.json is unreadable".to_owned()
+            ))
+        );
+    }
 
     #[test]
     fn status_names_the_selected_profile_and_offline_hosts() {
@@ -891,36 +1026,16 @@ mod tests {
             color: String::new(),
         };
         let state = State {
-            schema_version: 1,
             profile: 2,
             catalog: Catalog {
                 profiles: vec![profile(1, "Work"), profile(2, "Phone")],
                 sessions: Vec::new(),
             },
-            tabs: Vec::new(),
-            stopped: Vec::new(),
-            connected: true,
-            message: "Synced".to_owned(),
-            appearance: Appearance::default(),
-            inherited: InheritedAppearance {
-                font: None,
-                font_size_points: 12,
-                theme: None,
-                padding_pixels: 2,
-                opacity_percent: 100,
-                shader_names: Vec::new(),
-                animate: true,
-                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
-            },
-            previewing: false,
-            preview_owner: None,
-            tab_title_mode: TerminalTabTitleMode::default(),
-            remote_tabs: Vec::new(),
-            remote_stopped: Vec::new(),
             offline_hosts: vec![OfflineHost {
                 host: "notebook".to_owned(),
                 reason: "host unreachable".to_owned(),
             }],
+            ..desktop_state("Synced")
         };
 
         let status = desktop_status(&state);
@@ -929,9 +1044,6 @@ mod tests {
         assert_eq!(status.profile_name(), Some("Phone"));
         assert!(status.connected);
         assert_eq!(status.message, "Synced");
-        assert_eq!(
-            status.offline_hosts,
-            [RemoteHost::try_new("notebook".to_owned()).unwrap()]
-        );
+        assert_eq!(status.offline_hosts, [host("notebook")]);
     }
 }

@@ -144,7 +144,7 @@ mod tests {
             })
             .await?;
         open_desktop_session::execute(
-            remote("notebook", "alpha-2"),
+            open_desktop_session::OpenDesktopSession::new(remote("notebook", "alpha-2")),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,

@@ -13,7 +13,7 @@ use mimux_application::{
     terminal::quick_read::TerminalQuickReadSessions,
 };
 use mimux_infra::{
-    fs::{GitIgnoreFileVisibility, LocalFileSystem},
+    fs::{CachedFileNameIndexes, GitIgnoreFileVisibility, LocalFileSystem},
     pty::ChildSpec,
     tmux::Tmux,
 };
@@ -27,6 +27,7 @@ use crate::{
     claude_usage::ClaudeUsageMonitor,
     file_operations::FileOperationAdmission,
     remote_hosts::RemoteHosts,
+    resource_monitors::ResourceMonitors,
 };
 
 pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
@@ -138,6 +139,8 @@ pub struct AppState {
     pub(crate) terminal_activity: Option<crate::terminal_activity::TerminalActivityMonitor>,
     pub(crate) file_system: LocalFileSystem,
     pub(crate) project_file_visibility: GitIgnoreFileVisibility<LocalFileSystem>,
+    /// The file-name indexes of panes' directories, which find files named without their folder.
+    pub(crate) file_name_indexes: Arc<CachedFileNameIndexes>,
     pub(crate) file_operations: FileOperationAdmission,
     pub(crate) upload_sessions: mimux_application::files::upload_sessions::UploadSessions,
     pub(crate) upload_staging: mimux_infra::fs::UploadStagingDirectory,
@@ -154,6 +157,8 @@ pub struct AppState {
     pub(crate) stream: StreamState,
     pub(crate) remote_hosts: RemoteHosts,
     pub(crate) agents: AgentMonitor,
+    /// This machine's pwf, which the agent monitor shares to name agents' tasks.
+    pub(crate) task_tracker: mimux_infra::pwf::PwfTasks,
     pub(crate) claude_usage: ClaudeUsageMonitor,
     /// The local apps the configuration listed at startup.
     pub(crate) apps: Arc<mimux_models::apps::LocalApps>,
@@ -163,6 +168,7 @@ pub struct AppState {
     /// Each app's in-flight frame requests, bounded apart from the shared RPC admission.
     pub(crate) app_admissions: Arc<HashMap<AppId, Arc<tokio::sync::Semaphore>>>,
     pub(crate) app_items: AppItemsMonitor,
+    pub(crate) resource_monitors: ResourceMonitors,
 }
 
 impl AppState {
@@ -182,11 +188,13 @@ impl AppState {
         upload_staging: mimux_infra::fs::UploadStagingDirectory,
     ) -> Self {
         let file_system = LocalFileSystem;
+        let task_tracker = mimux_infra::pwf::PwfTasks::default();
         Self {
             terminal_activity: (cfg!(any(target_os = "linux", target_os = "macos"))
                 && terminal_activity_client.is_some())
             .then(crate::terminal_activity::TerminalActivityMonitor::new),
             project_file_visibility: GitIgnoreFileVisibility::new(file_system),
+            file_name_indexes: Arc::default(),
             file_system,
             file_operations: FileOperationAdmission::default(),
             upload_sessions: mimux_application::files::upload_sessions::UploadSessions::default(),
@@ -205,11 +213,12 @@ impl AppState {
             agents: AgentMonitor::new(
                 None,
                 RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
-                mimux_infra::pwf::PwfTasks::default(),
+                task_tracker.clone(),
                 None,
                 None,
                 mimux_infra::agent_processes::AgentHomes::default(),
             ),
+            task_tracker,
             claude_usage: ClaudeUsageMonitor::new(Vec::new(), None, None),
             apps: Arc::default(),
             app_sockets: mimux_infra::apps::LocalAppSocketClient,
@@ -217,7 +226,17 @@ impl AppState {
             app_starts: mimux_application::apps::app_starts::AppStarts::default(),
             app_admissions: Arc::default(),
             app_items: AppItemsMonitor::new(Arc::default(), AppItemsTiming::CONTRACT),
+            resource_monitors: ResourceMonitors::disabled(),
         }
+    }
+
+    /// Records resource monitors under `directory`, attributing usage to the sessions of the
+    /// tmux server this state inspects.
+    #[must_use]
+    pub(crate) fn with_resource_monitors(mut self, directory: PathBuf) -> Self {
+        self.resource_monitors =
+            ResourceMonitors::new(directory, self.terminal_activity_client.clone());
+        self
     }
 
     /// Fronts the configured local apps, starting them through `starter`.
@@ -257,14 +276,14 @@ impl AppState {
     }
 
     /// Follows the agents in `tmux`'s panes and the configured hosts' agents, raising attention
-    /// through the terminal activity monitor, and keeps this host's threads in `store`, the
-    /// application database's agent store as it opened, replaying the reports spooled at
-    /// `report_spool`. Call after [`Self::with_remote_hosts`].
+    /// through the terminal activity monitor and naming their tasks through the task tracker,
+    /// and keeps this host's threads in `store`, the application database's agent store as it
+    /// opened, replaying the reports spooled at `report_spool`. Call after
+    /// [`Self::with_remote_hosts`].
     #[must_use]
     pub(crate) fn with_agents(
         mut self,
         tmux: Option<Tmux>,
-        pwf: mimux_infra::pwf::PwfTasks,
         store: mimux_application::agents::open_agent_store::OpenedAgentStore,
         report_spool: PathBuf,
         homes: mimux_infra::agent_processes::AgentHomes,
@@ -272,7 +291,7 @@ impl AppState {
         self.agents = AgentMonitor::new(
             tmux,
             self.remote_hosts.clone(),
-            pwf,
+            self.task_tracker.clone(),
             self.terminal_activity
                 .as_ref()
                 .map(crate::terminal_activity::TerminalActivityMonitor::agent_attention),

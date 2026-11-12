@@ -1,0 +1,239 @@
+//! One instant's usage, measured over a short window, outside any recording.
+
+use std::{
+    fmt::{self, Display, Formatter},
+    time::Duration,
+};
+
+use super::{
+    CompactDuration, CpuPercent, plural,
+    report::ReportTopCount,
+    sample::{ProcessGroupUsage, ResourceSample, SessionUsage},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResourceSnapshot {
+    /// Its sessions are the busiest and largest, busiest first.
+    pub sample: ResourceSample,
+    /// Every session the sample held.
+    pub session_count: u32,
+    /// How long the CPU shares were measured over.
+    pub window: Duration,
+}
+
+impl ResourceSnapshot {
+    /// Keeps `top` sessions of `sample` by CPU and `top` by memory.
+    #[must_use]
+    pub fn new(mut sample: ResourceSample, window: Duration, top: ReportTopCount) -> Self {
+        let session_count = u32::try_from(sample.sessions.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(sample.sessions_omitted);
+        let share = |session: &SessionUsage| session.cpu.map_or(0.0, CpuPercent::get);
+        sample.sessions.sort_by(|left, right| {
+            share(right)
+                .total_cmp(&share(left))
+                .then(right.rss.cmp(&left.rss))
+        });
+        let mut by_memory = (0..sample.sessions.len()).collect::<Vec<_>>();
+        by_memory
+            .sort_by(|left, right| sample.sessions[*right].rss.cmp(&sample.sessions[*left].rss));
+        let mut shown = vec![false; sample.sessions.len()];
+        for index in (0..sample.sessions.len())
+            .take(top.get())
+            .chain(by_memory.into_iter().take(top.get()))
+        {
+            shown[index] = true;
+        }
+        sample.sessions = std::mem::take(&mut sample.sessions)
+            .into_iter()
+            .zip(shown)
+            .filter_map(|(session, shown)| shown.then_some(session))
+            .collect();
+        Self {
+            sample,
+            session_count,
+            window,
+        }
+    }
+}
+
+fn write_share(formatter: &mut Formatter<'_>, cpu: Option<CpuPercent>) -> fmt::Result {
+    match cpu {
+        Some(cpu) => write!(formatter, "cpu {cpu}, "),
+        None => Ok(()),
+    }
+}
+
+fn write_group(
+    formatter: &mut Formatter<'_>,
+    name: &str,
+    group: &ProcessGroupUsage,
+) -> fmt::Result {
+    write!(formatter, "{name}: ")?;
+    write_share(formatter, group.cpu)?;
+    writeln!(
+        formatter,
+        "rss {}, {} {}",
+        group.rss,
+        group.processes,
+        plural(group.processes, "process", "processes")
+    )
+}
+
+impl Display for ResourceSnapshot {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        let sample = &self.sample;
+        writeln!(
+            formatter,
+            "snapshot: {}, cpu over {}",
+            sample.sampled_at,
+            CompactDuration(self.window)
+        )?;
+        if sample.tmux_unread {
+            writeln!(
+                formatter,
+                "tmux server and sessions: missing, as tmux did not answer"
+            )?;
+        }
+        if let Some(server) = &sample.tmux_server {
+            write!(formatter, "tmux server: pid {}, ", server.pid)?;
+            write_share(formatter, server.cpu)?;
+            writeln!(
+                formatter,
+                "rss {}, {} {}, {} {}, {} control {}, {} {}",
+                server.rss,
+                server.threads,
+                plural(server.threads, "thread", "threads"),
+                server.clients,
+                plural(server.clients, "client", "clients"),
+                server.control_clients,
+                plural(server.control_clients, "client", "clients"),
+                self.session_count,
+                plural(self.session_count, "session", "sessions")
+            )?;
+        }
+        if let Some(server) = &sample.mimux_server {
+            write_group(formatter, "mimux-server", server)?;
+        }
+        if let Some(gui) = &sample.mimux_gui {
+            write_group(formatter, "mimux-gui", gui)?;
+        }
+        let system = sample.system;
+        writeln!(
+            formatter,
+            "system: {} CPUs, load {:.2} {:.2} {:.2}, memory available {} of {}",
+            system.cpu_count,
+            system.load_average.one_minute,
+            system.load_average.five_minutes,
+            system.load_average.fifteen_minutes,
+            system.memory_available,
+            system.memory_total
+        )?;
+        if self.session_count > 0 {
+            writeln!(
+                formatter,
+                "sessions: {}, showing {} by CPU and memory",
+                self.session_count,
+                sample.sessions.len()
+            )?;
+        }
+        for session in &sample.sessions {
+            write!(formatter, "- {}: ", session.name)?;
+            write_share(formatter, session.cpu)?;
+            writeln!(
+                formatter,
+                "rss {}, {} {}, {} {}, {} {}",
+                session.rss,
+                session.processes,
+                plural(session.processes, "process", "processes"),
+                session.panes,
+                plural(session.panes, "pane", "panes"),
+                session.clients,
+                plural(session.clients, "client", "clients")
+            )?;
+            for process in &session.top_processes {
+                write!(formatter, "  - {} pid {}: ", process.command, process.pid)?;
+                write_share(formatter, process.cpu)?;
+                writeln!(formatter, "rss {}", process.rss)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        SessionName,
+        resource_monitors::{
+            MemoryBytes, MonitorTime,
+            reading::{LoadAverage, SystemUsage},
+        },
+    };
+
+    fn session(name: &str, cpu: f32, rss_mib: u64) -> SessionUsage {
+        SessionUsage {
+            name: SessionName::try_new(name.to_owned()).unwrap(),
+            cpu: CpuPercent::try_new(cpu).ok(),
+            rss: MemoryBytes::MIB.saturating_mul(rss_mib),
+            processes: 2,
+            panes: 1,
+            clients: 1,
+            top_processes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn shows_the_busiest_and_the_largest_sessions_busiest_first() {
+        let sample = ResourceSample {
+            sampled_at: MonitorTime::from_unix_micros(0),
+            tmux_unread: false,
+            tmux_server: None,
+            sessions: vec![
+                session("big", 0.0, 4000),
+                session("busy", 90.0, 10),
+                session("quiet", 0.0, 5),
+            ],
+            sessions_omitted: 0,
+            mimux_server: None,
+            mimux_gui: None,
+            system: SystemUsage {
+                cpu_count: 4,
+                load_average: LoadAverage {
+                    one_minute: 0.5,
+                    five_minutes: 0.25,
+                    fifteen_minutes: 0.0,
+                },
+                memory_total: MemoryBytes::GIB.saturating_mul(8),
+                memory_available: MemoryBytes::GIB.saturating_mul(4),
+            },
+        };
+        let snapshot = ResourceSnapshot::new(
+            sample,
+            Duration::from_secs(1),
+            ReportTopCount::try_new(1).unwrap(),
+        );
+        assert_eq!(snapshot.session_count, 3);
+        assert_eq!(
+            snapshot.to_string(),
+            "snapshot: 1970-01-01T00:00:00Z, cpu over 1s\n\
+             system: 4 CPUs, load 0.50 0.25 0.00, memory available 4.00 GiB of 8.00 GiB\n\
+             sessions: 3, showing 2 by CPU and memory\n\
+             - busy: cpu 90.0%, rss 10.0 MiB, 2 processes, 1 pane, 1 client\n\
+             - big: cpu 0.0%, rss 3.91 GiB, 2 processes, 1 pane, 1 client\n"
+        );
+        let mut unread = snapshot.sample;
+        unread.tmux_unread = true;
+        unread.sessions.clear();
+        let unread = ResourceSnapshot::new(unread, Duration::from_secs(1), ReportTopCount::DEFAULT);
+        assert!(
+            unread.to_string().starts_with(
+                "snapshot: 1970-01-01T00:00:00Z, cpu over 1s\n\
+                 tmux server and sessions: missing, as tmux did not answer\n\
+                 system: "
+            ),
+            "{unread}"
+        );
+    }
+}

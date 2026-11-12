@@ -43,6 +43,7 @@ pub async fn execute(
             profile_id: selected,
             entries: Vec::new(),
         },
+        saved_tabs: None,
         connected: false,
         message: "Connecting…".to_owned(),
         appearance: saved.appearance.clone(),

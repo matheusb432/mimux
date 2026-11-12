@@ -6,7 +6,9 @@
 //! A batch of tabs coming or going together, such as a window restoring its tabs or a profile
 //! switch replacing them, the row's first tabs, and a row that draws no motion change at once.
 
-use crate::motion::{CLOSE_DURATION_MS, OPEN_DURATION_MS, ease_out_cubic};
+use std::time::Duration;
+
+use crate::motion::{CLOSE_DURATION, FrameTime, OPEN_DURATION, ease_out_cubic};
 
 /// At most this many tabs leave at once; one more ends the leaving tab that would end first.
 const LEAVING_TABS_MAX: usize = 8;
@@ -29,32 +31,6 @@ impl Presence {
 
     pub(super) const fn get(self) -> f64 {
         self.0
-    }
-}
-
-/// A frame clock time in microseconds.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct FrameTime(i64);
-
-impl FrameTime {
-    /// Past every motion, where each tab stands at its heading.
-    pub(super) const SETTLED: Self = Self(i64::MAX);
-
-    pub(super) const fn from_us(time_us: i64) -> Self {
-        Self(time_us)
-    }
-
-    /// How far this time is along `duration_us` from `started`, from 0 to 1.
-    pub(super) fn progress_since(self, started: Self, duration_us: i64) -> f64 {
-        if duration_us <= 0 {
-            return 1.0;
-        }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "frame times far below f64's exact integer range"
-        )]
-        let progress = self.0.saturating_sub(started.0) as f64 / duration_us as f64;
-        progress.clamp(0.0, 1.0)
     }
 }
 
@@ -82,37 +58,38 @@ impl Heading {
     }
 }
 
-/// A move from `from` toward a heading's presence, eased over `duration_us` from `started`.
+/// A move from `from` toward a heading's presence, eased over `duration` from `started`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Glide {
     from: Presence,
     started: FrameTime,
-    duration_us: i64,
+    duration: Duration,
 }
 
 impl Glide {
     /// A glide from `from` toward `heading` starting `now`, its duration shortened by the part of
     /// the way already behind it.
     fn toward(heading: Heading, from: Presence, now: FrameTime) -> Self {
-        let (full_ms, remaining) = match heading {
-            Heading::Shown => (OPEN_DURATION_MS, 1.0 - from.get()),
-            Heading::Gone => (CLOSE_DURATION_MS, from.get()),
+        let (full, remaining) = match heading {
+            Heading::Shown => (OPEN_DURATION, 1.0 - from.get()),
+            Heading::Gone => (CLOSE_DURATION, from.get()),
         };
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_precision_loss,
-            reason = "a duration of at most a fraction of a second, in microseconds"
+            clippy::cast_sign_loss,
+            reason = "a fraction of a duration of at most a second, in microseconds"
         )]
-        let duration_us = (full_ms as f64 * 1000.0 * remaining).round() as i64;
+        let duration_us = (full.as_micros() as f64 * remaining).round() as u64;
         Self {
             from,
             started: now,
-            duration_us,
+            duration: Duration::from_micros(duration_us),
         }
     }
 
     fn progress(self, now: FrameTime) -> f64 {
-        now.progress_since(self.started, self.duration_us)
+        now.progress_since(self.started, self.duration)
     }
 
     fn presence(self, heading: Heading, now: FrameTime) -> Presence {
@@ -181,7 +158,7 @@ pub(super) struct StandingTab<'a, K> {
 /// What following the row's tabs changed.
 #[derive(Debug, PartialEq)]
 pub(super) struct RowChange<K> {
-    /// Tabs that left the row, which their widgets leave too.
+    /// Tabs that left the row, which their widgets leave too; none of them is in the row.
     pub(super) reaped: Vec<K>,
     /// Whether the row's tabs, their order, or where they stand changed.
     pub(super) changed: bool,
@@ -247,6 +224,9 @@ impl<K: Clone + PartialEq> TabMotions<K> {
         };
         change.reaped.extend(self.merge(keys, now));
         change.reaped.extend(self.cap_leaving());
+        // A tab whose close ended this frame and that comes back grows in anew, keeping its
+        // widget.
+        change.reaped.retain(|key| !keys.contains(key));
         self.shown_any |= !keys.is_empty();
         change.changed = true;
         change
@@ -351,11 +331,11 @@ impl<K: Clone + PartialEq> TabMotions<K> {
                     TabPresence::Moving {
                         heading: Heading::Gone,
                         glide,
-                    } => Some((index, glide.started, glide.duration_us)),
+                    } => Some((index, glide.started.saturating_add(glide.duration))),
                     TabPresence::Moving { .. } | TabPresence::Shown => None,
                 })
-                .min_by_key(|&(_, started, duration_us)| started.0 + duration_us)
-                .map(|(index, _, _)| index);
+                .min_by_key(|&(_, ends)| ends)
+                .map(|(index, _)| index);
             let Some(index) = earliest else {
                 break;
             };
@@ -369,8 +349,10 @@ impl<K: Clone + PartialEq> TabMotions<K> {
 mod tests {
     use super::*;
 
-    const OPEN_US: i64 = OPEN_DURATION_MS * 1000;
-    const CLOSE_US: i64 = CLOSE_DURATION_MS * 1000;
+    #[expect(clippy::cast_possible_truncation, reason = "a fraction of a second")]
+    const OPEN_US: i64 = OPEN_DURATION.as_micros() as i64;
+    #[expect(clippy::cast_possible_truncation, reason = "a fraction of a second")]
+    const CLOSE_US: i64 = CLOSE_DURATION.as_micros() as i64;
 
     fn at(time_us: i64) -> MotionClock {
         MotionClock::Animated(FrameTime::from_us(time_us))
@@ -500,6 +482,25 @@ mod tests {
             standing(&motions, back_us + 1000),
             [("a", 1.0, false), ("b", 1.0, false)]
         );
+    }
+
+    #[test]
+    fn a_tab_returning_as_its_close_ends_stays_in_the_row_and_grows_in_again() {
+        let mut motions = shown(&["a", "b"]);
+        motions.follow(&["a"], at(0));
+        let change = motions.follow(&["a", "b"], at(CLOSE_US));
+        assert_eq!(
+            change,
+            RowChange {
+                reaped: Vec::new(),
+                changed: true
+            }
+        );
+        assert_eq!(
+            standing(&motions, CLOSE_US),
+            [("a", 1.0, false), ("b", 0.0, false)]
+        );
+        assert!(motions.is_moving());
     }
 
     #[test]

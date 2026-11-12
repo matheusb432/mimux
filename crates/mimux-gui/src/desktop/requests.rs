@@ -4,12 +4,11 @@
 //! one arriving while [`REQUEST_CAPACITY`] others wait is refused as busy.
 
 use mimux_application::ghostty::execute_desktop_action::ExecuteDesktopAction;
-use mimux_models::{
-    HostSession, ProfileId, RemoteHost, SessionName,
-    ghostty::{Appearance, PreviewOwner},
-};
+use mimux_models::{HostSession, ProfileId, RemoteHost, SessionName, ghostty::PreviewOwner};
 use mimux_wire::ghostty::{Action, State, desktop_bus::REQUEST_BYTES_MAX};
 use tokio::sync::{mpsc, oneshot};
+
+use super::appearance::shared::Change;
 
 /// Requests waiting for the desktop.
 const REQUEST_CAPACITY: usize = 32;
@@ -22,15 +21,9 @@ pub struct DesktopRequest {
 
 /// What a settings picker asks of the desktop.
 pub(super) enum PickerAction {
-    /// Only the desktop's state.
-    State,
+    /// A change of the shared appearance; [`Change::Read`] asks only for the desktop's state.
+    Appearance(Change),
     Desktop(ExecuteDesktopAction),
-    Preview {
-        appearance: Appearance,
-        owner: PreviewOwner,
-    },
-    Save(PreviewOwner),
-    Revert(PreviewOwner),
 }
 
 impl TryFrom<Action> for PickerAction {
@@ -45,7 +38,7 @@ impl TryFrom<Action> for PickerAction {
             })
         };
         Ok(match action {
-            Action::State => Self::State,
+            Action::State => Self::Appearance(Change::Read),
             Action::Refresh => Self::Desktop(ExecuteDesktopAction::Refresh),
             Action::Profile { profile } => {
                 Self::Desktop(ExecuteDesktopAction::Profile(ProfileId::try_new(profile)?))
@@ -62,12 +55,17 @@ impl TryFrom<Action> for PickerAction {
                 session: name,
                 host,
             } => Self::Desktop(ExecuteDesktopAction::Kill(session(host, name)?)),
-            Action::Preview { appearance, owner } => Self::Preview {
+            Action::Preview { appearance, owner } => Self::Appearance(Change::Preview {
                 appearance,
                 owner: PreviewOwner::try_new(owner)?,
-            },
-            Action::Save { owner } => Self::Save(PreviewOwner::try_new(owner)?),
-            Action::Revert { owner } => Self::Revert(PreviewOwner::try_new(owner)?),
+            }),
+            Action::Save { owner } => Self::Appearance(Change::Save {
+                appearance: None,
+                owner: PreviewOwner::try_new(owner)?,
+            }),
+            Action::Revert { owner } => {
+                Self::Appearance(Change::Revert(PreviewOwner::try_new(owner)?))
+            }
         })
     }
 }
@@ -163,43 +161,13 @@ impl DesktopRequests {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{
-        TerminalTabTitleMode,
-        ghostty::{Appearance, InheritedAppearance},
-    };
-    use mimux_wire::ghostty::Catalog;
-
     use super::*;
+    use crate::test_fixtures::desktop_state;
 
     fn state(message: &str) -> State {
         State {
-            schema_version: 1,
             profile: 3,
-            catalog: Catalog {
-                profiles: Vec::new(),
-                sessions: Vec::new(),
-            },
-            tabs: Vec::new(),
-            stopped: Vec::new(),
-            connected: true,
-            message: message.to_owned(),
-            appearance: Appearance::default(),
-            inherited: InheritedAppearance {
-                font: None,
-                font_size_points: 12,
-                theme: None,
-                padding_pixels: 2,
-                opacity_percent: 100,
-                shader_names: Vec::new(),
-                animate: true,
-                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
-            },
-            previewing: false,
-            preview_owner: None,
-            tab_title_mode: TerminalTabTitleMode::default(),
-            remote_tabs: Vec::new(),
-            remote_stopped: Vec::new(),
-            offline_hosts: Vec::new(),
+            ..desktop_state(message)
         }
     }
 
@@ -238,7 +206,10 @@ mod tests {
         );
 
         let request = requests.next().await.unwrap();
-        assert!(matches!(request.action, PickerAction::State));
+        assert!(matches!(
+            request.action,
+            PickerAction::Appearance(Change::Read)
+        ));
         assert!(sender.submit("{\"action\":\"refresh\"}").is_ok());
         drop(requests);
         assert_eq!(

@@ -71,6 +71,16 @@ impl Outcome {
         Self::stdout(ExitCode::Success, message)
     }
 
+    /// Succeeds without output, which a hook, a status line, an observing host, or an MCP client
+    /// reading stdout would misread.
+    pub const fn silent() -> Self {
+        Self {
+            code: ExitCode::Success,
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+
     pub fn stdout(code: ExitCode, message: impl Into<String>) -> Self {
         Self {
             code,

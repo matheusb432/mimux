@@ -9,8 +9,9 @@ use std::{
 };
 
 use mimux_models::agents::{
-    AgentEvent, AgentHostSync, AgentSessionStartSource, AgentStatus, AgentSyncRowContent,
-    AgentSyncRows, AgentThreadHistory, AgentThreadListing, AgentThreadReviewState,
+    AgentActivity, AgentEvent, AgentHostSync, AgentSessionStartSource, AgentStatus,
+    AgentSyncRowContent, AgentSyncRows, AgentThreadHistory, AgentThreadListing,
+    AgentThreadReviewState, AgentTurnEnding,
 };
 use mimux_wire::pb;
 use prost::Message as _;
@@ -22,8 +23,8 @@ use super::{
 };
 
 /// Relays each agent watch to the server its host names, recording the watch's command in
-/// `agent-watches`, except that while `predates-sync` exists the next watch answers as a Mimux
-/// that predates replication and removes it; lists no sessions.
+/// `agent-watches`. `predates-sync` makes one watch predate replication, `agents-stalled` holds
+/// watches before their first frame, and `agents-offline` refuses them; lists no sessions.
 const RELAY_SSH_FIXTURE: &str = r#"
 root=$(dirname "$0")
 for argument in "$@"; do remote="$argument"; done
@@ -31,6 +32,11 @@ case "$remote" in
   *"'mimux' 'agents' 'watch'"*)
     printf '%s\n' "$remote" >> "$root/agent-watches"
     if rm "$root/predates-sync" 2>/dev/null; then printf '\000\000\000\000'; exit 0; fi
+    if test -f "$root/agents-stalled"; then
+      touch "$root/agent-watch-stalled"
+      while test -f "$root/agents-stalled"; do sleep 1; done
+    fi
+    if test -f "$root/agents-offline"; then cat "$root/agents-offline" >&2; exit 255; fi
     exec bash "$root/relay.bash" "$@" ;;
   *"'list-panes'"*) printf 'tmux unavailable\n' >&2; exit 1 ;;
   *) ;;
@@ -174,14 +180,14 @@ async fn sync_now(fixtures: &[&AgentFixture]) {
     }
 }
 
-fn now_micros() -> i64 {
+pub(super) fn now_micros() -> i64 {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     i64::try_from(elapsed.as_micros()).unwrap()
 }
 
 /// Reports a turn that ended answered at `at` and the microseconds after it, which leaves the
 /// thread awaiting review.
-async fn finish_turn(fixture: &AgentFixture, at: i64) {
+pub(super) async fn finish_turn(fixture: &AgentFixture, at: i64) {
     for (offset, event) in [
         (
             0,
@@ -200,12 +206,12 @@ async fn finish_turn(fixture: &AgentFixture, at: i64) {
 }
 
 /// The threads a server lists, as its agents stream sends them.
-struct ThreadsWatch {
+pub(super) struct ThreadsWatch {
     stream: support::streaming::ClientStream,
     history: Option<AgentThreadHistory>,
 }
 
-async fn watch_threads(fixture: &AgentFixture) -> ThreadsWatch {
+pub(super) async fn watch_threads(fixture: &AgentFixture) -> ThreadsWatch {
     let stream = support::open_stream(
         fixture.server.port(),
         pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
@@ -223,7 +229,7 @@ async fn watch_threads(fixture: &AgentFixture) -> ThreadsWatch {
 }
 
 /// Follows the threads until they satisfy `accepts`.
-async fn threads_where(
+pub(super) async fn threads_where(
     watch: &mut ThreadsWatch,
     accepts: impl Fn(&AgentThreadHistory) -> bool,
 ) -> AgentThreadHistory {
@@ -249,6 +255,14 @@ fn listed(listings: &[AgentThreadListing]) -> Option<&AgentThreadListing> {
         .find(|listing| listing.thread.key == thread())
 }
 
+/// Whether `listing` awaits review of the turn [`finish_turn`] reported. The store may commit
+/// the thread between that turn's reports, and a thread whose session only started awaits
+/// review too, at a version the finished turn outdates.
+fn awaits_review_of_the_finished_turn(listing: &AgentThreadListing) -> bool {
+    listing.state == AgentThreadReviewState::AwaitingReview
+        && listing.thread.activity == AgentActivity::Done(Some(AgentTurnEnding::Answered))
+}
+
 #[tokio::test]
 async fn a_non_owners_close_reaches_the_owner_and_its_threads_show_it_closed() {
     let relay = Relay::start().await;
@@ -260,8 +274,7 @@ async fn a_non_owners_close_reaches_the_owner_and_its_threads_show_it_closed() {
     let mut replicated = watch_threads(&gus).await;
     let awaiting = threads_where(&mut replicated, |history| {
         listed(&history.unclosed).is_some_and(|listing| {
-            listing.thread.owner.as_ref() == "tower"
-                && listing.state == AgentThreadReviewState::AwaitingReview
+            listing.thread.owner.as_ref() == "tower" && awaits_review_of_the_finished_turn(listing)
         })
     })
     .await;
@@ -275,12 +288,16 @@ async fn a_non_owners_close_reaches_the_owner_and_its_threads_show_it_closed() {
     threads_where(&mut replicated, |history| listed(&history.closed).is_some()).await;
 
     let mut owned = watch_threads(&tower).await;
-    let closed = threads_where(&mut owned, |history| listed(&history.closed).is_some()).await;
+    // A history read while the review merges may list the thread both closed and not; the read
+    // after the merge lists it closed alone.
+    let closed = threads_where(&mut owned, |history| {
+        listed(&history.closed).is_some() && listed(&history.unclosed).is_none()
+    })
+    .await;
     assert!(matches!(
         listed(&closed.closed).unwrap().state,
         AgentThreadReviewState::Closed { .. }
     ));
-    assert!(listed(&closed.unclosed).is_none());
     assert_eq!(closed.hosts[0].host.as_ref(), "tower");
     assert!(!closed.hosts[0].closed_unlisted);
     assert_eq!(closed.hosts[1].sync, Some(AgentHostSync::Synced));
@@ -292,6 +309,84 @@ async fn a_non_owners_close_reaches_the_owner_and_its_threads_show_it_closed() {
         .into_inner();
     assert_eq!(page.threads.len(), 1);
     assert_eq!(page.next_page_token, "");
+}
+
+#[tokio::test]
+async fn a_replicated_thread_closes_and_reopens_while_its_hosts_ssh_stalls_or_fails() {
+    let relay = Relay::start().await;
+    let gus = peer("gus", &[], &relay).await;
+    finish_turn(&gus, now_micros()).await;
+    let tower = peer("tower", &["gus"], &relay).await;
+    let mut threads = watch_threads(&tower).await;
+    threads_where(&mut threads, |history| {
+        listed(&history.unclosed).is_some_and(|listing| {
+            listing.thread.owner.as_ref() == "gus" && awaits_review_of_the_finished_turn(listing)
+        })
+    })
+    .await;
+
+    let bin = tower.bin();
+    std::fs::write(bin.join("agents-stalled"), "").unwrap();
+    sync_now(&[&tower]).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !bin.join("agent-watch-stalled").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    for unreachable in [false, true] {
+        if unreachable {
+            std::fs::write(bin.join("agents-offline"), "Connection refused\n").unwrap();
+            std::fs::remove_file(bin.join("agents-stalled")).unwrap();
+        }
+        threads_where(&mut threads, |history| {
+            matches!(history.hosts[1].sync, Some(AgentHostSync::Unreachable(_))) == unreachable
+        })
+        .await;
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tower
+                .agents()
+                .close_agent_thread(pb::CloseAgentThreadRequest {
+                    thread: Some((&thread()).into()),
+                }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let closed = threads_where(&mut threads, |history| listed(&history.closed).is_some()).await;
+        let listing = listed(&closed.closed).unwrap();
+        assert_eq!(listing.thread.owner.as_ref(), "gus");
+        assert_eq!(listing.stale, unreachable);
+        assert!(matches!(
+            listing.state,
+            AgentThreadReviewState::Closed { .. }
+        ));
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            tower
+                .agents()
+                .reopen_agent_thread(pb::ReopenAgentThreadRequest {
+                    thread: Some((&thread()).into()),
+                }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let reopened = threads_where(&mut threads, |history| {
+            listed(&history.unclosed)
+                .is_some_and(|listing| listing.state == AgentThreadReviewState::AwaitingReview)
+        })
+        .await;
+        let listing = listed(&reopened.unclosed).unwrap();
+        assert_eq!(listing.thread.owner.as_ref(), "gus");
+        assert_eq!(listing.stale, unreachable);
+        assert!(listed(&reopened.closed).is_none());
+    }
 }
 
 #[tokio::test]
@@ -354,8 +449,13 @@ async fn a_host_whose_mimux_could_not_sync_is_pulled_once_it_can_without_a_sync_
     let tower = peer_in(root, "tower", &["gus"], &relay).await;
 
     let mut threads = watch_threads(&tower).await;
+    // The history a watcher receives before the server first reads it lists no host.
     let synced = threads_where(&mut threads, |history| {
-        history.hosts[1].sync == Some(AgentHostSync::Synced) && listed(&history.unclosed).is_some()
+        history
+            .hosts
+            .get(1)
+            .is_some_and(|host| host.sync == Some(AgentHostSync::Synced))
+            && listed(&history.unclosed).is_some()
     })
     .await;
     assert_eq!(
@@ -449,8 +549,7 @@ async fn stored_thread_fixture(relay: &Relay) -> AgentFixture {
     let mut threads = watch_threads(&tower).await;
     threads_where(&mut threads, |history| {
         listed(&history.unclosed).is_some_and(|listing| {
-            listing.state == AgentThreadReviewState::AwaitingReview
-                && listing.thread.session.is_some()
+            awaits_review_of_the_finished_turn(listing) && listing.thread.session.is_some()
         })
     })
     .await;

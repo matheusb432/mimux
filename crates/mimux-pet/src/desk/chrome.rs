@@ -1,17 +1,20 @@
 //! The desk's X11 chrome, the menu and the usage widget, drawn in the Solid box palette of
 //! `crate::palette` with the terminal's font: each piece a block whose far side and base sit in
-//! shade. The Iced panels share the same palette through `panel_window::style`.
+//! shade.
 
+use mimux_wire::pet::Scale;
 pub(super) mod typeface;
 
 pub(super) use palette::{ALERT, CLAWD, DONE, FACE, FAINT, INK, LIP, MUTED, SIDE, WELL};
 
-use super::scale::Scale;
 use crate::{
     canvas::{Canvas, Rgba, to_f32},
     palette,
-    panel_window::style::{LINE_PX, PIXEL_PX, TEXT_SIZE},
 };
+
+pub(super) const TEXT_SIZE: f32 = 11.0 * 96.0 / 72.0;
+const LINE_PX: f32 = 22.0;
+const PIXEL_PX: f32 = 6.0;
 
 const METER_CELL_GAP_PX: f32 = 2.0;
 

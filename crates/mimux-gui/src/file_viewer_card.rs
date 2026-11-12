@@ -2,7 +2,8 @@
 //! the dimmed terminal showing a path Ctrl+clicked in a tab. A file opens in the read-only viewer
 //! with its editor-style tab; a folder opens as a tree whose subfolders open beneath themselves
 //! and whose files open in the same viewer, with back returning to the tree. Esc steps back, or
-//! closes the card, as does a click outside it; [`FileViewer`] owns what shows.
+//! closes the card, as does a click outside it; [`FileViewer`] owns what shows. Open in app
+//! opens a file on this machine in place, and another host's file from a copy it brings here.
 
 mod viewer_header;
 
@@ -11,10 +12,12 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use gtk4::{gdk, gio, glib, pango, prelude::*};
+use gtk4::{gdk, glib, pango, prelude::*};
 use mimux_gui::{
     file_viewer::{FileRead, FileViewer, FolderLoad, ViewerRequest},
-    folder_tree::{FolderTree, TreeNote, TreeRow},
+    folder_tree::{FolderTree, TreeNote, TreeRow, row_splice},
+    key_classes::holds_chord_modifier,
+    remote_file_copies::RemoteFileCopies,
     session_files::{FolderEntry, ResolvedTerminalPath, SessionFiles},
     window_shell::tabs::NativeTabId,
 };
@@ -28,6 +31,8 @@ use crate::{
     file_actions,
     file_preview_view::{FilePreviewView, MarkdownMode},
     motion::Motion,
+    sentence::capitalized,
+    stage_card::{self, OutsidePress},
 };
 
 const PAGE_FOLDER: &str = "folder";
@@ -49,11 +54,15 @@ pub(crate) struct FileViewerCard {
     header: ViewerHeader,
     preview: Rc<FilePreviewView>,
     files: SessionFiles,
+    /// Where another host's files are copied for Open in app; `None` without a cache directory.
+    copies: Option<RemoteFileCopies>,
     state: RefCell<FileViewer>,
     /// The rows the tree shows, in the list's order.
     rows: RefCell<Vec<TreeRow>>,
     reading: RefCell<Option<glib::JoinHandle<()>>>,
     listing: RefCell<Vec<glib::JoinHandle<()>>>,
+    /// Brings the shown file from its host for Open in app.
+    copying: RefCell<Option<glib::JoinHandle<()>>>,
     on_close: Rc<dyn Fn()>,
 }
 
@@ -129,10 +138,12 @@ impl FileViewerCard {
                 header,
                 preview,
                 files,
+                copies: RemoteFileCopies::in_user_cache(),
                 state: RefCell::default(),
                 rows: RefCell::default(),
                 reading: RefCell::default(),
                 listing: RefCell::default(),
+                copying: RefCell::default(),
                 on_close,
             }
         })
@@ -161,9 +172,7 @@ impl FileViewerCard {
             .state
             .borrow_mut()
             .open(tab, session, path.path, path.kind);
-        self.header.open.set_visible(local);
         self.tree_header.open.set_visible(local);
-        self.preview.set_local(local);
         self.tree_header.escape.show(&session_name);
         self.motion.open();
         match request {
@@ -209,11 +218,7 @@ impl FileViewerCard {
 
     /// Open in app and Copy path act on the shown file, or on the tree's folder.
     fn connect_path_actions(self: &Rc<Self>) {
-        let open = |card: &Rc<Self>, button: &gtk4::Button| {
-            if let Some(path) = card.shown_path() {
-                file_actions::open_in_app(button, path.as_path());
-            }
-        };
+        let open = |card: &Rc<Self>, button: &gtk4::Button| card.open_in_app(button);
         let copy = |card: &Rc<Self>, button: &gtk4::Button| {
             if let Some(path) = card.shown_path() {
                 file_actions::copy_path(button, path.as_str());
@@ -221,8 +226,125 @@ impl FileViewerCard {
         };
         on_click(&self.header.open, self, open);
         on_click(&self.tree_header.open, self, open);
+        if let Some(button) = self.preview.open_in_app_button() {
+            on_click(&button, self, open);
+        }
         on_click(&self.header.copy, self, copy);
         on_click(&self.tree_header.copy, self, copy);
+    }
+
+    /// Opens the shown file or folder on this machine in its default application; another host's
+    /// file opens from a copy brought here, and its folders offer no Open in app.
+    fn open_in_app(self: &Rc<Self>, button: &gtk4::Button) {
+        let (local, read, root) = {
+            let state = self.state.borrow();
+            let Some(session) = state.session() else {
+                return;
+            };
+            (
+                session.host().is_none(),
+                state.shown_read().cloned(),
+                state.tree().map(|tree| tree.root().clone()),
+            )
+        };
+        match (local, read, root) {
+            (true, Some(read), _) => {
+                let path = read.path().clone();
+                let on_failure = self.file_failure_handler(read, file_name(&path));
+                file_actions::open_in_app(button, path.as_path(), on_failure);
+            }
+            (true, None, Some(root)) => {
+                let on_failure = self.tree_failure_handler(root.clone());
+                file_actions::open_in_app(button, root.as_path(), on_failure);
+            }
+            (false, Some(read), _) => self.open_copy(read),
+            (_, None, _) => {}
+        }
+    }
+
+    /// Copies `read`'s file from its host and opens the copy, which the header says meanwhile;
+    /// one copy runs at a time, and leaving the file or closing the card cancels it.
+    fn open_copy(self: &Rc<Self>, read: FileRead) {
+        let Some(copies) = self.copies.clone() else {
+            self.state.borrow_mut().file_failed(
+                &read,
+                "This machine has no cache folder to copy the file into".to_owned(),
+            );
+            self.show_file_notice();
+            return;
+        };
+        let Some(copy) = self.state.borrow_mut().begin_copy() else {
+            return;
+        };
+        self.show_file_notice();
+        let size_bytes = self.preview.shown_size_bytes(copy.path());
+        let on_launch_failure = self.file_failure_handler(read, file_name(copy.path()));
+        let pending =
+            self.files
+                .copy_from_host(copy.host().clone(), copy.path().clone(), size_bytes, copies);
+        let card = Rc::downgrade(self);
+        let task = glib::spawn_future_local(async move {
+            let result = pending.await;
+            let Some(card) = card.upgrade() else {
+                return;
+            };
+            card.copying.take();
+            let failure = result
+                .as_ref()
+                .err()
+                .map(|error| format!("Copying from {} failed: {error}", copy.host().as_ref()));
+            let current = card.state.borrow_mut().copy_finished(&copy, failure);
+            card.show_file_notice();
+            if current && let Ok(path) = result {
+                file_actions::open_in_app(&card.header.open, &path, on_launch_failure);
+            }
+        });
+        self.copying.replace(Some(task));
+    }
+
+    /// Shows what the shown file's header says, offering Open in app unless a copy runs.
+    fn show_file_notice(&self) {
+        let state = self.state.borrow();
+        self.header.show_notice(state.file_notice());
+        let open_sensitive = !state.copying();
+        self.header.open.set_sensitive(open_sensitive);
+        if let Some(button) = self.preview.open_in_app_button() {
+            button.set_sensitive(open_sensitive);
+        }
+    }
+
+    /// Says in the header of `read`'s file, while it still shows, why `subject` did not open.
+    fn file_failure_handler(
+        self: &Rc<Self>,
+        read: FileRead,
+        subject: String,
+    ) -> impl FnOnce(glib::Error) + 'static {
+        let card = Rc::downgrade(self);
+        move |error| {
+            if let Some(card) = card.upgrade() {
+                let message = format!("Couldn’t open {subject}: {error}");
+                card.state.borrow_mut().file_failed(&read, message);
+                card.show_file_notice();
+            }
+        }
+    }
+
+    /// Says in the tree's header, while the tree of `root` shows, why the folder did not open.
+    fn tree_failure_handler(
+        self: &Rc<Self>,
+        root: AbsoluteFilePath,
+    ) -> impl FnOnce(glib::Error) + 'static {
+        let card = Rc::downgrade(self);
+        move |error| {
+            let Some(card) = card.upgrade() else {
+                return;
+            };
+            let state = card.state.borrow();
+            if state.file().is_none() && state.tree().is_some_and(|tree| tree.root() == &root) {
+                card.tree_header
+                    .show_failure(&format!("Couldn’t open {}: {error}", file_name(&root)));
+            }
+        }
     }
 
     fn shown_path(&self) -> Option<AbsoluteFilePath> {
@@ -238,12 +360,7 @@ impl FileViewerCard {
         let keys = gtk4::EventControllerKey::new();
         let card = Rc::downgrade(self);
         keys.connect_key_pressed(move |_, key, _, modifiers| {
-            let modified = modifiers.intersects(
-                gdk::ModifierType::CONTROL_MASK
-                    | gdk::ModifierType::ALT_MASK
-                    | gdk::ModifierType::SUPER_MASK,
-            );
-            if key != gdk::Key::Escape || modified {
+            if key != gdk::Key::Escape || holds_chord_modifier(modifiers) {
                 return glib::Propagation::Proceed;
             }
             if let Some(card) = card.upgrade() {
@@ -252,22 +369,10 @@ impl FileViewerCard {
             glib::Propagation::Stop
         });
         self.layer.add_controller(keys);
-        let outside = gtk4::GestureClick::new();
         let card = Rc::downgrade(self);
-        outside.connect_pressed(move |gesture, _, x, y| {
-            let Some(card) = card.upgrade() else {
-                return;
-            };
-            let inside = card
-                .layer
-                .pick(x, y, gtk4::PickFlags::DEFAULT)
-                .is_some_and(|picked| picked == card.card || picked.is_ancestor(&card.card));
-            if !inside {
-                gesture.set_state(gtk4::EventSequenceState::Claimed);
-                glib::idle_add_local_once(move || card.close());
-            }
+        stage_card::on_press_outside(&self.layer, &self.card, OutsidePress::Taken, move || {
+            close_when_idle(card.clone());
         });
-        self.layer.add_controller(outside);
     }
 
     fn connect_mode_button(self: &Rc<Self>, button: &gtk4::ToggleButton, mode: MarkdownMode) {
@@ -282,6 +387,7 @@ impl FileViewerCard {
 
     fn read(self: &Rc<Self>, read: FileRead) {
         abort_task(&self.reading);
+        abort_task(&self.copying);
         let (session, folder) = {
             let state = self.state.borrow();
             let Some(session) = state.session().cloned() else {
@@ -290,6 +396,7 @@ impl FileViewerCard {
             (session, state.tree().map(|tree| file_name(tree.root())))
         };
         self.header.show_path(read.path());
+        self.show_file_notice();
         self.header.back.set_visible(folder.is_some());
         let destination = folder.unwrap_or_else(|| session.name().to_string());
         self.header
@@ -343,6 +450,7 @@ impl FileViewerCard {
 
     fn show_tree(&self) {
         abort_task(&self.reading);
+        abort_task(&self.copying);
         self.preview.show_loading();
         self.show_rows();
         self.pages.set_visible_child_name(PAGE_FOLDER);
@@ -356,7 +464,8 @@ impl FileViewerCard {
         }
     }
 
-    /// Redraws the tree's rows, keeping the selected entry selected.
+    /// Redraws the tree's rows that changed, since rebuilding 2000 rows stalled the window over
+    /// a second, keeping the selected entry selected.
     fn show_rows(&self) {
         let rows = self
             .state
@@ -370,22 +479,31 @@ impl FileViewerCard {
             .and_then(|row| usize::try_from(row.index()).ok())
             .and_then(|index| self.rows.borrow().get(index).and_then(entry_path).cloned());
         let had_focus = self.tree.focus_child().is_some();
-        while let Some(row) = self.tree.row_at_index(0) {
-            self.tree.remove(&row);
-        }
-        let mut selected_index = None;
-        for (index, row) in rows.iter().enumerate() {
-            if selected.is_some() && entry_path(row) == selected.as_ref() {
-                selected_index = Some(index);
+        let splice = row_splice(&self.rows.borrow(), &rows);
+        let Ok(start) = i32::try_from(splice.start) else {
+            return;
+        };
+        for _ in 0..splice.removed {
+            if let Some(row) = self.tree.row_at_index(start) {
+                self.tree.remove(&row);
             }
-            self.tree.append(&tree_row(row));
         }
-        let selected_row = selected_index
-            .and_then(|index| i32::try_from(index).ok())
-            .and_then(|index| self.tree.row_at_index(index));
-        self.tree.select_row(selected_row.as_ref());
-        if had_focus && let Some(row) = selected_row {
-            row.grab_focus();
+        for (position, row) in (start..).zip(&rows[splice.inserted]) {
+            self.tree.insert(&tree_row(row), position);
+        }
+        if self.tree.selected_row().is_none()
+            && let Some(selected) = selected
+            && let Some(index) = rows
+                .iter()
+                .position(|row| entry_path(row) == Some(&selected))
+            && let Some(row) = i32::try_from(index)
+                .ok()
+                .and_then(|index| self.tree.row_at_index(index))
+        {
+            self.tree.select_row(Some(&row));
+            if had_focus {
+                row.grab_focus();
+            }
         }
         self.rows.replace(rows);
     }
@@ -435,7 +553,13 @@ impl FileViewerCard {
                     self.open_file(path);
                 }
             }
-            MarkdownLink::Web(url) => open_web_link(&self.layer, url.as_str()),
+            MarkdownLink::Web(url) => {
+                let Some(document) = self.state.borrow().shown_read().cloned() else {
+                    return;
+                };
+                let on_failure = self.file_failure_handler(document, url.as_str().to_owned());
+                file_actions::open_web_link(&self.layer, url.as_str(), on_failure);
+            }
             MarkdownLink::Anchor(_) => {}
         }
     }
@@ -452,6 +576,7 @@ impl FileViewerCard {
 
     fn stop_tasks(&self) {
         abort_task(&self.reading);
+        abort_task(&self.copying);
         for task in self.listing.take() {
             task.abort();
         }
@@ -462,6 +587,16 @@ impl Drop for FileViewerCard {
     fn drop(&mut self) {
         self.stop_tasks();
     }
+}
+
+/// Closes the card once the press that asked for it is handled, since closing hides the layer
+/// that press reached.
+fn close_when_idle(card: Weak<FileViewerCard>) {
+    glib::idle_add_local_once(move || {
+        if let Some(card) = card.upgrade() {
+            card.close();
+        }
+    });
 }
 
 /// Runs `act` when `button` is clicked while the card lives.
@@ -484,15 +619,6 @@ fn linked_preview(card: Weak<FileViewerCard>) -> Rc<FilePreviewView> {
             card.follow_link(link);
         }
     }))
-}
-
-fn open_web_link(widget: &gtk4::Box, uri: &str) {
-    let window = widget.root().and_downcast::<gtk4::Window>();
-    gtk4::UriLauncher::new(uri).launch(window.as_ref(), None::<&gio::Cancellable>, move |result| {
-        if let Err(error) = result {
-            eprintln!("opening a preview link: {error}");
-        }
-    });
 }
 
 fn abort_task(task: &RefCell<Option<glib::JoinHandle<()>>>) {
@@ -593,11 +719,4 @@ fn note_content(note: &TreeNote) -> gtk4::Box {
         .build();
     content.append(&label);
     content
-}
-
-fn capitalized(text: &str) -> String {
-    let mut characters = text.chars();
-    characters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(characters).collect()
-    })
 }

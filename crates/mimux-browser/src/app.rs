@@ -58,6 +58,7 @@ fn MimuxI18nProvider(children: Children) -> impl IntoView {
 
 #[component]
 pub(crate) fn App() -> impl IntoView {
+    crate::views::connections::page_start::record_page_start();
     keyboard_viewport::install_keyboard_viewport_metrics();
     application_router::canonicalize_legacy_terminal_route();
     // Register before Router so a blocked history traversal cannot replace the form.
@@ -140,6 +141,7 @@ fn ComputerShell(
 #[component]
 fn AuthenticatedAppShell() -> impl IntoView {
     let grpc_client = expect_context::<MimuxClient>();
+    crate::views::connections::authentication_gate::report_page_start_once_paired();
     provide_active_profile();
     provide_project_catalog();
     catalog_changes::follow_catalog_changes();

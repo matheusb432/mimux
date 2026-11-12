@@ -62,6 +62,30 @@ impl ProjectMuxSessionName {
         }
     }
 
+    /// Returns up to `count` of this project's session names, lowest index first, that `live`
+    /// does not run and that this project owns among `projects`, rather than a project whose
+    /// canonical name one is. `projects` holds this project.
+    pub fn free_session_names<P>(
+        &self,
+        projects: &[P],
+        canonical_name: impl Fn(&P) -> &Self,
+        live: &[SessionName],
+        count: usize,
+    ) -> Vec<SessionName> {
+        // Each running session and each other project's canonical name takes at most one name.
+        let names_max = live.len() + projects.len() + count;
+        (0..=u32::MAX)
+            .map(|index| self.session_name(ProjectSessionIndex(index)))
+            .take(names_max)
+            .filter(|name| {
+                !live.contains(name)
+                    && find_project_session_owner(projects, name, &canonical_name)
+                        .is_some_and(|(owner, _)| canonical_name(owner) == self)
+            })
+            .take(count)
+            .collect()
+    }
+
     /// Returns the lowest positive index whose session is absent from `taken`, which holds
     /// the existing sessions and every other project's canonical name.
     #[must_use]
@@ -203,5 +227,31 @@ mod tests {
         assert_eq!(owner("work-1-3"), Some(("work-1", 3)));
         assert_eq!(owner("work-01"), None);
         assert_eq!(owner("unmanaged"), None);
+    }
+
+    #[test]
+    fn free_session_names_skip_running_sessions_and_other_projects_canonical_names() {
+        let projects = [canonical("work"), canonical("work-1"), canonical("note")];
+        let free = |project: &str, live: &[&str], count: usize| {
+            let live = live.iter().map(|name| session(name)).collect::<Vec<_>>();
+            canonical(project)
+                .free_session_names(&projects, |project| project, &live, count)
+                .into_iter()
+                .map(SessionName::into_inner)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(free("work", &[], 3), ["work", "work-2", "work-3"]);
+        assert_eq!(
+            free("work", &["work", "work-2", "work-4"], 3),
+            ["work-3", "work-5", "work-6"]
+        );
+        assert_eq!(free("work-1", &["work-1"], 2), ["work-1-1", "work-1-2"]);
+        assert_eq!(free("work", &[], 0), Vec::<String>::new());
+        assert_eq!(
+            free("absent", &[], 2),
+            Vec::<String>::new(),
+            "a project outside `projects` owns no names there"
+        );
     }
 }

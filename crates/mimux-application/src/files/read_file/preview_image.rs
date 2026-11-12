@@ -125,16 +125,25 @@ mod tests {
 
     use super::*;
 
-    const EDGE: NonZeroU32 = NonZeroU32::new(2048).unwrap();
+    /// Small enough to keep fixtures fast, and large enough that an image fitting it can still
+    /// exceed `SOURCE_BYTES_MIN`.
+    const EDGE: NonZeroU32 = NonZeroU32::new(512).unwrap();
+
+    /// Hashes a pixel channel into an incompressible byte, so encoded fixtures stay near their raw
+    /// size.
+    fn noise(x: u32, y: u32, channel: u32) -> u8 {
+        let mut hash = x.wrapping_mul(0x9e37_79b1)
+            ^ y.wrapping_mul(0x85eb_ca77)
+            ^ channel.wrapping_mul(0xc2b2_ae3d);
+        hash ^= hash >> 15;
+        hash = hash.wrapping_mul(0x2c1b_3c6d);
+        hash ^= hash >> 12;
+        hash.to_le_bytes()[0]
+    }
 
     fn noisy_rgb(width: u32, height: u32) -> DynamicImage {
         DynamicImage::ImageRgb8(ImageBuffer::from_fn(width, height, |x, y| {
-            let noise = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) % 64;
-            Rgb([
-                u8::try_from((x / 16 + noise) % 256).unwrap(),
-                u8::try_from((y / 16 + noise) % 256).unwrap(),
-                u8::try_from(noise * 3).unwrap(),
-            ])
+            Rgb([noise(x, y, 0), noise(x, y, 1), noise(x, y, 2)])
         }))
     }
 
@@ -153,26 +162,26 @@ mod tests {
 
     #[test]
     fn only_a_longer_edge_past_the_bound_needs_scaling() {
-        assert!(!exceeds_edge(2048, 1536, EDGE));
-        assert!(!exceeds_edge(1536, 2048, EDGE));
-        assert!(exceeds_edge(2049, 10, EDGE));
-        assert!(exceeds_edge(10, 4000, EDGE));
+        assert!(!exceeds_edge(512, 384, EDGE));
+        assert!(!exceeds_edge(384, 512, EDGE));
+        assert!(exceeds_edge(513, 10, EDGE));
+        assert!(exceeds_edge(10, 1000, EDGE));
     }
 
     #[test]
     fn a_large_photo_shrinks_to_the_edge_bound_as_jpeg() {
-        let bytes = encoded(&noisy_rgb(4000, 3000), ImageFormat::Png);
+        let bytes = encoded(&noisy_rgb(1024, 768), ImageFormat::Png);
 
         let preview = downscale(Path::new("/x/photo.PNG"), &bytes, EDGE).unwrap();
 
         assert_eq!(preview.content_type, "image/jpeg");
-        assert_eq!(dimensions(&preview), (2048, 1536));
+        assert_eq!(dimensions(&preview), (512, 384));
         assert!(preview.bytes.len() < bytes.len());
     }
 
     #[test]
     fn exif_orientation_turns_the_photo_upright() {
-        let jpeg = encoded(&noisy_rgb(4000, 3000), ImageFormat::Jpeg);
+        let jpeg = encoded(&noisy_rgb(1024, 768), ImageFormat::Jpeg);
         // An APP1 segment whose only IFD entry sets Orientation to 6, a quarter turn clockwise.
         let exif = [
             b"Exif\0\0MM\0\x2a\0\0\0\x08".as_slice(),
@@ -184,34 +193,34 @@ mod tests {
 
         let preview = downscale(Path::new("/x/portrait.jpeg"), &bytes, EDGE).unwrap();
 
-        assert_eq!(dimensions(&preview), (1536, 2048));
+        assert_eq!(dimensions(&preview), (384, 512));
     }
 
     #[test]
     fn transparency_keeps_png() {
-        let image = DynamicImage::ImageRgba8(ImageBuffer::from_fn(3000, 1000, |x, y| {
-            let noise = u8::try_from((x.wrapping_mul(2_654_435_761) ^ y) % 256).unwrap();
-            Rgba([noise, noise / 2, 255 - noise, u8::from(x % 2 == 0) * 255])
+        let image = DynamicImage::ImageRgba8(ImageBuffer::from_fn(1536, 512, |x, y| {
+            let opacity = u8::from(x % 2 == 0) * 255;
+            Rgba([noise(x, y, 0), noise(x, y, 1), noise(x, y, 2), opacity])
         }));
         let bytes = encoded(&image, ImageFormat::Png);
 
         let preview = downscale(Path::new("/x/overlay.png"), &bytes, EDGE).unwrap();
 
         assert_eq!(preview.content_type, "image/png");
-        assert_eq!(dimensions(&preview), (2048, 683));
+        assert_eq!(dimensions(&preview), (512, 171));
     }
 
     #[test]
     fn small_unknown_or_undecodable_images_stay_original() {
-        let fitting = encoded(&noisy_rgb(2048, 1500), ImageFormat::Png);
+        let fitting = encoded(&noisy_rgb(512, 384), ImageFormat::Png);
         assert!(fitting.len() >= SOURCE_BYTES_MIN);
         assert!(downscale(Path::new("/x/fits.png"), &fitting, EDGE).is_none());
 
-        let small = encoded(&noisy_rgb(3000, 20), ImageFormat::Jpeg);
+        let small = encoded(&noisy_rgb(1024, 20), ImageFormat::Jpeg);
         assert!(small.len() < SOURCE_BYTES_MIN);
         assert!(downscale(Path::new("/x/strip.jpg"), &small, EDGE).is_none());
 
-        let large = encoded(&noisy_rgb(4000, 3000), ImageFormat::Png);
+        let large = encoded(&noisy_rgb(1024, 768), ImageFormat::Png);
         assert!(downscale(Path::new("/x/vector.svg"), &large, EDGE).is_none());
         assert!(downscale(Path::new("/x/animation.gif"), &large, EDGE).is_none());
         assert!(downscale(Path::new("/x/mislabeled.jpg"), &large, EDGE).is_none());

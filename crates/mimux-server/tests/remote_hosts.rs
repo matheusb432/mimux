@@ -29,7 +29,7 @@ use nix::{
 use prost::Message as _;
 use support::Channel;
 
-mod support;
+use crate::support;
 
 /// Lists the sessions in `sessions` beside it, each with one pane in pane scans, which it counts in
 /// `sessions.scans`, records sessions
@@ -365,6 +365,7 @@ impl RemoteFixture {
                 profile_id: self.profile_id,
                 session_name: session.to_owned(),
                 host: host.map(str::to_owned),
+                insert_after: None,
             })
             .await
             .map(|_| ())
@@ -702,7 +703,7 @@ async fn profile_tabs_hold_sessions_created_and_listed_on_configured_hosts() {
     let mut tabs = fixture.watch_tabs().await;
     assert_eq!(
         next_tabs(&mut tabs).await,
-        ["alpha", "notebook: alpha-1", "notebook: alpha-3"]
+        ["alpha", "notebook: alpha-3", "notebook: alpha-1"]
     );
 
     let mut terminal = open_remote_terminal(fixture.server.port(), "alpha-1").await;
@@ -718,16 +719,16 @@ async fn profile_tabs_hold_sessions_created_and_listed_on_configured_hosts() {
     assert!(
         output.contains(
             "REMOTE_ATTACHED 'tmux' '-N' '-T' 'sync' 'set-option' '-w' '-t' '=alpha-1:' \
-             'window-size' 'smallest' ';' 'attach-session' '-t' '=alpha-1'"
+             'window-size' 'smallest' ';' 'attach-session' '-f' 'ignore-size' '-t' '=alpha-1'"
         ),
-        "{output}"
+        "a hidden terminal attaches without sizing the window: {output}"
     );
 
     std::fs::write(&fixture.sessions, "alpha-1\n").unwrap();
     fixture.wait_for_listing(&["alpha-1"]).await;
     assert_eq!(
         next_tabs(&mut fixture.watch_tabs().await).await,
-        ["alpha", "notebook: alpha-1", "notebook: alpha-3"]
+        ["alpha", "notebook: alpha-3", "notebook: alpha-1"]
     );
     let check = |session: &str| CheckTerminalSessionRequest {
         session_name: session.to_owned(),

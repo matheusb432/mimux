@@ -1,9 +1,10 @@
+use mimux_wire::pet::Scale;
 use serde::{Deserialize, Serialize};
 
 use super::{
     place::{ScreenRect, WindowPosition},
     saved,
-    scale::{PixelRepeat, Scale},
+    scale::{PixelRepeat, ScaleLayout},
 };
 use crate::{FrameSize, canvas::to_f32};
 

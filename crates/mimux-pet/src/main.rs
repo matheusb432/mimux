@@ -1,9 +1,9 @@
 #[cfg(target_os = "linux")]
 mod accounts;
 #[cfg(target_os = "linux")]
-mod ask;
-#[cfg(target_os = "linux")]
 mod canvas;
+#[cfg(target_os = "linux")]
+mod clip;
 #[cfg(target_os = "linux")]
 mod desk;
 #[cfg(target_os = "linux")]
@@ -13,31 +13,19 @@ mod executable;
 #[cfg(target_os = "linux")]
 mod lock_file;
 #[cfg(target_os = "linux")]
-mod lost_server;
+mod marks;
 #[cfg(target_os = "linux")]
 mod paint;
 #[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]
-mod panel_window;
-#[cfg(target_os = "linux")]
-mod particles;
-#[cfg(target_os = "linux")]
 mod pose;
-#[cfg(target_os = "linux")]
-mod question;
 #[cfg(target_os = "linux")]
 mod random;
 #[cfg(target_os = "linux")]
 mod report;
 #[cfg(target_os = "linux")]
-mod rig;
-#[cfg(target_os = "linux")]
 mod server_link;
-#[cfg(target_os = "linux")]
-mod sessions;
-#[cfg(target_os = "linux")]
-mod settings;
 #[cfg(target_os = "linux")]
 mod sprites;
 #[cfg(target_os = "linux")]
@@ -47,7 +35,7 @@ mod stage;
 use clap::{Args, Parser, Subcommand};
 
 #[cfg(target_os = "linux")]
-use crate::paint::{Layout, Look};
+use crate::paint::Layout;
 
 /// Animates Clawd as a desktop pet that reacts to Claude Code sessions.
 ///
@@ -69,13 +57,12 @@ enum Command {
     Show {
         #[command(flatten)]
         size: FrameSize,
-        /// The sprite that draws Clawd if this starts him.
-        #[arg(long, value_enum, default_value_t)]
-        look: Look,
+        #[command(flatten)]
+        retired_look: RetiredLook,
     },
     /// Hide the desktop pet until the next `show`.
     Hide,
-    /// Restart the running pet on the installed build, keeping its look, size, and visibility.
+    /// Restart the running pet on the installed build, keeping its size and visibility.
     ///
     /// Does nothing while no pet runs. An update runs this once the new build is installed.
     Restart,
@@ -84,26 +71,29 @@ enum Command {
     Pet {
         #[command(flatten)]
         size: FrameSize,
-        /// The sprite that draws Clawd.
-        #[arg(long, value_enum, default_value_t)]
-        look: Look,
+        #[command(flatten)]
+        retired_look: RetiredLook,
         #[arg(long, hide = true)]
         notify_ready: bool,
     },
-    /// Answer a session's pending question in a desk panel.
-    ///
-    /// Exits without showing anything when the session no longer waits on that tool call.
+    /// Open sessions in mimux-gui.
     #[command(hide = true)]
-    Ask(ask::AskArguments),
-    /// Glance at every open session and both usage windows in a desk panel.
-    ///
-    /// Esc or a click elsewhere closes it.
+    Sessions,
+    /// Play a scripted scene offscreen and write its poses as raw RGBA frames, for auditions.
     #[command(hide = true)]
-    Sessions(sessions::SessionsArguments),
-    /// Change the running pet's settings in a desk panel.
-    ///
-    /// Each choice applies at once; Esc or the close button closes the window.
-    Settings(settings::SettingsArguments),
+    Clip(clip::ClipRequest),
+    /// Open mimux-gui's settings picker.
+    Settings,
+}
+
+/// The `--look` an older build chose Clawd's drawing with. One drawing remains, so it is read and
+/// ignored, and a pet an older build started with it still restarts with its size.
+#[cfg(target_os = "linux")]
+#[derive(Args, Clone, Debug, Default)]
+struct RetiredLook {
+    #[arg(long = "look", hide = true)]
+    #[expect(dead_code, reason = "only parsed, so older command lines stay valid")]
+    look: Option<String>,
 }
 
 /// The frame's size in screen pixels.
@@ -135,38 +125,36 @@ impl Default for FrameSize {
     }
 }
 
-/// Restarts the running pet with the look and size its own command line gave it.
+/// Restarts the running pet with the size its own command line gave it.
 #[cfg(target_os = "linux")]
 fn restart() -> anyhow::Result<()> {
     let Some(pet) = desk::running_pet()? else {
         return Ok(());
     };
-    let (size, look) = match Cli::try_parse_from(pet.arguments()) {
+    let size = match Cli::try_parse_from(pet.arguments()) {
         Ok(Cli {
-            command: Some(Command::Pet { size, look, .. }),
-        }) => (size, look),
-        _ => (FrameSize::default(), Look::default()),
+            command: Some(Command::Pet { size, .. }),
+        }) => size,
+        _ => FrameSize::default(),
     };
-    desk::restart(&pet, size, look)
+    desk::restart(&pet, size)
 }
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     match Cli::parse().command.unwrap_or(Command::Show {
         size: FrameSize::default(),
-        look: Look::default(),
+        retired_look: RetiredLook::default(),
     }) {
-        Command::Show { size, look } => desk::show(size, look),
+        Command::Show { size, .. } => desk::show(size),
         Command::Hide => desk::hide(),
         Command::Restart => restart(),
         Command::Pet {
-            size,
-            look,
-            notify_ready,
-        } => desk::desk(size, look, notify_ready),
-        Command::Ask(arguments) => ask::ask(&arguments),
-        Command::Sessions(arguments) => sessions::sessions(&arguments),
-        Command::Settings(arguments) => settings::settings(&arguments),
+            size, notify_ready, ..
+        } => desk::desk(size, notify_ready),
+        Command::Sessions => desk::open_gui(false),
+        Command::Settings => desk::open_gui(true),
+        Command::Clip(request) => clip::write(&request),
     }
 }
 

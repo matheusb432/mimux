@@ -7,17 +7,16 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use mimux_application::ports::{
-    FileUploadStore, FileUploadStoreError,
-    file_system::{
-        BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
-        FileSystemErrorKind, FileSystemProbe, OpenedPath,
-    },
+use mimux_application::ports::file_system::{
+    BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
+    FileSystemErrorKind, FileSystemProbe, OpenedPath,
 };
 use rustix::{
     fs::{self, AtFlags, Dir, FileType, Mode, OFlags},
     io::Errno,
 };
+
+use super::{file_metadata, io_error};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalFileSystem;
@@ -39,34 +38,6 @@ impl FileSystem for LocalFileSystem {
         let descriptor = fs::openat(fs::CWD, path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
             .map_err(open_error)?;
         opened_path(File::from(descriptor)).map(|opened| Box::new(opened) as Box<dyn OpenedPath>)
-    }
-}
-
-impl FileUploadStore for LocalFileSystem {
-    fn prepare_project_directory(
-        &self,
-        project: &mimux_models::ProjectPath,
-        destination: &mimux_models::project::upload_directory::ProjectUploadDirectory,
-    ) -> Result<PathBuf, FileUploadStoreError> {
-        super::project_upload::prepare_directory(project, destination)
-    }
-
-    fn write_file_unique_atomic(
-        &self,
-        directory: &Path,
-        file_name: &mimux_models::UploadFileName,
-        bytes: &[u8],
-    ) -> Result<PathBuf, FileUploadStoreError> {
-        super::project_upload::write_unique(directory, file_name, bytes)
-    }
-
-    fn write_file_new_atomic(
-        &self,
-        directory: &Path,
-        file_name: &str,
-        bytes: &[u8],
-    ) -> Result<PathBuf, FileUploadStoreError> {
-        super::project_upload::write_new(directory, file_name, bytes)
     }
 }
 
@@ -185,29 +156,11 @@ fn descriptor_path(file: &File) -> Result<PathBuf, FileSystemError> {
         .map_err(|error| io_error(&error))
 }
 
-fn file_metadata(metadata: &std::fs::Metadata) -> FileMetadata {
-    FileMetadata {
-        is_dir: metadata.is_dir(),
-        is_file: metadata.is_file(),
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-    }
-}
-
 fn open_error(error: Errno) -> FileSystemError {
     if matches!(error, Errno::XDEV | Errno::LOOP) {
         return FileSystemError::new(FileSystemErrorKind::PermissionDenied, error.to_string());
     }
     io_error(&io::Error::from_raw_os_error(error.raw_os_error()))
-}
-
-fn io_error(error: &io::Error) -> FileSystemError {
-    let kind = match error.kind() {
-        io::ErrorKind::NotFound => FileSystemErrorKind::NotFound,
-        io::ErrorKind::PermissionDenied => FileSystemErrorKind::PermissionDenied,
-        _ => FileSystemErrorKind::Unexpected,
-    };
-    FileSystemError::new(kind, error.to_string())
 }
 
 #[cfg(test)]
@@ -216,7 +169,7 @@ mod tests {
         fs::OpenOptions, io::Write as _, os::unix::fs::symlink, sync::mpsc, thread, time::Duration,
     };
 
-    use mimux_application::ports::FileUploadStoreErrorKind;
+    use mimux_application::ports::{FileUploadStore, FileUploadStoreErrorKind};
 
     use super::*;
 

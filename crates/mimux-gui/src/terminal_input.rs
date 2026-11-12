@@ -78,7 +78,9 @@ pub(crate) fn perform_toplevel_action(
         | WindowAction::OpenSettings
         | WindowAction::FontSize(_)
         | WindowAction::Paste(_)
-        | WindowAction::ToggleAgentsPanel => return false,
+        | WindowAction::ToggleAgentsPanel
+        | WindowAction::TogglePin
+        | WindowAction::ToggleTaskPicker => return false,
     }
     true
 }
@@ -128,7 +130,6 @@ pub(crate) struct TerminalInput {
     committed: RefCell<Option<String>>,
     preedit: RefCell<Option<Preedit>>,
     pointer: Cell<Option<SurfacePoint>>,
-    precision_scroll: Cell<bool>,
     /// The press that focused the surface or opened a path does not reach the terminal, nor
     /// does its release.
     suppress_left_release: Cell<bool>,
@@ -159,7 +160,6 @@ impl TerminalInput {
             committed: RefCell::new(None),
             preedit: RefCell::new(None),
             pointer: Cell::new(None),
-            precision_scroll: Cell::new(false),
             suppress_left_release: Cell::new(false),
             paths: RefCell::new(None),
             control: Cell::new(false),
@@ -584,12 +584,6 @@ impl TerminalInput {
         area.add_controller(motion);
 
         let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
-        scroll.connect_scroll_begin(handler(self, |input, _| {
-            input.precision_scroll.set(true);
-        }));
-        scroll.connect_scroll_end(handler(self, |input, _| {
-            input.precision_scroll.set(false);
-        }));
         let weak = Rc::downgrade(self);
         scroll.connect_scroll(move |controller, _, dy| {
             weak.upgrade().map_or(glib::Propagation::Proceed, |input| {
@@ -694,7 +688,13 @@ impl TerminalInput {
         if self.target.borrow().is_none() {
             return glib::Propagation::Proceed;
         }
-        let precision = self.precision_scroll.get();
+        // Read per event rather than from scroll-begin and scroll-end: GTK begins on any smooth
+        // event but ends only on a stop event, which X11 wheels never send, so one smooth wheel
+        // event would leave every later notch scrolling as a touchpad.
+        let precision = controller
+            .current_event()
+            .and_then(|event| event.downcast::<gdk::ScrollEvent>().ok())
+            .is_some_and(|event| event.direction() == gdk::ScrollDirection::Smooth);
         let multiplier = if precision {
             PRECISION_SCROLL_MULTIPLIER
         } else {

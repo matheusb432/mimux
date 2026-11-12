@@ -21,7 +21,7 @@ use prost::Message as _;
 use support::Channel;
 use tonic::{Code, Status};
 
-mod support;
+use crate::support;
 
 const CHUNK_BYTES: usize = 1024 * 1024;
 

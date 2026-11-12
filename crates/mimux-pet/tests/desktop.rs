@@ -4,7 +4,6 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io,
-    ops::Range,
     os::unix::{net::UnixDatagram, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -31,8 +30,6 @@ use x11rb::{
 
 #[path = "support/server.rs"]
 mod server;
-#[path = "support/tray.rs"]
-mod tray;
 
 use mimux_client::local_server::{pet_state::PetStateDirectory, usage_display};
 use mimux_models::{
@@ -86,7 +83,7 @@ esac
 const STAND_IN_DIRECTORY_NAME: &str = "stand-in-bin";
 const STARTUP_BEGIN_ATOM: &[u8] = b"_NET_STARTUP_INFO_BEGIN";
 const STARTUP_CONTINUATION_ATOM: &[u8] = b"_NET_STARTUP_INFO";
-/// Requests the settings window sends Clawd's control socket.
+/// Requests the settings picker sends Clawd's control socket.
 const FLOOR_BOTTOM: &str = r#"{"request":"floor-bottom"}"#;
 const CHOOSE_FLOOR: &str = r#"{"request":"choose-floor"}"#;
 const WALK_SCREEN: &str = r#"{"request":"walk-screen"}"#;
@@ -94,43 +91,17 @@ const CHOOSE_WALK_RANGE: &str = r#"{"request":"choose-walk-range"}"#;
 const RESET_PET_POSITION: &str = r#"{"request":"reset-pet-position"}"#;
 const RESET_USAGE_POSITION: &str = r#"{"request":"reset-usage-position"}"#;
 const ATTACH_USAGE: &str = r#"{"request":"set-usage-attachment","attachment":"pet-feet"}"#;
-/// Where the settings window's first Size key, 50%, sits inside it at 100%: past its frame, the
-/// rail, and the label column, and below its title bar, Clawd's preview, and the On screen row.
-const SETTINGS_HALF_SIZE_POINT: (i32, i32) = (382, 220);
 /// The usage widget's height at some of its sizes while it shows one account's message in either
 /// look: the message's line inside the panel's padding and border.
 const MESSAGE_HEIGHTS_PX: [(u16, u32); 4] = [(100, 32), (150, 50), (200, 64), (300, 96)];
 /// How long a window holds still before it counts as settled.
 const SETTLE_TIME: Duration = Duration::from_millis(300);
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Past the server link's longest wait between attempts on a lost server, and the idle timeout
-/// that tells it a server stopped without closing its streams.
-const RECONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long a right click gets to open the menu before it is clicked again.
 const MENU_OPEN_TIMEOUT: Duration = Duration::from_secs(1);
 const MENU_CLICK_ATTEMPTS_MAX: usize = 4;
-const BODY_PIXELS: [[u8; 4]; 2] = [[0x57, 0x77, 0xd7, 255], [0x50, 0x6e, 0xcc, 255]];
-const CLASSIC_BODY_PIXEL: [u8; 4] = [0x57, 0x77, 0xd7, 255];
+const BODY_PIXELS: [[u8; 4]; 1] = [[0x57, 0x77, 0xd7, 255]];
 const DONE_BADGE_PIXEL: [u8; 4] = [0xa1, 0xe3, 0xa6, 255];
-/// The sand of the hourglass a cooling session wears in the dashboard, blue first.
-const HOURGLASS_SAND_PIXEL: [u8; 3] = [0xdc, 0xe0, 0xf5];
-/// The lost-server strip's edge, as the X server stores it (BGR).
-const STRIP_EDGE_PIXEL: [u8; 3] = [0x87, 0xb3, 0xfa];
-/// A raised key's face and a key pressed down in clay.
-const RAISED_KEY_PIXEL: [u8; 3] = [0x2c, 0x30, 0x3d];
-const CLAY_KEY_PIXEL: [u8; 3] = [0x57, 0x77, 0xd7];
-/// The plug at the end of the cord Clawd trails while the server is lost.
-const PLUG_PIXEL: [u8; 3] = [0xc7, 0xbd, 0xb9];
-/// A column through the strip's edge, past the panel block's far side and the panel's margin.
-const STRIP_EDGE_X: usize = 25;
-/// The strip's head: its padding and the row holding its keys.
-const STRIP_HEAD_HEIGHT_PX: usize = 38;
-/// The dashboard's margin, and the Open key at the right end of each row within it.
-const DASHBOARD_MARGIN_PX: usize = 18;
-const OPEN_KEY_WIDTH_PX: usize = 40;
-/// Below the dashboard's title.
-const DASHBOARD_BODY_TOP_PX: usize = 46;
-
 /// The two monitors `Desktop::with_monitors` starts with: a primary one and a taller one on its
 /// right.
 const LEFT_MONITOR: TestMonitor = TestMonitor {
@@ -349,10 +320,24 @@ impl Desktop {
     }
 
     fn window(&self, name: &[u8]) -> anyhow::Result<Option<Window>> {
+        self.named_window(name, AtomEnum::WM_NAME.into(), AtomEnum::STRING)
+    }
+
+    fn gui_window(&self, name: &str) -> anyhow::Result<Option<Window>> {
+        let property = self.conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
+        self.named_window(name.as_bytes(), property, AtomEnum::ANY)
+    }
+
+    fn named_window(
+        &self,
+        name: &[u8],
+        property: u32,
+        value_type: AtomEnum,
+    ) -> anyhow::Result<Option<Window>> {
         for window in self.conn.query_tree(self.root)?.reply()?.children {
             let title = self
                 .conn
-                .get_property(false, window, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 64)?
+                .get_property(false, window, property, value_type, 0, 64)?
                 .reply();
             let title = match title {
                 Ok(title) => title,
@@ -557,7 +542,7 @@ impl Desktop {
         self.menu_key("Return")
     }
 
-    /// Sends `request` to Clawd's control socket, as the settings window does, and waits until
+    /// Sends `request` to Clawd's control socket, as the settings picker does, and waits until
     /// he has carried it out.
     fn request(&self, request: &str) -> anyhow::Result<()> {
         let handled_before = self.requests_handled()?;
@@ -600,7 +585,7 @@ impl Desktop {
         Ok(settings.get_mut(key).map(serde_json::Value::take))
     }
 
-    /// Waits until the settings Clawd publishes for the settings window hold `value` at `key`.
+    /// Waits until the settings Clawd publishes for the settings picker hold `value` at `key`.
     fn published(&self, key: &str, value: &serde_json::Value) -> anyhow::Result<()> {
         wait_for(&format!("Clawd publishes {key} = {value}"), || {
             Ok((self.published_value(key)?.as_ref() == Some(value)).then_some(()))
@@ -1108,7 +1093,7 @@ fn is_window_gone(error: &anyhow::Error) -> bool {
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn pet_menu_controls_animation_position_visibility_and_exit() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1194,7 +1179,7 @@ fn pet_menu_controls_animation_position_visibility_and_exit() -> anyhow::Result<
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn outside_clicks_and_focus_loss_close_the_menu_without_acting_on_clawd() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1275,7 +1260,7 @@ fn outside_clicks_and_focus_loss_close_the_menu_without_acting_on_clawd() -> any
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn usage_widget_keeps_its_own_position_across_moves_resets_and_restarts() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1364,7 +1349,7 @@ fn usage_widget_keeps_its_own_position_across_moves_resets_and_restarts() -> any
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn clawd_and_the_widget_resize_apart_and_keep_their_sizes_across_restarts() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_screen(
         "3840x2160x24",
@@ -1436,7 +1421,7 @@ fn clawd_and_the_widget_resize_apart_and_keep_their_sizes_across_restarts() -> a
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_widget_saved_before_its_own_size_starts_at_clawds() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_screen("3840x2160x24", None, None)?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1464,7 +1449,7 @@ fn a_widget_saved_before_its_own_size_starts_at_clawds() -> anyhow::Result<()> {
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn sizes_below_100_shrink_clawd_but_not_the_menu_or_the_usage_line() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1497,7 +1482,7 @@ fn sizes_below_100_shrink_clawd_but_not_the_menu_or_the_usage_line() -> anyhow::
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn initial_and_legacy_widget_positions_are_saved_before_the_pet_moves() -> anyhow::Result<()> {
     for (placement, legacy_expected, is_visible) in [
         (None, None, true),
@@ -1555,7 +1540,7 @@ fn initial_and_legacy_widget_positions_are_saved_before_the_pet_moves() -> anyho
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dragging_reacts_and_keeps_the_pointer_grab_until_release() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1604,7 +1589,7 @@ fn dragging_reacts_and_keeps_the_pointer_grab_until_release() -> anyhow::Result<
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_queued_drag_ends_at_the_release_coordinates() -> anyhow::Result<()> {
     use x11rb::protocol::xproto::{
         BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, ButtonPressEvent, EventMask, MOTION_NOTIFY_EVENT,
@@ -1670,7 +1655,7 @@ fn a_queued_drag_ends_at_the_release_coordinates() -> anyhow::Result<()> {
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1762,7 +1747,7 @@ fn floor_and_walk_range_survive_resizing_dragging_and_restart() -> anyhow::Resul
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dropping_on_another_monitor_keeps_the_default_walking_width() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_monitors()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1788,7 +1773,7 @@ fn dropping_on_another_monitor_keeps_the_default_walking_width() -> anyhow::Resu
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dropping_on_another_monitor_moves_custom_bounds_and_survives_restart() -> anyhow::Result<()> {
     let mut desktop = Desktop::with_monitors()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1824,7 +1809,7 @@ fn dropping_on_another_monitor_moves_custom_bounds_and_survives_restart() -> any
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn clawd_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() -> anyhow::Result<()>
 {
     let joined = TestMonitor {
@@ -1891,7 +1876,7 @@ fn clawd_and_the_usage_line_follow_their_monitor_when_another_joins_or_leaves() 
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn dropping_across_a_monitor_edge_refits_the_full_screen_walking_area() -> anyhow::Result<()> {
     let desktop = Desktop::with_monitors()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -1917,7 +1902,7 @@ fn dropping_across_a_monitor_edge_refits_the_full_screen_walking_area() -> anyho
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_drop_animates_to_a_custom_floor_and_can_be_caught_midair() -> anyhow::Result<()> {
     let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -2006,11 +1991,38 @@ fn a_drop_animates_to_a_custom_floor_and_can_be_caught_midair() -> anyhow::Resul
         )
     })?;
     desktop.assert_line_bounds(widget, &widget_original)?;
+
     Ok(())
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn clicking_a_falling_pet_opens_the_gui_and_leaves_him_falling_to_his_floor() -> anyhow::Result<()>
+{
+    let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
+    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    desktop.set_scale(200)?;
+    let home = desktop.settled_pet(pet)?;
+    desktop.point_at_pet(pet)?;
+    desktop.hold_drag_by(0, -800)?;
+    thread::sleep(Duration::from_millis(120));
+    desktop.input(&["mouseup", "1"])?;
+    wait_for("the fall before a short click starts", || {
+        let y = desktop.conn.get_geometry(pet)?.reply()?.y;
+        Ok((y > home.y - 750 && y < home.y - 400).then_some(()))
+    })?;
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    desktop.gui_launch(1)?;
+    wait_for("a short click leaves him falling to his floor", || {
+        let position = desktop.conn.get_geometry(pet)?.reply()?;
+        Ok(((position.x, position.y) == (home.x, home.y)).then_some(()))
+    })?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn landing_presents_the_new_position_and_pixels_together() -> anyhow::Result<()> {
     let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -2062,7 +2074,7 @@ fn landing_presents_the_new_position_and_pixels_together() -> anyhow::Result<()>
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_flick_throws_clawd_in_an_arc_within_his_configured_bounds() -> anyhow::Result<()> {
     let desktop = Desktop::with_screen("3840x2160x24", None, None)?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -2144,7 +2156,7 @@ fn a_flick_throws_clawd_in_an_arc_within_his_configured_bounds() -> anyhow::Resu
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn show_recovers_an_unmapped_pet_without_stealing_focus() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -2167,172 +2179,37 @@ fn show_recovers_an_unmapped_pet_without_stealing_focus() -> anyhow::Result<()> 
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn visibility_switches_keep_usage_live_without_the_pet_and_recover_from_the_tray()
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn visibility_switches_keep_usage_live_and_the_gui_controls_restore_hidden_windows()
 -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    let bus = tray::SessionBus::start(desktop.directory.path())?;
-    desktop.restart()?;
-    let service = bus.start_watcher()?;
+    let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
     let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
-    bus.checked(&service, "Desktop pet", true)?;
-    bus.checked(&service, "Usage widget", true)?;
-
     desktop.menu_row(pet, ROW_PET)?;
     wait_for("only the pet hides", || {
         Ok((!desktop.is_visible(pet)? && desktop.is_visible(widget)?).then_some(()))
     })?;
-    bus.checked(&service, "Desktop pet", false)?;
-    desktop.published("isPetVisible", &serde_json::json!(false))?;
     desktop.set_scale(150)?;
     desktop.set_widget_scale(150)?;
     desktop.line_at(widget, 150)?;
-    assert!(!desktop.is_visible(pet)?);
-    desktop.published("scale", &serde_json::json!(1.5))?;
-    let before = desktop.settled_line(widget)?;
-    desktop.point_at_widget(widget)?;
-    desktop.drag_by(-100, -100)?;
-    wait_for("usage still drags with no pet", || {
-        let moved = desktop.conn.get_geometry(widget)?.reply()?;
-        Ok(((moved.x, moved.y) == (before.x - 100, before.y - 100)).then_some(()))
-    })?;
     desktop.menu_row(widget, ROW_PET)?;
-    wait_for("usage menu restores the pet", || {
+    wait_for("widget menu restores pet", || {
         Ok(desktop.is_visible(pet)?.then_some(()))
     })?;
-    bus.checked(&service, "Desktop pet", true)?;
-
-    bus.activate(&service, "Desktop pet")?;
-    bus.checked(&service, "Desktop pet", false)?;
-    bus.activate(&service, "Usage widget")?;
-    wait_for("both windows can be hidden", || {
-        Ok((!desktop.is_visible(pet)? && !desktop.is_visible(widget)?).then_some(()))
-    })?;
-    bus.checked(&service, "Usage widget", false)?;
-    bus.activate(&service, "Usage widget")?;
-    bus.checked(&service, "Usage widget", true)?;
-    assert!(!desktop.is_visible(pet)?);
-    assert!(desktop.is_visible(widget)?);
-    desktop.published("isUsageVisible", &serde_json::json!(true))?;
-    desktop.request(RESET_USAGE_POSITION)?;
-    assert!(!desktop.is_visible(pet)?);
-    bus.activate(&service, "Desktop pet")?;
-    bus.checked(&service, "Desktop pet", true)?;
-    assert!(desktop.command().arg("hide").status()?.success());
-    bus.checked(&service, "Desktop pet", false)?;
-    assert!(desktop.is_visible(widget)?);
-    bus.activate(&service, "Quit Clawd")?;
-    assert!(
-        wait_for("tray quits with the pet hidden", || Ok(desktop
-            .pet
-            .0
-            .try_wait()?))?
-        .success()
-    );
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn tray_hides_and_shows_both_windows_from_shared_or_independent_visibility() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    let bus = tray::SessionBus::start(desktop.directory.path())?;
-    desktop.restart()?;
-    let service = bus.start_watcher()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
-
-    for hidden_window in [None, Some("Desktop pet"), Some("Usage widget")] {
-        if let Some(label) = hidden_window {
-            bus.activate(&service, label)?;
-            bus.checked(&service, label, false)?;
-        }
-        bus.activate(&service, "Hide both")?;
-        wait_for("one tray action hides both windows", || {
-            Ok((!desktop.is_visible(pet)? && !desktop.is_visible(widget)?).then_some(()))
-        })?;
-        bus.checked(&service, "Desktop pet", false)?;
-        bus.checked(&service, "Usage widget", false)?;
-
-        bus.activate(&service, "Show both")?;
-        wait_for("one tray action shows both windows", || {
-            Ok((desktop.is_visible(pet)? && desktop.is_visible(widget)?).then_some(()))
-        })?;
-        bus.checked(&service, "Desktop pet", true)?;
-        bus.checked(&service, "Usage widget", true)?;
-    }
     desktop.menu_row(pet, ROW_BOTH)?;
-    wait_for("the pet menu hides both windows too", || {
+    wait_for("both windows hide", || {
         Ok((!desktop.is_visible(pet)? && !desktop.is_visible(widget)?).then_some(()))
     })?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn tray_recovers_a_hidden_pet_and_survives_a_late_or_restarted_host() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    let bus = tray::SessionBus::start(desktop.directory.path())?;
-    desktop.restart()?;
-    let pet = wait_for("pet appears before the tray host", || {
-        desktop.window(b"Clawd")
-    })?;
-    wait_for("tray connects before the host starts", || {
-        Ok((bus.items()?.len() == 1).then_some(()))
-    })?;
-    let service = bus.start_watcher()?;
-    let item = zbus::blocking::Proxy::new(
-        &bus.connection,
-        service.as_str(),
-        "/StatusNotifierItem",
-        "org.kde.StatusNotifierItem",
-    )?;
-    let icons: Vec<(i32, i32, Vec<u8>)> = item.get_property("IconPixmap")?;
-    assert!(icons.iter().any(|(width, height, bytes)| *width == 64
-        && *height == 64
-        && bytes.len() == 64 * 64 * 4
-        && bytes.iter().any(|byte| *byte != 0)));
-    let original = desktop.conn.get_geometry(pet)?.reply()?;
-    desktop.choose_floor(400)?;
-    wait_for("pet moved", || {
-        Ok((desktop.conn.get_geometry(pet)?.reply()?.y == 280).then_some(()))
-    })?;
-
-    bus.activate(&service, "Desktop pet")?;
-    wait_for("tray hides pet", || {
-        Ok((!desktop.is_visible(pet)?).then_some(()))
-    })?;
-    desktop.request(RESET_PET_POSITION)?;
-    wait_for("a reset reveals and restores pet", || {
-        let position = desktop.conn.get_geometry(pet)?.reply()?;
-        Ok(
-            (desktop.is_visible(pet)? && (position.x, position.y) == (original.x, original.y))
-                .then_some(()),
-        )
-    })?;
-    desktop.show()?;
-    assert_eq!(bus.items()?, std::slice::from_ref(&service));
-    bus.stop_watcher()?;
-    assert_eq!(bus.start_watcher()?, service);
-    bus.activate(&service, "Desktop pet")?;
-    wait_for("pet hides after host restart", || {
-        Ok((!desktop.is_visible(pet)?).then_some(()))
-    })?;
-    bus.activate(&service, "Desktop pet")?;
-    wait_for("pet shows after host restart", || {
-        Ok(desktop.is_visible(pet)?.then_some(()))
-    })?;
-    bus.activate(&service, "Quit Clawd")?;
-    assert!(wait_for("tray quits pet", || Ok(desktop.pet.0.try_wait()?))?.success());
-    wait_for("quit removes the tray item", || {
-        Ok(bus.items()?.is_empty().then_some(()))
+    desktop.request(r#"{"request":"set-pet-visible","isVisible":true}"#)?;
+    desktop.request(r#"{"request":"set-usage-visible","isVisible":true}"#)?;
+    wait_for("GUI controls restore both", || {
+        Ok((desktop.is_visible(pet)? && desktop.is_visible(widget)?).then_some(()))
     })?;
     Ok(())
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn launch_reports_display_failure_and_preview_is_rejected() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     for arguments in [vec![], vec!["show"]] {
@@ -2368,7 +2245,7 @@ fn launch_reports_display_failure_and_preview_is_rejected() -> anyhow::Result<()
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn commands_refuse_to_run_without_a_runtime_directory() -> anyhow::Result<()> {
     let temporary = tempfile::tempdir()?;
     let output = Command::new(env!("CARGO_BIN_EXE_mimux-pet"))
@@ -2384,7 +2261,7 @@ fn commands_refuse_to_run_without_a_runtime_directory() -> anyhow::Result<()> {
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn bare_launch_paints_before_returning_and_fits_a_saved_position() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.pet.0.kill()?;
@@ -2410,7 +2287,7 @@ fn bare_launch_paints_before_returning_and_fits_a_saved_position() -> anyhow::Re
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_first_launch_keeps_the_position_the_legacy_binary_saved() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.pet.0.kill()?;
@@ -2440,8 +2317,8 @@ fn a_first_launch_keeps_the_position_the_legacy_binary_saved() -> anyhow::Result
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn show_starts_the_chosen_look() -> anyhow::Result<()> {
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn show_still_accepts_an_older_builds_look_argument() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.pet.0.kill()?;
     desktop.pet.0.wait()?;
@@ -2457,12 +2334,12 @@ fn show_starts_the_chosen_look() -> anyhow::Result<()> {
     let pet = desktop
         .window(b"Clawd")?
         .context("show returned before mapping Clawd")?;
-    wait_for("classic Clawd appears", || {
+    wait_for("Clawd appears", || {
         Ok(desktop
             .pixels(pet)?
             .as_chunks::<4>()
             .0
-            .contains(&CLASSIC_BODY_PIXEL)
+            .contains(&BODY_PIXELS[0])
             .then_some(()))
     })?;
     desktop.quit_through_the_menu(pet)
@@ -2713,7 +2590,7 @@ fn assert_announced(launch: &GuiLaunch, messages: &[String]) {
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn resting_on_clawd_while_sessions_wait_shows_the_card_and_a_row_opens_its_session_in_mimux_gui()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
@@ -2765,7 +2642,7 @@ fn resting_on_clawd_while_sessions_wait_shows_the_card_and_a_row_opens_its_sessi
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_click_opens_the_only_waiting_session_in_mimux_gui_and_the_menu_opens_any_waiting_one()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
@@ -2828,87 +2705,39 @@ fn process_group_and_session(process_id: u32) -> anyhow::Result<(u32, u32)> {
     Ok((field()?, field()?))
 }
 
-/// The process ids of the dashboards the pet logged opening.
-fn opened_dashboards(log_path: &Path) -> anyhow::Result<Vec<u32>> {
-    let log = fs::read_to_string(log_path).unwrap_or_default();
-    log.lines()
-        .filter_map(|line| line.strip_prefix("opened the sessions dashboard (process "))
-        .map(|rest| Ok(rest.trim_end_matches(')').parse::<u32>()?))
-        .collect()
-}
-
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn a_click_on_the_usage_line_opens_one_dashboard_and_a_drag_opens_none() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    desktop.pet.0.kill()?;
-    desktop.pet.0.wait()?;
-    let log_path = desktop.directory.path().join("clawd-stage/desk.log");
-    desktop.show()?;
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn clicks_open_the_gui_without_moving_the_pet_or_widget_and_drags_open_nothing()
+-> anyhow::Result<()> {
+    let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let line = wait_for("usage line appears", || desktop.window(b"Clawd usage"))?;
-    desktop.settled_line(line)?;
-    desktop.point_at_widget(line)?;
-    desktop.drag_by(-200, -100)?;
-    wait_for("the drag moves the line", || {
-        Ok((desktop.conn.query_pointer(desktop.root)?.reply()?.child == line).then_some(()))
-    })?;
-    thread::sleep(Duration::from_millis(300));
-    assert!(
-        opened_dashboards(&log_path)?.is_empty(),
-        "a drag opens nothing"
-    );
-
-    let before = desktop.conn.get_geometry(line)?.reply()?;
+    let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
+    desktop.watch_startup_messages()?;
+    let before = desktop.settled_pet(pet)?;
+    desktop.point_at_pet(pet)?;
+    desktop.input(&[
+        "mousedown",
+        "1",
+        "mousemove_relative",
+        "--",
+        "2",
+        "1",
+        "mouseup",
+        "1",
+    ])?;
+    let launch = desktop.gui_launch(1)?;
+    assert_eq!(launch.arguments, format!("--port {}", desktop.mimux.port()));
+    assert_announced(&launch, &desktop.startup_messages()?);
+    desktop.assert_bounds(pet, &before)?;
+    desktop.point_at_widget(widget)?;
+    desktop.drag_by(-100, -80)?;
+    desktop.settled_line(widget)?;
+    assert_eq!(desktop.gui_launches()?.len(), 1);
+    desktop.point_at_widget(widget)?;
     desktop.input(&["click", "1"])?;
-    let opened = wait_for("a click opens the dashboard", || {
-        let opened = opened_dashboards(&log_path)?;
-        Ok((!opened.is_empty()).then_some(opened))
-    })?;
-    desktop.assert_bounds(line, &before)?;
-    desktop.point_at_widget(line)?;
-    desktop.input(&["click", "1"])?;
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(
-        opened_dashboards(&log_path)?,
-        opened,
-        "one dashboard at a time"
-    );
-    desktop.quit_through_the_menu(pet)?;
-    wait_for("quitting closes the dashboard the pet opened", || {
-        Ok((!Path::new("/proc").join(opened[0].to_string()).exists()).then_some(()))
-    })?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn a_pet_whose_installed_file_was_replaced_still_opens_the_dashboard() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    desktop.pet.0.kill()?;
-    desktop.pet.0.wait()?;
-    let log_path = desktop.directory.path().join("clawd-stage/desk.log");
-    let installed_path = desktop.directory.path().join("installed-mimux-pet");
-    copy_pet_executable(&installed_path)?;
-    let status = desktop.command_from(&installed_path).arg("show").status()?;
-    anyhow::ensure!(status.success(), "show failed");
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let line = wait_for("usage line appears", || desktop.window(b"Clawd usage"))?;
-    fs::remove_file(&installed_path)?;
-
-    desktop.settled_line(line)?;
-    desktop.point_at_widget(line)?;
-    desktop.input(&["click", "1"])?;
-    let opened = wait_for("a click opens the dashboard", || {
-        let opened = opened_dashboards(&log_path)?;
-        Ok((!opened.is_empty()).then_some(opened))
-    })?;
-    thread::sleep(Duration::from_millis(500));
-    assert!(
-        Path::new("/proc").join(opened[0].to_string()).exists(),
-        "the dashboard keeps running"
-    );
-    desktop.quit_through_the_menu(pet)?;
+    let launch = desktop.gui_launch(2)?;
+    assert_eq!(launch.arguments, format!("--port {}", desktop.mimux.port()));
+    assert_announced(&launch, &desktop.startup_messages()?);
     Ok(())
 }
 
@@ -2940,41 +2769,7 @@ fn idle_with_cache(desktop: &Desktop, minutes_left: u64) -> anyhow::Result<()> {
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn the_dashboard_marks_a_session_whose_cache_cools_with_clawds_hourglass() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    desktop.pet.0.kill()?;
-    desktop.pet.0.wait()?;
-    idle_with_cache(&desktop, 8)?;
-    desktop.show()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let line = wait_for("usage line appears", || desktop.window(b"Clawd usage"))?;
-    desktop.settled_line(line)?;
-    desktop.point_at_widget(line)?;
-    desktop.input(&["click", "1"])?;
-    let dashboard = wait_for("the dashboard appears", || desktop.window(b"Sessions"))?;
-    let wears_hourglass = |desktop: &Desktop| -> anyhow::Result<bool> {
-        Ok(desktop
-            .pixels(dashboard)?
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|pixel| pixel[..3] == HOURGLASS_SAND_PIXEL))
-    };
-
-    wait_for("the cooling session wears the hourglass", || {
-        Ok(wears_hourglass(&desktop)?.then_some(()))
-    })?;
-    idle_with_cache(&desktop, 40)?;
-    wait_for("a session whose cache stays warm wears none", || {
-        Ok((!wears_hourglass(&desktop)?).then_some(()))
-    })?;
-    desktop.quit_through_the_menu(pet)?;
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_it_in_mimux_gui()
 -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
@@ -3032,62 +2827,41 @@ fn a_session_done_while_clawd_watches_badges_him_until_a_click_opens_it_in_mimux
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn a_click_opens_the_dashboard_for_several_done_sessions_and_clears_the_badge() -> anyhow::Result<()>
-{
-    let mut desktop = Desktop::new()?;
-    desktop.pet.0.kill()?;
-    desktop.pet.0.wait()?;
-    let log_path = desktop.directory.path().join("clawd-stage/desk.log");
-    desktop.show()?;
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn clicks_open_completed_sessions_one_at_a_time_and_keep_the_others_badged() -> anyhow::Result<()> {
+    let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
     settle(&desktop, "orchard")?;
     settle(&desktop, "alpha")?;
     thread::sleep(Duration::from_millis(500));
     finish_turn(&desktop, "orchard")?;
     finish_turn(&desktop, "alpha")?;
-    wait_for("the finished sessions badge Clawd", || {
+    wait_for("completion badge", || {
         Ok(desktop.has_done_badge(pet)?.then_some(()))
     })?;
-    // The badge shows with the first; the second must count before the click.
     thread::sleep(Duration::from_millis(500));
-
     desktop.point_at_pet(pet)?;
     desktop.input(&["click", "1"])?;
-    let opened = wait_for("a click opens the dashboard", || {
-        let opened = opened_dashboards(&log_path)?;
-        Ok((!opened.is_empty()).then_some(opened))
-    })?;
-    let command_line = fs::read(format!("/proc/{}/cmdline", opened[0]))?;
-    for flag in [
-        b"--done=orchard-session".as_slice(),
-        b"--done=alpha-session",
-    ] {
-        assert!(
-            command_line
-                .split(|&byte| byte == 0)
-                .any(|argument| argument == flag),
-            "the dashboard marks every done session"
-        );
-    }
-    wait_for("opening the dashboard clears the badge", || {
-        Ok((!desktop.has_done_badge(pet)?).then_some(()))
-    })?;
-    assert!(
-        desktop.gui_launches()?.is_empty(),
-        "several done sessions open no session"
+    assert_eq!(
+        desktop.gui_launch(1)?.arguments,
+        desktop.gui_open_arguments("alpha")
     );
-    desktop.quit_through_the_menu(pet)?;
-    wait_for("quitting closes the dashboard the pet opened", || {
-        Ok((!Path::new("/proc").join(opened[0].to_string()).exists()).then_some(()))
+    assert!(desktop.has_done_badge(pet)?);
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    assert_eq!(
+        desktop.gui_launch(2)?.arguments,
+        desktop.gui_open_arguments("orchard")
+    );
+    wait_for("both sessions acknowledged", || {
+        Ok((!desktop.has_done_badge(pet)?).then_some(()))
     })?;
     Ok(())
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn a_click_opens_the_done_session_before_the_dashboard_for_its_cooling_cache() -> anyhow::Result<()>
-{
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn a_click_opens_the_done_session_and_then_its_cooling_cache_in_the_gui() -> anyhow::Result<()> {
     let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
     settle(&desktop, "orchard")?;
@@ -3104,27 +2878,20 @@ fn a_click_opens_the_done_session_before_the_dashboard_for_its_cooling_cache() -
     wait_for("opening the done session clears the badge", || {
         Ok((!desktop.has_done_badge(pet)?).then_some(()))
     })?;
-    assert!(
-        desktop.window(b"Sessions")?.is_none(),
-        "the done session comes before the dashboard"
-    );
-
     desktop.point_at_pet(pet)?;
     desktop.input(&["click", "1"])?;
-    wait_for("the next click opens the dashboard", || {
-        desktop.window(b"Sessions")
-    })?;
-    assert_eq!(desktop.gui_launches()?.len(), 1);
+    assert_eq!(
+        desktop.gui_launch(2)?.arguments,
+        desktop.gui_open_arguments("orchard")
+    );
     desktop.quit_through_the_menu(pet)
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn widget_styles_apply_and_survive_restarting_while_hidden() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let bus = tray::SessionBus::start(desktop.directory.path())?;
     desktop.restart()?;
-    let service = bus.start_watcher()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
     let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
     // A lone message draws alike in both looks, whose layouts the unit tests tell apart.
@@ -3141,96 +2908,62 @@ fn widget_styles_apply_and_survive_restarting_while_hidden() -> anyhow::Result<(
         desktop.line_at(widget, 100)?;
     }
     desktop.menu_row(pet, ROW_USAGE_LINE)?;
-    bus.checked(&service, "Usage widget", false)?;
     desktop.restart()?;
-    let service = bus.start_watcher()?;
     desktop.published("usageStyle", &serde_json::json!("card"))?;
-    bus.checked(&service, "Usage widget", false)?;
     assert!(desktop.window(b"Clawd usage")?.is_none());
-    bus.activate(&service, "Usage widget")?;
+    desktop.request(r#"{"request":"set-usage-visible","isVisible":true}"#)?;
     let widget = wait_for("saved style returns", || desktop.window(b"Clawd usage"))?;
     desktop.line_at(widget, 100)?;
     Ok(())
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn account_choices_hide_every_row_persist_and_return_when_usage_is_current() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let bus = tray::SessionBus::start(desktop.directory.path())?;
-    desktop.restart()?;
-    let service = bus.start_watcher()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
     wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
     desktop.mimux.report_usage(SystemTime::UNIX_EPOCH)?;
-    desktop.published("usageAccountsDrawn", &serde_json::json!(["main"]))?;
-    let accounts = |visibility| {
-        serde_json::json!({
-            "mode_default": "show", "accounts": {"main": visibility},
-        })
-    };
-    let choose = |visibility| {
-        serde_json::json!({
-            "request": "set-usage-account-visibility", "name": "main", "visibility": visibility,
-        })
-        .to_string()
-    };
-
-    desktop.request(&choose("hide"))?;
-    desktop.published("usageAccountsDrawn", &serde_json::json!([]))?;
-    assert!(desktop.window(b"Clawd usage")?.is_none());
+    desktop.save_account_choice("main", AccountVisibility::Hide)?;
+    wait_for("the hidden account removes the widget", || {
+        Ok(desktop.window(b"Clawd usage")?.is_none().then_some(()))
+    })?;
     desktop.published("isUsageVisible", &serde_json::json!(true))?;
-    bus.checked(&service, "Usage widget", true)?;
-    let menu = desktop.open_menu(pet)?;
-    assert!(desktop.is_visible(menu)?);
-    desktop.menu_key("Escape")?;
-
     desktop.restart()?;
-    wait_for("pet returns with every account hidden", || {
-        desktop.window(b"Clawd")
-    })?;
-    desktop.published("usageAccounts", &accounts("hide"))?;
+    wait_for("pet returns", || desktop.window(b"Clawd"))?;
     assert!(desktop.window(b"Clawd usage")?.is_none());
-    desktop.request(&choose("show"))?;
-    wait_for("Show restores the account with an expired sample", || {
+    desktop.save_account_choice("main", AccountVisibility::Show)?;
+    wait_for("show restores an expired account", || {
         desktop.window(b"Clawd usage")
     })?;
-
-    desktop.request(&choose("only-when-current"))?;
-    desktop.published("usageAccountsDrawn", &serde_json::json!([]))?;
-    assert!(desktop.window(b"Clawd usage")?.is_none());
+    desktop.save_account_choice("main", AccountVisibility::OnlyWhenCurrent)?;
+    wait_for("expired account hides", || {
+        Ok(desktop.window(b"Clawd usage")?.is_none().then_some(()))
+    })?;
     desktop.mimux.report_usage(SystemTime::now())?;
-    wait_for("a current sample restores the widget automatically", || {
+    wait_for("a current sample restores usage", || {
         desktop.window(b"Clawd usage")
     })?;
-    desktop.published("usageAccountsDrawn", &serde_json::json!(["main"]))?;
-    desktop.published("isUsageVisible", &serde_json::json!(true))?;
     Ok(())
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn account_choices_saved_by_another_surface_reach_the_running_and_the_stopped_pet()
 -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
     desktop.mimux.report_usage(SystemTime::now())?;
-    desktop.published("usageAccountsDrawn", &serde_json::json!(["main"]))?;
 
     desktop.save_account_choice("main", AccountVisibility::Hide)?;
-    desktop.published("usageAccountsDrawn", &serde_json::json!([]))?;
     wait_for("the running pet hides the account", || {
         Ok(desktop.window(b"Clawd usage")?.is_none().then_some(()))
     })?;
     desktop.request(r#"{"request":"set-usage-style","style":"card"}"#)?;
-    desktop.request(
-        r#"{"request":"set-usage-account-visibility","name":"alt","visibility":"only-when-current"}"#,
-    )?;
+    desktop.save_account_choice("alt", AccountVisibility::OnlyWhenCurrent)?;
     let both = serde_json::json!({
         "mode_default": "show",
         "accounts": {"alt": "only-when-current", "main": "hide"},
     });
-    desktop.published("usageAccounts", &both)?;
     desktop.published("usageStyle", &serde_json::json!("card"))?;
     let saved_path = desktop.directory.path().join("mimux-pet/desk-usage.json");
     let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&saved_path)?)?;
@@ -3243,13 +2976,6 @@ fn account_choices_saved_by_another_surface_reach_the_running_and_the_stopped_pe
     desktop.stop()?;
     desktop.save_account_choice("main", AccountVisibility::OnlyWhenCurrent)?;
     desktop.start()?;
-    desktop.published(
-        "usageAccounts",
-        &serde_json::json!({
-            "mode_default": "show",
-            "accounts": {"alt": "only-when-current", "main": "only-when-current"},
-        }),
-    )?;
     desktop.published("usageStyle", &serde_json::json!("card"))?;
     wait_for("the current account returns after the restart", || {
         desktop.window(b"Clawd usage")
@@ -3258,13 +2984,11 @@ fn account_choices_saved_by_another_surface_reach_the_running_and_the_stopped_pe
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn attached_usage_follows_the_pet_restores_free_placement_when_hidden_and_detaches_on_drag()
 -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
-    let bus = tray::SessionBus::start(desktop.directory.path())?;
     desktop.restart()?;
-    let service = bus.start_watcher()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
     let widget = wait_for("usage appears", || desktop.window(b"Clawd usage"))?;
     desktop.point_at_widget(widget)?;
@@ -3285,16 +3009,13 @@ fn attached_usage_follows_the_pet_restores_free_placement_when_hidden_and_detach
     })?;
     desktop.input(&["mouseup", "1"])?;
     desktop.command().arg("hide").status()?;
-    bus.checked(&service, "Desktop pet", false)?;
     wait_for("usage-only mode restores the free position", || {
         let geometry = desktop.conn.get_geometry(widget)?.reply()?;
         Ok(((geometry.x, geometry.y) == (free.x, free.y)).then_some(()))
     })?;
     assert!(desktop.is_visible(widget)?);
     desktop.menu_row(widget, ROW_PET)?;
-    bus.checked(&service, "Desktop pet", true)?;
     desktop.restart()?;
-    bus.start_watcher()?;
     desktop.published("usageAttachment", &serde_json::json!("pet-feet"))?;
     wait_for("pet returns", || desktop.window(b"Clawd"))?;
     let widget = wait_for("attached tag returns", || desktop.window(b"Clawd usage"))?;
@@ -3309,76 +3030,30 @@ fn attached_usage_follows_the_pet_restores_free_placement_when_hidden_and_detach
     Ok(())
 }
 
-/// The process ids of the settings windows the pet logged opening.
-fn opened_settings(log_path: &Path) -> anyhow::Result<Vec<u32>> {
-    let log = fs::read_to_string(log_path).unwrap_or_default();
-    log.lines()
-        .filter_map(|line| line.strip_prefix("opened the settings window (process "))
-        .map(|rest| Ok(rest.trim_end_matches(')').parse::<u32>()?))
-        .collect()
-}
-
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn the_settings_window_opens_once_and_applies_a_choice_at_once() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    desktop.pet.0.kill()?;
-    desktop.pet.0.wait()?;
-    let log_path = desktop.directory.path().join("clawd-stage/desk.log");
-    desktop.show()?;
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn settings_commands_and_menus_open_the_gui_settings() -> anyhow::Result<()> {
+    let desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    desktop.watch_startup_messages()?;
     desktop.menu_row(pet, ROW_SETTINGS)?;
-    let settings = wait_for("the settings window appears", || {
-        desktop.window(b"Clawd settings")
-    })?;
-    wait_for("the settings window is painted", || {
-        Ok(desktop
-            .pixels(settings)?
-            .iter()
-            .any(|byte| *byte != 0)
-            .then_some(()))
-    })?;
-    desktop.menu_row(pet, ROW_SETTINGS)?;
-    thread::sleep(Duration::from_millis(300));
+    let launch = desktop.gui_launch(1)?;
     assert_eq!(
-        opened_settings(&log_path)?.len(),
-        1,
-        "one settings window at a time"
+        launch.arguments,
+        format!("--port {} settings", desktop.mimux.port())
     );
-
-    let (x, y) = SETTINGS_HALF_SIZE_POINT;
-    desktop.input(&[
-        "mousemove",
-        "--window",
-        &settings.to_string(),
-        &x.to_string(),
-        &y.to_string(),
-        "click",
-        "1",
-    ])?;
-    wait_for("the picked size shrinks Clawd", || {
-        let geometry = desktop.conn.get_geometry(pet)?.reply()?;
-        Ok(((geometry.width, geometry.height) == (240, 60)).then_some(()))
-    })?;
-    desktop.published("scale", &serde_json::json!(0.5))?;
-    assert!(
-        desktop.is_visible(settings)?,
-        "the settings window stays open for the next choice"
-    );
-    // No window manager hands the window the focus it asks for.
-    desktop
-        .conn
-        .set_input_focus(InputFocus::PARENT, settings, x11rb::CURRENT_TIME)?
-        .check()?;
-    desktop.input(&["key", "Escape"])?;
-    wait_for("Esc closes the settings window", || {
-        Ok(desktop.window(b"Clawd settings")?.is_none().then_some(()))
-    })?;
-    desktop.quit_through_the_menu(pet)
+    assert_announced(&launch, &desktop.startup_messages()?);
+    assert!(desktop.command().arg("settings").status()?.success());
+    assert_eq!(desktop.gui_launch(2)?.arguments, "settings");
+    assert!(desktop.command().arg("sessions").status()?.success());
+    assert_eq!(desktop.gui_launch(3)?.arguments, "");
+    assert!(desktop.window(b"Clawd settings")?.is_none());
+    assert!(desktop.window(b"Sessions")?.is_none());
+    Ok(())
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn restart_replaces_the_running_pet_in_place_and_keeps_a_hidden_one_hidden() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
@@ -3421,7 +3096,7 @@ fn restart_replaces_the_running_pet_in_place_and_keeps_a_hidden_one_hidden() -> 
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn restart_replaces_a_legacy_pet_with_this_build_and_keeps_its_arguments_and_environment()
 -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
@@ -3464,9 +3139,7 @@ fn restart_replaces_a_legacy_pet_with_this_build_and_keeps_its_arguments_and_env
             "--width",
             "400",
             "--height",
-            "120",
-            "--look",
-            "classic"
+            "120"
         ]
     );
     assert!(
@@ -3479,7 +3152,7 @@ fn restart_replaces_a_legacy_pet_with_this_build_and_keeps_its_arguments_and_env
 }
 
 #[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
 fn restart_does_nothing_while_no_pet_runs() -> anyhow::Result<()> {
     let mut desktop = Desktop::new()?;
     desktop.pet.0.kill()?;
@@ -3491,242 +3164,97 @@ fn restart_does_nothing_while_no_pet_runs() -> anyhow::Result<()> {
     Ok(())
 }
 
-impl Desktop {
-    /// Opens the sessions dashboard with a click on the usage widget.
-    fn open_dashboard(&self) -> anyhow::Result<Window> {
-        let line = wait_for("usage line appears", || self.window(b"Clawd usage"))?;
-        self.settled_line(line)?;
-        self.point_at_widget(line)?;
-        self.input(&["click", "1"])?;
-        wait_for("the dashboard appears", || self.window(b"Sessions"))
-    }
+#[test]
+#[ignore = "requires Xvfb and xdotool; run `just pet desktop`"]
+fn a_lost_server_unplugs_the_pet_but_clicks_still_open_the_gui_and_it_reconnects()
+-> anyhow::Result<()> {
+    use std::io::{BufRead as _, BufReader};
 
-    /// Where `window` shows `color`, as x and y.
-    fn points_of(&self, window: Window, color: [u8; 3]) -> anyhow::Result<Vec<(usize, usize)>> {
-        let width = usize::from(self.conn.get_geometry(window)?.reply()?.width);
-        Ok(self
-            .pixels(window)?
+    let mut desktop = Desktop::new()?;
+    desktop.mimux.create_active_profile()?;
+    let gui = std::env::var_os("MIMUX_TEST_REAL_GUI")
+        .context("just pet desktop supplies the real GUI")?;
+    let mut bus = Process(
+        Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let mut address = String::new();
+    BufReader::new(bus.0.stdout.take().context("private bus output")?).read_line(&mut address)?;
+    let launcher = desktop.directory.path().join(GUI_STAND_IN_NAME);
+    fs::write(launcher.with_extension("bus"), &address)?;
+    std::os::unix::fs::symlink(&gui, launcher.with_extension("real"))?;
+    write_stand_in(
+        &launcher,
+        r#"#!/bin/sh
+IFS= read -r DBUS_SESSION_BUS_ADDRESS < "$0.bus"
+export DBUS_SESSION_BUS_ADDRESS
+export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
+exec "$0.real" "$@"
+"#,
+    )?;
+    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
+    let unplugged = |desktop: &Desktop| -> anyhow::Result<bool> {
+        Ok(desktop
+            .pixels(pet)?
             .as_chunks::<4>()
             .0
             .iter()
-            .enumerate()
-            .filter(|(_, pixel)| pixel[..3] == color)
-            .map(|(index, _)| (index % width, index / width))
-            .collect())
-    }
-
-    /// The rows the lost-server strip's edge spans in `panel`, or `None` while it shows none.
-    fn lost_server_strip(&self, panel: Window) -> anyhow::Result<Option<Range<usize>>> {
-        let rows: Vec<usize> = self
-            .points_of(panel, STRIP_EDGE_PIXEL)?
-            .into_iter()
-            .filter(|&(x, _)| x == STRIP_EDGE_X)
-            .map(|(_, y)| y)
-            .collect();
-        Ok(match (rows.first(), rows.last()) {
-            (Some(&top), Some(&bottom)) if bottom - top >= STRIP_HEAD_HEIGHT_PX => {
-                Some(top..bottom + 1)
-            }
-            _ => None,
-        })
-    }
-
-    /// The middle of what `window` shows in `color` inside `region`, or `None` while nothing.
-    fn middle_of(
-        &self,
-        window: Window,
-        color: [u8; 3],
-        region: impl Fn(usize, usize) -> bool,
-    ) -> anyhow::Result<Option<(usize, usize)>> {
-        let points: Vec<(usize, usize)> = self
-            .points_of(window, color)?
-            .into_iter()
-            .filter(|&(x, y)| region(x, y))
-            .collect();
-        let bounds = points.iter().fold(None, |bounds, &(x, y)| {
-            let (left, top, right, bottom) = bounds.unwrap_or((x, y, x, y));
-            Some((left.min(x), top.min(y), right.max(x), bottom.max(y)))
-        });
-        Ok(bounds.map(|(left, top, right, bottom)| {
-            (usize::midpoint(left, right), usize::midpoint(top, bottom))
-        }))
-    }
-
-    fn click_in(&self, window: Window, (x, y): (usize, usize)) -> anyhow::Result<()> {
-        self.input(&[
-            "mousemove",
-            "--window",
-            &window.to_string(),
-            &x.to_string(),
-            &y.to_string(),
-        ])?;
-        self.input(&["click", "1"])
-    }
-
-    /// The middle of the dashboard's first Open key, whose arrow is drawn in the muted ink.
-    fn first_open_key(&self, dashboard: Window) -> anyhow::Result<Option<(usize, usize)>> {
-        let width = usize::from(self.conn.get_geometry(dashboard)?.reply()?.width);
-        let keys = width - DASHBOARD_MARGIN_PX - OPEN_KEY_WIDTH_PX..width - DASHBOARD_MARGIN_PX;
-        let Some(first_y) = self
-            .points_of(dashboard, MUTED_TEXT_PIXEL)?
-            .into_iter()
-            .find(|&(x, y)| keys.contains(&x) && y > DASHBOARD_BODY_TOP_PX)
-            .map(|(_, y)| y)
-        else {
-            return Ok(None);
-        };
-        self.middle_of(dashboard, MUTED_TEXT_PIXEL, |x, y| {
-            keys.contains(&x) && (first_y..first_y + OPEN_KEY_WIDTH_PX / 2).contains(&y)
-        })
-    }
-
-    /// The middle of the strip's raised Start server key, or else its clay Retry now key.
-    fn strip_key(
-        &self,
-        panel: Window,
-        strip: &Range<usize>,
-        color: [u8; 3],
-    ) -> anyhow::Result<(usize, usize)> {
-        let width = usize::from(self.conn.get_geometry(panel)?.reply()?.width);
-        let head = strip.start..strip.start + STRIP_HEAD_HEIGHT_PX;
-        self.middle_of(panel, color, |x, y| x > width / 2 && head.contains(&y))?
-            .context("the strip shows the key")
-    }
-
-    /// Each call the `systemctl` stand-in took.
-    fn systemctl_calls(&self) -> Vec<String> {
-        let calls = self
-            .directory
-            .path()
-            .join(STAND_IN_DIRECTORY_NAME)
-            .join("systemctl.calls");
-        fs::read_to_string(calls)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-#[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn the_dashboards_open_key_has_clawd_open_the_rows_session_in_mimux_gui() -> anyhow::Result<()> {
-    let desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    ask(&desktop, "alpha")?;
-    let dashboard = desktop.open_dashboard()?;
-    desktop.watch_startup_messages()?;
-
-    // The asking session heads the board.
-    let key = wait_for("the dashboard lists the sessions", || {
-        desktop.first_open_key(dashboard)
-    })?;
-    desktop.click_in(dashboard, key)?;
-
-    let launch = desktop.gui_launch(1)?;
-    assert_eq!(launch.arguments, desktop.gui_open_arguments("alpha"));
-    assert_announced(&launch, &desktop.startup_messages()?);
-    wait_for("opening a session closes the dashboard", || {
-        Ok(desktop.window(b"Sessions")?.is_none().then_some(()))
-    })?;
-    desktop.quit_through_the_menu(pet)
-}
-
-#[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn a_lost_server_unplugs_clawd_and_heads_the_faded_dashboard_with_a_strip_that_starts_it()
--> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    let is_unplugged = |desktop: &Desktop| -> anyhow::Result<bool> {
-        Ok(!desktop.points_of(pet, PLUG_PIXEL)?.is_empty())
+            .any(|pixel| pixel[..3] == [0xc7, 0xbd, 0xb9]))
     };
-    assert!(!is_unplugged(&desktop)?, "a served Clawd trails no cord");
-    let dashboard = desktop.open_dashboard()?;
-    wait_for("the dashboard lists the sessions", || {
-        desktop.first_open_key(dashboard)
-    })?;
-    let served_height = desktop.conn.get_geometry(dashboard)?.reply()?.height;
-    assert_eq!(desktop.lost_server_strip(dashboard)?, None);
-
+    let plain_height = desktop.menu_height(pet)?;
+    ask(&desktop, "orchard")?;
+    desktop.wait_for_session_rows(pet, plain_height, 1)?;
     desktop.mimux.stop()?;
-    let strip = poll_until(RECONNECT_TIMEOUT, || desktop.lost_server_strip(dashboard))?
-        .context("the strip heads the dashboard")?;
-    wait_for("Clawd trails the loose cord", || {
-        Ok(is_unplugged(&desktop)?.then_some(()))
-    })?;
-    wait_for("the dashboard grows by the strip", || {
-        Ok((desktop.conn.get_geometry(dashboard)?.reply()?.height > served_height).then_some(()))
-    })?;
-    assert_eq!(
-        desktop
-            .first_open_key(dashboard)?
-            .filter(|&(_, y)| y > strip.end),
-        None,
-        "the board waits faded under the strip"
-    );
-
-    let start = desktop.strip_key(dashboard, &strip, RAISED_KEY_PIXEL)?;
-    desktop.click_in(dashboard, start)?;
-    wait_for("Start server starts the registered Mimux service", || {
-        Ok(desktop
-            .systemctl_calls()
-            .contains(&"--user start mimux".to_owned())
-            .then_some(()))
-    })?;
-    assert_eq!(
-        desktop.systemctl_calls()[0],
-        "--user status mimux",
-        "Start server asks whether the service runs first"
-    );
-
-    desktop.mimux.restart()?;
-    let retry = desktop.strip_key(dashboard, &strip, CLAY_KEY_PIXEL)?;
-    desktop.click_in(dashboard, retry)?;
-    wait_for("the strip goes once the server answers", || {
-        Ok(desktop
-            .lost_server_strip(dashboard)?
-            .is_none()
-            .then_some(()))
-    })?;
-    poll_until(RECONNECT_TIMEOUT, || {
-        Ok((!is_unplugged(&desktop)?).then_some(()))
+    poll_until(Duration::from_secs(12), || {
+        Ok(unplugged(&desktop)?.then_some(()))
     })?
-    .context("Clawd drops the cord once his link reaches the server again")?;
-    desktop.quit_through_the_menu(pet)
-}
-
-#[test]
-#[ignore = "requires Xvfb, xdotool, and dbus-daemon; run `just pet desktop`"]
-fn a_lost_server_heads_the_answer_panel_with_the_strip_until_it_answers() -> anyhow::Result<()> {
-    let mut desktop = Desktop::new()?;
-    let pet = wait_for("pet appears", || desktop.window(b"Clawd"))?;
-    ask(&desktop, "alpha")?;
-    let dashboard = desktop.open_dashboard()?;
-    let answer = wait_for("the dashboard offers to answer", || {
-        let width = usize::from(desktop.conn.get_geometry(dashboard)?.reply()?.width);
-        let cache_column_end = width - DASHBOARD_MARGIN_PX - OPEN_KEY_WIDTH_PX;
-        desktop.middle_of(dashboard, CLAY_KEY_PIXEL, |x, y| {
-            x > width / 2 && x < cache_column_end && y > DASHBOARD_BODY_TOP_PX
-        })
+    .context("Clawd trails the unplugged cord")?;
+    desktop.point_at_pet(pet)?;
+    desktop.input(&["click", "1"])?;
+    let recovery_title = "Mimux — Server unreachable";
+    let recovery = wait_for("the real GUI shows its startup recovery panel", || {
+        desktop.gui_window(recovery_title)
+    })
+    .with_context(|| {
+        format!(
+            "GUI log: {}",
+            fs::read_to_string(desktop.directory.path().join("clawd-stage/desk.log"))
+                .unwrap_or_default()
+        )
     })?;
-    desktop.click_in(dashboard, answer)?;
-    let panel = wait_for("the answer panel opens", || {
-        desktop.window(b"Question from alpha")
-    })?;
-    assert_eq!(desktop.lost_server_strip(panel)?, None);
-
-    desktop.mimux.stop()?;
-    poll_until(RECONNECT_TIMEOUT, || desktop.lost_server_strip(panel))?
-        .context("the strip heads the answer panel")?;
-
+    assert!(desktop.is_visible(recovery)?);
+    let gui_command = |desktop: &Desktop| {
+        let mut command = desktop.command_from(Path::new(&gui));
+        command
+            .env("DBUS_SESSION_BUS_ADDRESS", address.trim())
+            .env("GDK_BACKEND", "x11")
+            .env("LIBGL_ALWAYS_SOFTWARE", "1");
+        command
+    };
+    assert!(gui_command(&desktop).arg("settings").status()?.success());
+    assert_eq!(desktop.gui_window(recovery_title)?, Some(recovery));
     desktop.mimux.restart()?;
-    poll_until(RECONNECT_TIMEOUT, || {
-        Ok(match desktop.window(b"Question from alpha")? {
-            Some(panel) => desktop.lost_server_strip(panel)?.is_none().then_some(()),
-            None => Some(()),
-        })
+    poll_until(Duration::from_secs(12), || {
+        Ok((!unplugged(&desktop)?).then_some(()))
     })?
-    .context("the strip goes once the server answers, or the panel with the question it forgot")?;
-    desktop.quit_through_the_menu(pet)
+    .context("Clawd reconnects")?;
+    poll_until(Duration::from_secs(15), || {
+        Ok(desktop.gui_window(recovery_title)?.is_none().then_some(()))
+    })?
+    .context("the recovered GUI leaves its startup panel")?;
+    wait_for("the GUI's session window opens", || {
+        desktop.gui_window("Mimux")
+    })
+    .with_context(|| {
+        format!(
+            "GUI log: {}",
+            fs::read_to_string(desktop.directory.path().join("clawd-stage/desk.log"))
+                .unwrap_or_default()
+        )
+    })?;
+    assert!(gui_command(&desktop).arg("stop").status()?.success());
+    Ok(())
 }

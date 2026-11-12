@@ -7,7 +7,7 @@ use mimux_terminal_engine::{CellPixelSize, RenderFrame};
 use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, Preedit, TerminalCells},
     font::{ContentScale, FontGrid, FontGridConfig, FontSize},
-    opengl::{CellFrame, SurfaceGeometry},
+    opengl::{CellFrame, GLASS_PANES_MAX, GlassPane, GlassStrip, SurfaceGeometry},
     shape::{FontFeature, Shaper},
 };
 
@@ -15,6 +15,9 @@ use crate::terminal_config::{MeasureCellError, MeasuredCell};
 
 pub(crate) struct TerminalFont {
     grid: FontGrid,
+    /// What `grid` opened its faces for, at the size it opened them.
+    grid_config: FontGridConfig,
+    features: Vec<FontFeature>,
     builder: CellBuilder,
     /// `font-size` in points.
     points: f32,
@@ -34,23 +37,51 @@ impl TerminalFont {
         let grid_config = FontGridConfig::from_ghostty_config(config, scale)?;
         let mut grid = FontGrid::new(&grid_config)?;
         let measured = MeasuredCell::from_grid(&mut grid)?;
-        let features: Vec<_> = config
-            .font_features
-            .iter()
-            .copied()
-            .map(FontFeature::from)
-            .collect();
+        let features = font_features(config);
         Ok(Self {
             grid,
             builder: CellBuilder::new(
                 CellSettings::from_ghostty_config(config),
                 Shaper::new(&features),
             ),
+            features,
             points: config.font_size.points(),
             scale,
             font_size: grid_config.size,
+            grid_config,
             cell: measured.cell,
         })
+    }
+
+    /// Takes a reloaded `config` at the current scale, sized to `adjusted_points` when a binding
+    /// chose the size. Only a configuration that chooses other faces opens them anew, which
+    /// re-renders every glyph; otherwise the open faces take the configured size, features, and
+    /// cell settings. A failure leaves the font as it was.
+    pub(crate) fn reconfigure(
+        &mut self,
+        config: &GhosttyConfig,
+        adjusted_points: Option<f32>,
+    ) -> Result<(), MeasureCellError> {
+        let grid_config = FontGridConfig::from_ghostty_config(config, self.scale)?;
+        if !opens_same_faces(&self.grid_config, &grid_config) {
+            let mut font = Self::new(config, self.scale)?;
+            if let Some(points) = adjusted_points {
+                font.set_points(points);
+            }
+            *self = font;
+            return Ok(());
+        }
+        let features = font_features(config);
+        if features != self.features {
+            self.builder.set_shaper(Shaper::new(&features));
+            self.features = features;
+        }
+        let settings = CellSettings::from_ghostty_config(config);
+        if settings != *self.builder.settings() {
+            self.builder.set_settings(settings);
+        }
+        self.set_points(adjusted_points.unwrap_or_else(|| config.font_size.points()));
+        Ok(())
     }
 
     pub(crate) const fn cell(&self) -> CellPixelSize {
@@ -128,19 +159,43 @@ impl TerminalFont {
         rebuild_cells(cells, &mut self.builder, &mut self.grid, frame, view);
     }
 
-    /// What drawing `cells`, last rebuilt with this font, on `surface` reads.
+    /// What drawing `cells`, last rebuilt with this font, on `surface` with the glass strip `glass`
+    /// and the glass panes `glass_panes` reads.
     pub(crate) fn cell_frame<'a>(
         &'a self,
         cells: &'a TerminalCells,
         surface: SurfaceGeometry,
+        glass: Option<GlassStrip>,
+        glass_panes: [Option<GlassPane>; GLASS_PANES_MAX],
     ) -> CellFrame<'a> {
         CellFrame {
             cells,
             grid: &self.grid,
             settings: self.builder.settings(),
             surface,
+            glass,
+            glass_panes,
         }
     }
+}
+
+fn font_features(config: &GhosttyConfig) -> Vec<FontFeature> {
+    config
+        .font_features
+        .iter()
+        .copied()
+        .map(FontFeature::from)
+        .collect()
+}
+
+/// Whether a grid that opened faces for `opened` serves `wanted` once resized: the two differ at
+/// most in size.
+fn opens_same_faces(opened: &FontGridConfig, wanted: &FontGridConfig) -> bool {
+    *opened
+        == FontGridConfig {
+            size: opened.size,
+            ..wanted.clone()
+        }
 }
 
 #[cfg(test)]
@@ -175,5 +230,51 @@ mod tests {
         font.set_points(24.0);
         assert_eq!(font.grid.size(), FontSize::new(24.0, 96, 96).unwrap());
         assert!(font.cell().height() > unscaled.height());
+    }
+
+    fn config(text: &str) -> GhosttyConfig {
+        let file = std::path::PathBuf::from("/invented/config");
+        let sources = mimux_wire::ghostty::config::GhosttyConfigSources {
+            default_files: vec![file.clone()],
+            ..Default::default()
+        };
+        let load = mimux_wire::ghostty::config::load(&sources, |path| {
+            assert_eq!(path, file);
+            Ok(text.to_owned())
+        });
+        assert!(load.diagnostics.is_empty(), "{:?}", load.diagnostics);
+        load.config
+    }
+
+    #[test]
+    fn a_reloaded_configuration_opens_faces_anew_only_when_it_chooses_other_ones() {
+        let scale = ContentScale::new(2.0).unwrap();
+        let mut font = match TerminalFont::new(&config(""), scale) {
+            Ok(font) => font,
+            Err(error) => {
+                eprintln!("skipping: no font for the terminal: {error}");
+                return;
+            }
+        };
+        let opened = font.grid.id();
+
+        let restyled = config("font-size = 14\ncursor-color = #ff8800\n");
+        font.reconfigure(&restyled, None).unwrap();
+        assert_eq!(font.grid.id(), opened);
+        assert_eq!(font.grid.size(), FontSize::new(14.0, 192, 192).unwrap());
+        assert_eq!(
+            *font.builder.settings(),
+            CellSettings::from_ghostty_config(&restyled)
+        );
+
+        font.reconfigure(&restyled, Some(20.0)).unwrap();
+        assert_eq!(font.grid.id(), opened);
+        assert_eq!(font.grid.size(), FontSize::new(20.0, 192, 192).unwrap());
+
+        let other_faces = config("font-family = Invented Mono\nfont-size = 14\n");
+        font.reconfigure(&other_faces, Some(20.0)).unwrap();
+        assert_ne!(font.grid.id(), opened);
+        assert_eq!(font.scale().get(), 2.0);
+        assert_eq!(font.grid.size(), FontSize::new(20.0, 192, 192).unwrap());
     }
 }

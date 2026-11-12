@@ -351,6 +351,7 @@ fn search_finds_matches_in_scrollback_across_wraps_and_wide_cells() {
             },
         ]
     );
+    assert_eq!(engine.search(&query, 0).unwrap(), Vec::<SearchMatch>::new());
     assert_eq!(engine.search(&query, 1).unwrap().len(), 1);
     assert_eq!(SearchQuery::new(String::new()), None);
 

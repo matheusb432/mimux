@@ -19,7 +19,10 @@ use mimux_terminal_engine::{
 use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, TerminalCells},
     font::{ContentScale, FontGrid, FontGridConfig, FontGridError},
-    opengl::{CellFrame, CellRenderer, CellRendererError, SurfaceGeometry, SurfacePadding},
+    opengl::{
+        CellFrame, CellRenderer, CellRendererError, GLASS_PANES_MAX, SurfaceGeometry,
+        SurfacePadding,
+    },
     shadertoy::CustomShader,
     shape::{FontFeature, Shaper},
 };
@@ -120,6 +123,8 @@ pub fn render_offscreen(scene: &OffscreenScene<'_>) -> Result<RgbaImage, Offscre
             grid: &grid,
             settings: builder.settings(),
             surface,
+            glass: None,
+            glass_panes: [None; GLASS_PANES_MAX],
         },
     );
     let image = drawn
@@ -661,6 +666,8 @@ mod tests {
                         grid: &grid,
                         settings: builder.settings(),
                         surface,
+                        glass: None,
+                        glass_panes: [None; GLASS_PANES_MAX],
                     },
                 )
                 .unwrap();

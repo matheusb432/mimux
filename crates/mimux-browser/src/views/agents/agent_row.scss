@@ -41,7 +41,7 @@
     }
 
     // The whole row is one target, so its head neither divides it nor lights up alone.
-    & > .list-row[data-presentation="standard"] {
+    .agents-row-heading > .list-row[data-presentation="standard"] {
       border-bottom-width: 0px;
 
       @media (hover: hover) {
@@ -50,6 +50,70 @@
         }
       }
     }
+
+    &[data-closed="true"] {
+      --agents-state-color: var(--faint);
+      background: transparent;
+      box-shadow: none;
+
+      .list-row, .agents-task, .agents-row-project {
+        opacity: 0.58;
+      }
+    }
+  }
+
+  .agents-row-heading {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+
+    > .list-row {
+      flex: 1;
+      min-width: 0;
+
+      @media (width <= 360px) {
+        display: grid;
+        grid-template-columns: ui.space(2) minmax(0, 1fr);
+        row-gap: var(--spacing);
+
+        .agents-row-meta {
+          grid-column: 2;
+          flex-direction: row;
+          justify-content: space-between;
+          align-items: center;
+        }
+      }
+    }
+  }
+
+  .agents-thread-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    padding-inline-end: var(--spacing);
+
+    .ui-icon-button-surface {
+      background: transparent;
+      border-color: transparent;
+    }
+
+    [data-thread-action="resume"] .ui-icon-button-surface {
+      color: var(--accent);
+    }
+  }
+
+  .agents-row-project, .agents-row-freshness {
+    display: block;
+    margin: 0 ui.space(3) ui.space(1.5) ui.space(6);
+    @include ui.type(caption);
+    color: var(--faint);
+  }
+
+  .agents-thread-error {
+    margin: ui.space(2) ui.space(3);
+    color: var(--danger);
+    overflow-wrap: anywhere;
+    @include ui.type(caption);
   }
 
   .agents-row-dot {
@@ -162,43 +226,26 @@
     }
   }
 
-  .agents-task-link {
+  .agents-task {
     display: flex;
-    max-width: calc(100% - #{ui.space(6)});
     min-width: 0;
-    cursor: pointer;
     align-items: baseline;
     gap: ui.space(1.5);
-    margin-inline-start: ui.space(6);
-    border: 0;
-    background-color: transparent;
-    padding: 0 var(--spacing) ui.space(2) 0;
-    text-align: left;
+    margin: 0 var(--spacing) ui.space(2) ui.space(6);
     @include ui.type(caption);
     color: var(--dim);
-
-    &:focus {
-      outline-style: none;
-    }
-
-    &:focus-visible {
-      @include ui.focus-ring(var(--accent), 2px, true);
-    }
   }
 
-  .agents-task-link-id {
+  .agents-task-id {
     flex: none;
     font-family: var(--font-mono);
     color: var(--faint);
   }
 
-  .agents-task-link-title {
+  .agents-task-title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    text-decoration-line: underline;
-    text-underline-offset: 3px;
-    @include ui.alpha(text-decoration-color, var(--text), 25%);
   }
 
   .agents-answers {

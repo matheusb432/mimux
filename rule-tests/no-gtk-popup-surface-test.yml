@@ -1,0 +1,12 @@
+id: no-gtk-popup-surface
+valid:
+  - "let button = gtk4::Button::builder().build();"
+  - "let panel = OverlayPanel::new(&layer, &[]);"
+  - "let list: gtk4::ListBox = gtk4::ListBox::new();"
+invalid:
+  - "let popover = gtk4::Popover::builder().build();"
+  - "fn menu() -> gtk4::MenuButton { todo!() }"
+  - "let choice = gtk4::DropDown::from_strings(&labels);"
+  - "let combo = gtk4::ComboBoxText::new();"
+  - "let completion = gtk4::EntryCompletion::new();"
+  - "struct Row { choice: libadwaita::ComboRow }"

@@ -15,7 +15,7 @@ use mimux_infra::connections::{
 };
 use mimux_models::connections::{
     ConnectionLabel, ConnectionOrigin, PairedDeviceId, PairingCredential, PairingGrant,
-    TailscaleUnavailableReason,
+    TailscaleUnavailableReason, client_start::ClientStart,
 };
 use mimux_wire::pb::{
     self, ErrorDetail, ErrorReason, connection_service_server::ConnectionService,
@@ -323,6 +323,26 @@ impl ConnectionService for ConnectionApi {
         })?;
         self.security.revoke(device_id).await?;
         Ok(Response::new(pb::RevokePairedDeviceResponse {}))
+    }
+
+    async fn report_client_start(
+        &self,
+        request: Request<pb::ReportClientStartRequest>,
+    ) -> Result<Response<pb::ReportClientStartResponse>, Status> {
+        let device = request
+            .extensions()
+            .get::<ConnectionAccess>()
+            .and_then(|access| access.device.clone());
+        let start = ClientStart::try_from(request.into_inner())
+            .map_err(|error| super::invalid_argument(error.field()))?;
+        tracing::info!(
+            device = device.as_ref().map(PairedDeviceId::as_str),
+            navigation = ?start.navigation,
+            previous_page_end = ?start.previous_page_end,
+            restart_reason = ?start.restart_reason,
+            "client page started"
+        );
+        Ok(Response::new(pb::ReportClientStartResponse {}))
     }
 }
 

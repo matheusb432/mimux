@@ -10,13 +10,15 @@
 //! for development windows that run without a server and for the Settings tab's picker.
 //!
 //! A transport loss keeps the tab terminal and reattaches after a bounded backoff, and a tab on
-//! another host that stays hidden detaches until shown; a session end,
+//! another host that stays hidden detaches until shown unless its connector's
+//! [`HiddenRemoteStream`] keeps it attached; a session end,
 //! a rejection, or [`TabTerminal::close`] ends it with a [`TabTerminalEnd`]. The engine is dropped
 //! only after the stream task stops, and [`AttachmentState::Ended`] is published only after both
 //! workers stopped.
 //!
 //! [`TerminalEngine`]: mimux_terminal_engine::TerminalEngine
 
+mod attachment_timing;
 mod program;
 mod reattachment;
 mod stream;
@@ -25,7 +27,7 @@ mod user_input;
 
 use std::{
     process::ExitStatus,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
 
@@ -39,6 +41,7 @@ use mimux_wire::terminal::{
     TerminalVisibility,
 };
 pub use program::ProgramCommand;
+pub use reattachment::HiddenRemoteStream;
 pub use stream::{AttachError, TerminalStreamConnector};
 pub use terminal_thread::TerminalThreadError;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -159,9 +162,18 @@ pub enum ClipboardRequest {
     Write(ClipboardWrite),
     /// Reads a clipboard's text and answers with [`UserInput::Paste`].
     Paste(ClipboardDestination),
-    /// The text could run commands; answer with a confirmed [`UserInput::Paste`] once the user
-    /// agrees.
-    ConfirmPaste(String),
+    /// The text holds `risk`; answer with a confirmed [`UserInput::Paste`] once the user agrees.
+    ConfirmPaste { text: String, risk: PasteRisk },
+}
+
+/// Why a paste waits for the user to confirm it, as Ghostty's `clipboard-paste-protection` does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PasteRisk {
+    /// A line break, which a program without bracketed paste reads as Enter.
+    LineBreak,
+    /// The sequence that ends a bracketed paste. The paste encoding replaces its escape with a
+    /// space, so it does not reach the program; Ghostty confirms it all the same.
+    BracketedPasteEnd,
 }
 
 /// Sends [`UserInput`] to a tab terminal without waiting; clones reach the same terminal.
@@ -193,21 +205,60 @@ impl TabTerminalEvents {
     }
 }
 
-/// The engine's latest render frame, shared with the renderer.
+/// The engine's latest render frame, shared with the renderer, which alone draws it.
 ///
 /// The terminal thread updates it only when the lock is free and retries shortly after, so a
 /// renderer holding the frame delays updates without stalling the terminal.
 #[derive(Clone)]
-pub struct FrameSlot(Arc<Mutex<RenderFrame>>);
+pub struct FrameSlot {
+    frame: Arc<Mutex<PublishedFrame>>,
+    /// When the terminal thread first published a frame showing the program's output; set while
+    /// it holds the frame.
+    output_published: Arc<OnceLock<Instant>>,
+}
+
+#[derive(Default)]
+struct PublishedFrame {
+    frame: RenderFrame,
+    /// Whether the terminal thread changed the frame since it was last drawn.
+    undrawn: bool,
+}
 
 impl FrameSlot {
-    /// Runs `read` on the frame, such as drawing its damaged rows and clearing their damage.
-    pub fn with_frame<R>(&self, read: impl FnOnce(&mut RenderFrame) -> R) -> R {
-        let mut frame = self
-            .0
+    /// Runs `read` on the frame.
+    pub fn with_frame<R>(&self, read: impl FnOnce(&RenderFrame) -> R) -> R {
+        read(&self.lock().frame)
+    }
+
+    /// Runs `draw` on the frame, then clears its damage and counts every change published so far
+    /// as drawn.
+    pub fn draw<R>(&self, draw: impl FnOnce(&RenderFrame) -> R) -> R {
+        let mut published = self.lock();
+        let drawn = draw(&published.frame);
+        published.frame.clear_damage();
+        published.undrawn = false;
+        drawn
+    }
+
+    /// Whether the terminal thread changed the frame since [`Self::draw`] last ran, so a renderer
+    /// woken by a [frame update](TabTerminal::frame_updates) that an earlier draw already showed
+    /// has nothing new to draw.
+    #[must_use]
+    pub fn undrawn(&self) -> bool {
+        self.lock().undrawn
+    }
+
+    /// When the frame first showed the program's output; read within [`Self::draw`], it tells
+    /// whether the frame drawn there shows any.
+    #[must_use]
+    pub fn output_published(&self) -> Option<Instant> {
+        self.output_published.get().copied()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PublishedFrame> {
+        self.frame
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        read(&mut frame)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -238,6 +289,8 @@ pub struct TabTerminal {
     retry: watch::Sender<()>,
     close: CancellationToken,
     attachment: watch::Receiver<AttachmentState>,
+    /// When the stream first attached, which is when the terminal first took input.
+    first_attached: Arc<OnceLock<Instant>>,
     program: watch::Receiver<ProgramState>,
     frame: FrameSlot,
     frame_updates: watch::Receiver<()>,
@@ -324,7 +377,11 @@ impl TabTerminal {
         let (attachment, attachment_receiver) = watch::channel(AttachmentState::Connecting);
         let (program, program_receiver) = watch::channel(ProgramState::default());
         let (frame_updates, frame_updates_receiver) = watch::channel(());
-        let frame = Arc::new(Mutex::new(RenderFrame::default()));
+        let frame = FrameSlot {
+            frame: Arc::default(),
+            output_published: Arc::default(),
+        };
+        let first_attached: Arc<OnceLock<Instant>> = Arc::default();
         let (thread_exit, thread_exit_receiver) = oneshot::channel();
         TerminalThread {
             engine_options,
@@ -337,7 +394,7 @@ impl TabTerminal {
             replies,
             events,
             program,
-            frame: Arc::clone(&frame),
+            frame: frame.clone(),
             frame_updates,
         }
         .spawn(thread_name, thread_exit)?;
@@ -351,6 +408,7 @@ impl TabTerminal {
             retry: retry_receiver,
             close: close.clone(),
             attachment,
+            first_attached: Arc::clone(&first_attached),
         };
         runtime.spawn(supervise(source, channels, thread_exit_receiver));
         Ok((
@@ -362,8 +420,9 @@ impl TabTerminal {
                 retry,
                 close,
                 attachment: attachment_receiver,
+                first_attached,
                 program: program_receiver,
-                frame: FrameSlot(frame),
+                frame,
                 frame_updates: frame_updates_receiver,
             },
             TabTerminalEvents(events_receiver),
@@ -414,6 +473,12 @@ impl TabTerminal {
     #[must_use]
     pub fn attachment(&self) -> watch::Receiver<AttachmentState> {
         self.attachment.clone()
+    }
+
+    /// When the terminal first attached and took input, if it has.
+    #[must_use]
+    pub fn first_attached(&self) -> Option<Instant> {
+        self.first_attached.get().copied()
     }
 
     #[must_use]
@@ -492,9 +557,14 @@ async fn supervise(
         Source::Program(program) => program::run(program, &mut channels).await,
     };
     let StreamChannels {
-        output, attachment, ..
+        output,
+        input,
+        attachment,
+        ..
     } = channels;
-    drop(output);
+    // The terminal thread may be waiting for room in the input queue, which only dropping the
+    // queue ends, before it can see its output close.
+    drop((output, input));
     let end = match thread_exit.await {
         Err(_) => TabTerminalEnd::TerminalFailed(Arc::new(TerminalThreadError::Panicked)),
         Ok(Err(error)) => TabTerminalEnd::TerminalFailed(Arc::new(error)),

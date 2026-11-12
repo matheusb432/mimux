@@ -5,7 +5,7 @@ set positional-arguments
 scope_memory_max := '4G'
 scope_tasks_max := '1024'
 scope_runtime_max_sec := '900'
-# Each test runs its own Xvfb, pet, and panels, so a shared host runs only this many at once.
+# Each test runs its own Xvfb and pet; this limits concurrent fixtures on a shared host.
 test_threads := '4'
 
 _default:
@@ -27,7 +27,7 @@ _install-and-restart *args:
     just pet install "$@"
     "$HOME/.local/bin/mimux-pet" restart
 
-# Run the desktop tests on private Xvfb displays and session buses in a bounded user scope, then check that stopping the scope left no process behind; arguments such as a test name reach the test binary.
+# Run the desktop tests on private Xvfb displays in a bounded user scope, then check that stopping the scope left no process behind; arguments such as a test name reach the test binary.
 [linux]
 [script('bash')]
 desktop *args:
@@ -36,15 +36,18 @@ desktop *args:
       grep '"kind":\["test"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
     [[ -x $tests ]] || { echo "could not find the built desktop tests" >&2; exit 1; }
     # Each test runs its own Mimux server, whose agents and usage the pet follows.
-    server=$(cargo build --quiet --locked -p mimux-server --bin mimux-server --message-format=json |
+    server=$(cargo build --quiet --locked -p mimux-server --bin mimux-dev --message-format=json |
       grep '"kind":\["bin"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
     [[ -x $server ]] || { echo "could not find the built mimux-server" >&2; exit 1; }
+    gui=$(cargo build --quiet --locked -p mimux-gui --bin mimux-gui --message-format=json |
+      grep '"kind":\["bin"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p')
+    [[ -x $gui ]] || { echo "could not find the built mimux-gui" >&2; exit 1; }
     unit="mimux-pet-desktop-$$-$RANDOM"
     scope_processes() {
       local group
       group=$(systemctl --user show -P ControlGroup "$unit.scope" 2>/dev/null) || return 0
       [[ -n $group && -r /sys/fs/cgroup$group/cgroup.procs ]] || return 0
-      cat "/sys/fs/cgroup$group/cgroup.procs"
+      cat "/sys/fs/cgroup$group/cgroup.procs" 2>/dev/null || true
     }
     finish() {
       local status=$? leftover= _
@@ -68,9 +71,9 @@ desktop *args:
     }
     trap finish EXIT
     # The scope starts from an empty environment, so no live display, bus, or user configuration reaches it.
-    systemd-run --user --scope --quiet --unit="$unit" \
+    systemd-run --user --scope --slice-inherit --quiet --unit="$unit" \
       -p MemoryMax={{ scope_memory_max }} -p TasksMax={{ scope_tasks_max }} -p RuntimeMaxSec={{ scope_runtime_max_sec }} \
-      -- env -i PATH="$PATH" LANG=C.UTF-8 MIMUX_TEST_SERVER="$server" \
+      -- env -i PATH="$PATH" LANG=C.UTF-8 MIMUX_TEST_SERVER="$server" MIMUX_TEST_REAL_GUI="$gui" \
       just pet _desktop-session "$unit.scope" "$tests" "$@"
 
 [script('bash')]

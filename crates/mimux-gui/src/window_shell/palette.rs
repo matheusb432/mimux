@@ -25,7 +25,13 @@ use self::{
     profile_pages::{ProjectsEditor, ProjectsPage, profile_name, profile_rows},
     session_rows::{appearance_row, kill_confirmation, session_rows, settings_row, upload_row},
 };
-use super::tabs::NativeTabId;
+use super::{
+    RequestedProfile, ShellEvent, WindowSessions, WindowShell,
+    row::TabLabel,
+    side_panel::SidePanel,
+    tabs::{NativeTabId, SessionTab},
+    uploads,
+};
 
 /// Bounds what the search field holds.
 pub const QUERY_CHARS_MAX: usize = 64;
@@ -132,6 +138,33 @@ pub enum PalettePage {
     Projects(ProfileId),
 }
 
+/// Which sessions the Sessions page lists.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum SessionsScope {
+    /// Open tabs, running sessions, and sessions Enter would start.
+    #[default]
+    Every,
+    /// Only sessions without a tab in the window, as the `new_tab` keybinding and the new-tab
+    /// buttons show them: an empty search selects the shown tab's project's first such session.
+    WithoutTab,
+}
+
+/// The page a requested palette opens on, and the sessions its Sessions page lists.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PaletteOpening {
+    pub page: PalettePage,
+    pub scope: SessionsScope,
+}
+
+impl Default for PaletteOpening {
+    fn default() -> Self {
+        Self {
+            page: PalettePage::Sessions,
+            scope: SessionsScope::Every,
+        }
+    }
+}
+
 /// What the shell does for a palette command.
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum PaletteEffect {
@@ -186,6 +219,8 @@ pub(super) struct PaletteContext<'a> {
     /// it first; otherwise every project's sessions open alike.
     pub profile_bound: bool,
     pub tabs: Vec<TabContext<'a>>,
+    /// The session of the tab the palette shows over.
+    pub shown: Option<&'a HostSession>,
     /// Whether hiding the palette leaves a session or Settings tab to show.
     pub hideable: bool,
     pub settings: SettingsOffer,
@@ -409,6 +444,7 @@ struct Pending {
 
 pub struct Palette {
     page: Page,
+    sessions_scope: SessionsScope,
     query: String,
     filter: String,
     selected: Option<RowKey>,
@@ -425,6 +461,7 @@ impl Default for Palette {
     fn default() -> Self {
         Self {
             page: Page::Sessions,
+            sessions_scope: SessionsScope::Every,
             query: String::new(),
             filter: String::new(),
             selected: None,
@@ -439,10 +476,38 @@ impl Default for Palette {
 }
 
 impl Palette {
-    /// Starts showing on `page`, loading a project editor's profile.
-    pub(super) fn open(&mut self, page: PalettePage) -> Option<PaletteEffect> {
+    /// Starts showing on the opening's page, loading a project editor's profile.
+    pub(super) fn open(
+        &mut self,
+        opening: PaletteOpening,
+        context: &PaletteContext<'_>,
+    ) -> Option<PaletteEffect> {
         self.reset();
-        self.show_page(page)
+        self.sessions_scope = opening.scope;
+        let effect = self.show_page(opening.page);
+        self.select_next_session(context);
+        effect
+    }
+
+    /// Shows the Sessions page listing `scope` while the palette shows.
+    pub(super) fn show_sessions(&mut self, scope: SessionsScope, context: &PaletteContext<'_>) {
+        self.sessions_scope = scope;
+        self.show_page(PalettePage::Sessions);
+        self.select_next_session(context);
+    }
+
+    /// Selects what the search selects on the Sessions page when it lists sessions without a
+    /// tab, which an empty search makes the shown tab's project's next session.
+    fn select_next_session(&mut self, context: &PaletteContext<'_>) {
+        if !matches!(self.page, Page::Sessions) || self.sessions_scope != SessionsScope::WithoutTab
+        {
+            return;
+        }
+        let rows = self.rows(context);
+        self.selected = rows
+            .closest
+            .and_then(|index| rows.rows.get(index))
+            .map(|row| row.key.clone());
     }
 
     /// Forgets what the user typed, selected, and awaited, keeping chosen offer hosts.
@@ -572,7 +637,7 @@ impl Palette {
         let kill = self.kill_pending.as_ref().and_then(|session| {
             let row = rows
                 .iter()
-                .position(|row| row.key == RowKey::Session(session.clone()))?;
+                .position(|row| matches!(&row.key, RowKey::Session(held) if held == session))?;
             Some(kill_confirmation(
                 row,
                 session,
@@ -665,8 +730,13 @@ impl Palette {
                     closest: None,
                 },
                 |catalog| {
-                    let mut rows =
-                        session_rows(catalog, context, &self.query, &self.chosen_offer_hosts);
+                    let mut rows = session_rows(
+                        catalog,
+                        context,
+                        &self.query,
+                        &self.chosen_offer_hosts,
+                        self.sessions_scope,
+                    );
                     for row in host_rows(
                         catalog,
                         context.remote_agents,
@@ -1060,7 +1130,11 @@ impl Palette {
 
     fn scope(&self, context: &PaletteContext<'_>) -> String {
         match &self.page {
-            Page::Sessions => "Sessions, projects and hosts".to_owned(),
+            Page::Sessions => match self.sessions_scope {
+                SessionsScope::Every => "Sessions, projects and hosts",
+                SessionsScope::WithoutTab => "Sessions to open in a new tab",
+            }
+            .to_owned(),
             Page::Profiles => "Profiles".to_owned(),
             Page::Hosts => "Configured hosts".to_owned(),
             Page::Projects(page) => {
@@ -1163,6 +1237,159 @@ fn session_row_hints(row: &PaletteRow) -> Vec<FooterHint> {
     .flatten()
     .map(|(keys, label)| FooterHint { keys, label })
     .collect()
+}
+
+impl WindowShell {
+    /// Asks the desktop for the picker, which shows the palette on its Sessions page.
+    pub fn request_picker(&mut self) {
+        self.request_sessions(SessionsScope::Every);
+    }
+
+    /// Shows the palette with every session, or hides it when a tab can take its place; returns
+    /// whether either happened.
+    pub fn toggle_picker(&mut self) -> bool {
+        if self.palette_shown() {
+            self.dismiss_picker();
+            return !self.palette_shown();
+        }
+        self.request_picker();
+        !self.closing
+    }
+
+    /// Asks the desktop for the picker, which shows the palette's Sessions page listing only
+    /// sessions without a tab, with the shown tab's project's next one selected.
+    pub fn request_new_tab_picker(&mut self) {
+        self.request_sessions(SessionsScope::WithoutTab);
+    }
+
+    fn request_sessions(&mut self, scope: SessionsScope) {
+        if self.closing {
+            return;
+        }
+        if self.palette_shown {
+            self.with_lifted(
+                |shell| &mut shell.palette,
+                |palette, shell| palette.show_sessions(scope, &shell.palette_context()),
+            );
+        } else {
+            self.request_opening(PaletteOpening {
+                page: PalettePage::Sessions,
+                scope,
+            });
+        }
+    }
+
+    /// Shows the palette on `page`, asking the desktop for the picker when it is not shown.
+    pub fn request_palette(&mut self, page: PalettePage) {
+        if self.closing {
+            return;
+        }
+        if self.palette_shown {
+            let effect = self.palette.show_page(page);
+            self.apply_palette_effect(effect);
+        } else {
+            self.request_opening(PaletteOpening {
+                page,
+                scope: SessionsScope::Every,
+            });
+        }
+    }
+
+    fn request_opening(&mut self, opening: PaletteOpening) {
+        self.palette_requested = Some(opening);
+        self.send(ShellEvent::NewTab);
+    }
+
+    #[must_use]
+    pub const fn palette_shown(&self) -> bool {
+        self.palette_shown && !self.closing
+    }
+
+    /// What the palette shows; `None` while it is hidden.
+    #[must_use]
+    pub fn palette_view(&self) -> Option<PaletteView> {
+        self.palette_shown()
+            .then(|| self.palette.view(&self.palette_context()))
+    }
+
+    pub fn palette_command(&mut self, command: PaletteCommand) {
+        if !self.palette_shown() {
+            return;
+        }
+        let effect = self.with_lifted(
+            |shell| &mut shell.palette,
+            |palette, shell| palette.command(command, &shell.palette_context()),
+        );
+        self.apply_palette_effect(effect);
+    }
+
+    pub(super) fn palette_context(&self) -> PaletteContext<'_> {
+        let settings = match (&self.launcher.settings, self.tabs.settings()) {
+            (None, _) => SettingsOffer::Unavailable,
+            (Some(_), None) => SettingsOffer::Closed,
+            (Some(_), Some(_)) => SettingsOffer::Open,
+        };
+        let appearance = if self.side_panel.is_shown(SidePanel::Appearance) {
+            AppearanceOffer::Open
+        } else {
+            AppearanceOffer::Closed
+        };
+        PaletteContext {
+            remote_agents: self.agents.remote_agents(),
+            catalog: self.catalog.as_ref(),
+            profile_id: self.status.profile_id,
+            profile_bound: self.sessions == WindowSessions::ProfileTabs,
+            tabs: self
+                .tabs
+                .sessions()
+                .iter()
+                .map(|tab| TabContext {
+                    id: tab.id(),
+                    session: tab.session(),
+                    stopped: self.stop(tab.id()).is_some(),
+                    program: TabLabel::new(tab.session(), tab.title()).program,
+                })
+                .collect(),
+            shown: self
+                .tabs
+                .shown_in_row()
+                .and_then(|id| self.tabs.session(id))
+                .map(SessionTab::session),
+            hideable: self.picker_closable() || self.tabs.settings().is_some(),
+            settings,
+            appearance,
+            upload: uploads::upload_offer(
+                &self.drop_plan(self.tabs.shown_in_row(), None),
+                self.catalog.as_ref(),
+            ),
+        }
+    }
+
+    pub(super) fn apply_palette_effect(&mut self, effect: Option<PaletteEffect>) {
+        match effect {
+            None => {}
+            Some(PaletteEffect::SelectTab(id)) => self.select(id),
+            Some(PaletteEffect::CloseTab(id)) => self.close_by_user(id),
+            Some(PaletteEffect::SelectProfile(profile)) => {
+                self.select_profile(RequestedProfile::Id(profile));
+            }
+            Some(PaletteEffect::Request(request)) => {
+                self.send(ShellEvent::Palette(request));
+            }
+            Some(PaletteEffect::Refresh) => {
+                self.send(ShellEvent::NewTab);
+            }
+            Some(PaletteEffect::Hide) => self.dismiss_picker(),
+            Some(PaletteEffect::OpenSettings) => {
+                self.open_settings();
+            }
+            Some(PaletteEffect::ToggleAppearance) => {
+                self.toggle_side_panel(SidePanel::Appearance);
+                self.dismiss_picker();
+            }
+            Some(PaletteEffect::PickUploads) => self.pick_uploads(),
+        }
+    }
 }
 
 #[cfg(test)]

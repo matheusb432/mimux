@@ -47,12 +47,25 @@ Cursors bind the canonical directory and project settings without requiring the 
 Search does not descend into symlink directories and reports incomplete results when bounds or unavailable locations interrupt traversal.
 Search responses send each root once and entries only their root index, relative path, and kind; [the browser](../../crates/mimux-browser/src/views/files/api/search_files.rs) derives paths and names, and a changed query cancels the search in flight, aborting its request.
 
+All mounted views share the listing generation.
+Changes to roots, filtering, upload destinations, or project availability discard retained pages and search results, including hidden contexts.
+[File-read queries](../../crates/mimux-browser/src/views/files/read_file.rs) are shared with terminal quick-read and keyed by host, path, and extent; paths opened from a terminal read on the session's machine, along with their Markdown images and links.
+Previews read with the [shared bounds](../../crates/mimux-models/src/file_preview.rs) and offer the whole file, or full resolution, only on request; Markdown images read the same previews.
+Refetches send the version of a bounded set of recent reads, so an unchanged file costs no bytes.
+Rendered HTML runs from this machine's preview server, so another host's HTML previews as source.
+Keep query identity, retained pages, and invalidation aligned.
+
+## Reads and versions
+
 Reads bound metadata size and bytes read.
 A read with [preview bounds](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) sends only what a preview shows: the start of longer text, raster images scaled down to the bound's edge, and no bytes of audio, archives, or other content no preview shows, so their size need not fit the whole-read cap.
 Names choose images and audio; [any other file](../../crates/mimux-application/src/files/read_file.rs) is text unless its name guesses otherwise and its first bytes hold a NUL, because guesses call text such as `.sql` or `.ts` binary.
 Every read reports the file's size and a version from its modification time and size; a request naming the version it holds is answered unchanged without data.
 A host whose Mimux predates preview bounds reads the whole file, and clients treat a response without a data kind as whole.
 [Absolute paths](../../crates/mimux-models/src/files.rs) enter read requests and working-directory ports as checked values; directory requests retain their owned UTF-8 path buffer.
+
+## Project uploads
+
 Uploads use validated paths, names, and bytes and require atomic creation without overwriting a file.
 Project uploads carry the project ID and, when the client showed the destination for confirmation, that destination; the application resolves the current setting and rejects a changed one.
 Callers that show no destination, such as native clients, omit it and upload into the current destination.
@@ -67,6 +80,9 @@ A session's listing keeps subfolders and only the files its project's [quick-rea
 Files dropped on mimux-gui's terminals upload into the session's own machine, as [its guide](../gui.md#uploading-files) describes.
 Uploads under `.mimux` preserve existing `.gitignore` text and ensure its final rule is `*`.
 The project uploads route bypasses Git filtering within that destination.
+
+## Resumable browser uploads
+
 The browser sends the selected file as [resumable upload session](../../crates/mimux-wire/proto/mimux/v1/file_service.proto) chunks, each a `Blob` slice behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the confirmation dialog shows progress across chunks.
 A session checks its destination when created and again on commit, which keeps the ordinary upload's naming, overwrite, confirmation, and numbering rules.
 A chunk is written only where the staged bytes end and every append returns the staged length, so a chunk retried after a lost response is never written twice.
@@ -78,14 +94,6 @@ Commit moves the durably written staged file into place by hard link, or by copy
 Sessions only target this machine; uploads into another host's project keep forwarding whole files.
 Upload constraint retries and failure completions must leave a disposed view untouched.
 The terminal's quick upload confirms with either Upload, which shows the uploaded path to copy, or Upload and paste path, which pastes it shell-escaped into the active terminal and focuses it.
-
-All mounted views share the listing generation.
-Changes to roots, filtering, upload destinations, or project availability discard retained pages and search results, including hidden contexts.
-[File-read queries](../../crates/mimux-browser/src/views/files/read_file.rs) are shared with terminal quick-read and keyed by host, path, and extent; paths opened from a terminal read on the session's machine, along with their Markdown images and links.
-Previews read with the [shared bounds](../../crates/mimux-models/src/file_preview.rs) and offer the whole file, or full resolution, only on request; Markdown images read the same previews.
-Refetches send the version of a bounded set of recent reads, so an unchanged file costs no bytes.
-Rendered HTML runs from this machine's preview server, so another host's HTML previews as source.
-Keep query identity, retained pages, and invalidation aligned.
 
 ## Preview zoom
 
@@ -149,11 +157,14 @@ Unsupported, oversized, or malformed highlighting falls back to plain text.
 ## Native previews
 
 [mimux-gui's session files](../../crates/mimux-gui/src/session_files.rs) read a file with `ReadFile` on the session's machine and the window's runtime, bounded to the text it shows and with images whole, and [its previews](../../crates/mimux-gui/src/file_preview.rs) apply the shared [preview rules](../../crates/mimux-models/src/file_preview.rs): HTML shows as highlighted source, audio and other content without a text type has no preview, and text past its shown bound shows its beginning.
+The response's data kind says whether the file continues, since the server ends a file's start on a whole character, short of the bound.
+A line longer than the preview's row bound continues on rows of its own, as the browser's source rows do, because a text view lays out each line as one paragraph; U+0000, which a text view refuses, shows as U+2400.
 [Markdown runs](../../crates/mimux-gui/src/file_preview/markdown.rs) convert documents within the shared rendering bound into styled text with link targets and anchors, following the browser's raw-HTML and link rules.
 [The preview view](../../crates/mimux-gui/src/file_preview_view.rs) draws them without chrome; it scrolls to anchors itself and reports web and file links to its owner.
+Open in app on another host's file reads it whole through the same relay with [session files](../../crates/mimux-gui/src/session_files.rs) and opens a local copy, as [the GUI guide](../gui.md#paths-in-the-terminal) describes; a reply holding less than the whole file is refused.
 
 ## Verification
 
-Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test directory_listing` for directory behavior.
-[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs), [upload session tests](../../crates/mimux-server/tests/upload_sessions.rs), and preview tests verify process contracts; `just bench-upload-resume` sends 100 MiB through the browser's dialog over a throttled uplink that drops twice and reports the bytes sent; [remote host tests](../../crates/mimux-server/tests/remote_hosts.rs) verify forwarded uploads against a stubbed `ssh`, and [GUI file preview tests](../../crates/mimux-gui-tests/tests/file_preview.rs) read invented files through a real server into native previews.
+Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test integration directory_listing::` for directory behavior.
+[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs), [upload session tests](../../crates/mimux-server/tests/upload_sessions.rs), and preview tests verify process contracts; `just bench-upload-resume` sends 100 MiB through the browser's dialog over a throttled uplink that drops twice and reports the bytes sent; [remote host tests](../../crates/mimux-server/tests/remote_hosts.rs) verify forwarded uploads against a stubbed `ssh`, and [GUI file preview tests](../../crates/mimux-gui-tests/tests/file_preview.rs) read invented files through a real server into native previews and copy another host's files through a stubbed `ssh`.
 Use [Verification](verification.md) for browser checks and [Terminal](terminal.md#activity-and-quick-read) for terminal-detected files.

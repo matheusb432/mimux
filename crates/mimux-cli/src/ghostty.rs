@@ -4,7 +4,6 @@
 use clap::{Args, Subcommand, ValueEnum};
 use mimux_models::connections::ConfiguredServerPort;
 
-mod desktop;
 mod gui;
 mod ui;
 
@@ -27,6 +26,7 @@ pub(crate) enum PickerSection {
     Profiles,
     Appearance,
     Usage,
+    Pet,
 }
 
 #[derive(Debug, Subcommand)]

@@ -4,85 +4,30 @@ use mimux_models::connections::ConfiguredServerPort;
 use crate::error::Error;
 
 pub(crate) fn error(status: &tonic::Status) -> Error {
-    use mimux_client::RpcError;
+    use mimux_client::{RpcError, RpcErrorKind};
     use mimux_wire::pb::ErrorReason;
-    use tonic::Code;
 
     let error = RpcError::from_status(status);
     let message = error.message().to_owned();
-    match error.reason() {
-        Some(
-            ErrorReason::ProjectNotFound
-            | ErrorReason::ProfileNotFound
-            | ErrorReason::ProfileProjectNotFound
-            | ErrorReason::TerminalActionNotFound
-            | ErrorReason::NotFound,
-        ) => Error::NotFound(message),
-        Some(
-            ErrorReason::InvalidArgument
-            | ErrorReason::PathMustBeAbsolute
-            | ErrorReason::NotDirectory
-            | ErrorReason::NotFile
-            | ErrorReason::InvalidFileName
-            | ErrorReason::FileTooLarge
-            | ErrorReason::TerminalActionInvalidDefinition
-            | ErrorReason::CommandPaletteInvalidConfiguration
-            | ErrorReason::InvalidSessionSelection
-            | ErrorReason::PairingInvalid
-            | ErrorReason::PairingOriginRequired,
-        ) => Error::InvalidInvocation(message),
-        Some(
-            ErrorReason::AlreadyExists
-            | ErrorReason::ProfileAlreadyExists
-            | ErrorReason::ProjectMetadataConflict
-            | ErrorReason::ProjectAlreadyActive
-            | ErrorReason::ProjectAlreadyPaused
-            | ErrorReason::ProfileProjectLimitReached
-            | ErrorReason::ProjectOrderConflict
-            | ErrorReason::ProfileAppearanceInUse
-            | ErrorReason::ProfileAppearanceConflict
-            | ErrorReason::ProfileAppearancesExhausted
-            | ErrorReason::ProfileLayoutConflict
-            | ErrorReason::ProfileTerminalSessionNotManaged
-            | ErrorReason::ProfileTerminalCapacityReached
-            | ErrorReason::TerminalActionAlreadyExists
-            | ErrorReason::TerminalActionLimitReached
-            | ErrorReason::TerminalActionInUse
-            | ErrorReason::TerminalActionConflict
-            | ErrorReason::TerminalSetupInUse
-            | ErrorReason::TerminalSetupLimitReached
-            | ErrorReason::TerminalControlsConflict
-            | ErrorReason::PushSubscriptionsExhausted
-            | ErrorReason::PairingCapacityReached
-            | ErrorReason::UploadDestinationChanged
-            | ErrorReason::Busy
-            | ErrorReason::LanEnabledOnAnotherPort
-            | ErrorReason::TailscaleConflict,
-        ) => Error::Conflict(message),
-        Some(ErrorReason::ProjectUpdateWarningsUnacknowledged) => Error::Conflict(format!(
-            "{message}; acknowledge with --acknowledge: {}",
-            project_update_warnings(&error)
-        )),
-        Some(
-            ErrorReason::AutostartUnavailable
-            | ErrorReason::TailscaleUnavailable
-            | ErrorReason::ConnectionAddressUnavailable
-            | ErrorReason::LanPortUnavailable
-            | ErrorReason::PairingAttemptsExhausted,
-        ) => Error::Unavailable(message),
-        Some(_) => Error::Unexpected(message),
-        None => match error.code() {
-            Code::NotFound => Error::NotFound(message),
-            Code::InvalidArgument => Error::InvalidInvocation(message),
-            Code::AlreadyExists | Code::Aborted | Code::FailedPrecondition => {
-                Error::Conflict(message)
-            }
-            Code::Unavailable
-            | Code::DeadlineExceeded
-            | Code::ResourceExhausted
-            | Code::Unauthenticated => Error::Unavailable(status.to_string()),
-            _ => Error::Unexpected(status.to_string()),
-        },
+    // Without the server's reason, the status code is the only description of the failure.
+    let described = || match error.reason() {
+        Some(_) => message.clone(),
+        None => status.to_string(),
+    };
+    match error.kind() {
+        RpcErrorKind::NotFound => Error::NotFound(message),
+        RpcErrorKind::InvalidArgument => Error::InvalidInvocation(message),
+        RpcErrorKind::Conflict
+            if error.reason() == Some(ErrorReason::ProjectUpdateWarningsUnacknowledged) =>
+        {
+            Error::Conflict(format!(
+                "{message}; acknowledge with --acknowledge: {}",
+                project_update_warnings(&error)
+            ))
+        }
+        RpcErrorKind::Conflict => Error::Conflict(message),
+        RpcErrorKind::Unavailable => Error::Unavailable(described()),
+        RpcErrorKind::Unexpected => Error::Unexpected(described()),
     }
 }
 
@@ -175,7 +120,11 @@ mod tests {
             ),
             (
                 failed(Code::Unavailable, Some(ErrorReason::TerminalUnavailable)),
-                ExitCode::Unexpected,
+                ExitCode::Unavailable,
+            ),
+            (
+                failed(Code::Aborted, Some(ErrorReason::TerminalCommandNotTyped)),
+                ExitCode::Conflict,
             ),
             (failed(Code::Unavailable, None), ExitCode::Unavailable),
             (failed(Code::Unauthenticated, None), ExitCode::Unavailable),

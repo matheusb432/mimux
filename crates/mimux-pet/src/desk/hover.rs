@@ -66,11 +66,6 @@ impl HoverCard {
         }
     }
 
-    /// Shows the card at once, as a click on Clawd with several sessions waiting does.
-    pub(super) fn show_now(&mut self) {
-        self.phase = Phase::Shown;
-    }
-
     /// Closes the card until the pointer leaves Clawd and the card.
     pub(super) fn dismiss(&mut self) {
         self.phase = Phase::Dismissed;
@@ -252,18 +247,5 @@ mod tests {
             !card.advance(start + 8 * DWELL, WAITING),
             "a drag or the menu leaves the card closed while the pointer stays on Clawd"
         );
-    }
-
-    #[test]
-    fn a_click_shows_the_card_at_once_and_the_pointer_keeps_it() {
-        let start = Instant::now();
-        let mut card = HoverCard::new();
-        card.cross(HoverTarget::Pet, true);
-        card.advance(start, WAITING);
-
-        card.show_now();
-
-        assert!(card.advance(start + MS, WAITING));
-        assert!(card.advance(start + 4 * DWELL, WAITING));
     }
 }

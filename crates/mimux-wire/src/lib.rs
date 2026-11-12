@@ -2,11 +2,13 @@
 
 pub mod agents;
 pub mod apps;
+pub mod ask;
 pub mod claude_usage;
 pub mod desktop_entry;
 pub mod file_preview;
 pub mod ghostty;
 pub mod quake;
+pub mod session_window;
 
 #[cfg(feature = "grpc")]
 mod grpc;
@@ -17,6 +19,7 @@ pub mod host_forward;
 mod stream_deflate;
 #[cfg(feature = "grpc")]
 pub mod streaming;
+pub mod task_picker;
 pub mod terminal;
 #[cfg(feature = "grpc")]
 pub mod terminal_activity;
@@ -48,3 +51,5 @@ pub use grpc::{
 };
 #[cfg(feature = "grpc")]
 pub use stream_deflate::DeflateStreamError;
+
+pub mod pet;

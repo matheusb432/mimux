@@ -1,47 +1,36 @@
-//! The quake's saved state: its picker's profile and its sessions, as JSON in the port's
-//! directory beside the session window's settings.
+//! The quake's saved state: its picker's profile, its sessions, and the one it showed last, as
+//! JSON in the port's directory beside the session window's settings.
 
-use std::{
-    fs, io,
-    io::Write as _,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
-use anyhow::Context as _;
 use mimux_models::{HostSession, ProfileId, connections::ConfiguredServerPort};
 use mimux_wire::quake::SavedQuake;
 
-use crate::port_directory;
+use crate::port_state_file::PortStateFile;
 
 /// What the quake restores at launch.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct QuakeSettings {
     pub profile: Option<ProfileId>,
     pub sessions: Vec<HostSession>,
+    pub shown: Option<HostSession>,
 }
 
 pub(super) struct QuakeSettingsFile {
-    path: PathBuf,
+    file: PortStateFile<SavedQuake>,
 }
 
 impl QuakeSettingsFile {
     pub(super) fn new(configuration: &Path, port: ConfiguredServerPort) -> Self {
         Self {
-            path: port_directory::path(configuration, port).join("quake.json"),
+            file: PortStateFile::new(configuration, port, "quake.json"),
         }
     }
 
     /// Reads the saved state, skipping sessions and a profile that are no longer valid names; a
-    /// missing file is an empty quake.
+    /// missing file is an empty quake, and fields it does not know are ignored.
     pub(super) fn load(&self) -> anyhow::Result<QuakeSettings> {
-        let saved: SavedQuake = match fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("reading `{}`", self.path.display()))?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => SavedQuake::default(),
-            Err(error) => {
-                return Err(error).with_context(|| format!("reading `{}`", self.path.display()));
-            }
-        };
+        let saved = self.file.load_or_default()?;
         Ok(QuakeSettings {
             profile: saved
                 .profile
@@ -51,33 +40,28 @@ impl QuakeSettingsFile {
                 .iter()
                 .filter_map(|key| HostSession::from_key(key))
                 .collect(),
+            shown: saved.shown.as_deref().and_then(HostSession::from_key),
         })
     }
 
-    /// Replaces the file whole, so a crash leaves the previous state or the new one.
+    /// Replaces the file whole, so a crash leaves the previous state or the new one, and leaves a
+    /// file that already holds `settings` untouched.
     pub(super) fn save(&self, settings: &QuakeSettings) -> anyhow::Result<()> {
         let saved = SavedQuake {
             profile: settings.profile.map(|profile| *profile.as_ref()),
             sessions: settings.sessions.iter().map(HostSession::key).collect(),
+            shown: settings.shown.as_ref().map(HostSession::key),
         };
-        let persist = || -> anyhow::Result<()> {
-            let directory = self.path.parent().context("the quake has no directory")?;
-            fs::create_dir_all(directory)?;
-            let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-            temporary.write_all(&serde_json::to_vec_pretty(&saved)?)?;
-            temporary.as_file().sync_all()?;
-            temporary.persist(&self.path)?;
-            Ok(())
-        };
-        persist().with_context(|| format!("writing `{}`", self.path.display()))
+        self.file.save(&saved)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{RemoteHost, SessionName};
+    use std::fs;
 
     use super::*;
+    use crate::test_fixtures::{local, remote};
 
     #[test]
     fn saved_sessions_round_trip_and_invalid_entries_are_skipped() {
@@ -88,13 +72,8 @@ mod tests {
 
         let settings = QuakeSettings {
             profile: Some(ProfileId::try_new(2).unwrap()),
-            sessions: vec![
-                HostSession::local(SessionName::try_new("quake".to_owned()).unwrap()),
-                HostSession::remote(
-                    RemoteHost::try_new("notebook".to_owned()).unwrap(),
-                    SessionName::try_new("quake-1".to_owned()).unwrap(),
-                ),
-            ],
+            sessions: vec![local("quake"), remote("notebook", "quake-1")],
+            shown: Some(remote("notebook", "quake-1")),
         };
         file.save(&settings).unwrap();
         let path = directory.path().join("gui/7681/quake.json");
@@ -114,7 +93,18 @@ mod tests {
         assert_eq!(loaded.profile, None);
         assert_eq!(loaded.sessions, settings.sessions[..1]);
 
-        fs::write(&path, r#"{"tabs":[]}"#).unwrap();
-        assert!(file.load().is_err(), "an unknown field is not a quake");
+        assert_eq!(loaded.shown, None);
+
+        fs::write(&path, r#"{"sessions":["quake"],"pinned":true}"#).unwrap();
+        assert_eq!(
+            file.load().unwrap().sessions,
+            settings.sessions[..1],
+            "a newer quake's fields are ignored"
+        );
+        fs::write(&path, r#"{"sessions":"quake"}"#).unwrap();
+        assert!(
+            file.load().is_err(),
+            "a malformed known field is not a quake"
+        );
     }
 }

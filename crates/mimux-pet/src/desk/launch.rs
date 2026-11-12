@@ -17,7 +17,6 @@ use std::{
 };
 
 use anyhow::Context;
-use clap::ValueEnum;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::OFlags,
@@ -29,7 +28,6 @@ use super::{LOG_FILE_NAME, RUNTIME_DIRECTORY_NAME, window::DeskWindow};
 use crate::{
     FrameSize, executable,
     lock_file::{HeldLock, take_exclusive_lock},
-    paint::Look,
 };
 
 const HIDDEN_FLAG_NAME: &str = "desk-hidden";
@@ -39,11 +37,11 @@ const SHOW_REQUEST_NAME: &str = "desk-show";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Removes the hidden flag and shows the pet, starting a detached one unless a pet holds the lock.
-pub fn show(size: FrameSize, look: Look) -> anyhow::Result<()> {
+pub fn show(size: FrameSize) -> anyhow::Result<()> {
     let runtime_directory = runtime_directory()?;
     request_show(&runtime_directory)?;
     if !is_pet_running(&lock_path(&runtime_directory))? {
-        spawn_detached_pet(size, look, &runtime_directory, None)?;
+        spawn_detached_pet(size, &runtime_directory, None)?;
     }
     Ok(())
 }
@@ -131,13 +129,9 @@ pub(super) fn take_show_request(runtime_directory: &Path) -> anyhow::Result<bool
 /// process's own, as a restart passes on the stopped pet's.
 pub(super) fn spawn_detached_pet(
     size: FrameSize,
-    look: Look,
     runtime_directory: &Path,
     environment: Option<&[(OsString, OsString)]>,
 ) -> anyhow::Result<()> {
-    let look = look
-        .to_possible_value()
-        .context("every look has a command-line name")?;
     let log_path = runtime_directory.join(LOG_FILE_NAME);
     // The previous pet's log holds why it stopped; this launch's log must start empty for the
     // startup diagnostic.
@@ -165,8 +159,6 @@ pub(super) fn spawn_detached_pet(
         .arg(size.width_px.to_string())
         .arg("--height")
         .arg(size.height_px.to_string())
-        .arg("--look")
-        .arg(look.get_name())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(log)

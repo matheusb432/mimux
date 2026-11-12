@@ -1,4 +1,4 @@
-//! Turns the server's agents into the session reports Clawd, his menu, and his dashboard read,
+//! Turns the server's agents into the session reports Clawd and his menu read,
 //! and into the sessions that wait on the owner.
 
 use std::collections::{BTreeMap, HashMap, hash_map::Entry};
@@ -6,14 +6,13 @@ use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 use mimux_models::{
     HostSession, RemoteHost,
     agents::{
-        AgentActivity, AgentHarness, AgentKey, AgentPending, AgentQuestion, AgentStatus, AgentTime,
-        AgentTurnEnding, AgentsSnapshot, RemoteHostAgentsObservation,
+        AgentActivity, AgentKey, AgentStatus, AgentTime, AgentTurnEnding, AgentsSnapshot,
+        RemoteHostAgentsObservation,
     },
 };
 
-use crate::{
-    question::{PendingQuestion, Question, QuestionOption},
-    report::{Activity, CacheTtl, EndedTurn, PromptCache, Report, SessionId, TurnEnding, WorkKind},
+use crate::report::{
+    Activity, CacheTtl, EndedTurn, PromptCache, Report, SessionId, TurnEnding, WorkKind,
 };
 
 /// What Clawd does for a running call, after the tool the Claude Code mod named it for.
@@ -96,14 +95,16 @@ pub fn waiting_sessions(snapshot: &AgentsSnapshot) -> Vec<WaitingSession> {
         })
         .collect();
     waiting.sort_by(|left, right| {
-        let order = |waiting: &WaitingSession| {
-            (
-                waiting.waiting_since,
-                waiting.session.host().map(ToString::to_string),
-                waiting.session.name().to_string(),
-            )
-        };
-        order(left).cmp(&order(right))
+        (
+            left.waiting_since,
+            left.session.host().map(AsRef::as_ref),
+            left.session.name().as_ref(),
+        )
+            .cmp(&(
+                right.waiting_since,
+                right.session.host().map(AsRef::as_ref),
+                right.session.name().as_ref(),
+            ))
     });
     waiting
 }
@@ -118,10 +119,10 @@ impl SessionReports {
                 thread: status.thread.clone(),
             };
             let ended_turn = ended_turn(status).or_else(|| self.ended_turns.get(&key).copied());
-            if let Some(ended_turn) = ended_turn {
-                ended_turns.insert(key.clone(), ended_turn);
-            }
             let id = SessionId::from_agent(&key);
+            if let Some(ended_turn) = ended_turn {
+                ended_turns.insert(key, ended_turn);
+            }
             reports.insert(id, report(host, status, ended_turn));
         }
         self.ended_turns = ended_turns;
@@ -154,7 +155,6 @@ fn activity(status: &AgentStatus) -> Activity {
             .map_or(Activity::Thinking, |tool| Activity::Working {
                 work: work_for_tool(tool.as_ref()),
             }),
-        // A permission or input request asks too, though only questions open the form.
         AgentActivity::Waiting(_) => Activity::Working {
             work: WorkKind::Asking,
         },
@@ -167,31 +167,9 @@ fn report(
     status: &AgentStatus,
     ended_turn: Option<EndedTurn>,
 ) -> Report {
-    let (session, session_label) = match host {
-        Some(host) => (
-            HostSession::remote(host.clone(), status.session.clone()),
-            format!("{host}/{}", status.session),
-        ),
-        None => (
-            HostSession::local(status.session.clone()),
-            status.session.to_string(),
-        ),
-    };
-    let first_task_title = || {
-        status
-            .tasks
-            .first()
-            .and_then(|task| task.summary.as_ref())
-            .map(|summary| summary.title.to_string())
-    };
-    // Answers type into Claude Code's dialogs, so a Codex agent's questions stay in its session.
-    let question = match &status.activity {
-        AgentActivity::Waiting(AgentPending::Questions(questions))
-            if status.thread.harness == AgentHarness::ClaudeCode =>
-        {
-            pending_question(&session_label, status, questions.as_slice())
-        }
-        _ => None,
+    let session = match host {
+        Some(host) => HostSession::remote(host.clone(), status.session.clone()),
+        None => HostSession::local(status.session.clone()),
     };
     Report {
         activity: activity(status),
@@ -199,14 +177,7 @@ fn report(
             u64::try_from(started.unix_micros()).unwrap_or(0)
         }),
         ended_turn,
-        question,
         session,
-        session_title: status
-            .title
-            .as_ref()
-            .map(ToString::to_string)
-            .or_else(first_task_title),
-        session_label,
         cache: status.prompt_cache.map(|cache| PromptCache {
             ttl: match cache.ttl {
                 mimux_models::agents::AgentCacheTtl::FiveMinutes => CacheTtl::FiveMinutes,
@@ -218,51 +189,12 @@ fn report(
                 .map_or(0, mimux_models::agents::AgentContextTokens::get),
         }),
         live_agent_count: status.live_subagents,
-        claude_home: status.claude_home.clone(),
-        harness: status.thread.harness,
     }
 }
 
 fn system_time(time: mimux_models::agents::AgentTime) -> std::time::SystemTime {
     let micros = u64::try_from(time.unix_micros()).unwrap_or(0);
     std::time::UNIX_EPOCH + std::time::Duration::from_micros(micros)
-}
-
-/// The form answers what the pet's form can show: every question of the call with 2 to 4
-/// options; a call it cannot show is answered in the terminal.
-fn pending_question(
-    session_label: &str,
-    status: &AgentStatus,
-    questions: &[AgentQuestion],
-) -> Option<PendingQuestion> {
-    let questions = questions
-        .iter()
-        .map(|question| Question {
-            question: question.text().to_string(),
-            header: question
-                .header()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-            multi_select: question.multi_select(),
-            options: question
-                .options()
-                .iter()
-                .zip(question.descriptions())
-                .map(|(label, description)| QuestionOption {
-                    label: label.to_string(),
-                    description: description
-                        .as_ref()
-                        .map(ToString::to_string)
-                        .unwrap_or_default(),
-                })
-                .collect(),
-        })
-        .collect();
-    PendingQuestion::try_new(
-        status.activity_revision,
-        session_label.to_owned(),
-        questions,
-    )
 }
 
 #[cfg(test)]
@@ -272,9 +204,8 @@ mod tests {
         SessionName,
         agents::{
             AgentActivityRevision, AgentCacheTtl, AgentContextTokens, AgentConversationId,
-            AgentFailure, AgentPromptCache, AgentStatuses, AgentTask, AgentTaskId,
-            AgentTaskSummary, AgentText, AgentThreadKey, AgentTime, AgentToolName, ClaudeHome,
-            RemoteHostAgents,
+            AgentFailure, AgentHarness, AgentPending, AgentPromptCache, AgentQuestion,
+            AgentStatuses, AgentText, AgentThreadKey, AgentTime, AgentToolName, RemoteHostAgents,
         },
         terminal_activity::TerminalPaneId,
     };
@@ -303,6 +234,7 @@ mod tests {
             running_tool: None,
             answering: false,
             live_subagents: 0,
+            live_subagent_types: Vec::new(),
             prompt_cache: None,
             context_tokens: None,
             title: None,
@@ -407,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn questions_open_the_form_and_other_waits_still_ask() {
+    fn questions_and_other_waits_animate_asking() {
         let mut mapper = SessionReports::default();
         let question = AgentQuestion::try_new(
             Some(text("Lunch")),
@@ -424,11 +356,12 @@ mod tests {
         );
 
         let reports = mapper.reports(&snapshot(vec![asking]));
-        let pending = only(&reports).question.clone().unwrap();
-        assert_eq!(pending.revision, AgentActivityRevision::new(8));
-        assert_eq!(pending.session_label, "garden");
-        assert_eq!(pending.questions[0].header, "Lunch");
-        assert_eq!(pending.questions[0].options[1].label, "Leek");
+        assert_eq!(
+            only(&reports).activity,
+            Activity::Working {
+                work: WorkKind::Asking
+            }
+        );
 
         let permission = agent(
             "c1",
@@ -442,7 +375,6 @@ mod tests {
                 work: WorkKind::Asking
             }
         );
-        assert_eq!(only(&reports).question, None);
     }
 
     #[test]
@@ -484,18 +416,32 @@ mod tests {
                     10,
                 ),
                 agent_in("c5", "barn", AgentActivity::Done(None), 1),
+                agent_in(
+                    "c7",
+                    "attic",
+                    AgentActivity::Waiting(AgentPending::Input(text("Continue?"))),
+                    20,
+                ),
             ])
             .unwrap(),
             remote_hosts: vec![RemoteHostAgents {
                 connection: mimux_models::RemoteHostConnection::default(),
                 host: RemoteHost::try_new("gus".to_owned()).unwrap(),
                 observation: RemoteHostAgentsObservation::Observed(
-                    AgentStatuses::try_new(vec![agent_in(
-                        "c6",
-                        "garden",
-                        AgentActivity::Waiting(AgentPending::Input(text("Approve?"))),
-                        20,
-                    )])
+                    AgentStatuses::try_new(vec![
+                        agent_in(
+                            "c6",
+                            "garden",
+                            AgentActivity::Waiting(AgentPending::Input(text("Approve?"))),
+                            20,
+                        ),
+                        agent_in(
+                            "c8",
+                            "barn",
+                            AgentActivity::Waiting(AgentPending::Input(text("Continue?"))),
+                            20,
+                        ),
+                    ])
                     .unwrap(),
                 ),
             }],
@@ -510,6 +456,8 @@ mod tests {
             waiting,
             [
                 ("garden".to_owned(), 10),
+                ("attic".to_owned(), 20),
+                ("gus:barn".to_owned(), 20),
                 ("gus:garden".to_owned(), 20),
                 ("orchard".to_owned(), 30),
             ]
@@ -520,21 +468,12 @@ mod tests {
     fn sessions_are_named_by_host_and_titled_by_title_or_first_task() {
         let mut mapper = SessionReports::default();
         let mut local = agent("c1", AgentActivity::Working, 1);
-        local.tasks = vec![AgentTask {
-            id: AgentTaskId::try_new("MUX-0324".to_owned()).unwrap(),
-            summary: Some(AgentTaskSummary {
-                title: text("Run Clawd on mimux"),
-                status: text("active"),
-            }),
-        }];
         local.prompt_cache = Some(AgentPromptCache {
             ttl: AgentCacheTtl::OneHour,
             expires_at: AgentTime::from_unix_micros(1_000_000),
         });
         local.context_tokens = Some(AgentContextTokens::new(150_000));
-        local.claude_home = ClaudeHome::try_new("/home/ana/.claude-alt".to_owned()).ok();
-        let mut remote = agent("c2", AgentActivity::Working, 1);
-        remote.title = Some(text("orchard"));
+        let remote = agent("c2", AgentActivity::Working, 1);
         let snapshot = AgentsSnapshot {
             local: AgentStatuses::try_new(vec![local]).unwrap(),
             remote_hosts: vec![RemoteHostAgents {
@@ -549,27 +488,13 @@ mod tests {
         let reports = mapper.reports(&snapshot);
         let shown: Vec<_> = reports
             .iter()
-            .map(|(id, report)| {
-                (
-                    id.as_str().to_owned(),
-                    report.session_label.clone(),
-                    report.session_title.clone(),
-                )
-            })
+            .map(|(id, report)| (id.as_str(), report.session.key()))
             .collect();
         assert_eq!(
             shown,
             [
-                (
-                    "c1".to_owned(),
-                    "garden".to_owned(),
-                    Some("Run Clawd on mimux".to_owned())
-                ),
-                (
-                    "gus/c2".to_owned(),
-                    "gus/garden".to_owned(),
-                    Some("orchard".to_owned())
-                ),
+                ("c1", "garden".to_owned()),
+                ("gus/c2", "gus:garden".to_owned())
             ]
         );
         let cache = reports.values().next().unwrap().cache.unwrap();

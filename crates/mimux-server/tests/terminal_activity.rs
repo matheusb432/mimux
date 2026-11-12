@@ -14,9 +14,8 @@ use mimux_models::{
 };
 use mimux_wire::terminal_activity::{self, TerminalActivityClientFrame};
 
-#[path = "terminal_activity/remote_hosts.rs"]
 mod remote_hosts;
-mod support;
+use crate::support;
 
 /// An activity stream and the snapshot its frames built, since a subscribed stream sends changes.
 struct ActivitySocket {
@@ -43,8 +42,8 @@ fn fixture() -> tempfile::TempDir {
         r#"
 root=$(dirname "$0")
 if [ "$3" = '-C' ]; then
-  [ "$4" = 'attach-session' ] && [ "$5" = '-r' ] && [ "$6" = '-f' ] && [ "$8" = '-t' ] || exit 64
-  name=${9#=}
+  [ "$4" = 'attach-session' ] && [ "$5" = '-f' ] && [ "$7" = '-t' ] || exit 64
+  name=${8#=}
   printf '%s\n' "$name" >> "$root/observers"
   touch "$root/output-$name"
   read -r command

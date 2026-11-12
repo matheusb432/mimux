@@ -11,8 +11,9 @@ use std::{
 
 use mimux_models::claude_usage::ClaudeAccountName;
 use mimux_wire::usage_display::{
-    ACCOUNTS_SHOWN_FIELD, AccountVisibility, AccountsShown, SHARED_FIELDS, SIDEBAR_WINDOWS_FIELD,
-    SidebarUsageWindows, UsageDisplayChoices, decode_pet_usage_display_choices,
+    ACCOUNTS_SHOWN_FIELD, AGENT_ROWS_FIELD, AccountVisibility, AccountsShown, SHARED_FIELDS,
+    SIDEBAR_WINDOWS_FIELD, SidebarAgentRows, SidebarUsageWindows, UsageDisplayChoices,
+    decode_pet_usage_display_choices,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -97,6 +98,19 @@ pub fn save_sidebar_windows_in(
     update(state, |fields| {
         let saved = serde_json::to_value(sidebar_windows).map_err(SaveUsageWidgetError::Encode)?;
         fields.insert(SIDEBAR_WINDOWS_FIELD.to_owned(), saved);
+        Ok(())
+    })
+}
+
+/// Saves how much the Agents sidebar's rows show in `state`, keeping every other saved field, and
+/// returns the choices now saved.
+pub fn save_agent_rows_in(
+    state: &PetStateDirectory,
+    agent_rows: SidebarAgentRows,
+) -> Result<UsageDisplayChoices, SaveUsageWidgetError> {
+    update(state, |fields| {
+        let saved = serde_json::to_value(agent_rows).map_err(SaveUsageWidgetError::Encode)?;
+        fields.insert(AGENT_ROWS_FIELD.to_owned(), saved);
         Ok(())
     })
 }
@@ -323,10 +337,13 @@ mod tests {
         let (_home, state) = state()?;
         save_account_visibility_in(&state, name("work"), AccountVisibility::OnlyWhenCurrent)?;
         save_sidebar_windows_in(&state, SidebarUsageWindows::WeekWithFiveHour)?;
+        let saved_choices = save_agent_rows_in(&state, SidebarAgentRows::Compact)?;
+        assert_eq!(saved_choices.agent_rows, SidebarAgentRows::Compact);
         let outdated_placement = serde_json::json!({
             "position": {"x": 1, "y": 2},
             "accounts_shown": {"mode_default": "hide", "accounts": {}},
-            "sidebar_windows": "fuller"
+            "sidebar_windows": "fuller",
+            "agent_rows": "detailed"
         });
 
         let shown = save_placement(&state, &outdated_placement)?;
@@ -343,7 +360,8 @@ mod tests {
                     "mode_default": "show",
                     "accounts": {"work": "only-when-current"}
                 },
-                "sidebar_windows": "week-with-five-hour"
+                "sidebar_windows": "week-with-five-hour",
+                "agent_rows": "compact"
             })
         );
         assert!(matches!(

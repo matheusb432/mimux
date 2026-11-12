@@ -289,8 +289,8 @@ impl DropCard {
     }
 }
 
-/// A batch's progress, then its result, before the tab row's new-tab button; a finished one
-/// fades once the window clears it, keeping its room until it faded.
+/// A batch's progress, then its result, after the tab row's tabs; a finished one fades once the
+/// window clears it, keeping its room until it faded.
 pub(crate) struct UploadStatus {
     chip: gtk4::Box,
     motion: Motion,

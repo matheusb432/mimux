@@ -1,21 +1,23 @@
 //! `mimux-gui dev-agents`: draws the Agents sidebar with invented agents, without a server, and
 //! writes it to a PNG file, so its look can be checked without real agents waiting on anyone.
-//! `just gui agents-preview` runs it on a private display.
+//! `just gui agents-preview` runs it on a private display. Most scenes draw the bare sidebar over
+//! the terminal's flat background, the Resume scene with its confirmation over a wider stage; the
+//! [glass scenes](glass) draw its column over a terminal.
+
+mod arrival;
+mod glass;
+mod layout_check;
 
 use std::{
-    cell::Cell,
-    collections::VecDeque,
-    panic::resume_unwind,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    rc::Rc,
-    time::Duration,
+    cell::Cell, collections::VecDeque, panic::resume_unwind, path::PathBuf, process::ExitCode,
+    rc::Rc, time::Duration,
 };
 
 use anyhow::Context as _;
-use gtk4::{gio, glib, graphene, prelude::*};
+use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::agents::{
-    AgentAnswerChoice, AgentAskView, AgentRowView, AgentState, AgentTaskLink, AgentsPanelView,
+    AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentResumePromptView, AgentResumeStage,
+    AgentRowFreshness, AgentRowView, AgentState, AgentZone, AgentsPanelView,
     app_items::{AppItemKey, AppItemRowView, AppRevealFailure, NeedsYouRow},
     usage::UsageView,
 };
@@ -23,7 +25,7 @@ use mimux_models::{
     HostSession, ProjectAppearance, ProjectColor, ProjectIcon, RemoteHost, SessionName,
     agents::{
         AgentActivityRevision, AgentAnswer, AgentConversationId, AgentHarness, AgentKey,
-        AgentTaskId, AgentThreadKey, AgentTime, AgentTurnEnding, ClaudeHome,
+        AgentTaskId, AgentThreadEndReason, AgentThreadKey, AgentTime, AgentTurnEnding, ClaudeHome,
     },
     apps::{
         AppId, AppLink,
@@ -35,22 +37,28 @@ use mimux_models::{
     },
     ghostty::config::GhosttyConfig,
 };
-use mimux_wire::usage_display::{SidebarUsageWindows, UsageDisplayChoices};
+use mimux_wire::usage_display::{SidebarAgentRows, SidebarUsageWindows, UsageDisplayChoices};
 
 use crate::{
-    agents_panel::AgentsPanel,
+    agents_panel::{AgentsPanel, AgentsPanelHandler},
+    agents_resume_modal::ResumeModal,
     agents_sidebar::{AgentsSidebar, RESTARTS_MAX},
+    dev_scene::{self, SceneExit},
+    glass_look,
     invocation::{DevAgentsArguments, DevAgentsScene},
     motion,
+    overlay_layer::OverlayLayer,
     side_panel_view::SlotPanel,
-    style::{self, TerminalBackground},
+    style::{self, ChromeColors},
 };
 
 const APPLICATION_ID: &str = "io.github.mimux.Gui.DevAgents";
 const WINDOW_HEIGHT_PX: i32 = 780;
+/// The Resume scene's stage, wide enough for the confirmation beside the sidebar.
+const RESUME_STAGE_WIDTH_PX: i32 = 1000;
 /// Long enough for a window on a private display to lay out and draw.
 const SETTLE_DURATION: Duration = Duration::from_millis(900);
-/// Longer than the shelf's brightening and a row's fade, so their timers have fired by the next
+/// Longer than a row's fade and the Closed list's fold, so their timers have fired by the next
 /// step.
 const SPENT_TIMERS_DURATION: Duration = Duration::from_millis(900);
 
@@ -72,8 +80,6 @@ const TIDE: Project = ("waves", (0x5b, 0x8d, 0xef));
 /// What the window draws and where its picture goes.
 struct Picture {
     view: AgentsPanelView,
-    /// The row whose details show unfolded.
-    unfolded: Option<AgentKey>,
     /// The views to show in turn once the window is up.
     steps: VecDeque<AgentsPanelView>,
     /// Draws through a restarting sidebar instead of a bare panel.
@@ -90,10 +96,35 @@ struct FailingDraws {
 }
 
 pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
+    if let DevAgentsScene::Arrival = arguments.scene {
+        return arrival::run(arguments.width.unsigned_abs(), arguments.output.clone());
+    }
     let view = scene_view(arguments.scene).context("inventing the sidebar's agents")?;
-    let unfolded = matches!(arguments.scene, DevAgentsScene::Triage)
-        .then(|| view.working.first().map(|row| row.key.clone()))
-        .flatten();
+    if let Some(shader) = glass_shader(arguments.scene) {
+        anyhow::ensure!(
+            !arguments.plain || arguments.shaders.is_empty(),
+            "a plain scene runs no shader"
+        );
+        let shader = match (shader && !arguments.plain, arguments.shaders.as_slice()) {
+            (false, _) => glass::SceneShader::Plain,
+            (true, []) => glass::SceneShader::Landscape,
+            (true, files) => glass::SceneShader::Files(files.to_vec()),
+        };
+        return glass::run(glass::GlassScene {
+            view,
+            shader,
+            look: glass::look(arguments)?,
+            column_width: arguments.width.unsigned_abs(),
+            output: arguments.output.clone(),
+            drag_log: arguments.drag_log.clone(),
+            panel: scene_panel(arguments.scene),
+            stylesheet: arguments.stylesheet.clone(),
+        });
+    }
+    anyhow::ensure!(
+        arguments.drag_log.is_none(),
+        "only the glass scenes have a column to drag"
+    );
     let steps = match arguments.scene {
         DevAgentsScene::Reopen => reopen_steps()?,
         _ => VecDeque::new(),
@@ -113,63 +144,120 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
     };
     let picture = Picture {
         view,
-        unfolded,
         steps,
         failing_draws,
         width_px: arguments.width,
         output: arguments.output.clone(),
     };
-    glib::set_prgname(Some(APPLICATION_ID));
-    let application = libadwaita::Application::builder()
-        .application_id(APPLICATION_ID)
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-    application
-        .register(gio::Cancellable::NONE)
-        .context("registering the window's application")?;
-    libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
-    let exit = Rc::new(Cell::new(ExitCode::SUCCESS));
-    let result = Rc::clone(&exit);
-    application.connect_activate(move |application| {
-        open_window(application, &picture, Rc::clone(&result));
-    });
-    application.run_with_args::<&str>(&[]);
-    Ok(exit.get())
+    dev_scene::run(APPLICATION_ID, move |application, exit| {
+        open_window(application, &picture, exit);
+        Ok(())
+    })
 }
 
-fn open_window(application: &libadwaita::Application, picture: &Picture, exit: Rc<Cell<ExitCode>>) {
+/// The window's panel `scene` opens, in the window's chrome.
+const fn scene_panel(scene: DevAgentsScene) -> Option<glass::ScenePanel> {
+    match scene {
+        DevAgentsScene::PanelChrome => Some(glass::ScenePanel::Chrome),
+        DevAgentsScene::PanelUsage => Some(glass::ScenePanel::Usage),
+        DevAgentsScene::PanelAnswers => Some(glass::ScenePanel::Answers),
+        DevAgentsScene::PanelProfile => Some(glass::ScenePanel::Profile),
+        DevAgentsScene::PanelTabMenu => Some(glass::ScenePanel::TabMenu),
+        DevAgentsScene::PanelAppearance => Some(glass::ScenePanel::Appearance),
+        DevAgentsScene::PanelPalette => Some(glass::ScenePanel::Card(glass::CardKind::Palette)),
+        DevAgentsScene::PanelTaskPicker => {
+            Some(glass::ScenePanel::Card(glass::CardKind::TaskPicker))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `scene` draws the glass column over a terminal, and with a shader; `None`
+/// for the bare sidebar.
+const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
+    match scene {
+        DevAgentsScene::GlassTriage
+        | DevAgentsScene::GlassCalm
+        | DevAgentsScene::GlassCompact
+        | DevAgentsScene::GlassResume
+        | DevAgentsScene::PanelChrome
+        | DevAgentsScene::PanelUsage
+        | DevAgentsScene::PanelAnswers
+        | DevAgentsScene::PanelProfile
+        | DevAgentsScene::PanelTabMenu
+        | DevAgentsScene::PanelAppearance
+        | DevAgentsScene::PanelPalette
+        | DevAgentsScene::PanelTaskPicker => Some(true),
+        DevAgentsScene::GlassPlain => Some(false),
+        DevAgentsScene::Triage
+        | DevAgentsScene::Calm
+        | DevAgentsScene::Compact
+        | DevAgentsScene::Review
+        | DevAgentsScene::Stale
+        | DevAgentsScene::Resume
+        | DevAgentsScene::Busy
+        | DevAgentsScene::Empty
+        | DevAgentsScene::Reopen
+        | DevAgentsScene::Restart
+        | DevAgentsScene::RestartLimit
+        | DevAgentsScene::Arrival => None,
+    }
+}
+
+fn open_window(application: &libadwaita::Application, picture: &Picture, exit: &SceneExit) {
     if let Some(display) = gtk4::gdk::Display::default() {
-        let background = TerminalBackground::from_config(&GhosttyConfig::default());
-        style::load(&display, background);
+        let colors = ChromeColors::from_config(&GhosttyConfig::default());
+        style::load(&display, colors);
+        glass_look::load_tint(&display, glass_look::GlassLook::SMOKED);
     }
     let (content, show_step) = picture.failing_draws.map_or_else(
         || bare_panel(picture),
         |failing| {
-            let sidebar: Rc<dyn SlotPanel> =
-                sidebar_through_failures(&picture.view, failing, &exit);
+            let sidebar: Rc<dyn SlotPanel> = sidebar_through_failures(&picture.view, failing, exit);
             let show_step: ShowStep = Rc::new(|_| {});
             (sidebar, show_step)
         },
     );
     let widget = content.widget();
     widget.set_size_request(picture.width_px, WINDOW_HEIGHT_PX);
+    // The sidebar keeps its width on the Resume scene's wider stage.
+    widget.set_halign(gtk4::Align::Start);
+    // The glass sidebar lies over the terminal's flat background, as without a custom shader.
+    let backdrop = gtk4::Box::builder().css_classes(["empty-page"]).build();
+    backdrop.append(&widget);
+    let stage = gtk4::Overlay::builder().child(&backdrop).build();
+    let modal = picture.view.resume.as_ref().map(|prompt| {
+        let handler: AgentsPanelHandler = Rc::new(|_| {});
+        let modal = ResumeModal::new(&handler);
+        stage.add_overlay(modal.widget());
+        modal.show(Some(prompt));
+        modal
+    });
+    let width = if modal.is_some() {
+        RESUME_STAGE_WIDTH_PX
+    } else {
+        picture.width_px
+    };
     let window = gtk4::ApplicationWindow::builder()
         .application(application)
         .decorated(false)
-        .default_width(picture.width_px)
+        .default_width(width)
         .default_height(WINDOW_HEIGHT_PX)
-        .child(&widget)
+        .child(&stage)
         .build();
     window.present();
     let captured = window.clone();
     let output = picture.output.clone();
     let steps = picture.steps.clone();
-    motion::after_frames(window.upcast_ref(), 0, move || {
+    let exit = exit.clone();
+    motion::after_frames(window.upcast_ref(), Duration::ZERO, move || {
         play_steps(show_step, steps, move || {
-            glib::timeout_add_local_once(SETTLE_DURATION, move || {
-                // Keeps the sidebar alive until the picture is taken.
-                let _content = content;
-                finish(&captured, &output, &exit);
+            glib::spawn_future_local(async move {
+                // Keeps the sidebar and the confirmation alive until the picture is taken.
+                let _kept = (content, modal);
+                glib::timeout_future(SETTLE_DURATION).await;
+                exit.report(dev_scene::write_picture(&captured, &output).await);
+                captured.close();
             });
         });
     });
@@ -177,32 +265,21 @@ fn open_window(application: &libadwaita::Application, picture: &Picture, exit: R
 
 /// A panel without the restarting sidebar around it, so a panic in a later step is not caught.
 fn bare_panel(picture: &Picture) -> (Rc<dyn SlotPanel>, ShowStep) {
-    let panel = AgentsPanel::new(Rc::new(|_| {}));
+    // The scenes open no menus, so the panel's layer stays outside the window.
+    let panel = AgentsPanel::new(&OverlayLayer::new(), Rc::new(|_| {}));
     panel.show(&picture.view);
-    if let Some(key) = &picture.unfolded {
-        panel.unfold_details(key);
-    }
     let shown = Rc::clone(&panel);
     (panel, Rc::new(move |view| shown.show(view)))
 }
 
-/// Writes the picture, failing the exit code if it can't, and closes `window`.
-fn finish(window: &gtk4::ApplicationWindow, output: &Path, exit: &Cell<ExitCode>) {
-    if let Err(error) = write_picture(window, output) {
-        eprintln!("{error:#}");
-        exit.set(ExitCode::FAILURE);
-    }
-    window.close();
-}
-
-/// Draws `view` twice through a sidebar whose draw panics as `failing` says, failing the exit code
+/// Draws `view` twice through a sidebar whose draw panics as `failing` says, failing the scene
 /// unless the sidebar called it as often as restarting should.
 fn sidebar_through_failures(
     view: &AgentsPanelView,
     failing: FailingDraws,
-    exit: &Cell<ExitCode>,
+    exit: &SceneExit,
 ) -> Rc<AgentsSidebar> {
-    let sidebar = AgentsSidebar::new(Rc::new(|_| {}));
+    let sidebar = AgentsSidebar::new(&OverlayLayer::new(), Rc::new(|_| {}));
     let calls = Cell::new(0_u32);
     let draw = |panel: &Rc<AgentsPanel>, view: &AgentsPanelView| {
         calls.set(calls.get() + 1);
@@ -215,12 +292,11 @@ fn sidebar_through_failures(
     sidebar.draw(view, draw);
     sidebar.draw(view, draw);
     if calls.get() != failing.calls_expected {
-        eprintln!(
+        exit.fail(format_args!(
             "the sidebar called its draw {} times, not {}",
             calls.get(),
             failing.calls_expected
-        );
-        exit.set(ExitCode::FAILURE);
+        ));
     }
     sidebar
 }
@@ -242,8 +318,8 @@ fn play_steps(
     });
 }
 
-/// From the calm scene, the shelf opens, closes, and reopens, then the first working row's pin
-/// comes off and back on, and that row leaves.
+/// From the calm scene, the needs-you zone fills, empties, and fills again, then the first working
+/// row's pin comes off and back on, and that row leaves.
 fn reopen_steps() -> anyhow::Result<VecDeque<AgentsPanelView>> {
     let triage = scene_view(DevAgentsScene::Triage)?;
     let mut unpinned = triage.clone();
@@ -264,33 +340,12 @@ fn reopen_steps() -> anyhow::Result<VecDeque<AgentsPanelView>> {
     ]))
 }
 
-/// Renders `window` at its display scale into a PNG file at `output`.
-fn write_picture(window: &gtk4::ApplicationWindow, output: &Path) -> anyhow::Result<()> {
-    let paintable = gtk4::WidgetPaintable::new(Some(window));
-    let (width, height) = (f64::from(window.width()), f64::from(window.height()));
-    let snapshot = gtk4::Snapshot::new();
-    // Whole pixels at the display's whole scale.
-    #[allow(clippy::cast_precision_loss)]
-    let scale = window.scale_factor() as f32;
-    snapshot.scale(scale, scale);
-    paintable.snapshot(&snapshot, width, height);
-    let node = snapshot.to_node().context("the window drew nothing")?;
-    let renderer = window.renderer().context("the window has no renderer")?;
-    // Whole pixels at the display's whole scale.
-    #[allow(clippy::cast_possible_truncation)]
-    let viewport = graphene::Rect::new(
-        0.0,
-        0.0,
-        (width * f64::from(scale)) as f32,
-        (height * f64::from(scale)) as f32,
-    );
-    renderer
-        .render_texture(&node, Some(&viewport))
-        .save_to_png(output)
-        .with_context(|| format!("writing {}", output.display()))
-}
-
-fn row(project: Project, session: &str, state: AgentState) -> anyhow::Result<AgentRowView> {
+fn row(
+    project: Project,
+    session: &str,
+    zone: AgentZone,
+    state: AgentState,
+) -> anyhow::Result<AgentRowView> {
     let (icon, (red, green, blue)) = project;
     Ok(AgentRowView {
         key: AgentKey {
@@ -301,6 +356,7 @@ fn row(project: Project, session: &str, state: AgentState) -> anyhow::Result<Age
             },
         },
         session: HostSession::local(SessionName::try_new(session.to_owned())?),
+        zone,
         state,
         revision: AgentActivityRevision::new(1),
         elapsed: String::new(),
@@ -308,10 +364,13 @@ fn row(project: Project, session: &str, state: AgentState) -> anyhow::Result<Age
         activity: String::new(),
         task: None,
         harness: AgentHarness::ClaudeCode,
-        shows_maker: false,
         title: String::new(),
         pinned: false,
+        reviewing: false,
         ask: None,
+        resumable: false,
+        freshness: AgentRowFreshness::Current,
+        notice: None,
         project: ProjectAppearance::with_inherited_color(
             ProjectIcon::try_new(icon.to_owned())?,
             ProjectColor::from_rgb(red, green, blue),
@@ -329,10 +388,11 @@ fn working(
         elapsed: elapsed.to_owned(),
         title: title.to_owned(),
         activity: "Thinking".to_owned(),
-        ..row(project, session, AgentState::Working)?
+        ..row(project, session, AgentZone::Working, AgentState::Working)?
     })
 }
 
+/// A thread to review whose last turn finished.
 fn done(
     project: Project,
     session: &str,
@@ -342,19 +402,70 @@ fn done(
     Ok(AgentRowView {
         elapsed: elapsed.to_owned(),
         title: title.to_owned(),
+        activity: "Finished its turn".to_owned(),
         ..row(
             project,
             session,
+            AgentZone::ToReview,
             AgentState::Done(Some(AgentTurnEnding::Answered)),
         )?
     })
+}
+
+/// A thread to review that ended for `reason`, offering Resume when `resumable`.
+fn ended(
+    project: Project,
+    session: &str,
+    elapsed: &str,
+    title: &str,
+    (reason, activity): (AgentThreadEndReason, &str),
+    resumable: bool,
+) -> anyhow::Result<AgentRowView> {
+    Ok(AgentRowView {
+        elapsed: elapsed.to_owned(),
+        title: title.to_owned(),
+        activity: activity.to_owned(),
+        resumable,
+        ..row(
+            project,
+            session,
+            AgentZone::ToReview,
+            AgentState::Ended(reason),
+        )?
+    })
+}
+
+/// A thread the owner closed `elapsed` ago.
+fn closed(
+    project: Project,
+    session: &str,
+    elapsed: &str,
+    title: &str,
+) -> anyhow::Result<AgentRowView> {
+    Ok(AgentRowView {
+        elapsed: elapsed.to_owned(),
+        title: title.to_owned(),
+        activity: "Finished its turn".to_owned(),
+        ..row(
+            project,
+            session,
+            AgentZone::Closed,
+            AgentState::Done(Some(AgentTurnEnding::Answered)),
+        )?
+    })
+}
+
+fn remote(host: &str, mut row: AgentRowView) -> anyhow::Result<AgentRowView> {
+    let host = RemoteHost::try_new(host.to_owned())?;
+    row.session = HostSession::remote(host.clone(), row.session.name().clone());
+    row.key.host = Some(host);
+    Ok(row)
 }
 
 fn ask(detail: &str, detail_is_command: bool, answers: Vec<AgentAnswerChoice>) -> AgentAskView {
     AgentAskView {
         detail: detail.to_owned(),
         detail_is_command,
-        open_to_answer: answers.is_empty(),
         answers,
         notice: None,
         answering: false,
@@ -445,7 +556,12 @@ fn needing_owner_agents() -> anyhow::Result<Vec<AgentRowView>> {
                     choice("Deny", AgentAnswer::Deny, false),
                 ],
             )),
-            ..row(ORBIT, "orbit", AgentState::Waiting)?
+            context_percent: Some(36),
+            task: Some(AgentLinkedTask {
+                id: AgentTaskId::try_new("ORB-0212".to_owned())?,
+                title: None,
+            }),
+            ..row(ORBIT, "orbit", AgentZone::NeedsYou, AgentState::Waiting)?
         },
         AgentRowView {
             elapsed: "5m".to_owned(),
@@ -458,7 +574,7 @@ fn needing_owner_agents() -> anyhow::Result<Vec<AgentRowView>> {
                     choice("A fixed interval", AgentAnswer::Option(1), false),
                 ],
             )),
-            ..row(HARBOR, "harbor", AgentState::Waiting)?
+            ..row(HARBOR, "harbor", AgentZone::NeedsYou, AgentState::Waiting)?
         },
         AgentRowView {
             elapsed: "9m".to_owned(),
@@ -468,45 +584,66 @@ fn needing_owner_agents() -> anyhow::Result<Vec<AgentRowView>> {
                 false,
                 vec![choice("Retry turn", AgentAnswer::Retry, true)],
             )),
-            ..row(FERN, "fern", AgentState::Errored)?
+            context_percent: Some(58),
+            ..row(FERN, "fern", AgentZone::NeedsYou, AgentState::Errored)?
         },
     ])
 }
 
 fn calm_working() -> anyhow::Result<Vec<AgentRowView>> {
-    let session = HostSession::remote(
-        RemoteHost::try_new("laptop".to_owned())?,
-        SessionName::try_new("tide".to_owned())?,
-    );
     Ok(vec![
         AgentRowView {
             pinned: true,
             context_percent: Some(42),
             activity: "Bash: cargo nextest run -p billing".to_owned(),
-            task: Some(AgentTaskLink {
+            task: Some(AgentLinkedTask {
                 id: AgentTaskId::try_new("ATL-0096".to_owned())?,
                 title: None,
             }),
             ..working(ATLAS, "atlas", "12m", "Split the billing queue by tenant")?
         },
         AgentRowView {
-            context_percent: Some(84),
-            ..working(QUILL, "quill", "4m", "Port the theme picker to signals")?
+            context_percent: Some(72),
+            activity: "2 agents running · general-purpose, Explore".to_owned(),
+            task: Some(AgentLinkedTask {
+                id: AgentTaskId::try_new("QUI-0031".to_owned())?,
+                title: None,
+            }),
+            ..working(QUILL, "quill", "18m", "Port the theme picker to signals")?
         },
-        AgentRowView {
-            session,
-            harness: AgentHarness::Codex,
-            shows_maker: true,
-            ..working(TIDE, "tide", "<1m", "Fix the flaky upload resume test")?
-        },
+        remote(
+            "laptop",
+            AgentRowView {
+                harness: AgentHarness::Codex,
+                context_percent: Some(93),
+                activity: "Read: src/upload/resume.rs".to_owned(),
+                ..working(TIDE, "tide", "<1m", "Fix the flaky upload resume test")?
+            },
+        )?,
     ])
 }
 
-fn calm_done() -> anyhow::Result<Vec<AgentRowView>> {
+fn calm_review() -> anyhow::Result<Vec<AgentRowView>> {
     Ok(vec![
-        done(EMBER, "ember", "6m ago", "Draft the 2.4 release notes")?,
+        AgentRowView {
+            context_percent: Some(31),
+            task: Some(AgentLinkedTask {
+                id: AgentTaskId::try_new("EMB-0140".to_owned())?,
+                title: None,
+            }),
+            ..done(EMBER, "ember", "6m ago", "Draft the 2.4 release notes")?
+        },
+        ended(
+            ORBIT,
+            "orbit-2",
+            "ended 1h 05m ago",
+            "Profile the sync worker's memory",
+            (AgentThreadEndReason::ProcessGone, "Process gone"),
+            true,
+        )?,
         AgentRowView {
             state: AgentState::Done(Some(AgentTurnEnding::Aborted)),
+            activity: "Stopped".to_owned(),
             ..done(
                 BASALT,
                 "basalt",
@@ -515,6 +652,107 @@ fn calm_done() -> anyhow::Result<Vec<AgentRowView>> {
             )?
         },
     ])
+}
+
+fn closed_rows() -> anyhow::Result<Vec<AgentRowView>> {
+    Ok(vec![
+        closed(
+            HARBOR,
+            "harbor-2",
+            "2h ago",
+            "Rework the sync worker's retries",
+        )?,
+        closed(FERN, "fern-3", "5h ago", "Regenerate the API client")?,
+        closed(
+            ATLAS,
+            "atlas-4",
+            "1d 3h ago",
+            "Backfill tenant ids on old invoices",
+        )?,
+    ])
+}
+
+/// Threads to review that ended in every way, the first offering Resume, and a failed one.
+fn ended_review() -> anyhow::Result<Vec<AgentRowView>> {
+    Ok(vec![
+        ended(
+            ORBIT,
+            "orbit-2",
+            "ended 1h 05m ago",
+            "Profile the sync worker's memory",
+            (AgentThreadEndReason::ProcessGone, "Process gone"),
+            true,
+        )?,
+        AgentRowView {
+            context_percent: Some(67),
+            task: Some(AgentLinkedTask {
+                id: AgentTaskId::try_new("HAR-0077".to_owned())?,
+                title: None,
+            }),
+            ..ended(
+                HARBOR,
+                "harbor-3",
+                "ended 3h ago",
+                "Move the queue metrics to the dashboard",
+                (AgentThreadEndReason::PaneClosed, "Pane closed"),
+                true,
+            )?
+        },
+        ended(
+            BASALT,
+            "basalt",
+            "ended 20m ago",
+            "Audit the config loader",
+            (AgentThreadEndReason::ShellReturned, "Shell returned"),
+            true,
+        )?,
+        AgentRowView {
+            state: AgentState::Errored,
+            activity: "Failed: API Error: 529 (overloaded)".to_owned(),
+            ..done(FERN, "fern-2", "9m ago", "Regenerate the API client")?
+        },
+    ])
+}
+
+/// What a host that is not connected last replicated: a thread that ran and one to review.
+fn stale_rows() -> anyhow::Result<(Vec<AgentRowView>, Vec<AgentRowView>)> {
+    let working = remote(
+        "gus",
+        AgentRowView {
+            freshness: AgentRowFreshness::Stale,
+            activity: "Working".to_owned(),
+            context_percent: Some(48),
+            ..working(TIDE, "tide", "2h 10m", "Fix the flaky upload resume test")?
+        },
+    )?;
+    let review = remote(
+        "gus",
+        AgentRowView {
+            freshness: AgentRowFreshness::Stale,
+            ..ended(
+                QUILL,
+                "quill-2",
+                "ended 3h ago",
+                "Port the date picker to signals",
+                (AgentThreadEndReason::SessionEnd, "Session ended"),
+                false,
+            )?
+        },
+    )?;
+    Ok((vec![working], vec![review]))
+}
+
+/// The confirmation a Resume of the ended orbit thread asks for.
+fn resume_prompt() -> AgentResumePromptView {
+    AgentResumePromptView {
+        title: "Profile the sync worker's memory".to_owned(),
+        host: "this machine (tower)".to_owned(),
+        directory: "/home/dev/projects/orbit".to_owned(),
+        command: "CLAUDE_CONFIG_DIR=/home/dev/.claude-work claude --resume \
+                  7f3a9c2e-51d4-4b8e-9a0f-3c6d2e8b1a47"
+            .to_owned(),
+        stage: AgentResumeStage::Ready { error: None },
+    }
 }
 
 /// Three accounts whose fuller windows differ, drawn as `sidebar_windows` chooses.
@@ -577,33 +815,100 @@ fn usage(sidebar_windows: SidebarUsageWindows) -> anyhow::Result<UsageView> {
 
 /// The busy and empty scenes show the week with the 5-hour share beside it; the others, each
 /// account's fuller window.
-fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
-    let usage = usage(match scene {
+const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
+    match scene {
         DevAgentsScene::Busy | DevAgentsScene::Empty => SidebarUsageWindows::WeekWithFiveHour,
         DevAgentsScene::Triage
         | DevAgentsScene::Calm
+        | DevAgentsScene::Compact
+        | DevAgentsScene::Review
+        | DevAgentsScene::Stale
+        | DevAgentsScene::Resume
         | DevAgentsScene::Reopen
+        | DevAgentsScene::Arrival
         | DevAgentsScene::Restart
-        | DevAgentsScene::RestartLimit => SidebarUsageWindows::Fuller,
-    })?;
+        | DevAgentsScene::RestartLimit
+        | DevAgentsScene::GlassTriage
+        | DevAgentsScene::GlassCalm
+        | DevAgentsScene::GlassCompact
+        | DevAgentsScene::GlassResume
+        | DevAgentsScene::GlassPlain
+        | DevAgentsScene::PanelChrome
+        | DevAgentsScene::PanelUsage
+        | DevAgentsScene::PanelAnswers
+        | DevAgentsScene::PanelProfile
+        | DevAgentsScene::PanelTabMenu
+        | DevAgentsScene::PanelAppearance
+        | DevAgentsScene::PanelPalette
+        | DevAgentsScene::PanelTaskPicker => SidebarUsageWindows::Fuller,
+    }
+}
+
+fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
+    let usage = usage(usage_windows(scene))?;
+    let triage = AgentsPanelView {
+        usage,
+        needing_owner: needing_owner()?,
+        to_review: calm_review()?,
+        working: calm_working()?,
+        closed: closed_rows()?,
+        ..AgentsPanelView::default()
+    };
+    let calm = AgentsPanelView {
+        needing_owner: Vec::new(),
+        ..triage.clone()
+    };
     Ok(match scene {
-        DevAgentsScene::Triage | DevAgentsScene::Restart | DevAgentsScene::RestartLimit => {
+        DevAgentsScene::Triage
+        | DevAgentsScene::Restart
+        | DevAgentsScene::RestartLimit
+        | DevAgentsScene::GlassTriage
+        | DevAgentsScene::PanelChrome
+        | DevAgentsScene::PanelUsage
+        | DevAgentsScene::PanelAnswers
+        | DevAgentsScene::PanelProfile
+        | DevAgentsScene::PanelTabMenu
+        | DevAgentsScene::PanelAppearance
+        | DevAgentsScene::PanelPalette
+        | DevAgentsScene::PanelTaskPicker => triage,
+        DevAgentsScene::Calm
+        | DevAgentsScene::Reopen
+        | DevAgentsScene::Arrival
+        | DevAgentsScene::GlassCalm
+        | DevAgentsScene::GlassPlain => calm,
+        DevAgentsScene::Compact | DevAgentsScene::GlassCompact => AgentsPanelView {
+            agent_rows: SidebarAgentRows::Compact,
+            ..triage
+        },
+        DevAgentsScene::Review => AgentsPanelView {
+            needing_owner: Vec::new(),
+            to_review: ended_review()?,
+            working: calm_working()?.into_iter().take(1).collect(),
+            closed_open: true,
+            ..triage
+        },
+        DevAgentsScene::Stale => {
+            let (stale_working, stale_review) = stale_rows()?;
             AgentsPanelView {
-                usage,
-                needing_owner: needing_owner()?,
-                working: calm_working()?,
-                done: calm_done()?,
-                ..AgentsPanelView::default()
+                needing_owner: Vec::new(),
+                to_review: stale_review,
+                working: calm_working()?
+                    .into_iter()
+                    .take(1)
+                    .chain(stale_working)
+                    .collect(),
+                unreachable: vec![(
+                    RemoteHost::try_new("gus".to_owned())?,
+                    "Reconnecting…".to_owned(),
+                )],
+                ..triage
             }
         }
-        DevAgentsScene::Calm | DevAgentsScene::Reopen => AgentsPanelView {
-            usage,
-            working: calm_working()?,
-            done: calm_done()?,
-            ..AgentsPanelView::default()
+        DevAgentsScene::Resume | DevAgentsScene::GlassResume => AgentsPanelView {
+            resume: Some(resume_prompt()),
+            ..calm
         },
         DevAgentsScene::Busy => AgentsPanelView {
-            usage,
             needing_owner: needing_owner_after_failed_reveal()?,
             working: (0..9)
                 .map(|index| {
@@ -615,11 +920,10 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
                     )
                 })
                 .collect::<anyhow::Result<_>>()?,
-            done: calm_done()?,
-            ..AgentsPanelView::default()
+            ..triage
         },
         DevAgentsScene::Empty => AgentsPanelView {
-            usage,
+            usage: triage.usage,
             ..AgentsPanelView::default()
         },
     })

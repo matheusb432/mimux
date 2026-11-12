@@ -9,18 +9,16 @@ use mimux_gui::{
     keybindings::WindowAction,
     quake::list::QuakeListCommand,
     tab_terminal::{TabTerminal, UserInputSender},
-    window_shell::{WindowShell, side_panel::SidePanel, tabs::Selection},
+    window_shell::{TabStep, WindowShell, side_panel::SidePanel},
 };
-use mimux_models::ghostty::config::keybind::CloseTabMode;
 
 use super::SessionWindow;
 use crate::{
     backend::terminal_settings,
-    style::{self, TerminalBackground},
+    style::{self, ChromeColors},
     tab_actions::TabAction,
     terminal_config::TerminalConfigLoad,
     terminal_input::{BindingWindow, perform_toplevel_action},
-    window_view::{TabStep, adjacent_tab},
 };
 
 /// Runs the window actions of the window's keybindings while the window lives.
@@ -52,20 +50,26 @@ impl SessionWindow {
     /// tab switch that changed the selected tab.
     fn perform_binding(&self, action: WindowAction) -> bool {
         match action {
+            // The Ask window shows its one conversation without a palette or tabs to close.
+            WindowAction::OpenPalette | WindowAction::TogglePalette | WindowAction::CloseTab(_)
+                if self.is_ask() =>
+            {
+                false
+            }
             WindowAction::OpenPalette => self.open_palette(),
             WindowAction::TogglePalette => self.toggle_palette(),
-            WindowAction::CloseTab(mode) => self.change_tabs(|shell| close_tabs(shell, mode)),
+            WindowAction::CloseTab(mode) => self.change_tabs(|shell| shell.close_tabs(mode)),
             WindowAction::PreviousTab => {
-                self.change_tabs(|shell| step_tab(shell, TabStep::Previous))
+                self.change_tabs(|shell| shell.step_tab(TabStep::Previous))
             }
-            WindowAction::NextTab => self.change_tabs(|shell| step_tab(shell, TabStep::Next)),
-            WindowAction::LastTab => self.change_tabs(|shell| goto_tab(shell, usize::MAX)),
-            WindowAction::GotoTab(position) => self.change_tabs(|shell| goto_tab(shell, position)),
+            WindowAction::NextTab => self.change_tabs(|shell| shell.step_tab(TabStep::Next)),
+            WindowAction::LastTab => self.change_tabs(|shell| shell.goto_tab(usize::MAX)),
+            WindowAction::GotoTab(position) => self.change_tabs(|shell| shell.goto_tab(position)),
             WindowAction::ReloadConfig => {
                 self.config_reload.reload();
                 true
             }
-            WindowAction::OpenSettings if self.is_quake() => {
+            WindowAction::OpenSettings if self.is_quake() || self.is_ask() => {
                 self.toggle_side_panel(SidePanel::Appearance)
             }
             WindowAction::OpenSettings => self.change_tabs(WindowShell::open_settings),
@@ -77,6 +81,9 @@ impl SessionWindow {
             // The terminal surface pastes into the terminal that received the key.
             WindowAction::Paste(_) => false,
             WindowAction::ToggleAgentsPanel => self.toggle_side_panel(SidePanel::Agents),
+            // Only the session window has a task picker; the quake and Ask windows ignore it.
+            WindowAction::ToggleTaskPicker => self.change_tabs(WindowShell::toggle_task_picker),
+            WindowAction::TogglePin => self.toggle_quake_pin(),
             WindowAction::ToggleFullscreen
             | WindowAction::ToggleMaximize
             | WindowAction::CloseWindow => perform_toplevel_action(&self.window, action),
@@ -94,34 +101,30 @@ impl SessionWindow {
         changed
     }
 
-    /// Shows the session palette through the window's `new-tab` action, which owns opening it;
-    /// the quake opens its own session list for the keyboard instead.
+    /// Shows the session palette's sessions without a tab through the window's `new-tab` action,
+    /// which owns opening it; the quake starts a session beside the shown one instead, or opens
+    /// its session list while no tab shows.
     fn open_palette(&self) -> bool {
         if self.is_quake() {
-            self.quake_command(QuakeListCommand::Open);
+            self.quake_command(QuakeListCommand::NewTab);
             return true;
         }
         WidgetExt::activate_action(&self.window, TabAction::New.detailed(), None).is_ok()
     }
 
-    /// Ghostty's `toggle_command_palette`: hides the palette when a tab can take its place. The
-    /// quake toggles its session list, under any picker it opened.
+    /// Ghostty's `toggle_command_palette`: shows the palette with every session, or hides it
+    /// when a tab can take its place. The quake toggles its session list, under any picker it
+    /// opened.
     fn toggle_palette(&self) -> bool {
         if self.is_quake() && !self.shell.borrow().palette_shown() {
             self.quake_command(QuakeListCommand::Toggle);
             return true;
         }
-        if !self.shell.borrow().palette_shown() {
-            return self.open_palette();
-        }
-        self.change_tabs(|shell| {
-            shell.dismiss_picker();
-            !shell.palette_shown()
-        })
+        self.change_tabs(WindowShell::toggle_picker)
     }
 
-    /// Lays the shown terminal out again after its font or padding changed.
-    fn relayout(&self) {
+    /// Lays the shown terminal out again after its font, padding, or start column changed.
+    pub(super) fn relayout(&self) {
         if let Some(pixels) = self.content.pixels() {
             self.surface_resized(pixels);
         }
@@ -131,97 +134,13 @@ impl SessionWindow {
     /// input settings, and the surface's font, padding, shaders, and keybindings.
     pub(super) fn apply_config(&self, load: TerminalConfigLoad) {
         let config = load.config;
-        let background = TerminalBackground::from_config(&config.ghostty);
-        style::set_background(&self.style, background);
-        style::show_window_background(&self.window, background);
+        let colors = ChromeColors::from_config(&config.ghostty);
+        style::set_colors(&self.style, colors);
+        style::show_window_background(&self.window, colors);
         self.shell
             .borrow_mut()
             .set_terminal_settings(terminal_settings(&config));
         self.content.apply_config(config);
         self.relayout();
-    }
-}
-
-/// Ghostty's `close_tab` over the tab row, where the Settings tab follows the session tabs;
-/// closing this tab while the palette shows closes the palette, as the tab row's close shortcut
-/// always did.
-fn close_tabs(shell: &mut WindowShell, mode: CloseTabMode) -> bool {
-    let ids = shell.tabs().row();
-    let closing: Vec<_> = match (mode, shell.tabs().selection()) {
-        (CloseTabMode::This, Selection::Session(tab)) => vec![tab.id()],
-        (CloseTabMode::This, Selection::Settings(id)) => vec![id],
-        (CloseTabMode::This, Selection::Picker(_)) => {
-            shell.dismiss_picker();
-            return !shell.palette_shown();
-        }
-        (CloseTabMode::This, Selection::Nothing) => return false,
-        (CloseTabMode::Other, _) => {
-            let Some(current) = shell.tabs().shown_in_row() else {
-                return false;
-            };
-            ids.into_iter().filter(|id| *id != current).collect()
-        }
-        (CloseTabMode::Right, _) => {
-            let Some(current) = shell.tabs().shown_in_row() else {
-                return false;
-            };
-            ids.into_iter()
-                .skip_while(|id| *id != current)
-                .skip(1)
-                .collect()
-        }
-    };
-    for id in &closing {
-        shell.close_by_user(*id);
-    }
-    !closing.is_empty()
-}
-
-/// Ghostty's `previous_tab` and `next_tab`, which wrap around the tab row and perform only when
-/// the selected tab changes, so with one tab the key reaches the program.
-fn step_tab(shell: &mut WindowShell, step: TabStep) -> bool {
-    let ids = shell.tabs().row();
-    let current = shell.tabs().selected_in_row();
-    match adjacent_tab(&ids, current, step) {
-        Some(id) if Some(id) != current => {
-            shell.select(id);
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Ghostty's `goto_tab`: a one-based position, where positions past the last select the last;
-/// performs only when the selected tab changes.
-fn goto_tab(shell: &mut WindowShell, position: usize) -> bool {
-    let ids = shell.tabs().row();
-    match tab_at(&ids, position) {
-        Some(id) if shell.tabs().selected_in_row() != Some(id) => {
-            shell.select(id);
-            true
-        }
-        _ => false,
-    }
-}
-
-/// The tab at a one-based `position`, or the last for positions past it; none for `0`.
-fn tab_at<T: Copy>(tabs: &[T], position: usize) -> Option<T> {
-    let index = position.checked_sub(1)?;
-    tabs.get(index).or_else(|| tabs.last()).copied()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn positions_past_the_last_tab_select_the_last_and_zero_selects_none() {
-        let tabs = [10, 20, 30];
-        assert_eq!(tab_at(&tabs, 1), Some(10));
-        assert_eq!(tab_at(&tabs, 3), Some(30));
-        assert_eq!(tab_at(&tabs, 8), Some(30));
-        assert_eq!(tab_at(&tabs, usize::MAX), Some(30));
-        assert_eq!(tab_at(&tabs, 0), None);
-        assert_eq!(tab_at::<u8>(&[], 1), None);
     }
 }

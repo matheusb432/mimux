@@ -6,9 +6,14 @@ description = "Installed command-line interface for Mimux operations."
 license.workspace = true
 repository.workspace = true
 publish = ["crates-io"]
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [[bin]]
-name = "mimux"
+name = "mimux-cli"
 path = "src/main.rs"
 
 [lib]
@@ -22,7 +27,8 @@ clap = { workspace = true }
 clap-cargo = "0.18.3"
 futures-util = { version = "0.3", features = ["sink"] }
 jiff = { workspace = true }
-mimux-client = { workspace = true, features = ["local-server", "native-streaming"] }
+mimux-client = { workspace = true, features = ["desktop-bus", "local-server", "native-streaming"] }
+mimux-mcp = { workspace = true }
 mimux-models = { workspace = true }
 mimux-native-service = { workspace = true }
 mimux-wire = { workspace = true }

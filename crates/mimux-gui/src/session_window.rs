@@ -1,7 +1,12 @@
 //! The session window: draws the [`WindowShell`] and forwards input and toolkit state to it. The
 //! quake role draws the same shell without a header or frame, with the tab row along its bottom
 //! edge and its session list over the terminal. Both show the shell's side panel in a
-//! [slot](SidePanelView) beside the terminal.
+//! [slot](SidePanelView) beside the terminal; the session window shows its Agents sidebar in a
+//! [column](crate::agents_column::AgentsColumn) over the terminal's start edge and its header
+//! and tab row in a [band](crate::top_bar) over its top edge, each with glass over the terminal's
+//! picture. The Ask role draws its one conversation without a frame, under a row naming it. Each
+//! role builds and draws its chrome in its module: [`main_chrome`], [`quake_chrome`], and
+//! [`ask_chrome`].
 //!
 //! Desktop commands and terminal notices reach the shell on the GTK main thread through local
 //! futures, and the window redraws from a [`WindowView`] after each batch. Closing tears the shell
@@ -12,77 +17,95 @@
 //! over the terminal, or chosen in the file dialog the palette opens, reach the shell, which
 //! decides where they go.
 
+mod ask_chrome;
+mod batches;
+mod expiry;
 mod keybindings;
+mod keyboard;
+mod launch;
+mod main_chrome;
+mod quake_chrome;
+mod quake_dock;
+mod visibility;
 
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU32,
-    panic::{AssertUnwindSafe, catch_unwind},
+    ops::ControlFlow,
     path::PathBuf,
     rc::{Rc, Weak},
     time::Duration,
 };
 
 use gtk4::{gdk, gio, glib, prelude::*};
-use mimux_client::local_server::{pet_state::PetStateDirectory, usage_display};
+use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
+use mimux_client::local_server::usage_display;
 use mimux_gui::{
+    key_classes::{is_enter, is_plain},
     path_hover::MarkedPath,
-    quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListEffect},
+    quake::{
+        dock_bus::QuakeDockBus,
+        list::{QuakeContext, QuakeListCommand},
+    },
     server_link::{ServerLink, ServerReach},
-    session_files::SessionFiles,
-    session_window_state::{SessionWindowState, SessionWindowStateFile},
+    session_window_state::{SessionWindowState, SessionWindowStateFile, SessionWindowStateWriter},
+    summon_context::{SummonContext, SummonTab},
     tab_terminal::{ClipboardRequest, TabTerminal},
+    task_picker_keys::{TaskPickerKey, task_picker_key},
     window_shell::{
-        ShellCommand, TerminalNotices, WindowEffect, WindowShell,
+        RequestedProfile, ShellCommand, TerminalNotice, TerminalNotices, WindowEffect, WindowShell,
         agents::current_agent_time,
         palette::{PaletteCommand, PalettePage},
         side_panel::{SidePanel, SidePanelSide},
         status_card::{EnterOutcome, EnterPress},
-        tabs::{NativeTabId, Selection},
+        tab_menu::TabMenuCommand,
+        tabs::NativeTabId,
+        task_picker::TaskPickerCommand,
         uploads::{DROPPED_FILES_MAX, UploadBatchId, UploadStatusState, UploadStatusView},
     },
 };
-use mimux_models::{HostSession, ghostty::ActivationToken};
+use mimux_models::{HostSession, connections::ConfiguredServerPort, ghostty::ActivationToken};
 use mimux_terminal_engine::SurfaceLayout;
 use mimux_terminal_renderer::font::ContentScale;
 use tokio::sync::{mpsc, watch};
 
+use self::{
+    ask_chrome::{AskChrome, ask_window_size},
+    expiry::Expiry,
+    keyboard::{KeyboardHolders, KeyboardMoment, KeyboardTarget, Surface, keyboard_target},
+    main_chrome::{MainChrome, MainStage},
+    quake_chrome::QuakeChrome,
+    visibility::{MonitorPresence, SurfaceMonitors},
+};
 use crate::{
-    agents_panel::{AgentsPanelCommand, AgentsPanelHandler},
-    agents_sidebar::AgentsSidebar,
-    appearance_panel_widget::{AppearanceHooks, AppearancePanelWidget},
+    agents_column::{COLUMN_WIDTH_DEFAULT_PX, ColumnChange},
+    agents_panel::AgentsPanelCommand,
+    agents_resume_modal::ResumeModal,
+    appearance_panel_widget::{AppearanceHooks, AppearanceLink, AppearancePanelWidget},
     backend::WindowLink,
     config_reload::ConfigReload,
-    content_area::{ContentArea, ResizeHandler},
-    file_viewer_card::FileViewerCard,
+    content_area::ContentArea,
+    glass_look::{self, BandGlass, ColumnGlass, GlassLook},
+    host_edge::{HostEdge, HostEdgeBand},
+    instance,
+    launch_timing::{LaunchStep, LaunchTiming},
     lost_server_panel::{LostServerCommand, LostServerHandler, StartState},
-    quake_overlay::{QuakeHandler, QuakeOverlay},
+    overlay_layer::{OverlayLayer, PanelBackdrop},
     server_start::{self, ServerStart},
     session_palette::SessionPalette,
     side_panel_view::{SidePanelView, SlotChange},
-    style::{self, TerminalBackground},
+    stage_card_glass::{CardBackdrop, StageCardGlass},
+    style::{self, ChromeColors},
     surface_layout::{self, SurfacePixels},
     tab_actions::TabAction,
-    tab_row::TabRow,
+    tab_row::tab_menu::TabMenuHooks,
+    task_picker_view::TaskPickerOverlay,
     terminal_clipboard,
-    terminal_config::TerminalConfigLoad,
-    terminal_path_hover::{PathOpened, TerminalPathHover},
-    upload_feedback::{DragEvent, DragHandler, DropCard, drop_target},
-    window_header::WindowHeader,
+    upload_feedback::{DragEvent, DropCard, drop_target},
     window_role::WindowRole,
-    window_view::{Page, TabStep, WINDOW_TITLE, WindowView, adjacent_tab},
+    window_view::{ChromeSource, ChromeView, Page, WindowView},
 };
 
-const WINDOW_WIDTH_DEFAULT: i32 = 960;
-const WINDOW_HEIGHT_DEFAULT: i32 = 600;
-const TERMINAL_WIDTH_MIN_PX: i32 = 320;
-/// The quake's size before the `quake-terminal` extension places it, as a right-docked column.
-const QUAKE_WIDTH_DEFAULT: i32 = 640;
-/// The quake is narrow, so its terminal yields more of its width to the side panel.
-const QUAKE_TERMINAL_WIDTH_MIN_PX: i32 = 200;
-const QUAKE_HEIGHT_DEFAULT: i32 = 800;
-/// Desktop commands applied before one redraw.
-const COMMAND_BATCH_MAX: usize = 32;
 /// Bounds how long a closing window waits for its terminals' workers.
 const RETIREMENT_DURATION_MAX: Duration = Duration::from_secs(3);
 /// How often an open Agents panel redraws its elapsed times, which count minutes.
@@ -94,23 +117,17 @@ const UPLOAD_FAILED_DURATION: Duration = Duration::from_secs(10);
 
 /// What a window role draws around its terminal.
 enum Chrome {
-    /// The session window's header and tab row, and its Agents sidebar below them.
-    Tabs {
-        header: WindowHeader,
-        tab_row: TabRow,
-        sidebar: SidePanelView,
-        agents: Rc<AgentsSidebar>,
-        /// Marks paths under the pointer while Ctrl is held and opens them in `viewer`.
-        paths: Rc<TerminalPathHover>,
-        viewer: Rc<FileViewerCard>,
-    },
-    /// The quake's tab row below a terminal that runs to the other edges, and its session list
-    /// over that terminal.
-    Quake {
-        tab_row: TabRow,
-        overlay: Rc<QuakeOverlay>,
-        list: RefCell<QuakeList>,
-    },
+    Main(MainChrome),
+    Quake(QuakeChrome),
+    Ask(AskChrome),
+}
+
+/// The application's stateful actions whose state the window keeps current.
+pub(crate) struct WindowActions {
+    /// Selects a profile by name or id; its state is the selected profile's id.
+    pub(crate) profile: gio::SimpleAction,
+    /// Its state is the window's [`SummonContext`].
+    pub(crate) context: gio::SimpleAction,
 }
 
 /// Receives the files chosen for a tab in the file dialog; none when the dialog was dismissed.
@@ -118,37 +135,44 @@ type FilesPicked = Rc<dyn Fn(NativeTabId, Vec<PathBuf>)>;
 
 pub(crate) struct SessionWindow {
     window: gtk4::ApplicationWindow,
+    /// Shows menus and details over the whole window.
+    layer: OverlayLayer,
+    host_edge: HostEdgeBand,
     shell: RefCell<WindowShell>,
+    /// Whether the compositor shows the window on a monitor, which the toplevel state can miss.
+    monitors: Rc<SurfaceMonitors<gdk::Monitor>>,
     chrome: Chrome,
     content: ContentArea,
     slot: SidePanelView,
     palette: Rc<SessionPalette>,
+    /// Shows the session window's task picker; other windows never open it.
+    task_picker: Rc<TaskPickerOverlay>,
     drop_card: DropCard,
     files_picked: FilesPicked,
     /// Clears a finished upload's status once it has shown long enough.
-    upload_status_expired: Rc<dyn Fn(UploadBatchId)>,
-    /// The finished upload status whose expiry is scheduled.
-    upload_status_expiring: Cell<Option<UploadBatchId>>,
-    /// Its state is the selected profile's id.
-    profile_action: gio::SimpleAction,
+    upload_status_expiry: Expiry<UploadBatchId>,
+    actions: WindowActions,
     server_link: ServerLink,
     page_shown: Cell<Option<Page>>,
-    style: gtk4::CssProvider,
+    style: style::Stylesheet,
     config_reload: Rc<ConfigReload>,
     /// Where the window remembers whether its Agents panel is open; the quake has none.
-    window_state: Option<SessionWindowStateFile>,
-    /// Redraws the Agents panel when the saved usage account choices change; the quake has no
-    /// Agents panel.
-    _usage_choices_monitor: Option<gio::FileMonitor>,
+    window_state: Option<SessionWindowStateWriter>,
+    /// The server's port, whose quake window shows resumed sessions outside every project.
+    port: ConfiguredServerPort,
+    /// The launch's timing, until the window reports it.
+    launch: RefCell<Option<LaunchTiming>>,
+    /// The quake's dock in the GNOME Shell extension; other windows have none.
+    quake_bus: RefCell<Option<Rc<QuakeDockBus>>>,
 }
 
 impl SessionWindow {
-    /// `profile_action` is the application's stateful action that selects a profile by name or id.
     pub(crate) fn new(
         application: &libadwaita::Application,
         role: WindowRole,
         link: WindowLink,
-        profile_action: gio::SimpleAction,
+        actions: WindowActions,
+        launch: Option<LaunchTiming>,
     ) -> Rc<Self> {
         let WindowLink {
             mut shell,
@@ -162,102 +186,118 @@ impl SessionWindow {
             window_state,
             appearance,
             files,
+            port,
         } = link;
-        let remembered = remembered_state(window_state.as_ref());
-        if remembered.agents_panel_open {
-            shell.open_side_panel(SidePanel::Agents);
-        }
-        shell.restore_agent_pins(remembered.pinned_agent_sessions);
-        let background = TerminalBackground::from_config(&terminal.ghostty);
+        let column_width = restore_remembered_state(&mut shell, window_state.as_ref());
+        let colors = ChromeColors::from_config(&terminal.ghostty);
+        let ask_size = ask_window_size(&terminal);
         let session = Rc::new_cyclic(|session: &Weak<Self>| {
             let content_area = ContentArea::new(
                 terminal,
-                resize_handler(session.clone()),
+                Rc::new(weak_handler(session, Self::surface_resized)),
                 lost_server_handler(session.clone()),
             );
             content_area.set_binding_window(Rc::new(keybindings::SessionBindings(session.clone())));
             let config_reload = ConfigReload::new(
                 config_source,
                 &config_files,
-                reload_handler(session.clone()),
+                weak_handler(session, Self::apply_config),
             );
-            let palette = SessionPalette::new(palette_handler(session.clone()));
             content_area
                 .widget()
-                .add_controller(drop_target(drag_handler(session.clone())));
-            let stage = gtk4::Overlay::builder()
-                .child(content_area.widget())
-                .build();
+                .add_controller(drop_target(Rc::new(weak_handler(session, Self::drag))));
+            let (stage, layer, host_edge) = stage_and_layer(session, &content_area);
             let (chrome, window, slot) = match role {
                 WindowRole::Main => {
-                    stage.set_width_request(TERMINAL_WIDTH_MIN_PX);
-                    let slot = SidePanelView::new(&stage, SidePanelSide::End, WINDOW_WIDTH_DEFAULT);
-                    let (chrome, window) = main_chrome(
+                    let (main, window, slot) = MainChrome::new(
                         session,
                         application,
-                        &profile_action,
+                        &actions.profile,
                         MainStage {
-                            slot: &slot,
                             stage: &stage,
                             content: &content_area,
+                            column_width,
                         },
+                        &layer,
                         files,
                     );
-                    (chrome, window, slot)
+                    (Chrome::Main(main), window, slot)
                 }
-                WindowRole::Quake => quake_chrome(session, application, &stage),
+                WindowRole::Quake => {
+                    let (quake, window, slot) =
+                        QuakeChrome::new(session, application, &stage, &content_area, &layer);
+                    (Chrome::Quake(quake), window, slot)
+                }
+                WindowRole::Ask => {
+                    let (ask, window, slot) =
+                        AskChrome::new(application, &stage, &content_area, &layer, ask_size);
+                    (Chrome::Ask(ask), window, slot)
+                }
             };
-            slot.add(
-                SidePanel::Appearance,
-                AppearancePanelWidget::new(appearance, appearance_hooks(session.clone())),
-            );
-            // The drop card and the palette stay above the status cards the content area adds per
-            // tab, and above the quake's session list.
-            let drop_card = DropCard::new();
-            stage.add_overlay(drop_card.widget());
-            stage.add_overlay(palette.widget());
-            let usage_choices_monitor = match role {
-                WindowRole::Main => watch_usage_display_choices(session.clone()),
-                WindowRole::Quake => None,
-            };
-            let style = style::load(&WidgetExt::display(&window), background);
-            style::show_window_background(&window, background);
+            add_appearance_panel(session, &slot, &layer, appearance);
+            let cards = stage_cards(session, &stage);
+            let style = style::load(&WidgetExt::display(&window), colors);
+            style::show_window_background(&window, colors);
             Self {
                 window,
+                layer,
+                host_edge,
                 shell: RefCell::new(shell),
+                monitors: SurfaceMonitors::for_surface(weak_handler(
+                    session,
+                    Self::monitors_changed,
+                )),
                 chrome,
                 content: content_area,
                 slot,
-                palette,
-                drop_card,
+                palette: cards.palette,
+                task_picker: cards.task_picker,
+                drop_card: cards.drop_card,
                 files_picked: files_picked_handler(session.clone()),
-                upload_status_expired: upload_status_expiry_handler(session.clone()),
-                upload_status_expiring: Cell::new(None),
-                profile_action,
+                upload_status_expiry: Expiry::new(weak_handler(session, Self::clear_upload_status)),
+                actions,
                 server_link: server_link.clone(),
                 page_shown: Cell::new(None),
                 style,
                 config_reload,
-                window_state,
-                _usage_choices_monitor: usage_choices_monitor,
+                window_state: window_state.map(SessionWindowStateFile::into_writer),
+                port,
+                launch: RefCell::new(launch),
+                quake_bus: RefCell::default(),
             }
         });
         session.install_actions();
         session.connect_window();
-        spawn_command_loop(Rc::downgrade(&session), commands);
-        spawn_notice_loop(Rc::downgrade(&session), notices);
-        spawn_desktop_watch(Rc::downgrade(&session), desktop);
-        spawn_server_watch(Rc::downgrade(&session), server_link.reach());
-        spawn_agents_redraw(Rc::downgrade(&session));
+        session.follow_launch();
+        session.follow_desktop(commands, notices, desktop);
         session.refresh();
         session
     }
 
-    pub(crate) fn present(&self, token: Option<&ActivationToken>) {
+    /// Follows the desktop's commands, the terminals' notices, the desktop task, the server's
+    /// reach, and the Agents panel's clock.
+    fn follow_desktop(
+        self: &Rc<Self>,
+        commands: mpsc::Receiver<ShellCommand>,
+        notices: TerminalNotices,
+        desktop: tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        spawn_command_loop(Rc::downgrade(self), commands);
+        spawn_notice_loop(Rc::downgrade(self), notices);
+        spawn_desktop_watch(Rc::downgrade(self), desktop);
+        spawn_server_watch(Rc::downgrade(self), self.server_link.reach());
+        if matches!(self.chrome, Chrome::Main(_)) {
+            spawn_agents_redraw(Rc::downgrade(self));
+        }
+    }
+
+    /// Presents the window itself with `token`, which the shell needs to give it focus.
+    fn present_window(&self, token: Option<&ActivationToken>) {
         if let Some(token) = token {
             self.window.set_startup_id(token.as_ref());
         }
         self.window.present();
+        self.launch_step(LaunchStep::Presented);
     }
 
     /// Moves the cursor that custom shaders read while `moving`, as a preview of a cursor or
@@ -268,7 +308,14 @@ impl SessionWindow {
 
     /// `profile` is a profile's name or id.
     pub(crate) fn select_profile(&self, profile: String) {
-        self.shell.borrow().select_profile(profile);
+        self.shell
+            .borrow()
+            .select_profile(RequestedProfile::NameOrId(profile));
+    }
+
+    pub(crate) fn open_settings(&self) {
+        self.shell.borrow_mut().open_settings_when_connected();
+        self.refresh();
     }
 
     /// Shows `session` as the Agents panel's Open does, once the desktop connected.
@@ -349,38 +396,60 @@ impl SessionWindow {
         }
     }
 
+    const fn role(&self) -> WindowRole {
+        match self.chrome {
+            Chrome::Main(_) => WindowRole::Main,
+            Chrome::Quake(_) => WindowRole::Quake,
+            Chrome::Ask(_) => WindowRole::Ask,
+        }
+    }
+
     const fn is_quake(&self) -> bool {
-        matches!(self.chrome, Chrome::Quake { .. })
+        matches!(self.chrome, Chrome::Quake(_))
+    }
+
+    const fn is_ask(&self) -> bool {
+        matches!(self.chrome, Chrome::Ask(_))
+    }
+
+    /// Hides the Ask window while it is active, as `mimux-gui ask toggle` asks; otherwise shows
+    /// the conversation for `tab`, the tab the user viewed, and presents the window with `token`.
+    /// Hiding minimizes rather than unmaps, which would tear the terminal's GL area down.
+    pub(crate) fn toggle_ask(&self, tab: Option<SummonTab>, token: Option<&ActivationToken>) {
+        if self.window.is_active() {
+            eprintln!("hiding the window on toggle");
+            self.window.minimize();
+            return;
+        }
+        self.shell.borrow().summon(tab);
+        self.present_window(token);
     }
 
     /// Closes the quake's session list, unless the quake holds no session; redraw afterwards.
     fn close_quake_list(&self) {
-        if let Chrome::Quake { list, .. } = &self.chrome {
+        if let Chrome::Quake(quake) = &self.chrome {
             let shell = self.shell.borrow();
-            list.borrow_mut()
+            quake
+                .list
+                .borrow_mut()
                 .command(QuakeListCommand::Close, &QuakeContext::from_shell(&shell));
         }
     }
 
     /// Runs a quake list command and applies its effect to the shell.
     fn quake_command(&self, command: QuakeListCommand) {
-        let Chrome::Quake { list, .. } = &self.chrome else {
+        let Chrome::Quake(quake) = &self.chrome else {
             return;
         };
         let effect = {
             let shell = self.shell.borrow();
-            list.borrow_mut()
+            quake
+                .list
+                .borrow_mut()
                 .command(command, &QuakeContext::from_shell(&shell))
         };
         if let Some(effect) = effect {
-            let mut shell = self.shell.borrow_mut();
-            match effect {
-                QuakeListEffect::SelectTab(id) => shell.select(id),
-                QuakeListEffect::CloseTab(id) => shell.close_by_user(id),
-                QuakeListEffect::Attach(session) => shell.open_session(session),
-                QuakeListEffect::Start(host) => shell.start_scratch(host),
-                QuakeListEffect::OpenPicker => shell.request_picker(),
-            }
+            effect.apply(&mut self.shell.borrow_mut());
         }
         self.refresh();
     }
@@ -409,13 +478,15 @@ impl SessionWindow {
         self.window.connect_realize(glib::clone!(
             #[weak(rename_to = session)]
             self,
-            move |_| session.follow_toplevel_state()
+            move |_| session.follow_surface()
         ));
         self.window.connect_is_active_notify(glib::clone!(
             #[weak(rename_to = session)]
             self,
             move |window| {
+                session.publish_context();
                 session.content.update_focus();
+                session.column_changed(ColumnChange::Focus);
                 // A quake hidden while its list showed comes back on its terminal.
                 if !window.is_active() {
                     session.shell.borrow_mut().release_enter();
@@ -433,6 +504,18 @@ impl SessionWindow {
             move |controller, key, keycode, modifiers| {
                 if is_control(key) {
                     session.content.set_control_held(true);
+                }
+                // The Resume confirmation holds the keyboard, so neither the window's bindings nor
+                // the terminal or the sidebar beneath it see a key.
+                if let Some(resume) = session.open_resume() {
+                    return resume.hold_key(key, modifiers);
+                }
+                // So does a panel on the overlay layer, which takes its own keys.
+                if session.layer.holds_keyboard() {
+                    return glib::Propagation::Proceed;
+                }
+                if let Some(routed) = session.task_picker_key(controller, key, keycode, modifiers) {
+                    return routed;
                 }
                 if key == gdk::Key::Escape
                     && is_plain(modifiers)
@@ -469,6 +552,30 @@ impl SessionWindow {
         self.window.add_controller(keys);
     }
 
+    /// Where a key goes while the task picker shows, which then takes every key: its own keys act
+    /// before window keybindings, which claim some of them, and no key reaches the terminal
+    /// beneath it. `None` while the picker is closed.
+    fn task_picker_key(
+        &self,
+        controller: &gtk4::EventControllerKey,
+        key: gdk::Key,
+        keycode: u32,
+        modifiers: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        let field = self.task_picker.focused_field()?;
+        let routed = task_picker_key(key, modifiers, field, || {
+            self.content.window_key(controller, key, keycode, modifiers)
+        });
+        Some(match routed {
+            TaskPickerKey::Command(command) => {
+                self.task_picker_command(command);
+                glib::Propagation::Stop
+            }
+            TaskPickerKey::Field if self.task_picker.holds_keyboard() => glib::Propagation::Proceed,
+            TaskPickerKey::Bound | TaskPickerKey::Field => glib::Propagation::Stop,
+        })
+    }
+
     /// Performs the shown tab's status card action, as its button would, when Enter does;
     /// returns whether the key stops at the window, as the action's Enter and its repeats do.
     fn press_enter(&self, modifiers: gdk::ModifierType) -> bool {
@@ -489,30 +596,41 @@ impl SessionWindow {
         }
     }
 
-    /// Minimizing and suspending change the toplevel's state, not its mapping.
-    fn follow_toplevel_state(self: &Rc<Self>) {
-        let Some(toplevel) = self.window.surface().and_downcast::<gdk::Toplevel>() else {
+    /// Minimizing changes the toplevel's state and the monitors the compositor shows the surface
+    /// on, not the window's mapping.
+    fn follow_surface(self: &Rc<Self>) {
+        let Some(surface) = self.window.surface() else {
+            return;
+        };
+        self.monitors.follow(&surface);
+        let Ok(toplevel) = surface.downcast::<gdk::Toplevel>() else {
             return;
         };
         toplevel.connect_state_notify(glib::clone!(
             #[weak(rename_to = session)]
             self,
-            move |_| session.update_visibility()
+            move |toplevel| {
+                tracing::debug!(state = ?toplevel.state(), "window toplevel state changed");
+                session.update_visibility();
+            }
         ));
     }
 
-    /// The shell shows no terminal while the window is unmapped, minimized, or suspended.
+    fn monitors_changed(&self, presence: MonitorPresence) {
+        tracing::debug!(?presence, "window monitor presence changed");
+        self.update_visibility();
+    }
+
+    /// The shell shows no terminal while the window is hidden, as [`visibility::window_shown`]
+    /// decides.
     fn update_visibility(&self) {
-        let hidden = self
+        let state = self
             .window
             .surface()
             .and_downcast::<gdk::Toplevel>()
-            .is_some_and(|toplevel| {
-                toplevel
-                    .state()
-                    .intersects(gdk::ToplevelState::MINIMIZED | gdk::ToplevelState::SUSPENDED)
-            });
-        let visible = self.window.is_mapped() && !hidden;
+            .map_or(gdk::ToplevelState::empty(), |toplevel| toplevel.state());
+        let visible =
+            visibility::window_shown(self.window.is_mapped(), state, self.monitors.presence());
         self.shell.borrow_mut().set_window_visible(visible);
         self.refresh();
     }
@@ -527,31 +645,62 @@ impl SessionWindow {
         true
     }
 
-    /// Gives the keyboard back to the shown terminal unless the palette or the quake's session
-    /// list holds it.
-    fn return_keyboard(&self) {
-        let list_open = match &self.chrome {
-            Chrome::Quake { overlay, .. } => overlay.holds_keyboard(),
-            Chrome::Tabs { .. } => false,
+    /// Moves the keyboard as [`keyboard_target`] decides at `moment`, while the page shows a
+    /// terminal when `terminal_shown` and the slot the Appearance panel when `appearance_open`.
+    fn move_keyboard(&self, moment: KeyboardMoment, terminal_shown: bool, appearance_open: bool) {
+        let quake_list_open = match &self.chrome {
+            Chrome::Quake(quake) => quake.overlay.holds_keyboard(),
+            Chrome::Main(_) | Chrome::Ask(_) => false,
         };
-        if !self.palette.is_open()
-            && !list_open
-            && !self.viewer_open()
-            && self.shell.borrow().side_panel(SidePanelSide::End) != Some(SidePanel::Appearance)
-            && matches!(self.page_shown.get(), Some(Page::Terminal(_)))
-        {
-            self.content.focus_terminal();
+        let holders = KeyboardHolders {
+            terminal_shown,
+            open: [
+                (Surface::Resume, self.resume_open()),
+                (Surface::TaskPicker, self.task_picker.is_open()),
+                (Surface::Palette, self.palette.is_open()),
+                (Surface::QuakeList, quake_list_open),
+                (Surface::Viewer, self.viewer_open()),
+                (Surface::Appearance, appearance_open),
+            ]
+            .into_iter()
+            .filter_map(|(surface, open)| open.then_some(surface))
+            .collect(),
+        };
+        match keyboard_target(&holders, moment) {
+            Some(KeyboardTarget::Terminal) => self.content.focus_terminal(),
+            Some(KeyboardTarget::TaskPicker) => self.task_picker.focus(),
+            Some(KeyboardTarget::Palette) => self.palette.focus(),
+            Some(KeyboardTarget::QuakeList) => {
+                if let Chrome::Quake(quake) = &self.chrome {
+                    quake.overlay.focus();
+                }
+            }
+            None => {}
         }
     }
 
+    /// Moves the keyboard at `moment`, between redraws, over the page the last redraw showed.
+    fn move_keyboard_between_redraws(&self, moment: KeyboardMoment) {
+        let appearance_open =
+            self.shell.borrow().side_panel(SidePanelSide::End) == Some(SidePanel::Appearance);
+        let terminal_shown = matches!(self.page_shown.get(), Some(Page::Terminal(_)));
+        self.move_keyboard(moment, terminal_shown, appearance_open);
+    }
+
+    /// Gives the keyboard back once a control let it go, as [`KeyboardMoment::Released`] decides.
+    fn return_keyboard(&self) {
+        self.move_keyboard_between_redraws(KeyboardMoment::Released);
+    }
+
     /// Gives the keyboard back to the shown terminal after pasted paths reached it, unless
-    /// something outside the terminal, such as a header popover or the Agents panel, holds it.
+    /// something outside the content area, such as a panel on the overlay layer or the Agents
+    /// panel, holds it.
     fn return_keyboard_after_paste(&self) {
         let content = self.content.widget().upcast_ref::<gtk4::Widget>();
         let keyboard_on_content = gtk4::prelude::RootExt::focus(&self.window)
             .is_none_or(|focus| &focus == content || focus.is_ancestor(content));
         if keyboard_on_content {
-            self.return_keyboard();
+            self.move_keyboard_between_redraws(KeyboardMoment::PastedOnContent);
         }
     }
 
@@ -581,6 +730,11 @@ impl SessionWindow {
 
     fn palette_command(&self, command: PaletteCommand) {
         self.shell.borrow_mut().palette_command(command);
+        self.refresh();
+    }
+
+    fn task_picker_command(&self, command: TaskPickerCommand) {
+        self.shell.borrow_mut().task_picker_command(command);
         self.refresh();
     }
 
@@ -637,17 +791,28 @@ impl SessionWindow {
         let Some(status) = status.filter(|status| status.finished()) else {
             return;
         };
-        if self.upload_status_expiring.replace(Some(status.id)) == Some(status.id) {
-            return;
-        }
         let duration = if status.state == UploadStatusState::Succeeded {
             UPLOAD_SUCCEEDED_DURATION
         } else {
             UPLOAD_FAILED_DURATION
         };
-        let expired = Rc::clone(&self.upload_status_expired);
-        let id = status.id;
-        glib::timeout_add_local_once(duration, move || expired(id));
+        self.upload_status_expiry.expire_after(status.id, duration);
+    }
+
+    fn clear_upload_status(&self, id: UploadBatchId) {
+        self.shell.borrow_mut().clear_upload_status(id);
+        self.refresh();
+    }
+
+    fn clear_tab_move_failure(&self, id: u64) {
+        self.shell.borrow_mut().clear_tab_move_failure(id);
+        self.refresh();
+    }
+
+    /// Shows a drop on the tab row and asks the desktop to save it.
+    fn move_tabs(&self, drop: MoveDesktopTabs) {
+        self.shell.borrow_mut().move_tabs(drop);
+        self.refresh();
     }
 
     fn surface_resized(&self, pixels: SurfacePixels) {
@@ -664,75 +829,50 @@ impl SessionWindow {
 
     /// Redraws from the shell, lays out a newly shown surface, and applies the shell's effects.
     fn refresh(&self) {
-        let effects = self.shell.borrow_mut().take_effects();
-        let view = WindowView::new(&self.shell.borrow());
-        self.profile_action.set_state(
+        let (effects, view) = {
+            let mut shell = self.shell.borrow_mut();
+            (shell.take_effects(), self.read_view(&shell))
+        };
+        self.actions.profile.set_state(
             &view
                 .profile_id
                 .map(|id| id.to_string())
                 .unwrap_or_default()
                 .to_variant(),
         );
-        self.content.show(&view);
+        self.publish_context();
+        self.follow_launch_shell();
+        let terminal_newly_shown = self.content.show(&view);
+        let shown_tab = view.tabs.iter().find(|tab| tab.selected);
+        self.host_edge.show(HostEdge::for_shown_tab(
+            self.role(),
+            shown_tab.map(|tab| &tab.key),
+            &view.host_monograms,
+        ));
         self.drop_card
             .show(view.drop_card.as_ref(), &view.host_monograms);
         self.expire_upload_status(view.upload_status.as_ref());
         let terminal_shown = matches!(view.page, Page::Terminal(_));
-        let list_released_keyboard = match &self.chrome {
-            Chrome::Tabs {
-                header,
-                tab_row,
-                agents,
-                paths,
-                viewer,
-                ..
-            } => {
-                header.show(&view);
-                tab_row.show(&view.tabs, &view.host_monograms);
-                tab_row.show_upload(view.upload_status.as_ref());
-                let shell = self.shell.borrow();
-                let open = view.start_panel == Some(SidePanel::Agents);
-                header.show_agents(shell.agents_needing_owner(), open);
-                let shown = shown_session(&shell);
-                viewer.follow_tab(shown.as_ref().map(|(tab, _)| *tab));
-                paths.set_session(shown);
-                if open {
-                    let usage_choices = usage_display::choices();
-                    let panel = shell.agents_panel(current_agent_time(), &usage_choices);
-                    agents.show(&panel);
-                }
-                false
-            }
-            Chrome::Quake {
-                tab_row,
-                overlay,
-                list,
-            } => {
-                tab_row.show(&view.tabs, &view.host_monograms);
-                tab_row.show_upload(view.upload_status.as_ref());
-                let shell = self.shell.borrow();
-                tab_row.show_notice(&shell.status().message);
-                let quake = list.borrow().view(&QuakeContext::from_shell(&shell));
-                overlay.show(quake.as_ref(), view.palette.is_none(), &view.host_monograms)
-            }
-        };
-        let palette_closed =
-            self.palette
-                .show(view.palette.as_ref(), terminal_shown, &view.host_monograms);
-        if (palette_closed || list_released_keyboard)
-            && terminal_shown
-            && !self.viewer_open()
-            && view.end_panel != Some(SidePanel::Appearance)
-        {
-            self.content.focus_terminal();
-        }
+        let list_released_keyboard = self.show_chrome(&view);
+        let card_closed = self.show_pickers(&view, terminal_shown) || list_released_keyboard;
+        let appearance_open = view.end_panel == Some(SidePanel::Appearance);
+        self.move_keyboard(
+            KeyboardMoment::Redrawn {
+                terminal_newly_shown,
+                card_closed,
+            },
+            terminal_shown,
+            appearance_open,
+        );
         if let Some(change) = self.slot.show(view.end_panel) {
-            self.side_panel_changed(change, terminal_shown);
+            self.side_panel_changed(change, terminal_shown, appearance_open);
         }
-        if let Chrome::Tabs { sidebar, .. } = &self.chrome
-            && let Some(change) = sidebar.show(view.start_panel)
+        if let Chrome::Main(main) = &self.chrome
+            && let Some(change) = main
+                .column
+                .show(view.start_panel == Some(SidePanel::Agents))
         {
-            self.side_panel_changed(change, terminal_shown);
+            self.side_panel_changed(change, terminal_shown, appearance_open);
         }
         if self.page_shown.replace(Some(view.page)) != Some(view.page)
             && let Page::Terminal(id) = view.page
@@ -747,8 +887,79 @@ impl SessionWindow {
                 WindowEffect::ReloadConfig => self.config_reload.reload(),
                 WindowEffect::PickFiles(tab) => self.pick_files(tab),
                 WindowEffect::FocusTerminal => self.return_keyboard_after_paste(),
+                WindowEffect::OpenInQuake(session) => self.open_in_quake(&session),
             }
         }
+    }
+
+    /// Draws the role's chrome around the terminal; returns whether its card over the stage, the
+    /// quake's session list or the Resume confirmation, let the keyboard go now.
+    fn show_chrome(&self, view: &WindowView) -> bool {
+        match (&self.chrome, &view.chrome) {
+            (Chrome::Main(main), ChromeView::Tabs(chrome)) => main.show(view, chrome),
+            (Chrome::Quake(quake), ChromeView::Quake(chrome)) => quake.show(view, chrome),
+            (Chrome::Ask(ask), ChromeView::Ask(chrome)) => {
+                ask.show(view, chrome);
+                false
+            }
+            // The view reads the chrome it is drawn on, so their roles always match.
+            (Chrome::Main(_) | Chrome::Quake(_) | Chrome::Ask(_), _) => false,
+        }
+    }
+
+    /// Shows the palette and the task picker as `view` asks; returns whether one closed and
+    /// neither shows.
+    fn show_pickers(&self, view: &WindowView, terminal_shown: bool) -> bool {
+        let palette_closed =
+            self.palette
+                .show(view.palette.as_ref(), terminal_shown, &view.host_monograms);
+        let task_picker_closed = self
+            .task_picker
+            .show(view.task_picker.as_ref(), terminal_shown);
+        // The shown tab, and with it whether the terminal blurs, may have changed beneath them.
+        self.refresh_card_glass();
+        (palette_closed || task_picker_closed)
+            && !self.palette.is_open()
+            && !self.task_picker.is_open()
+    }
+
+    /// Reads what the window draws from `shell`, with what its role's chrome reads beside it.
+    fn read_view(&self, shell: &WindowShell) -> WindowView {
+        match &self.chrome {
+            Chrome::Main(main) => WindowView::new(
+                shell,
+                ChromeSource::Tabs {
+                    usage_choices: &main.usage_choices.borrow(),
+                },
+            ),
+            Chrome::Quake(quake) => {
+                WindowView::new(shell, ChromeSource::Quake(&quake.list.borrow()))
+            }
+            Chrome::Ask(_) => WindowView::new(shell, ChromeSource::Ask),
+        }
+    }
+
+    /// Publishes whether the window is active and what its shown tab shows.
+    fn publish_context(&self) {
+        let context = SummonContext::from_shell(&self.shell.borrow(), self.window.is_active());
+        self.actions.context.set_state(&context.to_variant());
+    }
+
+    /// Reads the usage account choices again and redraws an open Agents panel with them, as its
+    /// elapsed times and usage foot change without a redraw of the window.
+    fn refresh_agents(&self) {
+        let Chrome::Main(main) = &self.chrome else {
+            return;
+        };
+        main.usage_choices.replace(usage_display::choices());
+        let panel = {
+            let shell = self.shell.borrow();
+            if !shell.shows_side_panel(SidePanel::Agents) {
+                return;
+            }
+            shell.agents_panel(current_agent_time(), &main.usage_choices.borrow())
+        };
+        main.agents.show(&panel);
     }
 
     /// Shows `panel` in the slot, or hides it while it shows; false when the window does not
@@ -789,30 +1000,112 @@ impl SessionWindow {
     /// Whether a shown side panel holds the keyboard, so it can handle dismissal first.
     fn side_panel_has_focus(&self) -> bool {
         let sidebar_has_focus = match &self.chrome {
-            Chrome::Tabs { sidebar, .. } => sidebar.has_focus(),
-            Chrome::Quake { .. } => false,
+            Chrome::Main(main) => main.column.has_focus(),
+            Chrome::Quake(_) | Chrome::Ask(_) => false,
         };
         self.slot.has_focus() || sidebar_has_focus
     }
 
-    /// Remembers whether Agents is the open panel for the next launch, and gives the keyboard
-    /// back to the shown terminal unless an editor panel, which takes it, opened.
-    fn side_panel_changed(&self, change: SlotChange, terminal_shown: bool) {
+    /// Follows the Agents column: the terminal's grid keeps beside it, laid out again only when
+    /// that moved, its glass follows it at once, and focus within it keeps the shader moving.
+    /// A resize that ended is remembered.
+    fn column_changed(&self, change: ColumnChange) {
+        let Chrome::Main(MainChrome { column, .. }) = &self.chrome else {
+            return;
+        };
+        self.content
+            .set_glass(column.glass().map(|(covered, strength)| ColumnGlass {
+                column: covered,
+                look: GlassLook::SMOKED,
+                strength,
+            }));
+        self.content
+            .set_focus_beside(column.has_focus() && self.window.is_active());
+        self.layer.refresh_backdrop();
+        self.refresh_card_glass();
+        if self.content.set_start_column(column.inset()) {
+            self.relayout();
+        }
+        if change == ColumnChange::Resized {
+            let open = self.shell.borrow().shows_side_panel(SidePanel::Agents);
+            self.save_window_state(open);
+        }
+    }
+
+    /// Follows the top bar's height: the terminal's grid, the cards over it, the Agents column,
+    /// and the side panel slot keep below the bar, laid out again only when the grid moved, and
+    /// the terminal blurs its picture beneath the bar.
+    fn top_bar_changed(&self, height: u32) {
+        let Chrome::Main(MainChrome { column, .. }) = &self.chrome else {
+            return;
+        };
+        column.set_top_inset(height);
+        self.slot.set_top_inset(height);
+        let band = BandGlass {
+            height,
+            look: GlassLook::SMOKED,
+        };
+        if self.content.set_top_band(Some(band)) {
+            self.relayout();
+        }
+        self.layer.refresh_backdrop();
+        self.refresh_card_glass();
+    }
+
+    /// Blurs the terminal beneath the overlay layer's panel while only the terminal lies beneath
+    /// it, and only while the terminal blurs at all; returns whether it does, so the panel draws
+    /// its tint for glass.
+    fn show_panel_glass(&self, backdrop: Option<PanelBackdrop>) -> bool {
+        let glass = backdrop
+            .filter(|_| self.content.blurs_glass())
+            .and_then(|backdrop| {
+                glass_look::panel_glass(&self.layer, self.content.terminal_widget(), backdrop)
+            });
+        self.content.set_panel_glass(glass);
+        glass.is_some()
+    }
+
+    /// Blurs the terminal beneath a card over the stage while only the terminal lies beneath it,
+    /// and only while the terminal blurs at all; returns whether it does, so the card draws its
+    /// tint for glass.
+    fn show_card_glass(&self, glass: &StageCardGlass, backdrop: Option<CardBackdrop>) -> bool {
+        let pane = backdrop
+            .filter(|_| self.content.blurs_glass())
+            .and_then(|backdrop| {
+                glass_look::card_glass(glass, self.content.terminal_widget(), backdrop)
+            });
+        self.content.set_card_glass(glass.card_kind(), pane);
+        pane.is_some()
+    }
+
+    /// Asks the open cards over the stage where their glass goes again.
+    fn refresh_card_glass(&self) {
+        if self.palette.is_open() {
+            self.palette.glass().refresh();
+        }
+        if self.task_picker.is_open() {
+            self.task_picker.glass().refresh();
+        }
+    }
+
+    /// Remembers whether Agents is the open panel for the next launch, and moves the keyboard as
+    /// [`KeyboardMoment::PanelChanged`] decides.
+    fn side_panel_changed(&self, change: SlotChange, terminal_shown: bool, appearance_open: bool) {
         let agents = Some(SidePanel::Agents);
         if change.closed == agents || change.opened == agents {
             self.save_window_state(change.opened == agents);
         }
-        if change.opened != Some(SidePanel::Appearance) {
-            if self.palette.is_open() {
-                self.palette.focus();
-            } else if terminal_shown && !self.viewer_open() {
-                self.content.focus_terminal();
-            }
-        }
+        let moment = KeyboardMoment::PanelChanged {
+            appearance_opened: change.opened == Some(SidePanel::Appearance),
+        };
+        self.move_keyboard(moment, terminal_shown, appearance_open);
     }
 
     fn agents_command(&self, command: AgentsPanelCommand) {
-        let pins_changed = matches!(command, AgentsPanelCommand::TogglePin(_));
+        let remembered = matches!(
+            command,
+            AgentsPanelCommand::TogglePin(_) | AgentsPanelCommand::ToggleClosed
+        );
         {
             let mut shell = self.shell.borrow_mut();
             match command {
@@ -822,30 +1115,89 @@ impl SessionWindow {
                     answer,
                 } => shell.answer_agent(&key, revision, answer),
                 AgentsPanelCommand::Open(session) => shell.open_agent_session(session),
-                AgentsPanelCommand::ShowTask(id) => shell.show_agent_task(id),
-                AgentsPanelCommand::CloseTask => shell.close_agent_task(),
                 AgentsPanelCommand::TogglePin(session) => shell.toggle_agent_pin(session),
                 AgentsPanelCommand::Reveal { item, link } => shell.reveal_app_item(&item, link),
+                AgentsPanelCommand::Close { key, revision } => {
+                    shell.close_agent_thread(&key, revision);
+                }
+                AgentsPanelCommand::Reopen(key) => shell.reopen_agent_thread(&key),
+                AgentsPanelCommand::AskResume(key) => shell.ask_agent_resume(&key),
+                AgentsPanelCommand::ConfirmResume => shell.confirm_agent_resume(),
+                AgentsPanelCommand::CancelResume => shell.cancel_agent_resume(),
+                AgentsPanelCommand::ToggleClosed => {
+                    shell.toggle_agent_closed_list();
+                }
             }
         }
-        if pins_changed {
+        if remembered {
             self.save_window_state(true);
         }
         self.refresh();
     }
 
+    /// Does what an item of tab `id`'s menu asks: Show in Agents panel also scrolls to the agent's
+    /// row, and pins and the Closed list it unfolds are remembered.
+    fn tab_menu_command(&self, id: NativeTabId, command: TabMenuCommand) {
+        let revealed = match &command {
+            TabMenuCommand::ShowAgent(key) => Some(key.clone()),
+            _ => None,
+        };
+        let remembered = matches!(
+            command,
+            TabMenuCommand::TogglePin(_) | TabMenuCommand::ShowAgent(_)
+        );
+        self.shell.borrow_mut().run_tab_menu_command(id, command);
+        if remembered {
+            let open = self.shell.borrow().shows_side_panel(SidePanel::Agents);
+            self.save_window_state(open);
+        }
+        self.close_quake_list();
+        self.refresh();
+        if let (Some(key), Chrome::Main(main)) = (revealed, &self.chrome) {
+            main.agents.reveal(&key);
+        }
+    }
+
+    /// Whether the Resume confirmation shows, holding the keyboard.
+    fn resume_open(&self) -> bool {
+        self.open_resume().is_some()
+    }
+
+    /// The Resume confirmation, while it shows.
+    fn open_resume(&self) -> Option<&ResumeModal> {
+        match &self.chrome {
+            Chrome::Main(main) => Some(main.resume.as_ref()).filter(|resume| resume.is_open()),
+            Chrome::Quake(_) | Chrome::Ask(_) => None,
+        }
+    }
+
+    /// Has the port's quake window show `session`, a resumed thread's session outside every
+    /// project, starting the quake when none runs; the Agents sidebar says why when it cannot.
+    fn open_in_quake(&self, session: &HostSession) {
+        let display = WidgetExt::display(&self.window);
+        if let Err(error) = instance::open_in_quake(self.port, session, &display) {
+            eprintln!("launching the quake window to show `{session}` failed: {error:#}");
+            let message = format!(
+                "{} is outside every project, and the quake window couldn't show it: {error:#}",
+                session.name()
+            );
+            self.shell.borrow_mut().quake_open_failed(message);
+            self.refresh();
+        }
+    }
+
     /// Whether the file viewer shows, holding the keyboard.
     fn viewer_open(&self) -> bool {
         match &self.chrome {
-            Chrome::Tabs { viewer, .. } => viewer.is_open(),
-            Chrome::Quake { .. } => false,
+            Chrome::Main(main) => main.viewer.is_open(),
+            Chrome::Quake(_) | Chrome::Ask(_) => false,
         }
     }
 
     /// Opens a path Ctrl+clicked in `tab`, which shows `session`, in the file viewer.
     fn open_path(&self, tab: NativeTabId, session: HostSession, marked: MarkedPath) {
-        if let Chrome::Tabs { viewer, .. } = &self.chrome {
-            viewer.open(tab, session, marked.path);
+        if let Chrome::Main(main) = &self.chrome {
+            main.viewer.open(tab, session, marked.path);
         }
     }
 
@@ -857,139 +1209,71 @@ impl SessionWindow {
         }
     }
 
-    fn handle_commands(&self, first: ShellCommand, commands: &mut mpsc::Receiver<ShellCommand>) {
+    fn handle_commands(&self, commands: impl IntoIterator<Item = ShellCommand>) {
         {
             let mut shell = self.shell.borrow_mut();
-            shell.handle(first);
-            for command in
-                std::iter::from_fn(|| commands.try_recv().ok()).take(COMMAND_BATCH_MAX - 1)
-            {
+            for command in commands {
                 shell.handle(command);
             }
         }
         self.refresh();
     }
+
+    /// Applies terminal notices, which also finish a closing window once its terminals retired.
+    fn handle_notices(&self, notices: impl IntoIterator<Item = TerminalNotice>) {
+        {
+            let mut shell = self.shell.borrow_mut();
+            for notice in notices {
+                shell.terminal_notice(notice);
+            }
+        }
+        self.refresh();
+        self.destroy_if_retired();
+    }
 }
 
-/// Where the main window's terminal shows: its stage beside the side panel slot, and the content
-/// area within the stage.
-#[derive(Clone, Copy)]
-struct MainStage<'a> {
-    slot: &'a SidePanelView,
-    stage: &'a gtk4::Overlay,
-    content: &'a ContentArea,
-}
-
-/// The session window's header and tab row across its full width, above the Agents sidebar at
-/// its start and the terminal stage with its side panel slot; toggling either panel leaves the
-/// header and tabs in place. Paths Ctrl+clicked in the terminal open in a file viewer over the
-/// stage.
-fn main_chrome(
+/// Offers the Appearance panel in the slot.
+fn add_appearance_panel(
     session: &Weak<SessionWindow>,
-    application: &libadwaita::Application,
-    profile_action: &gio::SimpleAction,
-    stage: MainStage<'_>,
-    files: SessionFiles,
-) -> (Chrome, gtk4::ApplicationWindow) {
-    let MainStage {
-        slot,
-        stage,
-        content: content_area,
-    } = stage;
-    let header = WindowHeader::new(
-        format!("app.{}", profile_action.name()),
-        profile_selector_handler(session.clone()),
-        keyboard_return_handler(session.clone()),
-        agents_toggle_handler(session.clone()),
+    slot: &SidePanelView,
+    layer: &OverlayLayer,
+    appearance: AppearanceLink,
+) {
+    slot.add(
+        SidePanel::Appearance,
+        AppearancePanelWidget::new(layer, appearance, appearance_hooks(session)),
     );
-    let tab_row = TabRow::new();
-    let agents = AgentsSidebar::new(agents_handler(session.clone()));
-    let viewer = FileViewerCard::new(
-        files.clone(),
-        Rc::new(keyboard_return_handler(session.clone())),
-    );
-    stage.add_overlay(viewer.widget());
-    let paths = content_area.hover_paths(files, path_open_handler(session.clone()));
-    let sidebar = SidePanelView::new(slot.widget(), SidePanelSide::Start, WINDOW_WIDTH_DEFAULT);
-    sidebar.add(SidePanel::Agents, agents.clone());
-    let content = libadwaita::ToolbarView::new();
-    content.add_top_bar(header.widget());
-    content.add_top_bar(tab_row.widget());
-    content.set_content(Some(sidebar.widget()));
-    let window = libadwaita::ApplicationWindow::builder()
-        .application(application)
-        .title(WINDOW_TITLE)
-        .default_width(WINDOW_WIDTH_DEFAULT)
-        .default_height(WINDOW_HEIGHT_DEFAULT)
-        .content(&content)
-        .build();
-    let chrome = Chrome::Tabs {
-        header,
-        tab_row,
-        sidebar,
-        agents,
-        paths,
-        viewer,
-    };
-    (chrome, window.upcast())
-}
-
-fn quake_chrome(
-    session: &Weak<SessionWindow>,
-    application: &libadwaita::Application,
-    stage: &gtk4::Overlay,
-) -> (Chrome, gtk4::ApplicationWindow, SidePanelView) {
-    let overlay = QuakeOverlay::new(quake_handler(session.clone()));
-    stage.add_overlay(overlay.widget());
-    stage.set_width_request(QUAKE_TERMINAL_WIDTH_MIN_PX);
-    let slot = SidePanelView::new(stage, SidePanelSide::End, QUAKE_WIDTH_DEFAULT);
-    let tab_row = TabRow::new();
-    tab_row.widget().add_css_class("bottom");
-    let content = libadwaita::ToolbarView::new();
-    content.set_content(Some(slot.widget()));
-    content.add_bottom_bar(tab_row.widget());
-    // No title bar, frame, rounded corners, or shadow: the extension docks the
-    // bare terminal. A libadwaita window would draw its client-side frame anyway.
-    let window = gtk4::ApplicationWindow::builder()
-        .application(application)
-        .title(WindowRole::Quake.launcher_name())
-        .decorated(false)
-        .default_width(QUAKE_WIDTH_DEFAULT)
-        .default_height(QUAKE_HEIGHT_DEFAULT)
-        .child(&content)
-        .build();
-    let list = RefCell::new(QuakeList::default());
-    let chrome = Chrome::Quake {
-        tab_row,
-        overlay,
-        list,
-    };
-    (chrome, window, slot)
-}
-
-/// The shown tab and the session it shows, whose paths the window offers.
-fn shown_session(shell: &WindowShell) -> Option<(NativeTabId, HostSession)> {
-    let id = shell.tabs().shown_in_row()?;
-    shell
-        .terminal(id)
-        .and(shell.tabs().session(id))
-        .map(|tab| (id, tab.session().clone()))
 }
 
 impl SessionWindow {
-    /// Remembers for the next launch whether the Agents sidebar is open, and the pinned sessions.
+    /// Remembers for the next launch whether the Agents sidebar is open, its width, and the
+    /// pinned sessions.
     fn save_window_state(&self, agents_panel_open: bool) {
-        let Some(file) = &self.window_state else {
+        let (Some(writer), Chrome::Main(main)) = (&self.window_state, &self.chrome) else {
             return;
         };
-        let state = SessionWindowState {
+        let shell = self.shell.borrow();
+        writer.save(&SessionWindowState {
             agents_panel_open,
-            pinned_agent_sessions: self.shell.borrow().pinned_agent_sessions().to_vec(),
-        };
-        if let Err(error) = file.save(&state) {
-            eprintln!("the Agents sidebar's state was not saved: {error:#}");
-        }
+            agents_panel_width: Some(main.column.width()),
+            pinned_agent_sessions: shell.pinned_agent_sessions().to_vec(),
+            agents_closed_open: shell.agent_closed_list_open(),
+        });
     }
+}
+
+/// Reopens the Agents sidebar and restores its pins as the window remembered them, and returns
+/// the sidebar's remembered width.
+fn restore_remembered_state(shell: &mut WindowShell, file: Option<&SessionWindowStateFile>) -> u32 {
+    let remembered = remembered_state(file);
+    if remembered.agents_panel_open {
+        shell.open_side_panel(SidePanel::Agents);
+    }
+    shell.restore_agent_pins(remembered.pinned_agent_sessions);
+    shell.restore_agent_closed_list(remembered.agents_closed_open);
+    remembered
+        .agents_panel_width
+        .unwrap_or(COLUMN_WIDTH_DEFAULT_PX)
 }
 
 /// What the window remembered at its last launch; an unreadable file starts from the defaults.
@@ -1015,21 +1299,16 @@ pub(crate) fn gtk_content_scale(scale_factor: NonZeroU32) -> ContentScale {
 /// Returns whether the action applied; a tab action whose tab is gone does nothing.
 fn apply_tab_action(shell: &mut WindowShell, action: TabAction, tab: Option<NativeTabId>) -> bool {
     match (action, tab) {
-        (TabAction::New, _) => shell.request_picker(),
+        (TabAction::New, _) => shell.request_new_tab_picker(),
+        (TabAction::TogglePalette, _) => return shell.toggle_picker(),
         (TabAction::EditProjects, _) => match shell.status().profile_id {
             Some(profile_id) => shell.request_palette(PalettePage::Projects(profile_id)),
             None => return false,
         },
-        (TabAction::CloseSelected, _) => close_selected(shell),
-        (TabAction::Previous, _) => select_adjacent(shell, TabStep::Previous),
-        (TabAction::Next, _) => select_adjacent(shell, TabStep::Next),
         (TabAction::Select, Some(id)) => shell.select(id),
         (TabAction::Close, Some(id)) => shell.close_by_user(id),
         (TabAction::Reopen, Some(id)) => shell.reopen(id),
-        (TabAction::Retry, Some(id)) => shell
-            .terminal(id)
-            .into_iter()
-            .for_each(TabTerminal::retry_now),
+        (TabAction::Retry, Some(id)) => shell.retry(id),
         (TabAction::Select | TabAction::Close | TabAction::Reopen | TabAction::Retry, None) => {
             return false;
         }
@@ -1041,28 +1320,34 @@ fn is_control(key: gdk::Key) -> bool {
     matches!(key, gdk::Key::Control_L | gdk::Key::Control_R)
 }
 
-fn is_enter(key: gdk::Key) -> bool {
-    matches!(
-        key,
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-    )
+/// Runs `method` on the window while it lives; once it is gone, answers `R::default()`.
+fn weak_handler<A, R: Default>(
+    session: &Weak<SessionWindow>,
+    method: impl Fn(&SessionWindow, A) -> R + 'static,
+) -> impl Fn(A) -> R + 'static {
+    let session = session.clone();
+    move |argument| {
+        session
+            .upgrade()
+            .map_or_else(R::default, |session| method(&session, argument))
+    }
 }
 
-fn is_plain(modifiers: gdk::ModifierType) -> bool {
-    !modifiers.intersects(
-        gdk::ModifierType::CONTROL_MASK
-            | gdk::ModifierType::SHIFT_MASK
-            | gdk::ModifierType::ALT_MASK
-            | gdk::ModifierType::SUPER_MASK,
-    )
-}
-
-fn quake_handler(session: Weak<SessionWindow>) -> QuakeHandler {
-    Rc::new(move |command| {
-        if let Some(session) = session.upgrade() {
-            session.quake_command(command);
-        }
-    })
+fn tab_menu_hooks(session: &Weak<SessionWindow>) -> TabMenuHooks {
+    let source = session.clone();
+    let handler = session.clone();
+    TabMenuHooks {
+        source: Rc::new(move |id, kill| {
+            source
+                .upgrade()
+                .and_then(|session| session.shell.borrow().tab_menu(id, kill))
+        }),
+        handler: Rc::new(move |id, command| {
+            if let Some(session) = handler.upgrade() {
+                session.tab_menu_command(id, command);
+            }
+        }),
+    }
 }
 
 fn lost_server_handler(session: Weak<SessionWindow>) -> LostServerHandler {
@@ -1073,93 +1358,92 @@ fn lost_server_handler(session: Weak<SessionWindow>) -> LostServerHandler {
     })
 }
 
-/// Asks the desktop for the profile selector's summaries as it opens.
-fn profile_selector_handler(session: Weak<SessionWindow>) -> impl Fn() + 'static {
-    move || {
-        if let Some(session) = session.upgrade() {
-            session.shell.borrow().summarize_profiles();
-        }
+/// The cards over the stage that stay above the status cards the content area adds per tab, and
+/// above the quake's session list.
+struct StageCards {
+    drop_card: DropCard,
+    palette: Rc<SessionPalette>,
+    task_picker: Rc<TaskPickerOverlay>,
+}
+
+/// Adds the drop card, the palette, and the task picker over `stage`, in that order, the window
+/// blurring the terminal beneath the palette's and the picker's cards.
+fn stage_cards(session: &Weak<SessionWindow>, stage: &gtk4::Overlay) -> StageCards {
+    let cards = StageCards {
+        drop_card: DropCard::new(),
+        palette: SessionPalette::new(Rc::new(weak_handler(
+            session,
+            SessionWindow::palette_command,
+        ))),
+        task_picker: TaskPickerOverlay::new(Rc::new(weak_handler(
+            session,
+            SessionWindow::task_picker_command,
+        ))),
+    };
+    stage.add_overlay(cards.drop_card.widget());
+    stage.add_overlay(cards.palette.widget());
+    stage.add_overlay(cards.task_picker.widget());
+    for glass in [cards.palette.glass(), cards.task_picker.glass()] {
+        glass.follow_backdrop(stage, card_backdrop_handler(session.clone()));
+    }
+    cards
+}
+
+/// The stage that holds `content` beneath the cards and panels over the terminal, the window's
+/// overlay layer, whose panels keep the pointer from the terminal and blur it beneath them, and
+/// the host edge over the window's start edge.
+fn stage_and_layer(
+    session: &Weak<SessionWindow>,
+    content: &ContentArea,
+) -> (gtk4::Overlay, OverlayLayer, HostEdgeBand) {
+    let stage = gtk4::Overlay::builder().child(content.widget()).build();
+    let layer = OverlayLayer::new();
+    layer.guard(content.terminal_widget());
+    layer.follow_backdrop(panel_backdrop_handler(session.clone()));
+    // Added before the chrome makes any panel, the band lies beneath the layer's panels and over
+    // the whole of the window's content, its tab row included.
+    let host_edge = HostEdgeBand::new();
+    layer.widget().add_overlay(host_edge.widget());
+    (stage, layer, host_edge)
+}
+
+/// Blurs the terminal beneath the overlay layer's panel.
+fn panel_backdrop_handler(
+    session: Weak<SessionWindow>,
+) -> impl Fn(&OverlayLayer, Option<PanelBackdrop>) -> bool + 'static {
+    move |_, backdrop| {
+        session
+            .upgrade()
+            .is_some_and(|session| session.show_panel_glass(backdrop))
     }
 }
 
-/// Returns the keyboard after a header control lets it go, once GTK has finished closing that
-/// control.
-fn keyboard_return_handler(session: Weak<SessionWindow>) -> impl Fn() + 'static {
-    move || {
-        let session = session.clone();
-        glib::idle_add_local_once(move || {
-            if let Some(session) = session.upgrade() {
-                session.return_keyboard();
-            }
-        });
+/// Blurs the terminal beneath a card over the stage.
+fn card_backdrop_handler(
+    session: Weak<SessionWindow>,
+) -> impl Fn(&StageCardGlass, Option<CardBackdrop>) -> bool + 'static {
+    move |glass, backdrop| {
+        session
+            .upgrade()
+            .is_some_and(|session| session.show_card_glass(glass, backdrop))
     }
-}
-
-/// Runs the panel's commands; opening a session gives the keyboard back to the terminal, even when
-/// that session already showed, so typing reaches the agent.
-fn agents_handler(session: Weak<SessionWindow>) -> AgentsPanelHandler {
-    let return_keyboard = keyboard_return_handler(session.clone());
-    Rc::new(move |command| {
-        let opens = matches!(command, AgentsPanelCommand::Open(_));
-        if let Some(session) = session.upgrade() {
-            session.agents_command(command);
-        }
-        if opens {
-            return_keyboard();
-        }
-    })
-}
-
-fn agents_toggle_handler(session: Weak<SessionWindow>) -> impl Fn(bool) + 'static {
-    move |open| {
-        if let Some(session) = session.upgrade() {
-            session.show_side_panel(SidePanel::Agents, open);
-        }
-    }
-}
-
-fn path_open_handler(session: Weak<SessionWindow>) -> PathOpened {
-    Rc::new(move |tab, host_session, marked| {
-        if let Some(session) = session.upgrade() {
-            session.open_path(tab, host_session, marked);
-        }
-    })
 }
 
 /// Closes the Appearance panel as it asks, and moves the cursor for the shaders it previews.
-fn appearance_hooks(session: Weak<SessionWindow>) -> AppearanceHooks {
-    let moving = session.clone();
+fn appearance_hooks(session: &Weak<SessionWindow>) -> AppearanceHooks {
+    let close = weak_handler(session, |session, ()| {
+        session.close_side_panel(SidePanel::Appearance);
+    });
     AppearanceHooks {
-        close: Box::new(move || {
-            if let Some(session) = session.upgrade() {
-                session.close_side_panel(SidePanel::Appearance);
-            }
-        }),
-        cursor_motion: Box::new(move |motion| {
-            if let Some(session) = moving.upgrade() {
-                session.preview_cursor_motion(motion);
-            }
-        }),
+        close: Box::new(move || close(())),
+        cursor_motion: Box::new(weak_handler(session, SessionWindow::preview_cursor_motion)),
     }
-}
-
-fn drag_handler(session: Weak<SessionWindow>) -> DragHandler {
-    Rc::new(move |event| session.upgrade().is_some_and(|session| session.drag(event)))
 }
 
 fn files_picked_handler(session: Weak<SessionWindow>) -> FilesPicked {
     Rc::new(move |tab, files| {
         if let Some(session) = session.upgrade() {
             session.files_picked(tab, files);
-        }
-    })
-}
-
-fn upload_status_expiry_handler(session: Weak<SessionWindow>) -> Rc<dyn Fn(UploadBatchId)> {
-    Rc::new(move |id| {
-        if let Some(session) = session.upgrade() {
-            session.shell.borrow_mut().clear_upload_status(id);
-            session.refresh();
         }
     })
 }
@@ -1182,80 +1466,36 @@ fn chosen_paths(chosen: Result<gio::ListModel, glib::Error>) -> Vec<PathBuf> {
         .collect()
 }
 
-fn palette_handler(session: Weak<SessionWindow>) -> crate::session_palette::PaletteHandler {
-    Rc::new(move |command| {
-        if let Some(session) = session.upgrade() {
-            session.palette_command(command);
-        }
-    })
-}
-
-/// Applies each reloaded configuration while the window lives.
-fn reload_handler(session: Weak<SessionWindow>) -> impl Fn(TerminalConfigLoad) + 'static {
-    move |load| {
-        if let Some(session) = session.upgrade() {
-            session.apply_config(load);
-        }
-    }
-}
-
-fn resize_handler(session: Weak<SessionWindow>) -> ResizeHandler {
-    Rc::new(move |pixels| {
-        if let Some(session) = session.upgrade() {
-            session.surface_resized(pixels);
-        }
-    })
-}
-
-fn close_selected(shell: &mut WindowShell) {
-    match shell.tabs().selection() {
-        Selection::Session(tab) => {
-            let id = tab.id();
-            shell.close_by_user(id);
-        }
-        Selection::Settings(id) => shell.close_by_user(id),
-        Selection::Picker(_) => shell.dismiss_picker(),
-        Selection::Nothing => {}
-    }
-}
-
-fn select_adjacent(shell: &mut WindowShell, step: TabStep) {
-    let tabs = shell.tabs();
-    if let Some(id) = adjacent_tab(&tabs.row(), tabs.selected_in_row(), step) {
-        shell.select(id);
-    }
-}
-
 /// Applies desktop commands as they arrive, a bounded batch per redraw.
 fn spawn_command_loop(session: Weak<SessionWindow>, mut commands: mpsc::Receiver<ShellCommand>) {
-    glib::spawn_future_local(async move {
-        while let Some(command) = commands.recv().await {
+    glib::spawn_future_local(batches::follow_in_batches(
+        async move |batch, limit| commands.recv_many(batch, limit).await,
+        move |batch| {
             let Some(session) = session.upgrade() else {
-                return;
+                return ControlFlow::Break(());
             };
-            // A panic would otherwise end this loop, and every update the window gets with it.
-            let handled = catch_unwind(AssertUnwindSafe(|| {
-                session.handle_commands(command, &mut commands);
-            }));
-            if handled.is_err() {
-                eprintln!("applying a desktop command panicked; the window keeps following it");
-            }
-        }
-    });
+            batches::apply_unless_panicking("desktop commands", || {
+                session.handle_commands(batch);
+            });
+            ControlFlow::Continue(())
+        },
+    ));
 }
 
-/// Applies terminal notices, which also finish a closing window once its terminals retired.
+/// Applies terminal notices as they arrive, a bounded batch per redraw.
 fn spawn_notice_loop(session: Weak<SessionWindow>, mut notices: TerminalNotices) {
-    glib::spawn_future_local(async move {
-        while let Some(notice) = notices.next().await {
+    glib::spawn_future_local(batches::follow_in_batches(
+        async move |batch, limit| notices.next_batch(batch, limit).await,
+        move |batch| {
             let Some(session) = session.upgrade() else {
-                return;
+                return ControlFlow::Break(());
             };
-            session.shell.borrow_mut().terminal_notice(notice);
-            session.refresh();
-            session.destroy_if_retired();
-        }
-    });
+            batches::apply_unless_panicking("terminal notices", || {
+                session.handle_notices(batch);
+            });
+            ControlFlow::Continue(())
+        },
+    ));
 }
 
 /// Starts the registered service off the main thread, as `mimux up` does, and reports how that
@@ -1287,44 +1527,16 @@ fn spawn_server_watch(session: Weak<SessionWindow>, mut reach: watch::Receiver<S
     });
 }
 
-/// Redraws an open Agents panel's elapsed times while the window lives.
+/// Redraws an open Agents panel's elapsed times while the window lives, and reads the usage
+/// account choices again in case their file monitor missed a change.
 fn spawn_agents_redraw(session: Weak<SessionWindow>) {
     glib::timeout_add_local(AGENTS_REDRAW_INTERVAL, move || {
         let Some(session) = session.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        let agents_shown = session.shell.borrow().shows_side_panel(SidePanel::Agents);
-        if agents_shown {
-            session.refresh();
-        }
+        session.refresh_agents();
         glib::ControlFlow::Continue
     });
-}
-
-/// Redraws an open Agents panel once the settings picker or the pet saves usage display choices,
-/// without waiting for its periodic redraw or a new usage sample.
-fn watch_usage_display_choices(session: Weak<SessionWindow>) -> Option<gio::FileMonitor> {
-    let state = PetStateDirectory::from_environment()?;
-    let file = gio::File::for_path(usage_display::saved_path(&state));
-    let monitor = file
-        .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
-        .inspect_err(|error| {
-            eprintln!(
-                "the Agents panel takes up usage account choices only on its periodic redraw: \
-                 {error}"
-            );
-        })
-        .ok()?;
-    monitor.connect_changed(move |_, _, _, _| {
-        let Some(session) = session.upgrade() else {
-            return;
-        };
-        let agents_shown = session.shell.borrow().shows_side_panel(SidePanel::Agents);
-        if agents_shown {
-            session.refresh();
-        }
-    });
-    Some(monitor)
 }
 
 /// Closes the window when the desktop stops before it.

@@ -68,7 +68,7 @@ _private *args:
     }
     trap finish EXIT
     # The scope starts from an empty environment, so no live display, bus, or user configuration reaches it.
-    systemd-run --user --scope --quiet --unit="$unit" \
+    systemd-run --user --scope --slice-inherit --quiet --unit="$unit" \
       -p MemoryMax={{ scope_memory_max }} -p TasksMax={{ scope_tasks_max }} -p RuntimeMaxSec={{ scope_runtime_max_sec }} \
       -- env -i PATH="$PATH" LANG=C.UTF-8 \
       just oracle _session "$unit.scope" "$oracle" "$artifacts" "$@"

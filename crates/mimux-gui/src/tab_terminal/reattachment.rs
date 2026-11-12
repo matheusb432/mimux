@@ -105,22 +105,42 @@ impl Reattachment {
     }
 }
 
-/// When a tab terminal's attachment should let its session go while the tab is hidden.
+/// Whether a hidden tab's attachment to a session on another host lets its session go.
 ///
-/// A session on another host relays every byte of its output over this machine's `ssh` to that
-/// host, so its hidden tab detaches after the shared grace period, as the browser's do, and
-/// attaches afresh when shown. This machine's sessions cost no network and keep their streams.
+/// Such a session relays every byte of its output over this machine's `ssh` to that host, and
+/// attaching it again opens a new `ssh` connection, so each window role picks between the
+/// network and the moment showing the tab takes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum HiddenRemoteStream {
+    /// After the shared grace period, as the browser's tabs do; the tab attaches afresh when
+    /// shown.
+    #[default]
+    DetachesAfterGrace,
+    /// For as long as the tab terminal runs, so showing the tab again is immediate.
+    StaysAttached,
+}
+
+/// When a tab terminal's attachment should let its session go while the tab is hidden: a session
+/// on another host after the grace period unless its window keeps it attached, as
+/// [`HiddenRemoteStream`] decides. This machine's sessions cost no network and keep their streams.
 #[derive(Debug)]
 pub(super) struct HiddenGrace {
-    remote: bool,
+    /// The attachment lets its session go after the grace period.
+    releases: bool,
     epoch: Instant,
     visibility: StreamVisibility,
 }
 
 impl HiddenGrace {
-    pub(super) fn new(target: &HostSession, shown: bool, now: Instant) -> Self {
+    pub(super) fn new(
+        target: &HostSession,
+        hidden_remote: HiddenRemoteStream,
+        shown: bool,
+        now: Instant,
+    ) -> Self {
         Self {
-            remote: target.host().is_some(),
+            releases: target.host().is_some()
+                && hidden_remote == HiddenRemoteStream::DetachesAfterGrace,
             epoch: now,
             visibility: StreamVisibility::new(shown, true, 0),
         }
@@ -131,19 +151,20 @@ impl HiddenGrace {
         self.visibility.set_tab_shown(shown, now);
     }
 
-    /// When the attachment lets its session go unless the tab shows first; never for a session
-    /// on this machine or a shown tab.
+    /// When the attachment lets its session go unless the tab shows first; never for a shown
+    /// tab or an attachment that does not release its session.
     pub(super) fn release_at(&self) -> Option<Instant> {
-        if !self.remote {
+        if !self.releases {
             return None;
         }
         let at = self.visibility.release_at()?;
         Some(self.epoch + Duration::from_millis(at))
     }
 
-    /// Whether another attachment may start: a hidden tab on another host waits until it shows.
+    /// Whether another attachment may start: a hidden tab whose attachment releases its session
+    /// waits until it shows.
     pub(super) fn admits_reattachment(&self) -> bool {
-        !self.remote || self.visibility.release_at().is_none()
+        !self.releases || self.visibility.release_at().is_none()
     }
 
     fn millis(&self, now: Instant) -> Millis {
@@ -162,14 +183,11 @@ pub(super) fn host_may_answer(hosts: &[RemoteHostSessions], host: &RemoteHost) -
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{RemoteHost, RemoteHostConnection, SessionName};
+    use mimux_models::RemoteHostConnection;
     use mimux_transport::pause::TAB_HIDDEN_GRACE_MS;
 
     use super::*;
-
-    fn session() -> SessionName {
-        SessionName::try_new("alpha".to_owned()).unwrap()
-    }
+    use crate::test_fixtures::{host, local, remote, session_name};
 
     fn lost(attached_for: Option<Duration>) -> AttachmentEnd<()> {
         AttachmentEnd::Lost {
@@ -196,9 +214,9 @@ mod tests {
 
     #[test]
     fn announced_ends_rejections_and_close_requests_finish_without_retrying() {
-        let mut reattachment = Reattachment::for_target(&HostSession::local(session()));
+        let mut reattachment = Reattachment::for_target(&local("alpha"));
         let rejection = TerminalRejection::SessionNotFound {
-            session_name: session(),
+            session_name: session_name("alpha"),
         };
         for (end, finish) in [
             (AttachmentEnd::<()>::SessionEnded, Finish::SessionEnded),
@@ -215,7 +233,7 @@ mod tests {
 
     #[test]
     fn lost_local_attachments_back_off_up_to_their_cap() {
-        let mut reattachment = Reattachment::for_target(&HostSession::local(session()));
+        let mut reattachment = Reattachment::for_target(&local("alpha"));
         let ends = (0..6).map(|_| lost(None)).collect::<Vec<_>>();
         assert_eq!(
             next_steps(&mut reattachment, ends),
@@ -225,10 +243,7 @@ mod tests {
 
     #[test]
     fn lost_remote_attachments_wait_longer_between_ssh_attempts() {
-        let target = HostSession::remote(
-            RemoteHost::try_new("notebook".to_owned()).unwrap(),
-            session(),
-        );
+        let target = remote("notebook", "alpha");
         let mut reattachment = Reattachment::for_target(&target);
         let ends = (0..6).map(|_| lost(None)).collect::<Vec<_>>();
         assert_eq!(
@@ -239,7 +254,7 @@ mod tests {
 
     #[test]
     fn only_a_healthy_attachment_resets_the_backoff() {
-        let mut reattachment = Reattachment::for_target(&HostSession::local(session()));
+        let mut reattachment = Reattachment::for_target(&local("alpha"));
         let brief = ATTACHED_DURATION_HEALTHY.checked_sub(Duration::from_millis(1));
         let ends = vec![
             lost(None),
@@ -253,15 +268,16 @@ mod tests {
         );
     }
 
-    fn notebook() -> RemoteHost {
-        RemoteHost::try_new("notebook".to_owned()).unwrap()
-    }
-
     #[test]
     fn a_hidden_tab_on_another_host_lets_its_session_go_after_the_grace_period() {
         let start = Instant::now();
         let grace_period = Duration::from_millis(TAB_HIDDEN_GRACE_MS);
-        let mut grace = HiddenGrace::new(&HostSession::remote(notebook(), session()), true, start);
+        let mut grace = HiddenGrace::new(
+            &remote("notebook", "alpha"),
+            HiddenRemoteStream::DetachesAfterGrace,
+            true,
+            start,
+        );
         assert_eq!(grace.release_at(), None);
         assert!(grace.admits_reattachment());
 
@@ -281,7 +297,12 @@ mod tests {
     #[test]
     fn a_tab_on_another_host_mounted_hidden_counts_its_grace_from_the_mount() {
         let start = Instant::now();
-        let grace = HiddenGrace::new(&HostSession::remote(notebook(), session()), false, start);
+        let grace = HiddenGrace::new(
+            &remote("notebook", "alpha"),
+            HiddenRemoteStream::DetachesAfterGrace,
+            false,
+            start,
+        );
         assert_eq!(
             grace.release_at(),
             Some(start + Duration::from_millis(TAB_HIDDEN_GRACE_MS))
@@ -289,9 +310,33 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_tab_on_another_host_that_stays_attached_never_lets_its_session_go() {
+        let start = Instant::now();
+        let grace_period = Duration::from_millis(TAB_HIDDEN_GRACE_MS);
+        let mut grace = HiddenGrace::new(
+            &remote("notebook", "alpha"),
+            HiddenRemoteStream::StaysAttached,
+            false,
+            start,
+        );
+        grace.set_shown(false, start + grace_period);
+        grace.set_shown(false, start + Duration::from_hours(8));
+        assert_eq!(grace.release_at(), None);
+        assert!(
+            grace.admits_reattachment(),
+            "a lost attachment comes back while hidden"
+        );
+    }
+
+    #[test]
     fn a_hidden_tab_on_this_machine_keeps_its_attachment() {
         let start = Instant::now();
-        let mut grace = HiddenGrace::new(&HostSession::local(session()), false, start);
+        let mut grace = HiddenGrace::new(
+            &local("alpha"),
+            HiddenRemoteStream::DetachesAfterGrace,
+            false,
+            start,
+        );
         grace.set_shown(false, start + Duration::from_mins(10));
         assert_eq!(grace.release_at(), None);
         assert!(grace.admits_reattachment());
@@ -299,7 +344,7 @@ mod tests {
 
     #[test]
     fn a_released_attachment_resumes_without_counting_as_a_failure() {
-        let target = HostSession::remote(notebook(), session());
+        let target = remote("notebook", "alpha");
         let mut reattachment = Reattachment::for_target(&target);
         assert_eq!(
             reattachment.after(lost(None)),
@@ -318,7 +363,7 @@ mod tests {
     #[test]
     fn only_a_host_the_server_last_found_unreachable_holds_reattachment_back() {
         let state = |name: &str, listing| RemoteHostSessions {
-            host: RemoteHost::try_new(name.to_owned()).unwrap(),
+            host: host(name),
             listing,
             connection: RemoteHostConnection::default(),
         };
@@ -331,8 +376,7 @@ mod tests {
             state("studio", RemoteHostListing::Running(Vec::new())),
             state("lab", RemoteHostListing::Pending),
         ];
-        let answers =
-            |name: &str| host_may_answer(&hosts, &RemoteHost::try_new(name.to_owned()).unwrap());
+        let answers = |name: &str| host_may_answer(&hosts, &host(name));
         assert!(!answers("notebook"));
         assert!(answers("studio"));
         assert!(answers("lab"));
@@ -341,7 +385,7 @@ mod tests {
             "a host the server does not report is tried"
         );
         assert!(
-            host_may_answer(&[], &notebook()),
+            host_may_answer(&[], &host("notebook")),
             "no report holds nothing back"
         );
     }

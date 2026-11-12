@@ -7,11 +7,11 @@ package mimux.v1;
 service AgentService {
   rpc ReportAgentEvent(ReportAgentEventRequest) returns (ReportAgentEventResponse);
   rpc AnswerAgent(AnswerAgentRequest) returns (AnswerAgentResponse);
-  rpc GetAgentTask(GetAgentTaskRequest) returns (GetAgentTaskResponse);
   rpc CloseAgentThread(CloseAgentThreadRequest) returns (CloseAgentThreadResponse);
   rpc ReopenAgentThread(ReopenAgentThreadRequest) returns (ReopenAgentThreadResponse);
   rpc SyncAgentHosts(SyncAgentHostsRequest) returns (SyncAgentHostsResponse);
   rpc ListClosedAgentThreads(ListClosedAgentThreadsRequest) returns (ListClosedAgentThreadsResponse);
+  rpc ResumeAgentThread(ResumeAgentThreadRequest) returns (ResumeAgentThreadResponse);
 }
 
 // One Claude Code hook or status line run in a pane of this machine's default tmux server. The
@@ -32,6 +32,9 @@ message ReportAgentEventRequest {
   AgentHarness harness = 7;
   // The hook's absolute `cwd`; absent from the status line and earlier versions.
   optional string working_directory = 8;
+  // The `agent_type` of the subagent the event names, a subagent's start or one of its tool
+  // calls, when its hook named one; earlier versions send none.
+  optional string subagent_type = 9;
   oneof event {
     AgentSessionStarted session_started = 10;
     AgentPromptSubmitted prompt_submitted = 11;
@@ -235,21 +238,6 @@ message AgentRetry {}
 
 message AnswerAgentResponse {}
 
-// One pwf task from this machine's pwf, which shares tasks between boxes. NOT_FOUND when pwf does
-// not know it; UNAVAILABLE when pwf cannot be run.
-message GetAgentTaskRequest {
-  string task_id = 1;
-}
-
-message GetAgentTaskResponse {
-  string title = 1;
-  string status = 2;
-  // The Markdown body, cut at a bound with a closing note.
-  string body = 3;
-  // The task file on this machine.
-  string path = 4;
-}
-
 // Closes a thread, this machine's or one replicated from another host, with this host's review of
 // its current version; the owner's next activity reopens it. Closing a closed thread changes
 // nothing. NOT_FOUND when no host's row of the thread is known here.
@@ -274,6 +262,35 @@ message ReopenAgentThreadResponse {}
 message SyncAgentHostsRequest {}
 
 message SyncAgentHostsResponse {}
+
+// Takes up a thread whose agent no longer runs on the host that owns it: starts a session in the
+// thread's directory and types the command that resumes its conversation, `claude --resume` or
+// `codex resume`, whose start revives the same thread rather than a new one. The session takes the
+// thread's last session name when nothing runs under it, else a free name of the project that owns
+// that name or the directory, else a free scratch name. NOT_FOUND when no row of the thread is
+// known there; FAILED_PRECONDITION when its agent still runs, another host owns it, it records no
+// directory or its directory is gone, or the host runs no tmux; UNAVAILABLE when the host cannot be
+// reached or its terminal fails.
+message ResumeAgentThreadRequest {
+  // The configured SSH host that owns the thread, absent for this machine.
+  optional string host = 1;
+  AgentThreadKey thread = 2;
+}
+
+message ResumeAgentThreadResponse {
+  // The session the thread resumes in, on its host.
+  string session_name = 1;
+  AgentResumedSessionKind kind = 2;
+}
+
+// Where clients open a resumed thread's session.
+enum AgentResumedSessionKind {
+  AGENT_RESUMED_SESSION_KIND_UNSPECIFIED = 0;
+  // A project's session, which opens as its tab.
+  AGENT_RESUMED_SESSION_KIND_PROJECT = 1;
+  // A session outside every project, which opens as a scratch session.
+  AGENT_RESUMED_SESSION_KIND_SCRATCH = 2;
+}
 
 // Pages the threads that count as closed, this machine's and replicated ones, latest closed first,
 // then by harness and conversation. Threads that close while a client pages do not move later
@@ -347,8 +364,15 @@ message AgentThreadRow {
   optional uint64 context_tokens = 19;
   // Subagents and background agents still running, in the order they started.
   repeated string live_subagent_ids = 20;
-  // Stopped ones, oldest first, which a late start never counts as running again.
+  // The types of the live subagents whose hooks named one, by `agent_id`; earlier versions send
+  // none.
+  map<string, string> live_subagent_types = 25;
+  // Stopped ones, oldest first, which a start observed by their stop does not count as running
+  // again.
   repeated string stopped_subagent_ids = 21;
+  // When each of `stopped_subagent_ids` stopped, by `agent_id`; a later start is a resumed run.
+  // Earlier versions send none, and a stop without a time counts from `reported_at_unix_micros`.
+  map<string, int64> stopped_subagent_at_unix_micros = 26;
   // When the last stopped turn listed the subagents still running.
   optional int64 subagents_listed_at_unix_micros = 22;
   int64 first_seen_at_unix_micros = 23;

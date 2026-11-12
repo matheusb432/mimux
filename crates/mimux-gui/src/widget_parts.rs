@@ -161,13 +161,19 @@ impl HostMarker {
 
     fn show_monogram(&self, monogram: &HostMonogram) {
         self.monogram.set_label(&monogram.letters);
-        for tint in HostTint::all() {
-            set_class(
-                &self.monogram,
-                &format!("tint-{}", tint.index()),
-                Some(tint) == monogram.tint,
-            );
-        }
+        set_host_tint(&self.monogram, monogram.tint);
+    }
+}
+
+/// Gives `widget` the stylesheet class of `tint`, such as `tint-0`, and drops the others, so a
+/// host's monogram and the quake's host edge share its color.
+pub(crate) fn set_host_tint(widget: &impl IsA<gtk4::Widget>, tint: Option<HostTint>) {
+    for candidate in HostTint::all() {
+        set_class(
+            widget,
+            &format!("tint-{}", candidate.index()),
+            Some(candidate) == tint,
+        );
     }
 }
 

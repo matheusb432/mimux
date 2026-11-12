@@ -5,8 +5,9 @@ use std::{collections::VecDeque, fmt};
 
 use super::{
     AGENT_SUBAGENTS_MAX, AgentActivity, AgentActivityRevision, AgentContextTokens, AgentContextUse,
-    AgentConversationId, AgentHarness, AgentReport, AgentSubagentId, AgentSubagentIds,
-    AgentTaskIds, AgentText, AgentTime, AgentWorkingDirectory, ClaudeHome,
+    AgentConversationId, AgentHarness, AgentReport, AgentSubagent, AgentSubagentId,
+    AgentSubagentIds, AgentSubagentType, AgentTaskIds, AgentText, AgentTime, AgentTurnEnding,
+    AgentWorkingDirectory, ClaudeHome,
 };
 use crate::{RemoteHost, RemoteHostError, SessionName, terminal_activity::TerminalPaneId};
 
@@ -129,7 +130,7 @@ pub struct AgentThreadVersion {
 /// Why a thread ended.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AgentThreadEndReason {
-    /// Its `SessionEnd` hook reported, for a reason other than `/clear`.
+    /// Its `SessionEnd` hook reported, for a reason other than `/clear`: the agent exited.
     SessionEnd,
     /// `/clear` replaced it, which closes it.
     Clear,
@@ -140,14 +141,6 @@ pub enum AgentThreadEndReason {
     ProcessGone,
     /// Another conversation reported from its pane, without `/clear`.
     Replaced,
-}
-
-impl AgentThreadEndReason {
-    /// Whether the end closes the thread, as a review by the host it ended on.
-    #[must_use]
-    pub const fn closes_thread(self) -> bool {
-        matches!(self, Self::Clear)
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -163,46 +156,75 @@ impl AgentThreadEnd {
     }
 }
 
+/// A subagent's stop as a thread holds it: the subagent, and when the last report of its stop
+/// was observed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentSubagentStop {
+    pub id: AgentSubagentId,
+    pub at: AgentTime,
+}
+
 /// The subagents and background agents a thread runs. Their hooks arrive out of order with the
-/// main thread's, so they keep their own order: a stop is final, and a start older than the
-/// last turn's list is covered by it.
+/// main thread's, so they keep their own order: a stop holds against the hooks observed until
+/// it, a later hook is a resumed run that counts again, since Claude Code resumes a subagent
+/// under its ID, and a start older than the last turn's list is covered by it.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AgentSubagents {
-    live: Vec<AgentSubagentId>,
-    stopped: VecDeque<AgentSubagentId>,
+    live: Vec<AgentSubagent>,
+    stopped: VecDeque<AgentSubagentStop>,
     listed_at: Option<AgentTime>,
 }
 
 impl AgentSubagents {
-    /// Subagents as a thread last held them; a stopped one never counts as live.
+    /// Subagents as a thread last held them: the first [`AGENT_SUBAGENTS_MAX`] distinct live
+    /// ones, of which a stopped one does not count as live, and the first
+    /// [`AGENT_SUBAGENTS_MAX`] distinct stops, each at its latest time.
     #[must_use]
     pub fn new(
-        live: &AgentSubagentIds,
-        stopped: &AgentSubagentIds,
+        live: impl IntoIterator<Item = AgentSubagent>,
+        stopped: impl IntoIterator<Item = AgentSubagentStop>,
         listed_at: Option<AgentTime>,
     ) -> Self {
-        let stopped: VecDeque<_> = stopped.as_slice().iter().cloned().collect();
-        let live = live
-            .as_slice()
-            .iter()
-            .filter(|id| !stopped.contains(id))
-            .cloned()
-            .collect();
+        let mut kept_stops: VecDeque<AgentSubagentStop> = VecDeque::new();
+        for stop in stopped {
+            if let Some(held) = kept_stops.iter_mut().find(|held| held.id == stop.id) {
+                held.at = held.at.max(stop.at);
+            } else if kept_stops.len() < AGENT_SUBAGENTS_MAX {
+                kept_stops.push_back(stop);
+            }
+        }
+        let mut kept: Vec<AgentSubagent> = Vec::new();
+        for subagent in live {
+            if kept.len() == AGENT_SUBAGENTS_MAX {
+                break;
+            }
+            let stopped = kept_stops.iter().any(|stop| stop.id == subagent.id);
+            if !stopped && !kept.iter().any(|held| held.id == subagent.id) {
+                kept.push(subagent);
+            }
+        }
         Self {
-            live,
-            stopped,
+            live: kept,
+            stopped: kept_stops,
             listed_at,
         }
     }
 
     /// Still running, in the order they started.
     #[must_use]
-    pub fn live(&self) -> &[AgentSubagentId] {
+    pub fn live(&self) -> &[AgentSubagent] {
         &self.live
     }
 
-    /// Stopped, oldest first, up to [`AGENT_SUBAGENTS_MAX`].
-    pub fn stopped(&self) -> impl ExactSizeIterator<Item = &AgentSubagentId> {
+    /// The types of the live subagents whose hooks named one, in the order they started.
+    pub fn live_types(&self) -> impl Iterator<Item = &AgentSubagentType> {
+        self.live
+            .iter()
+            .filter_map(|subagent| subagent.agent_type.as_ref())
+    }
+
+    /// Stopped and not resumed since, oldest stop first, up to [`AGENT_SUBAGENTS_MAX`].
+    pub fn stopped(&self) -> impl ExactSizeIterator<Item = &AgentSubagentStop> {
         self.stopped.iter()
     }
 
@@ -212,33 +234,60 @@ impl AgentSubagents {
         self.listed_at
     }
 
-    /// Counts a subagent as running from `at`, unless it stopped, a later list covers it, or the
-    /// bound leaves no room. Returns whether it was not counted yet.
-    pub(super) fn start(&mut self, id: AgentSubagentId, at: AgentTime) -> bool {
+    /// Whether a hook observed at `at` comes from a run of `id` that stopped since.
+    fn stopped_since(&self, id: &AgentSubagentId, at: AgentTime) -> bool {
+        self.stopped
+            .iter()
+            .any(|stop| stop.id == *id && at <= stop.at)
+    }
+
+    fn forget_stop(&mut self, id: &AgentSubagentId) {
+        self.stopped.retain(|stop| stop.id != *id);
+    }
+
+    /// Counts a subagent as running from `at`, unless it stopped at or after `at`, a later list
+    /// covers it, or the bound leaves no room, and learns the type of a live one whose earlier
+    /// hooks named none. A start after its stop is a resumed run, which forgets the stop.
+    /// Returns whether it changed the live subagents.
+    pub(super) fn start(&mut self, subagent: AgentSubagent, at: AgentTime) -> bool {
+        if let Some(live) = self.live.iter_mut().find(|live| live.id == subagent.id) {
+            let typed = live.agent_type.is_none() && subagent.agent_type.is_some();
+            if typed {
+                live.agent_type = subagent.agent_type;
+            }
+            return typed;
+        }
         let covered = self.listed_at.is_some_and(|listed| at < listed);
-        if covered
-            || self.stopped.contains(&id)
-            || self.live.contains(&id)
-            || self.live.len() == AGENT_SUBAGENTS_MAX
+        if covered || self.stopped_since(&subagent.id, at) || self.live.len() == AGENT_SUBAGENTS_MAX
         {
             return false;
         }
-        self.live.push(id);
+        self.forget_stop(&subagent.id);
+        self.live.push(subagent);
         true
     }
 
-    pub(super) fn stop(&mut self, id: AgentSubagentId) -> bool {
+    /// Records that `id` stopped at `at`, raising the time of an earlier stop. Returns whether it
+    /// changed the live subagents.
+    pub(super) fn stop(&mut self, id: AgentSubagentId, at: AgentTime) -> bool {
         let was_live = self.live.len();
-        self.live.retain(|live| *live != id);
-        if !self.stopped.contains(&id) {
-            if self.stopped.len() == AGENT_SUBAGENTS_MAX {
-                self.stopped.pop_front();
-            }
-            self.stopped.push_back(id);
+        self.live.retain(|live| live.id != id);
+        let earlier = self
+            .stopped
+            .iter()
+            .position(|stop| stop.id == id)
+            .and_then(|index| self.stopped.remove(index));
+        if earlier.is_none() && self.stopped.len() == AGENT_SUBAGENTS_MAX {
+            self.stopped.pop_front();
         }
+        let at = earlier.map_or(at, |earlier| earlier.at.max(at));
+        self.stopped.push_back(AgentSubagentStop { id, at });
         self.live.len() != was_live
     }
 
+    /// Takes the subagents a turn listed as running at `at` as the live ones, keeping the types
+    /// their hooks named. A listed subagent that stopped before `at` was resumed, which forgets
+    /// its stop; one that stopped at or after `at` stays stopped.
     pub(super) fn list(&mut self, ids: &AgentSubagentIds, at: AgentTime) -> bool {
         if self.listed_at.is_some_and(|listed| at < listed) {
             return false;
@@ -247,9 +296,19 @@ impl AgentSubagents {
         let live: Vec<_> = ids
             .as_slice()
             .iter()
-            .filter(|id| !self.stopped.contains(id))
-            .cloned()
+            .filter(|id| !self.stopped_since(id, at))
+            .map(|id| AgentSubagent {
+                id: id.clone(),
+                agent_type: self
+                    .live
+                    .iter()
+                    .find(|live| live.id == *id)
+                    .and_then(|live| live.agent_type.clone()),
+            })
             .collect();
+        for subagent in &live {
+            self.forget_stop(&subagent.id);
+        }
         let changed = live != self.live;
         self.live = live;
         changed
@@ -264,6 +323,13 @@ impl AgentSubagents {
         // The bound keeps the count far below `u32::MAX`.
         u32::try_from(self.live.len()).unwrap_or(u32::MAX)
     }
+}
+
+/// Whether nothing runs for a thread that has not ended: it is done or failed with no subagent
+/// working for it.
+pub(super) fn runs_nothing(activity: &AgentActivity, subagents: &AgentSubagents) -> bool {
+    matches!(activity, AgentActivity::Done(_) | AgentActivity::Errored(_))
+        && subagents.live().is_empty()
 }
 
 /// A thread's durable state: its agent as the owner's registry holds it, without what only a
@@ -297,11 +363,31 @@ impl AgentThread {
     /// for it.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.ended.is_some()
-            || (matches!(
-                self.activity,
-                AgentActivity::Done(_) | AgentActivity::Errored(_)
-            ) && self.subagents.live().is_empty())
+        self.ended.is_some() || runs_nothing(&self.activity, &self.subagents)
+    }
+
+    /// The end that closes the thread, as a review by the host it ended on: `/clear`, or an exit
+    /// the agent reported once its last turn finished, or before it began one, with no subagent
+    /// running. An exit mid-turn or after a stopped or failed turn, and every end the agent did
+    /// not report, such as a crash or a closed pane, leave the thread to review, so its owner
+    /// notices and can resume it.
+    #[must_use]
+    pub fn closing_end(&self) -> Option<AgentThreadEnd> {
+        let end = self.ended?;
+        let closes = match end.reason {
+            AgentThreadEndReason::Clear => true,
+            AgentThreadEndReason::SessionEnd => {
+                matches!(
+                    self.activity,
+                    AgentActivity::Done(None | Some(AgentTurnEnding::Answered))
+                ) && self.subagents.live().is_empty()
+            }
+            AgentThreadEndReason::PaneClosed
+            | AgentThreadEndReason::ShellReturned
+            | AgentThreadEndReason::ProcessGone
+            | AgentThreadEndReason::Replaced => false,
+        };
+        closes.then_some(end)
     }
 
     /// When it last did something: its activity's last change, or its end.
@@ -536,6 +622,77 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_clear_or_an_exit_after_a_finished_turn_closes_its_thread() {
+        let ending = |activity: AgentActivity, reason: AgentThreadEndReason| {
+            let mut thread = thread("tower", version(1, 1), 10);
+            thread.activity = activity;
+            let end = AgentThreadEnd {
+                at: AgentTime::from_unix_micros(20),
+                reason,
+            };
+            thread.ended = Some(end);
+            (thread, end)
+        };
+        let closes = |activity: AgentActivity, reason| {
+            let (thread, end) = ending(activity, reason);
+            match thread.closing_end() {
+                Some(closing) => {
+                    assert_eq!(closing, end);
+                    true
+                }
+                None => false,
+            }
+        };
+        let answered = || AgentActivity::Done(Some(AgentTurnEnding::Answered));
+        let failed = AgentActivity::Errored(crate::agents::AgentFailure {
+            kind: AgentText::from_text("api_error").unwrap(),
+            message: None,
+        });
+
+        assert!(closes(answered(), AgentThreadEndReason::SessionEnd));
+        assert!(
+            closes(AgentActivity::Done(None), AgentThreadEndReason::SessionEnd),
+            "it exited before it began a turn"
+        );
+        assert!(closes(AgentActivity::Working, AgentThreadEndReason::Clear));
+
+        for unfinished in [
+            AgentActivity::Working,
+            AgentActivity::Done(Some(AgentTurnEnding::Aborted)),
+            failed,
+        ] {
+            assert!(
+                !closes(unfinished.clone(), AgentThreadEndReason::SessionEnd),
+                "{unfinished:?}"
+            );
+        }
+        for unreported in [
+            AgentThreadEndReason::PaneClosed,
+            AgentThreadEndReason::ShellReturned,
+            AgentThreadEndReason::ProcessGone,
+            AgentThreadEndReason::Replaced,
+        ] {
+            assert!(!closes(answered(), unreported), "{unreported:?}");
+        }
+
+        let (mut delegating, _) = ending(answered(), AgentThreadEndReason::SessionEnd);
+        delegating.subagents = AgentSubagents::new(
+            [AgentSubagent {
+                id: AgentSubagentId::try_new("a".to_owned()).unwrap(),
+                agent_type: None,
+            }],
+            [],
+            None,
+        );
+        assert_eq!(delegating.closing_end(), None, "its subagent still ran");
+        assert_eq!(
+            thread("tower", version(1, 1), 10).closing_end(),
+            None,
+            "it has not ended"
+        );
+    }
+
+    #[test]
     fn versions_order_by_epoch_before_revision() {
         assert!(version(0, 9) < version(1, 0));
         assert!(version(1, 2) < version(1, 3));
@@ -732,15 +889,133 @@ pub(super) mod tests {
         }
     }
 
+    fn subagent_id(raw: &str) -> AgentSubagentId {
+        AgentSubagentId::try_new(raw.to_owned()).unwrap()
+    }
+
+    fn untyped_subagent(raw: &str) -> AgentSubagent {
+        AgentSubagent {
+            id: subagent_id(raw),
+            agent_type: None,
+        }
+    }
+
+    fn subagent_stop(raw: &str, micros: i64) -> AgentSubagentStop {
+        AgentSubagentStop {
+            id: subagent_id(raw),
+            at: AgentTime::from_unix_micros(micros),
+        }
+    }
+
     #[test]
-    fn subagents_restore_without_counting_stopped_ones_as_live() {
-        let id = |raw: &str| AgentSubagentId::try_new(raw.to_owned()).unwrap();
+    fn subagents_restore_their_stop_times_without_counting_stopped_ones_as_live() {
+        let live = |raw: &str| AgentSubagent {
+            id: subagent_id(raw),
+            agent_type: AgentSubagentType::from_text("Explore"),
+        };
         let subagents = AgentSubagents::new(
-            &AgentSubagentIds::from_ids([id("a"), id("b")]),
-            &AgentSubagentIds::from_ids([id("b")]),
+            [live("a"), live("b"), live("a")],
+            [
+                subagent_stop("b", 5),
+                subagent_stop("c", 2),
+                subagent_stop("b", 7),
+            ],
             None,
         );
-        assert_eq!(subagents.live(), [id("a")]);
-        assert_eq!(subagents.stopped().collect::<Vec<_>>(), [&id("b")]);
+        assert_eq!(subagents.live(), [live("a")]);
+        assert_eq!(
+            subagents.stopped().collect::<Vec<_>>(),
+            [&subagent_stop("b", 7), &subagent_stop("c", 2)]
+        );
+    }
+
+    #[test]
+    fn a_stopped_subagent_counts_again_only_from_a_hook_after_its_stop() {
+        let at = AgentTime::from_unix_micros;
+        let mut subagents = AgentSubagents::default();
+        assert!(subagents.start(untyped_subagent("a"), at(1)));
+        assert!(subagents.stop(subagent_id("a"), at(5)));
+        assert!(!subagents.start(untyped_subagent("a"), at(4)));
+        assert!(!subagents.start(untyped_subagent("a"), at(5)));
+        assert!(subagents.start(untyped_subagent("a"), at(6)));
+        assert_eq!(subagents.live(), [untyped_subagent("a")]);
+        assert_eq!(subagents.stopped().len(), 0);
+    }
+
+    #[test]
+    fn a_second_stop_raises_the_stop_time() {
+        let at = AgentTime::from_unix_micros;
+        let mut subagents = AgentSubagents::default();
+        subagents.stop(subagent_id("a"), at(5));
+        subagents.stop(subagent_id("a"), at(8));
+        subagents.stop(subagent_id("a"), at(6));
+        assert_eq!(
+            subagents.stopped().collect::<Vec<_>>(),
+            [&subagent_stop("a", 8)]
+        );
+        assert!(!subagents.start(untyped_subagent("a"), at(7)));
+        assert!(subagents.start(untyped_subagent("a"), at(9)));
+    }
+
+    #[test]
+    fn a_turns_list_counts_a_subagent_that_stopped_before_it_but_not_after() {
+        let at = AgentTime::from_unix_micros;
+        let listed = AgentSubagentIds::from_ids([subagent_id("resumed"), subagent_id("late")]);
+        let mut subagents = AgentSubagents::default();
+        subagents.stop(subagent_id("resumed"), at(5));
+        subagents.stop(subagent_id("late"), at(6));
+        assert!(subagents.list(&listed, at(6)));
+        assert_eq!(subagents.live(), [untyped_subagent("resumed")]);
+        assert_eq!(
+            subagents.stopped().collect::<Vec<_>>(),
+            [&subagent_stop("late", 6)]
+        );
+    }
+
+    #[test]
+    fn a_live_subagent_learns_its_type_from_a_later_hook_and_keeps_it_through_a_list() {
+        let id = subagent_id;
+        let explore = AgentSubagentType::from_text("Explore");
+        let mut subagents = AgentSubagents::default();
+        let at = AgentTime::from_unix_micros;
+        assert!(subagents.start(
+            AgentSubagent {
+                id: id("a"),
+                agent_type: None,
+            },
+            at(1),
+        ));
+        assert!(subagents.start(
+            AgentSubagent {
+                id: id("a"),
+                agent_type: explore.clone(),
+            },
+            at(2),
+        ));
+        assert!(!subagents.start(
+            AgentSubagent {
+                id: id("a"),
+                agent_type: AgentSubagentType::from_text("Plan"),
+            },
+            at(3),
+        ));
+        subagents.list(&AgentSubagentIds::from_ids([id("a"), id("b")]), at(4));
+        assert_eq!(
+            subagents.live(),
+            [
+                AgentSubagent {
+                    id: id("a"),
+                    agent_type: explore.clone(),
+                },
+                AgentSubagent {
+                    id: id("b"),
+                    agent_type: None,
+                },
+            ]
+        );
+        assert_eq!(
+            subagents.live_types().collect::<Vec<_>>(),
+            [&explore.unwrap()]
+        );
     }
 }

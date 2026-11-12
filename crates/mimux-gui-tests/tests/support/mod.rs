@@ -1,18 +1,18 @@
-#![allow(
-    dead_code,
-    reason = "support is compiled separately for each integration test"
-)]
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 //! A real server in an isolated environment, and tab terminals attached to it.
 //!
 //! The server's environment is built from scratch, as in the server's own test support, so it can
-//! reach no user state; its `PATH` searches the fixture's executables first.
+//! reach no user state. Its `PATH` searches the fixture's executables, then stand-ins that fail
+//! for the tools that reach the user's agents, hosts, repositories, and tasks, then the system's
+//! tools. What it writes on stderr is kept beside its configuration and printed when a test
+//! fails.
 
 pub mod desktop;
 
 use std::{
-    io::{BufRead as _, BufReader, Read as _},
+    fs::File,
+    io::{BufRead as _, BufReader, Read as _, Seek as _, SeekFrom},
     net::TcpStream,
     num::{NonZeroU16, NonZeroU32},
     os::unix::fs::PermissionsExt as _,
@@ -30,7 +30,7 @@ use mimux_gui::{
     },
 };
 use mimux_models::{
-    HostSession,
+    HostSession, ProjectId, SessionName,
     connections::{ConnectionCredential, ConnectionOrigin},
     ghostty::config::ImageStorageLimit,
 };
@@ -44,6 +44,16 @@ use mimux_wire::terminal::TerminalVisibility;
 pub const WAIT_MAX: Duration = Duration::from_secs(30);
 const STARTUP_WAIT_MAX: Duration = Duration::from_secs(10);
 const CREDENTIAL_BYTES: [u8; 32] = [0x42; 32];
+/// Tools that reach the user's agents, repositories, tasks, and hosts, which the server finds as
+/// stand-ins that fail unless a fixture provides its own.
+const STAND_INS: [&str; 5] = ["claude", "codex", "git", "pwf", "ssh"];
+/// Where the server finds the system's tools after the fixture's executables and the stand-ins.
+const SYSTEM_PATH: [&str; 2] = ["/usr/bin", "/bin"];
+/// Inherited variables that show backtraces or collect coverage without naming user state.
+const INHERITED_VARIABLES: [&str; 1] = ["RUST_BACKTRACE"];
+const INHERITED_VARIABLE_PREFIXES: [&str; 2] = ["LLVM_", "CARGO_LLVM_COV"];
+/// How much of the end of the server's log a failing test prints.
+const LOG_TAIL_BYTES_MAX: u64 = 64 * 1024;
 
 /// The program stub multiplexers attach: it reports `$ATTACHED` and its size on start and answers
 /// lines; `exit` and `detach` end the session and `drop` fails as `ssh` does when it loses the
@@ -65,6 +75,77 @@ pub const ATTACHED_PROGRAM: &str = r#"
     done
 "#;
 
+/// Writes an `ssh` into `directory` that runs the one host the fixture's remote sessions are on,
+/// whose files sit beside it, named `remote-*`:
+///
+/// - `remote-sessions` lists its sessions, initially `sessions`, and `remote-panes` holds what its
+///   pane scans print.
+/// - Its Mimux starts project and scratch sessions, which join `remote-sessions`, recording each
+///   request in `remote-calls`.
+/// - Attaching records the command in `remote-attachments`, waits while `remote-hold` exists, and
+///   runs [`ATTACHED_PROGRAM`], which reports `REMOTE_ATTACHED`, on the terminal `/dev/pts/77`
+///   there. The tmux commands that flag that client are recorded in `remote-flags`.
+/// - An activity observer fails unless `remote-output` exists, which it then follows, creating
+///   `remote-observing` once it does.
+/// - While `remote-offline` exists, every connection fails as an unreachable host's does, and each
+///   attachment attempt is recorded in `remote-failed-connections`.
+pub fn remote_host(directory: &Path, sessions: &[&str]) {
+    let listed = sessions.join("\n") + "\n";
+    std::fs::write(directory.join("remote-sessions"), listed).unwrap();
+    write_executable(
+        directory,
+        "ssh",
+        &format!(
+            r#"#!/bin/bash
+directory="$(dirname "$0")"
+for argument in "$@"; do remote="$argument"; done
+if test -f "$directory/remote-offline"; then
+  if [[ "$remote" == *mimux-ssh-ready* ]]; then
+    printf 'failed\n' >> "$directory/remote-failed-connections"
+  fi
+  printf 'ssh: host unreachable\n' >&2
+  exit 255
+fi
+case "$remote" in
+  *"'list-sessions'"*) cat "$directory/remote-sessions" ;;
+  *"'list-panes'"*) cat "$directory/remote-panes" 2>/dev/null || true ;;
+  *"'project' 'sessions'"*)
+    printf '%s\n' "$remote" >> "$directory/remote-calls"
+    printf '%s\n' "${{remote##* }}" | tr -d "'" >> "$directory/remote-sessions" ;;
+  *"'terminal' 'scratch'"*)
+    printf '%s\n' "$remote" >> "$directory/remote-calls"
+    name="$(printf '%s' "${{remote##* }}" | tr -d "'")"
+    grep -qxF -- "$name" "$directory/remote-sessions" && name="$name-1"
+    printf '%s\n' "$name" | tee -a "$directory/remote-sessions" ;;
+  *"'refresh-client'"*) printf '%s\n' "$remote" >> "$directory/remote-flags" ;;
+  *"'-C' 'attach-session'"*)
+    test -f "$directory/remote-output" || exit 255
+    read -r command
+    printf 'mimux-output-observer-ready\n%%end 1 1 0\n'
+    touch "$directory/remote-observing"
+    exec tail -n 0 -f "$directory/remote-output" ;;
+  *"'attach-session'"*)
+    printf '%s\n' "$remote" >> "$directory/remote-attachments"
+    while test -f "$directory/remote-hold"; do sleep 0.05; done
+    printf '\036mimux-ssh-ready /dev/pts/77\037'
+    ATTACHED=REMOTE_ATTACHED
+    {ATTACHED_PROGRAM} ;;
+  *) exit 64 ;;
+esac
+"#
+        ),
+    );
+}
+
+/// The lines of the file at `path`, none while it does not exist.
+pub fn lines(path: &Path) -> Vec<String> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
 pub struct Server {
     root: tempfile::TempDir,
     child: Child,
@@ -77,11 +158,18 @@ impl Server {
     pub fn start(executables: &Path, config: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("config.toml"), named_config(config)).unwrap();
+        write_stand_ins(&root.path().join("stand-ins"));
         migrate_data_home(&root.path().join("xdg-data"));
-        let mut child = spawn(root.path(), executables, 0);
-        let port = bound_port(&mut child);
-        wait_until_listening(port, &mut child);
-        Self { root, child, port }
+        let child = spawn(root.path(), executables, 0);
+        // Built before the server reports its listener, so a failed start prints its log.
+        let mut server = Self {
+            root,
+            child,
+            port: 0,
+        };
+        server.port = bound_port(&mut server.child);
+        wait_until_listening(server.port, &mut server.child);
+        server
     }
 
     /// Kills the server without a graceful shutdown and starts another on the same port, as a
@@ -92,6 +180,18 @@ impl Server {
         self.child = spawn(self.root.path(), executables, self.port);
         assert_eq!(bound_port(&mut self.child), self.port);
         wait_until_listening(self.port, &mut self.child);
+    }
+
+    /// The end of what the server, and each server restarted in its place, wrote on stderr.
+    pub fn log_tail(&self) -> String {
+        let Ok(mut log) = File::open(log_path(self.root.path())) else {
+            return String::new();
+        };
+        let length = log.metadata().map_or(0, |metadata| metadata.len());
+        let _ = log.seek(SeekFrom::Start(length.saturating_sub(LOG_TAIL_BYTES_MAX)));
+        let mut tail = Vec::new();
+        let _ = log.read_to_end(&mut tail);
+        String::from_utf8_lossy(&tail).into_owned()
     }
 
     pub const fn port(&self) -> u16 {
@@ -140,6 +240,9 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if std::thread::panicking() {
+            eprintln!("--- the server's log ---\n{}", self.log_tail());
+        }
     }
 }
 
@@ -155,6 +258,23 @@ fn named_config(config: &str) -> String {
     }
 }
 
+/// Writes into `directory` an executable for each of [`STAND_INS`] that says it stands in and
+/// fails as a missing command does.
+fn write_stand_ins(directory: &Path) {
+    std::fs::create_dir(directory).unwrap();
+    for name in STAND_INS {
+        write_executable(
+            directory,
+            name,
+            &format!("#!/bin/sh\necho '{name}: a stand-in for this test server' >&2\nexit 127\n"),
+        );
+    }
+}
+
+fn log_path(root: &Path) -> PathBuf {
+    root.join("server.log")
+}
+
 fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
     let directory = |name: &str| {
         let path = root.join(name);
@@ -163,13 +283,27 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
     };
     let runtime = directory("xdg-runtime");
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let inherited_path = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::join_paths(
-        std::iter::once(executables.to_path_buf()).chain(std::env::split_paths(&inherited_path)),
+        [executables.to_path_buf(), root.join("stand-ins")]
+            .into_iter()
+            .chain(SYSTEM_PATH.map(PathBuf::from)),
     )
     .unwrap();
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(log_path(root))
+        .unwrap();
     Command::new(env!("CARGO_BIN_EXE_mimux-gui-test-server"))
         .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| {
+            name.to_str().is_some_and(|name| {
+                INHERITED_VARIABLES.contains(&name)
+                    || INHERITED_VARIABLE_PREFIXES
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix))
+            })
+        }))
         .env("PATH", path)
         .env("HOME", directory("home"))
         .env("XDG_CONFIG_HOME", directory("xdg-config"))
@@ -186,7 +320,7 @@ fn spawn(root: &Path, executables: &Path, port: u16) -> Child {
         .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
         .args(["--mux", "tmux", "--webtransport-port", "0"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(log)
         .spawn()
         .unwrap()
 }
@@ -255,6 +389,25 @@ fn wait_until_listening(port: u16, child: &mut Child) {
     }
 }
 
+/// Awaits `work`, failing the test when it takes longer than [`WAIT_MAX`], for an await that
+/// a fault could otherwise leave pending until the test runner ends the test.
+pub async fn within<T>(what: &str, work: impl Future<Output = T>) -> T {
+    let finished = tokio::time::timeout(WAIT_MAX, work).await;
+    assert!(
+        finished.is_ok(),
+        "{what} did not happen within {WAIT_MAX:?}"
+    );
+    finished.unwrap()
+}
+
+pub fn local(name: &str) -> HostSession {
+    HostSession::local(SessionName::try_new(name.to_owned()).unwrap())
+}
+
+pub fn project(id: &str) -> ProjectId {
+    ProjectId::try_new(id.to_owned()).unwrap()
+}
+
 /// Writes an executable script named `name` into `directory`.
 pub fn write_executable(directory: &Path, name: &str, script: &str) -> PathBuf {
     let path = directory.join(name);
@@ -303,9 +456,18 @@ pub async fn start_tab(
     target: HostSession,
     visibility: TerminalVisibility,
 ) -> (TabTerminal, TabTerminalEvents) {
+    start_tab_through(server.connector().await, target, visibility)
+}
+
+/// Starts a tab terminal that attaches through `connector`.
+pub fn start_tab_through(
+    connector: TerminalStreamConnector,
+    target: HostSession,
+    visibility: TerminalVisibility,
+) -> (TabTerminal, TabTerminalEvents) {
     TabTerminal::start(
         &tokio::runtime::Handle::current(),
-        server.connector().await,
+        connector,
         TabTerminalOptions {
             target,
             engine: EngineOptions {
@@ -333,21 +495,25 @@ pub fn screen(tab: &TabTerminal) -> String {
 
 /// Waits until the published frame contains `text`.
 pub async fn wait_for_screen(tab: &TabTerminal, text: &str) {
+    wait_until_screen(tab, &format!("showed {text:?}"), |screen| {
+        screen.contains(text)
+    })
+    .await;
+}
+
+/// Waits until `accept` holds for the published frame's rows, as [`screen`] reads them.
+pub async fn wait_until_screen(tab: &TabTerminal, what: &str, accept: impl Fn(&str) -> bool) {
     let mut updates = tab.frame_updates();
     let found = tokio::time::timeout(WAIT_MAX, async {
         loop {
-            if screen(tab).contains(text) {
+            if accept(&screen(tab)) {
                 return;
             }
             updates.changed().await.unwrap();
         }
     })
     .await;
-    assert!(
-        found.is_ok(),
-        "the screen never showed {text:?}:\n{}",
-        screen(tab)
-    );
+    assert!(found.is_ok(), "the screen never {what}:\n{}", screen(tab));
 }
 
 /// Waits until the attachment reaches a state `accept` matches.
@@ -361,15 +527,23 @@ pub async fn wait_for_attachment(tab: &TabTerminal, accept: impl Fn(&AttachmentS
 
 /// Waits until `path` contains `text`.
 pub async fn wait_for_file(path: &Path, text: &str) {
+    wait_until_file(path, &format!("contained {text:?}"), |contents| {
+        contents.contains(text)
+    })
+    .await;
+}
+
+/// Waits until `path` exists and `accept` holds for its contents.
+pub async fn wait_until_file(path: &Path, what: &str, accept: impl Fn(&str) -> bool) {
     let found = tokio::time::timeout(WAIT_MAX, async {
-        while !std::fs::read_to_string(path).is_ok_and(|contents| contents.contains(text)) {
+        while !std::fs::read_to_string(path).is_ok_and(|contents| accept(&contents)) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
     assert!(
         found.is_ok(),
-        "{} never contained {text:?}:\n{}",
+        "{} never {what}:\n{}",
         path.display(),
         std::fs::read_to_string(path).unwrap_or_default()
     );

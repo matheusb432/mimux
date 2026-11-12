@@ -1,17 +1,7 @@
-use serde::{Deserialize, Serialize};
-
 use crate::{
     FrameSize,
     desk::place::{ScreenRect, WindowPosition},
 };
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Attachment {
-    #[default]
-    Free,
-    PetFeet,
-}
 
 pub(in super::super::super) struct PetAnchor {
     pub feet: WindowPosition,

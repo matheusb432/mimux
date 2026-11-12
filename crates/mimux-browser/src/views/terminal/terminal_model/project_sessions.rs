@@ -1,14 +1,31 @@
 //! Pure projection of managed-project configuration over available terminal targets.
 
 use mimux_models::{
-    HostSession, Project, RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName,
-    find_project_session_owner,
+    HostSession, Project, ProjectSessionIndex, RemoteHost, RemoteHostListing, RemoteHostSessions,
+    SessionName, find_project_session_owner,
 };
 
-/// Returns the project's sessions on this machine, then on each host: on this machine, the
-/// canonical session followed by the represented indexed sessions that no other project's
-/// canonical name claims, in index order; on another host, only its represented sessions.
+/// Returns the project's sessions with a saved tab in `saved_tabs` order, then the rest on this
+/// machine, then on each host: on this machine, the canonical session followed by the represented
+/// indexed sessions that no other project's canonical name claims, in index order; on another
+/// host, only its represented sessions.
 pub(in crate::views::terminal) fn project_session_names(
+    project: &Project,
+    projects: &[Project],
+    represented: &[HostSession],
+    saved_tabs: &[HostSession],
+) -> Vec<HostSession> {
+    let mut sessions = project_session_names_by_index(project, projects, represented);
+    sessions.sort_by_key(|session| {
+        saved_tabs
+            .iter()
+            .position(|saved| saved == session)
+            .unwrap_or(usize::MAX)
+    });
+    sessions
+}
+
+fn project_session_names_by_index(
     project: &Project,
     projects: &[Project],
     represented: &[HostSession],
@@ -64,7 +81,7 @@ fn owned_index(
     project: &Project,
     projects: &[Project],
     name: &SessionName,
-) -> Option<mimux_models::ProjectSessionIndex> {
+) -> Option<ProjectSessionIndex> {
     find_project_session_owner(projects, name, Project::mux_session_name)
         .filter(|(owner, _)| owner.id() == project.id())
         .map(|(_, index)| index)
@@ -72,7 +89,7 @@ fn owned_index(
 
 /// Returns the project's lowest free indexed session on `host`, or on this machine, beside the
 /// sessions shown there.
-pub(in crate::views::terminal) fn next_project_session_name(
+fn next_project_session_name(
     project: &Project,
     projects: &[Project],
     shown: &[HostSession],
@@ -94,6 +111,38 @@ pub(in crate::views::terminal) fn next_project_session_name(
         Some(host) => HostSession::remote(host.clone(), name),
         None => HostSession::local(name),
     })
+}
+
+/// Lists the drawer's session tabs: `shown`, in the order [`project_session_names`] gives, with
+/// the session this machine can start next placed by index among this machine's sessions that
+/// have no saved tab. Other hosts start sessions through [`remote_session_offers`].
+pub(in crate::views::terminal) fn project_drawer_sessions(
+    project: &Project,
+    projects: &[Project],
+    shown: &[HostSession],
+    saved_tabs: &[HostSession],
+) -> Vec<(ProjectSessionIndex, HostSession)> {
+    let session_index = |session: &HostSession| {
+        project
+            .mux_session_name()
+            .session_index(session.name())
+            .map(|index| (index, session.clone()))
+    };
+    let mut sessions = shown.iter().filter_map(session_index).collect::<Vec<_>>();
+    if let Some(next) = next_project_session_name(project, projects, shown, None)
+        .and_then(|next| session_index(&next))
+    {
+        let unsaved_start = sessions
+            .iter()
+            .position(|(_, session)| !saved_tabs.contains(session))
+            .unwrap_or(sessions.len());
+        let next_position = sessions[unsaved_start..]
+            .iter()
+            .position(|(index, session)| session.host().is_some() || *index > next.0)
+            .map_or(sessions.len(), |offset| unsaved_start + offset);
+        sessions.insert(next_position, next);
+    }
+    sessions
 }
 
 /// Starting a project session on another host.
@@ -184,7 +233,7 @@ mod tests {
         ];
 
         assert_eq!(
-            project_session_names(&projects[0], &projects, &available),
+            project_session_names(&projects[0], &projects, &available, &[]),
             [
                 session_name("mux"),
                 session_name("mux-2"),
@@ -197,6 +246,87 @@ mod tests {
                 .id()
                 .as_ref(),
             "MXO"
+        );
+    }
+
+    #[test]
+    fn saved_tabs_lead_in_their_saved_order_and_the_rest_keep_index_order() {
+        let projects = [project("MUX", "mux"), project("OTH", "other")];
+        let represented = [
+            session_name("mux-2"),
+            session_name("mux-1"),
+            remote("rig", "mux-4"),
+            session_name("mux-3"),
+            remote("rig", "mux-1"),
+            session_name("other-1"),
+        ];
+        let saved_tabs = [
+            session_name("other-1"),
+            session_name("mux-3"),
+            remote("rig", "mux-1"),
+            session_name("mux"),
+        ];
+
+        assert_eq!(
+            project_session_names(&projects[0], &projects, &represented, &saved_tabs)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["mux-3", "rig: mux-1", "mux", "mux-1", "mux-2", "rig: mux-4"]
+        );
+    }
+
+    #[test]
+    fn drawer_keeps_the_shown_order_and_places_the_next_session_among_unsaved_local_ones() {
+        let projects = [project("MUX", "mux")];
+        let drawer = |represented: &[HostSession], saved_tabs: &[HostSession]| {
+            let shown = project_session_names(&projects[0], &projects, represented, saved_tabs);
+            project_drawer_sessions(&projects[0], &projects, &shown, saved_tabs)
+                .into_iter()
+                .map(|(index, session)| (index.get(), session.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let owned = |values: &[(u32, &str)]| {
+            values
+                .iter()
+                .map(|(index, session)| (*index, (*session).to_owned()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            drawer(
+                &[
+                    session_name("mux-3"),
+                    session_name("mux-1"),
+                    remote("rig", "mux")
+                ],
+                &[session_name("mux-3"), session_name("mux")],
+            ),
+            owned(&[
+                (3, "mux-3"),
+                (0, "mux"),
+                (1, "mux-1"),
+                (2, "mux-2"),
+                (0, "rig: mux"),
+            ])
+        );
+        assert_eq!(
+            drawer(
+                &[session_name("mux-2"), session_name("mux-3")],
+                &[session_name("mux-2")],
+            ),
+            owned(&[(2, "mux-2"), (0, "mux"), (1, "mux-1"), (3, "mux-3")])
+        );
+        assert_eq!(
+            drawer(
+                &[remote("rig", "mux"), session_name("mux-1")],
+                &[
+                    session_name("mux-1"),
+                    remote("rig", "mux"),
+                    session_name("mux")
+                ],
+            ),
+            owned(&[(1, "mux-1"), (0, "rig: mux"), (0, "mux"), (2, "mux-2")])
         );
     }
 
@@ -232,7 +362,7 @@ mod tests {
             session_name("mux-1"),
         ];
         assert_eq!(
-            project_session_names(&projects[0], &projects, &represented)
+            project_session_names(&projects[0], &projects, &represented, &[])
                 .iter()
                 .map(ToString::to_string)
                 .collect::<Vec<_>>(),

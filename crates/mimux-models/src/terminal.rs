@@ -1,13 +1,27 @@
 //! Terminal value objects.
 
 pub mod dimensions;
+mod pane;
+mod pane_input;
 mod pasted_path;
 mod path_token;
 mod remote_host;
 mod scratch_session;
 mod session_name;
+mod shell_word;
 mod visibility;
 
+pub use pane::{
+    TERMINAL_CAPTURE_LINES_MAX, TerminalCaptureLineCount, TerminalCaptureLineCountError,
+    TerminalPane, TerminalPaneForegroundGroup, TerminalPaneLookupError, TerminalSessionPanes,
+    find_session_pane,
+};
+pub use pane_input::{
+    TERMINAL_COMMAND_LINE_BYTES_MAX, TERMINAL_INPUT_KEYS_MAX, TERMINAL_INPUT_TEXT_BYTES_MAX,
+    TerminalCommandLine, TerminalCommandLineError, TerminalControlLetter, TerminalInputKey,
+    TerminalInputKeyError, TerminalInputText, TerminalInputTextError, TerminalPaneInput,
+    TerminalPaneInputError,
+};
 pub use pasted_path::shell_escaped_path;
 pub use path_token::{
     TerminalCell, TerminalPathKind, TerminalPathToken, TerminalRowCells, TerminalRowCellsError,
@@ -19,6 +33,7 @@ pub use remote_host::{
 };
 pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use session_name::{SessionName, SessionNameError};
+pub use shell_word::{shell_word, shell_words};
 pub use visibility::TerminalVisibility;
 
 /// Returns the terminal control byte represented by a supported Ctrl character.

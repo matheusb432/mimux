@@ -398,6 +398,89 @@ async fn project_tabs_upgrade_merges_shared_profile_tabs() {
     assert_eq!(violations, Vec::<(String, i64, String, i64)>::new());
 }
 
+#[tokio::test]
+async fn tab_order_upgrade_keeps_the_order_clients_showed() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        migrator
+            .iter()
+            .filter(|migration| migration.version < 15)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO project (project_id, display_name, directory, mux_session_name) VALUES \
+         ('BAS', 'Base', '/projects/base', 'base'), \
+         ('OTH', 'Other', '/projects/other', 'other')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project_terminal_tab (project_id, host, session_name) VALUES \
+         ('BAS', NULL, 'base-10'), ('BAS', 'zeta', 'base-1'), ('BAS', NULL, 'base-2'), \
+         ('OTH', NULL, 'other-1'), ('BAS', 'alpha', 'base-3'), ('BAS', NULL, 'base'), \
+         ('BAS', 'alpha', 'base-12'), ('BAS', NULL, 'base-1')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    migrator.run(&pool).await.unwrap();
+
+    let tabs: Vec<(String, Option<String>, String, i64)> = sqlx::query_as(
+        "SELECT project_id, host, session_name, position FROM project_terminal_tab \
+         ORDER BY project_id, position",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let tab = |project: &str, host: Option<&str>, session: &str, position| {
+        (
+            project.to_owned(),
+            host.map(ToOwned::to_owned),
+            session.to_owned(),
+            position,
+        )
+    };
+    assert_eq!(
+        tabs,
+        [
+            tab("BAS", None, "base", 0),
+            tab("BAS", None, "base-1", 1),
+            tab("BAS", None, "base-2", 2),
+            tab("BAS", None, "base-10", 3),
+            tab("BAS", Some("alpha"), "base-3", 4),
+            tab("BAS", Some("alpha"), "base-12", 5),
+            tab("BAS", Some("zeta"), "base-1", 6),
+            tab("OTH", None, "other-1", 0),
+        ]
+    );
+    assert_sql_rejected(
+        &pool,
+        "INSERT INTO project_terminal_tab (project_id, host, session_name, position) \
+         VALUES ('BAS', NULL, 'base-4', 2)",
+    )
+    .await;
+    assert_sql_rejected(
+        &pool,
+        "INSERT INTO project_terminal_tab (project_id, host, session_name, position) \
+         VALUES ('BAS', NULL, 'base-4', -1)",
+    )
+    .await;
+    let violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(violations, []);
+}
+
 #[test]
 fn database_path_uses_the_application_name() {
     assert_eq!(
@@ -631,8 +714,8 @@ async fn project_terminal_tabs_survive_profile_membership_changes_and_follow_pro
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO project_terminal_tab (project_id, session_name) \
-         VALUES ('AAA', 'shared'), ('AAA', 'custom-name'), ('BET', 'other')",
+        "INSERT INTO project_terminal_tab (project_id, session_name, position) \
+         VALUES ('AAA', 'shared', 0), ('AAA', 'custom-name', 1), ('BET', 'other', 0)",
     )
     .execute(&pool)
     .await
@@ -640,14 +723,14 @@ async fn project_terminal_tabs_survive_profile_membership_changes_and_follow_pro
 
     assert_sql_rejected(
         &pool,
-        "INSERT INTO project_terminal_tab (project_id, session_name) \
-         VALUES ('AAA', 'shared')",
+        "INSERT INTO project_terminal_tab (project_id, session_name, position) \
+         VALUES ('AAA', 'shared', 2)",
     )
     .await;
     assert_sql_rejected(
         &pool,
-        "INSERT INTO project_terminal_tab (project_id, session_name) \
-         VALUES ('UNKNOWN', 'foreign-project')",
+        "INSERT INTO project_terminal_tab (project_id, session_name, position) \
+         VALUES ('UNKNOWN', 'foreign-project', 0)",
     )
     .await;
 

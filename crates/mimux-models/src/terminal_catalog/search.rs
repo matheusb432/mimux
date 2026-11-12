@@ -1,6 +1,8 @@
 //! Session search shared by the native session pickers: matches a query against session, project,
 //! and host names, closest first, so a name typed in full always ranks first.
 
+use crate::fuzzy_match::{find, fold, scattered};
+
 /// What session search reads from a catalog row.
 pub trait SearchableSession {
     fn session_name(&self) -> &str;
@@ -163,28 +165,29 @@ pub fn collapse_host_offers<S: SearchableSession>(
             .get(matched.catalog_row)
             .filter(|entry| entry.is_host_offer() && entry.host_name().is_some())
     };
-    let mut offer_rows_by_project: Vec<(&str, Vec<usize>)> = Vec::new();
-    let mut kept_rows: Vec<(&str, usize)> = Vec::new();
+    let mut offers_by_project: Vec<(&str, usize, Vec<usize>)> = Vec::new();
     for matched in &matches {
         let Some(entry) = offer(matched) else {
             continue;
         };
         let project = entry.project_key();
-        match offer_rows_by_project
+        match offers_by_project
             .iter_mut()
-            .find(|(candidate, _)| *candidate == project)
+            .find(|(candidate, _, _)| *candidate == project)
         {
-            Some((_, rows)) => rows.push(matched.catalog_row),
-            None => offer_rows_by_project.push((project, vec![matched.catalog_row])),
+            Some((_, kept, rows)) => {
+                rows.push(matched.catalog_row);
+                if is_chosen(entry) {
+                    *kept = matched.catalog_row;
+                }
+            }
+            None => {
+                offers_by_project.push((project, matched.catalog_row, vec![matched.catalog_row]));
+            }
         }
-        match kept_rows
-            .iter_mut()
-            .find(|(candidate, _)| *candidate == project)
-        {
-            Some((_, kept)) if is_chosen(entry) => *kept = matched.catalog_row,
-            Some(_) => {}
-            None => kept_rows.push((project, matched.catalog_row)),
-        }
+    }
+    for (_, _, rows) in &mut offers_by_project {
+        rows.sort_unstable();
     }
     matches
         .into_iter()
@@ -192,49 +195,16 @@ pub fn collapse_host_offers<S: SearchableSession>(
             let Some(entry) = offer(&matched) else {
                 return Some(matched);
             };
-            let project = entry.project_key();
-            let kept = kept_rows
+            let (_, kept, rows) = offers_by_project
                 .iter()
-                .any(|(candidate, row)| *candidate == project && *row == matched.catalog_row);
-            if !kept {
+                .find(|(candidate, _, _)| *candidate == entry.project_key())?;
+            if *kept != matched.catalog_row {
                 return None;
             }
-            let mut rows = offer_rows_by_project
-                .iter()
-                .find(|(candidate, _)| *candidate == project)
-                .map(|(_, rows)| rows.clone())
-                .unwrap_or_default();
-            rows.sort_unstable();
-            matched.offer_rows = rows;
+            matched.offer_rows.clone_from(rows);
             Some(matched)
         })
         .collect()
-}
-
-fn find(haystack: &[char], needle: &[char]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
-/// Matches the query's characters in order with gaps, taking each at its earliest position.
-fn scattered(haystack: &[char], needle: &[char]) -> Option<Vec<usize>> {
-    let mut positions = Vec::with_capacity(needle.len());
-    let mut start = 0;
-    for character in needle {
-        let offset = haystack
-            .get(start..)?
-            .iter()
-            .position(|candidate| candidate == character)?;
-        positions.push(start + offset);
-        start += offset + 1;
-    }
-    Some(positions)
-}
-
-/// Lowercases to one character so match positions stay aligned with the original text.
-fn fold(character: char) -> char {
-    character.to_lowercase().next().unwrap_or(character)
 }
 
 #[cfg(test)]
@@ -364,6 +334,43 @@ mod tests {
             [(0, Vec::new()), (2, vec![1, 2]), (3, vec![3])]
         );
         assert_eq!(shown("rig", &[("Mux", "notebook")]), [(2, vec![2])]);
+    }
+
+    #[test]
+    fn collapsed_offers_keep_ranked_rows_and_list_their_alternatives_in_catalog_order() {
+        let offer = |host, project_name| Entry {
+            host: Some(host),
+            host_offer: true,
+            ..entry("session", project_name)
+        };
+        let catalog = vec![
+            offer("rig", "Mux"),
+            offer("rig", "Gateway"),
+            offer("notebook", "Mux"),
+            offer("notebook", "Gateway"),
+            entry("session", "Other"),
+        ];
+        let matches = [3, 0, 4, 2, 1, 2, 999]
+            .into_iter()
+            .map(SessionMatch::unhighlighted)
+            .collect();
+        let collapsed = collapse_host_offers(&catalog, matches, |entry| {
+            entry.project == "Mux" && entry.host == Some("notebook")
+        });
+
+        assert_eq!(
+            collapsed
+                .into_iter()
+                .map(|matched| (matched.catalog_row, matched.offer_rows))
+                .collect::<Vec<_>>(),
+            [
+                (3, vec![1, 3]),
+                (4, vec![]),
+                (2, vec![0, 2, 2]),
+                (2, vec![0, 2, 2]),
+                (999, vec![]),
+            ]
+        );
     }
 
     #[test]

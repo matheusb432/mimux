@@ -1,0 +1,48 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin agent-resume-dialog-components {
+  .agents-resume {
+    min-width: 0;
+    overflow-wrap: anywhere;
+
+    > p {
+      margin-block: ui.space(3) ui.space(5);
+      color: var(--dim);
+      @include ui.type(sm);
+    }
+
+    > .agents-thread-error {
+      margin-inline: 0;
+      color: var(--danger);
+    }
+
+    dl {
+      margin: 0;
+    }
+
+    dt {
+      margin-block: ui.space(4) ui.space(1.5);
+      color: var(--faint);
+      @include ui.type(caption);
+    }
+
+    dd {
+      margin: 0;
+      @include ui.type(sm);
+    }
+
+    code {
+      display: block;
+      border-radius: var(--radius-lg);
+      background: var(--bg2);
+      padding: ui.space(3);
+      white-space: pre-wrap;
+      font-family: var(--font-mono);
+      @include ui.type(xs);
+    }
+  }
+
+  .agents-resume-title, .agents-resume-directory {
+    font-family: var(--font-mono);
+  }
+}

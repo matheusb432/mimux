@@ -44,6 +44,9 @@ impl TerminalEngine {
         query: &SearchQuery,
         matches_max: usize,
     ) -> Result<Vec<SearchMatch>, EngineError> {
+        if matches_max == 0 {
+            return Ok(Vec::new());
+        }
         let columns = self.layout().grid.columns();
         let text = {
             let mut formatter = Formatter::new(

@@ -1,43 +1,46 @@
 //! The session palette, after the MUX-0268 command palette mockup: a card centered near the top
 //! of the content area, over a scrim that dims the terminal behind it, with the search field,
 //! the rows grouped by section, an inline kill confirmation, and the keys of the selected row.
+//! The card is smoked glass, after the MUX-0379 pick, whose [glass](StageCardGlass) the window
+//! blurs while only the terminal lies beneath it.
 //!
 //! The widget draws a [`PaletteView`] and forwards keys and clicks as [`PaletteCommand`]s; the
 //! window shell owns every decision. Program titles update in place; other row or confirmation
 //! changes rebuild the rows, and a selection change restyles them. The card keeps one size
-//! whatever it shows: rows ellipsize their text instead of widening it, and [`body::PaletteBody`]
+//! whatever it shows: rows ellipsize their text instead of widening it, and [its body](CardBody)
 //! holds its height.
 
-mod body;
-
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::RefCell, rc::Rc};
 
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::{
     host_monogram::HostMonograms,
     palette::{
-        FooterHint, Highlighted, HostChip, KillConfirmation, Notice, PaletteCommand, PaletteRow,
-        PaletteSection, PaletteView, RowIcon, RowKey,
+        Highlighted, HostChip, KillConfirmation, PaletteCommand, PaletteRow, PaletteSection,
+        PaletteView, RowIcon, RowKey,
     },
 };
 
-use self::body::{BodyChildren, PaletteBody};
 use crate::{
     motion::Motion,
     palette_keys,
     project_icon::project_icon,
+    stage_card::{
+        CARD_HINT_SPACING_PX, CardNotice, CardPlacement, CardRows, GuardedText, HintFooter,
+        RowsReveal, StageCardLayer,
+        body::{BodyChildren, CardBody},
+    },
+    stage_card_glass::{StageCard, StageCardGlass},
     widget_parts::{HostMarker, MarkedMachine, keycap, set_class},
 };
 
 /// Receives what the user does in the palette.
 pub(crate) type PaletteHandler = Rc<dyn Fn(PaletteCommand)>;
 
-const CARD_WIDTH_MAX: i32 = 720;
-const CARD_MARGIN_TOP: i32 = 56;
-const CARD_MARGIN_SIDE: i32 = 16;
+const CARD_PLACEMENT: CardPlacement = CardPlacement {
+    width_max_px: 720,
+    margin_top_px: 56,
+};
 const BODY_HEIGHT_PX: i32 = 460;
 /// Bounds the rows drawn at once; the search narrows the rest.
 const ROWS_SHOWN_MAX: usize = 200;
@@ -49,33 +52,31 @@ const HOST_ARROW_SPACING_PX: i32 = 3;
 const MATCH_COLOR: &str = "#78aeed";
 
 pub(crate) struct SessionPalette {
-    layer: gtk4::Box,
-    /// Fades the scrim while the card rises.
-    motion: Motion,
-    card: gtk4::Box,
-    search: gtk4::Text,
+    stage_card: StageCardLayer,
+    search: GuardedText,
     spinner: gtk4::Spinner,
     scope: gtk4::Label,
-    notice: gtk4::Label,
-    notice_motion: Motion,
-    viewport: gtk4::Viewport,
-    rows: gtk4::Box,
+    notice: CardNotice,
+    rows: CardRows<SessionPaletteRow>,
     empty: gtk4::Label,
-    footer: gtk4::Box,
+    footer: HintFooter,
     handler: PaletteHandler,
     local_host: String,
     shown: RefCell<Option<PaletteView>>,
     /// The monograms the shown rows' host markers draw.
     monograms: RefCell<HostMonograms>,
-    row_widgets: RefCell<Vec<SessionPaletteRow>>,
     confirmation: RefCell<Option<ShownConfirmation>>,
-    /// Set while the palette writes the search field, so that write is not a command.
-    writing_text: Rc<Cell<bool>>,
 }
 
 struct SessionPaletteRow {
     widget: gtk4::Box,
     program: Option<gtk4::Label>,
+}
+
+impl AsRef<gtk4::Widget> for SessionPaletteRow {
+    fn as_ref(&self) -> &gtk4::Widget {
+        self.widget.upcast_ref()
+    }
 }
 
 /// The kill confirmation the rows show, kept across rebuilds so it rises in once and fades out
@@ -98,21 +99,13 @@ impl SessionPalette {
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
         let entry = search_entry(&search, &spinner, &scope);
-        let notice = gtk4::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk4::pango::WrapMode::WordChar)
-            .css_classes(["palette-notice"])
-            .build();
-        let notice_motion = Motion::rising(&notice);
-        let rows = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .css_classes(["palette-rows"])
-            .build();
-        let viewport = gtk4::Viewport::builder().child(&rows).build();
+        let typed = Rc::clone(&handler);
+        let search = GuardedText::new(search, move |text| typed(PaletteCommand::SetText(text)));
+        let notice = CardNotice::new("palette-notice");
+        let rows = CardRows::new("palette-rows", RowsReveal::AtOnce);
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
-            .child(&viewport)
+            .child(rows.viewport())
             .build();
         let empty = gtk4::Label::builder()
             .wrap(true)
@@ -121,18 +114,14 @@ impl SessionPalette {
             .css_classes(["palette-empty"])
             .visible(false)
             .build();
-        let footer = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(18)
-            .css_classes(["palette-footer"])
-            .build();
+        let footer = HintFooter::new("palette-footer", CARD_HINT_SPACING_PX);
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["palette"])
             .build();
-        let body = PaletteBody::new(
+        let body = CardBody::new(
             BodyChildren {
-                notice: notice.clone().upcast(),
+                notice: notice.widget().clone().upcast(),
                 rows: scroller.upcast(),
                 empty: empty.clone().upcast(),
             },
@@ -140,34 +129,13 @@ impl SessionPalette {
         );
         card.append(&entry);
         card.append(&body);
-        card.append(&footer);
-        let clamp = libadwaita::Clamp::builder()
-            .maximum_size(CARD_WIDTH_MAX)
-            .tightening_threshold(CARD_WIDTH_MAX)
-            .child(&card)
-            .valign(gtk4::Align::Start)
-            .hexpand(true)
-            .margin_top(CARD_MARGIN_TOP)
-            .margin_start(CARD_MARGIN_SIDE)
-            .margin_end(CARD_MARGIN_SIDE)
-            .build();
-        let layer = gtk4::Box::builder()
-            .css_classes(["palette-layer"])
-            .hexpand(true)
-            .vexpand(true)
-            .build();
-        layer.append(&clamp);
-        let motion = Motion::rising_within(&layer, &clamp);
+        card.append(footer.widget());
         let palette = Rc::new(Self {
-            layer,
-            motion,
-            card,
+            stage_card: StageCardLayer::new(card, StageCard::Palette, CARD_PLACEMENT),
             search,
             spinner,
             scope,
             notice,
-            notice_motion,
-            viewport,
             rows,
             empty,
             footer,
@@ -175,20 +143,23 @@ impl SessionPalette {
             local_host: glib::host_name().to_string(),
             shown: RefCell::new(None),
             monograms: RefCell::default(),
-            row_widgets: RefCell::new(Vec::new()),
             confirmation: RefCell::new(None),
-            writing_text: Rc::default(),
         });
         palette.connect();
         palette
     }
 
     pub(crate) const fn widget(&self) -> &gtk4::Box {
-        &self.layer
+        self.stage_card.widget()
+    }
+
+    /// The glass beneath the card.
+    pub(crate) const fn glass(&self) -> &StageCardGlass {
+        self.stage_card.glass()
     }
 
     pub(crate) fn focus(&self) {
-        self.search.grab_focus();
+        self.search.widget().grab_focus();
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -207,14 +178,13 @@ impl SessionPalette {
         let Some(view) = view else {
             let closing = self.shown.replace(None).is_some();
             if closing {
-                self.motion.close();
+                self.stage_card.close();
                 // The rows rebuild when the palette opens again, without the confirmation.
                 self.confirmation.replace(None);
             }
             return closing;
         };
-        set_class(&self.layer, "dimming", terminal_behind);
-        let opening = !self.motion.is_open();
+        let opening = self.stage_card.open(terminal_behind);
         let monograms_changed = *self.monograms.borrow() != *monograms;
         if self.shown.borrow().as_ref() == Some(view) && !opening && !monograms_changed {
             return false;
@@ -222,18 +192,14 @@ impl SessionPalette {
         if monograms_changed {
             self.monograms.replace(monograms.clone());
         }
-        self.motion.open();
-        if self.search.text() != view.text {
-            self.writing_text.set(true);
-            self.search.set_text(&view.text);
-            self.search.set_position(-1);
-            self.writing_text.set(false);
-        }
-        self.search.set_placeholder_text(Some(view.placeholder));
+        self.search.write(&view.text);
+        self.search
+            .widget()
+            .set_placeholder_text(Some(view.placeholder));
         self.scope.set_label(&view.scope);
         self.spinner.set_visible(view.pending);
         self.spinner.set_spinning(view.pending);
-        self.show_notice(view.notice.as_ref());
+        self.notice.show(view.notice.as_ref());
         let rebuild = monograms_changed
             || self.shown.borrow().as_ref().is_none_or(|shown| {
                 shown.kill != view.kill
@@ -247,32 +213,25 @@ impl SessionPalette {
         if rebuild {
             self.rebuild_rows(view);
         }
-        for (widget, row) in self.row_widgets.borrow().iter().zip(&view.rows) {
+        for (widget, row) in self.rows.rows().iter().zip(&view.rows) {
             if let Some(program) = &widget.program {
                 program.set_label(row.program.as_deref().unwrap_or_default());
                 program.set_visible(row.program.is_some());
             }
         }
-        self.show_selection(view.selected);
-        self.show_footer(&view.footer);
+        self.rows.select(view.selected);
+        self.footer.show(&view.footer);
         self.empty
             .set_label(view.empty.as_deref().unwrap_or_default());
         self.empty.set_visible(view.empty.is_some());
         self.shown.replace(Some(view.clone()));
         if opening {
-            self.search.grab_focus();
+            self.focus();
         }
         false
     }
 
     fn connect(self: &Rc<Self>) {
-        let handler = Rc::clone(&self.handler);
-        let writing = Rc::clone(&self.writing_text);
-        self.search.connect_changed(move |search| {
-            if !writing.get() {
-                handler(PaletteCommand::SetText(search.text().to_string()));
-            }
-        });
         let keys = gtk4::EventControllerKey::new();
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
         keys.connect_key_pressed(glib::clone!(
@@ -293,26 +252,13 @@ impl SessionPalette {
                 }
             }
         ));
-        self.search.add_controller(keys);
-        // A press outside the card dismisses the palette.
-        let outside = gtk4::GestureClick::new();
-        outside.connect_pressed(glib::clone!(
-            #[weak(rename_to = palette)]
-            self,
-            move |gesture, _, x, y| {
-                let inside = palette
-                    .layer
-                    .pick(x, y, gtk4::PickFlags::DEFAULT)
-                    .is_some_and(|picked| {
-                        picked == palette.card || picked.is_ancestor(&palette.card)
-                    });
-                if !inside {
-                    gesture.set_state(gtk4::EventSequenceState::Claimed);
-                    palette.send_later(vec![PaletteCommand::Dismiss]);
-                }
+        self.search.widget().add_controller(keys);
+        let palette = Rc::downgrade(self);
+        self.stage_card.dismiss_on_press_outside(move || {
+            if let Some(palette) = palette.upgrade() {
+                palette.send_later(vec![PaletteCommand::Dismiss]);
             }
-        ));
-        self.layer.add_controller(outside);
+        });
     }
 
     /// Runs `commands` once the current signal returns, since they may rebuild the widget that
@@ -326,40 +272,20 @@ impl SessionPalette {
             for command in commands {
                 (palette.handler)(command);
             }
-            if palette.motion.is_open() {
-                palette.search.grab_focus();
+            if palette.stage_card.is_open() {
+                palette.focus();
             }
         });
     }
 
-    fn show_notice(&self, notice: Option<&Notice>) {
-        let Some(notice) = notice else {
-            self.notice_motion.close();
-            return;
-        };
-        let (text, class) = match notice {
-            Notice::Failure(text) => (text, "failure"),
-            Notice::Success(text) => (text, "success"),
-            Notice::Hint(text) => (text, "hint"),
-        };
-        for candidate in ["failure", "success", "hint"] {
-            set_class(&self.notice, candidate, candidate == class);
-        }
-        self.notice.set_label(text);
-        self.notice_motion.open();
-    }
-
     fn rebuild_rows(self: &Rc<Self>, view: &PaletteView) {
-        while let Some(child) = self.rows.first_child() {
-            self.rows.remove(&child);
-        }
+        let mut rebuild = self.rows.rebuild();
         let mut leaving = self.confirmation.take();
-        let mut widgets = Vec::with_capacity(view.rows.len().min(ROWS_SHOWN_MAX));
         let mut section: Option<PaletteSection> = None;
         for (index, row) in view.rows.iter().take(ROWS_SHOWN_MAX).enumerate() {
             if section != Some(row.section) {
                 section = Some(row.section);
-                self.rows.append(
+                rebuild.append(
                     &gtk4::Label::builder()
                         .label(row.section.title())
                         .xalign(0.0)
@@ -382,59 +308,20 @@ impl SessionPalette {
                     let place = gtk4::Overlay::builder().child(&widget.widget).build();
                     place.add_overlay(&shown.widget);
                     place.set_measure_overlay(&shown.widget, true);
-                    self.rows.append(&place);
+                    rebuild.append_row_within(widget, &place);
                     shown.motion.close();
                 }
-                None => self.rows.append(&widget.widget),
+                None => rebuild.append_row(widget),
             }
-            widgets.push(widget);
         }
         if let Some(shown) = leaving {
-            self.rows.append(&shown.widget);
+            rebuild.append(&shown.widget);
             shown.motion.close();
         }
         if let Some(shown) = self.confirmation.borrow().as_ref() {
             shown.motion.open();
         }
-        if let Some(hidden) = view
-            .rows
-            .len()
-            .checked_sub(ROWS_SHOWN_MAX)
-            .filter(|n| *n > 0)
-        {
-            self.rows.append(
-                &gtk4::Label::builder()
-                    .label(format!("{hidden} more; type to narrow the list"))
-                    .css_classes(["palette-more"])
-                    .build(),
-            );
-        }
-        self.row_widgets.replace(widgets);
-    }
-
-    fn show_selection(&self, selected: Option<usize>) {
-        let widgets = self.row_widgets.borrow();
-        for (index, widget) in widgets.iter().enumerate() {
-            set_class(&widget.widget, "selected", Some(index) == selected);
-        }
-        if let Some(widget) = selected.and_then(|index| widgets.get(index)) {
-            self.viewport.scroll_to(&widget.widget, None);
-        }
-    }
-
-    fn show_footer(&self, hints: &[FooterHint]) {
-        while let Some(child) = self.footer.first_child() {
-            self.footer.remove(&child);
-        }
-        for hint in hints {
-            let item = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Horizontal)
-                .spacing(6)
-                .build();
-            item.append(&keycap(hint.keys));
-            item.append(&gtk4::Label::new(Some(&hint.label)));
-            self.footer.append(&item);
-        }
+        rebuild.finish(view.rows.len());
     }
 
     fn row(self: &Rc<Self>, index: usize, row: &PaletteRow) -> SessionPaletteRow {
@@ -778,7 +665,7 @@ fn row_icon_tile(icon: &gtk4::Image) -> gtk4::Box {
 }
 
 /// Pango markup for `text` with its matched characters underlined in the accent.
-fn highlight_markup(text: &Highlighted) -> String {
+pub(crate) fn highlight_markup(text: &Highlighted) -> String {
     let mut markup = String::with_capacity(text.text.len());
     let mut marking = false;
     for (index, character) in text.text.chars().enumerate() {

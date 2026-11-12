@@ -390,7 +390,7 @@ fn cursor_context(
                 .extensions()
                 .as_slice()
                 .iter()
-                .map(ToString::to_string);
+                .map(mimux_models::ViewableFileExtension::as_str);
             let policy = (policy.mode().as_str(), extensions.collect::<Vec<_>>());
             serde_json::to_string(&(canonical, show_hidden_files, project, policy))
         }

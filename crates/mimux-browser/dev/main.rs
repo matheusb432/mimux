@@ -19,14 +19,17 @@ mod shared {
 mod stories;
 #[allow(
     dead_code,
-    reason = "the gallery renders Details' and the apps' presentational components without their feeds"
+    reason = "the gallery renders project activity and app components without their feeds"
 )]
 #[path = "../src/views"]
 mod views {
     pub(crate) mod agents {
         pub(crate) mod agent_labels;
         pub(crate) mod agent_row;
+        pub(crate) mod agent_thread_row;
+        pub(crate) mod agent_threads;
         mod harness_mark;
+        pub(crate) mod resume_confirmation;
     }
     pub(crate) mod apps {
         pub(crate) mod app_frame_status;
@@ -36,8 +39,8 @@ mod views {
         pub(crate) mod app_item_row;
         pub(crate) mod details_app_buttons;
         pub(crate) mod details_labels;
+        pub(crate) mod details_lifecycle;
         pub(crate) mod details_project;
-        pub(crate) mod details_row;
     }
 }
 mod tab_rail_multi_option;

@@ -6,7 +6,7 @@ use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Stdio};
 use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
 use prost::Message as _;
 
-mod support;
+use crate::support;
 
 #[tokio::test]
 async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
@@ -326,7 +326,7 @@ async fn status(client: &mut ConnectionServiceClient<support::Channel>) -> tails
 }
 
 fn installation() -> tempfile::TempDir {
-    let binary = Path::new(env!("CARGO_BIN_EXE_mimux-server"));
+    let binary = Path::new(env!("CARGO_BIN_EXE_mimux-dev"));
     let installation = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
     std::fs::hard_link(binary, installation.path().join("mimux-server")).unwrap();
     let cli = installation.path().join("mimux");

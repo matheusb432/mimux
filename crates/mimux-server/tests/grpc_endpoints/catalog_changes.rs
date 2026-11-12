@@ -86,6 +86,7 @@ async fn catalog_changes_name_the_catalogs_each_committed_change_touches() {
         host: None,
         profile_id,
         session_name: "test".to_owned(),
+        insert_after: None,
     })
     .await
     .unwrap();

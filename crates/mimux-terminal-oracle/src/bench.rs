@@ -653,8 +653,10 @@ pub fn measure_input_latency(
     let mut milliseconds = Vec::with_capacity(samples);
     for _ in 0..samples {
         let pressed = events.press_key(keycode)?;
-        let frame = events.next_frame(&watch, pressed + FRAME_TIMEOUT)?;
-        events.release_key(keycode)?;
+        let frame = events.next_frame(&watch, pressed + FRAME_TIMEOUT);
+        let released = events.release_key(keycode);
+        let frame = frame?;
+        released?;
         let Some(frame) = frame else {
             bail!("no frame followed a key press within {FRAME_TIMEOUT:?}");
         };

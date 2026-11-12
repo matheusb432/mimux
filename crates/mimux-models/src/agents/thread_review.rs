@@ -154,7 +154,7 @@ impl AgentThread {
 mod tests {
     use super::*;
     use crate::agents::{
-        AgentActivity, AgentHostName, AgentSubagentId, AgentSubagentIds, AgentSubagents,
+        AgentActivity, AgentHostName, AgentSubagent, AgentSubagentId, AgentSubagents,
         AgentThreadEnd, AgentThreadEndReason,
         thread::tests::{host, thread, version},
     };
@@ -251,8 +251,11 @@ mod tests {
     fn running_and_delegating_threads_never_settle_but_ended_ones_do_from_their_end() {
         let mut delegating = thread("tower", version(0, 3), 0);
         delegating.subagents = AgentSubagents::new(
-            &AgentSubagentIds::from_ids([AgentSubagentId::try_new("a".to_owned()).unwrap()]),
-            &AgentSubagentIds::default(),
+            [AgentSubagent {
+                id: AgentSubagentId::try_new("a".to_owned()).unwrap(),
+                agent_type: None,
+            }],
+            [],
             None,
         );
         assert_eq!(delegating.settles_at(None), None);

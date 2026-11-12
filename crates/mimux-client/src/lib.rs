@@ -2,6 +2,8 @@
 
 #[cfg(any(test, all(target_arch = "wasm32", feature = "grpc-web")))]
 mod deadline;
+#[cfg(all(target_os = "linux", feature = "desktop-bus"))]
+pub mod desktop_bus;
 #[cfg(all(not(target_arch = "wasm32"), feature = "local-server"))]
 pub mod local_server;
 pub mod resumable_upload;
@@ -13,16 +15,20 @@ use std::time::Duration;
 
 use mimux_models::file_preview::FilePreviewKind;
 use mimux_wire::pb::{
-    AnswerAgentRequest, CreateProjectTerminalSessionsRequest, DeleteTerminalSessionRequest,
-    EnsureTerminalSessionRequest, ErrorDetail, ErrorReason, GetActiveProfileRequest,
-    ListDirectoryRequest, MountAppRequest, Profile, ReadFileRequest, ResolveTerminalPathRequest,
-    StartScratchTerminalSessionRequest, agent_service_client::AgentServiceClient,
-    app_service_client::AppServiceClient, connection_service_client::ConnectionServiceClient,
-    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    AnswerAgentRequest, CaptureTerminalSessionRequest, CreateProjectTerminalSessionsRequest,
+    DeleteTerminalSessionRequest, EnsureTerminalSessionRequest, ErrorDetail, ErrorReason,
+    GetActiveProfileRequest, ListDirectoryRequest, ListTerminalPanesRequest, MountAppRequest,
+    Profile, ReadFileRequest, ResolveTerminalPathRequest, ResumeAgentThreadRequest,
+    RunTerminalCommandRequest, SendTerminalInputRequest, StartScratchTerminalSessionRequest,
+    agent_service_client::AgentServiceClient, app_service_client::AppServiceClient,
+    connection_service_client::ConnectionServiceClient, file_service_client::FileServiceClient,
+    profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
     push_notification_service_client::PushNotificationServiceClient,
+    resource_monitor_service_client::ResourceMonitorServiceClient,
     system_settings_service_client::SystemSettingsServiceClient,
+    task_tracker_service_client::TaskTrackerServiceClient,
     terminal_action_service_client::TerminalActionServiceClient,
     terminal_session_service_client::TerminalSessionServiceClient,
     usage_service_client::UsageServiceClient,
@@ -133,6 +139,94 @@ impl RpcError {
             .filter(|reason| *reason != ErrorReason::Unspecified)
     }
 
+    /// Classifies the failure by the server's reason, or by its status code when it sent none.
+    #[must_use]
+    pub fn kind(&self) -> RpcErrorKind {
+        match self.reason() {
+            Some(
+                ErrorReason::ProjectNotFound
+                | ErrorReason::ProfileNotFound
+                | ErrorReason::ProfileProjectNotFound
+                | ErrorReason::TerminalActionNotFound
+                | ErrorReason::ResourceMonitorNotFound
+                | ErrorReason::NotFound,
+            ) => RpcErrorKind::NotFound,
+            Some(
+                ErrorReason::InvalidArgument
+                | ErrorReason::PathMustBeAbsolute
+                | ErrorReason::NotDirectory
+                | ErrorReason::NotFile
+                | ErrorReason::InvalidFileName
+                | ErrorReason::FileTooLarge
+                | ErrorReason::TerminalActionInvalidDefinition
+                | ErrorReason::TerminalShellNotPosix
+                | ErrorReason::CommandPaletteInvalidConfiguration
+                | ErrorReason::InvalidSessionSelection
+                | ErrorReason::PairingInvalid
+                | ErrorReason::PairingOriginRequired,
+            ) => RpcErrorKind::InvalidArgument,
+            Some(
+                ErrorReason::AlreadyExists
+                | ErrorReason::ProfileAlreadyExists
+                | ErrorReason::ProjectMetadataConflict
+                | ErrorReason::ProjectAlreadyActive
+                | ErrorReason::ProjectAlreadyPaused
+                | ErrorReason::ProfileProjectLimitReached
+                | ErrorReason::ProjectOrderConflict
+                | ErrorReason::ProjectTerminalTabOrderConflict
+                | ErrorReason::ProfileAppearanceInUse
+                | ErrorReason::ProfileAppearanceConflict
+                | ErrorReason::ProfileAppearancesExhausted
+                | ErrorReason::ProfileLayoutConflict
+                | ErrorReason::ProfileTerminalSessionNotManaged
+                | ErrorReason::ResourceMonitorLimitReached
+                | ErrorReason::ResourceMonitorNotRunning
+                | ErrorReason::ProfileTerminalCapacityReached
+                | ErrorReason::TerminalActionAlreadyExists
+                | ErrorReason::TerminalActionLimitReached
+                | ErrorReason::TerminalActionInUse
+                | ErrorReason::TerminalActionConflict
+                | ErrorReason::TerminalSetupInUse
+                | ErrorReason::TerminalSetupLimitReached
+                | ErrorReason::TerminalControlsConflict
+                | ErrorReason::PushSubscriptionsExhausted
+                | ErrorReason::PairingCapacityReached
+                | ErrorReason::UploadDestinationChanged
+                | ErrorReason::Busy
+                | ErrorReason::LanEnabledOnAnotherPort
+                | ErrorReason::TailscaleConflict
+                | ErrorReason::ProjectUpdateWarningsUnacknowledged
+                | ErrorReason::TerminalCommandNotTyped
+                | ErrorReason::TerminalSessionBusy,
+            ) => RpcErrorKind::Conflict,
+            Some(
+                ErrorReason::AutostartUnavailable
+                | ErrorReason::TerminalUnavailable
+                | ErrorReason::TailscaleUnavailable
+                | ErrorReason::ConnectionAddressUnavailable
+                | ErrorReason::LanPortUnavailable
+                | ErrorReason::PairingAttemptsExhausted
+                | ErrorReason::ResourceMonitorUnavailable
+                | ErrorReason::TaskTrackerNotInstalled
+                | ErrorReason::TaskTrackerUnreachable
+                | ErrorReason::TaskTrackerFailed,
+            ) => RpcErrorKind::Unavailable,
+            Some(_) => RpcErrorKind::Unexpected,
+            None => match self.code {
+                Code::NotFound => RpcErrorKind::NotFound,
+                Code::InvalidArgument => RpcErrorKind::InvalidArgument,
+                Code::AlreadyExists | Code::Aborted | Code::FailedPrecondition => {
+                    RpcErrorKind::Conflict
+                }
+                Code::Unavailable
+                | Code::DeadlineExceeded
+                | Code::ResourceExhausted
+                | Code::Unauthenticated => RpcErrorKind::Unavailable,
+                _ => RpcErrorKind::Unexpected,
+            },
+        }
+    }
+
     #[must_use]
     pub const fn requires_reconciliation(&self) -> bool {
         self.malformed_detail
@@ -146,6 +240,20 @@ impl RpcError {
                         | Code::Unavailable
                 ))
     }
+}
+
+/// What a failed request leaves its caller to do, which each frontend phrases for its audience.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RpcErrorKind {
+    /// The request names something the server does not hold.
+    NotFound,
+    /// The request is malformed, or its values do not fit the resource.
+    InvalidArgument,
+    /// The resource's current state refuses the request; read it again before choosing a retry.
+    Conflict,
+    /// The server, a host, or a service it relies on cannot answer now.
+    Unavailable,
+    Unexpected,
 }
 
 impl From<Status> for RpcError {
@@ -176,10 +284,15 @@ macro_rules! host_requests {
 
 host_requests!(
     AnswerAgentRequest,
+    CaptureTerminalSessionRequest,
     CreateProjectTerminalSessionsRequest,
     DeleteTerminalSessionRequest,
     EnsureTerminalSessionRequest,
+    ListTerminalPanesRequest,
     ResolveTerminalPathRequest,
+    ResumeAgentThreadRequest,
+    RunTerminalCommandRequest,
+    SendTerminalInputRequest,
     StartScratchTerminalSessionRequest,
 );
 
@@ -319,7 +432,9 @@ pub struct MimuxClient {
     profile_terminal_tabs: ProfileTerminalTabServiceClient<ClientTransport>,
     projects: ProjectServiceClient<ClientTransport>,
     push_notifications: PushNotificationServiceClient<ClientTransport>,
+    resource_monitors: ResourceMonitorServiceClient<ClientTransport>,
     system_settings: SystemSettingsServiceClient<ClientTransport>,
+    task_tracker: TaskTrackerServiceClient<ClientTransport>,
     terminal_sessions: TerminalSessionServiceClient<ClientTransport>,
     usage: UsageServiceClient<ClientTransport>,
     #[cfg_attr(
@@ -421,7 +536,13 @@ impl MimuxClient {
             push_notifications: PushNotificationServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            resource_monitors: ResourceMonitorServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             system_settings: SystemSettingsServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            task_tracker: TaskTrackerServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             terminal_sessions: TerminalSessionServiceClient::new(transport.clone())
@@ -480,8 +601,19 @@ impl MimuxClient {
     }
 
     #[must_use]
+    pub fn resource_monitors(&self) -> ResourceMonitorServiceClient<ClientTransport> {
+        self.resource_monitors.clone()
+    }
+
+    #[must_use]
     pub fn system_settings(&self) -> SystemSettingsServiceClient<ClientTransport> {
         self.system_settings.clone()
+    }
+
+    /// This machine's pwf tasks and `pwf session` choices, which the server reads.
+    #[must_use]
+    pub fn task_tracker(&self) -> TaskTrackerServiceClient<ClientTransport> {
+        self.task_tracker.clone()
     }
 
     #[must_use]

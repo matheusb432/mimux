@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use mimux_models::SessionName;
+use mimux_models::{
+    SessionName,
+    agents::{AgentThreadKey, AgentThreadVersion},
+};
 use thiserror::Error;
 
 use crate::ports::{TerminalClient, TerminalClientError};
@@ -8,6 +11,13 @@ use crate::ports::{TerminalClient, TerminalClientError};
 #[derive(Debug)]
 pub struct DeleteTerminalSession {
     pub session_name: SessionName,
+}
+
+#[derive(Debug)]
+pub struct DeletedTerminalSession {
+    /// Why closing the agent threads the session finished failed, which leaves them awaiting
+    /// review.
+    pub agent_threads_close_error: Option<anyhow::Error>,
 }
 
 #[derive(Debug, Error)]
@@ -22,12 +32,30 @@ pub enum DeleteTerminalSessionError {
     Persistence(#[source] sqlx::Error),
 }
 
+/// This machine's agent threads, as far as deleting a session needs.
+pub trait SessionAgentThreads: Send + Sync + 'static {
+    /// The live threads in `session` that nothing runs for, with the versions held now.
+    fn idle_threads(&self, session: &SessionName) -> Vec<(AgentThreadKey, AgentThreadVersion)>;
+
+    /// Closes each thread with this host's review of the version given, which still covers the
+    /// thread once the session's end ends it, but not new activity since.
+    fn close_threads(
+        &self,
+        threads: Vec<(AgentThreadKey, AgentThreadVersion)>,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+}
+
+/// Kills a session of this machine and closes its saved tabs, then closes the agent threads that
+/// had finished in it, at the versions they held before the kill. Threads still working, and
+/// threads that ended earlier, stay for the owner to review.
 #[cqrsy::command]
 pub async fn execute(
     command: DeleteTerminalSession,
     terminal: Arc<dyn TerminalClient>,
     database: &sqlx::SqlitePool,
-) -> Result<(), DeleteTerminalSessionError> {
+    agents: &impl SessionAgentThreads,
+) -> Result<DeletedTerminalSession, DeleteTerminalSessionError> {
+    let finished = agents.idle_threads(&command.session_name);
     let session_name = command.session_name.clone();
     let deleted = tokio::task::spawn_blocking(move || terminal.delete(&session_name))
         .await
@@ -40,9 +68,15 @@ pub async fn execute(
             .await
             .map_err(DeleteTerminalSessionError::Persistence)?
             .rows_affected();
-    if deleted || closed > 0 {
-        Ok(())
-    } else {
-        Err(DeleteTerminalSessionError::NotFound)
+    if !deleted && closed == 0 {
+        return Err(DeleteTerminalSessionError::NotFound);
     }
+    let agent_threads_close_error = if deleted && !finished.is_empty() {
+        agents.close_threads(finished).await.err()
+    } else {
+        None
+    };
+    Ok(DeletedTerminalSession {
+        agent_threads_close_error,
+    })
 }

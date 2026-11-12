@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Integration tests that drive mimux-gui workers against a real Mimux server."
 license.workspace = true
 publish = false
+autotests = false
 
 # Integration tests start this binary by path, which Cargo exposes only for the package's own
 # binaries.
@@ -12,21 +13,32 @@ publish = false
 name = "mimux-gui-test-server"
 path = "src/main.rs"
 
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
 [dependencies]
 anyhow = { workspace = true }
 mimux-server = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+mimux-application = { workspace = true }
 mimux-client = { workspace = true, features = ["native-streaming"] }
+gtk4 = "0.11.5"
 mimux-gui = { path = "../mimux-gui" }
 mimux-infra = { workspace = true }
 mimux-models = { workspace = true }
 mimux-terminal-engine = { workspace = true }
+mimux-transport = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
+prost = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 tokio-util = { workspace = true }
+tonic = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

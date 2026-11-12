@@ -13,7 +13,7 @@ use support::{
     write_executable,
 };
 
-mod support;
+use crate::support;
 
 /// Asks for the palette and waits until it lists the profile's sessions.
 async fn open_palette(fixture: &mut Fixture, page: PalettePage) {
@@ -58,13 +58,6 @@ fn notice(shell: &WindowShell) -> Option<Notice> {
     shell.palette_view().and_then(|view| view.notice)
 }
 
-async fn work_saved_sorted(fixture: &mut Fixture) -> Vec<String> {
-    let profile = fixture.work;
-    let mut saved = fixture.saved_tabs(profile).await;
-    saved.sort();
-    saved
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_palette_starts_switches_closes_and_attaches_sessions() {
     let mut fixture = Fixture::start().await;
@@ -98,10 +91,10 @@ async fn the_palette_starts_switches_closes_and_attaches_sessions() {
         "{}",
         fixture.tmux_calls()
     );
-    assert_eq!(
-        work_saved_sorted(&mut fixture).await,
-        ["alpha", "alpha-1", "beta"]
-    );
+    // A new session's tab goes after its project's other tabs.
+    fixture
+        .wait_for_saved_tabs(fixture.work, &["beta", "alpha", "alpha-1"])
+        .await;
 
     open_palette(&mut fixture, PalettePage::Sessions).await;
     search(&mut fixture, "beta");

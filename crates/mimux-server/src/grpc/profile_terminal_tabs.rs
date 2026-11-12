@@ -5,14 +5,19 @@ use mimux_application::profile_terminal_tabs::{
     close_profile_terminal_tabs::{self, CloseProfileTerminalTabsError},
     get_profile_terminal_tabs::{self, GetProfileTerminalTabsError},
     open_profile_terminal_tab::{self, OpenProfileTerminalTabError},
+    reorder_project_terminal_tabs::{
+        self, ProjectTerminalTabsReorder, ReorderProjectTerminalTabsError,
+    },
 };
-use mimux_models::{HostSession, ProfileId, ProfileTerminalTabs};
+use mimux_models::{HostSession, ProfileId, ProfileTerminalTabs, ProjectId};
 use mimux_wire::{
     decode_host_session,
     pb::{
         CloseProfileTerminalTabsRequest, CloseProfileTerminalTabsResponse, ErrorDetail,
-        ErrorReason, OpenProfileTerminalTabRequest, OpenProfileTerminalTabResponse,
-        WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
+        ErrorReason, HostSessionName, OpenProfileTerminalTabRequest,
+        OpenProfileTerminalTabResponse, ReorderProjectTerminalTabsRequest,
+        ReorderProjectTerminalTabsResponse, WatchProfileTerminalTabsRequest,
+        WatchProfileTerminalTabsResponse,
         profile_terminal_tab_service_server::ProfileTerminalTabService,
     },
 };
@@ -89,11 +94,17 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
         let profile_id = decode_profile_id(request.profile_id)?;
         let session = decode_host_session(request.host, request.session_name, "session_name")
             .map_err(|error| invalid_argument(error.field()))?;
+        let insert_after = request
+            .insert_after
+            .map(HostSession::try_from)
+            .transpose()
+            .map_err(|_| invalid_argument("insert_after"))?;
         let mut connection = acquire_database_connection(&self.state.database).await?;
         open_profile_terminal_tab::execute(
             open_profile_terminal_tab::OpenProfileTerminalTab {
                 profile_id,
                 session,
+                insert_after,
             },
             &mut connection,
             self.state.remote_hosts.configured(),
@@ -112,12 +123,7 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
     ) -> Result<Response<CloseProfileTerminalTabsResponse>, Status> {
         let request = request.into_inner();
         let profile_id = decode_profile_id(request.profile_id)?;
-        let sessions = request
-            .sessions
-            .into_iter()
-            .map(HostSession::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| invalid_argument("sessions"))?;
+        let sessions = decode_host_sessions(request.sessions, "sessions")?;
         let mut connection = acquire_database_connection(&self.state.database).await?;
         close_profile_terminal_tabs::execute(
             close_profile_terminal_tabs::CloseProfileTerminalTabs {
@@ -133,6 +139,45 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
             .publish(CommittedChange::ProjectTerminalTabs);
         Ok(Response::new(CloseProfileTerminalTabsResponse {}))
     }
+
+    async fn reorder_project_terminal_tabs(
+        &self,
+        request: Request<ReorderProjectTerminalTabsRequest>,
+    ) -> Result<Response<ReorderProjectTerminalTabsResponse>, Status> {
+        let request = request.into_inner();
+        let project_id =
+            ProjectId::try_new(request.project_id).map_err(|_| invalid_argument("project_id"))?;
+        let reorder = ProjectTerminalTabsReorder::try_new(
+            decode_host_sessions(request.sessions_observed, "sessions_observed")?,
+            decode_host_sessions(request.sessions, "sessions")?,
+        )
+        .map_err(|_| invalid_argument("sessions"))?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        reorder_project_terminal_tabs::execute(
+            reorder_project_terminal_tabs::ReorderProjectTerminalTabs {
+                project_id,
+                reorder,
+            },
+            &mut connection,
+        )
+        .await
+        .map_err(reorder_status)?;
+        self.state
+            .committed_changes
+            .publish(CommittedChange::ProjectTerminalTabs);
+        Ok(Response::new(ReorderProjectTerminalTabsResponse {}))
+    }
+}
+
+fn decode_host_sessions(
+    sessions: Vec<HostSessionName>,
+    field: &'static str,
+) -> Result<Vec<HostSession>, Status> {
+    sessions
+        .into_iter()
+        .map(HostSession::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| invalid_argument(field))
 }
 
 async fn load_tabs(state: &AppState, profile_id: ProfileId) -> Result<ProfileTerminalTabs, Status> {
@@ -206,6 +251,31 @@ fn close_status(error: CloseProfileTerminalTabsError) -> Status {
             &error,
             Code::Internal,
             "profile terminal tabs could not be closed",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
+}
+
+fn reorder_status(error: ReorderProjectTerminalTabsError) -> Status {
+    match error {
+        ReorderProjectTerminalTabsError::ProjectNotFound(project_id) => status(
+            Code::NotFound,
+            "project was not found",
+            ErrorDetail {
+                project_id: Some(project_id.into_inner()),
+                ..error_detail(ErrorReason::ProjectNotFound)
+            },
+        ),
+        ReorderProjectTerminalTabsError::Conflict => status(
+            Code::Aborted,
+            "project terminal tabs changed",
+            error_detail(ErrorReason::ProjectTerminalTabOrderConflict),
+        ),
+        ReorderProjectTerminalTabsError::Unexpected(error) => logged_status(
+            "reordering project terminal tabs failed",
+            &error,
+            Code::Internal,
+            "project terminal tabs could not be reordered",
             error_detail(ErrorReason::Unexpected),
         ),
     }

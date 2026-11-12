@@ -31,6 +31,15 @@ fn letter(key: Key, character: char, modifiers: Modifiers) -> KeyInput {
     }
 }
 
+/// What the window does for the actions `bindings` binds to `key`.
+fn window_effects(bindings: &Keybindings, key: &KeyInput) -> Vec<BindingEffect> {
+    actions(bindings, key)
+        .unwrap_or_default()
+        .iter()
+        .map(effect)
+        .collect()
+}
+
 fn released(mut key: KeyInput) -> KeyInput {
     key.action = KeyAction::Release;
     key
@@ -244,8 +253,8 @@ fn chains_append_to_the_last_binding_until_an_unbind_or_clear() {
 fn the_report_names_unsupported_actions_once_and_global_bindings() {
     let split = || {
         KeybindAction::Other(OtherKeybindAction {
-            name: "new_split",
-            parameter: Some("right".to_owned()),
+            name: "goto_split",
+            parameter: Some("next".to_owned()),
         })
     };
     let (_, report) = Keybindings::from_directives(&[
@@ -259,7 +268,7 @@ fn the_report_names_unsupported_actions_once_and_global_bindings() {
             KeybindAction::NewTab,
         ),
     ]);
-    assert_eq!(report.unsupported_actions, ["new_split", "move_tab"]);
+    assert_eq!(report.unsupported_actions, ["goto_split", "move_tab"]);
     assert!(report.global_bindings);
     assert_eq!(
         Keybindings::from_directives(&[]).1,
@@ -313,6 +322,95 @@ fn actions_map_to_the_window_the_terminal_or_the_keyboard() {
     assert_eq!(
         effect(&KeybindAction::ClearScreen),
         BindingEffect::Unsupported("clear_screen")
+    );
+}
+
+#[test]
+fn every_new_split_toggles_the_task_picker_and_ghostty_binds_two() {
+    for parameter in [None, Some("right"), Some("down"), Some("left"), Some("up")] {
+        assert_eq!(
+            effect(&KeybindAction::Other(OtherKeybindAction {
+                name: "new_split",
+                parameter: parameter.map(str::to_owned),
+            })),
+            BindingEffect::Window(WindowAction::ToggleTaskPicker),
+            "{parameter:?}"
+        );
+    }
+    let defaults = bindings(&[]);
+    for key in [
+        letter(Key::O, 'o', CTRL_SHIFT),
+        letter(Key::E, 'e', CTRL_SHIFT),
+    ] {
+        assert_eq!(
+            window_effects(&defaults, &key),
+            [BindingEffect::Window(WindowAction::ToggleTaskPicker)],
+            "{key:?}"
+        );
+    }
+}
+
+#[test]
+fn the_task_picker_takes_its_keys_before_the_window_keybindings_and_leaves_them_the_rest() {
+    use gtk4::gdk;
+
+    use crate::{
+        task_picker_keys::{TaskPickerKey, task_picker_key},
+        window_shell::task_picker::{TaskPickerCommand, TaskPickerField, TaskPickerTab},
+    };
+
+    let defaults = bindings(&[]);
+    let alt = Modifiers::ALT;
+    // Ghostty's defaults bind keys the picker uses for itself.
+    let claimed = [
+        (
+            press(Key::Digit1, alt, Some("1"), Some('1')),
+            (gdk::Key::_1, gdk::ModifierType::ALT_MASK),
+            TaskPickerCommand::ToggleSnippet(0),
+            WindowAction::GotoTab(1),
+        ),
+        (
+            press(Key::Digit9, alt, Some("9"), Some('9')),
+            (gdk::Key::_9, gdk::ModifierType::ALT_MASK),
+            TaskPickerCommand::ToggleSnippet(8),
+            WindowAction::LastTab,
+        ),
+        (
+            press(Key::Enter, Modifiers::CONTROL, None, None),
+            (gdk::Key::Return, gdk::ModifierType::CONTROL_MASK),
+            TaskPickerCommand::Dispatch(TaskPickerTab::Current),
+            WindowAction::ToggleFullscreen,
+        ),
+    ];
+    for (input, (key, modifiers), command, action) in claimed {
+        assert_eq!(
+            window_effects(&defaults, &input),
+            [BindingEffect::Window(action)]
+        );
+        let mut consulted = false;
+        let routed = task_picker_key(key, modifiers, TaskPickerField::Search, || {
+            consulted = true;
+            true
+        });
+        assert_eq!(routed, TaskPickerKey::Command(command));
+        assert!(!consulted, "{key:?} reached the keybindings");
+    }
+
+    // The chord that opened the picker reaches the keybindings, which close it.
+    let control_shift = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+    assert_eq!(
+        task_picker_key(gdk::Key::O, control_shift, TaskPickerField::Prompt, || true),
+        TaskPickerKey::Bound
+    );
+    // Typing edits the focused field.
+    assert_eq!(
+        task_picker_key(
+            gdk::Key::a,
+            gdk::ModifierType::empty(),
+            TaskPickerField::Search,
+            || false
+        ),
+        TaskPickerKey::Field
     );
 }
 
@@ -402,18 +500,18 @@ mod keyboard {
     #[test]
     fn bindings_that_perform_nothing_leave_their_keys_to_the_program() {
         let split = KeybindAction::Other(OtherKeybindAction {
-            name: "new_split",
-            parameter: Some("right".to_owned()),
+            name: "goto_split",
+            parameter: Some("next".to_owned()),
         });
         let mut keyboard = keyboard(&[
             bind("ctrl+a>s", split.clone()),
             bind("ctrl+shift+y", split),
             KeybindDirective::Chain(KeybindAction::NextTab),
         ]);
-        // Ghostty's default Ctrl+Shift+O opens a split.
-        let default_split = letter(Key::O, 'o', CTRL_SHIFT);
-        assert_eq!(keyboard.key(&default_split.clone()), unbound(Vec::new()));
-        assert_eq!(keyboard.key(&released(default_split)), unbound(Vec::new()));
+        // Ghostty's default Ctrl+Shift+N opens a window.
+        let default_window = letter(Key::N, 'n', CTRL_SHIFT);
+        assert_eq!(keyboard.key(&default_window.clone()), unbound(Vec::new()));
+        assert_eq!(keyboard.key(&released(default_window)), unbound(Vec::new()));
 
         let leader = letter(Key::A, 'a', Modifiers::CONTROL);
         assert_eq!(keyboard.key(&leader.clone()), KeyPress::Swallowed);

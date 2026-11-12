@@ -2,11 +2,11 @@
 
 use mimux_models::{
     Profile, ProfileFileFilter, ProfileName, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectStatus, RemoteHostListing, RemoteHostSessions, SessionName,
-    profiles::appearance::ProfileAppearance,
+    ProjectStatus, RemoteHostListing, RemoteHostSessions, profiles::appearance::ProfileAppearance,
 };
 
 use super::*;
+use crate::test_fixtures::{host, local, project_id, remote, session_name};
 
 /// `Work` holds `alpha` and `beta`; `gamma` is active outside it. This machine runs `alpha` and
 /// `beta-1`; `notebook` runs `alpha` and `rig` does not answer.
@@ -14,6 +14,7 @@ struct Fixture {
     catalog: TerminalCatalog,
     remote_agents: Vec<mimux_models::agents::RemoteHostAgents>,
     tabs: Vec<(NativeTabId, HostSession, bool)>,
+    shown: Option<HostSession>,
     palette: Palette,
     hideable: bool,
     profile_id: ProfileId,
@@ -21,26 +22,6 @@ struct Fixture {
     settings: SettingsOffer,
     appearance: AppearanceOffer,
     upload: UploadOffer,
-}
-
-fn session(name: &str) -> SessionName {
-    SessionName::try_new(name.to_owned()).unwrap()
-}
-
-fn local(name: &str) -> HostSession {
-    HostSession::local(session(name))
-}
-
-fn host(name: &str) -> RemoteHost {
-    RemoteHost::try_new(name.to_owned()).unwrap()
-}
-
-fn remote(host_name: &str, name: &str) -> HostSession {
-    HostSession::remote(host(host_name), session(name))
-}
-
-fn project_id(id: &str) -> ProjectId {
-    ProjectId::try_new(id.to_owned()).unwrap()
 }
 
 fn profile(id: i64, name: &str, projects: &[&str]) -> Profile {
@@ -86,7 +67,7 @@ impl Fixture {
             RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),
                 host: host("notebook"),
-                listing: RemoteHostListing::Running(vec![session("alpha")]),
+                listing: RemoteHostListing::Running(vec![session_name("alpha")]),
             },
             RemoteHostSessions {
                 connection: mimux_models::RemoteHostConnection::default(),
@@ -101,7 +82,7 @@ impl Fixture {
             ProfileId::try_new(1).unwrap(),
             profiles(),
             &projects(),
-            &[session("alpha"), session("beta-1")],
+            &[session_name("alpha"), session_name("beta-1")],
             hosts,
             &[],
         );
@@ -109,6 +90,7 @@ impl Fixture {
             catalog,
             remote_agents: Vec::new(),
             tabs: Vec::new(),
+            shown: None,
             palette: Palette::default(),
             hideable: true,
             profile_id: ProfileId::try_new(1).unwrap(),
@@ -135,6 +117,7 @@ impl Fixture {
                     program: None,
                 })
                 .collect(),
+            shown: self.shown.as_ref(),
             hideable: self.hideable,
             settings: self.settings,
             appearance: self.appearance,
@@ -142,29 +125,20 @@ impl Fixture {
         }
     }
 
+    /// Runs `act` on the palette with the fixture's context, as the window shell does.
+    fn with_context<T>(&mut self, act: impl FnOnce(&mut Palette, &PaletteContext<'_>) -> T) -> T {
+        let mut palette = std::mem::take(&mut self.palette);
+        let result = act(&mut palette, &self.context());
+        self.palette = palette;
+        result
+    }
+
     fn command(&mut self, command: PaletteCommand) -> Option<PaletteEffect> {
-        let catalog = self.catalog.clone();
-        let tabs = self.tabs.clone();
-        let context = PaletteContext {
-            remote_agents: &self.remote_agents,
-            catalog: Some(&catalog),
-            profile_id: Some(self.profile_id),
-            profile_bound: self.profile_bound,
-            tabs: tabs
-                .iter()
-                .map(|(id, session, stopped)| TabContext {
-                    id: *id,
-                    session,
-                    stopped: *stopped,
-                    program: None,
-                })
-                .collect(),
-            hideable: self.hideable,
-            settings: self.settings,
-            appearance: self.appearance,
-            upload: self.upload.clone(),
-        };
-        self.palette.command(command, &context)
+        self.with_context(|palette, context| palette.command(command, context))
+    }
+
+    fn open(&mut self, page: PalettePage, scope: SessionsScope) -> Option<PaletteEffect> {
+        self.with_context(|palette, context| palette.open(PaletteOpening { page, scope }, context))
     }
 
     fn search(&mut self, query: &str) {
@@ -271,6 +245,82 @@ fn rows_split_existing_sessions_from_new_ones_and_name_their_host_and_enter_acti
     assert_eq!(view.rows.iter().filter(|row| row.dimmed).count(), 3);
     assert_eq!(view.rows[0].tab, Some(tab(7)));
     assert_eq!(view.rows[0].detail.text, "Open tab · alpha project");
+}
+
+/// `mux` and `pwf` make up the profile; this machine runs `mux`, `mux-1`, `mux-2`, and `pwf`, and
+/// the window holds tabs for `mux`, `mux-1`, and `pwf`.
+fn new_tab_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.catalog = TerminalCatalog::from_sources(
+        ProfileId::try_new(1).unwrap(),
+        vec![profile(1, "Work", &["MUX", "PWF"])],
+        &[project("MUX", "mux"), project("PWF", "pwf")],
+        &["mux", "mux-1", "mux-2", "pwf"].map(session_name),
+        Vec::new(),
+        &[],
+    );
+    fixture.tabs = ["mux", "mux-1", "pwf"]
+        .into_iter()
+        .zip(1..)
+        .map(|(name, id)| (tab(id), local(name), false))
+        .collect();
+    fixture
+}
+
+#[test]
+fn new_tab_lists_only_sessions_without_a_tab_and_selects_the_shown_projects_next_one() {
+    let mut fixture = new_tab_fixture();
+    fixture.shown = Some(local("pwf"));
+    assert_eq!(
+        fixture.open(PalettePage::Sessions, SessionsScope::WithoutTab),
+        None
+    );
+
+    assert_eq!(
+        fixture.rows(),
+        [
+            "Sessions: mux-2 -> Attach",
+            "Start new: New mux-3 -> Start session",
+            "Start new: New pwf-1 -> Start session",
+        ]
+    );
+    assert_eq!(fixture.selected().as_deref(), Some("New pwf-1"));
+    assert_eq!(fixture.view().scope, "Sessions to open in a new tab");
+
+    fixture.search("mux-2");
+    assert_eq!(fixture.selected().as_deref(), Some("mux-2"));
+    fixture.search("");
+    assert_eq!(fixture.selected().as_deref(), Some("New pwf-1"));
+
+    fixture.shown = Some(local("mux-1"));
+    assert_eq!(
+        fixture.open(PalettePage::Sessions, SessionsScope::WithoutTab),
+        None
+    );
+    assert_eq!(fixture.selected().as_deref(), Some("mux-2"));
+}
+
+#[test]
+fn every_session_lists_open_tabs_first() {
+    let mut fixture = new_tab_fixture();
+    fixture.shown = Some(local("pwf"));
+    assert_eq!(
+        fixture.open(PalettePage::Sessions, SessionsScope::Every),
+        None
+    );
+
+    assert_eq!(
+        fixture.rows(),
+        [
+            "Sessions: mux -> Switch to tab",
+            "Sessions: mux-1 -> Switch to tab",
+            "Sessions: mux-2 -> Attach",
+            "Sessions: pwf -> Switch to tab",
+            "Start new: New mux-3 -> Start session",
+            "Start new: New pwf-1 -> Start session",
+        ]
+    );
+    assert_eq!(fixture.selected().as_deref(), Some("mux"));
 }
 
 #[test]
@@ -464,7 +514,7 @@ fn dormant_host_inspection_requires_its_name_or_the_hosts_view() {
             .iter()
             .all(|row| row.section != PaletteSection::Hosts)
     );
-    fixture.palette.open(PalettePage::Hosts);
+    fixture.open(PalettePage::Hosts, SessionsScope::Every);
     fixture.search("ri");
     assert_eq!(fixture.view().rows.len(), 1);
     assert_eq!(fixture.view().rows[0].key, RowKey::Host(host("rig")));
@@ -512,7 +562,7 @@ fn host_diagnostics_separate_agent_watch_failures_from_session_availability() {
                 "watch failed".to_owned(),
             ),
         });
-    fixture.palette.open(PalettePage::Hosts);
+    fixture.open(PalettePage::Hosts, SessionsScope::Every);
     fixture.command(PaletteCommand::ToggleHostDiagnostics);
     let row = &fixture.view().rows[0];
     assert!(row.detail.text.starts_with("Online"));
@@ -773,11 +823,10 @@ fn the_profiles_page_opens_on_the_profile_in_use() {
 #[test]
 fn the_project_editor_toggles_reorders_and_saves_against_the_members_it_read() {
     let mut fixture = Fixture::new();
-    let load = request(
-        fixture
-            .palette
-            .open(PalettePage::Projects(ProfileId::try_new(1).unwrap())),
-    );
+    let load = request(fixture.open(
+        PalettePage::Projects(ProfileId::try_new(1).unwrap()),
+        SessionsScope::Every,
+    ));
     let loaded = || ProfileProjects {
         profile: profile(1, "Work", &["ALP", "BET"]),
         projects: projects(),

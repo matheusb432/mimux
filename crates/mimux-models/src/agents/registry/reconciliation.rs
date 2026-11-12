@@ -162,8 +162,8 @@ mod tests {
     use crate::{
         SessionName,
         agents::{
-            AgentEvent, AgentHostName, AgentReport, AgentSessionStartSource, AgentSubagentId,
-            AgentTaskIds,
+            AgentEvent, AgentHostName, AgentReport, AgentSessionStartSource, AgentSubagent,
+            AgentSubagentId, AgentTaskIds,
         },
     };
 
@@ -377,7 +377,10 @@ mod tests {
             claude("crashed"),
             1,
             2,
-            AgentEvent::SubagentStarted(helper),
+            AgentEvent::SubagentStarted(AgentSubagent {
+                id: helper,
+                agent_type: None,
+            }),
         ));
         registry.apply(report(claude("resumed"), 2, 1, AgentEvent::PromptSubmitted));
         registry.apply(report(

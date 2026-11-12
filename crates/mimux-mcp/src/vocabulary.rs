@@ -1,0 +1,174 @@
+//! Words and values that several tools' results share.
+
+use std::{
+    borrow::Cow,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use mimux_models::{
+    RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName,
+    agents::{AgentActivity, AgentHarness, AgentStatus, AgentTime},
+    terminal_activity::TerminalPaneId,
+};
+
+use crate::ToolError;
+
+/// Keeps a host's failure reason, which can carry a whole SSH diagnostic, to one short line.
+const REASON_CHARS_MAX: usize = 160;
+
+pub(crate) const fn harness_name(harness: AgentHarness) -> &'static str {
+    match harness {
+        AgentHarness::ClaudeCode => "claude",
+        AgentHarness::Codex => "codex",
+    }
+}
+
+/// What an agent is doing, in one word.
+pub(crate) const fn agent_state(agent: &AgentStatus) -> &'static str {
+    match &agent.activity {
+        AgentActivity::Working => "working",
+        AgentActivity::Waiting(_) => "waiting",
+        AgentActivity::Done(_) if agent.live_subagents > 0 => "delegating",
+        AgentActivity::Done(_) => "done",
+        AgentActivity::Errored(_) => "failed",
+    }
+}
+
+pub(crate) fn now() -> AgentTime {
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX)
+        });
+    AgentTime::from_unix_micros(micros)
+}
+
+/// A moment in UTC to the minute, with how far it lies from `now`, such as
+/// `2026-11-08 17:00 UTC (in 2h 5m)`.
+pub(crate) fn time_text(at: AgentTime, now: AgentTime) -> String {
+    let absolute = jiff::Timestamp::from_microsecond(at.unix_micros()).map_or_else(
+        |_| at.unix_micros().to_string(),
+        |timestamp| timestamp.strftime("%Y-%m-%d %H:%M UTC").to_string(),
+    );
+    let seconds = (at.unix_micros() - now.unix_micros()) / 1_000_000;
+    let distance = duration_text(seconds.unsigned_abs());
+    if seconds >= 0 {
+        format!("{absolute} (in {distance})")
+    } else {
+        format!("{absolute} ({distance} ago)")
+    }
+}
+
+/// The two largest units of a duration, such as `3d 4h`, `2h 5m`, or `45s`.
+fn duration_text(seconds: u64) -> String {
+    let (days, hours, minutes) = (seconds / 86_400, seconds / 3_600 % 24, seconds / 60 % 60);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, minutes) => format!("{minutes}m"),
+        (0, hours, minutes) => format!("{hours}h {minutes}m"),
+        (days, hours, _) => format!("{days}d {hours}h"),
+    }
+}
+
+/// `text` on one line of at most [`REASON_CHARS_MAX`] characters.
+pub(crate) fn reason_text(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(REASON_CHARS_MAX) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
+}
+
+/// A configured host's latest session listing: online, pending, or offline with its reason.
+pub(crate) fn host_text(host: &RemoteHostSessions) -> String {
+    match &host.listing {
+        RemoteHostListing::Running(_) => format!("{} online", host.host),
+        RemoteHostListing::Pending => format!("{} pending", host.host),
+        RemoteHostListing::Unreachable { reason, .. } => {
+            format!("{} offline: {}", host.host, reason_text(reason))
+        }
+    }
+}
+
+pub(crate) fn parse_host(raw: &str) -> Result<RemoteHost, ToolError> {
+    RemoteHost::try_new(raw.to_owned())
+        .map_err(|_| ToolError::InvalidInput(format!("{raw:?} is not a host name")))
+}
+
+pub(crate) fn parse_session(raw: &str) -> Result<SessionName, ToolError> {
+    SessionName::try_new(raw.to_owned())
+        .map_err(|_| ToolError::InvalidInput(format!("{raw:?} is not a session name")))
+}
+
+/// A pane as tmux writes it, such as `%3`.
+pub(crate) fn pane_text(pane: TerminalPaneId) -> String {
+    format!("%{}", pane.get())
+}
+
+/// Reads a pane as tmux writes it, `%3`, or as its number alone.
+pub(crate) fn parse_pane(raw: &str) -> Result<TerminalPaneId, ToolError> {
+    let digits = raw.strip_prefix('%').unwrap_or(raw);
+    digits
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+        .map(TerminalPaneId::new)
+        .ok_or_else(|| ToolError::InvalidInput(format!("{raw:?} is not a pane such as %3")))
+}
+
+/// A `key=value` token's value: bare unless it holds whitespace or a quote, which would split
+/// the line's tokens, and then quoted.
+pub(crate) fn token_value(value: &str) -> Cow<'_, str> {
+    if value.contains(|character: char| character.is_whitespace() || character == '"') {
+        Cow::Owned(format!("{value:?}"))
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINUTE_MICROS: i64 = 60_000_000;
+
+    #[test]
+    fn times_read_in_utc_with_their_distance_from_now() {
+        let now = AgentTime::from_unix_micros(1_762_600_000_000_000);
+        let later = AgentTime::from_unix_micros(now.unix_micros() + 125 * MINUTE_MICROS);
+        let earlier = AgentTime::from_unix_micros(now.unix_micros() - 3 * 24 * 60 * MINUTE_MICROS);
+
+        assert_eq!(time_text(later, now), "2025-11-08 13:11 UTC (in 2h 5m)");
+        assert_eq!(time_text(earlier, now), "2025-11-05 11:06 UTC (3d 0h ago)");
+        assert_eq!(time_text(now, now), "2025-11-08 11:06 UTC (in 0s)");
+    }
+
+    #[test]
+    fn panes_read_as_tmux_writes_them_or_as_numbers() {
+        assert_eq!(parse_pane("%3").ok(), Some(TerminalPaneId::new(3)));
+        assert_eq!(parse_pane("12").ok(), Some(TerminalPaneId::new(12)));
+        for invalid in ["", "%", "%x", "-1", "%%3", "+3", "%+3"] {
+            assert!(parse_pane(invalid).is_err(), "{invalid:?}");
+        }
+        assert_eq!(pane_text(TerminalPaneId::new(3)), "%3");
+    }
+
+    #[test]
+    fn token_values_stay_bare_unless_they_would_split_the_line() {
+        assert_eq!(token_value("/src/mimux"), "/src/mimux");
+        assert_eq!(token_value("/home/ana/my work"), r#""/home/ana/my work""#);
+        assert_eq!(token_value("/tmp/a\tb"), r#""/tmp/a\tb""#);
+        assert_eq!(token_value("say\"hi"), r#""say\"hi""#);
+    }
+
+    #[test]
+    fn reasons_fold_onto_one_bounded_line() {
+        assert_eq!(
+            reason_text("ssh: connect\n  refused "),
+            "ssh: connect refused"
+        );
+        let long = "x".repeat(REASON_CHARS_MAX + 5);
+        assert_eq!(reason_text(&long).chars().count(), REASON_CHARS_MAX + 1);
+    }
+}

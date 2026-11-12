@@ -12,15 +12,20 @@
 //! [`UploadRequest`]s, which the desktop answers with [`UploadReply`]s, and pastes a finished
 //! batch's paths into the tab the files landed on, even when another tab shows by then.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use mimux_application::ghostty::ports::NativeTabProject;
 use mimux_models::{
     HostSession, Project, ProjectColor, ProjectId, RemoteHost, terminal::shell_escaped_path,
     terminal_catalog::TerminalCatalog,
 };
+use tokio_util::sync::CancellationToken;
 
-use super::{palette::UploadOffer, tabs::NativeTabId};
+use super::{ShellEvent, WindowEffect, WindowShell, palette::UploadOffer, tabs::NativeTabId};
+use crate::tab_terminal::{AttachmentState, UserInput};
 
 /// Bounds the files one drop or pick takes, which upload one at a time.
 pub const DROPPED_FILES_MAX: usize = 64;
@@ -29,6 +34,36 @@ pub const DROPPED_FILES_MAX: usize = 64;
 /// newer one.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct UploadBatchId(u64);
+
+/// Stops one batch's upload: the shell cancels it when the batch's tab closes, since no terminal
+/// is left to take the stored paths. Clones share it and are equal only to each other.
+#[derive(Clone, Debug, Default)]
+pub struct UploadCancellation(Arc<CancellationToken>);
+
+impl UploadCancellation {
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// Runs `work` to its end, unless the batch is cancelled first, which drops `work` and
+    /// returns `None`.
+    pub async fn run_until_cancelled<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        self.0.run_until_cancelled(work).await
+    }
+}
+
+impl PartialEq for UploadCancellation {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for UploadCancellation {}
 
 /// Whether a tab's terminal can take a paste now.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -235,6 +270,8 @@ pub struct UploadBatch {
     pub host: Option<RemoteHost>,
     /// Files on this machine, uploaded in this order.
     pub files: Vec<PathBuf>,
+    /// Stops the file uploading and those after it, which the batch reports as stopped.
+    pub cancellation: UploadCancellation,
 }
 
 /// What the desktop reports about uploads.
@@ -351,15 +388,19 @@ struct Drag {
 }
 
 struct RunningBatch {
-    id: UploadBatchId,
     target: UploadTarget,
+    /// The batch's progress, which shows while no notice covers it.
+    status: UploadStatusView,
+    cancellation: UploadCancellation,
 }
 
 /// The window's drag, its running batch, and the status at the tab row's end.
 pub struct Uploads {
     drag: Option<Drag>,
     running: Option<RunningBatch>,
-    status: Option<UploadStatusView>,
+    /// A finished batch's result or a refused pick's reason, which shows over a running batch's
+    /// progress until it fades.
+    notice: Option<UploadStatusView>,
     id_next: u64,
 }
 
@@ -368,7 +409,7 @@ impl Default for Uploads {
         Self {
             drag: None,
             running: None,
-            status: None,
+            notice: None,
             id_next: 1,
         }
     }
@@ -486,26 +527,45 @@ impl Uploads {
             || catalog_project_name(catalog, &target.project.id),
             ToString::to_string,
         );
+        let cancellation = UploadCancellation::default();
         let batch = UploadBatch {
             id,
             project: target.project.id.clone(),
             host: target.host().cloned(),
             files,
+            cancellation: cancellation.clone(),
         };
-        self.status = Some(UploadStatusView {
+        let status = UploadStatusView {
             id,
             state: UploadStatusState::Running { percent: 0 },
             text: format!("Uploading {} to {place}", file_count(batch.files.len())),
             detail: None,
+        };
+        self.notice = None;
+        self.running = Some(RunningBatch {
+            target,
+            status,
+            cancellation,
         });
-        self.running = Some(RunningBatch { id, target });
         UploadRequest::Send(batch)
     }
 
-    /// Shows why picked files were refused.
+    /// Stops the running batch when `tab`, the tab its files landed on, closed; the batch then
+    /// finishes at once, reporting the files it stored and the rest as stopped.
+    pub fn tab_closed(&self, tab: NativeTabId) {
+        if let Some(batch) = self
+            .running
+            .as_ref()
+            .filter(|batch| batch.target.tab == tab)
+        {
+            batch.cancellation.cancel();
+        }
+    }
+
+    /// Shows why picked files were refused, over a running batch's progress until it fades.
     pub fn refuse(&mut self, refusal: &DropRefusal) {
         let id = self.allocate_id();
-        self.status = Some(UploadStatusView {
+        self.notice = Some(UploadStatusView {
             id,
             state: UploadStatusState::Failed,
             text: refusal.title(),
@@ -534,17 +594,15 @@ impl Uploads {
                 done_bytes,
                 total_bytes,
             } => {
-                if let Some(status) = self.status.as_mut().filter(|status| status.id == id)
-                    && self.running.as_ref().is_some_and(|batch| batch.id == id)
-                {
-                    status.state = UploadStatusState::Running {
+                if let Some(batch) = self.running.as_mut().filter(|batch| batch.status.id == id) {
+                    batch.status.state = UploadStatusState::Running {
                         percent: percent(done_bytes, total_bytes),
                     };
                 }
                 None
             }
             UploadReply::Finished { id, outcomes } => {
-                let batch = self.running.take_if(|batch| batch.id == id)?;
+                let batch = self.running.take_if(|batch| batch.status.id == id)?;
                 Some(FinishedBatch {
                     id,
                     target: batch.target,
@@ -557,18 +615,22 @@ impl Uploads {
     /// Shows how a finished batch went; `pasted` tells whether its tab received the stored paths,
     /// or why not.
     pub fn report(&mut self, batch: &FinishedBatch, pasted: Result<(), UnpastedTab>) {
-        self.status = Some(finished_status(batch, pasted));
+        self.notice = Some(finished_status(batch, pasted));
     }
 
+    /// The notice while one shows, or else the running batch's progress.
     #[must_use]
     pub const fn status(&self) -> Option<&UploadStatusView> {
-        self.status.as_ref()
+        match (&self.notice, &self.running) {
+            (Some(notice), _) => Some(notice),
+            (None, Some(batch)) => Some(&batch.status),
+            (None, None) => None,
+        }
     }
 
     /// Lets a finished status go once it faded; a running batch's status stays.
     pub fn clear_status(&mut self, id: UploadBatchId) {
-        self.status
-            .take_if(|status| status.id == id && status.finished());
+        self.notice.take_if(|notice| notice.id == id);
     }
 
     const fn allocate_id(&mut self) -> UploadBatchId {
@@ -695,6 +757,190 @@ fn percent(done_bytes: u64, total_bytes: u64) -> u8 {
     }
     let share = u128::from(done_bytes.min(total_bytes)) * 100 / u128::from(total_bytes);
     u8::try_from(share).unwrap_or(100)
+}
+
+impl WindowShell {
+    /// The session tab `id` names as files land on it, when the window shows one there.
+    pub(super) fn drop_tab(&self, id: Option<NativeTabId>) -> Option<DropTab<'_>> {
+        let tab = self.tabs.session(id?)?;
+        Some(DropTab {
+            id: tab.id(),
+            session: tab.session(),
+            project: tab.project(),
+            terminal: self.terminal_readiness(tab.id())?,
+        })
+    }
+
+    /// Whether session tab `id`'s terminal can take a paste now; `None` once the tab closed.
+    pub(super) fn terminal_readiness(&self, id: NativeTabId) -> Option<TerminalReadiness> {
+        self.tabs.session(id)?;
+        let terminal = self.terminal(id).filter(|_| self.stop(id).is_none());
+        Some(
+            match terminal.map(|terminal| terminal.attachment().borrow().clone()) {
+                Some(AttachmentState::Attached) => TerminalReadiness::Attached,
+                Some(
+                    AttachmentState::Connecting
+                    | AttachmentState::Disconnected { .. }
+                    | AttachmentState::Paused,
+                ) => TerminalReadiness::Reconnecting,
+                Some(AttachmentState::Ended(_)) | None => TerminalReadiness::Stopped,
+            },
+        )
+    }
+
+    pub(super) fn drop_plan(&self, tab: Option<NativeTabId>, files: Option<usize>) -> DropPlan {
+        drop_plan(self.drop_tab(tab), files, self.uploads.running())
+    }
+
+    /// The plan for files hovering over, or dropped on, the shown terminal.
+    pub(super) fn shown_drop_plan(&self, files: Option<usize>) -> DropPlan {
+        self.drop_plan(self.tabs.shown_in_row(), files)
+    }
+
+    /// Files started hovering over the shown terminal; asks the desktop where its project's
+    /// uploads land, for the drop card. Returns whether the terminal takes them.
+    pub fn begin_drag(&mut self) -> bool {
+        if self.closing {
+            return false;
+        }
+        let plan = self.shown_drop_plan(None);
+        if let Some(request) = self.uploads.begin_drag(&plan) {
+            self.send(ShellEvent::Upload(request));
+        }
+        !matches!(plan, DropPlan::Refuse(_))
+    }
+
+    /// The toolkit read how many files hover; returns whether the shown terminal takes them.
+    pub fn count_dragged_files(&mut self, files: usize) -> bool {
+        self.uploads.count_dragged(files);
+        self.drag_accepted()
+    }
+
+    /// Whether the shown terminal takes the files hovering over it.
+    #[must_use]
+    pub fn drag_accepted(&self) -> bool {
+        !self.closing
+            && self.uploads.dragging()
+            && !matches!(
+                self.shown_drop_plan(self.uploads.dragged_files()),
+                DropPlan::Refuse(_)
+            )
+    }
+
+    /// The files left the terminal without dropping.
+    pub fn end_drag(&mut self) {
+        self.uploads.end_drag();
+    }
+
+    /// What the card over the terminal says while files hover over it; `None` otherwise.
+    #[must_use]
+    pub fn drop_card(&self) -> Option<DropCardView> {
+        if self.closing {
+            return None;
+        }
+        let plan = self.shown_drop_plan(self.uploads.dragged_files());
+        self.uploads.card(&plan, self.catalog.as_ref())
+    }
+
+    /// Files dropped on the shown terminal: they upload into its project, or their own paths are
+    /// pasted into it. Returns whether the terminal took them.
+    pub fn drop_files(&mut self, files: Vec<PathBuf>) -> bool {
+        self.uploads.end_drag();
+        let plan = self.shown_drop_plan(Some(files.len()));
+        self.take_files(plan, files)
+    }
+
+    /// Files the user picked for `tab`, the tab shown when they asked; the status says why the
+    /// tab no longer takes them. Picking nothing does nothing.
+    pub fn upload_picked(&mut self, tab: NativeTabId, files: Vec<PathBuf>) {
+        if self.closing || files.is_empty() {
+            return;
+        }
+        match self.drop_plan(Some(tab), Some(files.len())) {
+            DropPlan::Refuse(refusal) => self.uploads.refuse(&refusal),
+            plan => {
+                self.take_files(plan, files);
+            }
+        }
+    }
+
+    pub(super) fn take_files(&mut self, plan: DropPlan, files: Vec<PathBuf>) -> bool {
+        if self.closing || files.is_empty() {
+            return false;
+        }
+        match plan {
+            DropPlan::Upload(target) => {
+                let request = self.uploads.start(target, files, self.catalog.as_ref());
+                self.send(ShellEvent::Upload(request));
+                true
+            }
+            DropPlan::PasteOriginal { tab, .. } => {
+                let paths: Vec<String> = files
+                    .iter()
+                    .map(|file| file.to_string_lossy().into_owned())
+                    .collect();
+                self.paste(tab, pasted_paths(paths.iter().map(String::as_str)))
+                    .is_ok()
+            }
+            DropPlan::Refuse(_) => false,
+        }
+    }
+
+    /// Hides the palette and asks the toolkit which files to upload for the tab behind it.
+    pub(super) fn pick_uploads(&mut self) {
+        let Some(tab) = self.tabs.shown_in_row() else {
+            return;
+        };
+        self.dismiss_picker();
+        self.effects.push(WindowEffect::PickFiles(tab));
+    }
+
+    /// Pastes `text` into `tab`'s terminal, as any paste, and gives the keyboard back to it
+    /// when it shows; only an attached terminal takes it, since a reconnecting one drops input.
+    pub(super) fn paste(&mut self, tab: NativeTabId, text: String) -> Result<(), UnpastedTab> {
+        if let Some(unpasted) = paste_blocker(self.terminal_readiness(tab)) {
+            return Err(unpasted);
+        }
+        let paste = UserInput::Paste {
+            text,
+            confirmed: false,
+        };
+        self.terminal(tab)
+            .ok_or(UnpastedTab::Stopped)?
+            .input()
+            .send(paste)
+            .map_err(|_| UnpastedTab::Stopped)?;
+        if self.tabs.shown_in_row() == Some(tab) {
+            self.effects.push(WindowEffect::FocusTerminal);
+        }
+        Ok(())
+    }
+
+    /// Follows the desktop's upload reports, pasting a finished batch's stored paths into the tab
+    /// its files landed on.
+    pub(super) fn upload_reply(&mut self, reply: UploadReply) {
+        let Some(batch) = self.uploads.reply(reply) else {
+            return;
+        };
+        let stored: Vec<&str> = batch.stored().collect();
+        let pasted = if stored.is_empty() {
+            Ok(())
+        } else {
+            self.paste(batch.target.tab, pasted_paths(stored))
+        };
+        self.uploads.report(&batch, pasted);
+    }
+
+    /// The running batch's progress, or the last batch's result, for the tab row's end.
+    #[must_use]
+    pub const fn upload_status(&self) -> Option<&UploadStatusView> {
+        self.uploads.status()
+    }
+
+    /// Lets a finished batch's status go once it faded.
+    pub fn clear_upload_status(&mut self, id: UploadBatchId) {
+        self.uploads.clear_status(id);
+    }
 }
 
 #[cfg(test)]

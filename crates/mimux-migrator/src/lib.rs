@@ -72,7 +72,6 @@ pub async fn check_ready(pool: &SqlitePool) -> anyhow::Result<()> {
     )
     .collect::<Vec<_>>();
     let expected = known_migrations()
-        .into_iter()
         .map(|migration| MigrationRecord {
             version: migration.version,
             description: migration.description.to_owned(),
@@ -108,7 +107,8 @@ pub enum SnapshotSchema {
 
 pub async fn classify_snapshot_schema(pool: &SqlitePool) -> anyhow::Result<SnapshotSchema> {
     let applied = applied_migrations(pool).await?;
-    Ok(classify_schema(&applied, &known_migrations()))
+    let known = known_migrations().collect::<Vec<_>>();
+    Ok(classify_schema(&applied, &known))
 }
 
 fn classify_schema(applied: &[AppliedMigration], known: &[KnownMigration<'_>]) -> SnapshotSchema {
@@ -192,7 +192,7 @@ struct KnownMigration<'migrator> {
     checksum: &'migrator [u8],
 }
 
-fn known_migrations() -> Vec<KnownMigration<'static>> {
+fn known_migrations() -> impl Iterator<Item = KnownMigration<'static>> {
     MIGRATOR
         .iter()
         .filter(|migration| !migration.migration_type.is_down_migration())
@@ -201,7 +201,6 @@ fn known_migrations() -> Vec<KnownMigration<'static>> {
             description: migration.description.as_ref(),
             checksum: migration.checksum.as_ref(),
         })
-        .collect()
 }
 
 async fn acquire_migration_lock(path: &Path) -> anyhow::Result<MigrationLock> {

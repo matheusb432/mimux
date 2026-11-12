@@ -1,7 +1,3 @@
-#![allow(
-    dead_code,
-    reason = "support is compiled separately for each integration test"
-)]
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 use std::{
@@ -36,7 +32,7 @@ const INHERITED_VARIABLE_PREFIXES: [&str; 2] = ["LLVM_", "CARGO_LLVM_COV"];
 /// Prepares the test's own server binary, as [`isolated_command`] does.
 pub fn server_command(root: &Path, executables: &[&Path]) -> Command {
     isolated_command(
-        Path::new(env!("CARGO_BIN_EXE_mimux-server")),
+        Path::new(env!("CARGO_BIN_EXE_mimux-dev")),
         root,
         executables,
     )
@@ -224,19 +220,6 @@ impl Drop for ServerProcess {
             let _ = child.wait();
         }
     }
-}
-
-/// Performs a blocking GET and returns status, content type, and body.
-pub fn http_get(port: u16, path: &str) -> (u16, String, String) {
-    let url = format!("http://127.0.0.1:{port}{path}");
-    let resp = reqwest::blocking::get(&url).unwrap();
-    let status = resp.status().as_u16();
-    let ctype = resp
-        .headers()
-        .get("content-type")
-        .map(|v| v.to_str().unwrap_or_default().to_string())
-        .unwrap_or_default();
-    (status, ctype, resp.text().unwrap())
 }
 
 /// The child must pipe stdout and report its bound address after starting with port zero.

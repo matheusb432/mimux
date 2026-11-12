@@ -1,7 +1,8 @@
-//! A side panel slot beside its content: the Agents sidebar at the window's start, beside the
-//! header, tab row, and terminal, or the slot at its end beside the terminal stage. Each has one
-//! divider whose width every panel in it shares, and at most one panel showing, as the shell's
-//! [`SidePanelSlot`] decides. With no panel the slot hides and its content takes its width.
+//! A side panel slot beside its content, as the slot at the window's end beside the terminal
+//! stage; the Agents sidebar at its start is a [column over the stage](crate::agents_column)
+//! instead. A slot has one divider whose width every panel in it shares, and at most one panel
+//! showing, as the shell's [`SidePanelSlot`] decides. With no panel the slot hides and its content
+//! takes its width.
 //!
 //! The slot's width changes once as it opens and once as it closes, never during [motion], since
 //! each change resizes the terminal and its multiplexer window: a panel opening the empty slot
@@ -123,6 +124,19 @@ impl SidePanelView {
 
     pub(crate) const fn widget(&self) -> &gtk4::Paned {
         &self.panes
+    }
+
+    /// Starts the slot's panels and its divider `top_inset` logical pixels below its top edge,
+    /// below a band there, while its content runs up beneath the band.
+    pub(crate) fn set_top_inset(&self, top_inset: u32) {
+        let margin = i32::try_from(top_inset).unwrap_or(i32::MAX);
+        self.column.set_margin_top(margin);
+        // GtkPaned's divider is its child with the `separator` CSS name.
+        let divider = std::iter::successors(self.panes.first_child(), WidgetExt::next_sibling)
+            .find(|child| child.css_name() == "separator");
+        if let Some(divider) = divider {
+            divider.set_margin_top(margin);
+        }
     }
 
     /// Whether the shown panel holds the keyboard, so it can handle dismissal first.

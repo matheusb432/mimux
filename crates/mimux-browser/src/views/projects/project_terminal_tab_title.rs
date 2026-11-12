@@ -5,7 +5,7 @@ use mimux_models::{
 };
 
 use super::project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation};
-use crate::shared::ui::tab_rail::TabRailLabel;
+use crate::shared::{text_presentation::request_text_presentation, ui::tab_rail::TabRailLabel};
 
 /// The text beside a project tab's icon, or `None` for an icon-only tab. The title mode shapes
 /// whichever name the project's tab title shows.
@@ -52,7 +52,12 @@ pub(crate) fn ProjectTerminalTabTitleContent(
                 presentation=ProjectAppearanceMarkPresentation::Bare
             />
         </Show>
-        {move || text.get().map(|text| view! { <TabRailLabel>{text}</TabRailLabel> })}
+        {move || {
+            text.get()
+                .map(|text| {
+                    view! { <TabRailLabel>{request_text_presentation(&text)}</TabRailLabel> }
+                })
+        }}
     }
 }
 

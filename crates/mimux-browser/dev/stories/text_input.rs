@@ -250,28 +250,3 @@ fn search() -> AnyView {
 /// Controlled text fields with submission-gated, per-field validation feedback.
 #[story(id = "text-input", name = "Text Input")]
 const TEXT_INPUT: () = &[submission_validation, search];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn custom_validation_rejects_whitespace_and_unknown_statuses() {
-        let form = TextInputStoryForm {
-            project_name: "   ".to_owned(),
-            working_directory: "/home/developer".to_owned(),
-            project_status: "unknown".to_owned(),
-        };
-
-        let errors = form.validation_errors();
-        assert!(errors.has(StoryField::ProjectName));
-        assert!(errors.has(StoryField::ProjectStatus));
-        assert!(!errors.has(StoryField::WorkingDirectory));
-        assert!(
-            TextInputStoryForm::default()
-                .validation_errors()
-                .has(StoryField::WorkingDirectory),
-            "empty fields are required"
-        );
-    }
-}

@@ -8,16 +8,43 @@ use super::{
     reconcile_desktop_tabs,
 };
 
-/// Opens a profile session in its tab, starting a missing session first. A remote session starts
-/// once its host's latest listing shows it missing; while the host is unreachable or not yet
-/// listed, its tab waits for it.
+/// A profile session to open, the tab of its project a new tab goes right after, and whether its
+/// tab shows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenDesktopSession {
+    pub session: HostSession,
+    pub insert_after: Option<HostSession>,
+    /// Whether the tab shows once open; otherwise the shown tab and the picker stay as they were.
+    pub show: bool,
+}
+
+impl OpenDesktopSession {
+    /// Shows `session` in its tab, a new one going after its project's other tabs.
+    #[must_use]
+    pub const fn new(session: HostSession) -> Self {
+        Self {
+            session,
+            insert_after: None,
+            show: true,
+        }
+    }
+}
+
+/// Opens a profile session in its tab, starting a missing session first, and shows it when the
+/// command asks. A remote session starts once its host's latest listing shows it missing; while
+/// the host is unreachable or not yet listed, its tab waits for it.
 #[cqrsy::command]
 pub async fn execute(
-    session: HostSession,
+    command: OpenDesktopSession,
     desktop: &mut Desktop,
     client: &impl DesktopClient,
     renderer: &impl DesktopRenderer,
 ) -> anyhow::Result<()> {
+    let OpenDesktopSession {
+        session,
+        insert_after,
+        show,
+    } = command;
     anyhow::ensure!(
         desktop.connected,
         "desktop is reconnecting; retry after a fresh snapshot"
@@ -46,10 +73,15 @@ pub async fn execute(
             renderer.close_tab(tab.id).await?;
         }
     }
-    client.open_tab(desktop.profile_id, &session).await?;
+    client
+        .open_tab(desktop.profile_id, &session, insert_after.as_ref())
+        .await?;
     desktop.catalog = client.catalog(desktop.profile_id).await?;
-    desktop.open_tab(session.clone());
+    desktop.open_tab(session.clone(), insert_after.as_ref());
     reconcile_desktop_tabs::execute((), desktop, renderer).await?;
+    if !show {
+        return Ok(());
+    }
     focus_desktop::execute(FocusDesktop::Session(session), desktop, renderer).await?;
     reconcile_desktop_tabs::dismiss_picker(renderer).await
 }
@@ -60,7 +92,7 @@ mod tests {
 
     use crate::ghostty::{
         DesktopEvent, apply_desktop_event, open_desktop_session,
-        ports::NativeTabCloseReason,
+        ports::{DesktopRenderer as _, NativeTabCloseReason},
         test_support::{Settings, fixture, fixture_with, id, remote, session},
     };
 
@@ -79,7 +111,7 @@ mod tests {
             .await?;
         let mut open = async |session| {
             open_desktop_session::execute(
-                session,
+                open_desktop_session::OpenDesktopSession::new(session),
                 &mut fixture.desktop,
                 &fixture.client,
                 &fixture.renderer,
@@ -109,7 +141,7 @@ mod tests {
             .remote_listing("notebook", Err("cannot reach notebook".to_owned()))
             .await?;
         open_desktop_session::execute(
-            remote("notebook", "alpha"),
+            open_desktop_session::OpenDesktopSession::new(remote("notebook", "alpha")),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -132,7 +164,7 @@ mod tests {
             })
             .await?;
         open_desktop_session::execute(
-            remote("notebook", "alpha"),
+            open_desktop_session::OpenDesktopSession::new(remote("notebook", "alpha")),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -166,7 +198,7 @@ mod tests {
             .await?;
         assert!(
             open_desktop_session::execute(
-                HostSession::local(session("beta")),
+                open_desktop_session::OpenDesktopSession::new(HostSession::local(session("beta"))),
                 &mut fixture.desktop,
                 &fixture.client,
                 &fixture.renderer,
@@ -202,7 +234,7 @@ mod tests {
         )
         .await?;
         open_desktop_session::execute(
-            HostSession::local(session("alpha-1")),
+            open_desktop_session::OpenDesktopSession::new(HostSession::local(session("alpha-1"))),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -226,6 +258,109 @@ mod tests {
         );
         assert_eq!(fixture.desktop.state().tabs, ["alpha-1"]);
         assert_eq!(fixture.renderer.keys(), ["1:alpha-1"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_tab_opens_right_after_the_tab_it_names() -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        let local = |name: &str| HostSession::local(session(name));
+        *fixture.client.saved_tabs.lock().unwrap() = vec![local("alpha"), local("alpha-2")];
+        let tab = |name: &str| {
+            mimux_models::ProfileTerminalTab::new(
+                mimux_models::ProjectId::try_new("ALP".to_owned()).unwrap(),
+                local(name),
+            )
+        };
+        fixture
+            .apply(DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(id(1), vec![tab("alpha"), tab("alpha-2")])?,
+            })
+            .await?;
+
+        open_desktop_session::execute(
+            open_desktop_session::OpenDesktopSession {
+                session: local("alpha-1"),
+                insert_after: Some(local("alpha")),
+                show: true,
+            },
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(
+            fixture.renderer.keys(),
+            ["1:alpha", "1:alpha-1", "1:alpha-2"]
+        );
+        assert_eq!(
+            *fixture.client.saved_tabs.lock().unwrap(),
+            [local("alpha"), local("alpha-1"), local("alpha-2")]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_tab_opened_without_showing_leaves_the_shown_tab_and_the_picker() -> anyhow::Result<()>
+    {
+        let mut fixture = fixture().await?;
+        let local = |name: &str| HostSession::local(session(name));
+        *fixture.client.saved_tabs.lock().unwrap() = vec![local("alpha"), local("alpha-2")];
+        let tab = |name: &str| {
+            mimux_models::ProfileTerminalTab::new(
+                mimux_models::ProjectId::try_new("ALP".to_owned()).unwrap(),
+                local(name),
+            )
+        };
+        fixture
+            .apply(DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(id(1), vec![tab("alpha"), tab("alpha-2")])?,
+            })
+            .await?;
+        // The session palette shows over the tabs.
+        fixture.renderer.create_picker_tab().await?;
+        assert_eq!(
+            fixture.renderer.keys(),
+            ["1:alpha", "1:alpha-2", "settings"]
+        );
+        let focused = fixture.renderer.focused.lock().unwrap().clone();
+
+        let open = |session: &str, show| open_desktop_session::OpenDesktopSession {
+            session: local(session),
+            insert_after: Some(local("alpha")),
+            show,
+        };
+        open_desktop_session::execute(
+            open("alpha-1", false),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(
+            fixture.renderer.keys(),
+            ["1:alpha", "1:alpha-1", "1:alpha-2", "settings"]
+        );
+        assert_eq!(*fixture.renderer.focused.lock().unwrap(), focused);
+
+        open_desktop_session::execute(
+            open("alpha-3", true),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        let shown = fixture.renderer.tabs.lock().unwrap()[1].id;
+        assert_eq!(
+            fixture.renderer.keys(),
+            ["1:alpha", "1:alpha-3", "1:alpha-1", "1:alpha-2"]
+        );
+        assert_eq!(
+            fixture.renderer.focused.lock().unwrap().last(),
+            Some(&shown)
+        );
         Ok(())
     }
 
@@ -256,7 +391,7 @@ mod tests {
         assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
 
         open_desktop_session::execute(
-            HostSession::local(session("alpha")),
+            open_desktop_session::OpenDesktopSession::new(HostSession::local(session("alpha"))),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -299,7 +434,7 @@ mod tests {
             .await?;
 
         open_desktop_session::execute(
-            ended,
+            open_desktop_session::OpenDesktopSession::new(ended),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,

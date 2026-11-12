@@ -10,7 +10,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-mod support;
+use crate::support;
 
 static PORT_ALLOCATOR: Mutex<()> = Mutex::new(());
 
@@ -26,6 +26,28 @@ struct StatusFixture {
     directory: tempfile::TempDir,
     data_home: tempfile::TempDir,
     tmux: tempfile::TempDir,
+}
+
+struct DetachedServerGuard<'a> {
+    pid: i32,
+    directory: &'a Path,
+}
+
+impl Drop for DetachedServerGuard<'_> {
+    fn drop(&mut self) {
+        let process = std::path::PathBuf::from(format!("/proc/{}", self.pid));
+        let Ok(executable) = Path::new(env!("CARGO_BIN_EXE_mimux-dev")).canonicalize() else {
+            return;
+        };
+        if std::fs::read_link(process.join("cwd")).ok().as_deref() == Some(self.directory)
+            && std::fs::read_link(process.join("exe")).ok() == Some(executable)
+        {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(self.pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+    }
 }
 
 impl StatusFixture {
@@ -219,6 +241,16 @@ fn up_status_down_cycle() {
         "up failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let pidfile = fixture.directory.path().join(".run/serve.pid");
+    let pid = std::fs::read_to_string(&pidfile).unwrap();
+    let _server = DetachedServerGuard {
+        pid: pid.trim().parse().unwrap(),
+        directory: fixture.directory.path(),
+    };
+    assert_eq!(
+        std::fs::read_to_string(format!("/proc/{}/comm", pid.trim())).unwrap(),
+        "mimux-dev\n"
+    );
     assert!(fixture.directory.path().join(".run/serve.pid").is_file());
     assert!(fixture.data_home.path().join("mimux/mimux.db").is_file());
     assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
@@ -236,10 +268,9 @@ fn up_status_down_cycle() {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["listeners"], serde_json::json!(["127.0.0.1"]));
     assert_eq!(v["loopback_only"], true, "status: {v}");
-    assert!(v["pid"].is_number());
+    assert_eq!(v["pid"], pid.trim().parse::<u32>().unwrap());
     assert_eq!(out.stderr, b"");
 
-    let pid = std::fs::read_to_string(fixture.directory.path().join(".run/serve.pid")).unwrap();
     let out = fixture.command(port).output().unwrap();
     assert_success(&out);
     assert_eq!(
@@ -274,6 +305,25 @@ fn up_status_down_cycle() {
         .output()
         .unwrap();
     assert!(out.status.success());
+}
+
+#[test]
+fn down_discards_a_foreign_pid_without_signalling_it() {
+    let fixture = StatusFixture::new();
+    let run = fixture.directory.path().join(".run");
+    std::fs::create_dir(&run).unwrap();
+    let pidfile = run.join("serve.pid");
+    std::fs::write(&pidfile, std::process::id().to_string()).unwrap();
+
+    let output = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .arg("down")
+        .output()
+        .unwrap();
+
+    assert_success(&output);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("serve.pid is stale"));
+    assert!(!pidfile.exists());
 }
 
 #[test]

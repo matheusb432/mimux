@@ -22,14 +22,10 @@ pub fn run(cli: Cli) -> Outcome {
 
 async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
-        Command::Agents(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::agents::run(configured_port(cli.port, &configuration)?, arguments).await
-        }
-        Command::Apps(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::apps::run(configured_port(cli.port, &configuration)?, arguments).await
-        }
+        Command::Agents(arguments) => crate::agents::run(resolved_port(cli.port)?, arguments).await,
+        Command::Apps(arguments) => crate::apps::run(resolved_port(cli.port)?, arguments).await,
+        // A hook that must not fail its prompt reads no configuration.
+        Command::Ask(arguments) => Ok(crate::ask::run(&arguments)),
         #[cfg(target_os = "linux")]
         Command::Ghostty(arguments) => {
             let configuration = UserConfig::load()?;
@@ -37,8 +33,10 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             crate::ghostty::run(port, arguments, &configuration).await
         }
         Command::Terminal(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::terminal::run(configured_port(cli.port, &configuration)?, arguments).await
+            crate::terminal::run(resolved_port(cli.port)?, arguments).await
+        }
+        Command::Monitor(arguments) => {
+            crate::monitor::run(resolved_port(cli.port)?, arguments).await
         }
         Command::Connect(arguments) => {
             let mut configuration = UserConfig::load()?;
@@ -46,51 +44,31 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             crate::connections::open(port, &mut configuration, arguments.no_open).await
         }
         Command::Lan(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::connections::lan(
-                configured_port(cli.port, &configuration)?,
-                arguments.command,
-            )
+            crate::connections::lan(resolved_port(cli.port)?, arguments.command)
         }
-        Command::Pair(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::connections::pair(configured_port(cli.port, &configuration)?, arguments)
-        }
+        Command::Pair(arguments) => crate::connections::pair(resolved_port(cli.port)?, arguments),
         Command::Devices(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::connections::devices(
-                configured_port(cli.port, &configuration)?,
-                arguments.command,
-            )
-            .await
+            crate::connections::devices(resolved_port(cli.port)?, arguments.command).await
         }
         Command::Project(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::project::run(
-                configured_port(cli.port, &configuration)?,
-                arguments.command,
-            )
-            .await
+            crate::project::run(resolved_port(cli.port)?, arguments.command).await
         }
         Command::Profile(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::profile::run(configured_port(cli.port, &configuration)?, arguments).await
+            crate::profile::run(resolved_port(cli.port)?, arguments).await
         }
         Command::Settings(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::settings::run(configured_port(cli.port, &configuration)?, arguments).await
+            crate::settings::run(resolved_port(cli.port)?, arguments).await
         }
-        Command::Push(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::push::run(configured_port(cli.port, &configuration)?, arguments).await
-        }
-        Command::File(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::file::run(configured_port(cli.port, &configuration)?, arguments).await
-        }
+        Command::Push(arguments) => crate::push::run(resolved_port(cli.port)?, arguments).await,
+        Command::File(arguments) => crate::file::run(resolved_port(cli.port)?, arguments).await,
+        // The server answers the tool list without configuration and resolves the port on each
+        // call until one connects, so a broken configuration fails calls rather than the start.
+        Command::Mcp => mimux_mcp::run(cli.port)
+            .await
+            .map(|()| Outcome::silent())
+            .map_err(|error| Error::Unexpected(error.to_string())),
         Command::Forward(arguments) => {
-            let configuration = UserConfig::load()?;
-            crate::forward::run(configured_port(cli.port, &configuration)?, arguments).await
+            crate::forward::run(resolved_port(cli.port)?, arguments).await
         }
         Command::Data(arguments) => crate::data::dispatch(arguments.command),
         Command::Setup => {
@@ -100,13 +78,9 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         }
         Command::Up => crate::lifecycle::up(),
         Command::Down => crate::lifecycle::down(),
-        Command::Status(args) => {
-            let configuration = UserConfig::load()?;
-            crate::server::status(configured_port(cli.port, &configuration)?, args.json)
-        }
+        Command::Status(args) => crate::server::status(resolved_port(cli.port)?, args.json),
         Command::Autostart(args) => {
-            let configuration = UserConfig::load()?;
-            let port = configured_port(cli.port, &configuration)?;
+            let port = resolved_port(cli.port)?;
             match args.command {
                 AutostartCommand::Enable => crate::lifecycle::set_autostart(port, true).await,
                 AutostartCommand::Disable => crate::lifecycle::set_autostart(port, false).await,
@@ -120,14 +94,17 @@ fn tailscale(
     port: Option<ConfiguredServerPort>,
     command: TailscaleCommand,
 ) -> Result<Outcome, Error> {
-    let configuration = UserConfig::load()?;
-    let port = configured_port(port, &configuration)?;
+    let port = resolved_port(port)?;
     let runner = CommandRunner::new(TAILSCALE_CLI_DURATION_MAX);
     match command {
         TailscaleCommand::Enable(args) => crate::tailscale::enable(port, args.json, &runner),
         TailscaleCommand::Status(args) => crate::tailscale::status(port, args.json, &runner),
         TailscaleCommand::Disable(args) => crate::tailscale::disable(port, args.json, &runner),
     }
+}
+
+fn resolved_port(flag: Option<ConfiguredServerPort>) -> Result<ConfiguredServerPort, Error> {
+    configured_port(flag, &UserConfig::load()?)
 }
 
 fn configured_port(

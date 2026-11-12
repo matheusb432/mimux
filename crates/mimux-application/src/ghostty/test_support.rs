@@ -66,6 +66,9 @@ impl DesktopClient for Client {
     fn profiles(&self) -> impl Future<Output = anyhow::Result<Vec<Profile>>> + Send {
         ready(Ok(self.profiles.lock().unwrap().clone()))
     }
+    fn projects(&self) -> impl Future<Output = anyhow::Result<Vec<Project>>> + Send {
+        ready(Ok(self.projects.clone()))
+    }
     fn catalog(
         &self,
         profile_id: ProfileId,
@@ -156,10 +159,14 @@ impl DesktopClient for Client {
         &self,
         _: ProfileId,
         session: &HostSession,
+        insert_after: Option<&HostSession>,
     ) -> impl Future<Output = anyhow::Result<()>> + Send {
         let mut tabs = self.saved_tabs.lock().unwrap();
         if !tabs.contains(session) {
-            tabs.push(session.clone());
+            let index = insert_after
+                .and_then(|anchor| tabs.iter().position(|tab| tab == anchor))
+                .map_or(tabs.len(), |anchor_index| anchor_index + 1);
+            tabs.insert(index, session.clone());
         }
         ready(Ok(()))
     }
@@ -202,10 +209,75 @@ impl DesktopClient for Client {
             });
         ready(added.unwrap_or_else(|| Err(anyhow::anyhow!("profile not found"))))
     }
+    fn reorder_project_tabs(
+        &self,
+        project: &ProjectId,
+        sessions: &[HostSession],
+        sessions_observed: &[HostSession],
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let projects = self.projects.iter().collect::<Vec<_>>();
+        let mut tabs = self.saved_tabs.lock().unwrap();
+        let project_tabs: Vec<HostSession> = tabs
+            .iter()
+            .filter(|session| {
+                mimux_models::find_project_session_owner(&projects, session.name(), |project| {
+                    project.mux_session_name()
+                })
+                .is_some_and(|(owner, _)| owner.id() == project)
+            })
+            .cloned()
+            .collect();
+        if project_tabs != sessions_observed {
+            return ready(Err(anyhow::anyhow!(
+                "another client changed these tabs first"
+            )));
+        }
+        let reordered = mimux_models::reorder_sessions_in_place(&tabs, sessions);
+        ready(match reordered {
+            Some(reordered) => {
+                *tabs = reordered;
+                Ok(())
+            }
+            None => Err(anyhow::anyhow!("not the project's tabs")),
+        })
+    }
+    fn reorder_profile_projects(
+        &self,
+        profile_id: ProfileId,
+        projects: &[ProjectId],
+        projects_observed: &[ProjectId],
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let mut profiles = self.profiles.lock().unwrap();
+        let reordered = profiles
+            .iter_mut()
+            .find(|profile| profile.id() == profile_id)
+            .map(|profile| {
+                let current: Vec<ProjectId> = profile
+                    .projects()
+                    .iter()
+                    .map(|member| member.id().clone())
+                    .collect();
+                anyhow::ensure!(
+                    current == projects_observed,
+                    "another client changed the profile's projects first"
+                );
+                *profile = Profile::try_new(
+                    profile_id,
+                    profile.name().clone(),
+                    projects.iter().cloned(),
+                    profile.file_filter(),
+                    profile.appearance(),
+                )?;
+                anyhow::Ok(())
+            });
+        ready(reordered.unwrap_or_else(|| Err(anyhow::anyhow!("profile not found"))))
+    }
 }
 
 pub(super) struct Renderer {
     pub tabs: Mutex<Vec<NativeTab>>,
+    /// The tabs the desktop asked to show, in order.
+    pub focused: Mutex<Vec<u64>>,
     pub reloads: AtomicU64,
     pub moves: AtomicU64,
     id_next: AtomicU64,
@@ -219,6 +291,7 @@ impl Renderer {
                 key: String::new(),
                 title: "Mimux".to_owned(),
             }]),
+            focused: Mutex::new(Vec::new()),
             reloads: AtomicU64::new(0),
             moves: AtomicU64::new(0),
             id_next: AtomicU64::new(2),
@@ -296,7 +369,8 @@ impl DesktopRenderer for Renderer {
         self.tabs.lock().unwrap().retain(|tab| tab.id != id);
         ready(Ok(()))
     }
-    fn focus_tab(&self, _: u64) -> impl Future<Output = anyhow::Result<()>> + Send {
+    fn focus_tab(&self, id: u64) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.focused.lock().unwrap().push(id);
         ready(Ok(()))
     }
     fn set_tab_title(
@@ -441,10 +515,10 @@ pub(super) fn inherited() -> InheritedAppearance {
         font: None,
         font_size_points: 12,
         theme: None,
-        padding_pixels: 2,
+        padding_points: 2,
         opacity_percent: 100,
-        shader_names: Vec::new(),
-        animate: true,
+        shaders: Vec::new(),
+        animate: mimux_models::ghostty::config::CustomShaderAnimation::Focused,
         shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
     }
 }

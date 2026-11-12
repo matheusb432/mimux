@@ -9,9 +9,11 @@ use super::{
 /// Bounds the threads not closed yet that the agents stream lists, most recently active first.
 pub const AGENT_THREADS_UNCLOSED_SHOWN_MAX: usize = 100;
 /// The newest closed threads the agents stream lists; older ones are read a page at a time.
-pub const AGENT_THREADS_CLOSED_SHOWN: usize = 25;
+pub const AGENT_THREADS_CLOSED_SHOWN: usize = 50;
 /// Bounds a page of closed threads.
 pub const AGENT_CLOSED_THREADS_PAGE_MAX: usize = 50;
+/// The closed threads a page lists when its reader asks for no particular number.
+pub const AGENT_CLOSED_THREADS_PAGE_DEFAULT: usize = 25;
 
 /// How this machine replicates a peer's threads.
 #[derive(Clone, Debug, Eq, PartialEq)]

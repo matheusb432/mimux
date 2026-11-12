@@ -1,17 +1,18 @@
 use mimux_models::{
     RemoteHost, RemoteHostConnection, SessionName,
     agents::{
-        AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentAnswer, AgentCacheTtl,
-        AgentContextTokens, AgentContextUse, AgentConversationId, AgentEvent, AgentFailure,
-        AgentFreeAnswer, AgentHarness, AgentPending, AgentPromptCache, AgentQuestion,
+        AGENT_SUBAGENTS_MAX, AGENTS_MAX, AgentActivity, AgentActivityRevision, AgentAnswer,
+        AgentCacheTtl, AgentContextTokens, AgentContextUse, AgentConversationId, AgentEvent,
+        AgentFailure, AgentFreeAnswer, AgentHarness, AgentPending, AgentPromptCache, AgentQuestion,
         AgentQuestionAnswer, AgentQuestionAnswers, AgentQuestions, AgentReport,
         AgentSessionEndReason, AgentSessionStartSource, AgentStatus, AgentStatusLine,
-        AgentStatuses, AgentStatusesChanges, AgentStep, AgentSubagentId, AgentSubagentIds,
-        AgentSummary, AgentSummaryState, AgentTask, AgentTaskId, AgentTaskIds, AgentTaskSummary,
-        AgentText, AgentThreadKey, AgentTime, AgentToolName, AgentToolUseId, AgentTurnEnding,
-        AgentWorkingDirectory, AgentsSnapshot, AgentsSnapshotChanges, AgentsSummary, ClaudeHome,
-        RemoteHostAgents, RemoteHostAgentsChange, RemoteHostAgentsObservation,
-        RemoteHostAgentsObservationChange,
+        AgentStatuses, AgentStatusesChanges, AgentStep, AgentSubagent, AgentSubagentId,
+        AgentSubagentIds, AgentSubagentType, AgentSummary, AgentSummaryState, AgentTask,
+        AgentTaskId, AgentTaskIds, AgentTaskSummary, AgentText, AgentThreadKey, AgentTime,
+        AgentToolName, AgentToolUseId, AgentTurnEnding, AgentWorkingDirectory, AgentsSnapshot,
+        AgentsSnapshotChanges, AgentsSummary, ClaudeHome, RemoteHostAgents, RemoteHostAgentsChange,
+        RemoteHostAgentsObservation, RemoteHostAgentsObservationChange,
+        thread_zones::AgentThreadCounts,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -72,15 +73,26 @@ pub(super) fn subagent(
     AgentSubagentId::try_new(value).map_err(|_| DecodeModelError::InvalidField(field))
 }
 
-/// The subagent a tool call names. Earlier versions mark a subagent's call without naming it,
-/// which this version refuses rather than read as the main thread's.
+pub(super) fn subagent_type(
+    value: String,
+    field: &'static str,
+) -> Result<AgentSubagentType, DecodeModelError> {
+    AgentSubagentType::try_new(value).map_err(|_| DecodeModelError::InvalidField(field))
+}
+
+/// The subagent a tool call names, of `agent_type`. Earlier versions mark a subagent's call
+/// without naming it, which this version refuses rather than read as the main thread's.
 fn calling_subagent(
     by_subagent: bool,
     id: Option<String>,
+    agent_type: Option<AgentSubagentType>,
     field: &'static str,
-) -> Result<Option<AgentSubagentId>, DecodeModelError> {
+) -> Result<Option<AgentSubagent>, DecodeModelError> {
     match id {
-        Some(id) => subagent(id, field).map(Some),
+        Some(id) => Ok(Some(AgentSubagent {
+            id: subagent(id, field)?,
+            agent_type,
+        })),
         None if by_subagent => Err(DecodeModelError::MissingField(field)),
         None => Ok(None),
     }
@@ -308,7 +320,9 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
                 step: Some(step.into()),
                 tool_use_id: tool_use.as_ref().map(|id| id.as_ref().to_owned()),
                 by_subagent: subagent.is_some(),
-                subagent_id: subagent.as_ref().map(|id| id.as_ref().to_owned()),
+                subagent_id: subagent
+                    .as_ref()
+                    .map(|subagent| subagent.id.as_ref().to_owned()),
             }),
             AgentEvent::PermissionRequested(step) => Event::PermissionRequested(step.into()),
             AgentEvent::QuestionsAsked {
@@ -326,11 +340,15 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
                 tool_use_id: tool_use.as_ref().map(|id| id.as_ref().to_owned()),
                 interrupted: *interrupted,
                 by_subagent: subagent.is_some(),
-                subagent_id: subagent.as_ref().map(|id| id.as_ref().to_owned()),
+                subagent_id: subagent
+                    .as_ref()
+                    .map(|subagent| subagent.id.as_ref().to_owned()),
             }),
             AgentEvent::AnswerStarted => Event::AnswerStarted(pb::AgentAnswerStarted {}),
             AgentEvent::AnswerFinished => Event::AnswerFinished(pb::AgentAnswerFinished {}),
-            AgentEvent::SubagentStarted(id) => Event::SubagentStarted(id.as_ref().to_owned()),
+            AgentEvent::SubagentStarted(subagent) => {
+                Event::SubagentStarted(subagent.id.as_ref().to_owned())
+            }
             AgentEvent::SubagentStopped(id) => Event::SubagentStopped(id.as_ref().to_owned()),
             AgentEvent::Idle => Event::Idle(pb::AgentIdle {}),
             AgentEvent::InputRequested(message) => Event::InputRequested(message.to_string()),
@@ -350,6 +368,14 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
             }),
             AgentEvent::StatusMeasured(status_line) => Event::StatusLine(status_line.into()),
         };
+        let subagent_type = match &report.event {
+            AgentEvent::ToolStarted { subagent, .. }
+            | AgentEvent::ToolFinished { subagent, .. } => subagent
+                .as_ref()
+                .and_then(|subagent| subagent.agent_type.as_ref()),
+            AgentEvent::SubagentStarted(subagent) => subagent.agent_type.as_ref(),
+            _ => None,
+        };
         Self {
             conversation_id: report.thread.conversation.to_string(),
             tmux_socket_path: request.tmux_socket_path.clone(),
@@ -364,6 +390,7 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
             claude_home: report.claude_home.as_ref().map(ToString::to_string),
             harness: encode_harness(report.thread.harness),
             working_directory: report.working_directory.as_ref().map(ToString::to_string),
+            subagent_type: subagent_type.map(ToString::to_string),
             event: Some(event),
         }
     }
@@ -373,74 +400,16 @@ impl TryFrom<pb::ReportAgentEventRequest> for AgentReportRequest {
     type Error = DecodeModelError;
 
     fn try_from(request: pb::ReportAgentEventRequest) -> Result<Self, Self::Error> {
-        use pb::report_agent_event_request::Event;
-
-        let event = match request
-            .event
-            .ok_or(DecodeModelError::MissingField("event"))?
-        {
-            Event::SessionStarted(started) => AgentEvent::SessionStarted(started.into()),
-            Event::PromptSubmitted(_) => AgentEvent::PromptSubmitted,
-            Event::ToolStarted(started) => AgentEvent::ToolStarted {
-                step: decode_step(started.step)?,
-                tool_use: tool_use(started.tool_use_id)?,
-                subagent: calling_subagent(
-                    started.by_subagent,
-                    started.subagent_id,
-                    "tool_started.subagent_id",
-                )?,
-            },
-            Event::PermissionRequested(step) => {
-                AgentEvent::PermissionRequested(decode_step(Some(step))?)
-            }
-            Event::QuestionsAsked(asked) => AgentEvent::QuestionsAsked {
-                questions: decode_questions(asked.questions)?,
-                tool_use: tool_use(asked.tool_use_id)?,
-            },
-            Event::ToolFinished(finished) => AgentEvent::ToolFinished {
-                tool_use: tool_use(finished.tool_use_id)?,
-                interrupted: finished.interrupted,
-                subagent: calling_subagent(
-                    finished.by_subagent,
-                    finished.subagent_id,
-                    "tool_finished.subagent_id",
-                )?,
-            },
-            Event::AnswerStarted(_) => AgentEvent::AnswerStarted,
-            Event::AnswerFinished(_) => AgentEvent::AnswerFinished,
-            Event::SubagentStarted(id) => {
-                AgentEvent::SubagentStarted(subagent(id, "subagent_started")?)
-            }
-            Event::SubagentStopped(id) => {
-                AgentEvent::SubagentStopped(subagent(id, "subagent_stopped")?)
-            }
-            Event::Idle(_) => AgentEvent::Idle,
-            Event::InputRequested(message) => {
-                AgentEvent::InputRequested(text(message, "input_requested")?)
-            }
-            Event::TurnStopped(stopped) => AgentEvent::TurnStopped {
-                background_subagents: stopped
-                    .background_listed
-                    .then(|| {
-                        stopped
-                            .background_subagent_ids
-                            .into_iter()
-                            .map(|id| subagent(id, "turn_stopped.background_subagent_ids"))
-                            .collect::<Result<Vec<_>, _>>()
-                            .map(AgentSubagentIds::from_ids)
-                    })
-                    .transpose()?,
-            },
-            Event::TurnFailed(failure) => AgentEvent::TurnFailed(decode_failure(failure)?),
-            Event::SessionEnded(ended) => AgentEvent::SessionEnded(ended.into()),
-            Event::ContextUsedPercent(percent) => AgentEvent::StatusMeasured(AgentStatusLine {
-                context: Some(context(percent)?),
-                ..AgentStatusLine::default()
-            }),
-            Event::StatusLine(status_line) => {
-                AgentEvent::StatusMeasured(decode_status_line(status_line)?)
-            }
-        };
+        let agent_type = request
+            .subagent_type
+            .map(|value| subagent_type(value, "subagent_type"))
+            .transpose()?;
+        let event = decode_report_event(
+            request
+                .event
+                .ok_or(DecodeModelError::MissingField("event"))?,
+            agent_type,
+        )?;
         let tasks = request
             .task_ids
             .into_iter()
@@ -469,6 +438,81 @@ impl TryFrom<pb::ReportAgentEventRequest> for AgentReportRequest {
             },
         })
     }
+}
+
+/// The event a report carries, whose subagent, if it names one, is of `agent_type`.
+fn decode_report_event(
+    event: pb::report_agent_event_request::Event,
+    agent_type: Option<AgentSubagentType>,
+) -> Result<AgentEvent, DecodeModelError> {
+    use pb::report_agent_event_request::Event;
+
+    Ok(match event {
+        Event::SessionStarted(started) => AgentEvent::SessionStarted(started.into()),
+        Event::PromptSubmitted(_) => AgentEvent::PromptSubmitted,
+        Event::ToolStarted(started) => AgentEvent::ToolStarted {
+            step: decode_step(started.step)?,
+            tool_use: tool_use(started.tool_use_id)?,
+            subagent: calling_subagent(
+                started.by_subagent,
+                started.subagent_id,
+                agent_type,
+                "tool_started.subagent_id",
+            )?,
+        },
+        Event::PermissionRequested(step) => {
+            AgentEvent::PermissionRequested(decode_step(Some(step))?)
+        }
+        Event::QuestionsAsked(asked) => AgentEvent::QuestionsAsked {
+            questions: decode_questions(asked.questions)?,
+            tool_use: tool_use(asked.tool_use_id)?,
+        },
+        Event::ToolFinished(finished) => AgentEvent::ToolFinished {
+            tool_use: tool_use(finished.tool_use_id)?,
+            interrupted: finished.interrupted,
+            subagent: calling_subagent(
+                finished.by_subagent,
+                finished.subagent_id,
+                agent_type,
+                "tool_finished.subagent_id",
+            )?,
+        },
+        Event::AnswerStarted(_) => AgentEvent::AnswerStarted,
+        Event::AnswerFinished(_) => AgentEvent::AnswerFinished,
+        Event::SubagentStarted(id) => AgentEvent::SubagentStarted(AgentSubagent {
+            id: subagent(id, "subagent_started")?,
+            agent_type,
+        }),
+        Event::SubagentStopped(id) => {
+            AgentEvent::SubagentStopped(subagent(id, "subagent_stopped")?)
+        }
+        Event::Idle(_) => AgentEvent::Idle,
+        Event::InputRequested(message) => {
+            AgentEvent::InputRequested(text(message, "input_requested")?)
+        }
+        Event::TurnStopped(stopped) => AgentEvent::TurnStopped {
+            background_subagents: stopped
+                .background_listed
+                .then(|| {
+                    stopped
+                        .background_subagent_ids
+                        .into_iter()
+                        .map(|id| subagent(id, "turn_stopped.background_subagent_ids"))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(AgentSubagentIds::from_ids)
+                })
+                .transpose()?,
+        },
+        Event::TurnFailed(failure) => AgentEvent::TurnFailed(decode_failure(failure)?),
+        Event::SessionEnded(ended) => AgentEvent::SessionEnded(ended.into()),
+        Event::ContextUsedPercent(percent) => AgentEvent::StatusMeasured(AgentStatusLine {
+            context: Some(context(percent)?),
+            ..AgentStatusLine::default()
+        }),
+        Event::StatusLine(status_line) => {
+            AgentEvent::StatusMeasured(decode_status_line(status_line)?)
+        }
+    })
 }
 
 /// An activity's message, whichever message's `activity` field carries it.
@@ -572,6 +616,11 @@ impl From<&AgentStatus> for pb::Agent {
             running_tool: agent.running_tool.as_ref().map(ToString::to_string),
             answering: agent.answering,
             live_subagents: agent.live_subagents,
+            live_subagent_types: agent
+                .live_subagent_types
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             prompt_cache: agent.prompt_cache.map(Into::into),
             context_tokens: agent.context_tokens.map(AgentContextTokens::get),
             title: agent.title.as_ref().map(ToString::to_string),
@@ -643,6 +692,12 @@ impl TryFrom<pb::Agent> for AgentStatus {
                 .transpose()?,
             answering: agent.answering,
             live_subagents: agent.live_subagents,
+            live_subagent_types: agent
+                .live_subagent_types
+                .into_iter()
+                .take(AGENT_SUBAGENTS_MAX)
+                .map(|value| subagent_type(value, "agent.live_subagent_types"))
+                .collect::<Result<_, _>>()?,
             prompt_cache: decode_prompt_cache(agent.prompt_cache, "agent.prompt_cache")?,
             context_tokens: agent.context_tokens.map(AgentContextTokens::new),
             title: optional_text(agent.title, "agent.title")?,
@@ -752,6 +807,11 @@ impl From<&AgentsSummary> for pb::WatchAgentsResponse {
     fn from(summary: &AgentsSummary) -> Self {
         Self {
             summary: Some(pb::AgentsSummary {
+                counts: Some(pb::AgentThreadCounts {
+                    needs_owner: u32::try_from(summary.counts().needs_owner).unwrap_or(u32::MAX),
+                    to_review: u32::try_from(summary.counts().to_review).unwrap_or(u32::MAX),
+                    working: u32::try_from(summary.counts().working).unwrap_or(u32::MAX),
+                }),
                 agents: summary
                     .agents()
                     .iter()
@@ -818,7 +878,21 @@ impl TryFrom<pb::AgentsSummary> for AgentsSummary {
             .into_iter()
             .map(|unreachable| Ok((decode_host(unreachable.host)?, unreachable.reason)))
             .collect::<Result<_, DecodeModelError>>()?;
-        AgentsSummary::try_new(agents, unreachable_hosts)
+        let counts = summary
+            .counts
+            .map(|counts| {
+                Ok::<_, DecodeModelError>(AgentThreadCounts {
+                    needs_owner: usize::try_from(counts.needs_owner).map_err(|_| {
+                        DecodeModelError::InvalidField("summary.counts.needs_owner")
+                    })?,
+                    to_review: usize::try_from(counts.to_review)
+                        .map_err(|_| DecodeModelError::InvalidField("summary.counts.to_review"))?,
+                    working: usize::try_from(counts.working)
+                        .map_err(|_| DecodeModelError::InvalidField("summary.counts.working"))?,
+                })
+            })
+            .transpose()?;
+        AgentsSummary::try_new(agents, unreachable_hosts, counts)
             .map_err(|_| DecodeModelError::InvalidField("summary.agents"))
     }
 }
@@ -1138,6 +1212,14 @@ mod tests {
         };
         let tool_use = AgentToolUseId::try_new("toolu_1".to_owned()).ok();
         let subagent = AgentSubagentId::try_new("a1".to_owned()).unwrap();
+        let typed = AgentSubagent {
+            id: subagent.clone(),
+            agent_type: AgentSubagentType::from_text("Explore"),
+        };
+        let untyped = AgentSubagent {
+            id: subagent.clone(),
+            agent_type: None,
+        };
         let events = [
             AgentEvent::SessionStarted(AgentSessionStartSource::Other),
             AgentEvent::SessionStarted(AgentSessionStartSource::Clear),
@@ -1145,7 +1227,7 @@ mod tests {
             AgentEvent::ToolStarted {
                 step: step.clone(),
                 tool_use: tool_use.clone(),
-                subagent: Some(subagent.clone()),
+                subagent: Some(typed.clone()),
             },
             AgentEvent::PermissionRequested(step),
             AgentEvent::QuestionsAsked {
@@ -1160,11 +1242,12 @@ mod tests {
             AgentEvent::ToolFinished {
                 tool_use,
                 interrupted: false,
-                subagent: Some(subagent.clone()),
+                subagent: Some(untyped.clone()),
             },
             AgentEvent::AnswerStarted,
             AgentEvent::AnswerFinished,
-            AgentEvent::SubagentStarted(subagent.clone()),
+            AgentEvent::SubagentStarted(typed),
+            AgentEvent::SubagentStarted(untyped),
             AgentEvent::SubagentStopped(subagent.clone()),
             AgentEvent::Idle,
             AgentEvent::InputRequested(agent_text("Claude needs your permission")),
@@ -1380,12 +1463,33 @@ mod tests {
             "a complete response replaces whatever the follower held"
         );
 
-        let summary = AgentsSummary::new(&following);
+        let summary = AgentsSummary::new(&following, None);
         let encoded = pb::WatchAgentsResponse::from(&summary);
         assert_eq!(
             AgentsSummary::try_from(encoded.summary.unwrap()),
             Ok(summary)
         );
+    }
+
+    #[test]
+    fn summary_counts_round_trip_separately_from_marks_and_older_summaries_count_live_agents() {
+        let agents = vec![AgentSummary {
+            host: None,
+            session: SessionName::try_new("harbor".to_owned()).unwrap(),
+            state: AgentSummaryState::Done,
+        }];
+        let counts = AgentThreadCounts {
+            needs_owner: 0,
+            to_review: 3,
+            working: 0,
+        };
+        let summary = AgentsSummary::try_new(agents, Vec::new(), Some(counts)).unwrap();
+        let mut encoded = pb::WatchAgentsResponse::from(&summary).summary.unwrap();
+        assert_eq!(AgentsSummary::try_from(encoded.clone()).unwrap(), summary);
+        encoded.counts = None;
+        let older = AgentsSummary::try_from(encoded).unwrap();
+        assert_eq!(older.counts().to_review, 1);
+        assert_eq!(older.agents(), summary.agents());
     }
 
     #[test]
@@ -1434,6 +1538,9 @@ mod tests {
         agent.running_tool = AgentToolName::from_text("Agent");
         agent.answering = true;
         agent.live_subagents = 2;
+        agent.live_subagent_types = AgentSubagentType::from_text("Explore")
+            .into_iter()
+            .collect();
         agent.prompt_cache = Some(AgentPromptCache {
             ttl: AgentCacheTtl::OneHour,
             expires_at: AgentTime::from_unix_micros(5),
@@ -1448,6 +1555,7 @@ mod tests {
             running_tool: None,
             answering: false,
             live_subagents: 0,
+            live_subagent_types: Vec::new(),
             prompt_cache: None,
             context_tokens: None,
             title: None,

@@ -1,60 +1,18 @@
-use serde::{Deserialize, Serialize};
+use mimux_wire::pet::Scale;
 
 use crate::FrameSize;
 
-/// One of Clawd's art pixels in screen pixels at the 100% size of the default frame.
 const ART_PIXEL_PX_AT_ONE: u16 = 6;
-/// Saved sizes within this of a size's factor read as that size.
-const SAVED_FACTOR_TOLERANCE: f32 = 0.01;
 
-/// The size the user picks for Clawd, named by its share of the 100% size. Every size keeps his
-/// art pixels whole: 75% would leave them 4.5 screen pixels wide, so the size below 100% is
-/// two-thirds.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(try_from = "f32", into = "f32")]
-pub enum Scale {
-    Half,
-    TwoThirds,
-    #[default]
-    One,
-    OneAndHalf,
-    Two,
-    Three,
+pub(super) trait ScaleLayout {
+    fn pixel_repeat(self) -> PixelRepeat;
+    fn canvas_size(self, frame: FrameSize) -> FrameSize;
+    fn size(self, frame: FrameSize) -> anyhow::Result<FrameSize>;
 }
 
-impl Scale {
-    pub const ALL: [Self; 6] = [
-        Self::Half,
-        Self::TwoThirds,
-        Self::One,
-        Self::OneAndHalf,
-        Self::Two,
-        Self::Three,
-    ];
-
-    fn art_pixel_px(self) -> u16 {
-        match self {
-            Self::Half => 3,
-            Self::TwoThirds => 4,
-            Self::One => ART_PIXEL_PX_AT_ONE,
-            Self::OneAndHalf => 9,
-            Self::Two => 12,
-            Self::Three => 18,
-        }
-    }
-
-    pub(super) fn factor(self) -> f32 {
-        f32::from(self.art_pixel_px()) / f32::from(ART_PIXEL_PX_AT_ONE)
-    }
-
-    /// The factor the menus, the usage line, and the panels take: below 100%, their text would
-    /// be too small to read, so they keep their 100% size.
-    pub(super) fn chrome_factor(self) -> f32 {
-        self.factor().max(1.0)
-    }
-
+impl ScaleLayout for Scale {
     /// How many window pixels each of Clawd's canvas pixels covers.
-    pub(super) fn pixel_repeat(self) -> PixelRepeat {
+    fn pixel_repeat(self) -> PixelRepeat {
         match self {
             Self::Half | Self::TwoThirds | Self::One => PixelRepeat::One,
             Self::OneAndHalf => PixelRepeat::OneAndHalf,
@@ -65,7 +23,7 @@ impl Scale {
 
     /// The canvas Clawd paints `frame` on. Below 100%, he paints at the window's own resolution
     /// with smaller art pixels, since dropping canvas pixels would leave his art pixels uneven.
-    pub(super) fn canvas_size(self, frame: FrameSize) -> FrameSize {
+    fn canvas_size(self, frame: FrameSize) -> FrameSize {
         let shrink = |length_px: u16| {
             let shrunk_px = u32::from(length_px) * u32::from(self.art_pixel_px())
                 / u32::from(ART_PIXEL_PX_AT_ONE);
@@ -82,42 +40,8 @@ impl Scale {
     }
 
     /// The window that shows `frame` at this size.
-    pub(super) fn size(self, frame: FrameSize) -> anyhow::Result<FrameSize> {
+    fn size(self, frame: FrameSize) -> anyhow::Result<FrameSize> {
         self.pixel_repeat().size(self.canvas_size(frame))
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Half => "50%",
-            Self::TwoThirds => "67%",
-            Self::One => "100%",
-            Self::OneAndHalf => "150%",
-            Self::Two => "200%",
-            Self::Three => "300%",
-        }
-    }
-}
-
-impl TryFrom<f32> for Scale {
-    type Error = &'static str;
-
-    fn try_from(value: f32) -> Result<Self, Self::Error> {
-        // Retired 400% settings migrate to the largest supported size.
-        let value = if (value - 4.0).abs() < SAVED_FACTOR_TOLERANCE {
-            3.0
-        } else {
-            value
-        };
-        Self::ALL
-            .into_iter()
-            .find(|scale| (scale.factor() - value).abs() < SAVED_FACTOR_TOLERANCE)
-            .ok_or("scale must be 0.5, 0.67, 1, 1.5, 2, or 3")
-    }
-}
-
-impl From<Scale> for f32 {
-    fn from(scale: Scale) -> Self {
-        scale.factor()
     }
 }
 
@@ -170,22 +94,6 @@ impl PixelRepeat {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn saved_scales_accept_supported_sizes_and_migrate_the_retired_size() {
-        for scale in Scale::ALL {
-            let json = serde_json::to_string(&scale).unwrap();
-            assert_eq!(serde_json::from_str::<Scale>(&json).unwrap(), scale);
-        }
-        assert_eq!(serde_json::from_str::<Scale>("4").unwrap(), Scale::Three);
-        assert_eq!(
-            serde_json::from_str::<Scale>("0.67").unwrap(),
-            Scale::TwoThirds
-        );
-        for json in ["0", "0.75", "5", "-1", "1.25", "null", "\"2\""] {
-            assert!(serde_json::from_str::<Scale>(json).is_err(), "{json}");
-        }
-    }
 
     #[test]
     fn every_size_paints_whole_art_pixels_of_its_share_of_the_default_frame() {
