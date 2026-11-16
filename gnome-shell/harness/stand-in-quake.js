@@ -12,6 +12,8 @@ const port = GLib.getenv("MIMUX_STANDIN_PORT") ?? "7999";
 const applicationId = `io.github.mimux.Gui.Quake.p${port}`;
 const recovery = GLib.getenv("MIMUX_STANDIN_RECOVERY") === "1";
 const background = ARGV.includes("--background");
+/** How long the window waits after its name, longer than its path takes to reach Mimux Shell. */
+const PRESENT_DELAY_MS = 300;
 
 const QUAKE_XML = `<node><interface name="io.github.mimux.Quake1">
   <property name="Version" type="u" access="read"/>
@@ -162,7 +164,12 @@ application.connect("activate", () => {
     windowPath = `${application.get_dbus_object_path()}/window/${window.get_id()}`;
     changed("WindowPath", new GLib.Variant("o", windowPath));
   }
-  window.present();
+  // mimux-gui names its window well before its first frame maps it, so Mimux Shell reads the
+  // path before GNOME Shell sees the window; presenting later keeps that order.
+  GLib.timeout_add(GLib.PRIORITY_DEFAULT, PRESENT_DELAY_MS, () => {
+    window.present();
+    return GLib.SOURCE_REMOVE;
+  });
 });
 application.connect("shutdown", () =>
   printerr(

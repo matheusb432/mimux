@@ -15,12 +15,9 @@ use mimux_application::resource_monitors::{
     start_resource_monitor::{self, StartResourceMonitor, StartResourceMonitorError},
     stop_resource_monitor::{self, StopResourceMonitor, StopResourceMonitorError},
 };
-use mimux_infra::{
-    resource_monitors::{
-        JsonlResourceMonitorStore, OpenResourceMonitorStoreError, ProcResourceReader,
-        monitor_time_now, random_resource_monitor_id,
-    },
-    tmux::Tmux,
+use mimux_infra::resource_monitors::{
+    JsonlResourceMonitorStore, OpenResourceMonitorStoreError, ProcResourceReader,
+    ResourceMultiplexer, monitor_time_now, random_resource_monitor_id,
 };
 use mimux_models::resource_monitors::{
     MonitorTime, ProcessId, ResourceMonitorId, ResourceMonitorLabel, ResourceMonitorPlan,
@@ -110,9 +107,9 @@ impl ResourceMonitors {
     }
 
     /// Keeps recordings under `directory`, whose lock it holds for the server's life, and
-    /// attributes usage to `tmux`'s sessions; disabled where the kernel offers no `/proc` or
-    /// another server holds the directory.
-    pub(crate) fn new(directory: PathBuf, tmux: Option<Tmux>) -> Self {
+    /// attributes usage to `multiplexer`'s sessions; disabled where the kernel offers no `/proc`
+    /// or another server holds the directory.
+    pub(crate) fn new(directory: PathBuf, multiplexer: Option<ResourceMultiplexer>) -> Self {
         if !cfg!(target_os = "linux") {
             return Self::disabled();
         }
@@ -136,7 +133,7 @@ impl ResourceMonitors {
         };
         Self(Ok(Arc::new(Recorder {
             store,
-            reader: ProcResourceReader::new(tmux),
+            reader: ProcResourceReader::new(multiplexer),
             running: Mutex::default(),
             starts: tokio::sync::Mutex::new(()),
         })))

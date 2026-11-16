@@ -2,13 +2,19 @@
 
 use std::{path::Path, process::Command};
 
+use mimux_application::ports::TerminalSession;
 use mimux_models::{
     ProjectPath, SessionName,
     files::AbsolutePath,
     terminal::{TerminalCell, TerminalVisibility},
 };
 
-use super::{output_failure, run_bounded, server_start::MultiplexerServerStart};
+use super::{
+    MultiplexerError,
+    adapter::{AttachmentRequest, open_pty_attachment},
+    output_failure, run_bounded,
+    server_start::MultiplexerServerStart,
+};
 use crate::{child_process_log::ChildProcessVerbosity, pty::NESTED_MULTIPLEXER_ENVIRONMENT};
 
 /// Builds and interprets one multiplexer's commands for [`super::MultiplexerAdapter`].
@@ -53,6 +59,15 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
     /// Attaches a client to an existing session without ever creating one.
     fn attach_args(name: &SessionName, visibility: TerminalVisibility) -> Vec<String>;
 
+    /// Opens one stream's attachment to an existing session; by default, the client
+    /// [`attach_args`](Self::attach_args) names in a PTY of its own.
+    fn open_attachment(
+        &self,
+        request: AttachmentRequest<'_>,
+    ) -> anyhow::Result<Box<dyn TerminalSession>> {
+        open_pty_attachment(self, &request)
+    }
+
     /// Changes whether the attached client on `client_tty` sizes the windows it shows.
     ///
     /// By default every client keeps sizing its windows.
@@ -64,20 +79,26 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
         Ok(())
     }
 
-    /// Attaches the calling terminal to a session, creating it when absent.
-    fn attach_or_create_command(
+    /// Attaches the calling terminal to a session, creating it in `directory` when absent.
+    fn attach_or_create(
         &self,
         server_start: MultiplexerServerStart,
         name: &SessionName,
-    ) -> Command;
+        directory: &Path,
+    ) -> Result<(), MultiplexerError>;
 
-    /// Creates a detached session whose first pane starts in `directory`.
-    fn create_session_command(
+    /// Readies the multiplexer for a session that is about to be created; by default nothing is
+    /// needed.
+    fn prepare_session_creation(&self) {}
+
+    /// Creates a detached session whose first pane starts in `directory`, returning what failed
+    /// otherwise.
+    fn create_session(
         &self,
         server_start: MultiplexerServerStart,
         name: &SessionName,
         directory: &ProjectPath,
-    ) -> Command;
+    ) -> Result<(), String>;
 
     fn delete_session_command(&self, name: &SessionName) -> Command;
 

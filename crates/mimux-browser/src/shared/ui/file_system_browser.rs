@@ -55,8 +55,7 @@ pub fn absolute_directory_breadcrumbs(path: &str) -> Vec<DirectoryBreadcrumb> {
     let mut entries = vec![DirectoryBreadcrumb::directory(root, root)];
     let mut full_path = root.trim_end_matches('/').to_owned();
     for segment in path
-        .strip_prefix(root)
-        .unwrap_or(path)
+        .trim_prefix(root)
         .split('/')
         .filter(|segment| !segment.is_empty())
     {

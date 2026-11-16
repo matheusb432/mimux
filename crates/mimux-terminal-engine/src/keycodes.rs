@@ -1,6 +1,6 @@
 //! Physical keys from Linux XKB keycodes.
 //!
-//! The table follows Ghostty 1.3.1's `src/input/keycodes.zig`, which takes its XKB column from
+//! The table follows Ghostty 1.4.0's `src/input/keycodes.zig`, which takes its XKB column from
 //! Chromium's `ui/events/keycodes/dom/dom_code_data.inc`.
 
 use crate::input::Key;

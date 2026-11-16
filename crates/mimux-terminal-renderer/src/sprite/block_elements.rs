@@ -1,6 +1,6 @@
 //! Block Elements, U+2580 to U+259F.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/block.zig` (see `LICENSE-GHOSTTY`).
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/block.zig` (see `LICENSE-GHOSTTY`).
 
 use super::{
     canvas::{Canvas, Shade, signed},

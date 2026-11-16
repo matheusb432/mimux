@@ -24,7 +24,7 @@ use mimux_models::{
     connections::HostCredentialFile,
     terminal_activity::TerminalPaneId,
 };
-use mimux_wire::{agents::AgentReportRequest, pb};
+use mimux_wire::{agents::session_environment::AgentReportPanes, pb};
 
 const STARTUP_WAIT_MAX: Duration = Duration::from_secs(20);
 /// Each session's agent pane, as the stub lists them.
@@ -174,20 +174,17 @@ impl MimuxServer {
             .map(|(_, pane)| *pane)
             .with_context(|| format!("the stub tmux runs no session {session}"))?;
         let micros = SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros();
-        let request = AgentReportRequest {
-            tmux_socket_path: self.tmux_socket.clone(),
-            report: AgentReport {
-                thread: AgentThreadKey {
-                    harness: AgentHarness::ClaudeCode,
-                    conversation: AgentConversationId::try_new(format!("{session}-session"))?,
-                },
-                pane: TerminalPaneId::new(pane),
-                observed_at: AgentTime::from_unix_micros(i64::try_from(micros)?),
-                tasks: AgentTaskIds::default(),
-                claude_home: None,
-                working_directory: None,
-                event,
+        let request = AgentReport {
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new(format!("{session}-session"))?,
             },
+            pane: AgentReportPanes::tmux(self.tmux_socket.clone(), TerminalPaneId::new(pane)),
+            observed_at: AgentTime::from_unix_micros(i64::try_from(micros)?),
+            tasks: AgentTaskIds::default(),
+            claude_home: None,
+            working_directory: None,
+            event,
         };
         self.runtime.block_on(async {
             self.client

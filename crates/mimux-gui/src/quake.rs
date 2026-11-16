@@ -2,9 +2,11 @@
 //! every profile's saved tabs, and drives its window shell through [`ShellCommand`]s as the
 //! desktop task drives the session window.
 //!
-//! The quake remembers its sessions and the one it showed last in `gui/<port>/quake.json`. At
-//! launch it opens the sessions of the startup projects Mimux's configuration lists, then restores
-//! those still running, and starts a scratch session on this machine when it holds none. A
+//! The quake remembers its sessions, the one it showed last, and the scratch session it started
+//! for each startup project in `gui/<port>/quake.json`. At launch it opens a scratch session on
+//! this machine for each startup project Mimux's configuration lists, the one it started for the
+//! project while it runs and otherwise a new one in the project's folder, then restores the
+//! sessions still running, and starts a scratch session on this machine when it holds none. A
 //! session leaves the quake when the user closes or kills it, or once its machine no longer runs
 //! it; a terminal that stops while its session still runs leaves its tab to say why.
 //! The session picker lists the catalog of the quake's own profile choice, which starts from the
@@ -28,7 +30,7 @@ use mimux_application::ghostty::{
         DesktopClient as _, DesktopRenderer as _, DesktopSettings as _, NativeSessionTab,
         NativeTabCloseReason, NativeTabProject, NativeTabUpdate,
     },
-    require_tmux,
+    require_persistent_sessions,
     select_desktop_profile::{self, SelectDesktopProfile},
     session_tab_title,
 };
@@ -44,7 +46,7 @@ use tokio::sync::{mpsc, watch};
 use self::{
     sessions::QuakeSessions,
     settings::{QuakeSettings, QuakeSettingsFile},
-    startup::{StartupReport, startup_sessions},
+    startup::{StartupReport, StartupScratchSessions, startup_sessions},
 };
 use crate::{
     controller::{
@@ -88,6 +90,8 @@ pub struct QuakeTask {
     sessions: QuakeSessions,
     /// The session the quake showed last, which it shows again at launch.
     shown: Option<HostSession>,
+    /// The scratch session the quake started on this machine for each startup project.
+    startup_scratch: StartupScratchSessions,
     local_sessions: Vec<SessionName>,
     /// The shared tab title setting, which shapes each tab's title with its program's.
     tab_title_mode: TerminalTabTitleMode,
@@ -99,8 +103,8 @@ pub struct QuakeTask {
 }
 
 impl QuakeTask {
-    /// Connects, checks the terminal lifecycle, reads the catalog, opens the configured startup
-    /// projects' sessions, and keeps the saved sessions that still run.
+    /// Connects, checks the terminal lifecycle, reads the catalog, opens a scratch session for each
+    /// configured startup project, and keeps the saved sessions that still run.
     pub async fn start(options: QuakeOptions) -> anyhow::Result<Self> {
         let QuakeOptions {
             access,
@@ -110,7 +114,7 @@ impl QuakeTask {
         let client = RpcDesktopClient::connect(access.clone())
             .await
             .with_context(|| format!("connecting to the Mimux server on port {port}"))?;
-        require_tmux::execute((), &client).await?;
+        require_persistent_sessions::execute((), &client).await?;
         let base =
             ScratchSessionBase::try_new(SessionName::try_new(SCRATCH_SESSION_BASE.to_owned())?)?;
         let settings = QuakeSettingsFile::new(&configuration, port);
@@ -132,7 +136,14 @@ impl QuakeTask {
         .await?;
         let mut catalog = client.catalog(profile_id).await?;
         let mut local_sessions = client.local_sessions().await?;
-        let startup = startup_sessions(&client, &configuration, &local_sessions).await;
+        let startup = startup_sessions(
+            &client,
+            &configuration,
+            &local_sessions,
+            &base,
+            &saved.startup_scratch,
+        )
+        .await;
         if startup.started {
             // Starting sessions changed what this machine runs and what the catalog shows live.
             catalog = client.catalog(profile_id).await?;
@@ -159,6 +170,7 @@ impl QuakeTask {
             catalog,
             sessions,
             shown,
+            startup_scratch: startup.scratch,
             local_sessions,
             tab_title_mode: TerminalTabTitleMode::default(),
             session_titles: HashMap::new(),
@@ -448,6 +460,10 @@ impl QuakeTask {
                 Some(host) => format!("starting a session on {host}"),
                 None => "starting a session on this machine".to_owned(),
             })?;
+        // A new session took a name whose remembered startup session ended.
+        if session.host().is_none() {
+            self.startup_scratch.forget_session(session.name());
+        }
         self.sessions.add(
             session.clone(),
             insert_after,
@@ -823,6 +839,7 @@ impl QuakeTask {
                 .shown
                 .clone()
                 .filter(|session| self.sessions.contains(session)),
+            startup_scratch: self.startup_scratch.clone(),
         })
     }
 
@@ -842,7 +859,7 @@ impl QuakeTask {
     }
 
     /// Sessions that run on this machine or, by their latest listing, on a configured host, and
-    /// that belong to no project the catalog knows and are no tmux scratch companion.
+    /// that belong to no project the catalog knows and are no scratch companion.
     fn sessions_outside_projects(&self) -> Vec<HostSession> {
         let outside = |session: &HostSession| {
             !ScratchSessionBase::is_companion(session.name())
@@ -882,6 +899,7 @@ impl QuakeTask {
             profile_id: Some(self.profile_id),
             connected: self.connection.connected(),
             message: self.connection.message().to_owned(),
+            activity: String::new(),
             offline_hosts: self
                 .catalog
                 .remote_hosts

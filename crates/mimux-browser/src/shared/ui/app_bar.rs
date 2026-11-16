@@ -10,6 +10,11 @@ use super::{
     page_title::{PageTitle, PageTitleHelp},
 };
 
+/// What every screen's app bar shows after its trailing actions, such as the application's
+/// connection status; app bars that set `without_status`, as dialogs' do, leave it out.
+#[derive(Clone)]
+pub(crate) struct AppBarStatus(pub(crate) ViewFn);
+
 /// Describes the state rendered by an app bar owned by a persistent route layout.
 #[derive(Clone)]
 pub(crate) struct RoutedAppBarConfig {
@@ -113,7 +118,8 @@ impl RoutedAppBarController {
     }
 }
 
-/// Renders a title bar with optional back and trailing actions.
+/// Renders a title bar with optional back and trailing actions, then the provided
+/// [`AppBarStatus`] unless `without_status`.
 ///
 /// `guide` renders beside a visible title only. `node_ref` supports gestures.
 #[component]
@@ -127,9 +133,13 @@ pub fn AppBar(
     #[prop(optional, into)] back_label: Option<Signal<String>>,
     #[prop(optional, into)] back_disabled: Signal<bool>,
     #[prop(optional)] node_ref: NodeRef<html::Div>,
+    #[prop(optional)] without_status: bool,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let status = (!without_status)
+        .then(use_context::<AppBarStatus>)
+        .flatten();
     let back_label = back_label
         .unwrap_or_else(|| Signal::derive(move || t_string!(i18n, common.back).to_owned()));
     view! {
@@ -180,6 +190,7 @@ pub fn AppBar(
                 }}
             </div>
             {children.map(|c| c())}
+            {status.map(|status| status.0.run())}
         </div>
     }
 }

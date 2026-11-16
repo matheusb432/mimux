@@ -1,26 +1,154 @@
 //! The projects the quake opens at launch, which Mimux's configuration lists under
 //! `[quake] startup_projects` and the quake reads once, when it starts.
+//!
+//! For each one the quake opens a scratch session of its own on this machine, started in the
+//! project's folder, and remembers it for the project, so later launches open it again while this
+//! machine runs it rather than starting another.
 
 use std::path::Path;
 
 use anyhow::Context as _;
-use mimux_application::ghostty::{
-    ports::DesktopClient as _,
-    resolve_quake_startup_projects::{self, QuakeStartupEntry, QuakeStartupResolution},
+use mimux_application::ghostty::resolve_quake_startup_projects::{
+    self, QuakeStartupEntry, QuakeStartupResolution,
 };
 use mimux_client::local_server::quake::read_quake_startup_projects;
-use mimux_models::{HostSession, Project, ProjectId, ProjectReference, SessionName};
+use mimux_models::{
+    HostSession, Project, ProjectId, ProjectReference, ScratchSessionBase, SessionName,
+};
 
+use super::sessions::QUAKE_SESSIONS_MAX;
 use crate::desktop::client::RpcDesktopClient;
 
 /// The configured startup projects' sessions on this machine, in configuration order, whether
-/// opening them started any, and why any did not open.
+/// opening them started any, which session the quake keeps for each project, and why any did not
+/// open.
 #[derive(Default)]
 pub(super) struct StartupSessions {
     pub(super) sessions: Vec<HostSession>,
     /// Whether a session was started, which changed what this machine runs.
     pub(super) started: bool,
+    pub(super) scratch: StartupScratchSessions,
     pub(super) report: StartupReport,
+}
+
+/// The scratch session the quake started on this machine for each startup project, at most one
+/// per project and per session, and at most [`QUAKE_SESSIONS_MAX`] in all.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct StartupScratchSessions(Vec<StartupScratchSession>);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct StartupScratchSession {
+    pub(super) project: ProjectId,
+    pub(super) session: SessionName,
+}
+
+impl StartupScratchSessions {
+    /// Keeps the first entry of each project and of each session, up to the bound.
+    pub(super) fn from_saved(saved: impl IntoIterator<Item = StartupScratchSession>) -> Self {
+        let mut kept = Self::default();
+        for entry in saved {
+            kept.insert(entry);
+        }
+        kept
+    }
+
+    pub(super) fn as_slice(&self) -> &[StartupScratchSession] {
+        &self.0
+    }
+
+    fn session_of(&self, project: &ProjectId) -> Option<&SessionName> {
+        self.0
+            .iter()
+            .find(|entry| &entry.project == project)
+            .map(|entry| &entry.session)
+    }
+
+    fn holds(&self, session: &SessionName) -> bool {
+        self.0.iter().any(|entry| &entry.session == session)
+    }
+
+    /// Adds `entry` unless its project or session already has one or the bound is reached.
+    fn insert(&mut self, entry: StartupScratchSession) {
+        if self.0.len() < QUAKE_SESSIONS_MAX
+            && self.session_of(&entry.project).is_none()
+            && !self.holds(&entry.session)
+        {
+            self.0.push(entry);
+        }
+    }
+
+    /// Forgets the project whose remembered session `session` names, as once another session
+    /// started under that name; returns whether one was.
+    pub(super) fn forget_session(&mut self, session: &SessionName) -> bool {
+        let count = self.0.len();
+        self.0.retain(|entry| &entry.session != session);
+        self.0.len() != count
+    }
+}
+
+/// Decides, project by project, which remembered scratch session each startup project opens
+/// again at launch, and what the quake remembers afterwards.
+struct StartupScratchLaunch<'a> {
+    remembered: &'a StartupScratchSessions,
+    base: &'a ScratchSessionBase,
+    /// The sessions this machine ran before the launch started any.
+    local_sessions: &'a [SessionName],
+    opened: StartupScratchSessions,
+}
+
+impl<'a> StartupScratchLaunch<'a> {
+    fn new(
+        remembered: &'a StartupScratchSessions,
+        base: &'a ScratchSessionBase,
+        local_sessions: &'a [SessionName],
+    ) -> Self {
+        Self {
+            remembered,
+            base,
+            local_sessions,
+            opened: StartupScratchSessions::default(),
+        }
+    }
+
+    /// Whether `session` is one of the quake's scratch sessions that this machine runs.
+    fn runs(&self, session: &SessionName) -> bool {
+        self.base.names(session) && self.local_sessions.contains(session)
+    }
+
+    /// The session `project` opens without starting one: the one this launch already opened for
+    /// it, else the one remembered for it while this machine runs it and this launch opened it
+    /// for no other project.
+    fn reusable(&self, project: &ProjectId) -> Option<SessionName> {
+        if let Some(session) = self.opened.session_of(project) {
+            return Some(session.clone());
+        }
+        self.remembered
+            .session_of(project)
+            .filter(|session| self.runs(session) && !self.opened.holds(session))
+            .cloned()
+    }
+
+    fn record_opened(&mut self, project: ProjectId, session: SessionName) {
+        self.opened
+            .insert(StartupScratchSession { project, session });
+    }
+
+    /// The sessions this launch opened, then the remembered ones of other projects that this
+    /// machine still runs, for a project that opens again at a later launch.
+    fn finish(self) -> StartupScratchSessions {
+        let running: Vec<StartupScratchSession> = self
+            .remembered
+            .as_slice()
+            .iter()
+            .filter(|entry| self.runs(&entry.session))
+            .cloned()
+            .collect();
+        let mut kept = self.opened;
+        for entry in running {
+            kept.insert(entry);
+        }
+        kept
+    }
 }
 
 /// Why configured startup projects did not open. The quake reads them before the window sends
@@ -97,18 +225,23 @@ fn project_ids_joined(ids: &[ProjectId]) -> String {
     ids.join(", ")
 }
 
-/// Reads the configured startup projects and opens each active one's session on this machine,
-/// attaching it when it runs and otherwise starting it in its project's folder.
+/// Reads the configured startup projects and opens a scratch session on this machine for each
+/// active one: the one `remembered` for the project while this machine runs it, else a new one
+/// named after `base` in the project's folder.
 pub(super) async fn startup_sessions(
     client: &RpcDesktopClient,
     configuration: &Path,
     local_sessions: &[SessionName],
+    base: &ScratchSessionBase,
+    remembered: &StartupScratchSessions,
 ) -> StartupSessions {
     let mut startup = StartupSessions::default();
+    let mut launch = StartupScratchLaunch::new(remembered, base, local_sessions);
     let entries = match startup_entries(client, configuration).await {
         Ok(entries) => entries,
         Err(error) => {
             startup.report.failures.push(error);
+            startup.scratch = launch.finish();
             return startup;
         }
     };
@@ -120,20 +253,28 @@ pub(super) async fn startup_sessions(
                 continue;
             }
         };
-        let session = HostSession::local(SessionName::from(project.mux_session_name().clone()));
-        if !local_sessions.contains(session.name()) {
-            if let Err(error) = client
-                .ensure_session(&session)
+        let session = match launch.reusable(project.id()) {
+            Some(session) => session,
+            None => match client
+                .start_scratch_session_in_directory(base, project.path())
                 .await
-                .with_context(|| format!("starting {session} at launch"))
-            {
-                startup.report.failures.push(error);
-                continue;
-            }
-            startup.started = true;
-        }
-        startup.sessions.push(session);
+                .with_context(|| {
+                    format!("starting a session in {} at launch", project.display_name())
+                }) {
+                Ok(session) => {
+                    startup.started = true;
+                    session
+                }
+                Err(error) => {
+                    startup.report.failures.push(error);
+                    continue;
+                }
+            },
+        };
+        launch.record_opened(project.id().clone(), session.clone());
+        startup.sessions.push(HostSession::local(session));
     }
+    startup.scratch = launch.finish();
     startup
 }
 
@@ -163,4 +304,105 @@ fn startup_project(entry: QuakeStartupEntry) -> Result<Project, SkippedEntry> {
         reference: entry.reference,
         reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_fixtures::{project_id, session_name};
+
+    fn entry(project: &str, session: &str) -> StartupScratchSession {
+        StartupScratchSession {
+            project: project_id(project),
+            session: session_name(session),
+        }
+    }
+
+    fn base() -> ScratchSessionBase {
+        ScratchSessionBase::try_new(session_name("quake")).unwrap()
+    }
+
+    fn names(sessions: &[&str]) -> Vec<SessionName> {
+        sessions.iter().map(|name| session_name(name)).collect()
+    }
+
+    #[test]
+    fn a_startup_project_reopens_its_remembered_session_only_while_this_machine_runs_it() {
+        let remembered = StartupScratchSessions::from_saved([
+            entry("MUX", "quake-1"),
+            entry("DOC", "quake-2"),
+            entry("OWN", "mimux"),
+        ]);
+        let base = base();
+        let running = names(&["quake-1", "mimux"]);
+        let launch = StartupScratchLaunch::new(&remembered, &base, &running);
+        assert_eq!(
+            launch.reusable(&project_id("MUX")),
+            Some(session_name("quake-1"))
+        );
+        assert_eq!(launch.reusable(&project_id("DOC")), None, "quake-2 ended");
+        assert_eq!(
+            launch.reusable(&project_id("OWN")),
+            None,
+            "only the quake's own scratch sessions"
+        );
+        assert_eq!(launch.reusable(&project_id("NEW")), None);
+    }
+
+    #[test]
+    fn a_launch_opens_one_session_per_project_and_keeps_other_projects_running_sessions() {
+        let remembered = StartupScratchSessions::from_saved([
+            entry("OLD", "quake"),
+            entry("MUX", "quake-1"),
+            entry("GON", "quake-3"),
+        ]);
+        let base = base();
+        let running = names(&["quake", "quake-1"]);
+        let mut launch = StartupScratchLaunch::new(&remembered, &base, &running);
+        launch.record_opened(project_id("DOC"), session_name("quake-1"));
+        assert_eq!(
+            launch.reusable(&project_id("MUX")),
+            None,
+            "another project opened quake-1 first"
+        );
+        launch.record_opened(project_id("MUX"), session_name("quake-2"));
+        assert_eq!(
+            launch.reusable(&project_id("MUX")),
+            Some(session_name("quake-2")),
+            "a project listed twice opens its session once"
+        );
+        assert_eq!(
+            launch.finish(),
+            StartupScratchSessions::from_saved([
+                entry("DOC", "quake-1"),
+                entry("MUX", "quake-2"),
+                entry("OLD", "quake"),
+            ]),
+            "GON's session ended"
+        );
+    }
+
+    #[test]
+    fn remembered_sessions_hold_one_entry_per_project_and_session_up_to_the_bound() {
+        let saved = StartupScratchSessions::from_saved([
+            entry("MUX", "quake"),
+            entry("MUX", "quake-1"),
+            entry("DOC", "quake"),
+        ]);
+        assert_eq!(saved.as_slice(), [entry("MUX", "quake")]);
+
+        let many = StartupScratchSessions::from_saved((b'A'..=b'Z').map(|letter| {
+            entry(
+                &format!("P{}", char::from(letter)),
+                &format!("quake-{}", letter - b'A' + 1),
+            )
+        }));
+        assert_eq!(many.as_slice().len(), QUAKE_SESSIONS_MAX);
+
+        let mut saved =
+            StartupScratchSessions::from_saved([entry("MUX", "quake"), entry("DOC", "quake-1")]);
+        assert!(saved.forget_session(&session_name("quake-1")));
+        assert!(!saved.forget_session(&session_name("quake-1")));
+        assert_eq!(saved.as_slice(), [entry("MUX", "quake")]);
+    }
 }

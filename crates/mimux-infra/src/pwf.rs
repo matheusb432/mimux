@@ -322,7 +322,7 @@ fn failure_reason(output: &InspectionOutput) -> String {
 /// Whether pwf's `reason` says it added a task but failed to read it back: it exits with 1 then,
 /// as for an add it refused.
 fn added_unread(reason: &str) -> bool {
-    let reason = reason.strip_prefix(PWF_ERROR_PREFIX).unwrap_or(reason);
+    let reason = reason.trim_prefix(PWF_ERROR_PREFIX);
     reason
         .strip_prefix(PWF_ADDED_UNREAD_PREFIX)
         .and_then(|rest| rest.split_once(PWF_ADDED_UNREAD_INFIX))

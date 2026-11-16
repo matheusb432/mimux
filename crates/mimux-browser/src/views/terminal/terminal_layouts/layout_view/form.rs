@@ -44,8 +44,7 @@ impl LayoutFormState {
             title: RwSignal::new(
                 configuration
                     .as_ref()
-                    .map(|value| value.title().to_string())
-                    .unwrap_or_default(),
+                    .map_or_default(|value| value.title().to_string()),
             ),
             icon: RwSignal::new(
                 configuration
@@ -163,7 +162,7 @@ pub(super) fn LayoutMetadataFields(state: LayoutFormState, pending: Signal<bool>
                     test_id="terminal-layout-menu"
                     options=menu_options
                     selected_value=Signal::derive(move || {
-                        state.menu.get().map(|id| id.to_string()).unwrap_or_default()
+                        state.menu.get().map_or_default(|id| id.to_string())
                     })
                     aria_label=t_string!(i18n, terminal_layouts.menu_field)
                     required=true
@@ -188,7 +187,7 @@ pub(super) fn LayoutMetadataFields(state: LayoutFormState, pending: Signal<bool>
                     test_id="terminal-layout-keybar"
                     options=keybar_options
                     selected_value=Signal::derive(move || {
-                        state.keybar.get().map(|id| id.to_string()).unwrap_or_default()
+                        state.keybar.get().map_or_default(|id| id.to_string())
                     })
                     aria_label=t_string!(i18n, terminal_layouts.keybar_field)
                     required=true
@@ -354,7 +353,7 @@ fn LayoutControlsField(state: LayoutFormState, pending: Signal<bool>) -> impl In
                 id="terminal-layout-controls"
                 options=control_options
                 selected_value=Signal::derive(move || {
-                    state.controls.get().map(|id| id.to_string()).unwrap_or_default()
+                    state.controls.get().map_or_default(|id| id.to_string())
                 })
                 aria_label=t_string!(i18n,floating_controls.arrangement)
                 required=true

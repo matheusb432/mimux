@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use mimux_models::{
-    HostSession, ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName,
-    TerminalTabTitleMode, terminal_activity::TerminalTitle,
+    GatewayMachine, HostSession, ProfileProject, ProfileTerminalTabs, Project, ProjectId,
+    SessionName, TerminalTabTitleMode, terminal::AttachedTerminal,
+    terminal_activity::TerminalTitle,
 };
 
 use super::project_sessions::{project_for_session, project_session_names};
@@ -91,6 +92,7 @@ pub(in crate::views::terminal) fn visible_tabs(
     projects: &[Project],
     available_terminal_sessions: &[HostSession],
     open: &[HostSession],
+    gateway: &GatewayMachine,
 ) -> Vec<VisibleTerminalTab> {
     let profile_projects = profile_projects.unwrap_or_default();
     let open_projects = open
@@ -128,12 +130,13 @@ pub(in crate::views::terminal) fn visible_tabs(
                 .iter()
                 .find(|candidate| candidate.id() == project_id)?;
             let canonical_name =
-                HostSession::local(SessionName::from(project.mux_session_name().clone()));
+                gateway.session(SessionName::from(project.mux_session_name().clone()));
             let session_names = project_session_names(
                 project,
                 projects,
                 &represented_session_names,
                 &saved_tab_session_names,
+                gateway,
             );
             let browser_selection =
                 project_selections.and_then(|selections| selections.get(project.id()));
@@ -175,6 +178,23 @@ fn ungrouped_open_tab(name: HostSession) -> VisibleTerminalTab {
         session_names: vec![name.clone()],
         activation_name: name,
         is_open: true,
+    }
+}
+
+/// The glyph and word a tab shows after its label while its stream shows the session's scratch
+/// companion, as the tmux status line marks its `scratch-<session>` companions.
+pub(in crate::views::terminal) const SCRATCH_MARK_GLYPH: &str = "\u{270F}";
+pub(in crate::views::terminal) const SCRATCH_MARK_LABEL: &str = "scratch";
+
+/// The identity a tab announces: its own, followed by the scratch mark's word while its stream
+/// shows the session's scratch companion.
+pub(in crate::views::terminal) fn attached_terminal_identity(
+    identity: String,
+    attached: AttachedTerminal,
+) -> String {
+    match attached {
+        AttachedTerminal::Session => identity,
+        AttachedTerminal::Scratch => format!("{identity} {SCRATCH_MARK_LABEL}"),
     }
 }
 
@@ -248,6 +268,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_tab_in_its_scratch_announces_the_scratch_before_a_shown_title() {
+        let title = TerminalTitle::from_text("vim");
+        let identity = attached_terminal_identity("work-2".to_owned(), AttachedTerminal::Scratch);
+
+        assert_eq!(
+            terminal_tab_accessible_name(
+                TerminalTabTitleMode::NameAndTerminal,
+                &identity,
+                title.as_ref()
+            ),
+            "work-2 scratch | vim"
+        );
+        assert_eq!(
+            attached_terminal_identity("work-2".to_owned(), AttachedTerminal::Session),
+            "work-2"
+        );
+    }
+
     fn names(values: &[&str]) -> Vec<HostSession> {
         values.iter().map(|value| name(value)).collect()
     }
@@ -290,6 +329,7 @@ mod tests {
             ],
             &open,
             &open,
+            &GatewayMachine::default(),
         );
         assert_eq!(
             replacement_after_deletion(&tabs, &name("beacon"), &open),
@@ -330,6 +370,7 @@ mod tests {
             &[tracked_project("MUX", "mux")],
             &names(&["mux"]),
             &names(&["mux-1", "mux-2"]),
+            &GatewayMachine::default(),
         );
         let tab = &tabs[0];
         assert_eq!(cycle_tab_session(tab, None), name("mux-1"));
@@ -351,6 +392,7 @@ mod tests {
             ],
             &names(&["mux", "mux-1", "mux-2"]),
             &names(&["mux-2", "scratch"]),
+            &GatewayMachine::default(),
         );
 
         assert_eq!(tabs.len(), 3);
@@ -374,6 +416,7 @@ mod tests {
             &projects,
             &open,
             &open,
+            &GatewayMachine::default(),
         );
         for (current, direction, expected) in [
             ("aa", TerminalTabDirection::Previous, None),
@@ -421,6 +464,7 @@ mod tests {
             &projects,
             &running,
             &open,
+            &GatewayMachine::default(),
         );
 
         assert_eq!(tabs[0].session_names, names(&["aa-2", "aa", "aa-1"]));
@@ -459,6 +503,7 @@ mod tests {
             &projects,
             &running,
             &open,
+            &GatewayMachine::default(),
         );
         for (current, direction, expected) in [
             ("aa", TerminalTabDirection::Previous, None),
@@ -489,7 +534,15 @@ mod tests {
     #[test]
     fn session_steps_without_a_profile_use_open_tab_order_and_stop_at_the_edges() {
         let open = names(&["scratch", "work"]);
-        let tabs = visible_tabs(None, None, None, &[], &open, &open);
+        let tabs = visible_tabs(
+            None,
+            None,
+            None,
+            &[],
+            &open,
+            &open,
+            &GatewayMachine::default(),
+        );
         assert_eq!(
             step_workspace_session(&tabs, &open, &name("scratch"), TerminalTabDirection::Next),
             Some(name("work"))
@@ -516,6 +569,7 @@ mod tests {
                 &tracked_projects(&["AA", "BB", "CC"]),
                 &[],
                 &names(&["scratch", "cc", "aa"]),
+                &GatewayMachine::default(),
             )
             .into_iter()
             .map(|tab| (tab.name, tab.is_open))
@@ -535,7 +589,15 @@ mod tests {
         let profile = profile_projects(&["BB"]);
         let available = names(&["aa", "aa-1", "aa-2", "cc"]);
         let open = names(&["aa-2", "scratch"]);
-        let tabs = visible_tabs(Some(&profile), None, None, &projects, &available, &open);
+        let tabs = visible_tabs(
+            Some(&profile),
+            None,
+            None,
+            &projects,
+            &available,
+            &open,
+            &GatewayMachine::default(),
+        );
         assert_eq!(
             tabs.iter().map(|tab| tab.name.clone()).collect::<Vec<_>>(),
             names(&["bb", "aa", "scratch"])
@@ -546,7 +608,15 @@ mod tests {
         assert!(tabs[1].is_open);
         assert_eq!(tabs[2].project_id, None);
 
-        let closed = visible_tabs(Some(&profile), None, None, &projects, &available, &[]);
+        let closed = visible_tabs(
+            Some(&profile),
+            None,
+            None,
+            &projects,
+            &available,
+            &[],
+            &GatewayMachine::default(),
+        );
         assert_eq!(
             closed
                 .iter()
@@ -554,17 +624,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             names(&["bb"])
         );
-        let no_profile = visible_tabs(None, None, None, &projects, &available, &open);
+        let no_profile = visible_tabs(
+            None,
+            None,
+            None,
+            &projects,
+            &available,
+            &open,
+            &GatewayMachine::default(),
+        );
         assert_eq!(no_profile[0].project_id.as_ref(), Some(projects[0].id()));
     }
 
     #[test]
     fn visible_tabs_without_a_profile_match_open_sessions() {
         assert_eq!(
-            visible_tabs(None, None, None, &[], &[], &names(&["scratch", "logs"]))
-                .into_iter()
-                .map(|tab| tab.name)
-                .collect::<Vec<_>>(),
+            visible_tabs(
+                None,
+                None,
+                None,
+                &[],
+                &[],
+                &names(&["scratch", "logs"]),
+                &GatewayMachine::default()
+            )
+            .into_iter()
+            .map(|tab| tab.name)
+            .collect::<Vec<_>>(),
             names(&["scratch", "logs"])
         );
     }
@@ -589,6 +675,7 @@ mod tests {
             &[tracked_project("MUX", "mux")],
             &names(&["mux", "mux-1"]),
             &names(&["mux", "mux-1"]),
+            &GatewayMachine::default(),
         );
 
         assert_eq!(tabs[0].activation_name, name("mux-1"));

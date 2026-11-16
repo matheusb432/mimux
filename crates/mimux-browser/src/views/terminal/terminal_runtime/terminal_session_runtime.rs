@@ -443,6 +443,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 TerminalServerFrame::Hello {
                     reconnect_policy,
                     stream_state,
+                    ..
                 } if !ready => {
                     if received_stream.replace(true) && stream_state == TerminalStreamState::Fresh {
                         frame_renderer.start_fresh_stream();
@@ -493,12 +494,18 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                     connection.set_automatic_reconnect(false);
                     frame_ended_received.set(true);
                 }
+                TerminalServerFrame::Attached(attached) => {
+                    terminal_sessions.update(|sessions| {
+                        sessions.set_attached(&frame_session_name, generation, attached);
+                    });
+                }
             }
         },
     ) as Box<dyn Fn(&TerminalConnectionHandle, Bytes)>;
 
     let open_renderer = Rc::clone(&renderer);
     let open_session_name = session_name.clone();
+    let open_client = client.clone();
     let open_foreground = foreground.clone();
     let visibility_sent = Rc::new(Cell::new(TerminalVisibility::Shown));
     let visibility_open = Rc::clone(&visibility_sent);
@@ -511,8 +518,13 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             terminal_sessions_ctx.is_generation_active_untracked(generation),
         );
         visibility_open.set(visibility);
+        // The stream opens at once, on the box the route leads to now, which names its own
+        // sessions with no host.
+        let session = open_client
+            .gateway_machine()
+            .relative_session(&open_session_name);
         pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
-            target: TerminalTarget::Named(open_session_name.clone()),
+            target: TerminalTarget::Named(session),
             dimensions,
             visibility,
         }))

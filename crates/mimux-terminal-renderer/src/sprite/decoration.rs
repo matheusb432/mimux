@@ -1,6 +1,6 @@
 //! Underlines, strikethrough, overline, and cursors.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/special.zig` (see `LICENSE-GHOSTTY`).
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/special.zig` (see `LICENSE-GHOSTTY`).
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI};
 

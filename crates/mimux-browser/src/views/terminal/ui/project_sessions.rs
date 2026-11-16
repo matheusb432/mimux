@@ -52,10 +52,11 @@ use crate::{
 fn use_session_accessible_name() -> Callback<HostSession, String> {
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
     let activity = expect_context::<TerminalActivityContext>();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     Callback::new(move |name: HostSession| {
         terminal_tab_accessible_name(
             title_mode.get(),
-            &name.to_string(),
+            &gateway.session_label(&name),
             activity.title(&name).as_ref(),
         )
     })
@@ -167,6 +168,7 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
     let projects = use_list_projects();
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     let project = StoredValue::new(project);
     let actions = ProjectSessionActions::new();
     let offers = Memo::new(move |_| {
@@ -202,11 +204,16 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
                         let shown = session_names.get();
                         let saved_tabs = profile_tabs
                             .tabs()
-                            .map(|tabs| tabs.sessions().cloned().collect::<Vec<_>>())
-                            .unwrap_or_default();
+                            .map_or_default(|tabs| tabs.sessions().cloned().collect::<Vec<_>>());
                         project
                             .with_value(|project| {
-                                project_drawer_sessions(project, &projects, &shown, &saved_tabs)
+                                project_drawer_sessions(
+                                    project,
+                                    &projects,
+                                    &shown,
+                                    &saved_tabs,
+                                    &gateway.machine(),
+                                )
                             })
                     }
                     key=|(_, name)| name.clone()
@@ -592,10 +599,11 @@ fn ProjectContextTab(
     let name = StoredValue::new(name);
     let subject = SessionMenuSubject::Session(name.get_value());
     let trigger = NodeRef::new();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     let exists = Signal::derive(move || available.contains(&name.get_value()));
     let represented = Signal::derive(move || {
         exists.get()
-            || (name.with_value(|name| name.host().is_some())
+            || (name.with_value(|name| !gateway.machine().runs(name.host()))
                 && sessions
                     .sessions
                     .with(|sessions| sessions.find(&name.get_value()).is_some()))
@@ -614,7 +622,7 @@ fn ProjectContextTab(
             td_string!(
                 i18n.get_locale(),
                 project_sessions.create,
-                name = session_name.to_string()
+                name = gateway.session_label(&session_name)
             )
             .to_owned()
         }
@@ -703,15 +711,18 @@ fn ProjectContextTab(
                         view! { <LucideIcon size=16 icon /> }.into_any()
                     }}
                     <span>
-                        {name
-                            .with_value(|name| {
+                        {move || {
+                            name.with_value(|name| {
                                 let ordinal = u64::from(index.get()) + 1;
-                                name.host()
+                                gateway
+                                    .machine()
+                                    .relative_host(name.host())
                                     .map_or_else(
                                         || ordinal.to_string(),
                                         |host| format!("{host} {ordinal}"),
                                     )
-                            })}
+                            })
+                        }}
                     </span>
                 </span>
             </TabRailItemTrigger>

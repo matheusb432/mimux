@@ -6,12 +6,12 @@ use thiserror::Error;
 use super::SessionName;
 use crate::{ProjectMuxSessionName, ProjectSessionIndex, find_project_session_owner};
 
-/// The prefix of the tmux scratch companions that each session `<name>` may have as
-/// `scratch-<name>`; scratch session names stay out of it.
+/// The prefix of the scratch companions that each session `<name>` may have as `scratch-<name>`;
+/// scratch session names stay out of it.
 const COMPANION_PREFIX: &str = "scratch-";
 
-/// The base of a family of scratch session names, which never reach into the
-/// `scratch-<name>` companion namespace.
+/// The base of a family of scratch session names, which stay out of the `scratch-<name>`
+/// companion namespace.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ScratchSessionBase(SessionName);
 
@@ -33,8 +33,8 @@ impl ScratchSessionBase {
         Self(SessionName::from_fixed_name(name, project))
     }
 
-    /// Whether `session` lies in the namespace of tmux's `scratch-<name>` companions, which
-    /// belong to the sessions they accompany rather than standing on their own.
+    /// Whether `session` lies in the namespace of the `scratch-<name>` companions, which belong to
+    /// the sessions they accompany rather than standing on their own.
     #[must_use]
     pub fn is_companion(session: &SessionName) -> bool {
         let companion_prefix = COMPANION_PREFIX.trim_end_matches('-');
@@ -101,6 +101,19 @@ impl ScratchSessionBase {
     }
 }
 
+/// The scratch companion `scratch-<session>` that Alt+w shows in place of `session`, or none when
+/// `session` is itself a companion.
+#[must_use]
+pub fn scratch_companion_name(session: &SessionName) -> Option<SessionName> {
+    if ScratchSessionBase::is_companion(session) {
+        return None;
+    }
+    Some(SessionName::from_companion_prefix(
+        COMPANION_PREFIX,
+        session,
+    ))
+}
+
 impl std::fmt::Display for ScratchSessionBase {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
@@ -109,7 +122,7 @@ impl std::fmt::Display for ScratchSessionBase {
 
 #[derive(Debug, Error)]
 #[error(
-    "a scratch session base cannot be `scratch` or start with `scratch-`, which tmux scratch companions use"
+    "a scratch session base cannot be `scratch` or start with `scratch-`, which scratch companions use"
 )]
 pub struct ScratchSessionBaseError;
 
@@ -119,6 +132,21 @@ mod tests {
 
     fn session(name: &str) -> SessionName {
         SessionName::try_new(name.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn a_sessions_companion_is_its_name_after_the_companion_prefix() {
+        assert_eq!(
+            scratch_companion_name(&session("mimux-2")),
+            Some(session("scratch-mimux-2"))
+        );
+        for companion in ["scratch", "scratch-mimux"] {
+            assert_eq!(
+                scratch_companion_name(&session(companion)),
+                None,
+                "{companion}"
+            );
+        }
     }
 
     #[test]

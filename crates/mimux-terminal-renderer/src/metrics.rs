@@ -1,6 +1,6 @@
 //! Grid cell metrics derived from a primary font face.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/Metrics.zig` (see `LICENSE-GHOSTTY`).
+//! Ported from Ghostty 1.4.0's `src/font/Metrics.zig` (see `LICENSE-GHOSTTY`).
 //! Keeping the same rounding and estimates makes cells, baselines, and decoration
 //! lines land on the same pixels as Ghostty for the same face and size.
 
@@ -450,7 +450,7 @@ mod tests {
         modifiers
     }
 
-    // Expected values in the modifier tests come from Ghostty 1.3.1's Metrics.zig tests.
+    // Expected values in the modifier tests come from Ghostty 1.4.0's Metrics.zig tests.
     #[test]
     fn shrinking_cell_height_recenters_the_face_toward_its_rounding_error() {
         let metrics = CellMetrics {

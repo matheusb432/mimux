@@ -1,6 +1,6 @@
 //! A screenshot oracle for Mimux's native terminal renderer.
 //!
-//! The harness renders invented VT fixtures in Ghostty 1.3.1 and through
+//! The harness renders invented VT fixtures in Ghostty 1.4.0 and through
 //! [`mimux_terminal_engine`] and [`offscreen::render_offscreen`], then compares the pixels.
 //! [`fixture::Manifest`] loads the fixtures; [`appearance`] writes the configuration both
 //! renderers read; [`ghostty`] captures Ghostty's surface through a [`window::TerminalWindow`]

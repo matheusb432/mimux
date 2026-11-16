@@ -7,7 +7,7 @@ use mimux_models::{
     SessionName,
     resource_monitors::{
         ProcessId,
-        reading::{TmuxClientReading, TmuxPaneReading, TmuxReading},
+        reading::{PaneReading, TmuxClientReading, TmuxReading},
     },
 };
 use thiserror::Error;
@@ -90,7 +90,7 @@ fn parse_layout(output: &[u8]) -> Result<Option<TmuxReading>, TmuxResourceLayout
             "pane" => {
                 server_pid = Some(process_id(first)?);
                 if let Ok(session) = SessionName::try_new(rest.to_owned()) {
-                    panes.push(TmuxPaneReading {
+                    panes.push(PaneReading {
                         session,
                         pid: process_id(second)?,
                     });
@@ -146,11 +146,11 @@ mod tests {
         assert_eq!(
             layout.panes,
             [
-                TmuxPaneReading {
+                PaneReading {
                     session: session("work"),
                     pid: ProcessId::new(5724),
                 },
-                TmuxPaneReading {
+                PaneReading {
                     session: session("work"),
                     pid: ProcessId::new(5725),
                 },

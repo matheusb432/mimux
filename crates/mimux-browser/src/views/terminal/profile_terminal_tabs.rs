@@ -7,7 +7,7 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::NavigateOptions;
 use mimux_client::{MimuxClient, request};
-use mimux_models::{HostSession, ProfileId, ProfileTerminalTabs, ProjectId};
+use mimux_models::{GatewayMachine, HostSession, ProfileId, ProfileTerminalTabs, ProjectId};
 use mimux_transport::limits::{FOREGROUND_RECOVERY_TIMEOUT_MS, STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 use mimux_wire::pb::{
     CloseProfileTerminalTabsRequest, ErrorReason, OpenProfileTerminalTabRequest,
@@ -23,6 +23,7 @@ use crate::{
         error::{log_error, log_warning},
         foreground::{ForegroundContext, ForegroundGeneration},
         grpc::RequestError,
+        snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
         unsaved_changes::use_guarded_navigate,
     },
     views::{
@@ -30,6 +31,7 @@ use crate::{
     },
 };
 
+const PROFILE_TABS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("profile_tabs");
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
 const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
 
@@ -252,6 +254,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
     });
 
     context.track_project_selection(terminal_sessions);
+    restore_saved_tabs(context, terminal_sessions, active_profile);
 
     Effect::new(move |_| {
         let foreground_generation = foreground.generation();
@@ -280,10 +283,8 @@ pub(crate) fn provide_profile_terminal_tabs() {
             return;
         }
 
-        let foreground_recovery = previous_key
-            .map(|key| key.foreground_generation)
-            .unwrap_or_default()
-            != foreground_generation;
+        let foreground_recovery =
+            previous_key.map_or_default(|key| key.foreground_generation) != foreground_generation;
         abort_current_stream(abort_handle);
         stream_key.set(Some(key));
         let Some(profile_id) = profile_id else {
@@ -309,6 +310,44 @@ pub(crate) fn provide_profile_terminal_tabs() {
     });
 
     on_cleanup(move || abort_current_stream(abort_handle));
+}
+
+/// Opens the active profile's tabs as the snapshot saved them, so the rail draws them before the
+/// tab stream answers, and saves them as they change.
+fn restore_saved_tabs(
+    context: ProfileTerminalTabsContext,
+    terminal_sessions: TerminalSessionsContext,
+    active_profile: crate::views::profiles::api::query::ActiveProfileMemo,
+) {
+    let snapshot = expect_context::<SnapshotStore>();
+    let active_profile_id =
+        untrack(|| crate::views::profiles::api::query::active_profile_id(active_profile));
+    // The workspace snapshot names every tab's machine; one migrated from a box's own snapshot
+    // names that box's sessions with no host.
+    let legacy_machine = snapshot.legacy_machine();
+    if let Some(tabs) = snapshot
+        .restore::<mimux_wire::pb::ProfileTerminalTabs>(PROFILE_TABS_SNAPSHOT)
+        .and_then(|tabs| ProfileTerminalTabs::try_from(tabs).ok())
+        .map(|tabs| tabs.named_from(&legacy_machine))
+        .filter(|tabs| Some(tabs.profile_id()) == active_profile_id)
+    {
+        terminal_sessions
+            .sessions
+            .update(|sessions| sessions.reconcile_profile_tabs(None, &tabs));
+        context.tabs.set(Some(tabs));
+    }
+    snapshot.follow(
+        PROFILE_TABS_SNAPSHOT,
+        move || context.tabs.track(),
+        move || {
+            context
+                .tabs
+                .try_with_untracked(|tabs| {
+                    tabs.as_ref().map(mimux_wire::pb::ProfileTerminalTabs::from)
+                })
+                .flatten()
+        },
+    );
 }
 
 fn abort_current_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
@@ -382,10 +421,12 @@ async fn consume_tab_updates(
     navigate_to_picker: Callback<()>,
     navigate_to_terminal: Callback<HostSession>,
 ) {
+    let gateway = updates.gateway().clone();
     loop {
         match updates.message().await {
             Ok(Some(update)) => handle_tab_update(
                 update,
+                &gateway,
                 profile_id,
                 context,
                 terminal_sessions,
@@ -406,6 +447,7 @@ async fn consume_tab_updates(
 
 fn handle_tab_update(
     update: WatchProfileTerminalTabsResponse,
+    gateway: &GatewayMachine,
     profile_id: ProfileId,
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
@@ -419,7 +461,9 @@ fn handle_tab_update(
         .tabs
         .ok_or(RequestError::InvalidResponse)
         .and_then(|tabs| {
-            ProfileTerminalTabs::try_from(tabs).map_err(|_| RequestError::InvalidResponse)
+            ProfileTerminalTabs::try_from(tabs)
+                .map(|tabs| tabs.named_from(gateway))
+                .map_err(|_| RequestError::InvalidResponse)
         });
     match decoded {
         Ok(tabs) if tabs.profile_id() == profile_id => apply_tabs(
@@ -577,6 +621,7 @@ pub(crate) async fn persist_open_terminal(
     let Some(profile_id) = context.active_profile_id_untracked() else {
         return Ok(None);
     };
+    let session_name = grpc_client.gateway_machine().relative_session(session_name);
     let result = grpc_client
         .profile_terminal_tabs()
         .open_profile_terminal_tab(request(OpenProfileTerminalTabRequest {
@@ -607,13 +652,16 @@ pub(crate) async fn persist_closed_terminals(
     let Some(profile_id) = profile_id else {
         return Ok(());
     };
+    let gateway = grpc_client.gateway_machine();
     grpc_client
         .profile_terminal_tabs()
         .close_profile_terminal_tabs(request(CloseProfileTerminalTabsRequest {
             profile_id: *profile_id.as_ref(),
             sessions: session_names
                 .iter()
-                .map(mimux_wire::pb::HostSessionName::from)
+                .map(|session| {
+                    mimux_wire::pb::HostSessionName::from(&gateway.relative_session(session))
+                })
                 .collect(),
         }))
         .await?;

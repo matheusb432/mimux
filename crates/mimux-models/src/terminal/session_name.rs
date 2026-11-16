@@ -55,6 +55,11 @@ impl SessionName {
         Self(format!("{base}-{index}"))
     }
 
+    /// `session` after `prefix`, a fixed run of session-name characters.
+    pub(crate) fn from_companion_prefix(prefix: &'static str, session: &Self) -> Self {
+        Self(format!("{prefix}{session}"))
+    }
+
     /// `name`, or `name-<project>` for a project's. Callers pass a fixed `name` of session-name
     /// characters; a project's canonical session name holds only such characters.
     pub(crate) fn from_fixed_name(

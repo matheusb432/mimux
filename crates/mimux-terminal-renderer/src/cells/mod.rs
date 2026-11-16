@@ -2,7 +2,7 @@
 //! instances the GPU renderer draws.
 //!
 //! Ported from `rebuildCells`, `rebuildRow`, and the decoration, glyph, and cursor helpers of
-//! Ghostty 1.3.1's `src/renderer/generic.zig`, with `src/renderer/cell.zig`'s `Contents` and
+//! Ghostty 1.4.0's `src/renderer/generic.zig`, with `src/renderer/cell.zig`'s `Contents` and
 //! `src/renderer/cursor.zig` (see `LICENSE-GHOSTTY`), and [`Preedit`] text an input method is
 //! composing. Links, search highlights, the password lock cursor, and kitty images are not drawn.
 //!

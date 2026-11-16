@@ -1,35 +1,43 @@
 //! Keeps the terminal area drawing frames from its GTK frame clock while an animated custom shader
-//! runs, as Ghostty 1.3.1's renderer thread runs its draw timer (`syncDrawTimer` in
+//! runs, as Ghostty 1.4.0's renderer thread runs its animation timer (`armAnimationTimer` in
 //! `src/renderer/Thread.zig`), at the rate `custom-shader-fps` allows, and at each hop of a shader
 //! preview's synthetic cursor. Without either the area draws only when something changes.
 //!
-//! A capped rate sleeps between frames rather than skipping ticks, since a running frame clock
-//! itself asks the X server for its state every tick. The clock is then idle when the sleep ends,
-//! and an idle clock paints as soon as asked once its minimum frame gap has passed, so the wake
-//! alone decides which refresh a frame lands on. Each wake is therefore an absolute deadline, half
-//! a refresh before a presentation boundary on the phase the frame clock's timings report, a whole
-//! number of refreshes after the last frame's boundary, so the rate stays a divisor of the refresh.
-//! Without a reported presentation time, as on a server with no compositor, frames follow a plain
-//! absolute schedule. The rate paces only these frames: anything else that changes the terminal
-//! queues its render at once, and a frame it draws counts as the shader's.
+//! A capped rate sleeps on a main-loop timer between frames rather than drawing on some of the
+//! frame clock's ticks. Between drawn frames the clock ticks on GDK's own timer, whose phase
+//! follows the compositor's last frame callback rather than its deadline, so a frame drawn on a
+//! tick that falls close to the deadline presents a refresh late; a private GNOME Shell at 144 Hz
+//! showed that for about one frame in six. The clock is idle when the sleep ends, and an idle
+//! clock paints as soon as asked once its minimum frame gap has passed, so the wake alone decides
+//! which refresh a frame lands on. Each wake is therefore an absolute deadline, half a refresh
+//! before a presentation boundary on the phase the frame clock's timings report, a whole number of
+//! refreshes after the last frame's boundary, so the rate stays a divisor of the refresh, and a
+//! timer firing late by less than half a refresh still lands its frame. Without a reported
+//! presentation time, as on an X server with no compositor, frames follow a plain absolute
+//! schedule. The rate paces only these frames: anything else that changes the terminal queues its
+//! render at once, and a frame it draws counts as the shader's.
+//!
+//! The refresh the rate divides is the one the frame clock's timings report, or before they
+//! report one, that of the monitor showing the surface, which the surface's monitor enter and
+//! leave signals keep current.
 
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroU32,
-    time::{Duration, Instant},
+    rc::{Rc, Weak},
+    time::Duration,
 };
 
 use gtk4::{gdk, glib, prelude::*};
 use mimux_models::ghostty::config::{CustomShaderAnimation, ShaderFrameRate};
 use mimux_terminal_renderer::shadertoy::cursor_motion::CursorMotion;
 
-use crate::once_timer::OnceTimer;
+use crate::{once_timer::OnceTimer, terminal_canvas::TerminalCanvas};
 
-/// How often to look for the surface's monitor while animating, as the lookup asks the X server;
-/// a window that moved to another monitor takes its rate within this time.
-const REFRESH_LOOKUP_INTERVAL: Duration = Duration::from_secs(1);
 const MILLIHERTZ_PER_HERTZ: u64 = 1_000;
 const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
+/// A refresh's period in microseconds times its rate in millihertz.
+const MICROSECOND_MILLIHERTZ_PER_REFRESH: u64 = MICROSECONDS_PER_SECOND * MILLIHERTZ_PER_HERTZ;
 const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
 /// A panel reporting slightly above a round rate, as 60.02 Hz does, still counts as that rate.
 const REFRESH_TOLERANCE_MILLIHERTZ_PER_HERTZ: u64 = 10;
@@ -37,7 +45,7 @@ const REFRESH_TOLERANCE_MILLIHERTZ_PER_HERTZ: u64 = 10;
 /// The time between frames at `rate` on a display refreshing at `refresh_millihertz`, or `None` to
 /// draw on every tick: the highest rate at or below the target that divides the refresh evenly,
 /// or the target itself when the refresh is unknown.
-fn shader_frame_interval(
+pub(crate) fn shader_frame_interval(
     rate: ShaderFrameRate,
     refresh_millihertz: Option<NonZeroU32>,
 ) -> Option<Duration> {
@@ -52,7 +60,7 @@ fn shader_frame_interval(
         u64::from(target.get()) * (MILLIHERTZ_PER_HERTZ + REFRESH_TOLERANCE_MILLIHERTZ_PER_HERTZ);
     let divisor = refresh.div_ceil(target_tolerated).max(1);
     Some(Duration::from_micros(
-        divisor * MICROSECONDS_PER_SECOND * MILLIHERTZ_PER_HERTZ / refresh,
+        divisor * MICROSECOND_MILLIHERTZ_PER_REFRESH / refresh,
     ))
 }
 
@@ -96,8 +104,13 @@ impl PresentationGrid {
         )
     }
 
-    /// The whole refreshes that span `interval_us`, which the monitor lookup worked out and so may
-    /// differ slightly from this refresh, or for up to a lookup after a window moves, by more.
+    /// The refresh rate the grid's whole-microsecond refresh stands for.
+    fn refresh_millihertz(self) -> Option<NonZeroU32> {
+        NonZeroU32::new(u32::try_from(MICROSECOND_MILLIHERTZ_PER_REFRESH / self.refresh_us).ok()?)
+    }
+
+    /// The whole refreshes that span `interval_us`, which was worked out from this refresh in
+    /// millihertz and so may differ from it slightly.
     fn spacing_us(self, interval_us: u64) -> u64 {
         let refresh_tolerated_us = self.refresh_us
             * (MILLIHERTZ_PER_HERTZ + REFRESH_TOLERANCE_MILLIHERTZ_PER_HERTZ)
@@ -160,25 +173,27 @@ fn shader_frame_sleep(now: MonotonicTime, wake: MonotonicTime) -> Duration {
 }
 
 pub(crate) struct ShaderAnimation {
-    area: glib::WeakRef<gtk4::GLArea>,
+    area: glib::WeakRef<TerminalCanvas>,
     /// Draws every frame while uncapped.
     tick: RefCell<Option<gtk4::TickCallbackId>>,
     /// Draws the next frame while capped.
     next_frame: OnceTimer,
-    refresh_millihertz: Cell<Option<NonZeroU32>>,
-    refresh_looked_up_at: Cell<Option<Instant>>,
+    /// The refresh of the monitor showing the surface.
+    refresh_millihertz: Rc<Cell<Option<NonZeroU32>>>,
+    /// The surface whose monitors give `refresh_millihertz`.
+    monitors: RefCell<Option<SurfaceMonitorRefresh>>,
     /// The boundary the next capped frame was scheduled for.
     frame_target: Cell<Option<MonotonicTime>>,
 }
 
 impl ShaderAnimation {
-    pub(crate) fn new(area: &gtk4::GLArea) -> Self {
+    pub(crate) fn new(area: &TerminalCanvas) -> Self {
         Self {
             area: area.downgrade(),
             tick: RefCell::new(None),
             next_frame: OnceTimer::default(),
-            refresh_millihertz: Cell::new(None),
-            refresh_looked_up_at: Cell::new(None),
+            refresh_millihertz: Rc::default(),
+            monitors: RefCell::new(None),
             frame_target: Cell::new(None),
         }
     }
@@ -193,35 +208,39 @@ impl ShaderAnimation {
             self.frame_target.set(None);
             return;
         };
-        let refresh = self.surface_refresh(&area);
+        self.follow_monitors(&area);
+        let clock_now = glib::monotonic_time();
+        let grid = area
+            .frame_clock()
+            .and_then(|clock| PresentationGrid::from_refresh_info(clock.refresh_info(clock_now)));
+        let refresh = grid.map_or_else(
+            || self.refresh_millihertz.get(),
+            PresentationGrid::refresh_millihertz,
+        );
         let Some(interval) = shader_frame_interval(rate, refresh) else {
             self.frame_target.set(None);
             self.tick_every_frame(&area);
             return;
         };
         self.stop_ticking();
-        let clock_now = glib::monotonic_time();
         let now = MonotonicTime(clock_now.unsigned_abs());
-        let grid = area
-            .frame_clock()
-            .and_then(|clock| PresentationGrid::from_refresh_info(clock.refresh_info(clock_now)));
         let deadline = shader_frame_deadline(self.frame_target.get(), now, interval, grid);
         self.frame_target.set(Some(deadline.target));
         let area = area.downgrade();
         self.next_frame
             .start(shader_frame_sleep(now, deadline.wake), move || {
                 if let Some(area) = area.upgrade() {
-                    area.queue_render();
+                    area.queue_draw();
                 }
             });
     }
 
-    fn tick_every_frame(&self, area: &gtk4::GLArea) {
+    fn tick_every_frame(&self, area: &TerminalCanvas) {
         if self.tick.borrow().is_some() {
             return;
         }
         let tick = area.add_tick_callback(|area, _| {
-            area.queue_render();
+            area.queue_draw();
             glib::ControlFlow::Continue
         });
         self.tick.replace(Some(tick));
@@ -233,19 +252,22 @@ impl ShaderAnimation {
         }
     }
 
-    /// The refresh of the monitor showing `area`, looked up at most once per
-    /// [`REFRESH_LOOKUP_INTERVAL`].
-    fn surface_refresh(&self, area: &gtk4::GLArea) -> Option<NonZeroU32> {
-        let due = self
-            .refresh_looked_up_at
-            .get()
-            .is_none_or(|looked_up| looked_up.elapsed() >= REFRESH_LOOKUP_INTERVAL);
-        if due {
-            self.refresh_looked_up_at.set(Some(Instant::now()));
-            self.refresh_millihertz
-                .set(surface_refresh_millihertz(area));
+    /// Follows the monitors of the surface showing `area`, once per surface.
+    fn follow_monitors(&self, area: &TerminalCanvas) {
+        let Some(surface) = area.native().and_then(|native| native.surface()) else {
+            return;
+        };
+        let followed = self
+            .monitors
+            .borrow()
+            .as_ref()
+            .is_some_and(|monitors| monitors.surface == surface);
+        if !followed {
+            self.monitors.replace(Some(SurfaceMonitorRefresh::follow(
+                &surface,
+                &self.refresh_millihertz,
+            )));
         }
-        self.refresh_millihertz.get()
     }
 }
 
@@ -257,22 +279,62 @@ impl Drop for ShaderAnimation {
     }
 }
 
-/// The refresh rate of the monitor showing `area`; `None` when GDK does not know it.
-fn surface_refresh_millihertz(area: &gtk4::GLArea) -> Option<NonZeroU32> {
-    let surface = area.native()?.surface()?;
-    let monitor = gdk::Display::default()?.monitor_at_surface(&surface)?;
+/// Keeps a refresh at that of the monitor showing a surface, as GDK reports the surface entering
+/// and leaving monitors.
+struct SurfaceMonitorRefresh {
+    surface: gdk::Surface,
+    handlers: Vec<glib::SignalHandlerId>,
+}
+
+impl SurfaceMonitorRefresh {
+    fn follow(surface: &gdk::Surface, refresh: &Rc<Cell<Option<NonZeroU32>>>) -> Self {
+        refresh.set(surface_refresh_millihertz(surface));
+        let handlers = vec![
+            surface.connect_enter_monitor(monitors_changed(Rc::downgrade(refresh))),
+            surface.connect_leave_monitor(monitors_changed(Rc::downgrade(refresh))),
+        ];
+        Self {
+            surface: surface.clone(),
+            handlers,
+        }
+    }
+}
+
+impl Drop for SurfaceMonitorRefresh {
+    fn drop(&mut self) {
+        for handler in self.handlers.drain(..) {
+            self.surface.disconnect(handler);
+        }
+    }
+}
+
+/// Looks `refresh` up again for a surface that entered or left a monitor.
+fn monitors_changed(
+    refresh: Weak<Cell<Option<NonZeroU32>>>,
+) -> impl Fn(&gdk::Surface, &gdk::Monitor) {
+    move |surface, _| {
+        let Some(refresh) = refresh.upgrade() else {
+            return;
+        };
+        refresh.set(surface_refresh_millihertz(surface));
+    }
+}
+
+/// The refresh rate of the monitor showing `surface`; `None` when GDK does not know it.
+fn surface_refresh_millihertz(surface: &gdk::Surface) -> Option<NonZeroU32> {
+    let monitor = surface.display().monitor_at_surface(surface)?;
     NonZeroU32::new(u32::try_from(monitor.refresh_rate()).ok()?)
 }
 
 /// Draws the terminal area each time a shader preview's synthetic cursor hops, so the hops show
 /// even while no animation draws every frame.
 pub(crate) struct CursorHopFrames {
-    area: glib::WeakRef<gtk4::GLArea>,
+    area: glib::WeakRef<TerminalCanvas>,
     timer: RefCell<Option<glib::SourceId>>,
 }
 
 impl CursorHopFrames {
-    pub(crate) fn new(area: &gtk4::GLArea) -> Self {
+    pub(crate) fn new(area: &TerminalCanvas) -> Self {
         Self {
             area: area.downgrade(),
             timer: RefCell::new(None),
@@ -295,7 +357,7 @@ impl CursorHopFrames {
         let timer = glib::timeout_add_local(CursorMotion::HOP_INTERVAL, move || {
             // Dropping the frames removes the timer first.
             if let Some(area) = area.upgrade() {
-                area.queue_render();
+                area.queue_draw();
             }
             glib::ControlFlow::Continue
         });
@@ -557,7 +619,8 @@ mod tests {
 
     #[test]
     fn a_refresh_change_takes_effect_and_relocks_to_the_new_phase() {
-        // The monitor lookup runs once a second, so the frame clock's refresh changes first.
+        // Right after a move the interval can still come from the old refresh while frames present
+        // on the new one.
         for (from, to, spacing_on_old_interval, spacing_on_new_interval) in
             [(144_000, 60_000, 2, 1), (60_000, 144_000, 3, 3)]
         {
@@ -576,7 +639,7 @@ mod tests {
             assert_eq!(
                 spacings(&on_old_interval),
                 vec![spacing_on_old_interval; 9],
-                "{from} to {to} mHz, before the lookup"
+                "{from} to {to} mHz, on the old interval"
             );
             animation.draw(new_display, new_interval, 0, 0);
             let on_new_interval: Vec<u64> = (0..10)
@@ -585,7 +648,7 @@ mod tests {
             assert_eq!(
                 spacings(&on_new_interval),
                 vec![spacing_on_new_interval; 9],
-                "{from} to {to} mHz, after the lookup"
+                "{from} to {to} mHz, on the new interval"
             );
         }
     }
@@ -681,6 +744,21 @@ mod tests {
             .collect();
         assert_eq!(vblanks[0], content + 3);
         assert_eq!(spacings(&vblanks), vec![3; 99]);
+    }
+
+    #[test]
+    fn the_frame_clocks_refresh_picks_the_rate() {
+        for (refresh_us, expected) in [(6_944, 48), (16_667, 60), (16_683, 60), (8_333, 60)] {
+            let grid = PresentationGrid {
+                phase_us: 0,
+                refresh_us,
+            };
+            assert_eq!(
+                frames_per_second(target(60), grid.refresh_millihertz()),
+                Some(expected),
+                "{refresh_us} µs"
+            );
+        }
     }
 
     #[test]

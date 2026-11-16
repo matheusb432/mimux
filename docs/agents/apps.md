@@ -106,7 +106,7 @@ Items open through the app navigation's item destination; Home's app buttons ope
 
 ## Verification
 
-[Server tests](../../crates/mimux-server/tests/apps.rs) exercise the real server against temporary socket apps and a stub starter; [distribution tests](../../crates/mimux/tests/installation.rs) cover `mimux apps list`.
+[Server tests](../../crates/mimux-server/tests/apps.rs) exercise the real server against temporary socket apps and a stub starter; [distribution tests](../../crates/mimux/tests/installation/running_server.rs) cover `mimux apps list`.
 Test grant lifetime/authority, proxy headers and body bounds, feed recovery, start ownership, matching, and frame eviction at their owning modules.
 [Monitor tests](../../crates/mimux-server/src/app_items/tests.rs) shorten linger; [native integration](../../crates/mimux-gui-tests/tests/app_items.rs) follows and reveals a waiting item through a real server.
 Use gallery stories for frame states and Home activity, and `just gui agents-preview` for the native needs-you zone.

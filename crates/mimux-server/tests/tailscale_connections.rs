@@ -53,6 +53,7 @@ async fn tailscale_rpcs_configure_and_pair_an_existing_https_connection() {
     let mut request = tonic::Request::new(PairDeviceRequest {
         credential: grant.credential,
         label: "HTTPS phone".to_owned(),
+        credential_in_response: false,
     });
     request
         .metadata_mut()

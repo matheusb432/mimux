@@ -1,0 +1,54 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-status-mark-layer {
+    display: flex;
+    flex-shrink: 0;
+  }
+
+  .ui-status-mark {
+    display: inline-grid;
+    height: ui.space(10);
+    width: ui.space(10);
+    cursor: pointer;
+    touch-action: manipulation;
+    place-items: center;
+    border-radius: ui.$round-radius;
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    color: var(--dim);
+    @include ui.motion {
+      @include ui.transition((scale, background-color, border-color));
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring;
+    }
+
+    &:active {
+      @include ui.motion {
+        scale: 92% 92%;
+      }
+    }
+
+    &[data-tone="progress"] {
+      color: var(--accent);
+    }
+
+    &[data-tone="warning"] {
+      @include ui.alpha(border-color, var(--warning), 55%);
+      background-color: color-mix(in oklab, var(--warning) 16%, var(--surface));
+      color: var(--warning);
+    }
+
+    &[data-tone="danger"] {
+      @include ui.alpha(border-color, var(--danger), 60%);
+      background-color: color-mix(in oklab, var(--danger) 18%, var(--surface));
+      color: var(--danger);
+    }
+  }
+}

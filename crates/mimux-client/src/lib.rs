@@ -4,6 +4,7 @@
 mod deadline;
 #[cfg(all(target_os = "linux", feature = "desktop-bus"))]
 pub mod desktop_bus;
+pub mod gateway_route;
 #[cfg(all(not(target_arch = "wasm32"), feature = "local-server"))]
 pub mod local_server;
 pub mod resumable_upload;
@@ -13,13 +14,14 @@ pub mod streaming;
 
 use std::time::Duration;
 
-use mimux_models::file_preview::FilePreviewKind;
+use mimux_models::{connections::ConnectionAuthentication, file_preview::FilePreviewKind};
 use mimux_wire::pb::{
     AnswerAgentRequest, CaptureTerminalSessionRequest, CreateProjectTerminalSessionsRequest,
     DeleteTerminalSessionRequest, EnsureTerminalSessionRequest, ErrorDetail, ErrorReason,
-    GetActiveProfileRequest, ListDirectoryRequest, ListTerminalPanesRequest, MountAppRequest,
-    Profile, ReadFileRequest, ResolveTerminalPathRequest, ResumeAgentThreadRequest,
-    RunTerminalCommandRequest, SendTerminalInputRequest, StartScratchTerminalSessionRequest,
+    GetActiveProfileRequest, GetConnectionAuthenticationRequest, ListDirectoryRequest,
+    ListProfilesRequest, ListTerminalPanesRequest, MountAppRequest, Profile, ReadFileRequest,
+    ResolveTerminalPathRequest, ResumeAgentThreadRequest, RunTerminalCommandRequest,
+    SendTerminalInputRequest, StartScratchTerminalSessionRequest,
     agent_service_client::AgentServiceClient, app_service_client::AppServiceClient,
     connection_service_client::ConnectionServiceClient, file_service_client::FileServiceClient,
     profile_service_client::ProfileServiceClient,
@@ -31,7 +33,7 @@ use mimux_wire::pb::{
     task_tracker_service_client::TaskTrackerServiceClient,
     terminal_action_service_client::TerminalActionServiceClient,
     terminal_session_service_client::TerminalSessionServiceClient,
-    usage_service_client::UsageServiceClient,
+    usage_service_client::UsageServiceClient, workspace_service_client::WorkspaceServiceClient,
 };
 use prost::Message as _;
 use thiserror::Error;
@@ -53,6 +55,9 @@ const _: () = assert!(
         > mimux_models::apps::APP_START_COMMAND_DURATION_MAX.as_secs()
             + mimux_models::apps::APP_START_SOCKET_WAIT_MAX.as_secs()
 );
+/// Leaves joining two boxes' workspaces time to pull both, back up both databases, and have the
+/// other box adopt the merge, which its server bounds within five minutes of the pulls.
+const WORKSPACE_JOIN_REQUEST_TIMEOUT: Duration = Duration::from_mins(10);
 /// Leaves an upload time to reach the server and answer, beyond sending its bytes.
 const UPLOAD_REQUEST_TIMEOUT_BASE: Duration = Duration::from_mins(5);
 /// The slowest rate a transfer still finishes at: a weak mobile link, about half a megabit per
@@ -262,6 +267,12 @@ impl From<Status> for RpcError {
     }
 }
 
+/// A profile as the server sent it, with the shared identity every box gives it, which survives
+/// moving between boxes where its integer ID may not.
+pub fn decode_profile(profile: Profile) -> Result<mimux_models::Profile, RpcError> {
+    mimux_models::Profile::try_from(profile).map_err(|_| RpcError::invalid_response())
+}
+
 #[must_use]
 pub fn request<T>(message: T) -> Request<T> {
     request_with_timeout(message, REQUEST_TIMEOUT)
@@ -362,6 +373,11 @@ pub fn read_file_request_timeout(
 /// Bounds an upload of `data_size_bytes` by the time a slow uplink takes to send it, since a
 /// request that times out cannot resume.
 #[must_use]
+/// A request that joins or adopts a workspace, which waits for the other box.
+pub fn workspace_join_request<T>(message: T) -> Request<T> {
+    request_with_timeout(message, WORKSPACE_JOIN_REQUEST_TIMEOUT)
+}
+
 pub fn upload_request<T>(message: T, data_size_bytes: u64) -> Request<T> {
     request_with_timeout(message, upload_request_timeout(data_size_bytes))
 }
@@ -437,14 +453,11 @@ pub struct MimuxClient {
     task_tracker: TaskTrackerServiceClient<ClientTransport>,
     terminal_sessions: TerminalSessionServiceClient<ClientTransport>,
     usage: UsageServiceClient<ClientTransport>,
-    #[cfg_attr(
-        not(feature = "grpc-web"),
-        expect(
-            dead_code,
-            reason = "only browser uploads address the endpoint directly"
-        )
-    )]
-    endpoint: String,
+    /// Boxed, since every client holds one and only the CLI uses it.
+    workspace: Box<WorkspaceServiceClient<ClientTransport>>,
+    /// Where the browser transport sends each call, which browser uploads, sent apart from the
+    /// transport, follow too; a native client's channel stays on the endpoint it names.
+    route: gateway_route::GatewayRoute,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -457,7 +470,7 @@ impl MimuxClient {
             .await?;
         Ok(Self::new(
             ClientTransport::new(channel, ClientAuthorization(None)),
-            endpoint,
+            native_route(endpoint),
         ))
     }
 
@@ -471,7 +484,7 @@ impl MimuxClient {
             .await?;
         Ok(Self::new(
             ClientTransport::new(channel, ClientAuthorization(Some(authorization))),
-            endpoint,
+            native_route(endpoint),
         ))
     }
 
@@ -480,9 +493,15 @@ impl MimuxClient {
         let channel = Endpoint::from_shared(endpoint.clone())?.connect_lazy();
         Ok(Self::new(
             ClientTransport::new(channel, ClientAuthorization(None)),
-            endpoint,
+            native_route(endpoint),
         ))
     }
+}
+
+/// The route a native client names, which its channel keeps to.
+#[cfg(not(target_arch = "wasm32"))]
+fn native_route(endpoint: String) -> gateway_route::GatewayRoute {
+    gateway_route::GatewayRoute::new(gateway_route::GatewayDestination::new(endpoint, None, None))
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
@@ -491,13 +510,33 @@ impl MimuxClient {
     /// endpoint is another origin of the page's site.
     #[must_use]
     pub fn connect_grpc_web(endpoint: String) -> Self {
+        Self::connect_gateway(gateway_route::GatewayRoute::new(
+            gateway_route::GatewayDestination::new(endpoint, None, None),
+        ))
+    }
+
+    /// Connects to another computer's gRPC-Web endpoint with the device credential it issued
+    /// this page, which requests and uploads send as `Authorization: Bearer`.
+    #[must_use]
+    pub fn connect_grpc_web_with_bearer(
+        endpoint: String,
+        credential: &mimux_models::connections::ConnectionCredential,
+    ) -> Self {
+        Self::connect_gateway(gateway_route::GatewayRoute::new(
+            gateway_route::GatewayDestination::new(endpoint, Some(credential), None),
+        ))
+    }
+
+    /// Calls wherever `route` leads as each call starts, sending the page's cookies there too.
+    #[must_use]
+    pub fn connect_gateway(route: gateway_route::GatewayRoute) -> Self {
         Self::new(
             deadline::Deadlines::new(
-                endpoint.clone(),
+                route.clone(),
                 tonic_web_wasm_client::options::FetchOptions::new()
                     .credentials(tonic_web_wasm_client::options::Credentials::Include),
             ),
-            endpoint,
+            route,
         )
     }
 }
@@ -507,7 +546,7 @@ impl MimuxClient {
     all(target_arch = "wasm32", feature = "grpc-web")
 ))]
 impl MimuxClient {
-    fn new(transport: ClientTransport, endpoint: String) -> Self {
+    fn new(transport: ClientTransport, route: gateway_route::GatewayRoute) -> Self {
         Self {
             agents: AgentServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -548,11 +587,29 @@ impl MimuxClient {
             terminal_sessions: TerminalSessionServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
-            usage: UsageServiceClient::new(transport)
+            usage: UsageServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
-            endpoint,
+            route,
+            workspace: Box::new(
+                WorkspaceServiceClient::new(transport)
+                    .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                    .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            ),
         }
+    }
+
+    /// The machine name of the box calls go to now, which an absent host in its answers names;
+    /// unknown for a native client, whose server names its own sessions with no host.
+    #[must_use]
+    pub fn gateway_machine(&self) -> mimux_models::GatewayMachine {
+        mimux_models::GatewayMachine::new(self.route.destination().machine().cloned())
+    }
+
+    /// The route every call of this client follows.
+    #[must_use]
+    pub const fn route(&self) -> &gateway_route::GatewayRoute {
+        &self.route
     }
 
     #[must_use]
@@ -626,6 +683,34 @@ impl MimuxClient {
         self.usage.clone()
     }
 
+    #[must_use]
+    pub fn workspace(&self) -> WorkspaceServiceClient<ClientTransport> {
+        (*self.workspace).clone()
+    }
+
+    /// What the server answers about this client's credential, and for an authenticated client,
+    /// the serving machine's name.
+    pub async fn connection_authentication(&self) -> Result<ConnectionAuthentication, RpcError> {
+        let response = self
+            .connections()
+            .get_connection_authentication(request(GetConnectionAuthenticationRequest {}))
+            .await?
+            .into_inner();
+        ConnectionAuthentication::try_from(response).map_err(|_| RpcError::invalid_response())
+    }
+
+    /// Every profile, in the workspace's order, each with its shared identity.
+    pub async fn list_profiles(&self) -> Result<Vec<mimux_models::Profile>, RpcError> {
+        self.profiles()
+            .list_profiles(request(ListProfilesRequest {}))
+            .await?
+            .into_inner()
+            .profiles
+            .into_iter()
+            .map(decode_profile)
+            .collect()
+    }
+
     /// The workspace's active profile, or `None` when it has none, which the server reports as
     /// not found.
     pub async fn active_profile(&self) -> Result<Option<Profile>, Status> {
@@ -649,6 +734,34 @@ mod tests {
         request: &Request<T>,
     ) -> Option<tonic::metadata::MetadataValue<tonic::metadata::Ascii>> {
         request.metadata().get("grpc-timeout").cloned()
+    }
+
+    #[test]
+    fn a_profile_decodes_with_its_shared_id() {
+        let profile = Profile {
+            profile_id: 3,
+            name: "work".to_owned(),
+            file_filter: mimux_wire::pb::ProfileFileFilter::ProfileProjects.into(),
+            appearance: Some(mimux_wire::pb::ProfileAppearance {
+                icon: "folder-git-2".to_owned(),
+                color: "#f47700".to_owned(),
+            }),
+            shared_id: Some("0f".repeat(16)),
+            ..Profile::default()
+        };
+        let decoded = decode_profile(profile.clone()).unwrap();
+        assert_eq!(
+            decoded.shared_id(),
+            Some(&mimux_models::workspace::ProfileSharedId::try_new("0f".repeat(16)).unwrap())
+        );
+        assert_eq!(
+            decode_profile(Profile {
+                shared_id: Some("0F".repeat(16)),
+                ..profile
+            })
+            .unwrap_err(),
+            RpcError::invalid_response()
+        );
     }
 
     #[test]

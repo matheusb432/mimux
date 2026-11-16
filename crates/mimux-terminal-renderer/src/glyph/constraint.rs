@@ -1,6 +1,6 @@
 //! Glyph sizing and alignment rules for symbols, emoji, and Nerd Font icons.
 //!
-//! Ported from `RenderOptions.Constraint` in Ghostty 1.3.1's `src/font/face.zig`
+//! Ported from `RenderOptions.Constraint` in Ghostty 1.4.0's `src/font/Glyph.zig`
 //! (see `LICENSE-GHOSTTY`).
 
 use crate::metrics::CellMetrics;
@@ -332,7 +332,7 @@ mod tests {
     };
     use crate::{glyph::nerd_font::nerd_font_constraint, metrics::CellMetrics};
 
-    // Fixture values come from Ghostty 1.3.1's `face.zig` "Constraints" test: grid
+    // Fixture values come from Ghostty 1.4.0's `Glyph.zig` "Constraints" test: grid
     // metrics for JetBrains Mono and glyph boxes measured from real fonts.
     fn jetbrains_mono_metrics() -> CellMetrics {
         CellMetrics {

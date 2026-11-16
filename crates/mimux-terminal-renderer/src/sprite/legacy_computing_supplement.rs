@@ -2,7 +2,7 @@
 //! U+1CEAF: box pieces, separated quadrants and sextants, circle pieces, octants, and sixteenth
 //! blocks.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/symbols_for_legacy_computing_supplement.zig`
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/symbols_for_legacy_computing_supplement.zig`
 //! (see `LICENSE-GHOSTTY`).
 
 use std::f64::consts::SQRT_2;

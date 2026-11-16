@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    mem::DropGuard,
     os::fd::AsFd as _,
     path::Path,
     process::{Child, Command},
@@ -105,21 +106,23 @@ impl DisplayEvents {
     ) -> Result<(TerminalWindow, StartupTimes)> {
         self.discard_queued_events()?;
         let started = Instant::now();
-        let mut child = spawn(command, log)?;
+        let mut child = DropGuard::new(spawn(command, log)?, |mut child| {
+            let _ = child.kill();
+            let _ = child.wait();
+        });
         let deadline = started + timeout;
         let launch = LaunchWatch {
             watches: HashMap::new(),
             mapped: None,
             marker,
         };
-        match self.wait_for_output(launch, &mut child, started, deadline) {
-            Ok((window, times)) => Ok((TerminalWindow::adopt(child, window), times)),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(error.context(format!("launching the terminal; see {}", log.display())))
-            }
-        }
+        let (window, times) = self
+            .wait_for_output(launch, &mut child, started, deadline)
+            .with_context(|| format!("launching the terminal; see {}", log.display()))?;
+        Ok((
+            TerminalWindow::adopt(DropGuard::dismiss(child), window),
+            times,
+        ))
     }
 
     fn wait_for_output(

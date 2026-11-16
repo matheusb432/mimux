@@ -23,14 +23,14 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | Resource output and RPC error classification | [Output](../../crates/mimux-cli/src/output.rs) and [RPC adapter](../../crates/mimux-cli/src/rpc.rs), over the [shared error kinds](../../crates/mimux-client/src/lib.rs) |
 | Profile membership, appearance, layouts, and saved tabs | [Profile commands](../../crates/mimux-cli/src/profile.rs) |
 | Terminal actions, layouts, keybars, menus, and controls, and session listing, checks, scratch starts, and deletion | [Terminal commands](../../crates/mimux-cli/src/terminal.rs) |
-| Listing, reading, typing into, and running commands in terminal panes | [Pane commands](../../crates/mimux-cli/src/terminal/panes.rs); [Terminal](terminal.md#reading-and-typing-into-panes) owns the contract |
+| Listing, reading, typing into, and running commands in terminal panes | [Pane commands](../../crates/mimux-cli/src/terminal/panes.rs); [Terminal](terminal/panes.md#reading-and-typing-into-panes) owns the contract |
 | Settings picker layout, mouse targets, key bindings, and requests | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), [usage account choices](../../crates/mimux-cli/src/ghostty/ui/usage.rs), [request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs), [settings bus client](../../crates/mimux-client/src/desktop_bus.rs), [mimux-gui launcher](../../crates/mimux-cli/src/ghostty/gui.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
 | Persisted system settings and push subscriptions | [Settings](../../crates/mimux-cli/src/settings.rs) and [Push](../../crates/mimux-cli/src/push.rs) |
 | Ordinary and project uploads | [File commands](../../crates/mimux-cli/src/file.rs) |
 | Portable snapshots and handoff | [CLI sequencing](../../crates/mimux-cli/src/data.rs) and [server data operations](../../crates/mimux-server/src/data.rs) |
-| Agent reports and status-line usage reports, the agent stream for observing hosts, and answers | [Agent commands](../../crates/mimux-cli/src/agents.rs); [Agent status](terminal.md#agent-status) owns the contract |
-| Closing and reopening agent threads, syncing hosts, and listing threads and closed history with their resume commands | [Thread commands](../../crates/mimux-cli/src/agents/threads.rs); [Agent status](terminal.md#agent-status) owns the contract |
-| Waiting until an agent of named sessions needs its owner, is done, or ends, as a background process | [Agent waits](../../crates/mimux-cli/src/agents/wait.rs); [Agent status](terminal.md#agent-status) owns the contract |
+| Agent reports and status-line usage reports, the agent stream for observing hosts, and answers | [Agent commands](../../crates/mimux-cli/src/agents.rs); [Agent status](terminal/agents.md#agent-status) owns the contract |
+| Closing and reopening agent threads, syncing hosts, and listing threads and closed history with their resume commands | [Thread commands](../../crates/mimux-cli/src/agents/threads.rs); [Agent status](terminal/agents.md#agent-status) owns the contract |
+| Waiting until an agent of named sessions needs its owner, is done, or ends, as a background process | [Agent waits](../../crates/mimux-cli/src/agents/wait.rs); [Agent status](terminal/agents.md#agent-status) owns the contract |
 | Hook registration in a Claude home's `settings.json` | [Hook installation](../../crates/mimux-cli/src/agents/install.rs), which owns the hook list and keeps other settings as written |
 | The Ask conversations' `UserPromptSubmit` hook, `mimux ask context` | [Ask commands](../../crates/mimux-cli/src/ask.rs), over [the context pointer](../../crates/mimux-wire/src/ask.rs) the Ask window writes |
 | Machine output and exit status | [Output](../../crates/mimux-cli/src/output.rs) and [errors](../../crates/mimux-cli/src/error.rs) |
@@ -38,6 +38,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | The MCP server coding agents run as `mimux mcp` | [MCP crate](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns the contract |
 | Resource monitor recordings, reports, waits, and snapshots | [Monitor commands](../../crates/mimux-cli/src/monitor.rs); [Backend](backend.md#resource-monitors) owns the contract |
 | Requests another machine's server relays to this one, for files, terminal paths, terminal panes, and thread resumes | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
+| Joining, leaving, and reporting workspace replication, backups, and the record stream for observing boxes | [Workspace commands](../../crates/mimux-cli/src/workspace.rs); [Backend](backend.md#workspace-replication) owns the contract |
 
 ## Implementation boundaries
 
@@ -46,7 +47,7 @@ The CLI and server crates build `mimux-cli` and `mimux-dev` for checkout command
 On Linux, the [root update recipe](../../justfile) also installs `mimux-gui` from its own crate.
 Its other-box step sends this box's built files to the other box, gus or the tower, which installs them without compiling when it fast-forwards to the same commit and builds its own otherwise.
 The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features.
-The [settings picker](../gui.md#settings-picker) reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
+The [settings picker](../gui/configuration.md#settings-picker) reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
 It asks mimux-gui's session window over [the settings bus](../../crates/mimux-wire/src/ghostty/desktop_bus.rs) only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes; [the bus client](../../crates/mimux-client/src/desktop_bus.rs) fails a call the window leaves unanswered past the window's own reply timeout.
 Its Usage section follows the server's usage stream for the tracked accounts and saves the Agents sidebar's rows, its usage windows, and account visibility through [the shared usage display file](pet.md#shared-usage-display-choices), never through the pet.
 Its Pet section uses the [local pet control boundary](../../crates/mimux-client/src/local_server/pet_control.rs) for the running pet’s own choices, as [Desktop pet work](pet.md) describes.
@@ -54,13 +55,13 @@ The picker requires terminal input and output; redirected invocations fail befor
 Its request scheduler keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
 Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
 Connection management and portable-data commands delegate to the sibling `mimux-server` executable; device pairing exchanges call the authenticated RPC directly.
-Commands that another host's server runs over SSH with machine-made input, `forward`, `agents answer`, `agents watch`, and `terminal activity watch`, stay out of help and keep their syntax, since hosts of different versions run each other's.
+Commands that another host's server runs over SSH with machine-made input, `forward`, `agents answer`, `agents watch`, `terminal activity watch`, and `terminal relay`, stay out of help and keep their syntax, since hosts of different versions run each other's.
 The terminal session verbs take `--host` for a configured host, which the server reaches through that host's own Mimux or, for `list` and `check`, answers from its latest listing.
 
 ## Configuration and lifecycle
 
 Setup validates the matching sibling `mimux-server` and prerequisites before stopping an existing service.
-Validate tmux or zellij only when the database selects that lifecycle; missing settings use shell.
+Validate tmux, or herdr-core's `hc`, only when the database selects that lifecycle; missing settings use shell.
 Setup registers the service without starting it and preserves persisted autostart; autostart is opt-in.
 On Linux, [the unit](../../crates/mimux-native-service/src/platform/linux.rs) sends the initial stop signal to the server, so its terminal streams end as lost before the attachments it started exit, and clients reattach once it returns.
 [`just ship`](../../xtask/src/verbs/ship.rs) deploys copies of the release executables and registers the service from them, so later builds cannot change what a restart runs.
@@ -83,7 +84,9 @@ Connection commands invoke the validated sibling `mimux-server connections` comm
 `connect` skips setup and lifecycle calls when the server is healthy.
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
-Exclude host credentials, machine/device identity, the active profile, `remote.name`, `remote.hosts`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import.
+Exclude host credentials, machine/device identity, the active profile, LAN access, the workspace store with its records, peers, and parked records, `remote.name`, `remote.hosts`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import.
+Import refuses a target with joined peers unless `--force` is passed, keeps the target's shared IDs for the imported records that match its own, and marks its workspace store to restamp, so the imported workspace replaces the one its joined peers hold, as [Backend](backend.md#workspace-replication) describes.
+[The snapshot](../../crates/mimux-infra/src/snapshot.rs) carries the source's own tabs with no host, which the target's server [names](terminal/tabs.md#tab-intent-and-navigation) when it starts.
 Import gives the snapshot's profiles the target's ids for its profiles of the same name and the rest ids none of the target's hold, so the ids the target keeps, its active profile and mimux-gui's remembered profiles included, name the same profile or none.
 The window state mimux-gui keeps under `gui/<port>/`, the Ask window's conversations and context pointers included, and the Ask home beside the database stay outside snapshots.
 Snapshots keep agent threads but not the agent store's identity or its peers' cursors, so an imported database starts another incarnation.

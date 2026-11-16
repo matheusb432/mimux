@@ -199,14 +199,13 @@ fn the_uniform_struct_matches_the_prelude_block_byte_for_byte() {
             "iCursorText",
             std::mem::offset_of!(ShadertoyUniforms, cursor_text),
         ),
-        // Ghostty 1.3.1's struct and prelude disagree on the order of the selection colors.
         (
             "iSelectionForegroundColor",
-            std::mem::offset_of!(ShadertoyUniforms, selection_background_color),
+            std::mem::offset_of!(ShadertoyUniforms, selection_foreground_color),
         ),
         (
             "iSelectionBackgroundColor",
-            std::mem::offset_of!(ShadertoyUniforms, selection_foreground_color),
+            std::mem::offset_of!(ShadertoyUniforms, selection_background_color),
         ),
     ]
     .map(|(name, offset)| (name.to_owned(), u32::try_from(offset).unwrap()));

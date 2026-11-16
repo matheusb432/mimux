@@ -1,6 +1,7 @@
 //! Starting, showing, and hiding the pet from the command line. `show` and `hide` steer a running
 //! pet through files in the runtime directory; a second pet exits on the single-instance lock, and
-//! a new launch waits for the pet's first frame before it returns.
+//! a new launch waits for the pet's first frame, or for its report of why it cannot show one yet,
+//! before it returns.
 
 use std::{
     ffi::OsString,
@@ -11,12 +12,14 @@ use std::{
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::Stdio,
+    process::{Child, Stdio},
     sync::{Arc, atomic::AtomicBool},
+    thread,
     time::{Duration, Instant},
 };
 
 use anyhow::Context;
+use mimux_client::local_server::pet_control::MONITOR_WAKE_NOTICE;
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fs::OFlags,
@@ -35,15 +38,60 @@ const LOCK_FILE_NAME: &str = "desk.lock";
 const PREVIOUS_LOG_FILE_NAME: &str = "desk.log.1";
 const SHOW_REQUEST_NAME: &str = "desk-show";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const STARTUP_LOG_BYTES_MAX: u64 = 8192;
+
+/// What a pet tells the launch waiting on it, as one byte on its standard output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartupReport {
+    /// His first frame reached the X server, or another pet already runs.
+    Shown,
+    /// No monitor is on, so he waits for one to wake before he opens his windows.
+    WaitingForMonitor,
+    /// No graphical session serves his display, so he exits.
+    NoSession,
+}
+
+impl StartupReport {
+    const fn byte(self) -> u8 {
+        match self {
+            Self::Shown => b'R',
+            Self::WaitingForMonitor => b'W',
+            Self::NoSession => b'N',
+        }
+    }
+
+    fn from_byte(byte: u8) -> Option<Self> {
+        [Self::Shown, Self::WaitingForMonitor, Self::NoSession]
+            .into_iter()
+            .find(|report| report.byte() == byte)
+    }
+}
+
+/// How a detached pet's launch ended.
+pub(super) enum PetStart {
+    Shown,
+    /// Clawd runs, and opens his windows once a monitor wakes.
+    WaitingForMonitor,
+    /// Clawd exited, as no graphical session serves his display; the error holds his log.
+    NoSession(anyhow::Error),
+}
 
 /// Removes the hidden flag and shows the pet, starting a detached one unless a pet holds the lock.
 pub fn show(size: FrameSize) -> anyhow::Result<()> {
     let runtime_directory = runtime_directory()?;
     request_show(&runtime_directory)?;
-    if !is_pet_running(&lock_path(&runtime_directory))? {
-        spawn_detached_pet(size, &runtime_directory, None)?;
+    if is_pet_running(&lock_path(&runtime_directory))? {
+        return Ok(());
     }
-    Ok(())
+    match spawn_detached_pet(size, &runtime_directory, None)? {
+        PetStart::Shown => Ok(()),
+        PetStart::WaitingForMonitor => {
+            println!("{MONITOR_WAKE_NOTICE}");
+            Ok(())
+        }
+        PetStart::NoSession(error) => Err(error),
+    }
 }
 
 pub(super) fn request_show(runtime_directory: &Path) -> anyhow::Result<()> {
@@ -125,13 +173,14 @@ pub(super) fn take_show_request(runtime_directory: &Path) -> anyhow::Result<bool
     }
 }
 
-/// Starts a detached pet and waits for its first frame. `environment`, when given, replaces this
-/// process's own, as a restart passes on the stopped pet's.
+/// Starts a detached pet and waits for its first frame, or for its report that it cannot show one
+/// yet. `environment`, when given, replaces this process's own, as a restart passes on the
+/// stopped pet's.
 pub(super) fn spawn_detached_pet(
     size: FrameSize,
     runtime_directory: &Path,
     environment: Option<&[(OsString, OsString)]>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<PetStart> {
     let log_path = runtime_directory.join(LOG_FILE_NAME);
     // The previous pet's log holds why it stopped; this launch's log must start empty for the
     // startup diagnostic.
@@ -165,23 +214,50 @@ pub(super) fn spawn_detached_pet(
         .process_group(0)
         .spawn()
         .context("could not start Clawd")?;
-    let ready = wait_for_startup(&mut child);
-    if let Err(error) = ready {
-        let _ = child.kill();
-        let _ = child.wait();
-        let mut diagnostic = String::new();
-        if let Ok(log) = File::open(&log_path) {
-            let _ = log.take(8192).read_to_string(&mut diagnostic);
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    match wait_for_startup(&mut child, deadline) {
+        Ok(StartupReport::Shown) => Ok(PetStart::Shown),
+        Ok(StartupReport::WaitingForMonitor) => Ok(PetStart::WaitingForMonitor),
+        Ok(StartupReport::NoSession) => {
+            stop_once_exited(&mut child, deadline);
+            Ok(PetStart::NoSession(with_startup_log(
+                anyhow::anyhow!("Clawd found no graphical session to show himself in"),
+                &log_path,
+            )))
         }
-        return Err(error).with_context(|| {
-            format!(
-                "Clawd did not start (log: {}): {}",
-                log_path.display(),
-                diagnostic.trim()
-            )
-        });
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(with_startup_log(error, &log_path))
+        }
     }
-    Ok(())
+}
+
+fn with_startup_log(error: anyhow::Error, log_path: &Path) -> anyhow::Error {
+    let mut diagnostic = String::new();
+    if let Ok(log) = File::open(log_path) {
+        let _ = log
+            .take(STARTUP_LOG_BYTES_MAX)
+            .read_to_string(&mut diagnostic);
+    }
+    error.context(format!(
+        "Clawd did not start (log: {}): {}",
+        log_path.display(),
+        diagnostic.trim()
+    ))
+}
+
+/// Waits until `deadline` for a pet that reported it exits, so its log says why, then kills it
+/// if it still runs.
+fn stop_once_exited(child: &mut Child, deadline: Instant) {
+    while Instant::now() < deadline {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        thread::sleep(EXIT_POLL_INTERVAL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Tells the launching `show` that Clawd started, once his first frame reached the X server. A
@@ -190,25 +266,27 @@ pub(super) fn report_started(desk_window: &DeskWindow, is_hidden: bool) -> anyho
     if !is_hidden {
         desk_window.sync()?;
     }
-    signal_ready();
+    report_startup(StartupReport::Shown);
     Ok(())
 }
 
-/// Tells the launching `show` that Clawd is on screen. A `show` that stopped waiting, as one
+/// Tells the launching `show` how Clawd's startup went. A `show` that stopped waiting, as one
 /// interrupted does, is no reason for Clawd to stop.
-pub(super) fn signal_ready() {
+pub(super) fn report_startup(report: StartupReport) {
     let mut stdout = std::io::stdout().lock();
-    if let Err(error) = stdout.write_all(b"R").and_then(|()| stdout.flush()) {
+    if let Err(error) = stdout
+        .write_all(&[report.byte()])
+        .and_then(|()| stdout.flush())
+    {
         eprintln!("could not report Clawd's startup: {error}");
     }
 }
 
-fn wait_for_startup(child: &mut std::process::Child) -> anyhow::Result<()> {
+fn wait_for_startup(child: &mut Child, deadline: Instant) -> anyhow::Result<StartupReport> {
     let mut stdout = child
         .stdout
         .take()
         .context("Clawd's startup pipe is missing")?;
-    let deadline = Instant::now() + STARTUP_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         anyhow::ensure!(
@@ -219,12 +297,12 @@ fn wait_for_startup(child: &mut std::process::Child) -> anyhow::Result<()> {
         match poll(&mut descriptors, Some(&Timespec::try_from(remaining)?)) {
             Ok(0) => anyhow::bail!("timed out waiting for Clawd's first frame"),
             Ok(_) => {
-                let mut ready = [0];
+                let mut report = [0];
                 stdout
-                    .read_exact(&mut ready)
+                    .read_exact(&mut report)
                     .context("Clawd exited before displaying its first frame")?;
-                anyhow::ensure!(ready == *b"R", "invalid Clawd startup response");
-                return Ok(());
+                return StartupReport::from_byte(report[0])
+                    .context("invalid Clawd startup response");
             }
             Err(Errno::INTR) => {}
             Err(error) => return Err(error).context("could not wait for Clawd startup"),

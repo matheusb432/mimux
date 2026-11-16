@@ -106,23 +106,19 @@ impl ProjectFormValues {
             .chain(letters.filter(is_vowel))
             .take(4)
             .collect();
-        let project_id = ProjectId::try_new(candidate)
-            .map(|id| id.to_string())
-            .unwrap_or_default();
+        let project_id = ProjectId::try_new(candidate).map_or_default(|id| id.to_string());
         Self {
             mux_session_name: project_id.to_ascii_lowercase(),
             project_id,
             display_name: ProjectName::try_new(name.to_owned())
-                .map(|name| name.to_string())
-                .unwrap_or_default(),
+                .map_or_default(|name| name.to_string()),
             directory: directory.to_string(),
         }
     }
 
     fn suggested_from_directory_text(directory: String) -> Self {
         ProjectPath::try_new(directory.into())
-            .map(|path| Self::suggested_from_directory(&path))
-            .unwrap_or_default()
+            .map_or_default(|path| Self::suggested_from_directory(&path))
     }
 
     fn with_directory(&self, directory: String, suggest: bool) -> Self {
@@ -303,10 +299,7 @@ pub(super) fn ProjectForm(
         ProjectPushNotifications::default,
         Project::push_notifications,
     );
-    let initial_terminal_layout = project
-        .as_ref()
-        .map(Project::terminal_layout)
-        .unwrap_or_default();
+    let initial_terminal_layout = project.as_ref().map_or_default(Project::terminal_layout);
     let terminal_layout = RwSignal::new(initial_terminal_layout);
     let push_notifications_enabled = RwSignal::new(initial_push_notifications.is_enabled());
     let push_device_state = LocalResource::new(push_device::current_state);

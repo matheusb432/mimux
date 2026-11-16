@@ -75,7 +75,7 @@ pub(crate) fn TerminalLayoutView() -> impl IntoView {
                     layouts
                         .get()
                         .and_then(Result::ok)
-                        .map(|catalog| {
+                        .map_or_default(|catalog| {
                             catalog
                                 .layouts()
                                 .iter()
@@ -83,7 +83,6 @@ pub(crate) fn TerminalLayoutView() -> impl IntoView {
                                 .cloned()
                                 .collect::<Vec<_>>()
                         })
-                        .unwrap_or_default()
                 }
                 key=TerminalLayout::id
                 let:layout

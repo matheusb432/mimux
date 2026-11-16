@@ -552,8 +552,7 @@ fn inspect_entry<'root>(
 ) {
     let entry_depth = directory.depth.saturating_add(1);
     let path = directory.path.join(&entry.name);
-    let relative_path =
-        host_path::to_text(path.strip_prefix(&directory.root.path).unwrap_or(&path));
+    let relative_path = host_path::to_text(path.trim_prefix(&directory.root.path));
     let kind = FileEntryKind::from_metadata(entry.is_symlink, entry.metadata.as_ref());
     if depth_max != 0 && kind == FileEntryKind::Directory {
         if entry_depth < depth_max {

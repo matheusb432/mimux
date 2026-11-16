@@ -467,12 +467,7 @@ impl FileViewerCard {
     /// Redraws the tree's rows that changed, since rebuilding 2000 rows stalled the window over
     /// a second, keeping the selected entry selected.
     fn show_rows(&self) {
-        let rows = self
-            .state
-            .borrow()
-            .tree()
-            .map(FolderTree::rows)
-            .unwrap_or_default();
+        let rows = self.state.borrow().tree().map_or_default(FolderTree::rows);
         let selected = self
             .tree
             .selected_row()

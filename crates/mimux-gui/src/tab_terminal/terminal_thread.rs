@@ -11,8 +11,8 @@ use mimux_wire::terminal::{TERMINAL_DATA_BYTES_MAX, TerminalData, TerminalDimens
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
-    ClipboardRequest, FrameSlot, ProgramState, TabTerminalEvent, TerminalSettings,
-    replace_if_changed,
+    ClipboardRequest, ControlClickOwner, FrameSlot, ProgramState, TabTerminalEvent,
+    TerminalSettings, replace_if_changed,
     user_input::{InputEffects, SELECTION_AUTOSCROLL_INTERVAL, SurfaceInput, UserInput},
 };
 
@@ -60,6 +60,8 @@ pub(super) struct TerminalThread {
     pub(super) program: watch::Sender<ProgramState>,
     pub(super) frame: FrameSlot,
     pub(super) frame_updates: watch::Sender<()>,
+    /// Who answers a plain Ctrl+click, as the current attachment's multiplexer decides.
+    pub(super) control_click: watch::Receiver<ControlClickOwner>,
 }
 
 impl TerminalThread {
@@ -119,6 +121,7 @@ impl TerminalThread {
                         continue;
                     };
                     let mut effects = InputEffects::default();
+                    surface.set_control_click(*self.control_click.borrow());
                     apply_user_input(engine, &mut surface, input, &mut effects);
                     for _ in 1..USER_INPUT_BATCH_MAX {
                         let Ok(input) = self.user_input.try_recv() else {

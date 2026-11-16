@@ -29,9 +29,7 @@ const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(5);
 /// account. Re-read on refresh so settings changes apply without a new server usage snapshot.
 #[must_use]
 pub fn choices() -> UsageDisplayChoices {
-    PetStateDirectory::from_environment()
-        .map(|state| read_choices(&state))
-        .unwrap_or_default()
+    PetStateDirectory::from_environment().map_or_default(|state| read_choices(&state))
 }
 
 /// The saved choices in `state`, including older files; missing or invalid ones take their
@@ -43,8 +41,7 @@ pub fn read_choices(state: &PetStateDirectory) -> UsageDisplayChoices {
         .and_then(|path| pet_state::read(&path))
         .ok()
         .flatten()
-        .map(|text| decode_pet_usage_display_choices(&text))
-        .unwrap_or_default()
+        .map_or_default(|text| decode_pet_usage_display_choices(&text))
 }
 
 /// The saved account choices in `state`, including older files; missing or invalid ones show

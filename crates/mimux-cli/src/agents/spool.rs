@@ -121,25 +121,27 @@ mod tests {
         },
         terminal_activity::TerminalPaneId,
     };
-    use mimux_wire::agents::report_spool::decode_spooled_reports;
+    use mimux_wire::agents::{
+        report_spool::decode_spooled_reports, session_environment::AgentReportPanes,
+    };
 
     use super::*;
 
     fn request(at: i64) -> AgentReportRequest {
-        AgentReportRequest {
-            tmux_socket_path: "/tmp/tmux-1000/default".to_owned(),
-            report: AgentReport {
-                thread: AgentThreadKey {
-                    harness: AgentHarness::Codex,
-                    conversation: AgentConversationId::try_new("main".to_owned()).unwrap(),
-                },
-                pane: TerminalPaneId::new(3),
-                observed_at: AgentTime::from_unix_micros(at),
-                tasks: AgentTaskIds::default(),
-                claude_home: None,
-                working_directory: None,
-                event: AgentEvent::PromptSubmitted,
+        AgentReport {
+            thread: AgentThreadKey {
+                harness: AgentHarness::Codex,
+                conversation: AgentConversationId::try_new("main".to_owned()).unwrap(),
             },
+            pane: AgentReportPanes::tmux(
+                "/tmp/tmux-1000/default".to_owned(),
+                TerminalPaneId::new(3),
+            ),
+            observed_at: AgentTime::from_unix_micros(at),
+            tasks: AgentTaskIds::default(),
+            claude_home: None,
+            working_directory: None,
+            event: AgentEvent::PromptSubmitted,
         }
     }
 

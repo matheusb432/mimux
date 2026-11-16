@@ -100,8 +100,8 @@ pub(crate) fn path_with_fixtures_first(directories: &[&Path]) -> Result<std::ffi
 pub fn tmux(live: &[&str]) -> Result<MultiplexerFixture> {
     let script = r#"#!/bin/sh
 [ "$1" = "-N" ] && shift
-[ "$1" = "-T" ] && [ "$2" = "sync" ] && shift 2
 [ "$1" = "-u" ] && shift
+[ "$1" = "-T" ] && [ "$2" = "sync" ] && shift 2
 if [ "$1" = "set-option" ]; then
   [ "$2" = "-w" ] && [ "$3" = "-t" ] && [ "$5" = "window-size" ] && [ "$6" = "smallest" ] && [ "$7" = ";" ] || exit 64
   shift 7
@@ -111,8 +111,8 @@ sessions=$root/sessions
 case "$1" in
 -C)
   shift
-  [ "$1" = "attach-session" ] && [ "$2" = "-r" ] && [ "$3" = "-f" ] && [ "$5" = "-t" ] || exit 64
-  target=${6#=}
+  [ "$1" = "attach-session" ] && [ "$2" = "-f" ] && [ "$4" = "-t" ] || exit 64
+  target=${5#=}
   grep -Fqx "$target" "$sessions" || exit 1
   touch "$root/output-$target"
   read -r command

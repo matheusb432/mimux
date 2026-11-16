@@ -29,7 +29,7 @@ enum Command {
     },
     /// Get persisted settings and the active terminal lifecycle as JSON.
     Get,
-    /// Select shell, tmux, or zellij for the next server start.
+    /// Select shell, tmux, or herdr-core for the next server start.
     ShellLifecycle {
         #[arg(value_parser = parse_lifecycle)]
         lifecycle: TerminalShellLifecycle,

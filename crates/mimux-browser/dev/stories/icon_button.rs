@@ -51,14 +51,14 @@ fn states() -> AnyView {
                 <IconButton
                     aria_label="Selected"
                     aria_pressed=Signal::derive(move || selected.get())
-                    on_click=Callback::new(move |()| selected.update(|value| *value = !*value))
+                    on_click=Callback::new(move |()| selected.update(bool::toggle))
                 >
                     <LucideIcon icon=icondata::LuCheck size=22 />
                 </IconButton>
                 <IconButton
                     aria_label="Expanded"
                     aria_expanded=Signal::derive(move || expanded.get())
-                    on_click=Callback::new(move |()| expanded.update(|value| *value = !*value))
+                    on_click=Callback::new(move |()| expanded.update(bool::toggle))
                 >
                     <LucideIcon icon=icondata::LuChevronDown size=22 />
                 </IconButton>

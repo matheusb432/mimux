@@ -67,11 +67,4 @@
     @include ui.type(caption);
     color: var(--dim);
   }
-
-  .app-item-row-since {
-    flex: none;
-    @include ui.type(caption);
-    color: var(--faint);
-    font-variant-numeric: tabular-nums;
-  }
 }

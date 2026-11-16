@@ -135,7 +135,9 @@ async fn attach(
                     TerminalServerFrame::Output(output) => terminal.write(output.as_bytes()).await?,
                     TerminalServerFrame::Ended => return Ok(AttachmentEnd::Ended),
                     TerminalServerFrame::Rejected { error } => return Ok(AttachmentEnd::Rejected(error)),
-                    TerminalServerFrame::RecentFiles(_) | TerminalServerFrame::ResumeProbeAck(_) => {}
+                    TerminalServerFrame::RecentFiles(_)
+                    | TerminalServerFrame::ResumeProbeAck(_)
+                    | TerminalServerFrame::Attached(_) => {}
                     TerminalServerFrame::Hello { .. } => anyhow::bail!("terminal repeated its handshake"),
                 }
                 continue;

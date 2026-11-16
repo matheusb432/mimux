@@ -9,7 +9,9 @@ use super::{
     AgentSubagentIds, AgentSubagentType, AgentTaskIds, AgentText, AgentTime, AgentTurnEnding,
     AgentWorkingDirectory, ClaudeHome,
 };
-use crate::{RemoteHost, RemoteHostError, SessionName, terminal_activity::TerminalPaneId};
+use crate::{
+    MachineName, RemoteHost, RemoteHostError, SessionName, terminal_activity::TerminalPaneId,
+};
 
 /// A conversation's identity on every host: its harness and its conversation ID.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -33,6 +35,12 @@ impl AgentHostName {
 impl From<RemoteHost> for AgentHostName {
     fn from(host: RemoteHost) -> Self {
         Self(host)
+    }
+}
+
+impl From<MachineName> for AgentHostName {
+    fn from(machine: MachineName) -> Self {
+        Self(machine.as_remote_host().clone())
     }
 }
 

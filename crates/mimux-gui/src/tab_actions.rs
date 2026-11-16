@@ -49,9 +49,7 @@ impl TabAction {
 
     /// The name the window registers.
     pub(crate) fn name(self) -> &'static str {
-        self.detailed()
-            .strip_prefix("win.")
-            .unwrap_or(self.detailed())
+        self.detailed().trim_prefix("win.")
     }
 
     pub(crate) fn parameter_type(self) -> Option<&'static glib::VariantTy> {

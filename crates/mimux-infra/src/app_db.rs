@@ -104,6 +104,7 @@ impl AppDb for SqliteAppDb {
     type TerminalTabs = SqliteTerminalTabStore;
     type TerminalLayouts = SqliteTerminalLayoutStore;
     type AgentThreads = SqliteAgentThreadStore;
+    type Workspace = crate::workspace::store::SqliteWorkspaceStore;
 
     async fn begin_write(&self) -> anyhow::Result<Self::Transaction> {
         let writer = tokio::time::timeout(
@@ -140,6 +141,9 @@ impl AppDb for SqliteAppDb {
     }
     fn agent_threads(&self) -> Self::AgentThreads {
         SqliteAgentThreadStore
+    }
+    fn workspace(&self) -> Self::Workspace {
+        crate::workspace::store::SqliteWorkspaceStore
     }
 }
 
@@ -185,6 +189,34 @@ impl AppDbTransaction for SqliteAppDbTransaction {
             .rollback()
             .await
             .context("rolling back database transaction")
+    }
+
+    async fn savepoint(&mut self) -> anyhow::Result<()> {
+        sqlx::query("SAVEPOINT application_step")
+            .execute(&mut *self.transaction)
+            .await
+            .context("marking a savepoint")?;
+        Ok(())
+    }
+
+    async fn release_savepoint(&mut self) -> anyhow::Result<()> {
+        sqlx::query("RELEASE application_step")
+            .execute(&mut *self.transaction)
+            .await
+            .context("releasing a savepoint")?;
+        Ok(())
+    }
+
+    async fn rollback_to_savepoint(&mut self) -> anyhow::Result<()> {
+        sqlx::query("ROLLBACK TO application_step")
+            .execute(&mut *self.transaction)
+            .await
+            .context("returning to a savepoint")?;
+        sqlx::query("RELEASE application_step")
+            .execute(&mut *self.transaction)
+            .await
+            .context("releasing a returned savepoint")?;
+        Ok(())
     }
 }
 

@@ -1,5 +1,5 @@
 //! `mimux-gui dev-tab-drag`: draws the tab row with invented project tabs, without a server, and
-//! drags them with xdotool on its private X display as a person does: one tab within its run, one
+//! drags them with [emulated input](crate::dev_input) as a person does: one tab within its run, one
 //! run past its edge and before another run, and one drag that Esc cancels. Each drop reorders the
 //! row as the window would until its desktop answers. Then it closes a tab that is not shown with
 //! the close button it shows while hovered, moves the pointer off the row, and clicks another tab
@@ -11,12 +11,9 @@
 //! its click selects the tab, when the next tab does not slide into the closed tab's place under
 //! the pointer, when the tabs do not fill the row once the pointer leaves it, or when a click on a
 //! tab that is not shown does not select it.
-//! `just gui tab-drag` runs it on a private display.
-//!
-//! The pointer reaches the display at the window's pixels, which holds while the window is the
-//! display's only one, at its origin, at scale 1, as on `xvfb-run` without a window manager.
+//! `just gui tab-drag` runs it in a private headless GNOME Shell.
 
-use std::{cell::RefCell, ffi::OsString, path::Path, process::ExitCode, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::Path, process::ExitCode, rc::Rc, time::Duration};
 
 use anyhow::Context as _;
 use gtk4::{gdk, gio, glib, graphene, prelude::*};
@@ -33,6 +30,7 @@ use mimux_models::{
 };
 
 use crate::{
+    dev_input::{EmulatedInput, EmulatedKey, InputStep},
     dev_scene,
     invocation::DevTabDragArguments,
     overlay_layer::{OverlayLayer, PanelSide},
@@ -51,7 +49,9 @@ const SLIDE_SETTLE: Duration = Duration::from_millis(400);
 /// How far the pointer moves between two of its events.
 const STEP_PX: f64 = 6.0;
 /// The time between two pointer events, about a 125 Hz mouse's.
-const STEP_INTERVAL_S: f64 = 0.008;
+const STEP_INTERVAL: Duration = Duration::from_millis(8);
+/// How long the pointer rests before its button goes down or up.
+const BUTTON_REST: Duration = Duration::from_millis(100);
 const TAB_CLASS: &str = "tab";
 const TAB_CLOSE_CLASS: &str = "tab-close";
 /// The tabs the row starts with.
@@ -187,16 +187,19 @@ async fn drag_tabs(
     output: &Path,
 ) -> anyhow::Result<()> {
     glib::timeout_future(SETTLE).await;
+    let input = EmulatedInput::connect(window).await?;
     let tabs = tab_middles(window, TAB_COUNT)?;
     let width_px = tabs[1].0 - tabs[0].0;
     let y = tabs[0].1;
 
     // Tab mode: atlas moves past atlas-1, within Atlas's run.
     let from = tabs[0].0;
-    xdotool(press_and_move(from, from + width_px * 1.2, y)).await?;
+    input
+        .play(press_and_move(from, from + width_px * 1.2, y))
+        .await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     write_and_print_picture(window, output, "tab-mode.png").await?;
-    xdotool(release()).await?;
+    input.play(release()).await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     write_and_print_picture(window, output, "tab-drop.png").await?;
     expect_order(
@@ -206,15 +209,18 @@ async fn drag_tabs(
 
     // Rail mode: orbit leaves Orbit's run, which moves before Atlas's.
     let from = tabs[3].0;
-    xdotool(press_and_move(from, from - width_px * 2.8, y)).await?;
+    input
+        .play(press_and_move(from, from - width_px * 2.8, y))
+        .await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     write_and_print_picture(window, output, "rail-mode.png").await?;
-    xdotool(move_and_release(
-        from - width_px * 2.8,
-        from - width_px * 3.3,
-        y,
-    ))
-    .await?;
+    input
+        .play(move_and_release(
+            from - width_px * 2.8,
+            from - width_px * 3.3,
+            y,
+        ))
+        .await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     write_and_print_picture(window, output, "rail-drop.png").await?;
     expect_order(
@@ -224,10 +230,12 @@ async fn drag_tabs(
 
     // Esc: Harbor's lone tab starts in rail mode, then everything goes back.
     let from = tabs[5].0;
-    xdotool(press_and_move(from, from - width_px * 2.5, y)).await?;
+    input
+        .play(press_and_move(from, from - width_px * 2.5, y))
+        .await?;
     glib::timeout_future(SLIDE_SETTLE).await;
-    xdotool(vec!["key".to_owned(), "Escape".to_owned()]).await?;
-    xdotool(release()).await?;
+    input.play([InputStep::Tap(EmulatedKey::Escape)]).await?;
+    input.play(release()).await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     write_and_print_picture(window, output, "cancelled.png").await?;
     expect_order(
@@ -239,12 +247,13 @@ async fn drag_tabs(
         "dragging tabs selected {:?}",
         selections.borrow()
     );
-    close_under_pointer(window, entries, selections, output).await?;
-    click_selects(window, entries, selections).await
+    close_under_pointer(&input, window, entries, selections, output).await?;
+    click_selects(&input, window, entries, selections).await
 }
 
 /// Clicks orbit-1, which is not shown, checking that the click selects it.
 async fn click_selects(
+    input: &EmulatedInput,
     window: &gtk4::ApplicationWindow,
     entries: &Rc<RefCell<Vec<TabRowEntry>>>,
     selections: &Selections,
@@ -258,20 +267,7 @@ async fn click_selects(
         .context("found no orbit-1 tab")?;
     let (x, y) = tab_middles(window, TAB_COUNT - 1)?[index];
     selections.borrow_mut().clear();
-    xdotool(
-        [
-            "mousemove",
-            &pixel(x),
-            &pixel(y),
-            "sleep",
-            "0.1",
-            "click",
-            "1",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    )
-    .await?;
+    input.play(InputStep::click_at(x, y)).await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     anyhow::ensure!(
         *selections.borrow() == [id],
@@ -286,6 +282,7 @@ async fn click_selects(
 /// others keep their widths, then moves the pointer onto the terminal, checking that the tabs
 /// widen to fill the row.
 async fn close_under_pointer(
+    input: &EmulatedInput,
     window: &gtk4::ApplicationWindow,
     entries: &Rc<RefCell<Vec<TabRowEntry>>>,
     selections: &Selections,
@@ -300,12 +297,7 @@ async fn close_under_pointer(
         .map(|entry| entry.id.get())
         .context("found no atlas-1 tab")?;
     let (hover_x, hover_y) = middle(&closed);
-    xdotool(
-        ["mousemove", &pixel(hover_x), &pixel(hover_y)]
-            .map(str::to_owned)
-            .to_vec(),
-    )
-    .await?;
+    input.play([InputStep::move_to(hover_x, hover_y)]).await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     let mut close_buttons = Vec::new();
     collect_bounds(
@@ -321,20 +313,7 @@ async fn close_under_pointer(
     write_and_print_picture(window, output, "close-hover.png").await?;
     selections.borrow_mut().clear();
     let (x, y) = middle(&hovered_close);
-    xdotool(
-        [
-            "mousemove",
-            &pixel(x),
-            &pixel(y),
-            "sleep",
-            "0.1",
-            "click",
-            "1",
-        ]
-        .map(str::to_owned)
-        .to_vec(),
-    )
-    .await?;
+    input.play(InputStep::click_at(x, y)).await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     write_and_print_picture(window, output, "close-held.png").await?;
     anyhow::ensure!(
@@ -356,12 +335,7 @@ async fn close_under_pointer(
         "held tabs leave {empty_px} px before the strip's end, not a tab's width"
     );
 
-    xdotool(
-        ["mousemove", &pixel(x), &pixel(y + 120.0)]
-            .map(str::to_owned)
-            .to_vec(),
-    )
-    .await?;
+    input.play([InputStep::move_to(x, y + 120.0)]).await?;
     glib::timeout_future(SLIDE_SETTLE).await;
     write_and_print_picture(window, output, "close-widened.png").await?;
     let widened = tab_bounds(window, TAB_COUNT - 1)?;
@@ -439,32 +413,28 @@ fn right(bounds: &graphene::Rect) -> f32 {
 }
 
 /// Presses at `from_px` and moves to `to_px` in even steps, holding the button.
-fn press_and_move(from_px: f64, to_px: f64, y_px: f64) -> Vec<String> {
-    let mut arguments = vec![
-        "mousemove".to_owned(),
-        pixel(from_px),
-        pixel(y_px),
-        "sleep".to_owned(),
-        "0.1".to_owned(),
-        "mousedown".to_owned(),
-        "1".to_owned(),
+fn press_and_move(from_px: f64, to_px: f64, y_px: f64) -> Vec<InputStep> {
+    let mut steps = vec![
+        InputStep::move_to(from_px, y_px),
+        InputStep::Wait(BUTTON_REST),
+        InputStep::Press,
     ];
-    arguments.extend(steps(from_px, to_px, y_px));
-    arguments
+    steps.extend(moves(from_px, to_px, y_px));
+    steps
 }
 
 /// Moves on from `from_px` to `to_px` in even steps and lets go there.
-fn move_and_release(from_px: f64, to_px: f64, y_px: f64) -> Vec<String> {
-    let mut arguments = steps(from_px, to_px, y_px);
-    arguments.extend(release());
-    arguments
+fn move_and_release(from_px: f64, to_px: f64, y_px: f64) -> Vec<InputStep> {
+    let mut steps = moves(from_px, to_px, y_px);
+    steps.extend(release());
+    steps
 }
 
-fn release() -> Vec<String> {
-    ["sleep", "0.1", "mouseup", "1"].map(str::to_owned).to_vec()
+fn release() -> [InputStep; 2] {
+    [InputStep::Wait(BUTTON_REST), InputStep::Release]
 }
 
-fn steps(from_px: f64, to_px: f64, y_px: f64) -> Vec<String> {
+fn moves(from_px: f64, to_px: f64, y_px: f64) -> Vec<InputStep> {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -474,36 +444,9 @@ fn steps(from_px: f64, to_px: f64, y_px: f64) -> Vec<String> {
     (1..=count)
         .flat_map(|step| {
             let x = from_px + (to_px - from_px) * f64::from(step) / f64::from(count);
-            [
-                "sleep".to_owned(),
-                format!("{STEP_INTERVAL_S:.3}"),
-                "mousemove".to_owned(),
-                pixel(x),
-                pixel(y_px),
-            ]
+            [InputStep::Wait(STEP_INTERVAL), InputStep::move_to(x, y_px)]
         })
         .collect()
-}
-
-fn pixel(position: f64) -> String {
-    format!("{:.0}", position.round())
-}
-
-async fn xdotool(arguments: Vec<String>) -> anyhow::Result<()> {
-    let arguments: Vec<OsString> = std::iter::once("xdotool".to_owned())
-        .chain(arguments)
-        .map(OsString::from)
-        .collect();
-    gio::Subprocess::newv(
-        &arguments
-            .iter()
-            .map(OsString::as_os_str)
-            .collect::<Vec<_>>(),
-        gio::SubprocessFlags::NONE,
-    )?
-    .wait_check_future()
-    .await
-    .context("dragging with xdotool")
 }
 
 fn expect_order(entries: &RefCell<Vec<TabRowEntry>>, expected: &str) -> anyhow::Result<()> {
@@ -584,6 +527,7 @@ fn entries() -> anyhow::Result<Vec<TabRowEntry>> {
             mark: None,
             selected: index == 0,
             stopped: false,
+            scratch: false,
         });
     }
     entries.push(TabRowEntry {
@@ -598,6 +542,7 @@ fn entries() -> anyhow::Result<Vec<TabRowEntry>> {
         mark: None,
         selected: false,
         stopped: false,
+        scratch: false,
     });
     Ok(entries)
 }

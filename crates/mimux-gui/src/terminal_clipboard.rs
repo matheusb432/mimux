@@ -1,14 +1,18 @@
-//! A tab terminal's clipboard requests, answered with the GTK clipboards of a widget's display:
-//! the standard clipboard, and the primary selection that finished selections and middle clicks
-//! use. Pastes that could run commands wait for the user's confirmation in a dialog, as
-//! Ghostty's `clipboard-paste-protection` asks.
+//! A tab terminal's clipboard requests, answered on a widget's display: the standard clipboard,
+//! and the primary selection that finished selections and middle clicks use. Copies go through
+//! [the desktop's clipboard](crate::desktop_clipboard) and pastes read GTK's. Pastes that could
+//! run commands wait for the user's confirmation in a dialog, as Ghostty's
+//! `clipboard-paste-protection` asks.
 
-use gtk4::{gdk, glib, prelude::*};
+use gtk4::{glib, prelude::*};
 use libadwaita::prelude::*;
 use mimux_gui::tab_terminal::{ClipboardRequest, PasteRisk, UserInput, UserInputSender};
 use mimux_terminal_engine::ClipboardDestination;
 
-use crate::overlay_layer;
+use crate::{
+    desktop_clipboard::{self, DesktopSelection},
+    overlay_layer,
+};
 
 const PASTE_RESPONSE: &str = "paste";
 const CANCEL_RESPONSE: &str = "cancel";
@@ -23,15 +27,12 @@ pub(crate) fn handle(
 ) {
     match request {
         ClipboardRequest::Write(write) => {
-            let clipboard = clipboard(widget, write.destination);
-            match write.text {
-                Some(text) => clipboard.set_text(&text),
-                None => {
-                    if let Err(error) = clipboard.set_content(None::<&gdk::ContentProvider>) {
-                        eprintln!("clearing the clipboard failed: {error}");
-                    }
-                }
-            }
+            // A clear leaves empty text, so it keeps its place among the copies around it.
+            desktop_clipboard::write_text(
+                widget,
+                DesktopSelection::from_destination(write.destination),
+                write.text.unwrap_or_default(),
+            );
         }
         ClipboardRequest::Paste(source) => {
             paste(widget, source, input);
@@ -48,7 +49,7 @@ pub(crate) fn paste(
     source: ClipboardDestination,
     input: UserInputSender,
 ) -> bool {
-    let clipboard = clipboard(widget, source);
+    let clipboard = DesktopSelection::from_destination(source).gtk_clipboard(widget);
     if !clipboard.formats().contains_type(glib::Type::STRING) {
         return false;
     }
@@ -70,15 +71,6 @@ pub(crate) fn paste(
         );
     });
     true
-}
-
-fn clipboard(widget: &impl IsA<gtk4::Widget>, destination: ClipboardDestination) -> gdk::Clipboard {
-    match destination {
-        ClipboardDestination::Standard => widget.clipboard(),
-        ClipboardDestination::Primary | ClipboardDestination::Selection => {
-            widget.primary_clipboard()
-        }
-    }
 }
 
 /// Shows `text` with the risk it holds and pastes it confirmed once the user chooses Paste.

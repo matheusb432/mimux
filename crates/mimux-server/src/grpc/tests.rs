@@ -74,12 +74,14 @@ impl TestServer {
         mimux_infra::db::check_database_ready(&pool).await?;
         let state = AppState::new(
             pool,
+            mimux_models::MachineName::try_new("tower".to_owned())?,
             ConfiguredAutostartManager::None(mimux_infra::hermetic::NullAutostartManager),
             mimux_infra::web_push::WebPushGateway::new()?,
             StreamState::new(
                 crate::build_picker_child("mimux-server", None),
                 PathBuf::from("/"),
             ),
+            None,
             None,
             Arc::new(mimux_infra::hermetic::NullTerminalClient),
             mimux_models::TerminalShellLifecycle::Multiplexer(
@@ -114,7 +116,7 @@ impl TestServer {
         let db = state.db.clone();
         let grpc_api = GrpcApi::build(state.clone())
             .await?
-            .with_connections(security, lan, transport)
+            .with_connections(security, lan, transport, state.local_machine.clone())
             .await;
         let (router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();

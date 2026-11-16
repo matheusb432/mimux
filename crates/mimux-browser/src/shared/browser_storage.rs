@@ -1,4 +1,4 @@
-use std::{convert::Infallible, fmt, marker::PhantomData, str::FromStr};
+use std::{fmt, marker::PhantomData, str::FromStr};
 
 use codee::string::FromToStringCodec;
 use leptos::prelude::*;
@@ -59,7 +59,7 @@ impl<T> fmt::Display for RawStorageValue<T> {
 }
 
 impl<T> FromStr for RawStorageValue<T> {
-    type Err = Infallible;
+    type Err = !;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         Ok(Self::new(raw.to_owned()))

@@ -1,4 +1,4 @@
-use std::{convert::Infallible, fmt, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use leptos::prelude::*;
 use mimux_models::{FileSearchQuery, Profile, ProfileFileFilter, ProfileId, ProfileName};
@@ -80,7 +80,7 @@ impl fmt::Display for FileSearchMode {
 }
 
 impl FromStr for FileSearchMode {
-    type Err = Infallible;
+    type Err = !;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self::from_storage(value))

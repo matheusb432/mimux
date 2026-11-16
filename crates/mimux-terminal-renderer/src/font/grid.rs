@@ -1,6 +1,6 @@
 //! The font grid: face selection per codepoint, cell metrics, and glyph atlases.
 //!
-//! Combines Ghostty 1.3.1's `SharedGridSet` collection setup, `CodepointResolver`,
+//! Combines Ghostty 1.4.0's `SharedGridSet` collection setup, `CodepointResolver`,
 //! and `SharedGrid` caches (see `LICENSE-GHOSTTY`). Ghostty embeds `JetBrains Mono`,
 //! Symbols Nerd Font, and the Noto emoji fonts as fallbacks; the grid embeds the symbol and
 //! emoji fonts the same way and discovers `JetBrains Mono` through fontconfig.
@@ -234,7 +234,7 @@ impl FontGridConfig {
     }
 }
 
-/// The fonts Ghostty 1.3.1 embeds after the configured families that the grid discovers through
+/// The fonts Ghostty 1.4.0 embeds after the configured families that the grid discovers through
 /// fontconfig rather than embedding: the `JetBrains Mono` styles. [`EmbeddedFont::GHOSTTY`]
 /// follows them.
 #[must_use]

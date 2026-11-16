@@ -1,4 +1,4 @@
-// Copied from Ghostty 1.3.1's src/renderer/shaders/glsl/bg_color.f.glsl.
+// Copied from Ghostty 1.4.0's src/renderer/shaders/glsl/bg_color.f.glsl.
 // Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors. MIT License; see
 // LICENSE-GHOSTTY in the mimux-terminal-renderer crate.
 // Mimux prepends common.glsl in place of Ghostty's `#include "common.glsl"`.

@@ -1,0 +1,66 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .connection-status-details {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(4);
+    border-left: 3px solid var(--line);
+    padding-left: ui.space(3);
+
+    &[data-tone="warning"] {
+      border-left-color: var(--warning);
+    }
+
+    &[data-tone="danger"] {
+      border-left-color: var(--danger);
+    }
+
+    &[data-tone="accent"],
+    &[data-tone="progress"] {
+      border-left-color: var(--accent);
+    }
+  }
+
+  .connection-status-saved {
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+
+  .connection-status-outcome {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1);
+    border-radius: var(--radius-lg);
+    padding: ui.space(2) ui.space(3);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+
+    &[data-outcome="pending"] {
+      @include ui.alpha(background-color, var(--accent), 12%);
+      color: var(--accent);
+    }
+
+    &[data-outcome="failed"] {
+      @include ui.alpha(background-color, var(--danger), 14%);
+      color: var(--danger);
+
+      & > span {
+        font-weight: var(--font-weight-normal);
+        color: var(--dim);
+      }
+    }
+
+    &[data-outcome="connected"] {
+      @include ui.alpha(background-color, var(--success), 14%);
+      color: var(--success);
+    }
+  }
+
+  .connection-status-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: ui.space(2);
+  }
+}

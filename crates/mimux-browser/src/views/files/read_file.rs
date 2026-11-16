@@ -280,9 +280,8 @@ pub(crate) fn use_file_fetching(
     })
 }
 
-pub(crate) fn invalidate_file(query_client: QueryClient, path: &str) {
-    let location = FileLocation::local(path.to_owned());
-    RECENT_READS.with_borrow_mut(|reads| reads.forget(&location));
+pub(crate) fn invalidate_file(query_client: QueryClient, location: &FileLocation) {
+    RECENT_READS.with_borrow_mut(|reads| reads.forget(location));
     for extent in [FileReadExtent::Preview, FileReadExtent::Whole] {
         query_client.invalidate_query(
             read_file_query(),
@@ -316,7 +315,10 @@ async fn read_file(key: FileReadKey) -> Result<Rc<FileContent>, RequestError> {
         .read_file(read_file_request(
             ReadFileRequest {
                 path,
-                host: host.map(|host| host.to_string()),
+                host: grpc_client
+                    .gateway_machine()
+                    .relative_host(host.as_ref())
+                    .map(|host| host.to_string()),
                 preview: key.extent.bounds(),
                 version_known: previous
                     .as_ref()

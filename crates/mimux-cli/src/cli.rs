@@ -66,6 +66,8 @@ pub enum Command {
     Autostart(AutostartArgs),
     /// Manage the node-local Tailscale Serve mapping.
     Tailscale(TailscaleArgs),
+    /// Replicate the workspace with the other boxes.
+    Workspace(crate::workspace::Arguments),
 }
 
 #[derive(Debug, Args)]
@@ -268,6 +270,12 @@ pub enum DataCommand {
             help = "Snapshot directory written by `mimux data export`."
         )]
         from: PathBuf,
+        #[arg(
+            long,
+            help = "Import while this machine shares its workspace with another, replacing the \
+                    workspace there too."
+        )]
+        force: bool,
     },
 }
 

@@ -34,22 +34,19 @@ pub(crate) fn error(status: &tonic::Status) -> Error {
 fn project_update_warnings(error: &mimux_client::RpcError) -> String {
     use mimux_wire::pb::ProjectUpdateWarning;
 
-    error
-        .detail()
-        .map(|detail| {
-            detail
-                .project_update_warnings
-                .iter()
-                .filter_map(|warning| ProjectUpdateWarning::try_from(*warning).ok())
-                .map(|warning| match warning {
-                    ProjectUpdateWarning::MuxSessionRenamed => "mux_session_renamed",
-                    ProjectUpdateWarning::DirectoryRenamed => "directory_renamed",
-                    ProjectUpdateWarning::Unspecified => "unspecified",
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
-        .unwrap_or_default()
+    error.detail().map_or_default(|detail| {
+        detail
+            .project_update_warnings
+            .iter()
+            .filter_map(|warning| ProjectUpdateWarning::try_from(*warning).ok())
+            .map(|warning| match warning {
+                ProjectUpdateWarning::MuxSessionRenamed => "mux_session_renamed",
+                ProjectUpdateWarning::DirectoryRenamed => "directory_renamed",
+                ProjectUpdateWarning::Unspecified => "unspecified",
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
 }
 
 pub(crate) async fn connect(port: ConfiguredServerPort) -> Result<MimuxClient, Error> {
@@ -66,15 +63,13 @@ mod tests {
     use crate::output::ExitCode;
 
     fn failed(code: Code, reason: Option<ErrorReason>) -> Status {
-        let details = reason
-            .map(|reason| {
-                ErrorDetail {
-                    reason: reason.into(),
-                    ..ErrorDetail::default()
-                }
-                .encode_to_vec()
-            })
-            .unwrap_or_default();
+        let details = reason.map_or_default(|reason| {
+            ErrorDetail {
+                reason: reason.into(),
+                ..ErrorDetail::default()
+            }
+            .encode_to_vec()
+        });
         Status::with_details(code, "diagnostic text", details.into())
     }
 

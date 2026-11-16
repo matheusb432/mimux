@@ -65,6 +65,7 @@ impl SessionWindow {
             WindowAction::NextTab => self.change_tabs(|shell| shell.step_tab(TabStep::Next)),
             WindowAction::LastTab => self.change_tabs(|shell| shell.goto_tab(usize::MAX)),
             WindowAction::GotoTab(position) => self.change_tabs(|shell| shell.goto_tab(position)),
+            WindowAction::MoveTab(offset) => self.change_tabs(|shell| shell.move_shown_tab(offset)),
             WindowAction::ReloadConfig => {
                 self.config_reload.reload();
                 true

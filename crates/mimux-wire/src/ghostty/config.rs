@@ -1,6 +1,6 @@
 //! Decodes the Ghostty configuration subset Mimux's native terminal applies.
 //!
-//! [`load`] follows Ghostty 1.3.1: default files load in order, `config-file` includes load
+//! [`load`] follows Ghostty 1.4.0: default files load in order, `config-file` includes load
 //! after every file already queued, the selected theme applies beneath all user settings,
 //! and later entries override earlier ones. Keys Mimux does not apply, unknown keys, and invalid
 //! values become diagnostics while loading continues. The caller supplies file reads, so loading
@@ -52,7 +52,7 @@ pub struct GhosttyConfigSources {
     pub config_files: Vec<PathBuf>,
     /// Directories searched in order for theme names.
     pub theme_directories: Vec<PathBuf>,
-    /// The directory `~/` paths expand to; `None` reports them as invalid.
+    /// The directory `~/` paths and themes expand to; `None` reports them as invalid.
     pub home_directory: Option<PathBuf>,
     /// Selects between the halves of a `light:…,dark:…` theme.
     pub color_scheme: ColorScheme,
@@ -120,11 +120,11 @@ pub enum GhosttyConfigSeverity {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GhosttyConfigProblem {
-    /// A Ghostty 1.3.1 setting Mimux does not apply.
+    /// A Ghostty 1.4.0 setting Mimux does not apply.
     IgnoredKey {
         key: String,
     },
-    /// A key Ghostty 1.3.1 does not accept either, such as a misspelling.
+    /// A key Ghostty 1.4.0 does not accept either, such as a misspelling.
     UnknownKey {
         key: String,
     },
@@ -208,7 +208,7 @@ impl Display for GhosttyConfigProblem {
                 )
             }
             Self::UnknownKey { key } => {
-                write!(formatter, "`{key}` is not a Ghostty 1.3.1 setting")
+                write!(formatter, "`{key}` is not a Ghostty 1.4.0 setting")
             }
             Self::MissingValue { key } => write!(formatter, "`{key}` needs a value"),
             Self::InvalidValue { key, value, reason } => {
@@ -236,7 +236,7 @@ impl Display for GhosttyConfigProblem {
             ),
             Self::ThemeNameInvalid { name } => write!(
                 formatter,
-                "theme `{name}` must be a file name or an absolute path"
+                "theme `{name}` must be a file name, an absolute path, or a path under `~/`"
             ),
             Self::ThemeNotFound { name, searched } if searched.is_empty() => {
                 write!(formatter, "theme `{name}` has no theme directory to search")
@@ -479,9 +479,15 @@ where
         }
     }
 
+    /// Reads the theme `name`: an absolute path, a `~/` path in the home directory, or a file
+    /// name in the theme directories.
     fn read_theme(&mut self, name: &Theme) -> Option<Layer> {
         let name = name.as_ref();
-        let path = Path::new(name);
+        let in_home = name.strip_prefix("~/").and_then(|rest| {
+            let home = self.sources.home_directory.as_deref()?;
+            Some(home.join(rest))
+        });
+        let path = in_home.as_deref().unwrap_or_else(|| Path::new(name));
         if path.is_absolute() {
             return match self.read(path) {
                 Ok(text) => Some(self.decode_layer(path.to_owned(), &text)),

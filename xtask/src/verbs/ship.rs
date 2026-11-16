@@ -194,6 +194,11 @@ pub fn exec(root: &Path, args: &crate::cli::ShipArgs) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Names copies of `sleep` after it, since a multi-call coreutils, such as the uutils one
+    /// Ubuntu ships, picks its program by its executable's name.
+    #[cfg(target_os = "linux")]
+    const SLEEP_COPY_NAME: &str = "sleep";
+
     #[test]
     fn deployment_stops_with_the_build_then_sets_up_and_starts_the_deployed_copy() {
         let root = Path::new("/workspace/mimux");
@@ -278,14 +283,16 @@ mod tests {
     #[test]
     fn deployment_rejects_a_running_old_executable_after_its_path_is_replaced() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("mimux-server");
+        let path = directory.path().join(SLEEP_COPY_NAME);
         std::fs::copy("/bin/sleep", &path)?;
         let process = ServerProcess(std::process::Command::new(&path).arg("30").spawn()?);
         let pid = NonZeroU32::new(process.0.id()).context("fixture process has no PID")?;
         let original = ReleaseExecutable::open(&path)?;
         original.verify_process(pid)?;
 
-        let replacement = directory.path().join("mimux-server-new");
+        let replacement = directory.path().join("replacement");
+        std::fs::create_dir(&replacement)?;
+        let replacement = replacement.join(SLEEP_COPY_NAME);
         std::fs::copy("/bin/sleep", &replacement)?;
         std::fs::rename(replacement, &path)?;
         let release = ReleaseExecutable::open(&path)?;
@@ -304,7 +311,7 @@ mod tests {
     #[test]
     fn deployment_accepts_the_process_started_from_the_built_executable() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("mimux-server");
+        let path = directory.path().join(SLEEP_COPY_NAME);
         std::fs::copy("/bin/sleep", &path)?;
         let release = ReleaseExecutable::open(&path)?;
         let process = ServerProcess(std::process::Command::new(&path).arg("30").spawn()?);

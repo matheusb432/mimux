@@ -16,7 +16,7 @@ use std::{
 use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
-use mimux_application::ghostty::{DesktopEvent, DesktopSubscription, require_tmux};
+use mimux_application::ghostty::{DesktopEvent, DesktopSubscription, require_persistent_sessions};
 use mimux_client::{
     MimuxClient, request,
     streaming::{ClientStream, StreamConnection},
@@ -179,7 +179,11 @@ impl ReconnectBackoff {
 
 async fn connect(access: &ServerAccess) -> anyhow::Result<(MimuxClient, StreamConnection)> {
     let client = access.connect().await?;
-    require_tmux::execute((), &RpcDesktopClient::new(access.clone(), client.clone())).await?;
+    require_persistent_sessions::execute(
+        (),
+        &RpcDesktopClient::new(access.clone(), client.clone()),
+    )
+    .await?;
     let connection = access.open_stream_connection(&client).await?;
     Ok((client, connection))
 }

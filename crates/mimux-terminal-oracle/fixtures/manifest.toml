@@ -1,4 +1,4 @@
-# Ghostty 1.3.1 oracle fixtures: invented VT streams that Ghostty and Mimux render
+# Ghostty 1.4.0 oracle fixtures: invented VT streams that Ghostty and Mimux render
 # with the same configuration. Each fixture's stream is `<name>.vt` beside this file;
 # the crate documentation describes its escape notation.
 
@@ -80,7 +80,7 @@ expect = "Wide CJK and fullwidth characters through font fallback, a wide charac
 [[fixtures]]
 name = "emoji"
 grid = "40x7"
-expect = "Color emoji, emoji and text presentation selectors, ZWJ sequences, skin tones, flags, a keycap, and emoji between narrow text."
+expect = "Color emoji, emoji and text presentation selectors, a text-presentation emoji only the monochrome emoji font draws, ZWJ sequences, skin tones, flags, a keycap, and emoji between narrow text."
 
 [[fixtures]]
 name = "combining-marks"
@@ -182,7 +182,7 @@ shaders = ["shader-cursor.glsl"]
 [[fixtures]]
 name = "shader-colors"
 grid = "40x9"
-expect = "The 256 palette uniforms with entries 1 and 200 changed by OSC 4, and stripes of the OSC 11 background, OSC 10 foreground, OSC 12 cursor color, cursor text, and the selection uniforms, which Ghostty 1.3.1 swaps."
+expect = "The 256 palette uniforms with entries 1 and 200 changed by OSC 4, and stripes of the OSC 11 background, OSC 10 foreground, OSC 12 cursor color, cursor text, selection foreground, and selection background."
 appearance = ["custom-shader-animation = false"]
 shaders = ["shader-colors.glsl"]
 
@@ -222,15 +222,10 @@ name = "kitty-scale-crop"
 grid = "40x7"
 expect = "Placements of one image: a cropped source rectangle, an enlarged one, one at its own pixel size, and one cut off by the right edge."
 
-# The pinned libghostty-vt is Ghostty 1.4.0's, which fits an offset placement
-# that names its cells inside them, 27 by 33 pixels here, where Ghostty 1.3.1
-# draws it at the cells' full 30 by 38 pixels from the offset. Mimux keeps
-# 1.4.0's placement, so the tolerance admits that one difference.
 [[fixtures]]
 name = "kitty-cell-offset"
 grid = "40x7"
 expect = "One placement offset within its first cell and fitted to three cells and two rows, and one offset at its own pixel size."
-tolerance = { pixel_channel_delta_max = 8, differing_pixel_fraction_max = 0.019 }
 
 [[fixtures]]
 name = "kitty-placeholder"

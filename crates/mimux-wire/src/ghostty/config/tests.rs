@@ -4,7 +4,7 @@ use mimux_models::{
     ghostty::{
         FontFamily,
         config::{
-            TerminalColor, ThemeSelection,
+            TerminalColor, ThemeSelection, WindowPaddingBalance,
             keybind::{KeybindAction, KeybindDirective},
         },
     },
@@ -357,7 +357,8 @@ fn diagnostics_name_file_and_line_while_parsing_continues() {
                 GhosttyConfigProblem::InvalidValue {
                     key: "background".to_owned(),
                     value: "#zzzzzz".to_owned(),
-                    reason: "expected `#rrggbb`, `#rgb`, or an X11 color name".to_owned(),
+                    reason: "expected `#rrggbb`, `#rgb`, `rgb:r/g/b`, or an X11 color name"
+                        .to_owned(),
                 }
             ),
             diagnostic(
@@ -374,7 +375,7 @@ fn diagnostics_name_file_and_line_while_parsing_continues() {
     );
     assert_eq!(
         loaded.diagnostics[5].to_string(),
-        "/config/ghostty/config:7: `window-decoraton` is not a Ghostty 1.3.1 setting"
+        "/config/ghostty/config:7: `window-decoraton` is not a Ghostty 1.4.0 setting"
     );
     let severities: Vec<_> = loaded
         .diagnostics
@@ -532,6 +533,66 @@ fn theme_lookup_reports_missing_invalid_and_unreadable_themes() {
 }
 
 #[test]
+fn themes_under_the_home_directory_expand_to_it() {
+    let files = Files::default()
+        .with(ROOT, "theme = light:~/themes/day, dark:\"~/themes/night\"")
+        .with("/home/user/themes/day", "foreground = #111111")
+        .with("/home/user/themes/night", "foreground = #222222");
+    let light = files.load();
+    assert_eq!(light.diagnostics, []);
+    assert_eq!(
+        light.config.foreground,
+        RgbColor::from_rgb(0x11, 0x11, 0x11)
+    );
+    assert!(
+        light
+            .files
+            .contains(&PathBuf::from("/home/user/themes/day"))
+    );
+    let dark = files.load_with(&sources(ColorScheme::Dark));
+    assert_eq!(dark.config.foreground, RgbColor::from_rgb(0x22, 0x22, 0x22));
+
+    let missing = Files::default().with(ROOT, "theme = ~/themes/gone").load();
+    assert!(matches!(
+        missing.diagnostics.as_slice(),
+        [GhosttyConfigDiagnostic {
+            problem: GhosttyConfigProblem::ThemeUnreadable { file, .. },
+            ..
+        }] if file == Path::new("/home/user/themes/gone")
+    ));
+
+    let homeless = Files::default()
+        .with(ROOT, "theme = ~/themes/day")
+        .with("/home/user/themes/day", "foreground = #111111")
+        .load_with(&GhosttyConfigSources {
+            home_directory: None,
+            ..sources(ColorScheme::Light)
+        });
+    assert_eq!(
+        homeless.diagnostics,
+        [diagnostic(
+            None,
+            GhosttyConfigProblem::ThemeNameInvalid {
+                name: "~/themes/day".to_owned(),
+            }
+        )]
+    );
+    for name in ["~user/day", "~"] {
+        let unexpanded = Files::default()
+            .with(ROOT, &format!("theme = {name}"))
+            .load();
+        assert!(
+            !unexpanded
+                .files
+                .iter()
+                .chain(&unexpanded.absent_files)
+                .any(|file| file.starts_with("/home/user")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn styled_font_families_inherit_the_regular_families() {
     let loaded = Files::default()
         .with(
@@ -562,9 +623,12 @@ fn a_representative_configuration_decodes_every_supported_key() -> Result<(), St
         return Err(format!("expected a binding, not {:?}", config.keybinds[1]));
     };
     assert_eq!(prefix.sequence().len(), 2);
-    assert_eq!(prefix.action(), &KeybindAction::Text("\u{1}c".to_owned()));
+    assert_eq!(prefix.action(), &KeybindAction::Text(b"\x01c".to_vec()));
     assert_eq!(shader_paths(&config), [Path::new("/shaders/glow.glsl")]);
-    assert!(config.window_padding_balance);
+    assert_eq!(
+        config.window_padding_balance,
+        WindowPaddingBalance::TopLimited
+    );
     Ok(())
 }
 

@@ -1,6 +1,5 @@
 use std::{
     cmp::{Ordering, Reverse},
-    convert::Infallible,
     fmt,
     str::FromStr,
 };
@@ -124,7 +123,7 @@ impl fmt::Display for FileSortOrder {
 }
 
 impl FromStr for FileSortOrder {
-    type Err = Infallible;
+    type Err = !;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self::from_storage(value))

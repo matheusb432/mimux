@@ -11,26 +11,63 @@ use crate::shared::{
     error::log_warning,
     foreground::{ForegroundContext, ForegroundGeneration},
     grpc::RequestError,
+    snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::Updates,
 };
+
+const USAGE_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("usage");
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
 /// A server before usage closes its stream at once, so reopening backs off this far.
 const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 30_000;
 
-/// The latest usage, or nothing while it loads or the server offers none.
-pub(crate) fn use_usage_feed() -> ReadSignal<Option<ClaudeUsageSnapshot>> {
+/// What the usage stream showed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum UsageFeed {
+    #[default]
+    Loading,
+    Known(ClaudeUsageSnapshot),
+    /// The server offers no usage, or its stream failed before the first update.
+    Absent,
+}
+
+impl UsageFeed {
+    pub(crate) const fn known(&self) -> Option<&ClaudeUsageSnapshot> {
+        match self {
+            Self::Known(usage) => Some(usage),
+            Self::Loading | Self::Absent => None,
+        }
+    }
+}
+
+/// The latest usage, starting from the snapshot's.
+pub(crate) fn use_usage_feed() -> ReadSignal<UsageFeed> {
     let grpc_client = expect_context::<MimuxClient>();
     let foreground = expect_context::<ForegroundContext>();
-    let feed = RwSignal::new(None);
+    let snapshot = expect_context::<SnapshotStore>();
+    let feed = RwSignal::new(
+        snapshot
+            .restore::<WatchUsageResponse>(USAGE_SNAPSHOT)
+            .and_then(|response| ClaudeUsageSnapshot::try_from(response).ok())
+            .map_or_default(UsageFeed::Known),
+    );
+    snapshot.follow(
+        USAGE_SNAPSHOT,
+        move || feed.track(),
+        move || {
+            feed.try_with_untracked(|usage| usage.known().map(WatchUsageResponse::from))
+                .flatten()
+        },
+    );
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
+    // Known usage stays on screen until a new stream replaces it, so the strip never collapses
+    // while the server is away.
     Effect::new(move |previous: Option<Option<ForegroundGeneration>>| {
         let generation = foreground.is_visible().then(|| foreground.generation());
         if previous == Some(generation) {
             return generation;
         }
         abort_stream(abort_handle);
-        feed.set(None);
         if generation.is_some() {
             let (handle, registration) = AbortHandle::new_pair();
             abort_handle.set(Some(handle));
@@ -53,7 +90,7 @@ fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
     });
 }
 
-async fn follow_usage(grpc_client: MimuxClient, feed: RwSignal<Option<ClaudeUsageSnapshot>>) {
+async fn follow_usage(grpc_client: MimuxClient, feed: RwSignal<UsageFeed>) {
     let mut backoff = crate::shared::streaming::reconnect_backoff::ReconnectBackoff::new(
         STREAM_RECONNECT_DELAY_INITIAL_MS,
         STREAM_RECONNECT_DELAY_MAX_MS,
@@ -75,19 +112,18 @@ async fn follow_usage(grpc_client: MimuxClient, feed: RwSignal<Option<ClaudeUsag
                 None
             }
         };
-        feed.set(None);
+        if feed.get_untracked() == UsageFeed::Loading {
+            feed.set(UsageFeed::Absent);
+        }
         TimeoutFuture::new(backoff.delay_after(open_ms)).await;
     }
 }
 
-async fn consume_usage(
-    mut updates: Updates<WatchUsageResponse>,
-    feed: RwSignal<Option<ClaudeUsageSnapshot>>,
-) {
+async fn consume_usage(mut updates: Updates<WatchUsageResponse>, feed: RwSignal<UsageFeed>) {
     loop {
         match updates.message().await {
             Ok(Some(response)) => match ClaudeUsageSnapshot::try_from(response) {
-                Ok(snapshot) => feed.set(Some(snapshot)),
+                Ok(snapshot) => feed.set(UsageFeed::Known(snapshot)),
                 Err(error) => {
                     log_warning("decoding usage failed", error);
                     return;

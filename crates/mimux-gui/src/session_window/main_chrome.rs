@@ -14,12 +14,17 @@ use std::{
 use gtk4::{gio, glib, prelude::*};
 use mimux_client::local_server::{pet_state::PetStateDirectory, usage_display};
 use mimux_gui::{
+    path_hover::MarkedPath,
     session_files::SessionFiles,
-    window_shell::side_panel::{SidePanel, SidePanelSide},
+    window_shell::{
+        side_panel::{SidePanel, SidePanelSide},
+        tabs::NativeTabId,
+    },
 };
+use mimux_models::HostSession;
 use mimux_wire::usage_display::UsageDisplayChoices;
 
-use super::{SessionWindow, expiry::Expiry, tab_menu_hooks, weak_handler};
+use super::{Chrome, SessionWindow, actions::tab_menu_hooks, expiry::Expiry, weak_handler};
 use crate::{
     agents_column::AgentsColumn,
     agents_panel::{AgentsPanelCommand, AgentsPanelHandler},
@@ -253,4 +258,21 @@ fn watch_usage_display_choices(session: Weak<SessionWindow>) -> Option<gio::File
         session.refresh_agents();
     });
     Some(monitor)
+}
+
+impl SessionWindow {
+    /// Whether the file viewer shows, holding the keyboard.
+    pub(super) fn viewer_open(&self) -> bool {
+        match &self.chrome {
+            Chrome::Main(main) => main.viewer.is_open(),
+            Chrome::Quake(_) | Chrome::Ask(_) => false,
+        }
+    }
+
+    /// Opens a path Ctrl+clicked in `tab`, which shows `session`, in the file viewer.
+    fn open_path(&self, tab: NativeTabId, session: HostSession, marked: MarkedPath) {
+        if let Chrome::Main(main) = &self.chrome {
+            main.viewer.open(tab, session, marked.path);
+        }
+    }
 }

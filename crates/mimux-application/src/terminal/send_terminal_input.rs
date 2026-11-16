@@ -17,7 +17,7 @@ pub struct SendTerminalInput {
 
 #[derive(Debug, Error)]
 pub enum SendTerminalInputError {
-    #[error("typing into panes requires the tmux lifecycle")]
+    #[error("typing into panes requires a multiplexer lifecycle")]
     UnsupportedLifecycle,
     #[error(transparent)]
     NotFound(#[from] TerminalPaneLookupError),
@@ -25,12 +25,12 @@ pub enum SendTerminalInputError {
     Panes(#[source] anyhow::Error),
 }
 
-/// Types into a session's pane through `panes`, this machine's tmux, whatever the pane runs, and
-/// returns the pane it typed into.
+/// Types into a session's pane through `panes`, this machine's multiplexer, whatever the pane runs,
+/// and returns the pane it typed into.
 #[cqrsy::command]
 #[expect(
     clippy::ref_option,
-    reason = "cqrsy admits only borrowed dependencies, and other lifecycles have no tmux"
+    reason = "cqrsy admits only borrowed dependencies, and the direct-shell lifecycle has no panes"
 )]
 pub async fn execute(
     command: SendTerminalInput,

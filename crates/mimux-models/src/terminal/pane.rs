@@ -60,10 +60,7 @@ impl TerminalPane {
         if self.foreground_group == TerminalPaneForegroundGroup::Other {
             return None;
         }
-        let command = self
-            .foreground_command
-            .strip_prefix('-')
-            .unwrap_or(&self.foreground_command);
+        let command = self.foreground_command.trim_prefix('-');
         let is_shell = is_known_shell_program(command)
             || (!command.is_empty() && self.default_shell_program() == Some(command));
         is_shell.then_some(command)

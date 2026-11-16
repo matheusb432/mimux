@@ -30,6 +30,7 @@ mod server;
 mod settings;
 mod tailscale;
 mod terminal;
+mod workspace;
 
 /// Parses and runs the installed `mimux` command, then exits with its documented status code.
 pub fn main() {

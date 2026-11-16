@@ -14,13 +14,14 @@ use tokio::time::Instant;
 
 use crate::{
     ports::{
-        FileSystemError, FileSystemErrorKind, FileSystemProbe, TerminalClient, TerminalClientError,
-        TerminalPaneClient, app_db::AppDb,
+        FileSystemError, FileSystemProbe, TerminalClient, TerminalClientError, TerminalPaneClient,
+        app_db::AppDb,
     },
     projects::project_store::ProjectReadStore as _,
     terminal::{
-        SESSION_CREATION_ATTEMPTS_MAX, SessionCreationError, create_first_free_session,
-        live_session_names,
+        NewSessionDirectoryError, SESSION_CREATION_ATTEMPTS_MAX, SessionCreationError,
+        create_first_free_session, existing_session_directory, live_session_names,
+        scratch_session_directory,
     },
 };
 
@@ -70,7 +71,7 @@ pub struct RunTerminalCommandOk {
 
 #[derive(Debug, Error)]
 pub enum RunTerminalCommandError {
-    #[error("running commands requires the tmux lifecycle")]
+    #[error("running commands requires a multiplexer lifecycle")]
     UnsupportedLifecycle,
     #[error("no project {0} exists")]
     ProjectNotFound(ProjectId),
@@ -140,7 +141,19 @@ impl From<SessionCreationError> for RunTerminalCommandError {
     }
 }
 
-/// Types a command line and Enter into a shell of this machine's tmux, reached through
+impl From<NewSessionDirectoryError> for RunTerminalCommandError {
+    fn from(error: NewSessionDirectoryError) -> Self {
+        match error {
+            NewSessionDirectoryError::NotFound(directory) => Self::DirectoryNotFound(directory),
+            NewSessionDirectoryError::Unreadable { directory, source } => {
+                Self::DirectoryUnreadable { directory, source }
+            }
+            NewSessionDirectoryError::HomeUnavailable => Self::HomeUnavailable,
+        }
+    }
+}
+
+/// Types a command line and Enter into a shell of this machine's multiplexer, reached through
 /// `panes`: a new session of a project or outside every project, which it creates the way
 /// project and scratch sessions are created and types into once its shell prints something or a
 /// bounded wait passes, or an existing session whose shown pane runs a shell unless busy sessions
@@ -149,7 +162,7 @@ impl From<SessionCreationError> for RunTerminalCommandError {
 #[cqrsy::command]
 #[expect(
     clippy::ref_option,
-    reason = "cqrsy admits only borrowed dependencies, and other lifecycles have no tmux"
+    reason = "cqrsy admits only borrowed dependencies, and the direct-shell lifecycle has no panes"
 )]
 pub async fn execute(
     command: RunTerminalCommand,
@@ -191,7 +204,7 @@ pub async fn execute(
             if !project.is_active() {
                 return Err(RunTerminalCommandError::ProjectPaused(project.id().clone()));
             }
-            let directory = existing_directory(
+            let directory = existing_session_directory(
                 file_system,
                 directory.unwrap_or_else(|| project.path().clone()),
             )?;
@@ -217,14 +230,7 @@ pub async fn execute(
                     base,
                 });
             }
-            let directory = match directory {
-                Some(directory) => directory,
-                None => file_system
-                    .home_dir()
-                    .and_then(|home| ProjectPath::try_new(home).ok())
-                    .ok_or(RunTerminalCommandError::HomeUnavailable)?,
-            };
-            let directory = existing_directory(file_system, directory)?;
+            let directory = scratch_session_directory(file_system, directory)?;
             let live = live_session_names(&terminal).await?;
             let candidates = base.free_session_names(
                 &active_projects,
@@ -344,21 +350,6 @@ fn active(projects: &[Project]) -> Vec<&Project> {
         .iter()
         .filter(|project| project.is_active())
         .collect()
-}
-
-/// Requires `directory` to exist as a directory, so a new session cannot start elsewhere.
-fn existing_directory(
-    file_system: &impl FileSystemProbe,
-    directory: ProjectPath,
-) -> Result<ProjectPath, RunTerminalCommandError> {
-    match file_system.metadata(directory.as_path()) {
-        Ok(metadata) if metadata.is_dir => Ok(directory),
-        Ok(_) => Err(RunTerminalCommandError::DirectoryNotFound(directory)),
-        Err(error) if error.kind == FileSystemErrorKind::NotFound => {
-            Err(RunTerminalCommandError::DirectoryNotFound(directory))
-        }
-        Err(source) => Err(RunTerminalCommandError::DirectoryUnreadable { directory, source }),
-    }
 }
 
 /// The pane a new session shows, once it prints something or [`NEW_SHELL_OUTPUT_WAIT_MAX`]

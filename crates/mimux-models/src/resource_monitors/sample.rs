@@ -1,12 +1,13 @@
 //! One sample of usage, computed from a reading and the baseline the previous reading left.
 //!
-//! A session owns every process descending from one of its panes' processes; mimux-server and
-//! mimux-gui own theirs, and the nearest owning ancestor wins. A group's CPU share sums what each
-//! process it holds now used since the baseline: its own time and that of the children it reaped
-//! since, less what those children had used by the baseline, which counted then. Processes that
-//! started and ended between samples still count, and a process that moves to another group, as
-//! when its pane moves to another session, brings only its time since the baseline. A process's
-//! own share counts its own time.
+//! A session owns every process descending from one of its panes' processes, or from its
+//! herdr-core terminal's program; mimux-server and mimux-gui own theirs, the multiplexer's server
+//! and holders count only as themselves, and the nearest owning ancestor wins. A group's CPU share
+//! sums what each process it holds now used since the baseline: its own time and that of the
+//! children it reaped since, less what those children had used by the baseline, which counted
+//! then. Processes that started and ended between samples still count, and a process that moves
+//! to another group, as when its pane moves to another session, brings only its time since the
+//! baseline. A process's own share counts its own time.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -15,9 +16,9 @@ use std::{
 
 use super::{
     CpuPercent, MemoryBytes, MonitorTime, ProcessCommand, ProcessId,
-    reading::{ProcessReading, ResourceReading, SystemUsage, TmuxLayout},
+    reading::{MultiplexerReading, ProcessReading, ResourceReading, SystemUsage},
 };
-use crate::SessionName;
+use crate::{SessionName, system_settings::TerminalMultiplexer};
 
 pub const SESSIONS_PER_SAMPLE_MAX: usize = 64;
 pub const TOP_PROCESSES_PER_SESSION_MAX: usize = 4;
@@ -33,10 +34,11 @@ pub const MIMUX_GUI_COMMAND: &str = "mimux-gui";
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResourceSample {
     pub sampled_at: MonitorTime,
-    /// Set when tmux did not answer, which leaves the sample without a tmux server or sessions.
-    pub tmux_unread: bool,
-    /// Absent without a tmux server.
-    pub tmux_server: Option<TmuxServerUsage>,
+    /// The multiplexer that did not answer, which leaves the sample without its server or
+    /// sessions.
+    pub multiplexer_unread: Option<TerminalMultiplexer>,
+    /// Absent without a multiplexer server.
+    pub multiplexer_server: Option<MultiplexerServerUsage>,
     /// At most [`SESSIONS_PER_SAMPLE_MAX`], by name; the busiest and largest are kept.
     pub sessions: Vec<SessionUsage>,
     pub sessions_omitted: u32,
@@ -46,16 +48,47 @@ pub struct ResourceSample {
     pub system: SystemUsage,
 }
 
-/// Each CPU share is absent in the first sample after a start or resume, which has no baseline.
+/// tmux's server or herdr-core's core, by its own time. Each CPU share is absent in the first
+/// sample after a start or resume, which has no baseline.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TmuxServerUsage {
+pub struct MultiplexerServerUsage {
     pub pid: ProcessId,
     pub cpu: Option<CpuPercent>,
     pub rss: MemoryBytes,
     pub threads: u32,
-    /// Clients that draw a session, such as terminals and mimux's attachments.
-    pub clients: u32,
-    pub control_clients: u32,
+    pub companions: MultiplexerCompanions,
+}
+
+impl MultiplexerServerUsage {
+    #[must_use]
+    pub const fn multiplexer(&self) -> TerminalMultiplexer {
+        self.companions.multiplexer()
+    }
+}
+
+/// The processes each multiplexer runs beside its server.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MultiplexerCompanions {
+    Tmux {
+        /// Clients that draw a session, such as terminals and mimux's attachments.
+        clients: u32,
+        control_clients: u32,
+    },
+    HerdrCore {
+        /// The holders that run its terminals' programs, by their own time; absent while none
+        /// runs.
+        holders: Option<ProcessGroupUsage>,
+    },
+}
+
+impl MultiplexerCompanions {
+    #[must_use]
+    pub const fn multiplexer(&self) -> TerminalMultiplexer {
+        match self {
+            Self::Tmux { .. } => TerminalMultiplexer::Tmux,
+            Self::HerdrCore { .. } => TerminalMultiplexer::HerdrCore,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,8 +99,9 @@ pub struct SessionUsage {
     pub rss: MemoryBytes,
     pub processes: u32,
     pub panes: u32,
-    /// Clients drawing it, apart from control-mode ones.
-    pub clients: u32,
+    /// Clients drawing it, apart from control-mode ones; absent under herdr-core, which does not
+    /// count a terminal's viewers.
+    pub clients: Option<u32>,
     /// At most [`TOP_PROCESSES_PER_SESSION_MAX`]: its busiest, then its largest, leaving out
     /// small idle ones.
     pub top_processes: Vec<ProcessUsage>,
@@ -139,6 +173,9 @@ enum ProcessGroup {
     Session(SessionName),
     MimuxServer,
     MimuxGui,
+    /// The multiplexer's server and herdr-core's holders, which the server figures report, and
+    /// what they run outside a pane.
+    Multiplexer,
 }
 
 #[derive(Default)]
@@ -168,9 +205,8 @@ pub fn sample_resources(
         .map(|process| (process.pid, process))
         .collect::<HashMap<_, _>>();
     let roots = group_roots(reading);
-    let reaped_before = baseline
-        .map(|baseline| counted_before_reaping(baseline, &processes))
-        .unwrap_or_default();
+    let reaped_before =
+        baseline.map_or_default(|baseline| counted_before_reaping(baseline, &processes));
     let ticks_since = |process: &ProcessReading| {
         ticks_since_baseline(
             process,
@@ -181,7 +217,9 @@ pub fn sample_resources(
     };
     let mut tallies = HashMap::<ProcessGroup, GroupTally>::new();
     for process in &reading.processes {
-        let Some(group) = owning_group(process, &processes, &roots) else {
+        let Some(group) = owning_group(process, &processes, &roots)
+            .filter(|group| **group != ProcessGroup::Multiplexer)
+        else {
             continue;
         };
         let ticks = ticks_since(process);
@@ -208,17 +246,14 @@ pub fn sample_resources(
             processes: tally.processes,
         })
     };
-    let tmux_server = reading.tmux.reading().and_then(|tmux| {
-        let server = processes.get(&tmux.server_pid)?;
-        let control_clients = tmux.clients.iter().filter(|client| client.control).count();
-        Some(TmuxServerUsage {
-            pid: server.pid,
-            cpu: share(ticks_since(server).map(|ticks| ticks.own)),
-            rss: server.rss,
-            threads: server.threads,
-            clients: count(tmux.clients.len() - control_clients),
-            control_clients: count(control_clients),
-        })
+    let multiplexer_server = reading.multiplexer.reading().and_then(|multiplexer| {
+        multiplexer_server_usage(
+            multiplexer,
+            &processes,
+            baseline.is_some(),
+            &ticks_since,
+            &share,
+        )
     });
     let mimux_server = group_usage(&ProcessGroup::MimuxServer);
     let mimux_gui = group_usage(&ProcessGroup::MimuxGui);
@@ -232,8 +267,8 @@ pub fn sample_resources(
     SampledResources {
         sample: ResourceSample {
             sampled_at: reading.read_at,
-            tmux_unread: reading.tmux == TmuxLayout::Unread,
-            tmux_server,
+            multiplexer_unread: reading.multiplexer.unread(),
+            multiplexer_server,
             sessions,
             sessions_omitted: count(sessions_omitted),
             mimux_server,
@@ -251,11 +286,80 @@ pub fn sample_resources(
     }
 }
 
-/// The processes that own a group: each pane's process, mimux-server, and mimux-gui's.
+/// The multiplexer's server and companions, by their own time, measured once a baseline exists;
+/// absent when the server's process was not read.
+fn multiplexer_server_usage(
+    multiplexer: &MultiplexerReading,
+    processes: &HashMap<ProcessId, &ProcessReading>,
+    measured: bool,
+    ticks_since: &dyn Fn(&ProcessReading) -> Option<ProcessTicks>,
+    share: &dyn Fn(Option<u64>) -> Option<CpuPercent>,
+) -> Option<MultiplexerServerUsage> {
+    let server = processes.get(&multiplexer.server_pid())?;
+    let companions = match multiplexer {
+        MultiplexerReading::Tmux(tmux) => {
+            let control_clients = tmux.clients.iter().filter(|client| client.control).count();
+            MultiplexerCompanions::Tmux {
+                clients: count(tmux.clients.len() - control_clients),
+                control_clients: count(control_clients),
+            }
+        }
+        MultiplexerReading::HerdrCore(herdr_core) => MultiplexerCompanions::HerdrCore {
+            holders: own_usage(
+                herdr_core
+                    .holder_pids
+                    .iter()
+                    .filter_map(|pid| processes.get(pid).copied()),
+                measured,
+                ticks_since,
+                share,
+            ),
+        },
+    };
+    Some(MultiplexerServerUsage {
+        pid: server.pid,
+        cpu: share(ticks_since(server).map(|ticks| ticks.own)),
+        rss: server.rss,
+        threads: server.threads,
+        companions,
+    })
+}
+
+/// What `members` used by their own time, measured once a baseline exists; absent without
+/// members.
+fn own_usage<'reading>(
+    members: impl Iterator<Item = &'reading ProcessReading>,
+    measured: bool,
+    ticks_since: &dyn Fn(&ProcessReading) -> Option<ProcessTicks>,
+    share: &dyn Fn(Option<u64>) -> Option<CpuPercent>,
+) -> Option<ProcessGroupUsage> {
+    let mut tally = GroupTally::default();
+    for member in members {
+        tally.processes += 1;
+        tally.rss = tally.rss.saturating_add(member.rss);
+        tally.ticks = tally
+            .ticks
+            .saturating_add(ticks_since(member).map_or(0, |ticks| ticks.own));
+    }
+    (tally.processes > 0).then(|| ProcessGroupUsage {
+        cpu: share(measured.then_some(tally.ticks)),
+        rss: tally.rss,
+        processes: tally.processes,
+    })
+}
+
+/// The processes that own a group: each pane's or terminal's process, the multiplexer's own,
+/// mimux-server, and mimux-gui's.
 fn group_roots(reading: &ResourceReading) -> HashMap<ProcessId, ProcessGroup> {
     let mut roots = HashMap::new();
-    if let Some(tmux) = reading.tmux.reading() {
-        for pane in &tmux.panes {
+    if let Some(multiplexer) = reading.multiplexer.reading() {
+        roots.insert(multiplexer.server_pid(), ProcessGroup::Multiplexer);
+        if let MultiplexerReading::HerdrCore(herdr_core) = multiplexer {
+            for holder in &herdr_core.holder_pids {
+                roots.insert(*holder, ProcessGroup::Multiplexer);
+            }
+        }
+        for pane in multiplexer.panes() {
             roots.insert(pane.pid, ProcessGroup::Session(pane.session.clone()));
         }
     }
@@ -364,25 +468,31 @@ fn session_usages(
     tallies: &mut HashMap<ProcessGroup, GroupTally>,
     group_share: impl Fn(&GroupTally) -> Option<CpuPercent>,
 ) -> Vec<SessionUsage> {
-    let Some(tmux) = reading.tmux.reading() else {
+    let Some(multiplexer) = reading.multiplexer.reading() else {
         return Vec::new();
     };
     let mut panes = HashMap::<&SessionName, u32>::new();
-    for pane in &tmux.panes {
+    for pane in multiplexer.panes() {
         *panes.entry(&pane.session).or_default() += 1;
     }
     let mut seen = HashSet::new();
     let mut sessions = Vec::with_capacity(panes.len());
-    for pane in &tmux.panes {
+    for pane in multiplexer.panes() {
         if !seen.insert(&pane.session) {
             continue;
         }
         let group = ProcessGroup::Session(pane.session.clone());
-        let clients = tmux
-            .clients
-            .iter()
-            .filter(|client| !client.control && client.session.as_ref() == Some(&pane.session))
-            .count();
+        let clients = match multiplexer {
+            MultiplexerReading::Tmux(tmux) => Some(count(
+                tmux.clients
+                    .iter()
+                    .filter(|client| {
+                        !client.control && client.session.as_ref() == Some(&pane.session)
+                    })
+                    .count(),
+            )),
+            MultiplexerReading::HerdrCore(_) => None,
+        };
         let (cpu, rss, processes, members) = match tallies.get_mut(&group) {
             Some(tally) => (
                 group_share(tally),
@@ -398,7 +508,7 @@ fn session_usages(
             rss,
             processes,
             panes: panes.get(&pane.session).copied().unwrap_or_default(),
-            clients: count(clients),
+            clients,
             top_processes: top_processes(members),
         });
     }
@@ -456,7 +566,8 @@ fn count(value: usize) -> u32 {
 mod tests {
     use super::*;
     use crate::resource_monitors::reading::{
-        LoadAverage, TmuxClientReading, TmuxPaneReading, TmuxReading,
+        HerdrCoreReading, LoadAverage, MultiplexerLayout, PaneReading, TmuxClientReading,
+        TmuxReading,
     };
 
     const TICKS_PER_SECOND: u32 = 100;
@@ -492,18 +603,18 @@ mod tests {
             uptime: Duration::from_secs(uptime_seconds),
             ticks_per_second: TICKS_PER_SECOND,
             processes,
-            tmux: TmuxLayout::Read(TmuxReading {
+            multiplexer: MultiplexerLayout::Read(MultiplexerReading::Tmux(TmuxReading {
                 server_pid: ProcessId::new(10),
                 panes: vec![
-                    TmuxPaneReading {
+                    PaneReading {
                         session: session("work"),
                         pid: ProcessId::new(20),
                     },
-                    TmuxPaneReading {
+                    PaneReading {
                         session: session("work"),
                         pid: ProcessId::new(21),
                     },
-                    TmuxPaneReading {
+                    PaneReading {
                         session: session("idle"),
                         pid: ProcessId::new(30),
                     },
@@ -520,7 +631,7 @@ mod tests {
                         control: true,
                     },
                 ],
-            }),
+            })),
             mimux_server_pid: ProcessId::new(40),
             system: SystemUsage {
                 cpu_count: 8,
@@ -536,9 +647,11 @@ mod tests {
     }
 
     fn layout(reading: &mut ResourceReading) -> &mut TmuxReading {
-        let tmux = match &mut reading.tmux {
-            TmuxLayout::Read(tmux) => Some(tmux),
-            TmuxLayout::Absent | TmuxLayout::Unread => None,
+        let tmux = match &mut reading.multiplexer {
+            MultiplexerLayout::Read(MultiplexerReading::Tmux(tmux)) => Some(tmux),
+            MultiplexerLayout::Read(MultiplexerReading::HerdrCore(_))
+            | MultiplexerLayout::Absent
+            | MultiplexerLayout::Unread(_) => None,
         };
         tmux.unwrap()
     }
@@ -553,17 +666,18 @@ mod tests {
                 process(40, 1, "mimux-server", 0, 50),
             ],
         );
-        unread.tmux = TmuxLayout::Unread;
+        unread.multiplexer = MultiplexerLayout::Unread(TerminalMultiplexer::Tmux);
         let sample = sample_resources(&unread, None).sample;
-        assert!(sample.tmux_unread);
-        assert_eq!(sample.tmux_server, None);
+        assert_eq!(sample.multiplexer_unread, Some(TerminalMultiplexer::Tmux));
+        assert_eq!(sample.multiplexer_server, None);
         assert_eq!(sample.sessions, []);
         assert_eq!(sample.mimux_server.map(|server| server.processes), Some(1));
         assert_eq!(sample.system, unread.system);
-        assert!(
-            !sample_resources(&reading(1000, Vec::new()), None)
+        assert_eq!(
+            sample_resources(&reading(1000, Vec::new()), None)
                 .sample
-                .tmux_unread
+                .multiplexer_unread,
+            None
         );
     }
 
@@ -600,7 +714,7 @@ mod tests {
         let work = &sample.sessions[1];
         assert_eq!(
             (work.processes, work.panes, work.clients, work.rss),
-            (4, 2, 1, MemoryBytes::MIB.saturating_mul(1010))
+            (4, 2, Some(1), MemoryBytes::MIB.saturating_mul(1010))
         );
         let top = work
             .top_processes
@@ -609,14 +723,148 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(top, ["rustc", "cargo"]);
         assert_eq!(sample.sessions[0].top_processes, []);
-        let tmux = sample.tmux_server.unwrap();
-        assert_eq!((tmux.clients, tmux.control_clients, tmux.cpu), (1, 1, None));
+        let tmux = sample.multiplexer_server.unwrap();
+        assert_eq!(
+            (tmux.companions, tmux.cpu),
+            (
+                MultiplexerCompanions::Tmux {
+                    clients: 1,
+                    control_clients: 1
+                },
+                None
+            )
+        );
         let server = sample.mimux_server.unwrap();
         assert_eq!(
             (server.processes, server.rss),
             (3, MemoryBytes::MIB.saturating_mul(56))
         );
         assert_eq!(sample.mimux_gui.unwrap().processes, 2);
+    }
+
+    /// A reading of a core, pid 10, whose holder, pid 11, runs session `work`'s program, pid 20,
+    /// and `scratch-work`'s, pid 30; holder 12 has ended.
+    fn herdr_core_reading(uptime_seconds: u64, processes: Vec<ProcessReading>) -> ResourceReading {
+        let mut reading = reading(uptime_seconds, processes);
+        reading.multiplexer =
+            MultiplexerLayout::Read(MultiplexerReading::HerdrCore(HerdrCoreReading {
+                core_pid: ProcessId::new(10),
+                holder_pids: vec![ProcessId::new(11), ProcessId::new(12)],
+                terminals: vec![
+                    PaneReading {
+                        session: session("work"),
+                        pid: ProcessId::new(20),
+                    },
+                    PaneReading {
+                        session: session("scratch-work"),
+                        pid: ProcessId::new(30),
+                    },
+                ],
+            }));
+        reading
+    }
+
+    #[test]
+    fn herdr_core_terminals_own_their_programs_and_holders_count_their_own_time() {
+        let herdr_core = herdr_core_reading;
+        let first = sample_resources(
+            &herdr_core(
+                1000,
+                vec![
+                    process(10, 1, "hc", 500, 40),
+                    process(11, 1, "hc", 100, 8),
+                    process(20, 11, "zsh", 0, 5),
+                    process(22, 20, "cargo", 0, 100),
+                    process(30, 11, "zsh", 0, 5),
+                    process(40, 1, "mimux-server", 0, 50),
+                    process(41, 40, "hc", 0, 6),
+                ],
+            ),
+            None,
+        );
+        assert_eq!(
+            first.sample.multiplexer_server.as_ref().unwrap().companions,
+            MultiplexerCompanions::HerdrCore {
+                holders: Some(ProcessGroupUsage {
+                    cpu: None,
+                    rss: MemoryBytes::MIB.saturating_mul(8),
+                    processes: 1,
+                }),
+            }
+        );
+        let mut holder = process(11, 1, "hc", 120, 8);
+        // The holder reaped a program whose time its session counted.
+        holder.reaped_children_cpu_ticks = 300;
+        let second = sample_resources(
+            &herdr_core(
+                1010,
+                vec![
+                    process(10, 1, "hc", 600, 40),
+                    holder,
+                    process(20, 11, "zsh", 0, 5),
+                    process(22, 20, "cargo", 200, 100),
+                    process(30, 11, "zsh", 0, 5),
+                    process(40, 1, "mimux-server", 0, 50),
+                    process(41, 40, "hc", 0, 6),
+                ],
+            ),
+            Some(&first.baseline),
+        )
+        .sample;
+        let server = second.multiplexer_server.unwrap();
+        assert_eq!(server.multiplexer(), TerminalMultiplexer::HerdrCore);
+        assert_eq!(
+            (server.pid, server.cpu),
+            (ProcessId::new(10), CpuPercent::try_new(10.0).ok())
+        );
+        assert_eq!(
+            server.companions,
+            MultiplexerCompanions::HerdrCore {
+                holders: Some(ProcessGroupUsage {
+                    cpu: CpuPercent::try_new(2.0).ok(),
+                    rss: MemoryBytes::MIB.saturating_mul(8),
+                    processes: 1,
+                }),
+            }
+        );
+        let sessions = second
+            .sessions
+            .iter()
+            .map(|session| {
+                (
+                    session.name.as_ref(),
+                    session.processes,
+                    session.panes,
+                    session.clients,
+                    session.cpu,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sessions,
+            [
+                ("scratch-work", 1, 1, None, Some(CpuPercent::ZERO)),
+                ("work", 2, 1, None, CpuPercent::try_new(20.0).ok())
+            ]
+        );
+        assert_eq!(second.mimux_server.unwrap().processes, 2);
+    }
+
+    #[test]
+    fn a_herdr_core_that_mimux_server_started_counts_only_as_itself() {
+        let mut descendant = herdr_core_reading(
+            1000,
+            vec![
+                process(10, 40, "hc", 0, 40),
+                process(11, 10, "hc", 0, 8),
+                process(20, 11, "zsh", 0, 5),
+                process(40, 1, "mimux-server", 0, 50),
+            ],
+        );
+        descendant.processes.push(process(13, 11, "hc", 0, 1));
+        let descendant = sample_resources(&descendant, None).sample;
+        assert_eq!(descendant.mimux_server.unwrap().processes, 1);
+        assert_eq!(descendant.sessions[1].processes, 1);
     }
 
     #[test]
@@ -671,7 +919,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            second.sample.tmux_server.unwrap().cpu,
+            second.sample.multiplexer_server.unwrap().cpu,
             CpuPercent::try_new(1.0).ok()
         );
     }
@@ -708,7 +956,7 @@ mod tests {
             .find(|pane| pane.pid == ProcessId::new(21))
             .unwrap()
             .session = session("idle");
-        tmux.panes.push(TmuxPaneReading {
+        tmux.panes.push(PaneReading {
             session: session("work"),
             pid: ProcessId::new(23),
         });
@@ -735,7 +983,7 @@ mod tests {
         let mut busy = reading(1000, Vec::new());
         let tmux = layout(&mut busy);
         tmux.panes = (0..70)
-            .map(|index| TmuxPaneReading {
+            .map(|index| PaneReading {
                 session: session(&format!("s{index:02}")),
                 pid: ProcessId::new(100 + index),
             })

@@ -1,8 +1,8 @@
 //! The status card over a tab's terminal while it is not attached: what the card offers, and when
 //! Enter performs it instead of reaching the terminal.
 
-use super::{TabStop, tabs::NativeTabId};
-use crate::tab_terminal::AttachmentState;
+use super::{TabStop, WindowShell, tabs::NativeTabId};
+use crate::{server_link::ServerReach, tab_terminal::AttachmentState};
 
 /// What a tab's status card offers; its button and Enter perform it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,6 +96,43 @@ impl EnterKey {
     /// Enter went up, or the window lost the keyboard and with it Enter's release.
     pub(super) const fn release(&mut self) {
         *self = Self::Up;
+    }
+}
+
+impl WindowShell {
+    /// Enter went down: where it goes, which may be the action of the shown tab's status card.
+    pub fn press_enter(&mut self, press: EnterPress) -> EnterOutcome {
+        let offer = self.shown_status_card_action();
+        self.enter_key.press(press, offer)
+    }
+
+    /// Enter went up, or the window lost the keyboard and with it Enter's release.
+    pub const fn release_enter(&mut self) {
+        self.enter_key.release();
+    }
+
+    /// The shown tab and the action its status card offers; none while the card offers nothing,
+    /// or a picker or the lost-server panel covers it.
+    fn shown_status_card_action(&self) -> Option<(NativeTabId, StatusCardAction)> {
+        if self.closing
+            || self.palette_shown()
+            || self.task_picker_shown()
+            || matches!(self.server_reach, ServerReach::Lost { .. })
+        {
+            return None;
+        }
+        let id = self.tabs.shown_in_row()?;
+        self.status_card_action(id).map(|action| (id, action))
+    }
+
+    /// What the status card of tab `id` offers, whether or not it shows.
+    pub(super) fn status_card_action(&self, id: NativeTabId) -> Option<StatusCardAction> {
+        let runtime = self.terminals.get(&id)?;
+        let attachment = runtime
+            .terminal
+            .as_ref()
+            .map(|terminal| terminal.attachment().borrow().clone());
+        StatusCardAction::for_tab(runtime.stop.as_ref(), attachment.as_ref())
     }
 }
 

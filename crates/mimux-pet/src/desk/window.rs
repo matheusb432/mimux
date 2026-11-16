@@ -14,7 +14,7 @@ mod session_rows;
 #[cfg(test)]
 mod test_canvas;
 
-use std::time::Duration;
+use std::{io, time::Duration};
 
 use anyhow::Context;
 use argb::{ArgbScreen, ArgbWindow, ArgbWindowRequest, create_argb_window};
@@ -29,7 +29,9 @@ use rustix::{
     io::Errno,
 };
 use x11rb::{
+    NONE,
     connection::{Connection, RequestConnection as _},
+    errors::{ConnectError, DisplayParsingError},
     protocol::{
         Event,
         randr::{self, ConnectionExt as _},
@@ -98,25 +100,144 @@ pub enum DeskInput {
     MonitorsChanged,
 }
 
-/// Reads every monitor in root coordinates over a connection of its own, for use before a desk
-/// window is open; `DeskWindow::monitor_layout` reuses the window's connection.
-pub fn monitor_layout() -> anyhow::Result<MonitorLayout> {
-    let (conn, screen_num) = x11rb::connect(None).context("could not connect to the X server")?;
-    read_monitor_layout(&conn, screen_of(&conn, screen_num)?.root)?.context(MONITORS_OFF_MESSAGE)
+/// Why Clawd could not reach the X server before opening his windows.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum DisplayConnectError {
+    #[error("could not connect to the X server, as no graphical session runs")]
+    NoSession(#[source] ConnectError),
+    #[error(transparent)]
+    Failed(anyhow::Error),
 }
 
-/// Falls back to the whole root window when the server reports no monitors. `None` while nothing
-/// has an area: `XWayland` drops every output and shrinks the root window to nothing while every
-/// display sleeps.
+impl From<ConnectError> for DisplayConnectError {
+    fn from(error: ConnectError) -> Self {
+        if is_no_session(&error) {
+            Self::NoSession(error)
+        } else {
+            Self::Failed(anyhow::Error::new(error).context("could not connect to the X server"))
+        }
+    }
+}
+
+/// Whether `error` says nothing serves the display, as after its session ended, rather than that
+/// a server refused or misread the connection.
+fn is_no_session(error: &ConnectError) -> bool {
+    match error {
+        ConnectError::DisplayParsingError(DisplayParsingError::DisplayNotSet) => true,
+        ConnectError::IoError(error) => matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+        ),
+        _ => false,
+    }
+}
+
+/// A connection of its own to the X server, for reading the monitors before a desk window opens
+/// and waiting for one to turn on; `DeskWindow::monitor_layout` reuses the window's connection.
+pub(super) struct MonitorWatch {
+    conn: RustConnection,
+    root: Window,
+}
+
+impl MonitorWatch {
+    pub(super) fn connect() -> Result<Self, DisplayConnectError> {
+        let (conn, screen_num) = x11rb::connect(None)?;
+        let root = screen_of(&conn, screen_num)
+            .map_err(DisplayConnectError::Failed)?
+            .root;
+        Ok(Self { conn, root })
+    }
+
+    /// Every monitor, or `None` while none is on.
+    pub(super) fn monitor_layout_if_on(&self) -> anyhow::Result<Option<MonitorLayout>> {
+        read_monitor_layout(&self.conn, self.root)
+    }
+
+    /// Has the server report from now on whenever a monitor joins, leaves, or moves.
+    pub(super) fn watch_monitors(&self) -> anyhow::Result<()> {
+        select_monitor_changes(&self.conn, self.root)
+    }
+
+    /// Returns once the server reports an event or `timeout` passes, with its events read.
+    pub(super) fn wait_for_change(&self, timeout: Duration) -> anyhow::Result<()> {
+        if self.read_events()? {
+            return Ok(());
+        }
+        let mut descriptors = [PollFd::new(self.conn.stream(), PollFlags::IN)];
+        match poll(&mut descriptors, Some(&Timespec::try_from(timeout)?)) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => return Err(error).context("could not wait for a monitor"),
+        }
+        self.read_events()?;
+        Ok(())
+    }
+
+    /// Reads the events waiting on the connection and reports whether there were any.
+    fn read_events(&self) -> anyhow::Result<bool> {
+        let mut is_any_read = false;
+        for _ in 0..EVENTS_PER_POLL_MAX {
+            if self
+                .conn
+                .poll_for_event()
+                .context("lost the X connection")?
+                .is_none()
+            {
+                break;
+            }
+            is_any_read = true;
+        }
+        Ok(is_any_read)
+    }
+}
+
+fn select_monitor_changes(conn: &RustConnection, root: Window) -> anyhow::Result<()> {
+    conn.randr_query_version(1, 5)?
+        .reply()
+        .context("the X server has no RandR")?;
+    conn.randr_select_input(
+        root,
+        randr::NotifyMask::SCREEN_CHANGE
+            | randr::NotifyMask::CRTC_CHANGE
+            | randr::NotifyMask::OUTPUT_CHANGE,
+    )?
+    .check()
+    .context("could not watch the monitors")
+}
+
+/// Falls back to the whole root window when the server reports no monitors, unless it has outputs
+/// and lights none. `None` while no monitor is on: the server lights none of its outputs, or, as
+/// `XWayland` does while every display sleeps, drops every output and shrinks the root window to
+/// nothing.
 fn read_monitor_layout(
     conn: &RustConnection,
     root: Window,
 ) -> anyhow::Result<Option<MonitorLayout>> {
     let monitors = match query_monitors(conn, root) {
         Ok(monitors) if !monitors.is_empty() => monitors,
+        Ok(_) if is_every_output_off(conn, root).unwrap_or(false) => return Ok(None),
         Ok(_) | Err(_) => vec![(root_monitor(conn, root)?, true)],
     };
     Ok(MonitorLayout::new(monitors))
+}
+
+/// Whether the server has outputs and lights none of them.
+fn is_every_output_off(conn: &RustConnection, root: Window) -> anyhow::Result<bool> {
+    let resources = conn.randr_get_screen_resources_current(root)?.reply()?;
+    if resources.outputs.is_empty() {
+        return Ok(false);
+    }
+    let crtcs = resources
+        .crtcs
+        .iter()
+        .map(|crtc| conn.randr_get_crtc_info(*crtc, resources.config_timestamp))
+        .collect::<Result<Vec<_>, _>>()?;
+    for crtc in crtcs {
+        let crtc = crtc.reply()?;
+        if crtc.mode != NONE && !crtc.outputs.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn root_monitor(conn: &RustConnection, root: Window) -> anyhow::Result<Monitor> {
@@ -341,19 +462,7 @@ impl DeskWindow {
     /// Reports `DeskInput::MonitorsChanged` from now on whenever a monitor joins, leaves, or
     /// moves.
     pub(super) fn watch_monitors(&self) -> anyhow::Result<()> {
-        self.conn
-            .randr_query_version(1, 5)?
-            .reply()
-            .context("the X server has no RandR")?;
-        self.conn
-            .randr_select_input(
-                self.screen.root,
-                randr::NotifyMask::SCREEN_CHANGE
-                    | randr::NotifyMask::CRTC_CHANGE
-                    | randr::NotifyMask::OUTPUT_CHANGE,
-            )?
-            .check()
-            .context("could not watch the monitors")
+        select_monitor_changes(&self.conn, self.screen.root)
     }
 
     pub fn show(&mut self) -> anyhow::Result<()> {
@@ -1003,5 +1112,21 @@ mod tests {
 
         assert_eq!(to_desk_input(&expose(1)), None);
         assert_eq!(to_desk_input(&expose(0)), Some(DeskInput::Exposed));
+    }
+
+    #[test]
+    fn a_display_nothing_serves_means_no_session_but_a_refusing_or_misnamed_one_fails() {
+        let io_error = |kind| ConnectError::IoError(io::Error::from(kind));
+
+        assert!(is_no_session(&io_error(io::ErrorKind::NotFound)));
+        assert!(is_no_session(&io_error(io::ErrorKind::ConnectionRefused)));
+        assert!(is_no_session(&ConnectError::DisplayParsingError(
+            DisplayParsingError::DisplayNotSet
+        )));
+        assert!(!is_no_session(&io_error(io::ErrorKind::PermissionDenied)));
+        assert!(!is_no_session(&ConnectError::DisplayParsingError(
+            DisplayParsingError::MalformedValue("invalid-display".into())
+        )));
+        assert!(!is_no_session(&ConnectError::InvalidScreen));
     }
 }

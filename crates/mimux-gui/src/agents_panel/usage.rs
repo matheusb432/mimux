@@ -546,8 +546,7 @@ impl UsageDetailsWindow {
             &window
                 .resets_in
                 .as_ref()
-                .map(|resets_in| format!("resets in {resets_in}"))
-                .unwrap_or_default(),
+                .map_or_default(|resets_in| format!("resets in {resets_in}")),
         );
         self.reset.set_visible(window.resets_in.is_some());
     }

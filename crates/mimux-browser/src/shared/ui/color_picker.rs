@@ -67,10 +67,7 @@ pub fn ColorPicker(
                         </span>
                         <span class="ui-color-picker-value">
                             {move || {
-                                effective_color
-                                    .get()
-                                    .map(|color| color.to_string())
-                                    .unwrap_or_default()
+                                effective_color.get().map_or_default(|color| color.to_string())
                             }}
                         </span>
                     </span>

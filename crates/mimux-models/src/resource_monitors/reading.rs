@@ -1,9 +1,9 @@
-//! What one read of `/proc` and the tmux server found, before sampling turns it into usage.
+//! What one read of `/proc` and the multiplexer found, before sampling turns it into usage.
 
 use std::time::Duration;
 
 use super::{MemoryBytes, MonitorTime, ProcessCommand, ProcessId};
-use crate::SessionName;
+use crate::{SessionName, system_settings::TerminalMultiplexer};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResourceReading {
@@ -13,7 +13,7 @@ pub struct ResourceReading {
     /// The kernel's clock ticks per second, which process CPU times count.
     pub ticks_per_second: u32,
     pub processes: Vec<ProcessReading>,
-    pub tmux: TmuxLayout,
+    pub multiplexer: MultiplexerLayout,
     pub mimux_server_pid: ProcessId,
     pub system: SystemUsage,
 }
@@ -35,22 +35,57 @@ pub struct ProcessReading {
     pub threads: u32,
 }
 
-/// What asking the tmux server for its panes and clients found.
+/// What asking the multiplexer the server drives for its server and sessions found.
 #[derive(Clone, Debug, PartialEq)]
-pub enum TmuxLayout {
-    /// No tmux server runs, or the server drives another multiplexer.
+pub enum MultiplexerLayout {
+    /// The server drives no multiplexer, or its multiplexer runs no server.
     Absent,
-    Read(TmuxReading),
-    /// tmux did not answer in time or failed, so the reading holds no tmux figures.
-    Unread,
+    Read(MultiplexerReading),
+    /// The multiplexer did not answer in time or failed, so the reading holds none of its figures.
+    Unread(TerminalMultiplexer),
 }
 
-impl TmuxLayout {
+impl MultiplexerLayout {
     #[must_use]
-    pub const fn reading(&self) -> Option<&TmuxReading> {
+    pub const fn reading(&self) -> Option<&MultiplexerReading> {
         match self {
             Self::Read(reading) => Some(reading),
-            Self::Absent | Self::Unread => None,
+            Self::Absent | Self::Unread(_) => None,
+        }
+    }
+
+    /// The multiplexer that did not answer.
+    #[must_use]
+    pub const fn unread(&self) -> Option<TerminalMultiplexer> {
+        match self {
+            Self::Unread(multiplexer) => Some(*multiplexer),
+            Self::Absent | Self::Read(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MultiplexerReading {
+    Tmux(TmuxReading),
+    HerdrCore(HerdrCoreReading),
+}
+
+impl MultiplexerReading {
+    /// tmux's server, or herdr-core's core.
+    #[must_use]
+    pub const fn server_pid(&self) -> ProcessId {
+        match self {
+            Self::Tmux(tmux) => tmux.server_pid,
+            Self::HerdrCore(herdr_core) => herdr_core.core_pid,
+        }
+    }
+
+    /// tmux's panes, or herdr-core's terminals, each with the process it started.
+    #[must_use]
+    pub fn panes(&self) -> &[PaneReading] {
+        match self {
+            Self::Tmux(tmux) => &tmux.panes,
+            Self::HerdrCore(herdr_core) => &herdr_core.terminals,
         }
     }
 }
@@ -58,13 +93,13 @@ impl TmuxLayout {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TmuxReading {
     pub server_pid: ProcessId,
-    pub panes: Vec<TmuxPaneReading>,
+    pub panes: Vec<PaneReading>,
     pub clients: Vec<TmuxClientReading>,
 }
 
-/// A pane and the process tmux started in it.
+/// A tmux pane or herdr-core terminal of a session, and the process the multiplexer started in it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TmuxPaneReading {
+pub struct PaneReading {
     pub session: SessionName,
     pub pid: ProcessId,
 }
@@ -76,6 +111,15 @@ pub struct TmuxClientReading {
     pub session: Option<SessionName>,
     /// Control-mode clients, such as mimux's activity observers, draw nothing.
     pub control: bool,
+}
+
+/// herdr-core's core, which keeps every terminal's screen, its holders, which run the terminals'
+/// programs, and its terminals that sessions name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HerdrCoreReading {
+    pub core_pid: ProcessId,
+    pub holder_pids: Vec<ProcessId>,
+    pub terminals: Vec<PaneReading>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

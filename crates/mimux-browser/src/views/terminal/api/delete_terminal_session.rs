@@ -8,6 +8,7 @@ pub(in crate::views::terminal) async fn delete_terminal_session(
     client: &MimuxClient,
     session: &HostSession,
 ) -> Result<(), RequestError> {
+    let session = client.gateway_machine().relative_session(session);
     client
         .terminal_sessions()
         .delete_terminal_session(host_request(DeleteTerminalSessionRequest {

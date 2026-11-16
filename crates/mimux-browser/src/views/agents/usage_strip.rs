@@ -12,24 +12,30 @@ use mimux_models::{
     },
 };
 
-use super::{agent_labels::elapsed_text, harness_mark::HarnessMark, usage_feed::use_usage_feed};
-use crate::shared::ui::lucide_icon::LucideIcon;
+use super::{
+    agent_labels::elapsed_text,
+    harness_mark::HarnessMark,
+    usage_feed::{UsageFeed, use_usage_feed},
+};
+use crate::shared::ui::{
+    lucide_icon::LucideIcon,
+    skeleton::{Skeleton, SkeletonShape},
+};
 
 #[component]
 pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
     let i18n = use_i18n();
     let usage = use_usage_feed();
     let unfolded = RwSignal::new(false);
-    let toggle = move || unfolded.update(|unfolded| *unfolded = !*unfolded);
+    let toggle = move || unfolded.update(bool::toggle);
     let accounts = Memo::new(move |_| {
-        usage.with(|usage| {
-            usage
-                .as_ref()
-                .map(|usage| usage.accounts.clone())
-                .unwrap_or_default()
-        })
+        usage.with(|usage| usage.known().map_or_default(|usage| usage.accounts.clone()))
     });
+    let loading = move || usage.with(|usage| *usage == UsageFeed::Loading);
     view! {
+        <Show when=loading>
+            <UsageStripPlaceholder />
+        </Show>
         <Show when=move || accounts.with(|accounts| !accounts.is_empty())>
             <section class="usage-strip">
                 <Show when=move || unfolded.get()>
@@ -66,6 +72,30 @@ pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
                 </div>
             </section>
         </Show>
+    }
+}
+
+/// Holds the strip's height while the first usage loads.
+#[component]
+fn UsageStripPlaceholder() -> impl IntoView {
+    view! {
+        <section class="usage-strip" aria-busy="true">
+            <div class="usage-bar">
+                <div class="usage-chips">
+                    {["5.5rem", "7rem", "5rem"]
+                        .into_iter()
+                        .map(|width| {
+                            view! {
+                                <span class="usage-chip">
+                                    <Skeleton shape=SkeletonShape::Round width="1rem" />
+                                    <Skeleton width />
+                                </span>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </div>
+        </section>
     }
 }
 

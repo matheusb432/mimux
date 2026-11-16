@@ -228,7 +228,7 @@ fn sequences_nest_and_unbinding_one_restores_what_its_leader_replaced() {
 #[test]
 fn chains_append_to_the_last_binding_until_an_unbind_or_clear() {
     let (chained, report) = Keybindings::from_directives(&[
-        bind("ctrl+shift+y", KeybindAction::Text("a".to_owned())),
+        bind("ctrl+shift+y", KeybindAction::Text(b"a".to_vec())),
         KeybindDirective::Chain(KeybindAction::NextTab),
         bind("ctrl+shift+u", KeybindAction::Unbind),
         KeybindDirective::Chain(KeybindAction::PreviousTab),
@@ -238,7 +238,7 @@ fn chains_append_to_the_last_binding_until_an_unbind_or_clear() {
     assert_eq!(
         actions(&chained, &letter(Key::Y, 'y', CTRL_SHIFT)),
         Some(vec![
-            KeybindAction::Text("a".to_owned()),
+            KeybindAction::Text(b"a".to_vec()),
             KeybindAction::NextTab
         ])
     );
@@ -260,7 +260,7 @@ fn the_report_names_unsupported_actions_once_and_global_bindings() {
     let (_, report) = Keybindings::from_directives(&[
         bind("ctrl+shift+o", split()),
         bind("ctrl+shift+e", split()),
-        bind("ctrl+shift+m", KeybindAction::MoveTab(1)),
+        bind("ctrl+shift+m", KeybindAction::ClearScreen),
         bind("ctrl+shift+c", KeybindAction::Unbind),
         flagged(
             KeybindFlag::Global,
@@ -268,7 +268,7 @@ fn the_report_names_unsupported_actions_once_and_global_bindings() {
             KeybindAction::NewTab,
         ),
     ]);
-    assert_eq!(report.unsupported_actions, ["goto_split", "move_tab"]);
+    assert_eq!(report.unsupported_actions, ["goto_split", "clear_screen"]);
     assert!(report.global_bindings);
     assert_eq!(
         Keybindings::from_directives(&[]).1,
@@ -318,6 +318,10 @@ fn actions_map_to_the_window_the_terminal_or_the_keyboard() {
             parameter: None
         })),
         BindingEffect::Window(WindowAction::OpenSettings)
+    );
+    assert_eq!(
+        effect(&KeybindAction::MoveTab(-2)),
+        BindingEffect::Window(WindowAction::MoveTab(-2))
     );
     assert_eq!(
         effect(&KeybindAction::ClearScreen),
@@ -524,6 +528,32 @@ mod keyboard {
     }
 
     #[test]
+    fn ghostty_1_4_defaults_move_tabs_on_page_keys_and_leave_prompt_jumps_to_the_program() {
+        let mut keyboard = keyboard(&[]);
+        for (key, offset) in [(Key::PageUp, -1), (Key::PageDown, 1)] {
+            let chord = press(key, CTRL_SHIFT, None, None);
+            let binding = bound(keyboard.key(&chord.clone()));
+            assert_eq!(
+                binding.actions().actions(),
+                [KeybindAction::MoveTab(offset)]
+            );
+            // With nowhere to move the tab, the key reaches the program.
+            assert_eq!(
+                keyboard.settle(binding, ActionOutcome::NotPerformed),
+                sent(vec![chord.clone()])
+            );
+            assert_eq!(keyboard.key(&released(chord)), unbound(Vec::new()));
+        }
+        // mimux-gui has no prompt marks to jump between, so Ghostty's `jump_to_prompt` keys
+        // reach the program.
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            let chord = press(key, CTRL_SHIFT, None, None);
+            assert_eq!(keyboard.key(&chord.clone()), unbound(Vec::new()));
+            assert_eq!(keyboard.key(&released(chord)), unbound(Vec::new()));
+        }
+    }
+
+    #[test]
     fn unconsumed_bindings_send_their_key_after_the_actions() {
         let mut keyboard = keyboard(&[flagged(
             KeybindFlag::Unconsumed,
@@ -598,7 +628,7 @@ mod keyboard {
                 table: tabs.clone(),
                 keybind: keybind(KeybindFlags::EMPTY, "n", KeybindAction::NextTab).unwrap(),
             },
-            bind("n", KeybindAction::Text("root".to_owned())),
+            bind("n", KeybindAction::Text(b"root".to_vec())),
         ];
         let n = letter(Key::N, 'n', Modifiers::empty());
         let mut keyboard = keyboard(&directives);
@@ -621,7 +651,7 @@ mod keyboard {
         let at_root = bound(keyboard.key(&n.clone()));
         assert_eq!(
             at_root.actions().actions(),
-            [KeybindAction::Text("root".to_owned())]
+            [KeybindAction::Text(b"root".to_vec())]
         );
 
         assert!(keyboard.perform(&mut activator, &activate(false)));

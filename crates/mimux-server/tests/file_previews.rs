@@ -47,6 +47,7 @@ async fn pair(port: u16, origin: &str) -> (String, String) {
     let mut exchange = tonic::Request::new(PairDeviceRequest {
         credential: grant.credential,
         label: "Preview phone".to_owned(),
+        credential_in_response: false,
     });
     exchange
         .metadata_mut()

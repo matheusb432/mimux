@@ -1,0 +1,23 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-spinner {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    flex-shrink: 0;
+    border-radius: ui.$round-radius;
+    border: 2px solid currentcolor;
+    border-right-color: transparent;
+
+    @include ui.motion {
+      animation: var(--animate-spin);
+      animation-duration: 700ms;
+    }
+
+    @include ui.reduced-motion {
+      border-right-color: currentcolor;
+      opacity: 60%;
+    }
+  }
+}

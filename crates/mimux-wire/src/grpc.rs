@@ -10,6 +10,7 @@ mod syntax_highlight;
 mod task_tracker;
 mod terminal_catalog;
 mod terminal_controls;
+mod workspace;
 
 use mimux_models::{
     CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
@@ -41,6 +42,10 @@ use mimux_models::{
 pub use syntax_highlight::{DecodeSyntaxHighlightError, decode_syntax_highlight};
 pub use terminal_controls::decode_terminal_control_opacity_behavior;
 use thiserror::Error;
+pub use workspace::{
+    DecodeWorkspaceRecordError, decode_readable_workspace_records, decode_workspace_records,
+    workspace_records_responses,
+};
 
 use crate::pb;
 
@@ -517,7 +522,7 @@ impl From<TerminalShellLifecycle> for pb::TerminalShellLifecycle {
     fn from(lifecycle: TerminalShellLifecycle) -> Self {
         match lifecycle {
             TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux) => Self::Tmux,
-            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij) => Self::Zellij,
+            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::HerdrCore) => Self::HerdrCore,
             TerminalShellLifecycle::Shell => Self::Shell,
         }
     }
@@ -535,8 +540,8 @@ pub fn decode_terminal_shell_lifecycle(
         pb::TerminalShellLifecycle::Tmux => Ok(TerminalShellLifecycle::Multiplexer(
             TerminalMultiplexer::Tmux,
         )),
-        pb::TerminalShellLifecycle::Zellij => Ok(TerminalShellLifecycle::Multiplexer(
-            TerminalMultiplexer::Zellij,
+        pb::TerminalShellLifecycle::HerdrCore => Ok(TerminalShellLifecycle::Multiplexer(
+            TerminalMultiplexer::HerdrCore,
         )),
         pb::TerminalShellLifecycle::Shell => Ok(TerminalShellLifecycle::Shell),
     }
@@ -719,6 +724,7 @@ impl From<&Profile> for pb::Profile {
             file_filter: pb::ProfileFileFilter::from(profile.file_filter()).into(),
             appearance: Some(profile.appearance().into()),
             terminal_layout_id: profile.terminal_layout().map(|id| *id.as_ref()),
+            shared_id: profile.shared_id().map(ToString::to_string),
         }
     }
 }
@@ -732,6 +738,11 @@ impl TryFrom<pb::Profile> for Profile {
             .map(TerminalLayoutId::try_new)
             .transpose()
             .map_err(|_| DecodeModelError::InvalidField("profile.terminal_layout_id"))?;
+        let shared_id = profile
+            .shared_id
+            .map(mimux_models::workspace::ProfileSharedId::try_new)
+            .transpose()
+            .map_err(|_| DecodeModelError::InvalidField("profile.shared_id"))?;
         let projects = profile
             .projects
             .into_iter()
@@ -753,7 +764,11 @@ impl TryFrom<pb::Profile> for Profile {
                 .try_into()?,
         )
         .map_err(|_| DecodeModelError::InvalidField("profile.projects"))
-        .map(|profile| profile.with_terminal_layout(terminal_layout))
+        .map(|profile| {
+            profile
+                .with_terminal_layout(terminal_layout)
+                .with_shared_id(shared_id)
+        })
     }
 }
 
@@ -1656,11 +1671,47 @@ mod tests {
             name: "work".to_owned(),
             projects: Vec::new(),
             file_filter: pb::ProfileFileFilter::Unspecified.into(),
+            shared_id: None,
         };
 
         assert_eq!(
             Profile::try_from(profile),
             Err(DecodeModelError::UnknownEnum("profile_file_filter"))
+        );
+    }
+
+    #[test]
+    fn a_profile_carries_its_shared_id_and_one_from_an_older_server_has_none() {
+        let profile = pb::Profile {
+            terminal_layout_id: None,
+            appearance: Some(pb::ProfileAppearance {
+                icon: "folder-git-2".to_owned(),
+                color: "#f47700".to_owned(),
+            }),
+            profile_id: 1,
+            name: "work".to_owned(),
+            projects: Vec::new(),
+            file_filter: pb::ProfileFileFilter::ProfileProjects.into(),
+            shared_id: Some("ab".repeat(16)),
+        };
+        let decoded = Profile::try_from(profile.clone()).unwrap();
+        assert_eq!(
+            decoded.shared_id().map(ToString::to_string),
+            Some("ab".repeat(16))
+        );
+        assert_eq!(pb::Profile::from(&decoded), profile);
+        let older = Profile::try_from(pb::Profile {
+            shared_id: None,
+            ..profile.clone()
+        })
+        .unwrap();
+        assert_eq!(older.shared_id(), None);
+        assert_eq!(
+            Profile::try_from(pb::Profile {
+                shared_id: Some("NOT-HEX".to_owned()),
+                ..profile
+            }),
+            Err(DecodeModelError::InvalidField("profile.shared_id"))
         );
     }
 

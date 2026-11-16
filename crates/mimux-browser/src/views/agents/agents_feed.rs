@@ -8,7 +8,7 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use mimux_client::MimuxClient;
 use mimux_models::{
-    HostSession, RemoteHost,
+    GatewayMachine, HostSession, MachineName, RemoteHost,
     agents::{
         AgentThreadHistory, AgentsSnapshot, AgentsSummary, SessionMark,
         thread_zones::AgentThreadCounts,
@@ -20,9 +20,23 @@ use crate::shared::{
     error::log_warning,
     foreground::{ForegroundContext, ForegroundGeneration, now_ms},
     grpc::RequestError,
+    snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::{Updates, reconnect_backoff::ReconnectBackoff},
     wire_contract::use_wire_contract_check,
 };
+
+const AGENTS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("agents.workspace");
+/// The agents a per-origin snapshot kept, which name its box's own agents with no host.
+const LEGACY_AGENTS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("agents");
+
+/// The agents with the box that reported them, so their sessions keep naming their machine.
+#[derive(Clone, PartialEq, prost::Message)]
+struct SavedAgents {
+    #[prost(string, optional, tag = "1")]
+    machine: Option<String>,
+    #[prost(message, optional, tag = "2")]
+    response: Option<WatchAgentsResponse>,
+}
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
 /// A server without agents closes their stream at once, so reopening backs off this far.
@@ -43,6 +57,25 @@ pub(crate) enum AgentsFeed {
 }
 
 impl AgentsFeed {
+    /// Whether the feed holds agents, which a new stream refreshes rather than replaces with
+    /// a loading state.
+    const fn is_known(&self) -> bool {
+        matches!(self, Self::Known { .. } | Self::Summarized(_))
+    }
+
+    /// The feed as one stream response, which [`receive`] reads back.
+    fn to_response(&self) -> Option<WatchAgentsResponse> {
+        match self {
+            Self::Known { snapshot, history } => {
+                let mut response = WatchAgentsResponse::from(snapshot);
+                response.threads = history.as_ref().map(Into::into);
+                Some(response)
+            }
+            Self::Summarized(summary) => Some(WatchAgentsResponse::from(summary)),
+            Self::Loading | Self::Unavailable => None,
+        }
+    }
+
     /// The summary of the known agents; `None` while they are loading or unavailable.
     fn summary(&self) -> Option<AgentsSummary> {
         match self {
@@ -58,6 +91,8 @@ impl AgentsFeed {
 #[derive(Clone, Copy)]
 pub(crate) struct AgentsContext {
     feed: RwSignal<AgentsFeed>,
+    /// The box the feed's agents came from, which names its own agents with no host.
+    gateway: RwSignal<GatewayMachine>,
     summary: Memo<Option<AgentsSummary>>,
     counts: Memo<Option<AgentThreadCounts>>,
     /// How many mounted screens show each agent's details.
@@ -67,6 +102,11 @@ pub(crate) struct AgentsContext {
 impl AgentsContext {
     pub(crate) fn feed(self) -> ReadSignal<AgentsFeed> {
         self.feed.read_only()
+    }
+
+    /// The box whose own agents the feed names with no host.
+    pub(crate) fn gateway_untracked(self) -> GatewayMachine {
+        self.gateway.get_untracked()
     }
 
     /// Follows every agent's details while the calling component lives, instead of the summary.
@@ -104,6 +144,9 @@ impl AgentsContext {
         session: &HostSession,
         attention_pending: bool,
     ) -> Option<SessionMark> {
+        let session = &self
+            .gateway
+            .with(|gateway| gateway.relative_session(session));
         self.feed.with(|feed| match feed {
             AgentsFeed::Known { snapshot, .. } => {
                 SessionMark::new(snapshot.session_agents(session), attention_pending)
@@ -142,13 +185,43 @@ pub(crate) fn provide_agents_feed() {
     let grpc_client = expect_context::<MimuxClient>();
     let foreground = expect_context::<ForegroundContext>();
     let request_wire_contract_check = use_wire_contract_check();
-    let feed = RwSignal::new(AgentsFeed::Loading);
+    let snapshot = expect_context::<SnapshotStore>();
+    let saved = snapshot
+        .restore::<SavedAgents>(AGENTS_SNAPSHOT)
+        .and_then(|saved| {
+            let machine = saved.machine.map(MachineName::try_new).transpose().ok()?;
+            Some((GatewayMachine::new(machine), saved.response?))
+        })
+        .or_else(|| {
+            let response = snapshot.restore::<WatchAgentsResponse>(LEGACY_AGENTS_SNAPSHOT)?;
+            Some((snapshot.legacy_machine(), response))
+        })
+        .and_then(|(machine, response)| {
+            Some((machine, receive(&AgentsFeed::Loading, response).ok()?))
+        });
+    let (saved_gateway, saved) = saved.unzip();
+    let feed = RwSignal::new(saved.unwrap_or_default());
+    let gateway = RwSignal::new(saved_gateway.unwrap_or_default());
+    snapshot.follow(
+        AGENTS_SNAPSHOT,
+        move || feed.track(),
+        move || {
+            let response = feed.try_with_untracked(AgentsFeed::to_response).flatten()?;
+            Some(SavedAgents {
+                machine: gateway
+                    .try_with_untracked(|gateway| gateway.name().map(ToString::to_string))
+                    .flatten(),
+                response: Some(response),
+            })
+        },
+    );
     let summary = Memo::new(move |_| feed.with(AgentsFeed::summary));
     let counts =
         Memo::new(move |_| summary.with(|summary| summary.as_ref().map(AgentsSummary::counts)));
     let detail_screens = RwSignal::new(0_usize);
     provide_context(AgentsContext {
         feed,
+        gateway,
         summary,
         counts,
         detail_screens,
@@ -169,9 +242,12 @@ pub(crate) fn provide_agents_feed() {
                 return (generation, detail);
             }
             abort_stream(abort_handle);
-            // Agents change while the page is hidden, so what it showed is no longer known; a
-            // screen that only asks for more detail keeps the summary until the details arrive.
-            if previous.is_none_or(|(previous, _)| previous != generation) {
+            // Known agents stay on screen until the new stream's first answer replaces them, so
+            // returning to the page or losing the server moves nothing; the connection status
+            // reports what is stale.
+            if previous.is_none_or(|(previous, _)| previous != generation)
+                && !feed.with_untracked(AgentsFeed::is_known)
+            {
                 feed.set(AgentsFeed::Loading);
             }
             if generation.is_some() {
@@ -180,6 +256,7 @@ pub(crate) fn provide_agents_feed() {
                 let stream = AgentsStream {
                     grpc_client: grpc_client.clone(),
                     feed,
+                    gateway,
                     detail,
                     request_wire_contract_check: Rc::clone(&request_wire_contract_check),
                 };
@@ -205,6 +282,7 @@ fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
 struct AgentsStream {
     grpc_client: MimuxClient,
     feed: RwSignal<AgentsFeed>,
+    gateway: RwSignal<GatewayMachine>,
     detail: AgentsDetail,
     /// Asks whether the server was updated when a frame cannot be decoded, so a stale page
     /// reloads instead of retrying forever.
@@ -232,7 +310,7 @@ impl AgentsStream {
                 Err(error) => {
                     self.check_contract_after(&error);
                     log_warning("opening agents stream failed", RequestError::from(error));
-                    self.feed.set(AgentsFeed::Unavailable);
+                    self.mark_unavailable_unless_known();
                     None
                 }
             };
@@ -241,6 +319,14 @@ impl AgentsStream {
     }
 
     async fn consume(&self, mut updates: Updates<WatchAgentsResponse>) {
+        let gateway = updates.gateway().clone();
+        // A stream from another box than the feed's first answers whole, so the feed follows it
+        // from that answer on.
+        let mut followed = if self.gateway.get_untracked() == gateway {
+            None
+        } else {
+            Some(AgentsFeed::Loading)
+        };
         loop {
             let response = match updates.message().await {
                 Ok(Some(response)) => response,
@@ -251,8 +337,15 @@ impl AgentsStream {
                     break;
                 }
             };
-            match self.feed.with_untracked(|feed| receive(feed, response)) {
-                Ok(next) => self.feed.set(next),
+            let received = match followed.take() {
+                Some(feed) => receive(&feed, response),
+                None => self.feed.with_untracked(|feed| receive(feed, response)),
+            };
+            match received {
+                Ok(next) => {
+                    self.gateway.set(gateway.clone());
+                    self.feed.set(next);
+                }
                 Err(error) => {
                     (self.request_wire_contract_check)();
                     log_warning("decoding agents failed", error);
@@ -260,7 +353,13 @@ impl AgentsStream {
                 }
             }
         }
-        self.feed.set(AgentsFeed::Loading);
+    }
+
+    /// Reports agents unavailable unless the feed already holds some, which stay on screen.
+    fn mark_unavailable_unless_known(&self) {
+        if !self.feed.with_untracked(AgentsFeed::is_known) {
+            self.feed.set(AgentsFeed::Unavailable);
+        }
     }
 
     fn check_contract_after(&self, error: &tonic::Status) {

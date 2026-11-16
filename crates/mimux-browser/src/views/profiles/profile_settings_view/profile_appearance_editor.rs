@@ -283,11 +283,7 @@ fn ProfileAppearanceFields(state: ProfileAppearanceEditorState) -> impl IntoView
                 <IconPicker
                     options
                     selected_id=Signal::derive(move || {
-                        state
-                            .draft
-                            .get()
-                            .map(|draft| draft.icon().as_str().to_owned())
-                            .unwrap_or_default()
+                        state.draft.get().map_or_default(|draft| draft.icon().as_str().to_owned())
                     })
                     selected_color=Signal::derive(move || {
                         state.draft.get().map(|draft| draft.color().rgb())

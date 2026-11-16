@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use mimux_models::RemoteHost;
 
+use super::WindowShell;
 use crate::server_link::ServerReach;
 
 /// The header's subtitle while the server is lost.
@@ -71,6 +72,19 @@ fn sessions_sentence(machines: &[&str]) -> String {
         [leading @ .., last] => format!("{}, and {last}", leading.join(", ")),
     };
     format!("Your sessions on {place} keep running.")
+}
+
+impl WindowShell {
+    /// The panel the window shows while it cannot reach its server; `local_host` names this
+    /// machine.
+    #[must_use]
+    pub fn lost_server(&self, local_host: &str) -> Option<LostServerView> {
+        LostServerView::new(
+            &self.server_reach,
+            local_host,
+            self.tabs.sessions().iter().map(|tab| tab.session().host()),
+        )
+    }
 }
 
 #[cfg(test)]

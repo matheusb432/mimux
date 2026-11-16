@@ -182,8 +182,7 @@ pub(super) fn LayoutWorkspace(
                                         catalog
                                             .get()
                                             .and_then(Result::ok)
-                                            .map(|catalog| catalog.layouts().to_vec())
-                                            .unwrap_or_default()
+                                            .map_or_default(|catalog| catalog.layouts().to_vec())
                                     }
                                     key=TerminalLayout::id
                                     let:option
@@ -291,7 +290,7 @@ fn LayoutChoice(option: TerminalLayout, workspace: Workspace) -> impl IntoView {
             class="layout-workspace-choice"
             aria-label=move || {
                 td_string!(
-                    i18n.get_locale(), terminal_layouts.edit_layout, title = option.get().map(|layout| layout.configuration().title().to_string()).unwrap_or_default()
+                    i18n.get_locale(), terminal_layouts.edit_layout, title = option.get().map_or_default(|layout| layout.configuration().title().to_string())
                 )
             }
             aria-description=move || {
@@ -599,7 +598,7 @@ pub(super) fn ArrangeButton(
             aria_pressed=active
             disabled
             on_click=Callback::new(move |()| {
-                active.update(|active| *active = !*active);
+                active.update(bool::toggle);
                 on_toggle.run(());
             })
         >

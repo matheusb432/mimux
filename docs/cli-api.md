@@ -80,7 +80,7 @@ The [update operation](../crates/mimux-application/src/projects/update_project.r
 | `OpenProfileTerminalTab` | `profile tabs open ID SESSION` | Saves open-tab intent for a session managed by the profile. |
 | `CloseProfileTerminalTabs` | `profile tabs close ID SESSION...` | Removes saved-tab intent while preserving session processes. |
 
-`ReorderProjectTerminalTabs` has no CLI action; [Terminal](agents/terminal.md#tab-intent-and-navigation) describes the saved tab order.
+`ReorderProjectTerminalTabs` has no CLI action; [Terminal](agents/terminal/tabs.md#tab-intent-and-navigation) describes the saved tab order.
 
 Inspect with `profile list --json`, `profile get ID`, `profile active`, and `profile tabs list ID`.
 `profile active` is a read; `ensure-active` can write.
@@ -224,7 +224,7 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | RPC or action | State boundary | CLI access |
 | -- | -- | -- |
 | `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. | `project sessions ID SESSION...` |
-| `StartScratchTerminalSession` | Starts a session outside every project in the home directory through the selected multiplexer; no database write. | `terminal scratch BASE [--host HOST]` |
+| `StartScratchTerminalSession` | Starts a session outside every project in the home directory, or on this machine in a directory the request names, through the selected multiplexer; no database write. | `terminal scratch BASE [--host HOST]` |
 | `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION [--host HOST]` |
 | `UploadFile` | Creates a filesystem file without overwriting. | `file upload SOURCE --to DIRECTORY [--name NAME]` |
 | `UploadProjectFile` | Writes to the project upload destination on this machine or a configured host, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE [--to DIRECTORY] [--name NAME]` |
@@ -237,6 +237,10 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | `MountApp` | Creates an in-memory grant for the calling device and may run the app's start command; no database write. | Browser app frames; no CLI command, since a grant serves one frame. |
 | `GetProfileFileScope`, `ListDirectory`, `SearchFiles`, `ReadFile` | Reads file scope or the filesystem. | PWA RPCs; this mutation API does not add file browsing commands. |
 | `GetPairingStatus`, `GetConnectionAuthentication`, `OpenStreamConnection` | Reads pairing/authentication state or creates transient stream connection state. | Existing client/connection flows; tabs list uses stream bootstrap. |
+| `GetWorkspaceReplication`, `SyncWorkspacePeers` | Reads this box's workspace store and how it replicates each joined host, or reconnects them; host credential only. | `workspace status [--json]` |
+| `JoinWorkspace` | Makes a configured host a copy of this box's workspace, keeping only the host's paired devices, which this box takes too, after both boxes rehearse their writes and both databases are backed up, then joins it; a dry run only reports; host credential only. | `workspace join HOST [--dry-run] [--json]` |
+| `AdoptWorkspace`, `BackUpDatabase` | Makes this box a copy of a host's workspace, keeping its paired devices, and joins the host, or only rehearses that; or copies the database into `backups`; host credential only. | `workspace adopt HOST [--rehearse]`, run by `join` on the other box; `workspace backup [--label LABEL] [--json]` |
+| `LeaveWorkspace` | Stops replicating a host on this box only, keeping the workspace; host credential only. | `workspace leave HOST` |
 | Theme, hidden-files visibility, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
 | Terminal input, resize, activity, quick-read streams | PTY or in-memory stream state; terminal input can have shell-defined effects. | `terminal attach SESSION` on supported native platforms. |
 
@@ -250,7 +254,7 @@ Session creation can partially succeed and reports already-created session names
 
 ## Terminal panes
 
-These RPCs serve agents and scripts rather than PWA screens; [Terminal](agents/terminal.md#reading-and-typing-into-panes) owns their contract and [pane commands](../crates/mimux-cli/src/terminal/panes.rs) their CLI.
+These RPCs serve agents and scripts rather than PWA screens; [Terminal](agents/terminal/panes.md#reading-and-typing-into-panes) owns their contract and [pane commands](../crates/mimux-cli/src/terminal/panes.rs) their CLI.
 None writes the database, and each takes `--host HOST` for a configured host, whose own Mimux answers.
 
 | RPC | CLI action | Effect |
@@ -283,7 +287,7 @@ Recordings live in the server's state files rather than its database, and the PW
 Durations read as `30s`, `90m`, `2h`, or `1h30m` in whole seconds; [the CLI owner](../crates/mimux-cli/src/monitor.rs) owns the defaults.
 `wait` exits 0 when the recording finished and 3 when it was stopped or interrupted, rides out a server restart, and fails as unavailable once the recording runs well past its deadline, naming the server's last failure when the server could not answer.
 Agents run it as a background process and read the report once it returns.
-`--json` returns a versioned report, `schema_version: 1`, holding `monitor`, `monitors`, `report`, or `snapshot` records with RFC 3339 times, while `stop --json` returns the acknowledged `id`.
+`--json` returns a versioned report, `schema_version: 2`, holding `monitor`, `monitors`, `report`, or `snapshot` records with RFC 3339 times, while `stop --json` returns the acknowledged `id`.
 
 ```sh
 mimux monitor start --for 2h --every 30s --label tmux-audit

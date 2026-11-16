@@ -5,6 +5,7 @@ pub(crate) mod application_navigation;
 mod application_router;
 mod catalog_changes;
 mod files_route_view;
+mod gateway_moves;
 mod keyboard_viewport;
 mod project_workspace;
 mod settings_detail_layout;
@@ -17,7 +18,7 @@ use leptos_i18n::t_string;
 use leptos_router::{components::Router, hooks::use_location};
 use mimux_client::MimuxClient;
 use mimux_i18n::{mimux_i18n_provider, use_i18n};
-use mimux_models::HostSession;
+use mimux_models::{GatewayMachine, HostSession, connections::ConnectionOrigin};
 pub(crate) use project_workspace::WorkspaceRoutes;
 use thiserror::Error;
 
@@ -25,6 +26,7 @@ use crate::{
     app::application_navigation::provide_terminal_navigation,
     shared::{
         error::{log_error, opaque_diagnostic},
+        snapshot_store::SnapshotStore,
         theme::application_theme_context::provide_theme,
         toast::toast_context::{ToastLayer, provide_toasts},
         ui::{
@@ -34,10 +36,7 @@ use crate::{
         },
     },
     views::{
-        connections::{
-            computer_launch,
-            computers::{self, ComputerClientError, ComputerSelection},
-        },
+        connections::gateway::{Gateway, GatewayClientError},
         files::files_view_state::{provide_file_listing_generation, provide_files_state},
         profiles::api::query::provide_active_profile,
         projects::api::query::provide_project_catalog,
@@ -60,6 +59,7 @@ fn MimuxI18nProvider(children: Children) -> impl IntoView {
 pub(crate) fn App() -> impl IntoView {
     crate::views::connections::page_start::record_page_start();
     keyboard_viewport::install_keyboard_viewport_metrics();
+    enable_pressed_states();
     application_router::canonicalize_legacy_terminal_route();
     // Register before Router so a blocked history traversal cannot replace the form.
     crate::shared::unsaved_changes::provide_unsaved_changes();
@@ -73,24 +73,28 @@ pub(crate) fn App() -> impl IntoView {
     }
 }
 
+/// Mounts the application on the box it called last at once; which box answers is checked in the
+/// background, so nothing waits for the network before the first frame.
 #[component]
 fn AppShell() -> impl IntoView {
-    let selection = match computer_selection_from_browser() {
-        Ok(selection) => selection,
+    match gateway_from_browser() {
+        Ok((gateway, client)) => view! { <GatewayShell gateway client /> }.into_any(),
         Err(error) => {
             log_error("Mimux gRPC client initialization failed", error);
-            return view! { <StartupFailed /> }.into_any();
+            view! { <StartupFailed /> }.into_any()
         }
-    };
-    view! {
-        <computer_launch::ComputerLaunchGate
-            selection
-            shell=Callback::new(|(selection, reachability)| {
-                view! { <ComputerShell selection reachability /> }.into_any()
-            })
-        />
     }
-    .into_any()
+}
+
+/// iOS Safari applies `:active` only to pages that listen for touches, so pressed states need a
+/// listener even though it does nothing.
+fn enable_pressed_states() {
+    let _ = leptos_use_event_listener::use_event_listener_with_options(
+        document(),
+        leptos::ev::touchstart,
+        |_| {},
+        leptos_use_event_listener::UseEventListenerOptions::default().passive(true),
+    );
 }
 
 #[component]
@@ -106,27 +110,30 @@ fn StartupFailed() -> impl IntoView {
     }
 }
 
-/// Provides the application's client for the computer chosen at launch.
+/// Provides the application's client, which follows the box the app calls, and the snapshot of
+/// what the app last showed of the workspace.
 #[component]
-fn ComputerShell(
-    selection: ComputerSelection,
-    reachability: computer_launch::LaunchReachability,
-) -> impl IntoView {
-    let grpc_client = match computers::client_for(&selection.selected) {
-        Ok(client) => client,
-        Err(error) => {
-            log_error(
-                "Mimux gRPC client initialization failed",
-                MimuxClientInitError::from(error),
-            );
-            return view! { <StartupFailed /> }.into_any();
-        }
-    };
+fn GatewayShell(gateway: Gateway, client: MimuxClient) -> impl IntoView {
     QueryClient::new().provide();
-    provide_context(selection);
-    provide_context(reachability);
-    provide_context(grpc_client);
     crate::shared::foreground::provide_foreground();
+    let boxes = gateway.boxes_untracked();
+    let legacy_origins = [gateway.origin_untracked(), gateway.page()]
+        .into_iter()
+        .chain(boxes.iter().map(|known| known.origin.clone()))
+        .map(|origin| {
+            let machine = boxes.get(&origin).and_then(|known| known.machine.clone());
+            (origin, GatewayMachine::new(machine))
+        })
+        .collect::<Vec<_>>();
+    SnapshotStore::load(
+        &legacy_origins
+            .iter()
+            .map(|(origin, machine)| (origin.as_str(), machine.clone()))
+            .collect::<Vec<_>>(),
+    )
+    .provide();
+    provide_context(gateway);
+    provide_context(client);
     on_cleanup(crate::shared::streaming::shutdown);
     provide_theme();
     view! {
@@ -135,14 +142,16 @@ fn ComputerShell(
             <AuthenticatedAppShell />
         </crate::views::connections::authentication_gate::AuthenticationGate>
     }
-    .into_any()
 }
 
 #[component]
 fn AuthenticatedAppShell() -> impl IntoView {
     let grpc_client = expect_context::<MimuxClient>();
     crate::views::connections::authentication_gate::report_page_start_once_paired();
+    crate::views::connections::device_credential::adopt_device_credential_once_paired();
     provide_active_profile();
+    crate::views::profiles::chosen_profile::follow_chosen_profile();
+    gateway_moves::leave_numbered_records_after_moves();
     provide_project_catalog();
     catalog_changes::follow_catalog_changes();
     crate::views::agents::agents_feed::provide_agents_feed();
@@ -190,6 +199,8 @@ fn AuthenticatedAppShell() -> impl IntoView {
         activity_enabled,
         terminal_route,
     );
+    let connection_status =
+        crate::views::connections::connection_status_indicator::provide_connection_status();
     view! {
         <DialogNotificationProvider content=ViewFn::from(|| view! { <ToastLayer /> })>
             <div
@@ -199,8 +210,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
                     (workspace_route.get() && workspace.project.get().is_some()).to_string()
                 }
             >
-                <crate::views::connections::authentication_gate::ConnectionNotice />
-                <crate::views::connections::computer_notice::ComputerFallbackNotice />
+                {connection_status}
                 <TerminalWorkspace
                     workspace_route
                     terminal_route
@@ -225,16 +235,14 @@ enum MimuxClientInitError {
     #[error("the browser origin is not a valid connection origin")]
     InvalidOrigin(#[from] mimux_models::connections::ConnectionValueError),
     #[error(transparent)]
-    Client(#[from] ComputerClientError),
+    Client(#[from] GatewayClientError),
 }
 
-fn computer_selection_from_browser() -> Result<ComputerSelection, MimuxClientInitError> {
+fn gateway_from_browser() -> Result<(Gateway, MimuxClient), MimuxClientInitError> {
     let origin = web_sys::window()
         .ok_or(MimuxClientInitError::MissingWindow)?
         .location()
         .origin()
         .map_err(|error| MimuxClientInitError::MissingOrigin(opaque_diagnostic(&error)))?;
-    Ok(ComputerSelection::load(
-        mimux_models::connections::ConnectionOrigin::parse(&origin)?,
-    ))
+    Ok(Gateway::start(ConnectionOrigin::parse(&origin)?)?)
 }

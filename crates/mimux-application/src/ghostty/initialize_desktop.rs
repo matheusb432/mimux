@@ -5,7 +5,7 @@ use mimux_models::{TerminalTabTitleMode, ghostty::InheritedAppearance};
 use super::{
     Desktop, DesktopTabs,
     ports::{DesktopClient, DesktopSettings},
-    require_desktop_shader, require_tmux,
+    require_desktop_shader, require_persistent_sessions,
     select_desktop_profile::{self, SelectDesktopProfile},
 };
 
@@ -20,7 +20,7 @@ pub async fn execute(
     client: &impl DesktopClient,
     settings: &impl DesktopSettings,
 ) -> anyhow::Result<Desktop> {
-    require_tmux::execute((), client).await?;
+    require_persistent_sessions::execute((), client).await?;
     let mut saved = settings.load()?;
     require_desktop_shader::execute(&saved.appearance, settings)?;
     let selected = select_desktop_profile::execute(
@@ -59,7 +59,7 @@ pub async fn execute(
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
+    use mimux_models::TerminalShellLifecycle;
 
     use crate::ghostty::{
         initialize_desktop::{self, InitializeDesktop},
@@ -71,25 +71,20 @@ mod tests {
     async fn unsupported_lifecycle_does_not_persist_desktop_selection() -> anyhow::Result<()> {
         let settings = Settings::new();
         let mut client = Client::new();
-        for lifecycle in [
-            TerminalShellLifecycle::Shell,
-            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij),
-        ] {
-            client.lifecycle = lifecycle;
-            assert!(
-                initialize_desktop::execute(
-                    InitializeDesktop {
-                        requested_profile: None,
-                        inherited: inherited(),
-                    },
-                    &client,
-                    &settings
-                )
-                .await
-                .is_err()
-            );
-            assert_eq!(settings.load()?.profile, None);
-        }
+        client.lifecycle = TerminalShellLifecycle::Shell;
+        assert!(
+            initialize_desktop::execute(
+                InitializeDesktop {
+                    requested_profile: None,
+                    inherited: inherited(),
+                },
+                &client,
+                &settings
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(settings.load()?.profile, None);
         Ok(())
     }
 }

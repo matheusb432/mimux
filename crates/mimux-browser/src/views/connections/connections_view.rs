@@ -8,13 +8,14 @@ use mimux_models::connections::{
 use mimux_wire::pb;
 
 use super::{
-    authentication_gate::{AuthenticationState, ConnectionSession, PairingForm},
-    computer_switcher::ComputerSwitcher,
+    authentication_gate::{ConnectionSession, PairingForm},
+    connection_status::AuthenticationState,
     connections_tour,
     pairing_address::{PairingAddress, pairing_addresses},
     pairing_code::PairingCode,
     remote_ssh_hosts::RemoteSshHosts,
     secure_access_setup::SecureAccess,
+    workspace_boxes_card::WorkspaceBoxesCard,
 };
 use crate::shared::{
     grpc::RequestError,
@@ -151,7 +152,7 @@ pub(crate) fn ConnectionsView(on_back: Callback<()>) -> impl IntoView {
                 guide=connections_tour::CONNECTIONS_TOUR
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <ComputerSwitcher />
+                <WorkspaceBoxesCard />
                 <Show
                     when=move || session.state.get() == AuthenticationState::Paired
                     fallback=move || {

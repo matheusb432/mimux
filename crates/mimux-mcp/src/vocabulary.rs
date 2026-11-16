@@ -105,16 +105,18 @@ pub(crate) fn pane_text(pane: TerminalPaneId) -> String {
     format!("%{}", pane.get())
 }
 
-/// Reads a pane as tmux writes it, `%3`, or as its number alone.
+/// Reads a pane as tmux writes it, `%3`, as its number alone, or as a herdr-core terminal's
+/// address such as `t3`.
 pub(crate) fn parse_pane(raw: &str) -> Result<TerminalPaneId, ToolError> {
-    let digits = raw.strip_prefix('%').unwrap_or(raw);
+    let digits = raw.trim_prefix('%');
     digits
         .bytes()
         .all(|byte| byte.is_ascii_digit())
         .then(|| digits.parse().ok())
         .flatten()
         .map(TerminalPaneId::new)
-        .ok_or_else(|| ToolError::InvalidInput(format!("{raw:?} is not a pane such as %3")))
+        .or_else(|| TerminalPaneId::from_herdr_core_address(raw))
+        .ok_or_else(|| ToolError::InvalidInput(format!("{raw:?} is not a pane such as %3 or t3")))
 }
 
 /// A `key=value` token's value: bare unless it holds whitespace or a quote, which would split
@@ -145,10 +147,11 @@ mod tests {
     }
 
     #[test]
-    fn panes_read_as_tmux_writes_them_or_as_numbers() {
+    fn panes_read_as_tmux_or_herdr_core_writes_them_or_as_numbers() {
         assert_eq!(parse_pane("%3").ok(), Some(TerminalPaneId::new(3)));
         assert_eq!(parse_pane("12").ok(), Some(TerminalPaneId::new(12)));
-        for invalid in ["", "%", "%x", "-1", "%%3", "+3", "%+3"] {
+        assert_eq!(parse_pane("t1b").ok(), Some(TerminalPaneId::new(20)));
+        for invalid in ["", "%", "%x", "-1", "%%3", "+3", "%+3", "%t3", "work"] {
             assert!(parse_pane(invalid).is_err(), "{invalid:?}");
         }
         assert_eq!(pane_text(TerminalPaneId::new(3)), "%3");

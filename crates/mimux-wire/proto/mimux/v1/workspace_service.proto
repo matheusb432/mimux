@@ -1,0 +1,139 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/workspace_stream.proto";
+
+// Replicates the workspace with the joined peers. These requests change or report this box's
+// replication, so the server answers them only for its host credential, as the CLI sends it.
+service WorkspaceService {
+  rpc GetWorkspaceReplication(GetWorkspaceReplicationRequest) returns (GetWorkspaceReplicationResponse);
+  rpc SyncWorkspacePeers(SyncWorkspacePeersRequest) returns (SyncWorkspacePeersResponse);
+  // Copies this box's database whole into `backups` beside it.
+  rpc BackUpDatabase(BackUpDatabaseRequest) returns (BackUpDatabaseResponse);
+  // Makes a configured host a copy of this box's workspace, keeping only the host's paired
+  // devices, which this box takes too, then joins it, after backing up both databases. A dry run
+  // only reports.
+  rpc JoinWorkspace(JoinWorkspaceRequest) returns (JoinWorkspaceResponse);
+  // Makes this box a copy of a configured host's workspace, keeping only this box's paired
+  // devices, and joins the host. A rehearsal only reports what this box would refuse.
+  rpc AdoptWorkspace(AdoptWorkspaceRequest) returns (AdoptWorkspaceResponse);
+  // Stops replicating a host on this box only, keeping the workspace as it is.
+  rpc LeaveWorkspace(LeaveWorkspaceRequest) returns (LeaveWorkspaceResponse);
+}
+
+message GetWorkspaceReplicationRequest {}
+
+message GetWorkspaceReplicationResponse {
+  // This box's machine name, store incarnation, and last change.
+  WorkspaceAnnouncement store = 1;
+  repeated WorkspacePeerReplication peers = 2;
+  repeated WorkspaceParkedRecord parked = 3;
+  uint64 tombstones = 4;
+}
+
+// How this box replicates a peer it joined.
+message WorkspacePeerReplication {
+  string machine = 1;
+  oneof state {
+    WorkspacePeerPending pending = 2;
+    WorkspacePeerSynced synced = 3;
+    // Why the peer cannot be reached now.
+    string unreachable = 4;
+    // Why the peer's Mimux cannot replicate yet.
+    string unsupported = 5;
+    // Why this box refuses the peer's records.
+    string refused = 6;
+  }
+  // How far this box pulled the peer; absent before the first page.
+  optional WorkspaceCursor cursor = 7;
+  optional int64 joined_at_unix_millis = 8;
+  optional int64 synced_at_unix_millis = 9;
+}
+
+message WorkspacePeerPending {}
+message WorkspacePeerSynced {}
+
+// A record from a peer that waits to apply here.
+message WorkspaceParkedRecord {
+  string kind = 1;
+  string key = 2;
+  string reason = 3;
+}
+
+message SyncWorkspacePeersRequest {}
+message SyncWorkspacePeersResponse {}
+
+message BackUpDatabaseRequest {
+  // Names the copy, such as `before-join`.
+  string label = 1;
+}
+
+message BackUpDatabaseResponse {
+  string path = 1;
+}
+
+message JoinWorkspaceRequest {
+  string host = 1;
+  bool dry_run = 2;
+}
+
+message JoinWorkspaceResponse {
+  reserved 1, 2;
+  // What the host loses and keeps, by kind.
+  repeated WorkspaceHostChanges host_changes = 8;
+  // The host's devices this box refused.
+  repeated WorkspaceRefusedRecord refused = 3;
+  // The backups taken before anything changed; absent from a dry run.
+  optional string local_backup = 4;
+  optional string peer_backup = 5;
+  // Whether the boxes joined. False for a dry run, and when either box refused a write: `refused`
+  // lists this box's refusals and `peer_refused` the host's. A refusal either box finds while
+  // rehearsing stops the join before either box changes; one the host finds only while adopting
+  // leaves the host unchanged and this box holding the host's devices.
+  bool joined = 6;
+  repeated WorkspaceRefusedRecord peer_refused = 7;
+}
+
+// What the host loses and keeps of one kind, each record by what names it.
+message WorkspaceHostChanges {
+  string kind = 1;
+  // The host's records this box lacks, which the host deletes.
+  repeated string deleted = 2;
+  // The host's records this box holds differently, whose values the host replaces.
+  repeated string replaced = 3;
+  // The host's paired devices this box lacks, which both boxes keep.
+  repeated string kept = 4;
+}
+
+message WorkspaceRefusedRecord {
+  string kind = 1;
+  string key = 2;
+  string reason = 3;
+}
+
+message AdoptWorkspaceRequest {
+  string host = 1;
+  // Only finds what this box would refuse, then undoes it.
+  bool rehearse = 2;
+}
+
+message AdoptWorkspaceResponse {
+  // How many of the host's records this box took.
+  uint64 adopted = 1;
+  repeated WorkspaceRefusedRecord refused = 2;
+  // Whether this box took the workspace and joined the host; it does neither when it refuses a
+  // write, which `refused` lists, or only rehearses.
+  bool committed = 3;
+  // How many of this box's own records it deleted, as the host lacks them.
+  uint64 deleted = 4;
+}
+
+message LeaveWorkspaceRequest {
+  string host = 1;
+}
+
+message LeaveWorkspaceResponse {
+  // Whether this box had joined the host.
+  bool left = 1;
+}

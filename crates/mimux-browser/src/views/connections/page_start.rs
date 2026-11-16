@@ -66,9 +66,6 @@ const fn restart_reason_name(reason: PageRestartReason) -> &'static str {
         PageRestartReason::ServerContractChanged => "server-contract-changed",
         PageRestartReason::ConnectionRestored => "connection-restored",
         PageRestartReason::Paired => "paired",
-        PageRestartReason::ComputerSwitched => "computer-switched",
-        PageRestartReason::ComputerFellBack => "computer-fell-back",
-        PageRestartReason::ComputerForgotten => "computer-forgotten",
     }
 }
 
@@ -77,9 +74,6 @@ fn parse_restart_reason(name: &str) -> Result<PageRestartReason, ()> {
         "server-contract-changed" => Ok(PageRestartReason::ServerContractChanged),
         "connection-restored" => Ok(PageRestartReason::ConnectionRestored),
         "paired" => Ok(PageRestartReason::Paired),
-        "computer-switched" => Ok(PageRestartReason::ComputerSwitched),
-        "computer-fell-back" => Ok(PageRestartReason::ComputerFellBack),
-        "computer-forgotten" => Ok(PageRestartReason::ComputerForgotten),
         _ => Err(()),
     }
 }
@@ -213,7 +207,7 @@ mod tests {
             },
             PageLife {
                 unloaded: true,
-                restart_reason: Some(PageRestartReason::ComputerFellBack),
+                restart_reason: Some(PageRestartReason::Paired),
             },
             PageLife {
                 unloaded: false,

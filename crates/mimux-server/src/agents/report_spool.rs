@@ -179,9 +179,7 @@ fn read_aside(aside: &Path) -> io::Result<Option<Vec<AgentReportRequest>>> {
             "skipping unreadable spooled agent reports"
         );
     }
-    decoded
-        .reports
-        .sort_by_key(|request| request.report.observed_at);
+    decoded.reports.sort_by_key(|request| request.observed_at);
     Ok(Some(decoded.reports))
 }
 
@@ -194,26 +192,28 @@ mod tests {
         },
         terminal_activity::TerminalPaneId,
     };
-    use mimux_wire::agents::report_spool::encode_spooled_report;
+    use mimux_wire::agents::{
+        report_spool::encode_spooled_report, session_environment::AgentReportPanes,
+    };
 
     use super::*;
     use crate::agents::persistence::tests::{holds_soon, stored_monitor};
 
     fn spooled(at: i64) -> Vec<u8> {
-        encode_spooled_report(&AgentReportRequest {
-            tmux_socket_path: "/tmp/tmux-1000/default".to_owned(),
-            report: AgentReport {
-                thread: AgentThreadKey {
-                    harness: AgentHarness::ClaudeCode,
-                    conversation: AgentConversationId::try_new("main".to_owned()).unwrap(),
-                },
-                pane: TerminalPaneId::new(3),
-                observed_at: AgentTime::from_unix_micros(at),
-                tasks: AgentTaskIds::default(),
-                claude_home: None,
-                working_directory: None,
-                event: AgentEvent::PromptSubmitted,
+        encode_spooled_report(&AgentReport {
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("main".to_owned()).unwrap(),
             },
+            pane: AgentReportPanes::tmux(
+                "/tmp/tmux-1000/default".to_owned(),
+                TerminalPaneId::new(3),
+            ),
+            observed_at: AgentTime::from_unix_micros(at),
+            tasks: AgentTaskIds::default(),
+            claude_home: None,
+            working_directory: None,
+            event: AgentEvent::PromptSubmitted,
         })
         .unwrap()
     }

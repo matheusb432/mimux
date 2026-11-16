@@ -3,10 +3,10 @@ use mimux_models::{
     terminal_activity::TerminalPaneId,
 };
 
-/// The panes of this machine's tmux sessions, which callers list, read, and type into.
+/// The panes of this machine's multiplexer sessions, which callers list, read, and type into.
 pub trait TerminalPaneClient: Send + Sync + 'static {
-    /// Lists every session with its panes, in the multiplexer's order; a machine without a tmux
-    /// server has none.
+    /// Lists every session with its panes, in the multiplexer's order; a machine without a running
+    /// multiplexer server has none.
     fn list_panes(&self) -> impl Future<Output = anyhow::Result<Vec<TerminalSessionPanes>>> + Send;
 
     /// Reads the text `pane` shows as plain text with wrapped lines joined, starting

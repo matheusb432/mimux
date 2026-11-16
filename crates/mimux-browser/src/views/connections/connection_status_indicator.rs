@@ -1,0 +1,190 @@
+//! The connection status in every screen's app bar but Connections', from the pairing check, the
+//! boxes' reachability, and the snapshot the app shows until its box answers, with the details it
+//! opens.
+
+use leptos::{prelude::*, task::spawn_local};
+use leptos_router::{NavigateOptions, hooks::use_location};
+
+use super::{
+    authentication_gate::ConnectionSession,
+    connection_status::{
+        AuthenticationState, ConnectionFacts, ConnectionStatus, ConnectionStatusTone, OtherBoxes,
+        RetryOutcome,
+    },
+    connection_status_mark::{
+        ConnectionStatusActions, ConnectionStatusDetails, ConnectionStatusMark,
+    },
+    gateway::Gateway,
+    gateway_monitor::GatewayReachabilityStatus,
+};
+use crate::shared::{
+    snapshot_store::SnapshotStore, ui::app_bar::AppBarStatus, unsaved_changes::use_guarded_navigate,
+};
+
+const CONNECTIONS_PATH: &str = "/settings/connections";
+/// Keeps a prompt first answer from flashing the connecting status.
+const CONNECTING_STATUS_DELAY_MS: u32 = 800;
+/// How long the details show a successful retry before closing themselves.
+const CONNECTED_OUTCOME_MS: u32 = 1_500;
+
+/// The tone of the status the app bars show, for marks outside them such as the tab rail's.
+#[derive(Clone, Copy)]
+pub(crate) struct ShownConnectionTone(pub(crate) Signal<Option<ConnectionStatusTone>>);
+
+/// Provides the status every app bar shows and the tone the tab rail marks, and returns the
+/// details the status opens, which the application mounts once.
+pub(crate) fn provide_connection_status() -> impl IntoView {
+    let session = expect_context::<ConnectionSession>();
+    let reachability = expect_context::<GatewayReachabilityStatus>();
+    let showing_saved_data = expect_context::<SnapshotStore>().showing_saved_data();
+    let status = classified_status(session, reachability, showing_saved_data);
+    let dismissed = RwSignal::new(None::<ConnectionStatus>);
+    let shown = shown_status(status, dismissed);
+    // The details keep the last status they explained while open, so a retry that succeeds
+    // reports its outcome instead of emptying them.
+    let explained = Memo::new(move |previous: Option<&ConnectionStatus>| {
+        let status = shown.get();
+        match (status, previous) {
+            (ConnectionStatus::Hidden, Some(previous)) => previous.clone(),
+            (status, _) => status,
+        }
+    });
+    let open = RwSignal::new(false);
+    let retry = retry_outcome(session, reachability);
+    close_after_reconnecting(retry, open);
+    let actions = status_actions(session, reachability, status, dismissed, open, retry);
+    let on_open = Callback::new(move |()| {
+        if !retry.get_untracked().is_pending() {
+            retry.set(RetryOutcome::Idle);
+        }
+        open.set(true);
+    });
+    provide_context(ShownConnectionTone(Signal::derive(move || {
+        shown.with(ConnectionStatus::tone)
+    })));
+    provide_context(AppBarStatus(ViewFn::from(move || {
+        view! { <ConnectionStatusMark status=shown showing_saved_data on_open /> }
+    })));
+    view! {
+        <ConnectionStatusDetails
+            open
+            status=explained
+            showing_saved_data
+            retry
+            error=session.error
+            actions
+        />
+    }
+}
+
+fn classified_status(
+    session: ConnectionSession,
+    reachability: GatewayReachabilityStatus,
+    showing_saved_data: Signal<bool>,
+) -> Memo<ConnectionStatus> {
+    let gateway = expect_context::<Gateway>();
+    Memo::new(move |_| {
+        let name = gateway.name();
+        let left = reachability
+            .left
+            .get()
+            .map(|origin| gateway.name_of(&origin));
+        ConnectionStatus::classify(ConnectionFacts {
+            authentication: session.state.get(),
+            checking: session.checking.get(),
+            different_version: session.different_version.get(),
+            showing_saved_data: showing_saved_data.get(),
+            gateway: &name,
+            others: reachability.others.get(),
+            left: left.as_deref(),
+        })
+    })
+}
+
+/// Hides the status on Connections, which shows the same state in place, a first check until it
+/// outlasts a prompt answer, and a status the user dismissed until it changes.
+fn shown_status(
+    status: Memo<ConnectionStatus>,
+    dismissed: RwSignal<Option<ConnectionStatus>>,
+) -> Memo<ConnectionStatus> {
+    let location = use_location();
+    let connecting_delay_elapsed = RwSignal::new(false);
+    spawn_local(async move {
+        gloo_timers::future::TimeoutFuture::new(CONNECTING_STATUS_DELAY_MS).await;
+        connecting_delay_elapsed.try_set(true);
+    });
+    Memo::new(move |_| {
+        let status = status.get();
+        let hidden = location.pathname.get() == CONNECTIONS_PATH
+            || (matches!(status, ConnectionStatus::Connecting { .. })
+                && !connecting_delay_elapsed.get())
+            || dismissed.with(|dismissed| dismissed.as_ref() == Some(&status));
+        if hidden {
+            ConnectionStatus::Hidden
+        } else {
+            status
+        }
+    })
+}
+
+/// Closes the details shortly after a retry reconnects, once its outcome had time to show.
+fn close_after_reconnecting(retry: RwSignal<RetryOutcome>, open: RwSignal<bool>) {
+    Effect::new(move |_| {
+        if retry.get() != RetryOutcome::Connected {
+            return;
+        }
+        spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(CONNECTED_OUTCOME_MS).await;
+            if retry.try_get_untracked() == Some(RetryOutcome::Connected) {
+                open.try_set(false);
+            }
+        });
+    });
+}
+
+/// Follows the checks a retry starts until they settle.
+fn retry_outcome(
+    session: ConnectionSession,
+    reachability: GatewayReachabilityStatus,
+) -> RwSignal<RetryOutcome> {
+    let retry = RwSignal::new(RetryOutcome::Idle);
+    let busy = Signal::derive(move || {
+        session.checking.get() || reachability.others.get() == OtherBoxes::Checking
+    });
+    Effect::new(move |_| {
+        let observed = retry.get_untracked().observe(
+            busy.get(),
+            session.state.get() == AuthenticationState::Paired,
+        );
+        if observed != retry.get_untracked() {
+            retry.set(observed);
+        }
+    });
+    retry
+}
+
+fn status_actions(
+    session: ConnectionSession,
+    reachability: GatewayReachabilityStatus,
+    status: Memo<ConnectionStatus>,
+    dismissed: RwSignal<Option<ConnectionStatus>>,
+    open: RwSignal<bool>,
+    retry: RwSignal<RetryOutcome>,
+) -> ConnectionStatusActions {
+    let navigate = use_guarded_navigate();
+    ConnectionStatusActions {
+        retry: Callback::new(move |()| {
+            session.retry();
+            reachability.check_now();
+            retry.update(|retry| *retry = retry.start());
+        }),
+        connections: Callback::new(move |()| {
+            open.set(false);
+            navigate(CONNECTIONS_PATH, NavigateOptions::default());
+        }),
+        dismiss: Callback::new(move |()| {
+            dismissed.set(Some(status.get_untracked()));
+            open.set(false);
+        }),
+    }
+}

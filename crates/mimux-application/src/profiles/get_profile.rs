@@ -47,7 +47,7 @@ pub(super) async fn load_profile(
         SELECT
             name AS "profile_name!",
             file_filter AS "file_filter!",
-            appearance_icon, appearance_color, terminal_layout_id
+            appearance_icon, appearance_color, terminal_layout_id, shared_id
         FROM profile
         WHERE profile_id = ?1
         "#,
@@ -87,6 +87,11 @@ pub(super) async fn load_profile(
         .context("validating stored profile file filter")?;
     let appearance = ProfileAppearance::try_new(&row.appearance_icon, &row.appearance_color)
         .context("validating stored profile appearance")?;
+    let shared_id = row
+        .shared_id
+        .map(mimux_models::workspace::ProfileSharedId::try_new)
+        .transpose()
+        .context("validating stored profile shared ID")?;
     let terminal_layout = row
         .terminal_layout_id
         .map(mimux_models::terminal_layout::TerminalLayoutId::try_new)
@@ -100,6 +105,10 @@ pub(super) async fn load_profile(
         appearance,
     )
     .context("validating stored profile")
-    .map(|profile| profile.with_terminal_layout(terminal_layout))
+    .map(|profile| {
+        profile
+            .with_terminal_layout(terminal_layout)
+            .with_shared_id(shared_id)
+    })
     .map(Some)
 }

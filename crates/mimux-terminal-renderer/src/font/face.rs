@@ -1,6 +1,6 @@
 //! One loaded font face: `FreeType` for metrics and rasterizing, `harfrust` for shaping.
 //!
-//! Measurement and rasterizing follow Ghostty 1.3.1's `src/font/face/freetype.zig`
+//! Measurement and rasterizing follow Ghostty 1.4.0's `src/font/face/freetype.zig`
 //! (see `LICENSE-GHOSTTY`) so cells and glyph bitmaps match Ghostty's `FreeType` output.
 //! `FreeType` comes from the system shared library that GTK also loads.
 

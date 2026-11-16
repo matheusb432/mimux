@@ -80,22 +80,23 @@ mod tests {
     };
 
     use super::*;
+    use crate::agents::session_environment::AgentReportPanes;
 
     fn request(at: i64, event: AgentEvent) -> AgentReportRequest {
-        AgentReportRequest {
-            tmux_socket_path: "/tmp/tmux-1000/default".to_owned(),
-            report: AgentReport {
-                thread: AgentThreadKey {
-                    harness: AgentHarness::ClaudeCode,
-                    conversation: AgentConversationId::try_new("main".to_owned()).unwrap(),
-                },
-                pane: TerminalPaneId::new(3),
-                observed_at: AgentTime::from_unix_micros(at),
-                tasks: AgentTaskIds::default(),
-                claude_home: None,
-                working_directory: None,
-                event,
+        AgentReport {
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("main".to_owned()).unwrap(),
             },
+            pane: AgentReportPanes::tmux(
+                "/tmp/tmux-1000/default".to_owned(),
+                TerminalPaneId::new(3),
+            ),
+            observed_at: AgentTime::from_unix_micros(at),
+            tasks: AgentTaskIds::default(),
+            claude_home: None,
+            working_directory: None,
+            event,
         }
     }
 

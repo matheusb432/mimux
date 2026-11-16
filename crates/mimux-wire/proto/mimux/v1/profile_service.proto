@@ -151,6 +151,10 @@ message Profile {
   int64 profile_id = 4;
   ProfileAppearance appearance = 5;
   optional int64 terminal_layout_id = 6;
+  // The profile's identity on every box that shares the workspace, 32 lowercase hexadecimal
+  // digits; `profile_id` numbers it only in the serving box's database. Absent from servers
+  // that predate it.
+  optional string shared_id = 7;
 }
 
 message ProfileTerminalLayout {

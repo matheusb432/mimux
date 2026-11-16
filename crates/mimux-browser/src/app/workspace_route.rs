@@ -1,5 +1,5 @@
 use mimux_models::{
-    HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost,
+    GatewayMachine, HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost,
     apps::{AppId, AppLink},
 };
 
@@ -18,8 +18,9 @@ pub(super) const DIRECTORY_QUERY: &str = "directory";
 pub(super) const UPLOADS_QUERY: &str = "uploads";
 pub(super) const ENABLED_QUERY_VALUE: &str = "1";
 
-/// URL slot `n + 1` addresses the project session with index `n`, so slot `1` is the canonical
-/// session; `host:n` addresses it on another host.
+/// URL slot `host:n + 1` addresses the project session with index `n` on the machine `host`, so
+/// slot `tower:1` is tower's canonical session; a slot without a host, as URLs from before the
+/// app named every session's machine have, addresses the box the app calls.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspaceSlot {
     host: Option<RemoteHost>,
@@ -134,6 +135,21 @@ impl WorkspaceRoute {
             uploads: false,
             link: AppLink::default(),
         }
+    }
+
+    /// Whether the slot names a machine while `gateway` has not named itself, so whether that
+    /// machine is the box the app calls, and the session local or remote, is still unknown.
+    pub fn awaits_gateway_name(&self, gateway: &GatewayMachine) -> bool {
+        self.slot.host.is_some() && gateway.name().is_none()
+    }
+
+    /// The route with a slot that names no host taken as on `gateway`.
+    #[must_use]
+    pub fn named_from(mut self, gateway: &GatewayMachine) -> Self {
+        if self.slot.host.is_none() {
+            self.slot.host = gateway.host().cloned();
+        }
+        self
     }
 
     pub fn same_context(&self, other: &Self) -> bool {
@@ -286,6 +302,20 @@ mod tests {
             None,
             mimux_models::ProjectStatus::Active,
         )
+    }
+
+    #[test]
+    fn a_slot_naming_a_machine_waits_for_the_gateway_to_name_itself() {
+        let unnamed = GatewayMachine::new(None);
+        let tower = GatewayMachine::new(Some(
+            mimux_models::MachineName::try_new("tower".to_owned()).unwrap(),
+        ));
+        let named = WorkspaceRoute::parse("/workspaces/projects/mux/tower:1/terminal", "").unwrap();
+        let plain = WorkspaceRoute::parse("/workspaces/projects/mux/1/terminal", "").unwrap();
+
+        assert!(named.awaits_gateway_name(&unnamed));
+        assert!(!named.awaits_gateway_name(&tower));
+        assert!(!plain.awaits_gateway_name(&unnamed));
     }
 
     #[test]

@@ -265,6 +265,23 @@
     place-items: center;
     color: var(--accent);
   }
+
+  .terminal-tab-scratch {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: ui.space(0.5);
+    padding-inline: ui.space(1);
+    border-radius: var(--radius-md);
+    background-color: var(--bg2);
+    color: var(--text);
+    white-space: nowrap;
+    @include ui.type(xs);
+  }
+
+  .terminal-tab-scratch-glyph {
+    color: var(--warning);
+  }
 }
 
 @mixin terminal-home-agents-dot-components {
@@ -272,6 +289,28 @@
     position: relative;
     display: grid;
     place-items: center;
+  }
+
+  .terminal-home-connection-mark {
+    position: absolute;
+    right: ui.space(-1);
+    bottom: ui.space(-0.75);
+    height: ui.space(2);
+    width: ui.space(2);
+    border-radius: ui.$round-radius;
+    box-shadow: 0 0 0 2px var(--bg);
+
+    &[data-tone="none"] {
+      display: none;
+    }
+
+    &[data-tone="warning"] {
+      background-color: var(--warning);
+    }
+
+    &[data-tone="danger"] {
+      background-color: var(--danger);
+    }
   }
 
   .terminal-home-agents-dot {

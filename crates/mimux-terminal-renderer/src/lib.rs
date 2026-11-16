@@ -1,7 +1,7 @@
 //! Toolkit-independent terminal rendering for mimux-gui.
 //!
 //! Fonts are discovered through fontconfig, measured and rasterized with `FreeType`,
-//! and shaped with `harfrust`, reproducing Ghostty 1.3.1's font choices, cell
+//! and shaped with `harfrust`, reproducing Ghostty 1.4.0's font choices, cell
 //! metrics, and glyph placement. Rasterized glyphs live in grayscale and color
 //! atlases beside the [`sprite`]s the renderer draws itself: decorations, cursors, and
 //! box-drawing, block, braille, and Powerline characters. [`cells`] turns a terminal

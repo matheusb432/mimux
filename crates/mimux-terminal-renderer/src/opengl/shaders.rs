@@ -1,9 +1,9 @@
 //! Ghostty's cell and image shaders, compiled into the four programs a frame uses, and Mimux's
 //! glass programs, compiled once a frame first asks for glass.
 //!
-//! The cell sources are copied from Ghostty 1.3.1 and the image sources from Ghostty 1.4.0 (see
-//! `LICENSE-GHOSTTY`); `common.glsl` is prepended where Ghostty's build expands
-//! `#include "common.glsl"`. The glass sources are Mimux's own.
+//! The cell and image sources are copied from Ghostty 1.4.0 (see `LICENSE-GHOSTTY`);
+//! `common.glsl` is prepended where Ghostty's build expands `#include "common.glsl"`. The glass
+//! sources are Mimux's own.
 
 use glow::HasContext as _;
 

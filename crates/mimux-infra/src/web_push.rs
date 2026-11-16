@@ -143,6 +143,7 @@ mod tests {
                 ProjectName::try_new("Mimux".to_owned()).unwrap(),
                 ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
             ),
+            &mimux_models::MachineName::try_new("tower".to_owned()).unwrap(),
             &SessionName::try_new("mimux".to_owned()).unwrap(),
             &TerminalAttentionReason::Bell,
         );
@@ -164,7 +165,7 @@ mod tests {
         assert_eq!(payload["notification"]["title"], "Mimux");
         assert_eq!(
             payload["notification"]["navigate"],
-            "https://mimux.example/terminal?term=mimux"
+            "https://mimux.example/terminal?term=tower:mimux"
         );
         assert_eq!(payload["notification"]["tag"], "mimux");
     }

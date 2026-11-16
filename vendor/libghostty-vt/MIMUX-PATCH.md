@@ -3,6 +3,7 @@
 This directory is `crates/libghostty-vt` from upstream [libghostty-rs](https://github.com/uzaaft/libghostty-rs) master at commit `0ef80413de1326685743378efbfa06d849e041a7`, which declares 0.2.1.
 `mimux-terminal-engine` depends on it by path rather than through `[patch.crates-io]`, because `cargo install` of a member outside the engine's graph warns about every unused patch.
 `LICENSE` is the crate's MIT license.
+`rustfmt.toml` turns formatting off here, so `cargo fmt --all` leaves upstream's sources as they are.
 
 ## Compatibility
 

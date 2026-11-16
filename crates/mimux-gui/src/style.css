@@ -14,8 +14,7 @@
 @define-color mimux_host_tint_5 #e8d06d;
 
 .window-header,
-.tab-row,
-.ask-label-row {
+.tab-row {
   background-color: @mimux_terminal;
   color: @mimux_text;
 }
@@ -59,17 +58,9 @@
   border-top: 1px solid alpha(black, 0.25);
 }
 
-/* The Ask window's row naming its conversation, a slim tab row above the terminal. */
-.ask-label-row {
-  min-height: 27px;
-  padding: 0 12px;
+/* The Ask window's header bar, whose title names its conversation, edged toward the terminal. */
+.ask-header {
   border-bottom: 1px solid alpha(black, 0.25);
-}
-
-.ask-label {
-  font-size: 0.9em;
-  font-weight: 600;
-  color: alpha(@mimux_text, 0.72);
 }
 
 .tab-row-notice {
@@ -113,6 +104,19 @@
 .tab-program {
   color: alpha(@mimux_text, 0.45);
   font-size: 0.93em;
+}
+
+/* A tab showing its session's scratch companion, as tmux's status bar marks one. */
+.tab-scratch {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background-color: #14161b;
+  color: #ffffff;
+  font-size: 0.93em;
+}
+
+.tab-scratch-glyph {
+  color: #e5c07b;
 }
 
 /* A tab outside every project, whose glyph stands where a project tab's icon does. */

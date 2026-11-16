@@ -1,4 +1,4 @@
-//! The values custom shaders read, ported from Ghostty 1.3.1's `shadertoy.Uniforms` and the
+//! The values custom shaders read, ported from Ghostty 1.4.0's `shadertoy.Uniforms` and the
 //! `updateCustomShaderUniformsFromState` and `updateCustomShaderUniformsForFrame` steps of
 //! `src/renderer/generic.zig` (see `LICENSE-GHOSTTY`).
 
@@ -10,11 +10,6 @@ use mimux_models::{ghostty::config::TerminalColor, rgb_color::RgbColor};
 use crate::cells::{CellSettings, CursorShape, ScreenColors, ScreenState};
 
 /// The prelude's `Globals` block, byte for byte as Ghostty uploads it.
-///
-/// The field order follows Ghostty's `Uniforms` struct, which places the selection background
-/// before the selection foreground while the prelude declares `iSelectionForegroundColor`
-/// first, so in Ghostty 1.3.1 `iSelectionForegroundColor` reads the selection background and
-/// `iSelectionBackgroundColor` the foreground. Shaders see the same swap here.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct ShadertoyUniforms {
@@ -46,8 +41,8 @@ pub(crate) struct ShadertoyUniforms {
     pub(crate) foreground_color: [f32; 4],
     pub(crate) cursor_color: [f32; 4],
     pub(crate) cursor_text: [f32; 4],
-    pub(crate) selection_background_color: [f32; 4],
     pub(crate) selection_foreground_color: [f32; 4],
+    pub(crate) selection_background_color: [f32; 4],
 }
 
 const _: () = assert!(size_of::<ShadertoyUniforms>() == 4496);

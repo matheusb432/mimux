@@ -4,19 +4,62 @@ use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{Project, ProjectId};
-use mimux_wire::pb::{GetProjectRequest, ListProjectsRequest};
+use mimux_wire::pb::{self, GetProjectRequest, ListProjectsRequest};
 
-use crate::shared::grpc::RequestError;
+use crate::shared::{
+    grpc::RequestError,
+    snapshot_store::{SnapshotStore, latest_answer, snapshot_format::SnapshotEntryName},
+};
+
+pub(crate) type ProjectCatalog = Memo<Option<Result<Vec<Project>, RequestError>>>;
+
+const PROJECTS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("projects");
 
 #[derive(Clone, Copy)]
-struct ProjectCatalogResource(LocalResource<Result<Vec<Project>, RequestError>>);
+struct ProjectCatalogResource(ProjectCatalog);
 
-/// Owns one query resource until the app shell is disposed.
+/// Owns one query resource until the app shell is disposed, starting from the snapshot's
+/// projects while the first answer loads.
 pub(crate) fn provide_project_catalog() {
     let grpc_client = expect_context::<MimuxClient>();
-    let resource =
-        expect_context::<QueryClient>().local_resource(list_projects_query(grpc_client), || ());
-    provide_context(ProjectCatalogResource(resource));
+    let query_client = expect_context::<QueryClient>();
+    let snapshot = expect_context::<SnapshotStore>();
+    if let Some(projects) = snapshot
+        .restore::<pb::ListProjectsResponse>(PROJECTS_SNAPSHOT)
+        .and_then(|response| {
+            response
+                .projects
+                .into_iter()
+                .map(Project::try_from)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+        })
+    {
+        query_client.set_query_local(list_projects_query(grpc_client.clone()), (), Ok(projects));
+        query_client.invalidate_query(list_projects_query(grpc_client.clone()), ());
+    }
+    let resource = query_client.local_resource(list_projects_query(grpc_client.clone()), || ());
+    let catalog = Memo::new(move |previous| {
+        let next = resource.get().or_else(|| {
+            query_client.get_cached_query(list_projects_query(grpc_client.clone()), ())
+        });
+        latest_answer(next, previous)
+    });
+    provide_context(ProjectCatalogResource(catalog));
+    snapshot.follow(
+        PROJECTS_SNAPSHOT,
+        move || catalog.track(),
+        move || {
+            catalog
+                .try_with_untracked(|catalog| {
+                    let projects = catalog.as_ref()?.as_ref().ok()?;
+                    Some(pb::ListProjectsResponse {
+                        projects: projects.iter().map(pb::Project::from).collect(),
+                    })
+                })
+                .flatten()
+        },
+    );
 }
 
 fn list_projects_query(
@@ -73,7 +116,7 @@ fn project_query(
     )
 }
 
-pub(crate) fn use_list_projects() -> LocalResource<Result<Vec<Project>, RequestError>> {
+pub(crate) fn use_list_projects() -> ProjectCatalog {
     expect_context::<ProjectCatalogResource>().0
 }
 

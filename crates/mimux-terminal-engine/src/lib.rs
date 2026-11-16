@@ -21,6 +21,7 @@
 //! The crate builds only on Linux and is empty elsewhere.
 #![cfg(target_os = "linux")]
 
+mod cell_link;
 mod engine;
 mod error;
 mod events;

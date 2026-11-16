@@ -227,8 +227,7 @@ impl From<AccountsShown> for SavedAccountsShown {
 #[must_use]
 pub fn decode_pet_usage_display_choices(text: &str) -> UsageDisplayChoices {
     serde_json::from_str::<Map<String, Value>>(text)
-        .map(|fields| UsageDisplayChoices::from_saved_fields(&fields))
-        .unwrap_or_default()
+        .map_or_default(|fields| UsageDisplayChoices::from_saved_fields(&fields))
 }
 
 #[cfg(test)]

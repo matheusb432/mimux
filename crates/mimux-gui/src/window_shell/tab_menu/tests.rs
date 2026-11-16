@@ -35,6 +35,7 @@ fn entry(session: &HostSession, offline: bool) -> TabRowEntry {
         mark: None,
         selected: true,
         stopped: false,
+        scratch: false,
     }
 }
 

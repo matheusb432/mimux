@@ -426,15 +426,13 @@ mod tests {
         agents: Option<&AgentsSnapshot>,
         apps: &[AppFeed],
     ) -> Vec<DetailsProjectGroup> {
-        let threads = agents
-            .map(|snapshot| {
-                crate::views::agents::agent_threads::list_threads(
-                    snapshot,
-                    None,
-                    &mimux_models::agents::thread_zones::LocalReviews::default(),
-                )
-            })
-            .unwrap_or_default();
+        let threads = agents.map_or_default(|snapshot| {
+            crate::views::agents::agent_threads::list_threads(
+                snapshot,
+                None,
+                &mimux_models::agents::thread_zones::LocalReviews::default(),
+            )
+        });
         super::details_groups(projects, &members(projects), &threads, apps)
     }
 

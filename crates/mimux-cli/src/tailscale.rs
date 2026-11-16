@@ -319,7 +319,7 @@ fn require_supported_version(output: &str) -> Result<(), Error> {
 
 fn parse_version(output: &str) -> Option<(u32, u32)> {
     let first_line = output.lines().next()?.trim();
-    let version = first_line.strip_prefix('v').unwrap_or(first_line);
+    let version = first_line.trim_prefix('v');
     let mut components = version.split(['.', '-']);
     Some((
         components.next()?.parse().ok()?,
@@ -422,7 +422,7 @@ fn expected_target(port: ConfiguredServerPort) -> String {
 }
 
 fn target_is_mimux(target: &str, port: ConfiguredServerPort) -> bool {
-    let target = target.strip_suffix('/').unwrap_or(target);
+    let target = target.trim_suffix('/');
     target == expected_target(port) || target == format!("http://localhost:{port}")
 }
 

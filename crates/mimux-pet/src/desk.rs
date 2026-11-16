@@ -29,13 +29,13 @@ use std::{
     mem,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bounds::{Bounds, Floor, WalkRange, WalkingArea};
 use click::ClickOutcome;
-use control::DeskControl;
+use control::{DeskControl, MonitorWaitNotice};
 use crowd::Crowd;
 use drag::{Release, ThrowDrag};
 use fall::Fall;
@@ -43,14 +43,14 @@ use flight::{Flight, FlightBounds, Throw};
 use gui_launch::GuiLaunches;
 use hover::{HoverCard, Surroundings};
 use launch::{
-    hidden_flag_path, hide_in, lock_path, report_started, request_show, signal_ready,
-    take_show_request, take_single_instance_lock, watch_stop_signals,
+    StartupReport, hidden_flag_path, hide_in, lock_path, report_started, report_startup,
+    request_show, take_show_request, take_single_instance_lock, watch_stop_signals,
 };
 pub use launch::{hide, runtime_directory, show};
 use menu::{MenuAction, MenuSettings, MenuStatus};
 use mimux_models::{HostSession, connections::ConfiguredServerPort};
 use mimux_wire::pet::{DeskSettings, Scale};
-use monitor::Monitor;
+use monitor::{Monitor, MonitorLayout};
 use place::{ScreenRect, WindowPosition, centre, format_position, parse_position};
 pub use restart::{restart, running_pet};
 use scale::ScaleLayout;
@@ -60,7 +60,7 @@ use usage::{
 };
 use waiting::WaitingRow;
 use window::{
-    CardPlace, DeskInput, DeskWindow, monitor_layout,
+    CardPlace, DeskInput, DeskWindow, DisplayConnectError, MonitorWatch,
     picker::{BoundsPicker, PickerOutcome, Selection, SelectionKind},
 };
 
@@ -89,6 +89,9 @@ const FLIGHT_MOVE_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const DRAG_MOVE_INTERVAL: Duration = Duration::from_nanos(4_166_667);
 const LOG_FILE_NAME: &str = "desk.log";
 const HIDDEN_CHECK_INTERVAL: Duration = Duration::from_millis(250);
+/// While no monitor is on, Clawd reads them again this often, for a server that reports no
+/// change, as one without `RandR`, and for a stop signal that lands between two waits.
+const MONITOR_WAKE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Runs the pet in the foreground until it is stopped.
 pub fn desk(size: FrameSize, mut notify_ready: bool) -> anyhow::Result<()> {
@@ -99,14 +102,18 @@ pub fn desk(size: FrameSize, mut notify_ready: bool) -> anyhow::Result<()> {
     request_show(&runtime_directory)?;
     let Some(_lock_file) = take_single_instance_lock(&lock_path(&runtime_directory))? else {
         if notify_ready {
-            signal_ready();
+            report_startup(StartupReport::Shown);
         }
         return Ok(());
     };
     saved::copy_legacy_state();
+    let Some(layout) = wait_for_monitor(&runtime_directory, &is_stopping, &mut notify_ready)?
+    else {
+        return Ok(());
+    };
 
     let mut control = DeskControl::open(&runtime_directory);
-    let (mut desk_window, mut usage_widget, mut interaction) = open_windows(size)?;
+    let (mut desk_window, mut usage_widget, mut interaction) = open_windows(size, &layout)?;
 
     let mut stage = Stage::new(desk_window.layout(), seed(process_id));
     let mut usage = UsageMonitor::start();
@@ -173,6 +180,46 @@ pub fn desk(size: FrameSize, mut notify_ready: bool) -> anyhow::Result<()> {
         usage_widget.wait_for_input(&mut desk_window, interaction.picker.as_mut(), timeout)?;
     }
     Ok(())
+}
+
+/// The monitors, once one is on. While none is, as while every display sleeps, Clawd tells his
+/// launch so and waits, holding the single-instance lock, until one wakes or he is stopped, which
+/// returns `None`. A display no graphical session serves is reported to the launch as such.
+fn wait_for_monitor(
+    runtime_directory: &Path,
+    is_stopping: &AtomicBool,
+    notify_ready: &mut bool,
+) -> anyhow::Result<Option<MonitorLayout>> {
+    let watch = MonitorWatch::connect().inspect_err(|error| {
+        if *notify_ready && matches!(error, DisplayConnectError::NoSession(_)) {
+            report_startup(StartupReport::NoSession);
+        }
+    })?;
+    if let Some(layout) = watch.monitor_layout_if_on()? {
+        return Ok(Some(layout));
+    }
+    eprintln!("no monitor is on, so Clawd waits for one to wake");
+    let _notice = MonitorWaitNotice::publish(runtime_directory)
+        .inspect_err(|error| {
+            eprintln!("the GUI settings picker cannot tell that Clawd waits: {error}");
+        })
+        .ok();
+    if mem::take(notify_ready) {
+        report_startup(StartupReport::WaitingForMonitor);
+    }
+    if let Err(error) = watch.watch_monitors() {
+        eprintln!(
+            "Clawd checks for a monitor every {} ms instead of watching them: {error:#}",
+            MONITOR_WAKE_CHECK_INTERVAL.as_millis()
+        );
+    }
+    while !is_stopping.load(Ordering::Relaxed) {
+        watch.wait_for_change(MONITOR_WAKE_CHECK_INTERVAL)?;
+        if let Some(layout) = watch.monitor_layout_if_on()? {
+            return Ok(Some(layout));
+        }
+    }
+    Ok(None)
 }
 
 /// Carries out the `show` and `hide` the command line and the menus requested, and reports whether
@@ -1258,16 +1305,20 @@ fn screen_coordinate(origin: i32, offset_px: f32) -> i32 {
     origin.saturating_add(offset_px.round() as i32)
 }
 
-/// Opens Clawd and his usage line where they were saved; Clawd's window reports monitor changes
-/// from then on.
-fn open_windows(size: FrameSize) -> anyhow::Result<(DeskWindow, UsageWidget, Interaction)> {
+/// Opens Clawd and his usage line where they were saved, within `layout`; Clawd's window reports
+/// monitor changes from then on.
+fn open_windows(
+    size: FrameSize,
+    layout: &MonitorLayout,
+) -> anyhow::Result<(DeskWindow, UsageWidget, Interaction)> {
     let position_path = saved::state_path(saved::POSITION_FILE_NAME);
     let saved_position = position_path
         .as_deref()
         .and_then(saved::read)
         .and_then(|text| parse_position(&text));
     let scale = saved_scale();
-    let (desk_window, position, bounds, monitor) = place_and_open(size, scale, saved_position)?;
+    let (desk_window, position, bounds, monitor) =
+        place_and_open(size, scale, saved_position, layout)?;
     if let Err(error) = desk_window.watch_monitors() {
         eprintln!("Clawd will not follow monitor changes: {error:#}");
     }
@@ -1277,6 +1328,7 @@ fn open_windows(size: FrameSize) -> anyhow::Result<(DeskWindow, UsageWidget, Int
         saved_position.unwrap_or(position),
         &monitor,
         scale,
+        layout,
     )?;
     let interaction = Interaction::new(position, size, scale, bounds, monitor, position_path);
     // Saved coordinates belong to the saved monitor, so they are saved again with it.
@@ -1290,13 +1342,13 @@ fn place_and_open(
     size: FrameSize,
     scale: Scale,
     saved_position: Option<WindowPosition>,
+    layout: &MonitorLayout,
 ) -> anyhow::Result<(DeskWindow, WindowPosition, Bounds, Monitor)> {
     let scaled_size = scale.size(size)?;
     let (width, height) = (
         u32::from(scaled_size.width_px),
         u32::from(scaled_size.height_px),
     );
-    let layout = monitor_layout()?;
     let (saved_position, source) = saved_position.map_or_else(
         || {
             let primary = layout.primary();

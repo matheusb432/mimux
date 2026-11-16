@@ -100,8 +100,7 @@ fn TerminalFolderShelf(
         viewer.folder.with(|folder| {
             folder
                 .as_ref()
-                .map(|folder| file_name(&folder.path))
-                .unwrap_or_default()
+                .map_or_default(|folder| file_name(&folder.path))
         })
     });
     let close_label =
@@ -110,6 +109,7 @@ fn TerminalFolderShelf(
         viewer.folder.set(None);
         viewer.sessions.restore_keyboard_focus();
     });
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     view! {
         <BottomShelf open title close_label on_dismiss=dismiss>
             {move || {
@@ -117,8 +117,9 @@ fn TerminalFolderShelf(
                     .folder
                     .get()
                     .map(|OpenedTerminalFolder { session, path }| {
-                        let location = session
-                            .host()
+                        let location = gateway
+                            .machine()
+                            .relative_host(session.host())
                             .map_or_else(|| path.clone(), |host| format!("{host}:{path}"));
                         view! {
                             <div class="terminal-folder-tree">
@@ -227,7 +228,7 @@ fn TerminalFolderRow(
                         type="button"
                         class="terminal-folder-row"
                         style=indent(depth)
-                        on:click=move |_| expanded.update(|expanded| *expanded = !*expanded)
+                        on:click=move |_| expanded.update(bool::toggle)
                     >
                         <span class="terminal-folder-twisty" aria-hidden="true">
                             {move || {

@@ -62,7 +62,7 @@ pub(super) fn SetupCreator(section: Signal<Section>, on_created: Callback<Setup>
     view! {
         <Button
             variant=ButtonVariant::Ghost
-            on_click=Callback::new(move |()| open.update(|value| *value = !*value))
+            on_click=Callback::new(move |()| open.update(bool::toggle))
         >
             {move || {
                 if section.get() == Section::Menu {

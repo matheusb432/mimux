@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use mimux_models::{ProfileId, RemoteHostSessions, terminal_catalog::TerminalCatalog};
+use mimux_models::{MachineName, ProfileId, RemoteHostSessions, terminal_catalog::TerminalCatalog};
 use thiserror::Error;
 
 use crate::{
@@ -29,6 +29,7 @@ pub enum GetTerminalCatalogError {
 #[cqrsy::query]
 pub async fn execute(
     profile_id: ProfileId,
+    local_machine: &MachineName,
     database: &sqlx::SqlitePool,
     db: &impl AppDb,
     terminal: Arc<dyn TerminalClient>,
@@ -41,17 +42,20 @@ pub async fn execute(
     let profiles = list_profiles::execute(ListProfiles, &mut connection)
         .await
         .context("reading terminal catalog profiles")?;
-    let tabs =
-        get_profile_terminal_tabs::execute(GetProfileTerminalTabs { profile_id }, &mut connection)
-            .await
-            .map_err(|error| match error {
-                GetProfileTerminalTabsError::ProfileNotFound(id) => {
-                    GetTerminalCatalogError::ProfileNotFound(id)
-                }
-                GetProfileTerminalTabsError::Unexpected(error) => {
-                    GetTerminalCatalogError::Unexpected(error)
-                }
-            })?;
+    let tabs = get_profile_terminal_tabs::execute(
+        GetProfileTerminalTabs { profile_id },
+        &mut connection,
+        local_machine,
+    )
+    .await
+    .map_err(|error| match error {
+        GetProfileTerminalTabsError::ProfileNotFound(id) => {
+            GetTerminalCatalogError::ProfileNotFound(id)
+        }
+        GetProfileTerminalTabsError::Unexpected(error) => {
+            GetTerminalCatalogError::Unexpected(error)
+        }
+    })?;
     drop(connection);
     let (projects, live) = tokio::join!(
         list_projects::execute(ListProjects, db),

@@ -1,5 +1,5 @@
 //! The configured `custom-shader` files, translated for the renderer with the loading rules of
-//! Ghostty 1.3.1's `shadertoy.loadFromFiles`: shaders keep their configured order, a missing
+//! Ghostty 1.4.0's `shadertoy.loadFromFiles`: shaders keep their configured order, a missing
 //! optional (`?`-prefixed) file is skipped, and any other failure leaves no shader running, so
 //! the terminal draws as it does without them.
 //!

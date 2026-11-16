@@ -60,6 +60,7 @@ pub(super) fn DialogSurface(
                                 back_label=close_label.get_value()
                                 back_disabled=close_disabled
                                 on_back=request_dismiss
+                                without_status=true
                             />
                         }
                             .into_any()
@@ -70,6 +71,7 @@ pub(super) fn DialogSurface(
                                 back_label=close_label.get_value()
                                 back_disabled=close_disabled
                                 on_back=request_dismiss
+                                without_status=true
                             />
                         }
                             .into_any()

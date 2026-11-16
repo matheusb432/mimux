@@ -1,6 +1,6 @@
 //! The corner triangles of Geometric Shapes: U+25E2 to U+25E5, U+25F8 to U+25FA, and U+25FF.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/geometric_shapes.zig` (see
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/geometric_shapes.zig` (see
 //! `LICENSE-GHOSTTY`).
 
 use super::{

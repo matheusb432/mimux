@@ -31,7 +31,7 @@ pub struct CaptureTerminalSessionOk {
 
 #[derive(Debug, Error)]
 pub enum CaptureTerminalSessionError {
-    #[error("reading panes requires the tmux lifecycle")]
+    #[error("reading panes requires a multiplexer lifecycle")]
     UnsupportedLifecycle,
     #[error(transparent)]
     NotFound(#[from] TerminalPaneLookupError),
@@ -39,12 +39,12 @@ pub enum CaptureTerminalSessionError {
     Panes(#[source] anyhow::Error),
 }
 
-/// Reads the text a session's pane shows through `panes`, this machine's tmux, as plain text:
-/// its screen, or its last lines of history and screen.
+/// Reads the text a session's pane shows through `panes`, this machine's multiplexer, as plain
+/// text: its screen, or its last lines of history and screen.
 #[cqrsy::query]
 #[expect(
     clippy::ref_option,
-    reason = "cqrsy admits only borrowed dependencies, and other lifecycles have no tmux"
+    reason = "cqrsy admits only borrowed dependencies, and the direct-shell lifecycle has no panes"
 )]
 pub async fn execute(
     query: CaptureTerminalSession,

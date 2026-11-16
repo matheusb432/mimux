@@ -38,7 +38,7 @@ case "$remote" in
     fi
     if test -f "$root/agents-offline"; then cat "$root/agents-offline" >&2; exit 255; fi
     exec bash "$root/relay.bash" "$@" ;;
-  *"'list-panes'"*) printf 'tmux unavailable\n' >&2; exit 1 ;;
+  *"'mimux' 'terminal' 'panes' '--json'"*) printf 'mimux: the server is not running\n' >&2; exit 5 ;;
   *) ;;
 esac
 "#;
@@ -486,6 +486,38 @@ async fn a_peer_announcing_another_name_is_refused() {
             if reason.contains("gus announces itself as atlas")),
         "{sync:?}"
     );
+    let warning = logged_other_name(&tower).await.unwrap();
+    assert_eq!(
+        (warning["host"].as_str(), warning["announced"].as_str()),
+        (Some("gus"), Some("atlas"))
+    );
+}
+
+/// Waits for `fixture`'s log to warn of a host announcing another machine name, returning the
+/// warning's fields.
+async fn logged_other_name(fixture: &AgentFixture) -> Option<serde_json::Value> {
+    let log = fixture
+        .root
+        .path()
+        .join("xdg-state/mimux/logs/mimux-server.jsonl");
+    for _ in 0..100 {
+        let warning = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| event["level"] == "WARN")
+            .map(|event| event["fields"].clone())
+            .find(|fields| {
+                fields["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("announces another machine name"))
+            });
+        if warning.is_some() {
+            return warning;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
 }
 
 /// A replication stream of `fixture`'s rows after `cursor`, as a host's observer opens it.

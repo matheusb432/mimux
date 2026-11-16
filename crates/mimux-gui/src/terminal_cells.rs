@@ -170,7 +170,7 @@ fn screen_cursor(frame: &RenderFrame) -> ScreenCursor {
             CursorShape::Underline => cells::CursorShape::Underline,
         },
         color: color.map(rgb),
-        cell_style: cell.map(|cell| sgr_style(cell.style())).unwrap_or_default(),
+        cell_style: cell.map_or_default(|cell| sgr_style(cell.style())),
         cell_width: cell.map_or(shape::CellWidth::Narrow, |cell| cell_width(cell.width())),
     }
 }

@@ -46,18 +46,20 @@ mod browser {
     use tonic_web_wasm_client::{Client, Error, ResponseBody, options::FetchOptions};
 
     use super::grpc_timeout;
+    use crate::gateway_route::GatewayRoute;
 
     /// A browser transport whose fetches abort at their `grpc-timeout`, including while their
-    /// answer's body arrives; the fetch transport reports the abort as `DEADLINE_EXCEEDED`.
+    /// answer's body arrives; the fetch transport reports the abort as `DEADLINE_EXCEEDED`. Each
+    /// fetch goes to its route's destination as it starts, with the destination's authorization.
     #[derive(Clone, Debug)]
     pub struct Deadlines {
-        endpoint: String,
+        route: GatewayRoute,
         options: FetchOptions,
     }
 
     impl Deadlines {
-        pub const fn new(endpoint: String, options: FetchOptions) -> Self {
-            Self { endpoint, options }
+        pub const fn new(route: GatewayRoute, options: FetchOptions) -> Self {
+            Self { route, options }
         }
     }
 
@@ -70,12 +72,18 @@ mod browser {
             Poll::Ready(Ok(()))
         }
 
-        fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+        fn call(&mut self, mut request: http::Request<tonic::body::Body>) -> Self::Future {
+            let destination = self.route.destination();
+            if let Some(authorization) = destination.authorization() {
+                request
+                    .headers_mut()
+                    .insert(http::header::AUTHORIZATION, authorization.clone());
+            }
             let options = match grpc_timeout(request.headers()) {
                 Some(timeout) => self.options.clone().timeout(timeout),
                 None => self.options.clone(),
             };
-            Client::new_with_options(self.endpoint.clone(), options).call(request)
+            Client::new_with_options(destination.endpoint().to_owned(), options).call(request)
         }
     }
 }

@@ -1,0 +1,95 @@
+# Input, keybindings, paths, and uploads
+
+## Input
+
+The shown tab takes the keyboard, the mouse, and the clipboard as a Ghostty 1.3.1 surface does, with the configured `copy-on-select`, `click-repeat-interval`, `mouse-scroll-multiplier`, `clipboard-paste-protection`, and `mouse-shift-capture` and Ghostty's defaults for the input settings the window does not read; [terminal input](../../crates/mimux-gui/src/tab_terminal/user_input.rs) lists them.
+Keys reach the program in the encoding it asked for: legacy sequences, xterm's modifyOtherKeys form for keys such as Shift+Enter, or the kitty keyboard protocol.
+As in Ghostty 1.4.0, a key XKB turns into a modifier Ghostty has no key for, such as AltGr's `ISO_Level3_Shift` on the right Alt key or a Delete key remapped to `Mode_switch`, sends no key of its own rather than the key it sits on, so a program that asks the kitty keyboard protocol to report every key does not read AltGr as Right Alt.
+Every key passes through the GTK input method first, so dead keys, compose sequences, Ctrl+Shift+U code points, and input method editors work; text being composed shows underlined at the cursor in place of the cursor, over exactly the cells it takes, shifted left to end on the last column when it would run past it.
+As in Ghostty 1.4.0, the input method learns where the cursor's line is at each key press, when a composition starts or changes, and when the terminal gains focus, so candidate lists and pickers, such as IBus's emoji picker, open above or below the line rather than over it.
+Typing clears the selection and returns the view to the bottom, and output that rewrites the selected text, as `clear` does, drops the selection.
+
+When the program tracks the mouse, as tmux with `mouse on` does, clicks, drags, and the wheel go to the program; holding Shift selects text over it instead, unless `mouse-shift-capture` sends Shift-modified clicks to the program.
+As in Ghostty, `false` and `true` choose for programs that do not ask through XTSHIFTESCAPE, and `never` and `always` ignore what they ask.
+Otherwise a drag selects cells, a double click selects a word, a triple click selects a line, or the command's output with Ctrl or Super held, and holding Ctrl or Super with Alt drags a rectangle.
+Dragging past the top or bottom edge scrolls the selection along.
+A finished selection is copied as `copy-on-select` asks, with Ghostty 1.4.0's values: `primary`, the default, copies it to the primary selection, which a middle click pastes; `clipboard` to the system clipboard; `both` to both; and `none` nowhere, while `true` stands for `primary` and `false` for `none`.
+Shift+click extends a selection.
+With GNOME's `gtk-enable-primary-paste` off, a middle click goes nowhere, even to a program that tracks the mouse, so no middle click pastes, tmux's default middle-click paste of its buffer included; this differs on purpose from Ghostty 1.4.0, which skips only its own paste and sends the click to such a program.
+The wheel scrolls back through the output, or sends arrow keys to a program on the alternate screen, such as a pager.
+A wheel notch moves `mouse-scroll-multiplier`'s `discrete` rows and a high-resolution wheel's fraction of a notch that fraction of them, while a touchpad moves by the distance it travels, scaled by `precision`.
+
+Pastes reach programs that enable bracketed paste framed as pastes.
+Unless `clipboard-paste-protection` is `false`, a paste asks for confirmation first and names what it holds: a line break for a program without bracketed paste, which that program may run as it arrives, or else the sequence that ends a bracketed paste.
+Ghostty asks about that sequence too, although a paste sends its escape as a space, so it cannot end the brackets early.
+Programs may replace the clipboard or the primary selection (OSC 52); they cannot read them.
+A copy, whether a keybinding's, a finished selection's, a program's, or Copy path's, reaches other applications through [Mimux Shell](quake.md#mimux-shell) when it runs, since GNOME's compositor takes a window's own copy on Wayland only while the window has keyboard focus and input newer than another application's copy, and drops it otherwise: a program's copy while the window is hidden or another application has focus, or after another application copied and focus returned through Alt+Tab or a shortcut, would vanish.
+Without Mimux Shell, as on other desktops or until GNOME Shell loads a Mimux Shell that copies, the window copies through GTK, with those limits on GNOME; [the desktop clipboard](../../crates/mimux-gui/src/desktop_clipboard.rs) owns the choice.
+Programs that ask for focus reports learn when the window or tab gains and loses focus.
+Ctrl+Shift+C copies a selection and Ctrl+Shift+V pastes, as Ghostty's default keybindings do; right clicks show no menu.
+
+## Keybindings
+
+Keys the input method lets through meet Ghostty 1.4.0's keybindings before the program: Ghostty's default Linux bindings with the configuration's `keybind` entries applied as Ghostty applies them, including `unbind`, `clear`, key sequences such as `ctrl+a>n`, key tables, `chain=`, and the `all:`, `global:`, `unconsumed:`, and `performable:` prefixes.
+A key no binding claims reaches the program, so tmux receives every key Ghostty passes on, such as its prefix, root-table keys like a scratch popup toggle, and keys a configuration unbinds; a key Ghostty binds does not reach it.
+[The keybindings](../../crates/mimux-gui/src/keybindings.rs) own the defaults, the matching, and how each action maps onto the window:
+
+- `new_tab` and `toggle_command_palette` open the session palette, `new_tab` on the sessions without a tab; the toggle also closes it. In the quake window, the toggle opens and closes its session list, and `new_tab` starts a session beside the shown tab, as [the quake window](quake.md#quake-window) describes. The Ask window does nothing for them, nor for `close_tab` and `open_config`.
+- `close_tab` and `close_surface` close tabs, as the close button does; `previous_tab`, `next_tab`, `last_tab`, and `goto_tab` switch tabs, and count as performed only when the shown tab changes, so with one tab a `performable:` binding's key reaches the program.
+- `move_tab`, Ctrl+Shift+Page Up and Ctrl+Shift+Page Down by default, moves the shown tab by its offset within its project's run, wrapping around the run's ends, and saves the order as a [drag](tabs.md#sessions-and-profiles) within the run does; it counts as performed only when the tab moves, so the key reaches the program from a tab outside every project, the only tab of its run, the Settings tab, and the quake and Ask windows.
+- `copy_to_clipboard` copies the selection as plain text in every format and performs only with a selection, so the default Ctrl+Shift+C, or a `performable:ctrl+c` binding, sends its key otherwise; `paste_from_clipboard` and `paste_from_selection` paste when the clipboard holds text.
+- `increase_font_size`, `decrease_font_size`, `reset_font_size`, and `set_font_size` resize the font of every tab in the window.
+- `reload_config`, Ctrl+Shift+Comma by default, reloads the [configuration](configuration.md#configuration).
+- `open_config`, Ctrl+Comma by default, opens the [Settings tab](configuration.md#settings), or selects it when open; the quake and Ask windows, which have none, toggle their [Appearance panel](configuration.md#appearance-panel) instead.
+- `text:`, `csi:`, and `esc:` write their bytes through the [shared input encoder](../../crates/mimux-wire/src/terminal/input.rs), each `\xNN` escape in `text:` as the single byte it names; `select_all`, `scroll_to_top`, `scroll_to_bottom`, `scroll_page_up`, `scroll_page_down`, `scroll_page_lines`, `reset`, and `ignore` act on the shown terminal.
+- The key table actions and `end_key_sequence` work as in Ghostty, with one key sequence and key table stack per window: a reload clears both, and switching tabs ends a sequence, sending its keys to the tab they were typed in.
+- `toggle_fullscreen` and `toggle_maximize` change the window, and `close_window` and `quit` close it.
+- `toggle_tab_overview`, which Ghostty binds to no key by default, opens and closes the [Agents panel](agents.md#agents-panel); the quake and Ask windows ignore it.
+- `new_split`, in any direction, Ctrl+Shift+O and Ctrl+Shift+E by default, opens and closes the [task picker](task-picker.md#task-picker); the quake and Ask windows ignore it.
+
+Other Ghostty actions, such as the other split actions, search, `jump_to_prompt` on Ctrl+Shift+Up and Ctrl+Shift+Down, and the inspector, do nothing, and unlike Ghostty a binding made only of them leaves its key to the program as if unbound, so those keys reach tmux.
+The log lists the configured ones once on a single line, and notes that `global:` bindings act only while the window has focus.
+
+Plain Enter over a [stopped or disconnected tab's card](tabs.md#closing-tabs-and-the-window) runs the card's action before the input method and keybindings see it.
+
+## Paths in the terminal
+
+Hold Ctrl over a path in the shown session's output and, once the session's machine confirms it, a soft blue box marks its cells and the pointer turns into a hand.
+The session's machine resolves the path as [terminal path resolution](../agents/terminal/activity.md#activity-and-quick-read) describes, so relative paths follow the directory of the tmux pane under the pointer, a file named without its folder opens when one file of that name beneath that directory ranks first, sessions on configured hosts resolve on that host, and only files the project's quick-read setting allows are marked; folders are marked unless the project turns quick-read off.
+Ctrl+click on a marked path opens it and never reaches the terminal.
+The quake and Ask windows mark no paths.
+
+Other Ctrl+clicks follow the session's multiplexer.
+On a tmux tab they reach tmux, whose configuration opens links itself, and Ctrl+Shift+click swaps panes there.
+On a herdr-core tab on this machine, in any window, a click with Ctrl alone never reaches the program: on its release [the link opener](../../crates/mimux-gui/src/link_opener.rs) runs `harbor desktop open-link` with the hyperlink a program attached to the clicked cell (OSC 8), the row's text, the clicked column, and the folder of the terminal the tab shows, its session's or, while Alt+w shows it, its [scratch's](tabs.md#sessions-and-profiles), as tmux's `C-MouseUp1Pane` binding does; each click of a double or triple click opens again.
+Ctrl+Shift+click on a herdr-core tab selects text or reaches the program as Shift+click does, since its tab has no panes to swap.
+Tabs on configured hosts leave Ctrl+clicks to their program.
+
+A path opens on a card over the dimmed terminal, after the Centered card pick: a file in the read-only viewer, and a folder as a tree, after the Tree pick, listing its subfolders and the files quick-read allows, folders first.
+Clicking a subfolder opens it beneath itself, and clicking a file opens it in the viewer, whose back button and Esc return to the tree.
+The viewer shows highlighted text, rendered Markdown or its source, and images; its editor-style tab names the file, and the row below shows its path, kind, and byte length.
+Markdown's web links open externally, document anchors scroll within the preview, and relative file links open in the same viewer, following the [shared link rules](../agents/files.md#html-and-markdown-previews).
+Copy path copies the shown file's or folder's path; Open in app opens it in its default application.
+When the application or a web link does not open, the path bar or the tree's header says why while the file or folder still shows.
+On another host, Open in app reads the whole file through that host's Mimux, as the viewer reads, into a read-only copy in its own private folder under this machine's cache, and opens the copy; the path bar says it is copying, or why the copy failed, and leaving the file or closing the card cancels it.
+[The copies](../../crates/mimux-gui/src/remote_file_copies.rs) own their folder and how many it keeps, and another host's folders offer no Open in app.
+Unavailable files show their read error, and files without a preview still offer Open in app and their path.
+Esc or the close button closes the card from the tree or from a file opened directly, as does a click outside it; the keyboard returns to the terminal, and showing another tab closes the card.
+
+## Uploading files
+
+Drop files from another application on the shown terminal, in the session, quake, or [Ask](ask.md#ask-window) window, or choose them with the palette's Upload files…; the session the tab shows decides where they go:
+
+- A session in a project uploads them one at a time into the project's current upload folder on the session's own machine, through that host's Mimux for a session on another host, as [the Files guide](../agents/files.md#browsing-and-uploads) describes, then pastes their stored paths into that tab.
+- A session on this machine outside every project receives the files' own paths at once, without uploading.
+- A session on another host outside every project refuses them, since that host has no folder for them.
+
+Paths are pasted shell-escaped and separated by spaces, without a line break, as [any paste](#input), so a path with a line break asks for confirmation first; the terminal that receives them takes the keyboard back when it shows, unless the palette, the quake's session list, or another control holds it.
+They reach the tab the files landed on even when another tab shows by the time the upload finishes; a failed file is left out and named in the status.
+Only an attached terminal takes them, since a reconnecting one drops input: when the tab closed, stopped, or is reconnecting by then, the status names why and its tooltip lists the stored paths.
+Closing that tab stops its upload, since no terminal is left to take the paths: the file uploading and those after it count as stopped.
+Folders, files beyond the upload limit, a stopped tab, too many files at once, and a second upload while one runs are refused, and so are files whose own paths a reconnecting terminal would receive.
+
+While files hover over the terminal, the terminal dims under a card in the terminal's colors that counts the files and names the project, its machine, and on this machine the folder they land in; on another host it names only the project and host, since that host resolves its own copy of the project's upload setting; a refused drop turns the card red with the reason.
+An upload's progress and then its result show at the tab row's end and fade after a few seconds; the tooltip lists each failure.
+[Uploads](../../crates/mimux-gui/src/window_shell/uploads.rs) own the decisions and texts, and [the desktop's uploads](../../crates/mimux-gui/src/desktop/uploads.rs) read the destination and send the files.

@@ -24,6 +24,7 @@ pub(in crate::views::terminal) async fn list_terminal_folder(
     session: &HostSession,
     folder: &str,
 ) -> Result<TerminalFolderListing, RequestError> {
+    let session = client.gateway_machine().relative_session(session);
     let target = list_directory_request::Target::TerminalSession(pb::TerminalSessionDirectory {
         session_name: session.name().to_string(),
         host: session.host().map(ToString::to_string),

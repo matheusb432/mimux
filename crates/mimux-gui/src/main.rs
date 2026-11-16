@@ -13,7 +13,7 @@ mod appearance_panel_widget;
 #[cfg(target_os = "linux")]
 mod application;
 #[cfg(target_os = "linux")]
-mod ask_label;
+mod ask_header;
 #[cfg(target_os = "linux")]
 mod backend;
 #[cfg(target_os = "linux")]
@@ -27,9 +27,19 @@ mod context_menu;
 #[cfg(target_os = "linux")]
 mod desktop_bus;
 #[cfg(target_os = "linux")]
+mod desktop_clipboard;
+#[cfg(target_os = "linux")]
 mod dev_agents;
 #[cfg(target_os = "linux")]
 mod dev_ask;
+#[cfg(target_os = "linux")]
+mod dev_input;
+#[cfg(target_os = "linux")]
+mod dev_pacing;
+#[cfg(target_os = "linux")]
+mod dev_record;
+#[cfg(target_os = "linux")]
+mod dev_scale_check;
 #[cfg(target_os = "linux")]
 mod dev_scene;
 #[cfg(target_os = "linux")]
@@ -119,6 +129,8 @@ mod tab_row;
 #[cfg(target_os = "linux")]
 mod task_picker_view;
 #[cfg(target_os = "linux")]
+mod terminal_canvas;
+#[cfg(target_os = "linux")]
 mod terminal_clipboard;
 #[cfg(target_os = "linux")]
 mod terminal_config;
@@ -146,7 +158,7 @@ mod window_view;
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
     let timing = launch_timing::LaunchTiming::from_process_start();
-    gdk_environment::disable_gles();
+    gdk_environment::disable_gles_and_vulkan();
     match run(timing) {
         Ok(code) => code,
         Err(error) => {
@@ -206,8 +218,16 @@ fn run_development(
         DevelopmentCommand::Terminal(arguments) => {
             run_serverless(serverless, "dev-terminal", || dev_terminal::run(arguments))
         }
+        DevelopmentCommand::ScaleCheck(arguments) => {
+            run_serverless(serverless, "dev-scale-check", || {
+                dev_scale_check::run(&arguments)
+            })
+        }
         DevelopmentCommand::Ask(arguments) => {
             run_serverless(serverless, "dev-ask", || dev_ask::run(&arguments))
+        }
+        DevelopmentCommand::Record(arguments) => {
+            run_serverless(serverless, "dev-record", || dev_record::run(arguments))
         }
         DevelopmentCommand::TaskPicker(arguments) => {
             run_serverless(serverless, "dev-task-picker", || {
@@ -265,20 +285,27 @@ const fn toggles_ask(command: Option<&invocation::Command>) -> bool {
     matches!(
         command,
         Some(invocation::Command::Ask(invocation::AskArguments {
-            command: Some(invocation::AskCommand::Toggle)
+            command: Some(invocation::AskCommand::Toggle),
+            ..
         }))
     )
 }
 
-/// Whether the invocation starts the quake for its GNOME Shell extension, which keeps it hidden.
+/// Whether the invocation starts the quake or the Ask window for the GNOME Shell extension, which
+/// keeps it hidden.
 #[cfg(target_os = "linux")]
 const fn starts_in_background(command: Option<&invocation::Command>) -> bool {
     matches!(
         command,
-        Some(invocation::Command::Quake(invocation::QuakeArguments {
-            background: true,
-            ..
-        }))
+        Some(
+            invocation::Command::Quake(invocation::QuakeArguments {
+                background: true,
+                ..
+            }) | invocation::Command::Ask(invocation::AskArguments {
+                background: true,
+                ..
+            })
+        )
     )
 }
 
@@ -328,10 +355,17 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
             );
             quake_request(arguments)?
         }
-        Some(Command::Ask(AskArguments { command })) => {
+        Some(Command::Ask(AskArguments {
+            background,
+            command,
+        })) => {
             anyhow::ensure!(
                 invocation.profile.is_none(),
                 "`--profile` does not apply to the Ask window, which keeps its own conversations"
+            );
+            anyhow::ensure!(
+                !background || command.is_none(),
+                "`--background` applies only when starting the Ask window"
             );
             ask_request(command.as_ref())
         }

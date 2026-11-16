@@ -19,7 +19,6 @@ use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
         error::log_error,
-        grpc::RequestError,
         text_presentation::request_text_presentation,
         toast::toast_context::ToastContext,
         ui::{
@@ -39,11 +38,15 @@ use crate::{
     },
     views::{
         agents::usage_strip::UsageStrip,
+        details::details_project::DetailsProjectPlaceholders,
         profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
         projects::api::query::{invalidate_project_queries, use_list_projects},
         settings::system_settings::SystemSettingsContext,
     },
 };
+
+/// Rows standing for the profile's projects before any listing, as many as a phone shows at once.
+const HOME_PROJECT_PLACEHOLDERS: usize = 4;
 
 /// The active profile's workspace, with projects as the primary entry points.
 #[component]
@@ -97,11 +100,6 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                     <GuidedTourButton tour=home_tour::HOME_TOUR anchor=home_tour::GUIDE_ANCHOR />
                 </div>
                 <div class="terminal-picker-actions">
-                    <crate::views::connections::computer_notice::CurrentComputerButton on_open=Callback::new(move |
-                        ()|
-                    {
-                        navigation.settings.connections();
-                    }) />
                     <ManageProjectsAction />
                     <HeaderIconButton
                         aria_label=t_string!(i18n, common.settings)
@@ -114,10 +112,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
             <ScreenBody presentation=ScreenBodyPresentation::Picker>
                 <HomeApps />
                 <Show when=loading>
-                    <StatusState
-                        message=t_string!(i18n, terminal.loading_sessions)
-                        variant=StatusStateVariant::Loading
-                    />
+                    <DetailsProjectPlaceholders count=HOME_PROJECT_PLACEHOLDERS />
                 </Show>
                 {move || {
                     error
@@ -319,7 +314,7 @@ struct OtherSessionNotices {
 /// Counts open sessions outside every project that failed or have unviewed activity.
 #[component]
 fn OtherSessionsNoticeBadge(
-    projects: LocalResource<Result<Vec<Project>, RequestError>>,
+    projects: crate::views::projects::api::query::ProjectCatalog,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let terminal = expect_context::<TerminalSessionsContext>();
@@ -370,11 +365,13 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
     let projects = use_list_projects();
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let sessions = expect_context::<TerminalSessionsContext>();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     let names = Memo::new(move |_| {
         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
         let mut names = available.session_names_or_empty();
         names.extend(sessions.sessions.with(TerminalSessions::names));
-        names.retain(|name| name.host().is_none());
+        let gateway = gateway.machine();
+        names.retain(|name| gateway.runs(name.host()));
         names.sort_by(|a, b| a.name().as_ref().cmp(b.name().as_ref()));
         names.dedup();
         names.retain(|name| project_for_session(&projects, name).is_none());
@@ -442,14 +439,14 @@ fn OtherSessionRow(name: HostSession) -> impl IntoView {
     let navigation = use_app_navigation();
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
     let activity = expect_context::<TerminalActivityContext>();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     let target = name.clone();
     let data_tab_name = name.to_string();
     let label = move || {
-        request_text_presentation(
-            &title_mode
-                .get()
-                .label(&name.to_string(), activity.title(&name).as_ref()),
-        )
+        request_text_presentation(&title_mode.get().label(
+            &gateway.session_label(&name),
+            activity.title(&name).as_ref(),
+        ))
     };
     view! {
         <ListRow

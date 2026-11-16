@@ -618,7 +618,7 @@ impl From<&AgentClosedThreadsPage> for pb::ListClosedAgentThreadsResponse {
         };
         Self {
             threads,
-            next_page_token: next.as_ref().map(encode_page_token).unwrap_or_default(),
+            next_page_token: next.as_ref().map_or_default(encode_page_token),
         }
     }
 }

@@ -1,15 +1,15 @@
-//! The quake window's side of its dock in Mimux's GNOME Shell extension: presenting through the
-//! extension, the pin, and a handle on the inner edge that resizes the window, whose new size the
-//! extension remembers per monitor.
+//! The quake window's side of its dock in Mimux's GNOME Shell extension: the pin, and a handle on
+//! the inner edge that resizes the window, whose new size the extension remembers per monitor.
+//! [Presenting](super::lifecycle) goes through the extension.
 
 use std::rc::Rc;
 
-use gtk4::{gdk, glib, prelude::*};
+use gtk4::{gdk, prelude::*};
 use mimux_gui::quake::{
     dock::SummonReason,
     dock_bus::{QuakeDockBus, QuakeWindowLink},
 };
-use mimux_models::{ghostty::ActivationToken, quake::placement::QuakeEdge};
+use mimux_models::quake::placement::QuakeEdge;
 
 use super::{Chrome, SessionWindow};
 
@@ -37,25 +37,6 @@ impl SessionWindow {
             quake.stage.add_overlay(&resize_handle(bus.edge()));
         }
         self.quake_bus.replace(Some(bus));
-    }
-
-    /// Shows the window with `token`. A quake window that already mapped asks the extension, which
-    /// slides it in from its edge, and presents itself only when no extension answers.
-    pub(crate) fn present(self: &Rc<Self>, token: Option<&ActivationToken>) {
-        let bus = self.quake_bus.borrow().clone();
-        let Some(bus) = bus.filter(|_| self.window.is_mapped()) else {
-            self.present_window(token);
-            return;
-        };
-        let session = Rc::downgrade(self);
-        let token = token.cloned();
-        glib::spawn_future_local(async move {
-            if !bus.show_through_shell().await
-                && let Some(session) = session.upgrade()
-            {
-                session.present_window(token.as_ref());
-            }
-        });
     }
 
     /// Ghostty's `toggle_window_float_on_top` pins or unpins the quake; other windows have no pin.

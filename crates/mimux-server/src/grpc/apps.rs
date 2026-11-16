@@ -56,8 +56,7 @@ impl AppService for AppApi {
                     start_command: listing
                         .app
                         .start
-                        .map(|start| start.argv().to_vec())
-                        .unwrap_or_default(),
+                        .map_or_default(|start| start.argv().to_vec()),
                     state: local_app_state(listing.state).into(),
                     icon: icon.as_ref().map(Into::into),
                 })

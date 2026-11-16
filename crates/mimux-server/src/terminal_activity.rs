@@ -102,6 +102,8 @@ pub(crate) struct TerminalActivitySubscription {
 }
 
 pub(crate) struct AttentionPushDispatch<G> {
+    /// This machine, which a notification's link names its session on.
+    pub(crate) machine: mimux_models::MachineName,
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) gateway: G,
     pub(crate) committed_changes: broadcast::Receiver<CommittedChange>,
@@ -230,7 +232,7 @@ impl TerminalActivityMonitor {
     ) where
         G: PushGateway + Clone,
         F: Fn(RemoteHost) -> R,
-        R: TerminalActivityClient + HostActivityClient,
+        R: HostActivityClient,
     {
         let client = Arc::new(client);
         let mut remote = RemoteActivity::new(remote);
@@ -295,6 +297,7 @@ impl TerminalActivityMonitor {
                             push.gateway.clone(),
                             SendAttentionPush {
                                 project: project.clone(),
+                                machine: push.machine.clone(),
                                 session: event.session,
                                 reason: event.reason,
                             },
@@ -420,10 +423,10 @@ impl TerminalActivityMonitor {
         &self,
         available: Option<&TerminalSessionScan>,
         workers: &HashMap<TerminalActivitySession, AttentionWorker>,
-        remote: &RemoteActivity<F, R>,
+        remote: &RemoteActivity<F>,
     ) where
         F: Fn(RemoteHost) -> R,
-        R: TerminalActivityClient + HostActivityClient,
+        R: HostActivityClient,
     {
         let attention = |session: &TerminalActivitySession| {
             workers
@@ -502,12 +505,12 @@ fn sync_workers<F, R>(
     workers: &mut HashMap<TerminalActivitySession, AttentionWorker>,
     desired: &HashSet<TerminalActivitySession>,
     available: Option<&TerminalSessionScan>,
-    remote: &RemoteActivity<F, R>,
+    remote: &RemoteActivity<F>,
     client: &Arc<impl TerminalActivityClient>,
     reports: &WorkerReports,
 ) where
     F: Fn(RemoteHost) -> R,
-    R: TerminalActivityClient + HostActivityClient,
+    R: HostActivityClient,
 {
     for session in desired {
         match session.host() {
@@ -718,9 +721,9 @@ async fn track_attention(
         foreground_updates,
         raised,
     } = inputs;
-    // A host that counts its own attention already counts its long commands and agents.
-    let host_counts_attention = observer.host_counts_attention();
-    let mut commands = (!host_counts_attention).then(|| {
+    // Such an observer's events already carry long commands and agents, or leave them out.
+    let counts_every_attention = observer.counts_every_attention();
+    let mut commands = (!counts_every_attention).then(|| {
         LongCommandTracker::new(
             &foreground_updates.borrow_and_update(),
             std::time::Instant::now(),
@@ -736,6 +739,9 @@ async fn track_attention(
                     vec![Some(TerminalAttentionReason::Notification(notification))]
                 }
                 Ok(TerminalOutputEvent::HostAttention) => vec![None],
+                Ok(TerminalOutputEvent::ProgramAttention(notice)) => {
+                    vec![Some(TerminalAttentionReason::Notification(notice))]
+                }
                 Ok(TerminalOutputEvent::TitleSet) => {
                     reports.title_updates.notify_one();
                     Vec::new()
@@ -743,7 +749,7 @@ async fn track_attention(
                 Ok(TerminalOutputEvent::Ready) | Err(_) => break,
             },
             Some(reason) = raised.recv() => {
-                if host_counts_attention { Vec::new() } else { vec![Some(reason)] }
+                if counts_every_attention { Vec::new() } else { vec![Some(reason)] }
             }
             changed = foreground_updates.changed() => {
                 if changed.is_err() { break; }

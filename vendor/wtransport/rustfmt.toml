@@ -1,0 +1,3 @@
+# Keeps upstream's formatting: `cargo fmt --all` also formats path dependencies, which would
+# otherwise take the workspace's rustfmt.toml.
+disable_all_formatting = true

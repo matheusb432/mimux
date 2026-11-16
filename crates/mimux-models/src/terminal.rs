@@ -1,16 +1,21 @@
 //! Terminal value objects.
 
+mod attached_terminal;
 pub mod dimensions;
+mod key_frame;
 mod pane;
 mod pane_input;
 mod pasted_path;
 mod path_token;
+mod quit_key;
 mod remote_host;
 mod scratch_session;
+mod scratch_toggle_key;
 mod session_name;
 mod shell_word;
 mod visibility;
 
+pub use attached_terminal::AttachedTerminal;
 pub use pane::{
     TERMINAL_CAPTURE_LINES_MAX, TerminalCaptureLineCount, TerminalCaptureLineCountError,
     TerminalPane, TerminalPaneForegroundGroup, TerminalPaneLookupError, TerminalSessionPanes,
@@ -27,11 +32,14 @@ pub use path_token::{
     TerminalCell, TerminalPathKind, TerminalPathToken, TerminalRowCells, TerminalRowCellsError,
     is_path_token_delimiter,
 };
+pub use quit_key::{QuitKeyInput, QuitKeyPress, foreground_agent_from_process_names};
 pub use remote_host::{
-    HostSession, RemoteHost, RemoteHostConnection, RemoteHostConnectionError, RemoteHostError,
-    RemoteHostListing, RemoteHostSessions, RemoteHostTime,
+    GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostConnection,
+    RemoteHostConnectionError, RemoteHostError, RemoteHostListing, RemoteHostSessions,
+    RemoteHostTime,
 };
-pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
+pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError, scratch_companion_name};
+pub use scratch_toggle_key::ScratchToggleInput;
 pub use session_name::{SessionName, SessionNameError};
 pub use shell_word::{shell_word, shell_words};
 pub use visibility::TerminalVisibility;

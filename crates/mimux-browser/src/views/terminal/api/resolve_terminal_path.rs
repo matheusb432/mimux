@@ -13,6 +13,7 @@ pub(in crate::views::terminal) async fn resolve_terminal_path(
     row: TerminalScreenRow,
     column: u16,
 ) -> Result<Option<ResolvedTerminalPath>, RequestError> {
+    let session = client.gateway_machine().relative_session(session);
     let response = client
         .terminal_sessions()
         .resolve_terminal_path(host_request(ResolveTerminalPathRequest {

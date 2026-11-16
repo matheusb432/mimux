@@ -2,6 +2,7 @@
 //! sessions and lights the rail's attention dot, and their rows with answers and Claude and Codex
 //! usage, which the Details screen lists, after the MUX-0312 and MUX-0325 picks.
 
+pub(crate) mod activity_since;
 pub(crate) mod agent_labels;
 pub(crate) mod agent_list;
 pub(crate) mod agent_resume_dialog;

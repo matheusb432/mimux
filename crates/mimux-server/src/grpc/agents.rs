@@ -69,7 +69,7 @@ impl AgentService for AgentApi {
             .report(request)
             .await
             .map_err(|error| match error {
-                AgentReportError::OtherTmuxServer => Status::failed_precondition(error.to_string()),
+                AgentReportError::OtherServer => Status::failed_precondition(error.to_string()),
                 AgentReportError::Unsupported => Status::unimplemented(error.to_string()),
             })?;
         Ok(Response::new(pb::ReportAgentEventResponse {}))

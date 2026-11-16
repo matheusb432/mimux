@@ -55,6 +55,10 @@
       }
     }
 
+    &:enabled:active {
+      background-color: var(--surface2);
+    }
+
     &:disabled {
       cursor: default;
       opacity: 45%;

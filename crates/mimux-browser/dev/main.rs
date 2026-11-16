@@ -24,6 +24,7 @@ mod stories;
 #[path = "../src/views"]
 mod views {
     pub(crate) mod agents {
+        pub(crate) mod activity_since;
         pub(crate) mod agent_labels;
         pub(crate) mod agent_row;
         pub(crate) mod agent_thread_row;
@@ -34,6 +35,12 @@ mod views {
     pub(crate) mod apps {
         pub(crate) mod app_frame_status;
         pub(crate) mod app_mark;
+    }
+    pub(crate) mod connections {
+        pub(crate) mod connection_status;
+        pub(crate) mod connection_status_mark;
+        pub(crate) mod workspace_boxes;
+        pub(crate) mod workspace_boxes_list;
     }
     pub(crate) mod details {
         pub(crate) mod app_item_row;

@@ -20,7 +20,10 @@ use mimux_terminal_engine::{
 };
 use mimux_wire::terminal::TerminalData;
 
-use super::{ClipboardRequest, PasteRisk, TabTerminalEvent};
+use super::{
+    ClipboardRequest, PasteRisk, TabTerminalEvent,
+    link_click::{ControlClickOwner, LinkClick, is_control_only},
+};
 
 /// How often a selection dragged past the surface's edge scrolls one row, as Ghostty's
 /// `selection_scroll_ms` in `src/termio/Thread.zig`.
@@ -153,14 +156,20 @@ pub enum PointerAction {
     Motion,
 }
 
-/// A vertical scroll, in Ghostty's units: wheel steps, or physical pixels for a touchpad.
+/// A vertical scroll.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollInput {
-    /// Positive scrolls toward older output.
-    pub up: f64,
-    /// Whether the device reports pixels, such as a touchpad, rather than wheel steps.
-    pub precision: bool,
+    pub distance: ScrollDistance,
     pub modifiers: Modifiers,
+}
+
+/// How far a scroll moves, in its device's unit; positive values move toward older output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScrollDistance {
+    /// Wheel notches; a high-resolution wheel reports fractions of one.
+    Notches(f64),
+    /// Physical pixels, as a touchpad reports them.
+    Pixels(f64),
 }
 
 /// A viewport movement that is not a wheel turn, such as from a key binding.
@@ -200,11 +209,18 @@ pub(super) struct SurfaceInput {
     /// A key whose press a `performable:` binding consumed here, so its releases are swallowed.
     consumed_release: Option<KeyIdentity>,
     autoscroll: SelectionAutoscroll,
+    control_click: ControlClickOwner,
+    /// A left press the window kept for a link, whose release it keeps too.
+    link_pressed: bool,
 }
 
 impl SurfaceInput {
     pub(super) const fn set_settings(&mut self, settings: InputSettings) {
         self.settings = settings;
+    }
+
+    pub(super) const fn set_control_click(&mut self, owner: ControlClickOwner) {
+        self.control_click = owner;
     }
 
     pub(super) fn apply(
@@ -298,10 +314,13 @@ impl SurfaceInput {
     ) -> Result<(), EngineError> {
         match self.settings.copy_on_select {
             CopyOnSelect::Disabled => {}
-            CopyOnSelect::Selection => {
+            CopyOnSelect::Primary => {
                 copy_selection(engine, ClipboardDestination::Primary, effects)?;
             }
             CopyOnSelect::Clipboard => {
+                copy_selection(engine, ClipboardDestination::Standard, effects)?;
+            }
+            CopyOnSelect::Both => {
                 copy_selection(engine, ClipboardDestination::Standard, effects)?;
                 copy_selection(engine, ClipboardDestination::Primary, effects)?;
             }
@@ -458,6 +477,9 @@ impl SurfaceInput {
         time: Instant,
         effects: &mut InputEffects,
     ) -> Result<(), EngineError> {
+        if button == MouseButton::Left && self.link_click(engine, pressed, position, effects)? {
+            return Ok(());
+        }
         if let Some(index) = TRACKED_BUTTONS
             .iter()
             .position(|tracked| *tracked == button)
@@ -516,6 +538,31 @@ impl SurfaceInput {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Keeps a plain Ctrl+click's left press and release from the program and the selection when
+    /// the window answers Ctrl+clicks, and asks to open the link under the release, as tmux's
+    /// `C-MouseUp1Pane` binding does; returns whether it kept the button.
+    fn link_click(
+        &mut self,
+        engine: &TerminalEngine,
+        pressed: bool,
+        position: SurfacePoint,
+        effects: &mut InputEffects,
+    ) -> Result<bool, EngineError> {
+        if pressed {
+            self.link_pressed =
+                self.control_click == ControlClickOwner::Window && is_control_only(self.modifiers);
+            return Ok(self.link_pressed);
+        }
+        if !std::mem::take(&mut self.link_pressed) {
+            return Ok(false);
+        }
+        if is_control_only(self.modifiers) {
+            let click = LinkClick::read(engine, position)?;
+            effects.events.push(TabTerminalEvent::OpenLink(click));
+        }
+        Ok(true)
     }
 
     fn held(&self, button: MouseButton) -> bool {
@@ -593,8 +640,12 @@ impl SurfaceInput {
         self.modifiers = scroll.modifiers;
         let cell_height = f64::from(engine.layout().cell.height());
         let multiplier = self.settings.scroll_multiplier;
-        let Some(rows) = scroll_rows(&mut self.scroll_remainder, scroll, cell_height, multiplier)
-        else {
+        let Some(rows) = scroll_rows(
+            &mut self.scroll_remainder,
+            scroll.distance,
+            cell_height,
+            multiplier,
+        ) else {
             return Ok(());
         };
         let up = rows > 0;
@@ -637,37 +688,35 @@ impl SurfaceInput {
     }
 }
 
-/// Rows a scroll moves, positive toward older output, after Ghostty's `scrollCallback`: a wheel
-/// step counts at least one row times the multiplier, and anything short of a row waits in
-/// `remainder` for the next scroll.
+/// Rows a scroll moves, positive toward older output, after Ghostty's Linux `scrollCallback`: a
+/// notch, or its fraction, moves the multiplier's rows, or that fraction of them, and anything
+/// short of a row waits in `remainder` for the next scroll.
 fn scroll_rows(
     remainder: &mut f64,
-    scroll: ScrollInput,
+    distance: ScrollDistance,
     cell_height: f64,
     multiplier: MouseScrollMultiplier,
 ) -> Option<isize> {
-    if scroll.up == 0.0 {
+    let pixels = match distance {
+        ScrollDistance::Notches(notches) => notches * cell_height * multiplier.discrete.value(),
+        ScrollDistance::Pixels(pixels) => pixels * multiplier.precision.value(),
+    };
+    if pixels == 0.0 {
         return None;
     }
-    let pixels = if scroll.precision {
-        scroll.up * multiplier.precision.value()
-    } else {
-        let steps = if scroll.up > 0.0 {
-            scroll.up.max(1.0)
-        } else {
-            scroll.up.min(-1.0)
-        };
-        steps * cell_height * multiplier.discrete.value()
-    };
     let pending = *remainder + pixels;
     if pending.abs() < cell_height {
         *remainder = pending;
         return None;
     }
     let rows = (pending / cell_height).trunc();
-    // Ghostty keeps `pending - (pending / cell_height) * cell_height`, dropping the fraction of a
-    // row once a scroll moves.
-    *remainder = 0.0;
+    *remainder = match distance {
+        // A notch's fractions add up to exactly its rows.
+        ScrollDistance::Notches(_) => pending - rows * cell_height,
+        // Ghostty keeps `pending - (pending / cell_height) * cell_height`, dropping the fraction
+        // of a row once a touchpad scroll moves.
+        ScrollDistance::Pixels(_) => 0.0,
+    };
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a scroll moves far fewer rows than isize holds"
@@ -836,10 +885,9 @@ mod tests {
             effects
         }
 
-        fn wheel(&mut self, up: f64, precision: bool) -> InputEffects {
+        fn wheel(&mut self, distance: ScrollDistance) -> InputEffects {
             self.apply(UserInput::Scroll(ScrollInput {
-                up,
-                precision,
+                distance,
                 modifiers: Modifiers::empty(),
             }))
         }
@@ -877,7 +925,7 @@ mod tests {
         assert_eq!(released.program, b"\x1b[<0;6;2m");
         assert_eq!(released.events, NO_EVENTS);
         assert_eq!(
-            surface.wheel(1.0, false).program,
+            surface.wheel(ScrollDistance::Notches(1.0)).program,
             b"\x1b[<64;6;2M".repeat(3)
         );
 
@@ -900,6 +948,73 @@ mod tests {
             b"\x1b[<0;2;2M\x1b[<0;2;2m"
         );
         assert_eq!(surface.selected_text(), None);
+    }
+
+    #[test]
+    fn ctrl_clicks_open_links_only_where_the_window_answers_them() {
+        let mut surface = Surface::new(40, 6);
+        surface.engine.feed(TMUX_MOUSE_MODE);
+        surface
+            .engine
+            .feed(b"\x1b]8;;https://example.com/a\x1b\\docs\x1b]8;;\x1b\\ src/lib.rs");
+        let left = MouseButton::Left;
+        let control = Modifiers::CONTROL;
+
+        // tmux opens links itself, so its Ctrl+clicks reach it; SGR reports add 16 for Control.
+        let pressed = surface.pointer(PointerAction::Press(left), (9, 0), control);
+        assert_eq!(pressed.program, b"\x1b[<16;10;1M");
+        let released = surface.pointer(PointerAction::Release(left), (9, 0), control);
+        assert_eq!(released.program, b"\x1b[<16;10;1m");
+        assert_eq!(released.events, NO_EVENTS);
+
+        surface.input.set_control_click(ControlClickOwner::Window);
+        let pressed = surface.pointer(PointerAction::Press(left), (15, 0), control);
+        assert_eq!((pressed.program, pressed.events), (Vec::new(), Vec::new()));
+        let released = surface.pointer(PointerAction::Release(left), (15, 0), control);
+        assert_eq!(released.program, b"");
+        assert_eq!(
+            released.events,
+            [TabTerminalEvent::OpenLink(LinkClick {
+                hyperlink: None,
+                line: "shell $ docs src/lib.rs".to_owned(),
+                column: 15,
+            })]
+        );
+        // A quick second click opens again, as tmux's mouse-up binding fires for double clicks.
+        surface.pointer(PointerAction::Press(left), (9, 0), control);
+        let again = surface.pointer(PointerAction::Release(left), (9, 0), control);
+        assert_eq!(
+            again.events,
+            [TabTerminalEvent::OpenLink(LinkClick {
+                hyperlink: Some("https://example.com/a".to_owned()),
+                line: "shell $ docs src/lib.rs".to_owned(),
+                column: 9,
+            })]
+        );
+
+        // Releasing Ctrl first opens nothing, and the program sees neither half of the click.
+        surface.pointer(PointerAction::Press(left), (9, 0), control);
+        let released = surface.pointer(PointerAction::Release(left), (9, 0), Modifiers::empty());
+        assert_eq!(
+            (released.program, released.events),
+            (Vec::new(), Vec::new())
+        );
+        // Other modifiers keep their meaning.
+        let control_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+        surface.now += CLICK_REPEAT_INTERVAL * 2;
+        let pressed = surface.pointer(PointerAction::Press(left), (2, 0), control_shift);
+        assert_eq!(pressed.program, b"");
+        let released = surface.pointer(PointerAction::Release(left), (2, 0), control_shift);
+        assert!(
+            !released
+                .events
+                .iter()
+                .any(|event| matches!(event, TabTerminalEvent::OpenLink(_)))
+        );
+        assert_eq!(
+            surface.click((1, 1), left).program,
+            b"\x1b[<0;2;2M\x1b[<0;2;2m"
+        );
     }
 
     #[test]
@@ -1008,12 +1123,12 @@ mod tests {
         };
         assert_eq!(first_row(&mut surface), "line 8");
 
-        assert_eq!(surface.wheel(1.0, false).program, b"");
+        assert_eq!(surface.wheel(ScrollDistance::Notches(1.0)).program, b"");
         assert_eq!(first_row(&mut surface), "line 5");
         // A touchpad moves a row per cell height of pixels, after ten-pixel steps add up.
-        assert_eq!(surface.wheel(10.0, true).program, b"");
+        assert_eq!(surface.wheel(ScrollDistance::Pixels(10.0)).program, b"");
         assert_eq!(first_row(&mut surface), "line 5");
-        surface.wheel(10.0, true);
+        surface.wheel(ScrollDistance::Pixels(10.0));
         assert_eq!(first_row(&mut surface), "line 4");
         // Typing returns to the bottom.
         surface.apply(UserInput::Key(KeyInput {
@@ -1023,9 +1138,26 @@ mod tests {
         assert_eq!(first_row(&mut surface), "line 8");
 
         surface.engine.feed(b"\x1b[?1049h");
-        assert_eq!(surface.wheel(-1.0, false).program, b"\x1b[B".repeat(3));
+        assert_eq!(
+            surface.wheel(ScrollDistance::Notches(-1.0)).program,
+            b"\x1b[B".repeat(3)
+        );
         surface.engine.feed(b"\x1b[?1h");
-        assert_eq!(surface.wheel(2.0, false).program, b"\x1bOA".repeat(6));
+        assert_eq!(
+            surface.wheel(ScrollDistance::Notches(2.0)).program,
+            b"\x1bOA".repeat(6)
+        );
+    }
+
+    #[test]
+    fn a_high_resolution_wheel_scrolls_a_notch_s_rows_across_its_fractions() {
+        let mut surface = Surface::new(10, 3);
+        surface.engine.feed(b"\x1b[?1049h");
+        let eighths: Vec<Vec<u8>> = (0..8)
+            .map(|_| surface.wheel(ScrollDistance::Notches(0.125)).program)
+            .collect();
+        assert_eq!(eighths[0], b"");
+        assert_eq!(eighths.concat(), b"\x1b[A".repeat(3));
     }
 
     #[test]
@@ -1221,11 +1353,52 @@ mod tests {
     }
 
     #[test]
+    fn copy_on_select_copies_a_finished_selection_to_the_clipboards_it_names() {
+        let write = |destination| {
+            TabTerminalEvent::Clipboard(ClipboardRequest::Write(ClipboardWrite {
+                destination,
+                text: Some("beta".to_owned()),
+            }))
+        };
+        for (copy_on_select, writes) in [
+            (CopyOnSelect::Disabled, Vec::new()),
+            (
+                CopyOnSelect::Primary,
+                vec![write(ClipboardDestination::Primary)],
+            ),
+            (
+                CopyOnSelect::Clipboard,
+                vec![write(ClipboardDestination::Standard)],
+            ),
+            (
+                CopyOnSelect::Both,
+                vec![
+                    write(ClipboardDestination::Standard),
+                    write(ClipboardDestination::Primary),
+                ],
+            ),
+        ] {
+            let mut surface = Surface::new(20, 1);
+            surface.engine.feed(b"alpha beta");
+            surface.input.set_settings(InputSettings {
+                copy_on_select,
+                ..InputSettings::default()
+            });
+            let left = MouseButton::Left;
+            surface.pointer(PointerAction::Press(left), (7, 0), Modifiers::empty());
+            surface.pointer(PointerAction::Release(left), (7, 0), Modifiers::empty());
+            surface.pointer(PointerAction::Press(left), (7, 0), Modifiers::empty());
+            let double = surface.pointer(PointerAction::Release(left), (7, 0), Modifiers::empty());
+            assert_eq!(double.events, writes, "{copy_on_select:?}");
+        }
+    }
+
+    #[test]
     fn input_settings_choose_copies_click_repeats_scroll_distance_and_paste_protection() {
         let mut surface = Surface::new(20, 3);
         surface.engine.feed(b"alpha beta");
         surface.input.set_settings(InputSettings {
-            copy_on_select: CopyOnSelect::Clipboard,
+            copy_on_select: CopyOnSelect::Both,
             click_repeat_interval: Duration::from_millis(50),
             scroll_multiplier: MouseScrollMultiplier {
                 precision: ScrollMultiplier::clamped(1.0).unwrap(),
@@ -1261,7 +1434,7 @@ mod tests {
         for line in 0..10 {
             surface.engine.feed(format!("\r\nline {line}").as_bytes());
         }
-        surface.wheel(1.0, false);
+        surface.wheel(ScrollDistance::Notches(1.0));
         assert_eq!(first_row(&mut surface), "line 6");
 
         let pasted = surface.apply(UserInput::Paste {

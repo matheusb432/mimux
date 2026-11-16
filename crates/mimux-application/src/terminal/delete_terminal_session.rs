@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mimux_models::{
-    SessionName,
+    MachineName, SessionName,
     agents::{AgentThreadKey, AgentThreadVersion},
 };
 use thiserror::Error;
@@ -53,6 +53,7 @@ pub async fn execute(
     command: DeleteTerminalSession,
     terminal: Arc<dyn TerminalClient>,
     database: &sqlx::SqlitePool,
+    local_machine: &MachineName,
     agents: &impl SessionAgentThreads,
 ) -> Result<DeletedTerminalSession, DeleteTerminalSessionError> {
     let finished = agents.idle_threads(&command.session_name);
@@ -62,7 +63,8 @@ pub async fn execute(
         .map_err(DeleteTerminalSessionError::Worker)?
         .map_err(DeleteTerminalSessionError::Terminal)?;
     let closed =
-        sqlx::query("DELETE FROM project_terminal_tab WHERE host IS NULL AND session_name = ?1")
+        sqlx::query("DELETE FROM project_terminal_tab WHERE host = ?1 AND session_name = ?2")
+            .bind(local_machine.as_ref())
             .bind(command.session_name.as_ref())
             .execute(database)
             .await

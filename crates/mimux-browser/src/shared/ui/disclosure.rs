@@ -37,7 +37,7 @@ impl Disclosure {
 
     /// Toggles the disclosed content.
     pub fn toggle(self) {
-        self.open.update(|open| *open = !*open);
+        self.open.update(bool::toggle);
     }
 
     /// Closes the disclosed content without moving focus.

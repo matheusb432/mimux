@@ -1,0 +1,44 @@
+# Launch, logs, and launcher entries
+
+## Launch
+
+`mimux-gui --help` lists its commands and options: the session window by default, `open`, `settings`, `status`, `stop`, and the `quake` and `ask` windows.
+
+The workspace and the quake use a local server with the tmux or herdr-core terminal lifecycle and at least one profile, and the Ask window one with either lifecycle.
+The window connects with the host credential beside the server's database, as CLI commands do.
+When no server answers or its credential file has not been created, the GUI opens its recovery panel with Retry now, Start server, and the error behind Details. It retries and opens the workspace once the server answers, keeping the requested session or Settings tab.
+A rejected or invalid credential, a server on direct shells or without a profile, or an unknown `--profile` still reports a launch error.
+[Local server discovery](../../crates/mimux-client/src/local_server.rs) owns the configuration, database, and port selection shared with the CLI.
+
+Before GTK starts, the window keeps GDK from choosing OpenGL ES, which the terminal's OpenGL context cannot share, and, unless `GSK_RENDERER` names a renderer, turns GDK's Vulkan off, as Ghostty does, so GTK draws the window with OpenGL and the terminal's frames reach it without crossing to Vulkan; [GDK's environment](../../crates/mimux-gui/src/gdk_environment.rs) owns the variable it extends.
+Programs the window runs itself, such as the Settings tab's picker, start without `GDK_DEBUG`, `GDK_DISABLE`, and `GSK_RENDERER`.
+A terminal without an OpenGL context or a working renderer shows the error in its place, and the [log](#logs-settings-and-launcher-entries) records it.
+
+Each port, chosen as `--help` describes, has one window.
+Launching again raises the existing window instead of opening another, forwarding the launcher's activation token, so the shell lets the window take focus.
+`--profile NAME` also accepts a profile id; launching again with it switches the running window.
+
+`mimux-gui open SESSION` shows the session named `SESSION` on this machine, or with `--host HOST` on that configured host, in the port's session window, as clicking an [Agents panel](agents.md#agents-panel) row does, including how it reports a session it cannot open.
+It raises a running window as launching again does; without one, it starts the window as `mimux-gui` does, which shows the session once it has restored its saved tabs, and keeps running as that window.
+It takes no `--profile`; [the launch](../../crates/mimux-gui/src/application.rs) forwards the session to the running window.
+`mimux-gui quake open SESSION` does the same for the port's [quake window](quake.md#quake-window), adding the session to the quake's own.
+
+`mimux-gui status` also prints the window's process id, `mimux-gui stop` succeeds when no window runs, and neither opens a display.
+`mimux-gui quake`, `mimux-gui quake status`, and `mimux-gui quake stop` do the same for the port's [quake window](quake.md#quake-window), and `mimux-gui ask`, `mimux-gui ask status`, and `mimux-gui ask stop` for its [Ask window](ask.md#ask-window).
+
+## Logs, settings, and launcher entries
+
+After startup, the window writes its output, including GTK diagnostics and the warnings its code and libraries trace, to `gui/<port>/main.log` beside the Mimux configuration, the quake window to `gui/<port>/quake.log`, and the Ask window to `gui/<port>/ask.log`.
+`MIMUX_LOG`, in the filter syntax the server reads it in, selects more, such as `mimux_gui=info`, which logs each terminal attachment's steps with their durations and each change in whether the window shows; an attachment that is [slow to bring output](../../crates/mimux-gui/src/tab_terminal/attachment_timing.rs) logs its steps as a warning without it.
+Once a frame first paints the output of a session the window shows, the window logs one line with the milliseconds from its process's start to the end of each launch step, such as GTK's start, reading its sessions, loading the terminal configuration, mapping, starting the renderer, its terminal attaching, and that frame, beside how long loading the configuration, translating custom shaders while GTK starts and within the load, compiling them, and starting the renderer took; a launch [slow to draw that session](../../crates/mimux-gui/src/launch_timing.rs) logs it as a warning, which the default filter keeps.
+The window remembers its profile in `gui/<port>/desktop.json` there, whether its Agents panel is open, its width, its pinned sessions, and whether its Closed list is open in `gui/<port>/window.json`, and the quake its sessions, the one it showed last, the session it started for each startup project, and its profile in `gui/<port>/quake.json`, which a quake reads while ignoring fields it does not know and reading those missing as empty.
+The Ask window keeps its conversations' sessions in `gui/<port>/ask.json` and their context pointers in `gui/<port>/ask/`, and the [task picker](task-picker.md#task-picker) its last options and recent values in `gui/<port>/task_picker.json`.
+Each launch keeps the previous launch's log as `main.log.1`, `quake.log.1`, or `ask.log.1`.
+A window launched without a terminal, as the application launcher, [Mimux Shell](quake.md#mimux-shell), and a keybinding launch it, shows a desktop notification with the error that stopped it from starting.
+
+The first launch registers the window with the application launcher under `$XDG_DATA_HOME/applications`, using the window's application id as the entry name, so GNOME Shell shows the role's logo and tracks the window as one pinnable app.
+The session window, the quake, and the Ask window each install [their own logo](../../crates/mimux-gui/src/launcher_entry/) beside the entries, so Alt+Tab and the overview tell them apart; the browser's PWA icons come from [their own source](../../crates/mimux-browser/src/app/assets/app-icon.svg).
+The session window also registers the quake's entry, so [Mimux Shell](quake.md#mimux-shell) can launch the quake before it ever ran; the quake's and the Ask window's entries stay out of application menus.
+The entry runs the launching executable with the same Mimux configuration and port.
+A changed entry is rewritten only after the window closes: GNOME Shell keeps an open window bound to the entry it loaded, and a rewrite would separate the window from its pinned launcher.
+[Window roles](../../crates/mimux-gui/src/window_role.rs) own the application ids, entry names, and log names; [entry encoding](../../crates/mimux-wire/src/desktop_entry.rs) owns the entry format.

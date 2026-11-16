@@ -1,7 +1,8 @@
 use thiserror::Error;
 
 use crate::{
-    ProjectMuxSessionName, ProjectName, SessionName, terminal_activity::TerminalAttentionReason,
+    HostSession, MachineName, ProjectMuxSessionName, ProjectName, SessionName,
+    terminal_activity::TerminalAttentionReason,
 };
 
 pub const PUSH_SUBSCRIPTIONS_MAX: usize = 16;
@@ -186,8 +187,11 @@ pub struct PushNotification {
 
 impl PushNotification {
     #[must_use]
+    /// Notifies of `session` on `machine`, which the link names, so whichever box of the
+    /// workspace the app calls opens that machine's session.
     pub fn for_attention(
         project: &PushTarget,
+        machine: &MachineName,
         session: &SessionName,
         reason: &TerminalAttentionReason,
     ) -> Self {
@@ -200,7 +204,10 @@ impl PushNotification {
         Self {
             title,
             body: reason.to_string(),
-            navigate_path: format!("{TERMINAL_SESSION_ROUTE}{session}"),
+            navigate_path: format!(
+                "{TERMINAL_SESSION_ROUTE}{}",
+                HostSession::remote(machine.as_remote_host().clone(), session.clone()).key()
+            ),
             tag: session.to_string(),
         }
     }
@@ -322,18 +329,21 @@ mod tests {
     #[test]
     fn attention_notification_names_the_session_only_outside_the_canonical_one() {
         let project = target("Mimux", "mimux");
+        let tower = MachineName::try_new("tower".to_owned()).unwrap();
         let canonical = PushNotification::for_attention(
             &project,
+            &tower,
             &SessionName::try_new("mimux".to_owned()).unwrap(),
             &TerminalAttentionReason::Bell,
         );
         assert_eq!(canonical.title(), "Mimux");
         assert_eq!(canonical.body(), "Bell");
-        assert_eq!(canonical.navigate_path(), "/terminal?term=mimux");
+        assert_eq!(canonical.navigate_path(), "/terminal?term=tower:mimux");
         assert_eq!(canonical.tag(), "mimux");
 
         let slot = PushNotification::for_attention(
             &project,
+            &tower,
             &SessionName::try_new("mimux-1".to_owned()).unwrap(),
             &TerminalAttentionReason::Notification(
                 TerminalNotification::from_text("Claude Code", "Needs your input").unwrap(),

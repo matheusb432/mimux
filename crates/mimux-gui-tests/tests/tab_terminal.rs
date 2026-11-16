@@ -42,7 +42,7 @@ case "$*" in
   'has-session -t =itest') exit 0 ;;
   'has-session -t ='*) exit 1 ;;
   'refresh-client '*) exit 0 ;;
-  '-N -T sync set-option -w -t =itest: window-size smallest ; attach-session '*)
+  '-N -u -T sync set-option -w -t =itest: window-size smallest ; attach-session '*)
     ATTACHED=ATTACHED
     {attached_program} ;;
   *) exit 64 ;;
@@ -326,6 +326,70 @@ async fn a_remote_tab_survives_lost_connections_and_ends_when_detached() {
     ));
 }
 
+/// Starts this machine's server with `notebook` configured, whose `ssh` runs the installed CLI
+/// against `host`, a second server that runs `itest` as [`local_server`] does.
+fn server_relaying_to(host: &Server) -> (tempfile::TempDir, Server) {
+    let executables = tempfile::tempdir().unwrap();
+    write_executable(executables.path(), "tmux", "#!/bin/sh\nexit 0\n");
+    let script = r#"#!/bin/bash
+for argument in "$@"; do remote="$argument"; done
+case "$remote" in
+  "'mimux' 'terminal' 'list' '--json'") printf '["itest"]' ;;
+  "'mimux' 'terminal' 'panes' '--json'") printf '[]' ;;
+  "'mimux' 'terminal' 'relay'") exec "@CLI@" --port @PORT@ terminal relay ;;
+  *) exit 64 ;;
+esac
+"#;
+    write_executable(
+        executables.path(),
+        "ssh",
+        &script
+            .replace("@CLI@", env!("CARGO_BIN_EXE_mimux-gui-test-cli"))
+            .replace("@PORT@", &host.port().to_string()),
+    );
+    let server = Server::start(executables.path(), "[remote]\nhosts = [\"notebook\"]\n");
+    (executables, server)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_tab_shows_the_hosts_session_through_its_own_mimux() {
+    let (host_executables, host) = local_server();
+    let calls = host_executables.path().join("calls");
+    let (_executables, server) = server_relaying_to(&host);
+    let notebook_itest = HostSession::remote(
+        RemoteHost::try_new("notebook".to_owned()).unwrap(),
+        session("itest"),
+    );
+    let (tab, _events) = start_tab(&server, notebook_itest, TerminalVisibility::Shown).await;
+
+    wait_for_screen(&tab, "ATTACHED 24 80").await;
+    tab.send_input(input("hello\n")).unwrap();
+    wait_for_screen(&tab, "ECHO hello").await;
+    tab.send_input(input("query\n")).unwrap();
+    wait_for_screen(&tab, "ANSWER [?62;").await;
+
+    tab.set_layout(layout(100, 30));
+    let resized = tokio::time::timeout(support::WAIT_MAX, async {
+        while !screen(&tab).contains("SIZE 30 100") {
+            tab.send_input(input("size\n")).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(resized.is_ok(), "{}", screen(&tab));
+
+    tab.set_visibility(TerminalVisibility::Hidden);
+    wait_for_file(&calls, "-f ignore-size\n").await;
+    tab.set_visibility(TerminalVisibility::Shown);
+    wait_for_file(&calls, "-f !ignore-size\n").await;
+
+    tab.send_input(input("exit\n")).unwrap();
+    assert!(matches!(
+        within("the tab's end", tab.finished()).await,
+        TabTerminalEnd::SessionEnded
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tab_follows_its_surface_while_input_typed_during_its_handshake_piles_up() {
     let (executables, server) = remote_server();
@@ -334,7 +398,7 @@ async fn a_tab_follows_its_surface_while_input_typed_during_its_handshake_piles_
     let (tab, _events) = start_tab(&server, notebook_alpha(), TerminalVisibility::Shown).await;
     wait_for_file(
         &executables.path().join("remote-attachments"),
-        "'attach-session'",
+        "alpha shown",
     )
     .await;
 
@@ -372,24 +436,16 @@ async fn a_tab_follows_its_surface_while_input_typed_during_its_handshake_piles_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hidden_remote_tab_stops_sizing_the_hosts_window_through_its_named_client() {
+async fn a_hidden_remote_tab_tells_the_hosts_mimux_its_visibility() {
     let (executables, server) = remote_server();
     let flags = executables.path().join("remote-flags");
     let (tab, _events) = start_tab(&server, notebook_alpha(), TerminalVisibility::Shown).await;
     wait_for_screen(&tab, "REMOTE_ATTACHED 24 80").await;
 
     tab.set_visibility(TerminalVisibility::Hidden);
-    wait_for_file(
-        &flags,
-        "'tmux' 'refresh-client' '-t' '/dev/pts/77' '-f' 'ignore-size'\n",
-    )
-    .await;
+    wait_for_file(&flags, "hidden\n").await;
     tab.set_visibility(TerminalVisibility::Shown);
-    wait_for_file(
-        &flags,
-        "'tmux' 'refresh-client' '-t' '/dev/pts/77' '-f' '!ignore-size'\n",
-    )
-    .await;
+    wait_for_file(&flags, "hidden\nshown\n").await;
     tab.send_input(input("still here\n")).unwrap();
     wait_for_screen(&tab, "ECHO still here").await;
 
@@ -397,10 +453,10 @@ async fn a_hidden_remote_tab_stops_sizing_the_hosts_window_through_its_named_cli
     wait_for_screen(&hidden, "REMOTE_ATTACHED 24 80").await;
     let attachments = lines(&executables.path().join("remote-attachments"));
     assert!(
-        attachments.get(1).is_some_and(
-            |attach| attach.ends_with("'attach-session' '-f' 'ignore-size' '-t' '=alpha'")
-        ),
-        "a tab that starts hidden attaches without sizing the window: {attachments:?}"
+        attachments
+            .get(1)
+            .is_some_and(|attach| attach == "alpha hidden"),
+        "a tab that starts hidden asks the host to attach hidden: {attachments:?}"
     );
 }
 
@@ -443,8 +499,8 @@ async fn a_hidden_remote_tab_stays_attached_past_the_grace_period_where_its_wind
     }
     wait_until_file(
         &executables.path().join("remote-flags"),
-        "flagged both tabs' clients",
-        |flags| flags.matches("'-f' 'ignore-size'\n").count() == 2,
+        "told the host both tabs hid",
+        |flags| flags.matches("hidden\n").count() == 2,
     )
     .await;
 

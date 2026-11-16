@@ -1,16 +1,33 @@
 //! Whether a Claude Code hook's session runs nested inside another Claude Code session in the same
 //! pane, such as a `claude -p` an agent starts from its Bash tool. Claude Code documents that a
 //! hook inherits its environment, that it sets `CLAUDE_PID` to its own process ID for hooks, and
-//! that the commands it runs carry `CLAUDE_CODE_SESSION_ID`. So a session started from another
+//! that the commands it runs carry `CLAUDE_CODE_SESSION_ID`; the pane is the tmux pane or
+//! herdr-core terminal the environment names. So a session started from another
 //! session's command has an ancestor whose environment names that other session, while a session
 //! started in a pane's shell has none; the nested run reports nothing rather than take over the
 //! pane's agent.
+
+/// The pane a process's environment places it in: its tmux pane, `TMUX_PANE`, and its herdr-core
+/// terminal, `HC_TERMINAL_ID`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct PaneMarks {
+    pub(super) tmux_pane: Option<String>,
+    pub(super) hc_terminal_id: Option<String>,
+}
+
+impl PaneMarks {
+    /// Whether both name the same tmux pane or the same herdr-core terminal.
+    fn shares_pane(&self, other: &Self) -> bool {
+        let same = |own: &Option<String>, other: &Option<String>| own.is_some() && own == other;
+        same(&self.tmux_pane, &other.tmux_pane) || same(&self.hc_terminal_id, &other.hc_terminal_id)
+    }
+}
 
 /// The Claude Code session an ancestor process ran inside, as its environment names it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct EnclosingSession {
     conversation: String,
-    tmux_pane: Option<String>,
+    pane: PaneMarks,
 }
 
 impl EnclosingSession {
@@ -18,7 +35,7 @@ impl EnclosingSession {
     /// `None` unless they name a session.
     fn from_entries<'a>(entries: impl IntoIterator<Item = &'a [u8]>) -> Option<Self> {
         let mut conversation = None;
-        let mut tmux_pane = None;
+        let mut pane = PaneMarks::default();
         for entry in entries {
             let Some((name, value)) = std::str::from_utf8(entry)
                 .ok()
@@ -30,30 +47,31 @@ impl EnclosingSession {
                 "CLAUDE_CODE_SESSION_ID" if !value.is_empty() => {
                     conversation = Some(value.to_owned());
                 }
-                "TMUX_PANE" => tmux_pane = Some(value.to_owned()),
+                "TMUX_PANE" => pane.tmux_pane = Some(value.to_owned()),
+                "HC_TERMINAL_ID" => pane.hc_terminal_id = Some(value.to_owned()),
                 _ => {}
             }
         }
         Some(Self {
             conversation: conversation?,
-            tmux_pane,
+            pane,
         })
     }
 
     /// Whether the session `conversation` in `own_pane` runs inside this one: this one is another
     /// session in the same pane.
-    fn nests(&self, conversation: &str, own_pane: &str) -> bool {
-        self.conversation != conversation && self.tmux_pane.as_deref() == Some(own_pane)
+    fn nests(&self, conversation: &str, own_pane: &PaneMarks) -> bool {
+        self.conversation != conversation && self.pane.shares_pane(own_pane)
     }
 }
 
 /// Whether the hook's session, `conversation` in `own_pane`, runs nested inside another Claude
-/// Code session in that pane. Without `CLAUDE_PID`, `/proc`, or an ancestor that names a
+/// Code session in that pane. Without a pane, `CLAUDE_PID`, `/proc`, or an ancestor that names a
 /// session, it is not.
-pub(super) fn runs_nested(conversation: &str, own_pane: Option<&str>) -> bool {
-    let Some(own_pane) = own_pane else {
+pub(super) fn runs_nested(conversation: &str, own_pane: &PaneMarks) -> bool {
+    if *own_pane == PaneMarks::default() {
         return false;
-    };
+    }
     enclosing_session().is_some_and(|enclosing| enclosing.nests(conversation, own_pane))
 }
 
@@ -125,6 +143,20 @@ mod tests {
         EnclosingSession::from_entries(entries.iter().map(|entry| entry.as_bytes()))
     }
 
+    fn tmux(pane: &str) -> PaneMarks {
+        PaneMarks {
+            tmux_pane: Some(pane.to_owned()),
+            hc_terminal_id: None,
+        }
+    }
+
+    fn herdr_core(terminal: &str) -> PaneMarks {
+        PaneMarks {
+            tmux_pane: None,
+            hc_terminal_id: Some(terminal.to_owned()),
+        }
+    }
+
     #[test]
     fn only_an_environment_naming_a_session_encloses_one() {
         assert_eq!(enclosing(&["HOME=/home/ana", "TMUX_PANE=%3"]), None);
@@ -136,7 +168,7 @@ mod tests {
             enclosing(&["CLAUDE_CODE_SESSION_ID=outer", "TMUX_PANE=%3", "broken"]),
             Some(EnclosingSession {
                 conversation: "outer".to_owned(),
-                tmux_pane: Some("%3".to_owned()),
+                pane: tmux("%3"),
             })
         );
     }
@@ -144,11 +176,16 @@ mod tests {
     #[test]
     fn a_session_nests_only_inside_another_session_in_its_own_pane() {
         let outer = enclosing(&["CLAUDE_CODE_SESSION_ID=outer", "TMUX_PANE=%3"]).unwrap();
-        assert!(outer.nests("inner", "%3"));
-        assert!(!outer.nests("inner", "%7"), "another pane's session");
-        assert!(!outer.nests("outer", "%3"), "the session itself");
+        assert!(outer.nests("inner", &tmux("%3")));
+        assert!(!outer.nests("inner", &tmux("%7")), "another pane's session");
+        assert!(!outer.nests("outer", &tmux("%3")), "the session itself");
+        assert!(!outer.nests("inner", &herdr_core("t3")));
         let paneless = enclosing(&["CLAUDE_CODE_SESSION_ID=outer"]).unwrap();
-        assert!(!paneless.nests("inner", "%3"));
+        assert!(!paneless.nests("inner", &tmux("%3")));
+        assert!(!paneless.nests("inner", &PaneMarks::default()));
+        let terminal = enclosing(&["CLAUDE_CODE_SESSION_ID=outer", "HC_TERMINAL_ID=t3"]).unwrap();
+        assert!(terminal.nests("inner", &herdr_core("t3")));
+        assert!(!terminal.nests("inner", &herdr_core("t4")));
     }
 
     #[cfg(target_os = "linux")]
@@ -177,7 +214,7 @@ mod tests {
             found,
             Some(EnclosingSession {
                 conversation: "outer".to_owned(),
-                tmux_pane: Some("%9".to_owned()),
+                pane: tmux("%9"),
             })
         );
     }

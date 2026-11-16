@@ -104,6 +104,7 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
         }
     });
     let connection = RwSignal::<Option<TerminalConnection>, LocalStorage>::new_local(None);
+    let client = expect_context::<mimux_client::MimuxClient>();
     Effect::new(move |_| {
         let subscriptions = subscriptions.get();
         context.notices.update(|notices| {
@@ -111,7 +112,9 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
         });
         if let Some(connection) = connection.get() {
             connection.send_encoded_frame(&terminal_activity::encode_client(
-                TerminalActivityClientFrame::Subscribe(subscriptions),
+                TerminalActivityClientFrame::Subscribe(
+                    subscriptions.relative_to(&client.gateway_machine()),
+                ),
             ));
         }
     });
@@ -170,15 +173,22 @@ fn open_activity_connection(
     let available_sessions =
         expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
     let request_wire_contract_check = crate::shared::wire_contract::use_wire_contract_check();
+    let client = expect_context::<mimux_client::MimuxClient>();
+    let frame_client = client.clone();
+    let subscribe_client = client.clone();
     TerminalConnection::start(TerminalConnectionConfig {
-        client: expect_context::<mimux_client::MimuxClient>(),
+        client,
         foreground: expect_context(),
         open_request: Box::new(|| mimux_wire::pb::stream_open::Request::Activity(true)),
         resume_strategy: ResumeStrategy::Reopen,
         reconnect_policy_initial: TerminalReconnectPolicy::Automatic,
         on_open: Box::new(move |connection| {
             connection.send_encoded_frame(&terminal_activity::encode_client(
-                TerminalActivityClientFrame::Subscribe(subscriptions.get_untracked()),
+                TerminalActivityClientFrame::Subscribe(
+                    subscriptions
+                        .get_untracked()
+                        .relative_to(&subscribe_client.gateway_machine()),
+                ),
             ));
         }),
         on_resume: Box::new(|connection| {
@@ -198,9 +208,12 @@ fn open_activity_connection(
             }
         }),
         on_frame: Box::new(move |connection, event| {
-            let decoded = context
-                .snapshot
-                .with_untracked(|previous| terminal_activity::decode_following(previous, &event));
+            // The box names its own sessions with no host, in its changes as in its snapshots.
+            let gateway = frame_client.gateway_machine();
+            let decoded = context.snapshot.with_untracked(|previous| {
+                terminal_activity::decode_following(&previous.relative_to(&gateway), &event)
+                    .map(|snapshot| snapshot.named_from(&gateway))
+            });
             let Ok(snapshot) = decoded else {
                 request_wire_contract_check();
                 context.snapshot.set(TerminalActivitySnapshot::Unavailable);

@@ -146,12 +146,19 @@ pub struct AppState {
     pub(crate) upload_staging: mimux_infra::fs::UploadStagingDirectory,
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) db: mimux_infra::app_db::SqliteAppDb,
+    /// This machine's name, which its saved tabs carry in the database.
+    pub(crate) local_machine: mimux_models::MachineName,
     pub(crate) autostart: ConfiguredAutostartManager,
     pub(crate) push: mimux_infra::web_push::WebPushGateway,
     pub(crate) committed_changes: CommittedChanges,
     pub(crate) recent_file_sessions: TerminalQuickReadSessions,
     /// Inspects tmux panes for activity; present only for the tmux lifecycle.
     pub(crate) terminal_activity_client: Option<Tmux>,
+    /// Follows herdr-core's events for activity; present only for the herdr-core lifecycle.
+    pub(crate) herdr_core_activity: Option<mimux_infra::herdr_core::HerdrCoreActivity>,
+    /// The panes callers list, read, and type into, and agents run in; absent for the
+    /// direct-shell lifecycle.
+    pub(crate) local_panes: Option<crate::mux::LocalPanes>,
     pub(crate) terminal: DynTerminal,
     pub(crate) active_terminal_shell_lifecycle: TerminalShellLifecycle,
     pub(crate) stream: StreamState,
@@ -169,6 +176,8 @@ pub struct AppState {
     pub(crate) app_admissions: Arc<HashMap<AppId, Arc<tokio::sync::Semaphore>>>,
     pub(crate) app_items: AppItemsMonitor,
     pub(crate) resource_monitors: ResourceMonitors,
+    /// The workspace store's change sequence, which streams to peers follow.
+    pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
 }
 
 impl AppState {
@@ -179,19 +188,26 @@ impl AppState {
     )]
     pub fn new(
         database: sqlx::SqlitePool,
+        local_machine: mimux_models::MachineName,
         autostart: ConfiguredAutostartManager,
         push: mimux_infra::web_push::WebPushGateway,
         stream: StreamState,
         terminal_activity_client: Option<Tmux>,
+        herdr_core_activity: Option<mimux_infra::herdr_core::HerdrCoreActivity>,
         terminal: DynTerminal,
         active_terminal_shell_lifecycle: TerminalShellLifecycle,
         upload_staging: mimux_infra::fs::UploadStagingDirectory,
     ) -> Self {
         let file_system = LocalFileSystem;
         let task_tracker = mimux_infra::pwf::PwfTasks::default();
+        let local_panes = match (&terminal_activity_client, &herdr_core_activity) {
+            (Some(tmux), _) => Some(crate::mux::LocalPanes::Tmux(tmux.clone())),
+            (None, Some(activity)) => Some(crate::mux::LocalPanes::HerdrCore(activity.clone())),
+            (None, None) => None,
+        };
         Self {
             terminal_activity: (cfg!(any(target_os = "linux", target_os = "macos"))
-                && terminal_activity_client.is_some())
+                && (terminal_activity_client.is_some() || herdr_core_activity.is_some()))
             .then(crate::terminal_activity::TerminalActivityMonitor::new),
             project_file_visibility: GitIgnoreFileVisibility::new(file_system),
             file_name_indexes: Arc::default(),
@@ -201,11 +217,14 @@ impl AppState {
             upload_staging,
             db: mimux_infra::app_db::SqliteAppDb::new(database.clone()),
             database,
+            local_machine,
             autostart,
             push,
             committed_changes: CommittedChanges::default(),
             recent_file_sessions: TerminalQuickReadSessions::default(),
             terminal_activity_client,
+            herdr_core_activity,
+            local_panes,
             terminal,
             active_terminal_shell_lifecycle,
             stream,
@@ -227,15 +246,24 @@ impl AppState {
             app_admissions: Arc::default(),
             app_items: AppItemsMonitor::new(Arc::default(), AppItemsTiming::CONTRACT),
             resource_monitors: ResourceMonitors::disabled(),
+            workspace: crate::workspace_replication::WorkspaceReplication::default(),
         }
     }
 
     /// Records resource monitors under `directory`, attributing usage to the sessions of the
-    /// tmux server this state inspects.
+    /// tmux server or herdr-core core this state inspects.
     #[must_use]
     pub(crate) fn with_resource_monitors(mut self, directory: PathBuf) -> Self {
-        self.resource_monitors =
-            ResourceMonitors::new(directory, self.terminal_activity_client.clone());
+        use mimux_infra::{herdr_core, resource_monitors::ResourceMultiplexer};
+
+        let multiplexer = match (&self.terminal_activity_client, &self.herdr_core_activity) {
+            (Some(tmux), _) => Some(ResourceMultiplexer::Tmux(tmux.clone())),
+            (None, Some(_)) => Some(ResourceMultiplexer::HerdrCore(
+                herdr_core::HerdrCoreResources::at(herdr_core::default_core_socket_path()),
+            )),
+            (None, None) => None,
+        };
+        self.resource_monitors = ResourceMonitors::new(directory, multiplexer);
         self
     }
 
@@ -275,21 +303,20 @@ impl AppState {
         self
     }
 
-    /// Follows the agents in `tmux`'s panes and the configured hosts' agents, raising attention
-    /// through the terminal activity monitor and naming their tasks through the task tracker,
-    /// and keeps this host's threads in `store`, the application database's agent store as it
-    /// opened, replaying the reports spooled at `report_spool`. Call after
+    /// Follows the agents in this machine's panes and the configured hosts' agents, raising
+    /// attention through the terminal activity monitor and naming their tasks through the task
+    /// tracker, and keeps this host's threads in `store`, the application database's agent
+    /// store as it opened, replaying the reports spooled at `report_spool`. Call after
     /// [`Self::with_remote_hosts`].
     #[must_use]
     pub(crate) fn with_agents(
         mut self,
-        tmux: Option<Tmux>,
         store: mimux_application::agents::open_agent_store::OpenedAgentStore,
         report_spool: PathBuf,
         homes: mimux_infra::agent_processes::AgentHomes,
     ) -> Self {
         self.agents = AgentMonitor::new(
-            tmux,
+            self.local_panes.clone(),
             self.remote_hosts.clone(),
             self.task_tracker.clone(),
             self.terminal_activity

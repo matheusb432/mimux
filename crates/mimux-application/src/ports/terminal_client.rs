@@ -3,7 +3,9 @@ use std::{io::Read, sync::Arc};
 use mimux_models::{
     ProjectPath, SessionName,
     files::AbsolutePath,
-    terminal::{TerminalCell, TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{
+        AttachedTerminal, TerminalCell, TerminalVisibility, dimensions::TerminalDimensions,
+    },
 };
 use thiserror::Error;
 
@@ -94,6 +96,11 @@ pub trait TerminalSession: Send {
     }
     fn visibility_control(&self) -> Arc<dyn TerminalVisibilityControl> {
         Arc::new(UnsharedTerminalVisibility)
+    }
+    /// Follows the terminal the attachment shows, for attachments that toggle a scratch
+    /// companion; other attachments show their session's own terminal throughout.
+    fn attached_terminal(&self) -> Option<tokio::sync::watch::Receiver<AttachedTerminal>> {
+        None
     }
     fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()>;
     fn shutdown(self: Box<Self>);

@@ -6,22 +6,26 @@ use mimux_wire::pb::{self, ErrorDetail, ErrorReason};
 use crate::shared::grpc::{RequestError, report_request_error};
 
 pub(crate) mod authentication_gate;
-mod computer_choice;
-mod computer_failover;
-pub(crate) mod computer_launch;
-mod computer_monitor;
-pub(crate) mod computer_notice;
-mod computer_switcher;
-pub(crate) mod computers;
+pub(crate) mod connection_status;
+pub(crate) mod connection_status_indicator;
+pub(crate) mod connection_status_mark;
 mod connections_tour;
 pub(crate) mod connections_view;
 mod contract_reload;
+pub(crate) mod device_credential;
+pub(crate) mod gateway;
+mod gateway_checks;
+mod gateway_choice;
+pub(crate) mod gateway_monitor;
 pub(crate) mod page_start;
 mod pair_device;
 mod pairing_address;
 mod pairing_code;
 mod remote_ssh_hosts;
 mod secure_access_setup;
+pub(crate) mod workspace_boxes;
+mod workspace_boxes_card;
+pub(crate) mod workspace_boxes_list;
 
 /// Logs a failed connection request under `context` and presents it in `locale`.
 fn report_connection_error(context: &str, locale: Locale, error: &RequestError) -> String {

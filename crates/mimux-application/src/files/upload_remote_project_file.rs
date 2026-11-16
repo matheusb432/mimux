@@ -48,16 +48,10 @@ pub async fn execute(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use mimux_models::{
-        ScratchSessionBase, SessionName,
-        terminal::{TerminalVisibility, dimensions::TerminalDimensions},
-    };
+    use mimux_models::{ScratchSessionBase, SessionName};
 
     use super::*;
-    use crate::{
-        files::upload_remote_project_file,
-        ports::{TerminalClientError, TerminalSession},
-    };
+    use crate::files::upload_remote_project_file;
 
     const STORED_PATH: &str = "/srv/alpha/.mimux/uploaded/diagram (1).png";
 
@@ -133,18 +127,6 @@ mod tests {
                 Some(reason) => Err(RemoteProjectUploadError::Refused(reason.to_owned())),
                 None => Ok(AbsoluteFilePath::try_new(STORED_PATH.to_owned()).unwrap()),
             })
-        }
-
-        fn open(
-            &self,
-            _: &RemoteHost,
-            _: &SessionName,
-            _: TerminalDimensions,
-            _: TerminalVisibility,
-        ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-            Err(TerminalClientError::Open(anyhow::anyhow!(
-                "uploading attaches no terminal"
-            )))
         }
     }
 

@@ -1,11 +1,18 @@
 use std::{
     fs, io,
+    mem::DropGuard,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context as _, ensure};
 use clap::Subcommand;
+use mimux_application::workspace::{
+    get_workspace_peers::{self, GetWorkspacePeers},
+    keep_workspace_shared_ids::{self, KeepWorkspaceSharedIds},
+    list_shared_workspace_records::{self, ListSharedWorkspaceRecords},
+};
 use mimux_infra::snapshot;
+use mimux_models::workspace::{WorkspaceRecordId, WorkspaceRecordValue};
 use serde::{Deserialize, Serialize};
 
 const SNAPSHOT_FORMAT_VERSION: u32 = 1;
@@ -23,6 +30,9 @@ pub enum DataCommand {
     StageImport {
         #[arg(long, value_name = "DIR")]
         from: PathBuf,
+        /// Imports while this machine shares its workspace with another, replacing it there too.
+        #[arg(long)]
+        force: bool,
     },
     FinishImport,
 }
@@ -66,7 +76,7 @@ impl DataSnapshotManifest {
 pub(crate) async fn run(command: DataCommand, database: &Path) -> anyhow::Result<()> {
     match command {
         DataCommand::Export { to } => export(database, &to).await,
-        DataCommand::StageImport { from } => stage_import(database, &from).await,
+        DataCommand::StageImport { from, force } => stage_import(database, &from, force).await,
         DataCommand::FinishImport => finish_import(database),
     }
 }
@@ -78,19 +88,16 @@ async fn export(database: &Path, snapshot_directory: &Path) -> anyhow::Result<()
             snapshot_directory.display()
         )
     })?;
-    match write_snapshot(database, snapshot_directory).await {
-        Ok(schema_version) => {
-            eprintln!(
-                "exported Mimux data at schema version {schema_version} to {}",
-                snapshot_directory.display()
-            );
-            Ok(())
-        }
-        Err(error) => {
-            let _ = fs::remove_dir_all(snapshot_directory);
-            Err(error)
-        }
-    }
+    let partial_snapshot = DropGuard::new(snapshot_directory, |directory| {
+        let _ = fs::remove_dir_all(directory);
+    });
+    let schema_version = write_snapshot(database, snapshot_directory).await?;
+    DropGuard::dismiss(partial_snapshot);
+    eprintln!(
+        "exported Mimux data at schema version {schema_version} to {}",
+        snapshot_directory.display()
+    );
+    Ok(())
 }
 
 async fn write_snapshot(database: &Path, snapshot_directory: &Path) -> anyhow::Result<i64> {
@@ -109,8 +116,13 @@ async fn write_snapshot(database: &Path, snapshot_directory: &Path) -> anyhow::R
     Ok(schema_version)
 }
 
-async fn stage_import(database: &Path, snapshot_directory: &Path) -> anyhow::Result<()> {
+async fn stage_import(
+    database: &Path,
+    snapshot_directory: &Path,
+    force: bool,
+) -> anyhow::Result<()> {
     DataSnapshotManifest::read(snapshot_directory)?;
+    let replaced = read_replaced_workspace(database, force).await?;
     let database_directory = database
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -124,27 +136,75 @@ async fn stage_import(database: &Path, snapshot_directory: &Path) -> anyhow::Res
 
     let staged = staged_database_path(database);
     remove_file_if_present(&staged)?;
-    match snapshot::stage_database_snapshot(
+    let partial_stage = DropGuard::new(&staged, |path| {
+        let _ = fs::remove_file(path);
+    });
+    let staged_snapshot = stage_snapshot(snapshot_directory, &staged, database, replaced).await?;
+    DropGuard::dismiss(partial_stage);
+    eprintln!(
+        "staged Mimux data from {} and migrated schema version {} to {}",
+        snapshot_directory.display(),
+        staged_snapshot.snapshot_schema_version,
+        staged_snapshot.schema_version
+    );
+    Ok(())
+}
+
+/// The records the import replaces, which the imported ones that match them keep the shared IDs
+/// of; refused while another machine shares this one's workspace, unless forced.
+async fn read_replaced_workspace(
+    database: &Path,
+    force: bool,
+) -> anyhow::Result<Vec<(WorkspaceRecordId, WorkspaceRecordValue)>> {
+    let Some(replaced) = snapshot::open_replaced_database(database).await? else {
+        return Ok(Vec::new());
+    };
+    let read = async {
+        let mut connection = replaced
+            .acquire()
+            .await
+            .context("reading the database the import replaces")?;
+        let peers = get_workspace_peers::execute(GetWorkspacePeers, &mut connection).await?;
+        if !force && !peers.is_empty() {
+            let names: Vec<&str> = peers.iter().map(|peer| peer.machine.as_ref()).collect();
+            anyhow::bail!(
+                "this machine shares its workspace with {}, and importing replaces the workspace \
+                 there too; pass --force to import anyway",
+                names.join(", ")
+            );
+        }
+        list_shared_workspace_records::execute(ListSharedWorkspaceRecords, &mut connection).await
+    }
+    .await;
+    replaced.close().await;
+    read
+}
+
+async fn stage_snapshot(
+    snapshot_directory: &Path,
+    staged: &Path,
+    database: &Path,
+    replaced: Vec<(WorkspaceRecordId, WorkspaceRecordValue)>,
+) -> anyhow::Result<snapshot::StagedDatabaseSnapshot> {
+    let staged_snapshot = snapshot::stage_database_snapshot(
         &snapshot_directory.join(SNAPSHOT_DATABASE_FILE_NAME),
-        &staged,
+        staged,
         database,
     )
-    .await
-    {
-        Ok(staged_snapshot) => {
-            eprintln!(
-                "staged Mimux data from {} and migrated schema version {} to {}",
-                snapshot_directory.display(),
-                staged_snapshot.snapshot_schema_version,
-                staged_snapshot.schema_version
-            );
-            Ok(())
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&staged);
-            Err(error)
-        }
+    .await?;
+    let staged_pool = snapshot::open_staged_database(staged).await?;
+    let kept = async {
+        let mut connection = staged_pool
+            .acquire()
+            .await
+            .context("opening the staged database")?;
+        keep_workspace_shared_ids::execute(KeepWorkspaceSharedIds { replaced }, &mut connection)
+            .await
     }
+    .await;
+    staged_pool.close().await;
+    kept?;
+    Ok(staged_snapshot)
 }
 
 fn finish_import(database: &Path) -> anyhow::Result<()> {
@@ -170,5 +230,64 @@ fn remove_file_if_present(path: &Path) -> anyhow::Result<()> {
         Err(error) => {
             Err(error).with_context(|| format!("removing stale staged import {}", path.display()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn database(root: &Path) -> PathBuf {
+        let path = mimux_infra::db::database_path_in(root);
+        let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+        mimux_infra::db::migrate_database(&path, &pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        path
+    }
+
+    async fn layout_shared_ids(database: &Path) -> Vec<String> {
+        let pool = snapshot::open_staged_database(database).await.unwrap();
+        let ids = sqlx::query_scalar("SELECT shared_id FROM terminal_layout ORDER BY title")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        ids
+    }
+
+    #[tokio::test]
+    async fn importing_into_a_joined_machine_waits_for_force_and_keeps_its_shared_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = database(&directory.path().join("source")).await;
+        let snapshot_directory = directory.path().join("snapshot");
+        export(&source, &snapshot_directory).await.unwrap();
+        let target = database(&directory.path().join("target")).await;
+        let pool = mimux_infra::db::build_runtime_pool(&target).await.unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_peer (peer_machine, sync_rev, joined_at) VALUES ('gus', 0, 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let refused = stage_import(&target, &snapshot_directory, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("gus") && refused.contains("--force"),
+            "{refused}"
+        );
+        assert!(!staged_database_path(&target).exists());
+
+        stage_import(&target, &snapshot_directory, true)
+            .await
+            .unwrap();
+        let staged = layout_shared_ids(&staged_database_path(&target)).await;
+        assert_ne!(layout_shared_ids(&source).await, staged);
+        assert_eq!(layout_shared_ids(&target).await, staged);
     }
 }

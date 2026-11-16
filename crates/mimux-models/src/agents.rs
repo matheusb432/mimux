@@ -699,6 +699,9 @@ pub enum AgentSessionEndReason {
 pub enum AgentEvent {
     SessionStarted(AgentSessionStartSource),
     PromptSubmitted,
+    /// Claude Code's Code Mode handed Claude the output of code that ran in the background,
+    /// which starts a turn when Claude is idle.
+    CodeOutputDelivered,
     ToolStarted {
         step: AgentStep,
         tool_use: Option<AgentToolUseId>,
@@ -763,11 +766,12 @@ impl AgentEvent {
     }
 }
 
-/// One report from an agent in a pane of this machine's default tmux server.
+/// One report from an agent in a pane of the multiplexer this machine drives; before the
+/// server takes it, `Pane` holds the panes the agent's environment names instead.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentReport {
+pub struct AgentReport<Pane = TerminalPaneId> {
     pub thread: AgentThreadKey,
-    pub pane: TerminalPaneId,
+    pub pane: Pane,
     pub observed_at: AgentTime,
     pub tasks: AgentTaskIds,
     /// Absent for the default home and for Codex.
@@ -775,6 +779,31 @@ pub struct AgentReport {
     /// Absent when the hook names none; the agent keeps the last one reported.
     pub working_directory: Option<AgentWorkingDirectory>,
     pub event: AgentEvent,
+}
+
+impl<Pane> AgentReport<Pane> {
+    /// The same report from `pane`.
+    #[must_use]
+    pub fn with_pane<Other>(self, pane: Other) -> AgentReport<Other> {
+        let Self {
+            thread,
+            pane: _,
+            observed_at,
+            tasks,
+            claude_home,
+            working_directory,
+            event,
+        } = self;
+        AgentReport {
+            thread,
+            pane,
+            observed_at,
+            tasks,
+            claude_home,
+            working_directory,
+            event,
+        }
+    }
 }
 
 /// A linked task with the title and status its agent's machine resolved, when it could.

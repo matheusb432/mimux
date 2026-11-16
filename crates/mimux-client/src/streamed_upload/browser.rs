@@ -31,10 +31,18 @@ impl MimuxClient {
                 "upload data size differs from its request",
             )));
         }
-        let url = format!("{}{}", self.endpoint, upload.method_path());
+        let destination = self.route.destination();
+        let url = format!("{}{}", destination.endpoint(), upload.method_path());
         let timeout = upload.timeout();
-        let mut pending = PendingUpload::send(&url, upload.prefix(), data, timeout, on_progress)
-            .map_err(|_| unavailable())?;
+        let mut pending = PendingUpload::send(
+            &url,
+            destination.authorization(),
+            upload.prefix(),
+            data,
+            timeout,
+            on_progress,
+        )
+        .map_err(|_| unavailable())?;
         let outcome = JsFuture::from(pending.completion.clone()).await;
         pending.settled = true;
         if let Err(event) = outcome {
@@ -65,6 +73,7 @@ struct PendingUpload {
 impl PendingUpload {
     fn send(
         url: &str,
+        authorization: Option<&http::HeaderValue>,
         prefix: &[u8],
         data: &Blob,
         timeout: std::time::Duration,
@@ -77,6 +86,9 @@ impl PendingUpload {
         request.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
         for (name, value) in GRPC_WEB_REQUEST_HEADERS {
             request.set_request_header(name, value)?;
+        }
+        if let Some(authorization) = authorization.and_then(|value| value.to_str().ok()) {
+            request.set_request_header("authorization", authorization)?;
         }
         let progress = Closure::<dyn FnMut(ProgressEvent)>::new(move |event: ProgressEvent| {
             if !event.length_computable() {

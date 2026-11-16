@@ -1,12 +1,19 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
+use std::path::Path;
+
+use mimux_application::ghostty::ports::NativeTabProject;
 use mimux_models::{
-    ProjectAppearance, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
+    HostSession, Project, ProjectAppearance, ProjectColor, ProjectMuxSessionName, ProjectName,
+    ProjectPath, ProjectStatus,
     project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
 };
 
 use super::*;
-use crate::test_fixtures::{host, local, project_id, remote};
+use crate::{
+    test_fixtures::{host, local, project_id, remote},
+    window_shell::palette::UploadOffer,
+};
 
 fn atlas() -> NativeTabProject {
     NativeTabProject {

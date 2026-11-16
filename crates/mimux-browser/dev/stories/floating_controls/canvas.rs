@@ -200,7 +200,7 @@ fn EditorTools(
                 variant=ButtonVariant::Secondary
                 aria_label="Toggle interaction preview"
                 on_click=Callback::new(move |()| {
-                    workspace.preview.update(|preview| *preview = !*preview);
+                    workspace.preview.update(bool::toggle);
                     workspace.selected.set(None);
                     workspace
                         .status

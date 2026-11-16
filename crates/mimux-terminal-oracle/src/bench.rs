@@ -200,7 +200,7 @@ pub enum TerminalFeature {
 
 /// Opens a terminal under test; Ghostty and Mimux implement it.
 pub trait TerminalLauncher {
-    /// The terminal's name in reports, such as `Ghostty 1.3.1`.
+    /// The terminal's name in reports, such as `Ghostty 1.4.0`.
     fn name(&self) -> String;
 
     /// The command that opens one `grid` window reading the configuration file `appearance`

@@ -157,7 +157,7 @@ pub struct PairedDeviceId(String);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionLabel(String);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectionOrigin(url::Url);
 
 /// A connection origin whose scheme is HTTPS.
@@ -291,6 +291,40 @@ impl ConnectionOrigin {
     pub fn with_authority(&self, authority: &str) -> Result<Self, ConnectionValueError> {
         Self::parse(&format!("{}://{authority}", self.0.scheme()))
     }
+}
+
+/// What a server answers about the credential a caller sent, with the facts a client checks as
+/// it connects.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectionAuthentication {
+    pub access: ConnectionAuthenticationAccess,
+    /// The server's wire contract fingerprint; absent from servers that predate it.
+    pub wire_contract: Option<String>,
+    /// The largest file an upload may send; absent from servers that predate it.
+    pub upload_size_bytes_max: Option<u64>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectionAuthenticationAccess {
+    /// The caller sent no credential the server accepts.
+    Unauthenticated,
+    Authenticated {
+        /// The paired device the credential belongs to; absent for the host credential.
+        device: Option<PairedDeviceId>,
+        /// The serving machine; absent from servers that predate machine names.
+        machine: Option<crate::MachineName>,
+        /// The other boxes of the serving machine's joined workspace; empty from servers that
+        /// predate it.
+        workspace_peers: Vec<WorkspaceGateway>,
+    },
+}
+
+/// A box that serves the same workspace as the one answering, which a client may call instead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WorkspaceGateway {
+    pub machine: crate::MachineName,
+    /// Where the box serves the app, absent until it announced it to the answering box.
+    pub origin: Option<HttpsConnectionOrigin>,
 }
 
 #[derive(Clone, Debug)]

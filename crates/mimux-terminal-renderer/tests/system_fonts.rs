@@ -89,10 +89,10 @@ fn shape_row(
     runs
 }
 
-// Expected cell sizes are Ghostty 1.3.1's replies to `CSI 16 t`, and underline and
-// strikethrough rows were read from its screenshots, with an isolated configuration
+// Expected cell sizes are Ghostty 1.4.0's replies to `CSI 16 t`, and underline and
+// strikethrough rows are where its screenshots draw them, with an isolated configuration
 // naming only the family and size, on a private Xvfb display at 96 DPI. Rendering
-// `Hgx_|` with these fonts matched Ghostty pixel for pixel, which pins the baseline.
+// `Hgx_|` with these fonts matches Ghostty pixel for pixel, which pins the baseline.
 #[test]
 fn cell_metrics_match_ghostty_for_packaged_fonts() {
     struct Expected {
@@ -240,7 +240,7 @@ fn resizing_relayouts_the_cell_and_invalidates_glyphs() {
 
     grid.set_size(FontSize::new(13.5, 96, 96).unwrap()).unwrap();
 
-    // Ghostty 1.3.1 reports an 11x21 cell for DejaVu Sans Mono at 13.5 points.
+    // Ghostty 1.4.0 reports an 11x21 cell for DejaVu Sans Mono at 13.5 points.
     assert_eq!(
         (grid.metrics().cell_width, grid.metrics().cell_height),
         (11, 21)
@@ -372,7 +372,7 @@ fn emoji_zwj_sequences_shape_to_one_glyph_in_their_wide_cell() {
 // follow the resize. HarfBuzz 8.3's `hb_ft` font, created for DejaVu Sans at 12 points before the
 // face is resized to Liberation Mono's x-height (26.6 scale 1024, then 961), offsets this arrow 9
 // pixels into its cell, and 18 at 24 points; a font created at the resized size gives 8 and 17.
-// The same scale moves FreeMono's Devanagari vowel signs 3 and 4 pixels in Ghostty 1.3.1's
+// The same scale moves FreeMono's Devanagari vowel signs 3 and 4 pixels in Ghostty 1.4.0's
 // `combining-marks` oracle reference.
 #[test]
 fn resized_fallbacks_position_marks_at_the_scale_they_opened_with() {

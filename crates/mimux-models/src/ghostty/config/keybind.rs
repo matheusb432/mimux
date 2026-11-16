@@ -183,8 +183,9 @@ pub enum KeybindAction {
     Csi(String),
     /// Send `ESC` followed by the text.
     Esc(String),
-    /// Send the text after decoding Zig string escapes such as `\x1b`.
-    Text(String),
+    /// Send these bytes, the text with its Zig string escapes decoded: `\xNN` is one byte, so
+    /// they need not be UTF-8.
+    Text(Vec<u8>),
     CopyToClipboard(CopyFormat),
     PasteFromClipboard,
     PasteFromSelection,

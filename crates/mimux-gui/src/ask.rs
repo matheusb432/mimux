@@ -5,14 +5,17 @@
 //! It remembers each conversation's session in `gui/<port>/ask.json`, keeping those still running.
 //! A summon picks the conversation of the viewed tab's project, or the plain one, writes what the
 //! user viewed as that conversation's context pointer in `gui/<port>/ask/`, starts the
-//! conversation when no session of its runs, after reading the model and writing the
+//! conversation when no session of its runs, after reading its settings and writing the
 //! [Ask home](home), and shows it. A conversation whose session ended is forgotten, so the next
 //! summon starts a fresh one.
 
 pub mod home;
 mod sessions;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::Context as _;
 use mimux_application::ghostty::{
@@ -21,17 +24,20 @@ use mimux_application::ghostty::{
         DesktopClient as _, DesktopRenderer as _, NativeSessionTab, NativeTabCloseReason,
         NativeTabUpdate,
     },
-    require_tmux,
+    require_persistent_sessions,
 };
-use mimux_client::local_server::ask::{AskModelReadError, read_ask_model};
+use mimux_client::local_server::ask::{AskSettingsReadError, read_ask_settings};
 use mimux_models::{
     HostSession, ProjectPath, ScratchSessionBase, SessionName,
-    ask::{AskConversation, AskLaunchCommand, AskModel},
+    ask::{AskConversation, AskLaunchCommand, AskSettings},
     connections::ConfiguredServerPort,
     terminal_activity::TerminalActivitySubscriptions,
 };
 use mimux_wire::ask::{AskContextPointer, AskContextProject};
-use tokio::sync::{mpsc, watch};
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 
 use self::sessions::{AskSessions, AskSessionsFile};
 use crate::{
@@ -53,13 +59,18 @@ use crate::{
 };
 
 const TAB_KEYS: SessionTabKeys = SessionTabKeys::new("ask:");
+/// What the window's header says while a conversation it started has not reported its agent.
+pub const ASK_STARTING_ACTIVITY: &str = "Starting Claude Code…";
+/// Bounds how long the header says the conversation is starting when its agent never reports,
+/// as with a Claude home whose hooks do not report to Mimux.
+const ASK_STARTING_DURATION_MAX: Duration = Duration::from_secs(15);
 
 /// What the Ask task needs from the composition root.
 pub struct AskOptions {
     pub access: ServerAccess,
     pub port: ConfiguredServerPort,
-    /// Mimux's configuration file, which names the conversations' model; the task keeps its
-    /// state beside it under `gui/<port>/`.
+    /// Mimux's configuration file, which names the conversations' launcher and model; the task
+    /// keeps its state beside it under `gui/<port>/`.
     pub configuration: PathBuf,
     /// The conversations' working directory, which the task writes the persona and settings into.
     pub home: PathBuf,
@@ -69,7 +80,7 @@ pub struct AskOptions {
 pub struct AskTask {
     access: ServerAccess,
     client: RpcDesktopClient,
-    /// Mimux's configuration file, which names the conversations' model.
+    /// Mimux's configuration file, which names the conversations' launcher and model.
     configuration: PathBuf,
     home: ProjectPath,
     /// Where each conversation's context pointer lives, named after its scratch session base.
@@ -79,9 +90,17 @@ pub struct AskTask {
     shown: Option<ShownConversation>,
     local_sessions: Vec<SessionName>,
     connection: ServerConnection,
-    /// Why the configured model is invalid, as last read, which the window names while the
+    /// Why the `[ask]` settings are invalid, as last read, which the window names while the
     /// connection names nothing.
-    model_error: Option<String>,
+    settings_error: Option<String>,
+    /// The conversation this task started whose agent has not reported yet.
+    starting: Option<StartingConversation>,
+}
+
+/// A conversation's session whose agent has not reported yet, until `deadline`.
+struct StartingConversation {
+    session: SessionName,
+    deadline: Instant,
 }
 
 /// The conversation the window shows: its session on this machine and its label, which titles
@@ -93,7 +112,7 @@ struct ShownConversation {
 
 impl AskTask {
     /// Connects, checks the terminal lifecycle, and keeps the saved conversations whose sessions
-    /// still run. An invalid model leaves the window to say why no conversation starts.
+    /// still run. Invalid settings leave the window to say why no conversation starts.
     pub async fn start(options: AskOptions) -> anyhow::Result<Self> {
         let AskOptions {
             access,
@@ -106,7 +125,7 @@ impl AskTask {
         let client = RpcDesktopClient::connect(access.clone())
             .await
             .with_context(|| format!("connecting to the Mimux server on port {port}"))?;
-        require_tmux::execute((), &client).await?;
+        require_persistent_sessions::execute((), &client).await?;
         let saved = AskSessionsFile::new(&configuration, port);
         let local_sessions = client.local_sessions().await?;
         let sessions = saved
@@ -114,7 +133,7 @@ impl AskTask {
             .into_iter()
             .filter(|(_, session)| local_sessions.contains(session))
             .collect();
-        let model_error = read_ask_model(&configuration)
+        let settings_error = read_ask_settings(&configuration)
             .err()
             .map(|error| error.to_string());
         let task = Self {
@@ -128,7 +147,8 @@ impl AskTask {
             shown: None,
             local_sessions,
             connection: ServerConnection::new(String::new()),
-            model_error,
+            settings_error,
+            starting: None,
         };
         task.save()?;
         Ok(task)
@@ -151,7 +171,7 @@ impl AskTask {
             Interests {
                 subscription: None,
                 activity: activity_interest,
-                agents: AgentsInterest::None,
+                agents: AgentsInterest::Agents,
                 usage: false,
                 app_items: false,
             },
@@ -168,6 +188,7 @@ impl AskTask {
                 event = events.recv() => Input::Window(event),
                 Some(update) = follower.next() => Input::Server(update),
                 () = self.connection.retry_due() => Input::RetryReconnect,
+                () = starting_deadline(self.starting.as_ref()) => Input::StartingExpired,
             };
             if let Input::Window(Some(event)) = &input {
                 self.connection.clear_failure_for(event);
@@ -189,6 +210,11 @@ impl AskTask {
                 }
                 Input::RetryReconnect => {
                     self.reconnect().await;
+                    Ok(())
+                }
+                Input::StartingExpired => {
+                    eprintln!("Claude Code reported no agent while starting; stopped waiting");
+                    self.starting = None;
                     Ok(())
                 }
             };
@@ -235,23 +261,29 @@ impl AskTask {
         viewed: Option<&SummonTab>,
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
-        let conversation = self.conversation(viewed).await?;
+        let summoned = Instant::now();
+        let (conversation, local_sessions) =
+            tokio::join!(self.conversation(viewed), self.client.local_sessions());
+        let conversation = conversation?;
+        self.local_sessions = local_sessions?;
+        let looked_up = summoned.elapsed();
         let base = conversation.scratch_session_base();
         let pointer = self.pointers.join(format!("{base}.json"));
         let context = serde_json::to_vec(&context_pointer(&conversation, viewed))?;
         write_if_changed(&pointer, &context)
             .with_context(|| format!("writing `{}`", pointer.display()))?;
-        let model = self.read_model();
-        self.refresh_local_sessions().await?;
+        let settings = self.read_settings();
         self.forget_ended()?;
+        let starting = Instant::now();
         let (session, started) = match self.sessions.get(&base) {
             Some(session) => (session.clone(), false),
             None => (
-                self.start_conversation(&conversation, &model?, base, &pointer)
+                self.start_conversation(&conversation, &settings?, base, &pointer)
                     .await?,
                 true,
             ),
         };
+        let start = starting.elapsed();
         let session = HostSession::local(session);
         // A conversation that ended just before this summon can still hold a tab under the new
         // session's name, whose ended terminal would cover the new conversation.
@@ -260,8 +292,19 @@ impl AskTask {
             session,
             label: conversation.label(),
         });
+        let showing = Instant::now();
         self.reconcile(renderer, replaced.as_deref()).await?;
-        self.focus_shown(renderer).await
+        self.focus_shown(renderer).await?;
+        eprintln!(
+            "summoned {} in {} ms: lookups {} ms, {} {} ms, tab {} ms",
+            conversation.label(),
+            summoned.elapsed().as_millis(),
+            looked_up.as_millis(),
+            if started { "start" } else { "reuse" },
+            start.as_millis(),
+            showing.elapsed().as_millis(),
+        );
+        Ok(())
     }
 
     /// The conversation of `viewed`'s project, or the plain one when the user viewed no tab of a
@@ -283,27 +326,27 @@ impl AskTask {
         })
     }
 
-    /// Reads the configured model, so a corrected setting applies without a restart.
-    fn read_model(&mut self) -> Result<AskModel, AskModelReadError> {
-        let model = read_ask_model(&self.configuration);
-        self.model_error = model.as_ref().err().map(ToString::to_string);
-        model
+    /// Reads the `[ask]` settings, so a changed or corrected one applies without a restart.
+    fn read_settings(&mut self) -> Result<AskSettings, AskSettingsReadError> {
+        let settings = read_ask_settings(&self.configuration);
+        self.settings_error = settings.as_ref().err().map(ToString::to_string);
+        settings
     }
 
-    /// Starts `conversation` with `model` in a new session in the Ask home, whose hook reads
-    /// `pointer`, and remembers it under `base`. It writes the home first, so a deleted home
-    /// recovers without a restart, and ends a session the server started without typing the
-    /// conversation's launch line into it.
+    /// Starts `conversation` with `settings` in a new session in the Ask home, whose hook reads
+    /// `pointer`, and remembers it under `base`, starting until its agent reports. It writes the
+    /// home first, so a deleted home recovers without a restart, and ends a session the server
+    /// started without typing the conversation's launch line into it.
     async fn start_conversation(
         &mut self,
         conversation: &AskConversation,
-        model: &AskModel,
+        settings: &AskSettings,
         base: ScratchSessionBase,
         pointer: &Path,
     ) -> anyhow::Result<SessionName> {
         home::write(self.home.as_path())
             .with_context(|| format!("writing the Ask home `{}`", self.home))?;
-        let command = AskLaunchCommand::try_new(conversation, model, pointer)?;
+        let command = AskLaunchCommand::try_new(conversation, settings, pointer)?;
         let starting = format!("starting the conversation {}", conversation.label());
         let started = self
             .client
@@ -328,6 +371,10 @@ impl AskTask {
         };
         self.sessions.insert(base, session.clone());
         self.local_sessions.push(session.clone());
+        self.starting = Some(StartingConversation {
+            session: session.clone(),
+            deadline: Instant::now() + ASK_STARTING_DURATION_MAX,
+        });
         self.save()?;
         Ok(session)
     }
@@ -387,6 +434,13 @@ impl AskTask {
             .is_some_and(|shown| !local_sessions.contains(shown.session.name()))
         {
             self.shown = None;
+        }
+        if self
+            .starting
+            .as_ref()
+            .is_some_and(|starting| !local_sessions.contains(&starting.session))
+        {
+            self.starting = None;
         }
         if self.sessions.len() == count {
             return Ok(());
@@ -462,10 +516,20 @@ impl AskTask {
             ServerUpdate::Desktop(_) if !self.connection.connected() => {
                 self.reconnect().await;
             }
+            ServerUpdate::Agents(snapshot) => {
+                if self.starting.as_ref().is_some_and(|starting| {
+                    snapshot
+                        .local
+                        .as_slice()
+                        .iter()
+                        .any(|agent| agent.session == starting.session)
+                }) {
+                    self.starting = None;
+                }
+            }
             // The window shows no tab row, so neither titles nor attention mark anything.
             ServerUpdate::Desktop(_)
             | ServerUpdate::Activity(_)
-            | ServerUpdate::Agents(_)
             | ServerUpdate::AgentThreads(_)
             | ServerUpdate::Usage(_)
             | ServerUpdate::AppItems(_)
@@ -504,21 +568,41 @@ impl AskTask {
         let message = self.connection.message();
         DesktopStatus {
             connected: self.connection.connected(),
-            message: match &self.model_error {
-                Some(model_error) if message.is_empty() => model_error.clone(),
+            message: match &self.settings_error {
+                Some(settings_error) if message.is_empty() => settings_error.clone(),
                 _ => message.to_owned(),
             },
+            activity: self
+                .starting
+                .as_ref()
+                .filter(|starting| {
+                    self.shown
+                        .as_ref()
+                        .is_some_and(|shown| shown.session.name() == &starting.session)
+                })
+                .map_or_else(String::new, |_| ASK_STARTING_ACTIVITY.to_owned()),
             ..DesktopStatus::default()
         }
     }
 }
 
 /// What the Ask task waits on: the window's events, `None` once it dropped their sender, the
-/// server's updates, and the next try of a failed reconnect.
+/// server's updates, the next try of a failed reconnect, and the end of the wait for a starting
+/// conversation's agent.
 enum Input {
     Window(Option<ShellEvent>),
     Server(ServerUpdate),
     RetryReconnect,
+    StartingExpired,
+}
+
+/// Waits until `starting`'s deadline passes, or forever while no conversation starts.
+async fn starting_deadline(starting: Option<&StartingConversation>) {
+    if let Some(starting) = starting {
+        tokio::time::sleep_until(starting.deadline).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
 }
 
 /// What the user viewed when they summoned `conversation`: its project, and the session the tab

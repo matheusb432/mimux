@@ -7,7 +7,7 @@ use std::{
 };
 
 use mimux_client::local_server::{
-    pet_control::{SETTINGS_FILE_NAME, SOCKET_FILE_NAME},
+    pet_control::{MONITOR_WAIT_FILE_NAME, SETTINGS_FILE_NAME, SOCKET_FILE_NAME},
     pet_state::write_atomically,
 };
 use mimux_wire::pet::{DeskRequest, DeskSettings, FloorChoice, WalkingChoice};
@@ -62,6 +62,29 @@ pub(super) fn bounds_choices(bounds: Bounds) -> (FloorChoice, WalkingChoice) {
         WalkingArea::Custom(_) => WalkingChoice::Picked,
     };
     (floor, walking)
+}
+
+/// Tells the GUI settings picker that Clawd waits for a monitor to wake, until dropped.
+pub(super) struct MonitorWaitNotice {
+    path: PathBuf,
+}
+
+impl MonitorWaitNotice {
+    pub(super) fn publish(runtime_directory: &Path) -> io::Result<Self> {
+        let path = runtime_directory.join(MONITOR_WAIT_FILE_NAME);
+        write_atomically(&path, std::process::id().to_string().as_bytes())?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for MonitorWaitNotice {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("could not remove {}: {error}", self.path.display());
+        }
+    }
 }
 
 /// What the pet publishes: its settings, and how many requests it has carried out, so a client

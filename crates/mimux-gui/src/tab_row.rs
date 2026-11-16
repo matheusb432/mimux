@@ -64,6 +64,12 @@ const TAB_ICON_PX: i32 = 15;
 /// list does for such a session.
 const SCRATCH_GLYPH_ICON: &str = "utilities-terminal-symbolic";
 const SETTINGS_GLYPH_ICON: &str = "emblem-system-symbolic";
+/// What a tab showing its session's scratch companion adds after the name, as tmux's status bar
+/// does.
+const SCRATCH_MARKER_GLYPH: &str = "\u{270F}";
+const SCRATCH_MARKER_LABEL: &str = "scratch";
+/// The tooltip's line for a tab showing its session's scratch companion.
+const SCRATCH_TOOLTIP: &str = "Shows the session\u{2019}s scratch; Alt+W switches back";
 
 pub(crate) struct TabRow {
     row: gtk4::Box,
@@ -196,6 +202,8 @@ struct Tab {
     /// Holds the project icon or the scratch glyph, whichever shows.
     icon_slot: gtk4::Box,
     name: gtk4::Label,
+    /// Says the tab shows its session's scratch companion, as tmux's status bar does.
+    scratch: gtk4::Box,
     program: gtk4::Label,
     host: HostMarker,
     /// The entry and host monogram last shown.
@@ -221,6 +229,7 @@ impl Tab {
             .xalign(0.0)
             .css_classes(["tab-name"])
             .build();
+        let scratch = scratch_marker();
         let program = gtk4::Label::builder()
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .xalign(0.0)
@@ -243,6 +252,7 @@ impl Tab {
             mark: mark.widget().clone().upcast(),
             icon: icon_slot.clone().upcast(),
             name: name.clone(),
+            scratch: scratch.clone().upcast(),
             program: program.clone(),
             host: host.widget().clone().upcast(),
             close: close.upcast(),
@@ -257,6 +267,7 @@ impl Tab {
             glyph,
             icon_slot,
             name,
+            scratch,
             program,
             host,
             shown: RefCell::new(None),
@@ -303,6 +314,7 @@ impl Tab {
         let program = entry.label.program.as_deref().unwrap_or_default();
         self.program.set_label(program);
         self.program.set_visible(text_shown && !program.is_empty());
+        self.scratch.set_visible(entry.scratch);
         self.mark.show(entry.mark);
         // A tab whose agent waits on the owner or failed tints itself, after the pick.
         for mark in [SessionMark::NeedsOwner, SessionMark::Failed] {
@@ -357,6 +369,24 @@ impl Tab {
     }
 }
 
+/// A pencil and `scratch` on a near-black pill, as tmux's status bar marks a scratch companion.
+fn scratch_marker() -> gtk4::Box {
+    let marker = gtk4::Box::builder()
+        .spacing(4)
+        .valign(gtk4::Align::Center)
+        .css_classes(["tab-scratch"])
+        .visible(false)
+        .build();
+    marker.append(
+        &gtk4::Label::builder()
+            .label(SCRATCH_MARKER_GLYPH)
+            .css_classes(["tab-scratch-glyph"])
+            .build(),
+    );
+    marker.append(&gtk4::Label::new(Some(SCRATCH_MARKER_LABEL)));
+    marker
+}
+
 fn marked_machine(badge: &HostBadge) -> MarkedMachine<'_> {
     MarkedMachine::Remote {
         host: badge.host.as_ref(),
@@ -409,38 +439,34 @@ fn activate(gesture: &gtk4::GestureClick, action: TabAction, id: NativeTabId) {
     }
 }
 
-/// The tab's name and program title, and where it runs, which a narrow tab's hidden monogram
-/// would otherwise not tell.
+/// The tab's name and program title, whether it shows its scratch, and where it runs, which a
+/// narrow tab's hidden monogram would otherwise not tell.
 fn tooltip_markup(entry: &TabRowEntry) -> String {
     let label = &entry.label;
-    let program = label
-        .program
-        .as_ref()
-        .map(|program| {
-            format!(
-                " <span alpha=\"50%\">— {}</span>",
-                glib::markup_escape_text(program)
-            )
-        })
-        .unwrap_or_default();
+    let program = label.program.as_ref().map_or_default(|program| {
+        format!(
+            " <span alpha=\"50%\">— {}</span>",
+            glib::markup_escape_text(program)
+        )
+    });
     let stopped = if entry.stopped { " (stopped)" } else { "" };
-    let host = entry
-        .host
-        .as_ref()
-        .map(|badge| {
-            format!(
-                "\n{}",
-                glib::markup_escape_text(&marked_machine(badge).description())
-            )
-        })
-        .unwrap_or_default();
+    let scratch = if entry.scratch {
+        format!("\n{SCRATCH_TOOLTIP}")
+    } else {
+        String::new()
+    };
+    let host = entry.host.as_ref().map_or_default(|badge| {
+        format!(
+            "\n{}",
+            glib::markup_escape_text(&marked_machine(badge).description())
+        )
+    });
     let mark = entry
         .mark
         .and_then(mark_description)
-        .map(|description| format!("\n{description}"))
-        .unwrap_or_default();
+        .map_or_default(|description| format!("\n{description}"));
     format!(
-        "<b>{}</b>{program}{stopped}{host}{mark}",
+        "<b>{}</b>{program}{stopped}{scratch}{host}{mark}",
         glib::markup_escape_text(&label.primary)
     )
 }
@@ -465,6 +491,7 @@ mod tests {
             mark: None,
             selected: false,
             stopped: false,
+            scratch: false,
         }
     }
 
@@ -490,6 +517,23 @@ mod tests {
             ..entry("alpha", None)
         };
         assert_eq!(tooltip_markup(&bell), "<b>alpha</b>");
+    }
+
+    #[test]
+    fn the_tooltip_says_when_the_tab_shows_its_scratch() {
+        let scratch = TabRowEntry {
+            scratch: true,
+            host: Some(HostBadge {
+                host: RemoteHost::try_new("laptop".to_owned()).unwrap(),
+                offline: false,
+            }),
+            ..entry("alpha", Some("zsh"))
+        };
+        assert_eq!(
+            tooltip_markup(&scratch),
+            "<b>alpha</b> <span alpha=\"50%\">— zsh</span>\n\
+             Shows the session\u{2019}s scratch; Alt+W switches back\nRuns on laptop"
+        );
     }
 
     #[test]

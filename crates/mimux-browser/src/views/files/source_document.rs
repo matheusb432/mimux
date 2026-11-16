@@ -41,8 +41,7 @@ impl SourceDocument {
         text.split_inclusive('\n')
             .chain(text.is_empty().then_some(""))
             .map(move |line| {
-                let content = line.strip_suffix('\n').unwrap_or(line);
-                let content = content.strip_suffix('\r').unwrap_or(content);
+                let content = line.trim_suffix('\n').trim_suffix('\r');
                 let range = start..start + content.len();
                 start += line.len();
                 range

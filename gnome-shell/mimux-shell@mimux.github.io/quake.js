@@ -24,6 +24,7 @@ import {
 } from "./policy/launch.js";
 import {
   chooseMonitor,
+  usableMonitor,
   dockRect,
   innerSide,
   monitorClip,
@@ -39,6 +40,11 @@ import {
   toggleAction,
 } from "./policy/toggle.js";
 import { QuakeLink } from "./quake-link.js";
+import {
+  hideFromWindowLists,
+  minimizeUnlisted,
+  showInWindowLists,
+} from "./window-lists.js";
 
 /** How long a window of the quake's application may wait for the quake to name it. */
 const CANDIDATE_WAIT_MS = 1500;
@@ -68,6 +74,15 @@ function rectOf(rectangle) {
   };
 }
 
+/** Shows the on-screen display on one monitor; GNOME 51 moves that from `show` to `showOne`. */
+function showOsdOn(monitor, icon, label) {
+  const osd = Main.osdWindowManager;
+  if (typeof osd.showOne === "function") {
+    osd.showOne(monitor, icon, label);
+  } else {
+    osd.show(monitor, icon, label);
+  }
+}
 export class QuakeController {
   #applicationId;
   #monitors;
@@ -194,6 +209,13 @@ export class QuakeController {
         this.#candidates.get(window).timer = 0;
         this.#releaseCandidate(window);
       }),
+      // GNOME 51 learns a window's class before its GTK object path, so a quake that named its
+      // window first is told about the path only through the window.
+      pathSignal: window.connect("notify::gtk-window-object-path", () => {
+        if (this.#candidates.has(window) && this.#names(window)) {
+          this.#adopt(window, { fresh });
+        }
+      }),
     });
     if (this.#link.version === 0) {
       this.#link.refresh();
@@ -206,10 +228,11 @@ export class QuakeController {
   }
 
   #releaseCandidate(window) {
-    const { fresh, timer } = this.#candidates.get(window);
+    const { fresh, timer, pathSignal } = this.#candidates.get(window);
     if (timer) {
       GLib.Source.remove(timer);
     }
+    window.disconnect(pathSignal);
     this.#candidates.delete(window);
     const actor = window.get_compositor_private();
     if (actor && fresh) {
@@ -245,8 +268,7 @@ export class QuakeController {
     if (window.minimized) {
       this.#setState(QuakeState.HIDDEN);
     } else {
-      this.#monitor = window.get_monitor();
-      this.#place(this.#monitor);
+      this.#dockOn(window.get_monitor());
       this.#setState(QuakeState.SHOWN);
     }
   }
@@ -272,10 +294,9 @@ export class QuakeController {
       const intent = this.#intent ?? "shown";
       this.#intent = null;
       if (intent === "hidden") {
-        this.#monitor = this.#targetMonitor();
-        this.#place(this.#monitor);
+        this.#dockOn(this.#targetMonitor());
         Main.wm.skipNextEffect(actor);
-        this.#window.minimize();
+        minimizeUnlisted(this.#window);
         actor.opacity = 255;
         this.#setState(QuakeState.HIDDEN);
       } else {
@@ -326,7 +347,7 @@ export class QuakeController {
     }
     this.#shadow?.destroy();
     this.#shadow = null;
-    restoreWindowLists(window);
+    showInWindowLists(window);
     this.#window = null;
     this.#adoptedAtMs = null;
   }
@@ -338,8 +359,7 @@ export class QuakeController {
       this.#setState(QuakeState.HIDDEN);
     } else if (!minimized && this.#state === QuakeState.HIDDEN) {
       // Something other than the extension showed it, so it still docks where it shows.
-      this.#monitor = this.#window.get_monitor();
-      this.#place(this.#monitor);
+      this.#dockOn(this.#window.get_monitor());
       this.#setState(QuakeState.SHOWN);
     }
   }
@@ -520,6 +540,7 @@ export class QuakeController {
     const focus = global.display.focus_window;
     return chooseMonitor({
       policy: this.#link.placement.monitor,
+      count: global.display.get_n_monitors(),
       primary: global.display.get_primary_monitor(),
       pointer: global.display.get_current_monitor(),
       focused:
@@ -527,7 +548,25 @@ export class QuakeController {
     });
   }
 
-  /** Moves the window flush with its edge on `monitor`; returns its frame there. */
+  /** `index` when Mutter has that monitor, else its primary, else null while it has none. */
+  #usable(index) {
+    return usableMonitor(index, {
+      count: global.display.get_n_monitors(),
+      primary: global.display.get_primary_monitor(),
+    });
+  }
+
+  /**
+   * Docks the window on `index`'s monitor, or the primary when that is gone, and returns its
+   * frame there; returns null and leaves the window where it is while Mutter has no monitor.
+   */
+  #dockOn(index) {
+    const monitor = this.#usable(index);
+    this.#monitor = monitor;
+    return monitor === null ? null : this.#place(monitor);
+  }
+
+  /** Moves the window flush with its edge on `monitor`, which Mutter has; returns its frame. */
   #place(monitor) {
     const window = this.#window;
     const placement = this.#link.placement;
@@ -575,8 +614,11 @@ export class QuakeController {
       enter();
       return;
     }
-    this.#monitor = this.#targetMonitor();
-    const rect = this.#place(this.#monitor);
+    const rect = this.#dockOn(this.#targetMonitor());
+    if (rect === null) {
+      this.#setState(QuakeState.HIDDEN);
+      return;
+    }
     // The slide starts from the docked frame, so it waits for a move the client must confirm.
     whenPlaced(window, rect, () => {
       if (this.#window !== window || this.#state !== QuakeState.SHOWING) {
@@ -605,7 +647,13 @@ export class QuakeController {
       return;
     }
     this.#cancelAutohide();
-    const monitor = this.#monitor ?? window.get_monitor();
+    const monitor = this.#usable(this.#monitor ?? window.get_monitor());
+    if (monitor === null) {
+      Main.wm.skipNextEffect(actor);
+      minimizeUnlisted(window);
+      this.#setState(QuakeState.HIDDEN);
+      return;
+    }
     const offset = slideOffset({
       edge: this.#link.placement.edge,
       rect: rectOf(window.get_frame_rect()),
@@ -623,7 +671,7 @@ export class QuakeController {
           return;
         }
         Main.wm.skipNextEffect(actor);
-        window.minimize();
+        minimizeUnlisted(window);
         actor.translation_x = 0;
         actor.translation_y = 0;
         this.#setState(QuakeState.HIDDEN);
@@ -636,11 +684,11 @@ export class QuakeController {
    * on a neighbor; a later slide takes over from wherever this one reached.
    */
   #slide(actor, target, baseMs, entering, done) {
-    const monitor = rectOf(
-      global.display.get_monitor_geometry(
-        this.#monitor ?? this.#window.get_monitor(),
-      ),
-    );
+    const index = this.#usable(this.#monitor ?? this.#window.get_monitor());
+    const monitor =
+      index === null
+        ? rectOf(this.#window.get_frame_rect())
+        : rectOf(global.display.get_monitor_geometry(index));
     const clip = () => {
       const area = monitorClip({
         monitor,
@@ -840,7 +888,10 @@ export class QuakeController {
     if (frame.width === before.width && frame.height === before.height) {
       return;
     }
-    const monitor = window.get_monitor();
+    const monitor = this.#usable(window.get_monitor());
+    if (monitor === null) {
+      return;
+    }
     const shares = resizeShares({
       frame,
       workArea: rectOf(window.get_work_area_for_monitor(monitor)),
@@ -866,12 +917,12 @@ export class QuakeController {
       this.#state === QuakeState.SHOWN &&
       this.#grabSize === null
     ) {
-      this.#place(this.#window.get_monitor());
+      this.#dockOn(this.#window.get_monitor());
       this.#updateShadow();
     }
     if (names.includes("Pinned")) {
       const label = this.#link.pinned ? "Quake pinned" : "Quake unpinned";
-      Main.osdWindowManager.show(
+      showOsdOn(
         this.#window.get_monitor(),
         Gio.ThemedIcon.new("view-pin-symbolic"),
         label,
@@ -933,21 +984,6 @@ function whenPlaced(window, rect, callback) {
     timer = 0;
     finish();
   });
-}
-
-/** Keeps the quake out of the taskbar, the overview, and Alt+Tab. */
-function hideFromWindowLists(window) {
-  // GNOME Shell 46 to 48 read `skip_taskbar` in JavaScript, so an own property hides the window
-  // from every list without the client's cooperation; the wrapper lives while the extension
-  // holds the window.
-  Object.defineProperty(window, "skip_taskbar", {
-    get: () => true,
-    configurable: true,
-  });
-}
-
-function restoreWindowLists(window) {
-  delete window.skip_taskbar;
 }
 
 /** Mutter 49 dropped the directions argument of `unmaximize`. */

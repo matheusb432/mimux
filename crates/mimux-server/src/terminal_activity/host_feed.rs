@@ -1,7 +1,7 @@
 //! Follows a configured host's subscribed sessions through the host's own Mimux, with one
 //! `mimux terminal activity watch` per host. Its attention versions advance this machine's
-//! workers of those sessions, and its titles name them. While it cannot run, the workers observe
-//! the sessions through tmux, and they return to it once it runs again.
+//! workers of those sessions, and its titles name them. While it cannot run, the workers retry
+//! until it runs again.
 
 use std::{sync::Arc, time::Duration};
 
@@ -26,8 +26,8 @@ use crate::retry_delay::RetryDelay;
 const RETRY: RetryDelay = RetryDelay::new(Duration::from_secs(2), Duration::from_mins(2));
 /// Spaces attempts at a host whose Mimux predates activity streams, until an update there.
 const UNSUPPORTED_RETRY_DELAY: Duration = Duration::from_mins(10);
-/// Bounds how long a stream may take to report anything before its workers fall back to tmux;
-/// the host's Mimux sends its first frame as soon as its server answers.
+/// Bounds how long a stream may take to report anything before it counts as down; the host's
+/// Mimux sends its first frame as soon as its server answers.
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,8 +36,8 @@ pub(super) enum HostFeedState {
     Connecting,
     /// The host's own sessions as its latest frame reported them, named as the host names them.
     Running(TerminalSessionActivities),
-    /// The latest attempt failed before any frame, so observers follow tmux until the stream
-    /// runs again.
+    /// The latest attempt failed before any frame, so observers fail until the stream runs
+    /// again.
     Down,
 }
 
@@ -89,10 +89,9 @@ impl HostFeed {
         let _ = (&mut self.task).await;
     }
 
-    /// The client for the host's session observers, which reaches tmux through `client`.
-    pub(super) fn session_client<R>(&self, client: Arc<R>) -> RemoteSessionClient<R> {
+    /// The client for the host's session observers.
+    pub(super) fn session_client(&self) -> RemoteSessionClient {
         RemoteSessionClient {
-            client,
             state: self.state.clone(),
             subscriptions: self.subscriptions.subscribe(),
         }
@@ -127,7 +126,7 @@ async fn follow(
                 retry.after(true)
             }
             WatchEnd::Unsupported(reason) => {
-                tracing::info!(%host, %reason, "following the host's sessions through tmux");
+                tracing::info!(%host, %reason, "the host's Mimux streams no activity");
                 state.send_replace(HostFeedState::Down);
                 UNSUPPORTED_RETRY_DELAY
             }
@@ -254,15 +253,13 @@ async fn watch_host(
     }
 }
 
-/// A configured host's client for its sessions' observers, which follow the host's stream while
-/// it runs and tmux otherwise.
-pub(super) struct RemoteSessionClient<R> {
-    client: Arc<R>,
+/// A configured host's client for its sessions' observers, which follow the host's stream.
+pub(super) struct RemoteSessionClient {
     state: watch::Receiver<HostFeedState>,
     subscriptions: watch::Receiver<TerminalActivitySubscriptions>,
 }
 
-impl<R> RemoteSessionClient<R> {
+impl RemoteSessionClient {
     /// The subscribed session the host names `name`.
     fn subscribed(&self, name: &SessionName) -> Option<TerminalActivitySession> {
         self.subscriptions
@@ -274,97 +271,33 @@ impl<R> RemoteSessionClient<R> {
     }
 }
 
-impl<R: TerminalActivityClient> TerminalActivityClient for RemoteSessionClient<R> {
-    type Observer = RemoteSessionObserver<R::Observer>;
+impl TerminalActivityClient for RemoteSessionClient {
+    type Observer = HostSessionObserver;
 
-    async fn inspect_panes(
+    /// The host monitor scans hosts' panes; observers of their sessions inspect none.
+    fn inspect_panes(
         &self,
-    ) -> Result<Vec<TerminalPaneInspection>, TerminalActivityInspectionError> {
-        self.client.inspect_panes().await
+    ) -> impl Future<Output = Result<Vec<TerminalPaneInspection>, TerminalActivityInspectionError>> + Send
+    {
+        std::future::ready(Err(TerminalActivityInspectionError::CommandFailed))
     }
 
+    /// Fails while the stream is down or does not follow the session yet, so the worker retries.
     fn observe_output(
         &self,
         name: &SessionName,
     ) -> Result<Self::Observer, TerminalActivityInspectionError> {
-        let down = matches!(*self.state.borrow(), HostFeedState::Down);
-        if let Some(session) = self.subscribed(name).filter(|_| !down) {
-            return Ok(RemoteSessionObserver::Host(HostSessionObserver {
-                state: self.state.clone(),
-                session,
-                seen: None,
-            }));
+        if matches!(*self.state.borrow(), HostFeedState::Down) {
+            return Err(TerminalActivityInspectionError::CommandFailed);
         }
-        Ok(RemoteSessionObserver::Tmux {
-            observer: self.client.observe_output(name)?,
+        let session = self
+            .subscribed(name)
+            .ok_or(TerminalActivityInspectionError::CommandFailed)?;
+        Ok(HostSessionObserver {
             state: self.state.clone(),
-            subscriptions: self.subscriptions.clone(),
-            name: name.clone(),
+            session,
+            seen: None,
         })
-    }
-}
-
-pub(super) enum RemoteSessionObserver<O> {
-    Host(HostSessionObserver),
-    /// Ends once the host's stream runs and follows the session, so its worker moves to it.
-    Tmux {
-        observer: O,
-        state: watch::Receiver<HostFeedState>,
-        subscriptions: watch::Receiver<TerminalActivitySubscriptions>,
-        name: SessionName,
-    },
-}
-
-impl<O: TerminalOutputObserver> TerminalOutputObserver for RemoteSessionObserver<O> {
-    async fn next_event(&mut self) -> Result<TerminalOutputEvent, TerminalActivityInspectionError> {
-        match self {
-            Self::Host(observer) => observer.next_event().await,
-            Self::Tmux {
-                observer,
-                state,
-                subscriptions,
-                name,
-            } => tokio::select! {
-                event = observer.next_event() => event,
-                () = stream_follows(state, subscriptions, name) => {
-                    Err(TerminalActivityInspectionError::CommandFailed)
-                }
-            },
-        }
-    }
-
-    async fn shutdown(self) {
-        match self {
-            Self::Host(_) => {}
-            Self::Tmux { observer, .. } => observer.shutdown().await,
-        }
-    }
-
-    fn host_counts_attention(&self) -> bool {
-        matches!(self, Self::Host(_))
-    }
-}
-
-/// Waits until the host's stream runs and follows the session the host names `name`.
-async fn stream_follows(
-    state: &mut watch::Receiver<HostFeedState>,
-    subscriptions: &mut watch::Receiver<TerminalActivitySubscriptions>,
-    name: &SessionName,
-) {
-    loop {
-        let running = matches!(*state.borrow_and_update(), HostFeedState::Running(_));
-        let subscribed = subscriptions
-            .borrow_and_update()
-            .sessions()
-            .iter()
-            .any(|session| session.name() == name);
-        if running && subscribed {
-            return;
-        }
-        tokio::select! {
-            changed = state.changed() => if changed.is_err() { return std::future::pending().await },
-            changed = subscriptions.changed() => if changed.is_err() { return std::future::pending().await },
-        }
     }
 }
 
@@ -377,7 +310,7 @@ pub(super) struct HostSessionObserver {
     seen: Option<TerminalAttentionVersion>,
 }
 
-impl HostSessionObserver {
+impl TerminalOutputObserver for HostSessionObserver {
     async fn next_event(&mut self) -> Result<TerminalOutputEvent, TerminalActivityInspectionError> {
         loop {
             let reported = match &*self.state.borrow_and_update() {
@@ -404,6 +337,12 @@ impl HostSessionObserver {
                 return Err(TerminalActivityInspectionError::CommandFailed);
             }
         }
+    }
+
+    async fn shutdown(self) {}
+
+    fn counts_every_attention(&self) -> bool {
+        true
     }
 }
 
@@ -438,18 +377,6 @@ mod tests {
         tokio::time::timeout(Duration::from_millis(50), future)
             .await
             .ok()
-    }
-
-    struct SilentObserver;
-
-    impl TerminalOutputObserver for SilentObserver {
-        async fn next_event(
-            &mut self,
-        ) -> Result<TerminalOutputEvent, TerminalActivityInspectionError> {
-            std::future::pending().await
-        }
-
-        async fn shutdown(self) {}
     }
 
     #[tokio::test]
@@ -493,24 +420,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tmux_observers_end_once_the_stream_runs_and_follows_their_session() {
-        let (state, state_receiver) = watch::channel(HostFeedState::Down);
+    async fn observers_start_only_for_followed_sessions_while_the_stream_is_not_down() {
+        let (state, state_receiver) = watch::channel(HostFeedState::Connecting);
         let (subscriptions, subscriptions_receiver) =
             watch::channel(TerminalActivitySubscriptions::default());
-        let mut observer = RemoteSessionObserver::Tmux {
-            observer: SilentObserver,
+        let client = RemoteSessionClient {
             state: state_receiver,
             subscriptions: subscriptions_receiver,
-            name: work().name().clone(),
         };
-        assert!(!observer.host_counts_attention());
-        state.send_replace(running(5, 0));
-        assert!(
-            within(observer.next_event()).await.is_none(),
-            "a session the stream does not follow stays on tmux"
-        );
+        let name = work().name().clone();
+        assert!(client.observe_output(&name).is_err(), "unfollowed");
         subscriptions
             .send_replace(TerminalActivitySubscriptions::try_new(vec![work()], None).unwrap());
-        assert!(within(observer.next_event()).await.unwrap().is_err());
+        let observer = client.observe_output(&name).unwrap();
+        assert!(observer.counts_every_attention());
+        state.send_replace(HostFeedState::Down);
+        assert!(client.observe_output(&name).is_err(), "down");
     }
 }

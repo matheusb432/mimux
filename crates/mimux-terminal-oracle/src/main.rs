@@ -197,7 +197,7 @@ mod linux {
     }
 
     /// Names the report after its terminals and when it was measured, such as
-    /// `ghostty-1.3.1-vs-mimux-0.1.0-1792739478.json`.
+    /// `ghostty-1.4.0-vs-mimux-0.1.0-1792739478.json`.
     fn default_report_path(report: &BenchReport) -> PathBuf {
         let terminals = report
             .terminals

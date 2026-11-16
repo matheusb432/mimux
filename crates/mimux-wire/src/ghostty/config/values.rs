@@ -9,7 +9,7 @@ use mimux_models::ghostty::{
         BackgroundOpacity, CLICK_REPEAT_INTERVAL_DEFAULT, CopyOnSelect, CursorStyle, CustomShader,
         CustomShaderAnimation, FontSizePoints, FontStyleChoice, FreetypeLoadFlags, GhosttyConfig,
         ImageStorageLimit, MouseScrollMultiplier, MouseShiftCapture, ScrollMultiplier,
-        ThemeSelection, WindowPadding, WindowPaddingColor,
+        ThemeSelection, WindowPadding, WindowPaddingBalance, WindowPaddingColor,
     },
 };
 
@@ -98,7 +98,6 @@ pub(super) fn apply(
 /// A key without `=` sets a boolean; other keys need a value.
 fn apply_flag(config: &mut GhosttyConfig, key: &str) -> Result<(), EntryError> {
     match key {
-        "window-padding-balance" => config.window_padding_balance = true,
         "cursor-style-blink" => config.cursor_style_blink = Some(true),
         "clipboard-paste-protection" => config.clipboard_paste_protection = true,
         "config-file" => {}
@@ -215,7 +214,7 @@ fn apply_value(
         }
         "window-padding-x" => config.window_padding_x = padding(value)?,
         "window-padding-y" => config.window_padding_y = padding(value)?,
-        "window-padding-balance" => config.window_padding_balance = boolean(value)?,
+        "window-padding-balance" => config.window_padding_balance = padding_balance(value)?,
         "window-padding-color" => {
             config.window_padding_color = choice(
                 value,
@@ -274,9 +273,12 @@ fn apply_input_value(config: &mut GhosttyConfig, key: &str, value: &str) -> Resu
             config.copy_on_select = choice(
                 value,
                 &[
-                    ("false", CopyOnSelect::Disabled),
-                    ("true", CopyOnSelect::Selection),
+                    ("none", CopyOnSelect::Disabled),
+                    ("primary", CopyOnSelect::Primary),
                     ("clipboard", CopyOnSelect::Clipboard),
+                    ("both", CopyOnSelect::Both),
+                    ("true", CopyOnSelect::Primary),
+                    ("false", CopyOnSelect::Disabled),
                 ],
             )?;
         }
@@ -402,7 +404,7 @@ fn number<T: std::str::FromStr>(value: &str) -> Result<T, String> {
 
 fn rgb(value: &str) -> Result<mimux_models::rgb_color::RgbColor, String> {
     color::decode_rgb(value)
-        .ok_or_else(|| "expected `#rrggbb`, `#rgb`, or an X11 color name".to_owned())
+        .ok_or_else(|| "expected `#rrggbb`, `#rgb`, `rgb:r/g/b`, or an X11 color name".to_owned())
 }
 
 fn terminal_color(value: &str) -> Result<mimux_models::ghostty::config::TerminalColor, String> {
@@ -420,6 +422,18 @@ fn padding(value: &str) -> Result<WindowPadding, String> {
         start_points: points(start)?,
         end_points: points(end)?,
     })
+}
+
+/// `false`, `true`, or `equal`; unlike a boolean, Ghostty 1.4.0 reads no other spellings.
+fn padding_balance(value: &str) -> Result<WindowPaddingBalance, String> {
+    choice(
+        value,
+        &[
+            ("false", WindowPaddingBalance::Disabled),
+            ("true", WindowPaddingBalance::TopLimited),
+            ("equal", WindowPaddingBalance::Equal),
+        ],
+    )
 }
 
 fn boolean(value: &str) -> Result<bool, String> {
@@ -463,7 +477,9 @@ fn theme(value: &str) -> Result<ThemeSelection, String> {
             .ok_or("a theme pair is `light:NAME,dark:NAME`")?;
         let name = name.trim_matches([' ', '\t']);
         let name = if name.len() >= 2 && name.starts_with('"') && name.ends_with('"') {
-            zig_string::decode(lines::unquote(name)).ok_or("a quoted theme name is malformed")?
+            zig_string::decode(lines::unquote(name))
+                .and_then(|name| String::from_utf8(name).ok())
+                .ok_or("a quoted theme name is malformed or not UTF-8")?
         } else {
             name.to_owned()
         };
@@ -608,6 +624,27 @@ mod tests {
     }
 
     #[test]
+    fn copy_on_select_takes_ghostty_1_4_values_and_boolean_aliases() -> Result<(), String> {
+        for (value, copy_on_select) in [
+            ("none", CopyOnSelect::Disabled),
+            ("primary", CopyOnSelect::Primary),
+            ("clipboard", CopyOnSelect::Clipboard),
+            ("both", CopyOnSelect::Both),
+            ("true", CopyOnSelect::Primary),
+            ("false", CopyOnSelect::Disabled),
+        ] {
+            let config = applied(&[("copy-on-select", Some(value))])?;
+            assert_eq!(config.copy_on_select, copy_on_select, "{value}");
+        }
+        let reset = applied(&[
+            ("copy-on-select", Some("both")),
+            ("copy-on-select", Some("")),
+        ])?;
+        assert_eq!(reset.copy_on_select, CopyOnSelect::Primary);
+        Ok(())
+    }
+
+    #[test]
     fn repeatable_keys_accumulate_and_reset_on_empty_values() -> Result<(), String> {
         let config = applied(&[
             ("font-family", Some("Old Mono")),
@@ -668,7 +705,7 @@ mod tests {
             ("background-opacity", Some("0.85")),
             ("window-padding-x", Some(" 4 , 6 ")),
             ("window-padding-y", Some("8")),
-            ("window-padding-balance", None),
+            ("window-padding-balance", Some("equal")),
             ("cursor-style", Some("block_hollow")),
             ("cursor-style-blink", Some("false")),
             ("custom-shader-animation", Some("always")),
@@ -710,7 +747,7 @@ mod tests {
                 end_points: 8
             }
         );
-        assert!(config.window_padding_balance);
+        assert_eq!(config.window_padding_balance, WindowPaddingBalance::Equal);
         assert_eq!(config.cursor_style, CursorStyle::BlockHollow);
         assert_eq!(config.cursor_style_blink, Some(false));
         assert_eq!(
@@ -817,9 +854,11 @@ mod tests {
             ("window-padding-x", "-1"),
             ("window-padding-x", "1,2,3"),
             ("window-padding-balance", "yes"),
+            ("window-padding-balance", "t"),
+            ("window-padding-balance", "Equal"),
             ("cursor-style", "Block"),
             ("custom-shader-animation", "focused"),
-            ("copy-on-select", "primary"),
+            ("copy-on-select", "Both"),
             ("click-repeat-interval", "-1"),
             ("click-repeat-interval", "fast"),
             ("mouse-scroll-multiplier", "wheel:3"),
@@ -835,10 +874,13 @@ mod tests {
         let mut config = GhosttyConfig::default();
         assert!(apply(&mut config, "font-feature", Some("calt, cal"), &base()).is_err());
         assert_eq!(config.font_features.len(), 1);
-        assert_eq!(
-            apply(&mut config, "font-size", None, &base()),
-            Err(EntryError::MissingValue)
-        );
+        for key in ["font-size", "window-padding-balance"] {
+            assert_eq!(
+                apply(&mut config, key, None, &base()),
+                Err(EntryError::MissingValue),
+                "{key}"
+            );
+        }
         for value in [None, Some(""), Some("x")] {
             assert_eq!(
                 apply(&mut config, "window-decoration", value, &base()),

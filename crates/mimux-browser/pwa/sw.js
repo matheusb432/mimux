@@ -22,7 +22,10 @@ const STATIC_SHELL = [
   '/fonts/maple-mono-bold.woff2',
   '/fonts/inter-latin.woff2',
 ];
-const NAVIGATION_TIMEOUT_MS = 3000;
+// A reachable server returns the small shell well within this; past it the cached shell starts
+// the app, which draws its saved workspace, and the shell check below reloads it if the server
+// later returns a different one.
+const NAVIGATION_TIMEOUT_MS = 1000;
 const SHELL_RECOVERY_INTERVAL_MS = 1000;
 const SHELL_RECOVERY_ATTEMPTS_MAX = 30;
 

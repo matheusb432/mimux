@@ -55,9 +55,10 @@ enum ClientPageRestartReason {
   CLIENT_PAGE_RESTART_REASON_SERVER_CONTRACT_CHANGED = 1;
   CLIENT_PAGE_RESTART_REASON_CONNECTION_RESTORED = 2;
   CLIENT_PAGE_RESTART_REASON_PAIRED = 3;
-  CLIENT_PAGE_RESTART_REASON_COMPUTER_SWITCHED = 4;
-  CLIENT_PAGE_RESTART_REASON_COMPUTER_FELL_BACK = 5;
-  CLIENT_PAGE_RESTART_REASON_COMPUTER_FORGOTTEN = 6;
+  // Switching, falling back to, and forgetting a computer reloaded the app before it called
+  // whichever box answers in place.
+  reserved 4, 5, 6;
+  reserved "CLIENT_PAGE_RESTART_REASON_COMPUTER_SWITCHED", "CLIENT_PAGE_RESTART_REASON_COMPUTER_FELL_BACK", "CLIENT_PAGE_RESTART_REASON_COMPUTER_FORGOTTEN";
 }
 
 message GetConnectionAuthenticationRequest {}
@@ -77,6 +78,22 @@ message GetConnectionAuthenticationResponse {
   // The largest file an upload may send, as GetUploadFileConstraints reports it; absent from
   // servers that predate it.
   optional uint64 upload_size_bytes_max = 4;
+  // The serving machine's `[remote] name`, which other machines' SSH aliases for it repeat, so
+  // a client can name the machine that runs a session absolutely. Present for an authenticated
+  // caller; absent otherwise and from servers that predate it.
+  optional string machine_name = 5;
+  // The other boxes of the serving machine's joined workspace, which serve the same workspace, so
+  // a client may call any of them instead. Present for an authenticated caller only.
+  repeated WorkspaceGateway workspace_peers = 6;
+}
+
+// A box that serves the caller's workspace.
+message WorkspaceGateway {
+  // The box's `[remote] name`.
+  string machine_name = 1;
+  // The Tailscale HTTPS origin the box announced, absent until it announced one since the
+  // serving machine started.
+  optional string origin = 2;
 }
 message IssuePairingCredentialRequest {
   string origin = 1;
@@ -97,11 +114,19 @@ message GetPairingStatusResponse {
 message PairDeviceRequest {
   string credential = 1;
   string label = 2;
+  // Returns the device credential in the response instead of setting the session cookie. A page
+  // served by another computer asks for it: Safari keeps cookies that a computer at another
+  // address sets in answer to such a page for only seven days.
+  bool credential_in_response = 3;
 }
 
 message PairDeviceResponse {
   string device_id = 1;
+  // The device credential, which the page sends as `Authorization: Bearer`, when the request
+  // asked for it.
+  string device_credential = 2;
 }
+
 message ListPairedDevicesRequest {}
 message ListPairedDevicesResponse {
   repeated PairedDevice devices = 1;

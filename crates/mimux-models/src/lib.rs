@@ -34,6 +34,7 @@ pub mod terminal_controls;
 pub mod terminal_keybar;
 pub mod terminal_layout;
 mod text;
+pub mod workspace;
 
 pub use cmd_palette::{
     CMD_PALETTE_MENU_ENTRIES_MAX, CMD_PALETTE_MENUS_PER_GRAPH_MAX, CmdPaletteMenu,
@@ -81,9 +82,10 @@ pub use system_settings::{
     TerminalShellLifecycleError, TerminalTabTitleMode, TerminalTabTitleModeError,
 };
 pub use terminal::{
-    HostSession, RemoteHost, RemoteHostConnection, RemoteHostConnectionError, RemoteHostError,
-    RemoteHostListing, RemoteHostSessions, RemoteHostTime, ScratchSessionBase,
-    ScratchSessionBaseError, SessionName, SessionNameError, terminal_control_byte,
+    GatewayMachine, HostSession, MachineName, RemoteHost, RemoteHostConnection,
+    RemoteHostConnectionError, RemoteHostError, RemoteHostListing, RemoteHostSessions,
+    RemoteHostTime, ScratchSessionBase, ScratchSessionBaseError, SessionName, SessionNameError,
+    terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,

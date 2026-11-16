@@ -1,6 +1,7 @@
 //! The Ask home, the conversations' working directory: the persona Claude Code loads as its
 //! `CLAUDE.md` and its project settings, which register `mimux ask context` as the
-//! `UserPromptSubmit` hook. Mimux owns both and writes them before each conversation starts.
+//! `UserPromptSubmit` hook and load the `CLAUDE.md` of a mounted project, whatever launcher starts
+//! Claude Code. Mimux owns both and writes them before each conversation starts.
 
 use std::{io, path::Path};
 
@@ -32,6 +33,10 @@ mod tests {
         assert_eq!(
             settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
             "mimux ask context || true"
+        );
+        assert_eq!(
+            settings["env"]["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"],
+            "1"
         );
     }
 }

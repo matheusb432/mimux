@@ -10,7 +10,7 @@ use mimux_terminal_renderer::opengl::{GlassFilter, GlassPane, GlassRect, GlassSt
 use crate::{
     overlay_layer::{LayerRect, OverlayLayer, PANEL_CORNER_RADIUS_PX, PanelBackdrop},
     stage_card_glass::{CARD_CORNER_RADIUS_PX, CardBackdrop, StageCardGlass},
-    surface_layout::{StartColumn, SurfacePixels},
+    surface_layout::{FramebufferScale, StartColumn, SurfacePixels},
     top_bar::TOP_BAR_CSS_CLASS,
 };
 
@@ -53,13 +53,13 @@ impl GlassLook {
         ..Self::SMOKED
     };
 
-    /// The terminal's filter at the widget scale factor `scale`.
-    fn filter(self, scale: u32) -> GlassFilter {
+    /// The terminal's filter on a framebuffer at `scale`.
+    fn filter(self, scale: FramebufferScale) -> GlassFilter {
         #[expect(
-            clippy::cast_precision_loss,
-            reason = "widget scale factors are small integers"
+            clippy::cast_possible_truncation,
+            reason = "surface scales are small numbers"
         )]
-        let scale = scale as f32;
+        let scale = scale.factor() as f32;
         GlassFilter::new(
             self.blur_radius * scale,
             self.blur_passes,
@@ -97,11 +97,12 @@ pub(crate) struct ColumnGlass {
 impl ColumnGlass {
     /// The strip the renderer blurs on a surface of `pixels`: the column's width there.
     pub(crate) fn strip(self, pixels: SurfacePixels) -> GlassStrip {
-        let scale = pixels.scale.get();
-        let width = self.column.width_beside(pixels.width / scale);
+        let width = self
+            .column
+            .width_beside(pixels.scale.logical_floor(pixels.width));
         GlassStrip::new(
-            width.saturating_mul(scale),
-            self.look.filter(scale),
+            pixels.physical_edge_x(f64::from(width)),
+            self.look.filter(pixels.scale),
             self.strength,
         )
     }
@@ -119,9 +120,7 @@ pub(crate) struct BandGlass {
 impl BandGlass {
     /// The rows the band covers on a surface of `pixels`.
     pub(crate) fn inset(self, pixels: SurfacePixels) -> u32 {
-        self.height
-            .saturating_mul(pixels.scale.get())
-            .min(pixels.height)
+        pixels.physical_edge_y(f64::from(self.height))
     }
 
     /// The pane the renderer blurs on a surface of `pixels`: the band across its whole width.
@@ -134,7 +133,7 @@ impl BandGlass {
                 height: self.inset(pixels),
             },
             0,
-            self.look.filter(pixels.scale.get()),
+            self.look.filter(pixels.scale),
             1.0,
         )
     }
@@ -154,27 +153,34 @@ pub(crate) struct PanelGlass {
 impl PanelGlass {
     /// The pane the renderer blurs on a surface of `pixels`, in its physical pixels.
     pub(crate) fn pane(self, pixels: SurfacePixels) -> GlassPane {
-        let scale = pixels.scale.get();
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "widget scale factors are small integers"
-        )]
-        let physical = |length: f32| length * scale as f32;
+        let rect = self.rect;
+        let (left, right) = (
+            pixels.physical_edge_x(f64::from(rect.x)),
+            pixels.physical_edge_x(f64::from(rect.x + rect.width)),
+        );
+        let (top, bottom) = (
+            pixels.physical_edge_y(f64::from(rect.y)),
+            pixels.physical_edge_y(f64::from(rect.y + rect.height)),
+        );
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "the panel lies within the terminal, so its pixels are few and not negative"
+            reason = "a panel's corner radius is a few pixels and not negative"
         )]
-        let whole = |length: f32| physical(length).round().max(0.0) as u32;
+        let corner_radius = pixels
+            .scale
+            .physical_f64(f64::from(self.corner_radius))
+            .round()
+            .max(0.0) as u32;
         GlassPane::new(
             GlassRect {
-                x: whole(self.rect.x),
-                y: whole(self.rect.y),
-                width: whole(self.rect.width),
-                height: whole(self.rect.height),
+                x: left,
+                y: top,
+                width: right.saturating_sub(left),
+                height: bottom.saturating_sub(top),
             },
-            whole(self.corner_radius),
-            self.look.filter(scale),
+            corner_radius,
+            self.look.filter(pixels.scale),
             self.strength,
         )
     }
@@ -251,8 +257,6 @@ pub(crate) fn beneath_samples(rect: LayerRect, corner_radius: f32) -> [graphene:
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
     use super::*;
 
     #[test]
@@ -266,17 +270,44 @@ mod tests {
             look: GlassLook::SMOKED,
             strength: 0.5,
         };
-        let pixels = |width, scale| SurfacePixels {
-            width,
-            height: 1200,
-            scale: NonZeroU32::new(scale).unwrap(),
+        let pixels = |width, scale| {
+            SurfacePixels::aligned(
+                width,
+                1200,
+                FramebufferScale::from_surface_scale(scale).unwrap(),
+            )
+            .unwrap()
         };
-        let wide = glass.strip(pixels(2400, 2));
+        let wide = glass.strip(pixels(2400, 2.0));
         assert_eq!(wide.width(), 800);
         assert_eq!(wide.filter().blur_radius(), 88.0);
         assert_eq!(wide.strength(), 0.5);
         // A 600-pixel surface leaves the terminal its 320.
-        assert_eq!(glass.strip(pixels(600, 1)).width(), 280);
+        assert_eq!(glass.strip(pixels(600, 1.0)).width(), 280);
+        let fractional = glass.strip(pixels(1800, 1.5));
+        assert_eq!(fractional.width(), 600);
+        assert_eq!(fractional.filter().blur_radius(), 66.0);
+    }
+
+    #[test]
+    fn a_strip_ends_on_the_pixel_edge_the_surface_rounds_the_column_to() {
+        let glass = ColumnGlass {
+            column: StartColumn {
+                width: 301,
+                width_min: 200,
+                surface_width_min: 320,
+            },
+            look: GlassLook::SMOKED,
+            strength: 1.0,
+        };
+        // At 125% the column's edge lies at 376.25 framebuffer pixels from a canvas whose origin
+        // lies on a pixel, and at 376.5 from one whose origin lies a quarter pixel in.
+        let scale = FramebufferScale::from_surface_scale(1.25).unwrap();
+        let aligned = SurfacePixels::aligned(2000, 1000, scale).unwrap();
+        assert_eq!(glass.strip(aligned).width(), 376);
+        let shifted = scale.device_span(0.2, 1600.0);
+        let shifted = SurfacePixels::from_device_spans(shifted, shifted, scale).unwrap();
+        assert_eq!(glass.strip(shifted).width(), 377);
     }
 
     #[test]
@@ -285,10 +316,13 @@ mod tests {
             height: 80,
             look: GlassLook::SMOKED,
         };
-        let pixels = |height| SurfacePixels {
-            width: 2400,
-            height,
-            scale: NonZeroU32::new(2).unwrap(),
+        let pixels = |height| {
+            SurfacePixels::aligned(
+                2400,
+                height,
+                FramebufferScale::from_surface_scale(2.0).unwrap(),
+            )
+            .unwrap()
         };
         let pane = band.pane(pixels(1200));
         assert_eq!(
@@ -320,11 +354,14 @@ mod tests {
             look: GlassLook::SMOKED,
             strength: 0.75,
         };
-        let pane = glass.pane(SurfacePixels {
-            width: 2400,
-            height: 1200,
-            scale: NonZeroU32::new(2).unwrap(),
-        });
+        let pane = glass.pane(
+            SurfacePixels::aligned(
+                2400,
+                1200,
+                FramebufferScale::from_surface_scale(2.0).unwrap(),
+            )
+            .unwrap(),
+        );
         assert_eq!(
             pane.rect(),
             GlassRect {

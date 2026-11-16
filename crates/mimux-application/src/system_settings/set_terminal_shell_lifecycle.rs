@@ -22,7 +22,7 @@ pub async fn execute(
     connection: &mut sqlx::SqliteConnection,
 ) -> Result<SystemSettings, SetTerminalShellLifecycleError> {
     let terminal_shell_lifecycle = command.terminal_shell_lifecycle;
-    // Windows cannot restore tmux or zellij sessions after a restart.
+    // Windows cannot restore multiplexer sessions after a restart.
     if !cfg!(unix)
         && let Some(multiplexer) = terminal_shell_lifecycle.multiplexer()
     {

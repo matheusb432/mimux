@@ -15,12 +15,12 @@ const ASK_NAME: &str = "ask";
 /// The model a conversation runs when `[ask] model` names none.
 pub const ASK_MODEL_DEFAULT: &str = "claude-sonnet-5-5";
 const ASK_MODEL_BYTES_MAX: usize = 256;
+/// The Claude Code launcher a conversation runs when `[ask] launcher` names none.
+pub const ASK_LAUNCHER_DEFAULT: &str = "claude";
+const ASK_LAUNCHER_BYTES_MAX: usize = 256;
 /// Names a conversation's context pointer to `mimux ask context`, which Claude Code runs as its
 /// `UserPromptSubmit` hook.
 pub const ASK_CONTEXT_FILE_VARIABLE: &str = "MIMUX_ASK_CONTEXT_FILE";
-/// The Claude Code launcher a conversation runs, which Harbor installs beside the account
-/// launchers.
-const ASK_LAUNCHER: &str = "claude-ask";
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum AskConversation {
@@ -101,16 +101,71 @@ impl fmt::Display for AskModel {
 )]
 pub struct AskModelError;
 
+/// A program that starts Claude Code and passes its arguments on, such as `claude` or an account's
+/// wrapper, named as the conversation's shell finds it on `PATH` or by path: 1 to 256 printable
+/// ASCII characters without spaces or `=`, not starting with `-`, since `env` takes such words as
+/// a variable or an option.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct AskLauncher(String);
+
+impl AskLauncher {
+    pub fn try_new(name: String) -> Result<Self, AskLauncherError> {
+        let is_launcher = !name.is_empty()
+            && name.len() <= ASK_LAUNCHER_BYTES_MAX
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b'=');
+        if !is_launcher {
+            return Err(AskLauncherError);
+        }
+        Ok(Self(name))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for AskLauncher {
+    fn default() -> Self {
+        Self(ASK_LAUNCHER_DEFAULT.to_owned())
+    }
+}
+
+impl fmt::Display for AskLauncher {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Error, Eq, PartialEq)]
+#[error(
+    "a launcher is 1 to {ASK_LAUNCHER_BYTES_MAX} printable ASCII characters without spaces or \
+     `=`, not starting with `-`"
+)]
+pub struct AskLauncherError;
+
+/// What `[ask]` in Mimux's configuration sets for the next conversation.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AskSettings {
+    pub launcher: AskLauncher,
+    pub model: AskModel,
+}
+
 /// The line typed into a new scratch session's shell to start a conversation:
-/// ` exec env MIMUX_ASK_CONTEXT_FILE=<file> claude-ask --model <model> --name <label>`, then
-/// `--add-dir <directory>` for a project's. The `claude-ask` launcher on `PATH` selects the Claude
-/// home, the mounted directory's `CLAUDE.md`, and the permission mode; the leading space keeps the
-/// line out of shells' history, and `exec` ends the session with the conversation.
+/// ` clear; exec env MIMUX_ASK_CONTEXT_FILE=<file> <launcher> --permission-mode bypassPermissions
+/// --model <model> --name <label>`, then `--add-dir <directory>` for a project's. The launcher
+/// selects the Claude home; the leading space keeps the line out of shells' history, `clear`
+/// wipes the echoed line before Claude Code paints, and `exec` ends the session with the
+/// conversation. The permission mode is on the line because Claude
+/// Code ignores `bypassPermissions` in the Ask home's project settings.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AskLaunchCommand(TerminalCommandLine);
 
 impl AskLaunchCommand {
-    /// Builds the line for `conversation` running `model`, whose hook reads the context pointer
+    /// Builds the line for `conversation` with `settings`, whose hook reads the context pointer
     /// at the absolute `context_file`.
     ///
     /// # Errors
@@ -119,7 +174,7 @@ impl AskLaunchCommand {
     /// and a line that is not one line within the pane input bound.
     pub fn try_new(
         conversation: &AskConversation,
-        model: &AskModel,
+        settings: &AskSettings,
         context_file: &Path,
     ) -> Result<Self, AskLaunchCommandError> {
         if !context_file.is_absolute() {
@@ -129,9 +184,11 @@ impl AskLaunchCommand {
             .to_str()
             .ok_or(AskLaunchCommandError::ContextFileNotUtf8)?;
         let mut line = format!(
-            " exec env {ASK_CONTEXT_FILE_VARIABLE}={} {ASK_LAUNCHER} --model {} --name {}",
+            " clear; exec env {ASK_CONTEXT_FILE_VARIABLE}={} {} --permission-mode bypassPermissions \
+             --model {} --name {}",
             shell_word(context_file),
-            shell_word(model.as_str()),
+            shell_word(settings.launcher.as_str()),
+            shell_word(settings.model.as_str()),
             shell_word(&conversation.label()),
         );
         if let AskConversation::Project { path, .. } = conversation {
@@ -187,8 +244,12 @@ mod tests {
     }
 
     fn launch(conversation: &AskConversation) -> Result<String, AskLaunchCommandError> {
-        AskLaunchCommand::try_new(conversation, &AskModel::default(), Path::new(CONTEXT_FILE))
-            .map(|command| command.as_str().to_owned())
+        AskLaunchCommand::try_new(
+            conversation,
+            &AskSettings::default(),
+            Path::new(CONTEXT_FILE),
+        )
+        .map(|command| command.as_str().to_owned())
     }
 
     #[test]
@@ -212,24 +273,27 @@ mod tests {
         assert_eq!(
             launch(&AskConversation::Plain).unwrap(),
             format!(
-                " exec env MIMUX_ASK_CONTEXT_FILE={CONTEXT_FILE} claude-ask --model \
-                 claude-sonnet-5-5 --name ask"
+                " clear; exec env MIMUX_ASK_CONTEXT_FILE={CONTEXT_FILE} claude --permission-mode \
+                 bypassPermissions --model claude-sonnet-5-5 --name ask"
             )
         );
     }
 
     #[test]
     fn a_project_conversation_mounts_its_directory_and_quotes_words_the_shell_would_split() {
-        let model = AskModel::try_new("claude-opus-5-5[1m]".to_owned()).unwrap();
+        let settings = AskSettings {
+            launcher: AskLauncher::try_new("claude-[ana]".to_owned()).unwrap(),
+            model: AskModel::try_new("claude-opus-5-5[1m]".to_owned()).unwrap(),
+        };
         let command = AskLaunchCommand::try_new(
             &project("Ana's notes", "/home/ana/my notes"),
-            &model,
+            &settings,
             Path::new("/home/ana/.config/mimux/gui/7681/ask/ask-mimux.json"),
         )
         .unwrap();
         assert_eq!(
             command.as_str(),
-            r" exec env MIMUX_ASK_CONTEXT_FILE=/home/ana/.config/mimux/gui/7681/ask/ask-mimux.json claude-ask --model 'claude-opus-5-5[1m]' --name 'ask · Ana'\''s notes' --add-dir '/home/ana/my notes'"
+            r" clear; exec env MIMUX_ASK_CONTEXT_FILE=/home/ana/.config/mimux/gui/7681/ask/ask-mimux.json 'claude-[ana]' --permission-mode bypassPermissions --model 'claude-opus-5-5[1m]' --name 'ask · Ana'\''s notes' --add-dir '/home/ana/my notes'"
         );
     }
 
@@ -251,7 +315,7 @@ mod tests {
         assert_eq!(
             AskLaunchCommand::try_new(
                 &AskConversation::Plain,
-                &AskModel::default(),
+                &AskSettings::default(),
                 Path::new("ask/ask.json"),
             ),
             Err(AskLaunchCommandError::ContextFileRelative)
@@ -271,5 +335,23 @@ mod tests {
             );
         }
         assert!(AskModel::try_new("m".repeat(ASK_MODEL_BYTES_MAX + 1)).is_err());
+    }
+
+    #[test]
+    fn launchers_are_one_word_that_env_runs_as_a_program() {
+        for launcher in ["claude", "claude-alt", "/home/ana/.local/bin/claude-wrk"] {
+            assert!(
+                AskLauncher::try_new(launcher.to_owned()).is_ok(),
+                "{launcher}"
+            );
+        }
+        for launcher in ["", "-u", "HOME=/tmp", "two words", "é"] {
+            assert_eq!(
+                AskLauncher::try_new(launcher.to_owned()),
+                Err(AskLauncherError),
+                "{launcher:?}"
+            );
+        }
+        assert!(AskLauncher::try_new("l".repeat(ASK_LAUNCHER_BYTES_MAX + 1)).is_err());
     }
 }

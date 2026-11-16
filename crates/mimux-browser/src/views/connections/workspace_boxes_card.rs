@@ -1,0 +1,43 @@
+//! Lists the boxes this app can call, each serving the same workspace, with what the app last
+//! learned about whether each answers.
+
+use leptos::prelude::*;
+
+use super::{
+    authentication_gate::ConnectionSession,
+    gateway::Gateway,
+    gateway_monitor::GatewayReachabilityStatus,
+    workspace_boxes_list::{WorkspaceBoxList, WorkspaceBoxRow},
+};
+
+/// Lists the known boxes, checking every one when it opens and on request, and moves the app to
+/// one the user picks.
+#[component]
+pub(super) fn WorkspaceBoxesCard() -> impl IntoView {
+    let gateway = expect_context::<Gateway>();
+    let session = expect_context::<ConnectionSession>();
+    let reachability = expect_context::<GatewayReachabilityStatus>();
+    reachability.check_every_box();
+    let rows = Signal::derive(move || {
+        let in_use = gateway.origin();
+        reachability.boxes.with(|boxes| {
+            gateway
+                .boxes()
+                .iter()
+                .map(|known| WorkspaceBoxRow {
+                    reachability: boxes.get(&known.origin).copied().unwrap_or_default(),
+                    in_use: known.origin == in_use,
+                    known: known.clone(),
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    view! {
+        <WorkspaceBoxList
+            rows
+            different_version=session.different_version
+            on_check=Callback::new(move |()| reachability.check_every_box())
+            on_use=Callback::new(move |origin| reachability.use_box(origin))
+        />
+    }
+}

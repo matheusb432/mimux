@@ -1,4 +1,4 @@
-use mimux_models::{ProfileId, ProfileTerminalTabs};
+use mimux_models::{MachineName, ProfileId, ProfileTerminalTabs};
 use thiserror::Error;
 
 use super::persistence;
@@ -21,8 +21,9 @@ pub enum GetProfileTerminalTabsError {
 pub async fn execute(
     query: GetProfileTerminalTabs,
     connection: &mut sqlx::SqliteConnection,
+    local_machine: &MachineName,
 ) -> Result<ProfileTerminalTabs, GetProfileTerminalTabsError> {
-    persistence::load_tabs(connection, query.profile_id)
+    persistence::load_tabs(connection, query.profile_id, local_machine)
         .await?
         .ok_or(GetProfileTerminalTabsError::ProfileNotFound(
             query.profile_id,

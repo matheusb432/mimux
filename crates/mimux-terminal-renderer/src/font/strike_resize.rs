@@ -1,6 +1,6 @@
 //! Scaling bitmap strikes, such as color emoji, to the size their cells give them.
 //!
-//! Ghostty 1.3.1 scales them with `stb_image_resize` 0.97's `stbir_resize_uint8` (public domain,
+//! Ghostty 1.4.0 scales them with `stb_image_resize` 0.97's `stbir_resize_uint8` (public domain,
 //! by Jorge L Rodriguez and Sean Barrett). This port keeps its coefficients, accumulation order,
 //! and rounding, so the bytes match: every channel is filtered on its own in linear `f32`, edges
 //! repeat the outermost pixels, and each axis uses Mitchell to shrink and Catmull-Rom to enlarge,
@@ -351,7 +351,7 @@ mod tests {
             .to_vec()
     }
 
-    // Expected bytes are `stbir_resize_uint8` 0.97's output, from Ghostty 1.3.1's
+    // Expected bytes are `stbir_resize_uint8` 0.97's output, from Ghostty 1.4.0's
     // `src/stb/stb_image_resize.h` compiled with GCC for x86-64, for the same generated input.
 
     #[test]

@@ -19,10 +19,10 @@ use mimux_models::{HostSession, RemoteHostSessions, connections::ConnectionOrigi
 use mimux_wire::{
     pb,
     terminal::{
-        DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalDimensions,
-        TerminalHello, TerminalRejection, TerminalServerFrame, TerminalServerFrameDecoder,
-        TerminalStreamState, TerminalTarget, TerminalVisibility, encode_terminal_client_frame,
-        encode_terminal_hello,
+        AttachedTerminal, DecodeTerminalFrameError, TerminalClientFrame, TerminalData,
+        TerminalDimensions, TerminalHello, TerminalRejection, TerminalServerFrame,
+        TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget, TerminalVisibility,
+        encode_terminal_client_frame, encode_terminal_hello,
     },
 };
 use tokio::{
@@ -32,7 +32,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AttachmentState,
+    AttachmentState, ControlClickOwner,
     attachment_timing::{AttachmentStep, AttachmentTiming},
     reattachment::{
         AttachmentEnd, Finish, HiddenGrace, HiddenRemoteStream, NextStep, Reattachment,
@@ -80,6 +80,12 @@ impl TerminalStreamConnector {
     ) -> Self {
         self.remote_hosts = remote_hosts;
         self
+    }
+
+    /// The client the streams' server answers through.
+    #[must_use]
+    pub const fn client(&self) -> &MimuxClient {
+        &self.client
     }
 
     /// Whether hidden tabs on other hosts let their attachments go after the grace period.
@@ -152,6 +158,11 @@ pub(super) struct StreamChannels {
     pub(super) retry: watch::Receiver<()>,
     pub(super) close: CancellationToken,
     pub(super) attachment: watch::Sender<AttachmentState>,
+    /// The terminal the current attachment shows; each attachment starts on its session's own.
+    pub(super) attached_terminal: watch::Sender<AttachedTerminal>,
+    /// Who answers a plain Ctrl+click, as the latest attachment's multiplexer decides; it holds
+    /// while the stream reattaches.
+    pub(super) control_click: watch::Sender<ControlClickOwner>,
     /// When the stream first attached.
     pub(super) first_attached: Arc<OnceLock<std::time::Instant>>,
 }
@@ -248,8 +259,14 @@ impl StreamChannels {
             Ok(Handshake::Accepted {
                 opened,
                 stream_state,
+                control_click,
                 decoder,
-            }) => (opened, stream_state, decoder),
+            }) => {
+                self.control_click.send_if_modified(|owner| {
+                    std::mem::replace(owner, control_click) != control_click
+                });
+                (opened, stream_state, decoder)
+            }
             Ok(Handshake::Rejected(rejection)) => return AttachmentEnd::Rejected(rejection),
             Err(cause) => {
                 return AttachmentEnd::Lost {
@@ -274,8 +291,14 @@ impl StreamChannels {
             timing: Some(timing),
         };
         let end = self.pump(&mut stream, &mut attached, target, grace).await;
+        self.show_attached_terminal(AttachedTerminal::Session);
         connection.close().await;
         end
+    }
+
+    fn show_attached_terminal(&self, attached: AttachedTerminal) {
+        self.attached_terminal
+            .send_if_modified(|shown| std::mem::replace(shown, attached) != attached);
     }
 
     /// Input typed before this attachment's handshake must not reach the new session.
@@ -314,6 +337,7 @@ impl StreamChannels {
                             }
                             attached.pending = Some(EngineInput::Output(data));
                         }
+                        Ok(Received::Attached(shown)) => self.show_attached_terminal(shown),
                         Ok(Received::Ignored) => {}
                         Ok(Received::Ended) => return AttachmentEnd::SessionEnded,
                         Ok(Received::Rejected(rejection)) => return AttachmentEnd::Rejected(rejection),
@@ -471,6 +495,7 @@ enum Handshake {
     Accepted {
         opened: OpenedStream,
         stream_state: TerminalStreamState,
+        control_click: ControlClickOwner,
         decoder: TerminalServerFrameDecoder,
     },
     Rejected(TerminalRejection),
@@ -489,9 +514,14 @@ async fn open_attachment(
     timing.finish(AttachmentStep::Answered);
     let mut decoder = TerminalServerFrameDecoder::default();
     match decoder.decode(frame)? {
-        TerminalServerFrame::Hello { stream_state, .. } => Ok(Handshake::Accepted {
+        TerminalServerFrame::Hello {
+            stream_state,
+            multiplexer,
+            ..
+        } => Ok(Handshake::Accepted {
             opened,
             stream_state,
+            control_click: ControlClickOwner::for_multiplexer(multiplexer),
             decoder,
         }),
         TerminalServerFrame::Rejected { error } => {
@@ -505,8 +535,10 @@ async fn open_attachment(
     }
 }
 
+#[derive(Debug, PartialEq)]
 enum Received {
     Output(TerminalData),
+    Attached(AttachedTerminal),
     Ignored,
     Ended,
     Rejected(TerminalRejection),
@@ -521,6 +553,7 @@ fn receive(
         TerminalServerFrame::Output(data) => Received::Output(data),
         TerminalServerFrame::Ended => Received::Ended,
         TerminalServerFrame::Rejected { error } => Received::Rejected(error),
+        TerminalServerFrame::Attached(shown) => Received::Attached(shown),
         TerminalServerFrame::Hello { .. } => return Err(AttachError::RepeatedHandshake),
         // Resume probes are a browser recovery feature this client does not request, and recent
         // files belong to the browser's quick-read.
@@ -528,4 +561,33 @@ fn receive(
             Received::Ignored
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_wire::terminal::{AttachedTerminal, TerminalServerFrame, TerminalServerFrameEncoder};
+
+    use super::*;
+
+    #[test]
+    fn the_attached_terminal_reaches_the_tab_and_other_frames_keep_their_meaning() {
+        let mut encoder = TerminalServerFrameEncoder::default();
+        let mut decoder = TerminalServerFrameDecoder::default();
+        let mut receive_frame = |frame: TerminalServerFrame| {
+            let sent = encoder.encode(&frame).unwrap().bytes;
+            receive(&mut decoder, Some(Ok(sent))).unwrap()
+        };
+
+        for attached in [AttachedTerminal::Scratch, AttachedTerminal::Session] {
+            assert_eq!(
+                receive_frame(TerminalServerFrame::Attached(attached)),
+                Received::Attached(attached)
+            );
+        }
+        assert_eq!(
+            receive_frame(TerminalServerFrame::ResumeProbeAck(1)),
+            Received::Ignored
+        );
+        assert_eq!(receive_frame(TerminalServerFrame::Ended), Received::Ended);
+    }
 }

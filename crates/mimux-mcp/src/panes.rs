@@ -1,4 +1,4 @@
-//! The panes of a machine's tmux sessions, as the session tools show them.
+//! The panes of a machine's tmux or herdr-core sessions, as the session tools show them.
 
 use mimux_client::{MimuxClient, host_request};
 use mimux_models::{RemoteHost, SessionName, terminal_activity::TerminalPaneId};
@@ -10,8 +10,16 @@ use crate::ToolError;
 #[derive(Default)]
 pub(crate) struct PaneListing {
     pub(crate) sessions: Vec<SessionPanes>,
-    /// The socket of the tmux server that runs them, when the machine's Mimux names it.
-    pub(crate) tmux_socket: Option<String>,
+    /// The server that runs them, when the machine's Mimux names it.
+    pub(crate) server: Option<ListedServer>,
+}
+
+/// A multiplexer server by the socket a process in one of its panes finds in its environment.
+pub(crate) enum ListedServer {
+    /// `TMUX`'s socket.
+    Tmux(String),
+    /// `HC_TERMINAL_SOCKET`.
+    HerdrCore(String),
 }
 
 /// One session and its panes, by window and then position.
@@ -26,7 +34,7 @@ pub(crate) struct Pane {
     pub(crate) id: TerminalPaneId,
     /// Whether the session shows this pane.
     pub(crate) active: bool,
-    /// The foreground process as tmux names it; empty when it names none.
+    /// The foreground process as the multiplexer names it; empty when it names none.
     pub(crate) command: String,
     pub(crate) directory: Option<String>,
 }
@@ -38,7 +46,7 @@ impl SessionPanes {
     }
 }
 
-/// Every pane of this machine's tmux sessions, or of `host`'s through its own Mimux.
+/// Every pane of this machine's sessions, or of `host`'s through its own Mimux.
 pub(crate) async fn list(
     client: &MimuxClient,
     host: Option<&RemoteHost>,
@@ -60,10 +68,11 @@ pub(crate) async fn list(
             what: "panes",
             source: mimux_wire::DecodeModelError::InvalidField("session_name"),
         })?;
-    Ok(PaneListing {
-        sessions,
-        tmux_socket: response.tmux_socket_path,
-    })
+    let server = response
+        .tmux_socket_path
+        .map(ListedServer::Tmux)
+        .or_else(|| response.herdr_core_socket_path.map(ListedServer::HerdrCore));
+    Ok(PaneListing { sessions, server })
 }
 
 fn decode(session: pb::TerminalSessionPanes) -> Option<SessionPanes> {

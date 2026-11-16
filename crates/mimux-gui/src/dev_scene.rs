@@ -123,20 +123,22 @@ fn write_drawn(window: &gtk4::ApplicationWindow, output: &Path) -> anyhow::Resul
     let paintable = gtk4::WidgetPaintable::new(Some(window));
     let (width, height) = (f64::from(window.width()), f64::from(window.height()));
     let snapshot = gtk4::Snapshot::new();
-    // Whole pixels at the display's whole scale.
-    #[allow(clippy::cast_precision_loss)]
-    let scale = window.scale_factor() as f32;
-    snapshot.scale(scale, scale);
+    let scale = window.surface().map_or_else(
+        || f64::from(window.scale_factor()),
+        |surface| surface.scale(),
+    );
+    #[expect(clippy::cast_possible_truncation, reason = "surface scales are small")]
+    snapshot.scale(scale as f32, scale as f32);
     paintable.snapshot(&snapshot, width, height);
     let node = snapshot.to_node().context("the window drew nothing")?;
     let renderer = window.renderer().context("the window has no renderer")?;
-    // Whole pixels at the display's whole scale.
-    #[allow(clippy::cast_possible_truncation)]
+    // Whole pixels at the surface's scale, rounded as GDK sizes the surface's buffer.
+    #[expect(clippy::cast_possible_truncation, reason = "window sizes fit in f32")]
     let viewport = graphene::Rect::new(
         0.0,
         0.0,
-        (width * f64::from(scale)) as f32,
-        (height * f64::from(scale)) as f32,
+        (width * scale).round() as f32,
+        (height * scale).round() as f32,
     );
     renderer
         .render_texture(&node, Some(&viewport))

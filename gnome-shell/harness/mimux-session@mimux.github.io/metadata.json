@@ -1,0 +1,6 @@
+{
+  "uuid": "mimux-session@mimux.github.io",
+  "name": "Mimux test session",
+  "description": "Readies a private headless shell for the commands the harness runs in it.",
+  "shell-version": ["50", "51"]
+}

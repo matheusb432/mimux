@@ -14,9 +14,12 @@ use std::{
 };
 
 use anyhow::Context;
+use mimux_client::local_server::pet_control::MONITOR_WAKE_NOTICE;
 use rustix::process::{Pid, Signal, kill_process};
 
-use super::launch::{hidden_flag_path, hide_in, lock_path, runtime_directory, spawn_detached_pet};
+use super::launch::{
+    PetStart, hidden_flag_path, hide_in, lock_path, runtime_directory, spawn_detached_pet,
+};
 use crate::{FrameSize, lock_file::take_exclusive_lock};
 
 const PROC_LOCKS_PATH: &str = "/proc/locks";
@@ -26,6 +29,7 @@ const PROCESS_FILE_BYTES_MAX: u64 = 1024 * 1024;
 const LOCKS_BYTES_MAX: u64 = 4 * 1024 * 1024;
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const NEXT_LOGIN_NOTICE: &str = "No graphical session runs, so Clawd will start at the next login.";
 
 /// The pet that holds the single-instance lock, as its process was started.
 pub struct RunningPet {
@@ -94,13 +98,18 @@ pub fn running_pet() -> anyhow::Result<Option<RunningPet>> {
 }
 
 /// Stops `pet` and starts this build in its place with `size`, hiding it again when it
-/// was hidden.
+/// was hidden. A build that cannot show Clawd yet, as while no monitor is on or after his
+/// session ended, is reported rather than failed, so an update goes on.
 pub fn restart(pet: &RunningPet, size: FrameSize) -> anyhow::Result<()> {
     let runtime_directory = runtime_directory()?;
     let was_hidden = hidden_flag_path(&runtime_directory).exists();
     kill_process(pet.pid, Signal::TERM).context("could not stop the running Clawd")?;
     wait_for_stop(&lock_path(&runtime_directory))?;
-    spawn_detached_pet(size, &runtime_directory, Some(&pet.environment))?;
+    match spawn_detached_pet(size, &runtime_directory, Some(&pet.environment))? {
+        PetStart::Shown => {}
+        PetStart::WaitingForMonitor => println!("{MONITOR_WAKE_NOTICE}"),
+        PetStart::NoSession(_) => println!("{NEXT_LOGIN_NOTICE}"),
+    }
     if was_hidden {
         hide_in(&runtime_directory)?;
     }

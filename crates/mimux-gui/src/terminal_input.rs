@@ -28,8 +28,8 @@ use mimux_gui::{
         WindowAction, effect,
     },
     tab_terminal::{
-        BindingInput, PointerAction, PointerInput, ScrollInput, SendInputError, UserInput,
-        UserInputSender,
+        BindingInput, PointerAction, PointerInput, ScrollDistance, ScrollInput, SendInputError,
+        UserInput, UserInputSender,
     },
 };
 use mimux_models::ghostty::config::keybind::KeybindFlag;
@@ -39,7 +39,9 @@ use mimux_terminal_engine::{
 };
 use mimux_terminal_renderer::cells::{Preedit, PreeditCell};
 
-use crate::terminal_clipboard;
+use crate::{
+    surface_layout::FramebufferScale, terminal_canvas::TerminalCanvas, terminal_clipboard,
+};
 
 /// Ghostty multiplies touchpad scrolls for a livelier response.
 const PRECISION_SCROLL_MULTIPLIER: f64 = 10.0;
@@ -74,6 +76,7 @@ pub(crate) fn perform_toplevel_action(
         | WindowAction::NextTab
         | WindowAction::LastTab
         | WindowAction::GotoTab(_)
+        | WindowAction::MoveTab(_)
         | WindowAction::ReloadConfig
         | WindowAction::OpenSettings
         | WindowAction::FontSize(_)
@@ -96,13 +99,39 @@ pub(crate) trait PathPointer {
     fn click(&self, position: SurfacePoint) -> bool;
 }
 
-/// Where an input method popup goes: the cursor cell, in physical pixels.
+/// The shown terminal's cursor cell, in the canvas's logical pixels, which input method popups
+/// open beside.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ImeCursor {
     pub(crate) x: f64,
     pub(crate) y: f64,
     pub(crate) width: f64,
     pub(crate) height: f64,
+}
+
+impl ImeCursor {
+    /// The cursor area the input method places its popups around, as Ghostty 1.4.0's
+    /// `updateImePosition` reports it: a pixel-wide strip through the middle of the cell spanning
+    /// the line's height, snapped outward to whole pixels, so a candidate list flipped above the
+    /// cursor leaves the line being typed visible.
+    fn input_method_area(self) -> gdk::Rectangle {
+        let top = self.y.floor();
+        let bottom = (self.y + self.height).ceil();
+        gdk::Rectangle::new(
+            whole_pixels((self.x + self.width / 2.0).floor()),
+            whole_pixels(top),
+            1,
+            whole_pixels((bottom - top).max(1.0)),
+        )
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "surface coordinates fit in i32"
+)]
+fn whole_pixels(logical: f64) -> i32 {
+    logical as i32
 }
 
 /// Whether a key event is being handled, and whether the input method was composing when it
@@ -116,7 +145,7 @@ enum KeyEventPhase {
 }
 
 pub(crate) struct TerminalInput {
-    area: glib::WeakRef<gtk4::GLArea>,
+    area: glib::WeakRef<TerminalCanvas>,
     im: gtk4::IMMulticontext,
     ime_cursor: Box<dyn Fn() -> Option<ImeCursor>>,
     target: RefCell<Option<UserInputSender>>,
@@ -142,7 +171,7 @@ impl TerminalInput {
     /// Handles `area`'s input with `keybindings` from now on; `ime_cursor` locates the shown
     /// terminal's cursor.
     pub(crate) fn attach(
-        area: &gtk4::GLArea,
+        area: &TerminalCanvas,
         keybindings: Keybindings,
         ime_cursor: impl Fn() -> Option<ImeCursor> + 'static,
     ) -> Rc<Self> {
@@ -264,17 +293,19 @@ impl TerminalInput {
         }
     }
 
-    fn connect_input_method(self: &Rc<Self>, area: &gtk4::GLArea) {
+    fn connect_input_method(self: &Rc<Self>, area: &TerminalCanvas) {
         let im = &self.im;
         im.connect_preedit_start(handler(self, |input, _| {
             input.composing.set(true);
             input.committed.replace(None);
+            input.place_input_method();
         }));
         im.connect_preedit_changed(handler(self, |input, im: &gtk4::IMMulticontext| {
             // Some input methods commit and continue composing without a new preedit-start.
             input.composing.set(true);
             let (text, _, _) = im.preedit_string();
             input.show_preedit(Some(&text));
+            input.place_input_method();
         }));
         im.connect_preedit_end(handler(self, |input, _| {
             input.composing.set(false);
@@ -299,7 +330,10 @@ impl TerminalInput {
             }
         });
         let focus = gtk4::EventControllerFocus::new();
-        focus.connect_enter(handler(self, |input, _| input.im.focus_in()));
+        focus.connect_enter(handler(self, |input, _| {
+            input.place_input_method();
+            input.im.focus_in();
+        }));
         focus.connect_leave(handler(self, |input, _| input.im.focus_out()));
         area.add_controller(focus);
     }
@@ -325,7 +359,7 @@ impl TerminalInput {
             self.send(UserInput::ClearSelection);
         }
         if let Some(area) = self.area.upgrade() {
-            area.queue_render();
+            area.queue_draw();
         }
     }
 
@@ -335,11 +369,11 @@ impl TerminalInput {
         if self.preedit.replace(None).is_some()
             && let Some(area) = self.area.upgrade()
         {
-            area.queue_render();
+            area.queue_draw();
         }
     }
 
-    fn connect_keys(self: &Rc<Self>, area: &gtk4::GLArea) {
+    fn connect_keys(self: &Rc<Self>, area: &TerminalCanvas) {
         let keys = gtk4::EventControllerKey::new();
         let weak = Rc::downgrade(self);
         keys.connect_key_pressed(move |controller, keyval, keycode, state| {
@@ -459,8 +493,7 @@ impl TerminalInput {
         };
         let others = window
             .filter(|_| everywhere && !terminal_actions.is_empty())
-            .map(|window| window.terminals())
-            .unwrap_or_default();
+            .map_or_default(|window| window.terminals());
         for terminal in others.iter().filter(|other| !other.same_terminal(target)) {
             let actions = terminal_actions.clone();
             send(
@@ -534,29 +567,15 @@ impl TerminalInput {
         performed
     }
 
-    /// Tells the input method where the cursor is, so its popups open beside it.
+    /// Tells the input method where the cursor is, so its popups open beside it, as Ghostty 1.4.0
+    /// does at each key press, when a composition starts or changes, and on gaining focus.
     fn place_input_method(&self) {
-        let (Some(area), Some(cursor)) = (self.area.upgrade(), (self.ime_cursor)()) else {
-            return;
-        };
-        let scale = f64::from(area.scale_factor().max(1));
-        let logical = |pixels: f64| {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "surface coordinates fit in i32"
-            )]
-            let logical = (pixels / scale) as i32;
-            logical
-        };
-        self.im.set_cursor_location(&gdk::Rectangle::new(
-            logical(cursor.x + cursor.width / 2.0),
-            logical(cursor.y + cursor.height),
-            1,
-            1,
-        ));
+        if let Some(cursor) = (self.ime_cursor)() {
+            self.im.set_cursor_location(&cursor.input_method_area());
+        }
     }
 
-    fn connect_pointer(self: &Rc<Self>, area: &gtk4::GLArea) {
+    fn connect_pointer(self: &Rc<Self>, area: &TerminalCanvas) {
         let click = gtk4::GestureClick::new();
         click.set_button(0);
         let weak = Rc::downgrade(self);
@@ -623,6 +642,9 @@ impl TerminalInput {
         } else if button == Some(MouseButton::Left) && self.suppress_left_release.replace(false) {
             return;
         }
+        // Ghostty 1.4.0 still sends this click to a program that tracks the mouse; dropping it
+        // keeps primary paste off meaning that no middle click pastes, such as tmux's default
+        // middle-click paste of its buffer.
         if button == Some(MouseButton::Middle) && !primary_paste_enabled() {
             return;
         }
@@ -688,23 +710,16 @@ impl TerminalInput {
         if self.target.borrow().is_none() {
             return glib::Propagation::Proceed;
         }
-        // Read per event rather than from scroll-begin and scroll-end: GTK begins on any smooth
-        // event but ends only on a stop event, which X11 wheels never send, so one smooth wheel
-        // event would leave every later notch scrolling as a touchpad.
-        let precision = controller
-            .current_event()
-            .and_then(|event| event.downcast::<gdk::ScrollEvent>().ok())
-            .is_some_and(|event| event.direction() == gdk::ScrollDirection::Smooth);
-        let multiplier = if precision {
-            PRECISION_SCROLL_MULTIPLIER
-        } else {
-            1.0
+        // GTK's positive deltas scroll down, toward newer output. Its scroll unit tells a wheel's
+        // notches, fractional from a high-resolution wheel, from a touchpad's surface pixels.
+        let distance = match controller.unit() {
+            gdk::ScrollUnit::Surface => ScrollDistance::Pixels(
+                framebuffer_scale(&area).physical_f64(-dy) * PRECISION_SCROLL_MULTIPLIER,
+            ),
+            _ => ScrollDistance::Notches(-dy),
         };
-        // GTK's positive deltas scroll down, toward newer output.
-        let up = -dy * f64::from(area.scale_factor().max(1)) * multiplier;
         self.send(UserInput::Scroll(ScrollInput {
-            up,
-            precision,
+            distance,
             modifiers: keys::modifiers(controller.current_event_state()),
         }));
         glib::Propagation::Stop
@@ -764,7 +779,7 @@ fn key_input(
     keycode: u32,
     state: gdk::ModifierType,
 ) -> KeyInput {
-    let key = keys::physical_key(keyval, keycode);
+    let key = keys::physical_key(keyval, keycode, event.is_modifier());
     let num_lock = event.device().is_some_and(|device| device.is_num_locked());
     KeyInput {
         key,
@@ -811,16 +826,26 @@ fn primary_paste_enabled() -> bool {
     gtk4::Settings::default().is_none_or(|settings| settings.is_gtk_enable_primary_paste())
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "surface coordinates fit in f32"
-)]
-fn physical_point(area: &gtk4::GLArea, x: f64, y: f64) -> SurfacePoint {
-    let scale = f64::from(area.scale_factor().max(1));
-    SurfacePoint {
-        x: (x * scale) as f32,
-        y: (y * scale) as f32,
+/// The canvas's logical point `(x, y)` on its framebuffer, which pointer positions reach the
+/// terminal in; unscaled while the canvas lies on no surface.
+fn physical_point(area: &TerminalCanvas, x: f64, y: f64) -> SurfacePoint {
+    match area.pixels() {
+        Some(pixels) => pixels.physical_point(x, y),
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "surface coordinates fit in f32"
+        )]
+        None => SurfacePoint {
+            x: x as f32,
+            y: y as f32,
+        },
     }
+}
+
+/// The scale of `area`'s framebuffer, which scroll distances reach the terminal in.
+fn framebuffer_scale(area: &TerminalCanvas) -> FramebufferScale {
+    area.pixels()
+        .map_or(FramebufferScale::UNSCALED, |pixels| pixels.scale)
 }
 
 #[cfg(test)]
@@ -845,6 +870,27 @@ mod tests {
         );
         assert_eq!(preedit_cells(""), None);
         assert_eq!(preedit_cells("\u{301}"), None);
+    }
+
+    #[test]
+    fn the_input_method_area_spans_the_cursor_line_through_the_cell_middle() {
+        let area = |cursor: ImeCursor| {
+            let area = cursor.input_method_area();
+            (area.x(), area.y(), area.width(), area.height())
+        };
+        let cell = ImeCursor {
+            x: 40.5,
+            y: 20.25,
+            width: 8.4,
+            height: 17.6,
+        };
+        assert_eq!(area(cell), (44, 20, 1, 18));
+        let flat = ImeCursor {
+            height: 0.0,
+            y: 3.0,
+            ..cell
+        };
+        assert_eq!(area(flat), (44, 3, 1, 1));
     }
 
     #[test]

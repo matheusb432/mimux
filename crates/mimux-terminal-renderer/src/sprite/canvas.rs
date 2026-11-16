@@ -1,7 +1,7 @@
 //! The coverage canvas sprites draw on: the sprite's cells plus a quarter cell of padding on every
 //! side, so sprites can reach slightly outside their cells.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/canvas.zig` (see `LICENSE-GHOSTTY`). Pixels and
+//! Ported from Ghostty 1.4.0's `src/font/sprite/canvas.zig` (see `LICENSE-GHOSTTY`). Pixels and
 //! rectangles are written directly, as Ghostty writes them. Paths, which Ghostty rasterizes with
 //! z2d, are anti-aliased by `tiny-skia` after flattening their curves, then requantized and
 //! composited as z2d draws, which keeps their edges within a few samples of Ghostty's.
@@ -12,7 +12,7 @@ use tiny_skia::{
     FillRule, LineCap, LineJoin, Mask, Path, PathBuilder, PathSegment, Point, Stroke, Transform,
 };
 
-use super::{RasterizedSprite, geometry::whole};
+use super::{RasterizedSprite, inset::inset_path};
 use crate::atlas::{AtlasFormat, Bitmap};
 
 /// Coverage values Ghostty's sprites draw with.
@@ -33,7 +33,7 @@ const MITER_LIMIT: f32 = 10.0;
 const STROKE_STYLED_WIDTH_MIN: f64 = 2.0;
 
 /// A path in cell coordinates, with z2d's path semantics where they differ from `tiny-skia`'s.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct SpritePath {
     builder: PathBuilder,
 }
@@ -160,7 +160,7 @@ fn distance_to_segment(point: Point, start: Point, end: Point) -> f32 {
     clippy::cast_possible_truncation,
     reason = "sprite coordinates fit an f32"
 )]
-fn narrow(value: f64) -> f32 {
+pub(super) fn narrow(value: f64) -> f32 {
     value as f32
 }
 
@@ -283,28 +283,16 @@ impl Canvas {
         self.stroke_path(path, thickness, LineCap::Butt);
     }
 
-    /// Strokes only the half of a `width`-wide stroke that falls inside the path closed on
-    /// itself, as Ghostty's inner stroke does.
+    /// Strokes a path `width` pixels wide with butt ends, along the inside of the path: the
+    /// stroke is centered on the path inset by half its width, as Ghostty's inner stroke is.
     pub(super) fn inner_stroke_path(&mut self, path: SpritePath, width: f64) {
-        let mut closed = path.clone();
-        closed.close();
-        let (Some(closed), Some(open)) = (closed.finish(), path.finish()) else {
-            return;
-        };
-        let Some(outline) = stroke_outline(&open, width * 2.0, LineCap::Butt) else {
-            return;
-        };
-        let (Some(mut inside), Some(stroke)) = (self.opacity(&closed), self.opacity(&outline))
-        else {
-            return;
-        };
-        // Ghostty multiplies the two in floating point.
-        for (inside, stroke) in inside.data_mut().iter_mut().zip(stroke.data()) {
-            let full = f64::from(Shade::ON);
-            let product = full * (f64::from(*stroke) / full) * (f64::from(*inside) / full);
-            *inside = u8::try_from(whole(product.round())).unwrap_or(Shade::ON);
+        let outline = path
+            .finish()
+            .and_then(|path| inset_path(&path, width / 2.0))
+            .and_then(|inset| stroke_outline(&inset, width, LineCap::Butt));
+        if let Some(opacity) = outline.and_then(|outline| self.opacity(&outline)) {
+            self.paint(&opacity, Shade::ON);
         }
-        self.paint(&inside, Shade::ON);
     }
 
     /// Inverts every pixel, padding included.

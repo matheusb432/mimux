@@ -18,7 +18,7 @@ use super::{
     Tmux,
     activity::{run_inspection, run_inspection_within},
 };
-use crate::multiplexer::driver::MultiplexerDriver as _;
+use crate::multiplexer::{KEYSTROKE_INTERVAL, driver::MultiplexerDriver as _};
 
 const LISTING_DURATION_MAX: Duration = Duration::from_secs(2);
 const LISTING_PANES_MAX: usize = 8192;
@@ -27,9 +27,6 @@ const CAPTURE_DURATION_MAX: Duration = Duration::from_secs(5);
 /// earlier lines.
 const CAPTURE_OUTPUT_BYTES_MAX: u64 = 16 * 1024 * 1024;
 const SEND_DURATION_MAX: Duration = Duration::from_secs(2);
-/// Claude Code's question dialog misreads keys that arrive together, so each keystroke goes in
-/// its own `send-keys` this long after the one before; 50 ms sufficed in a disposable session.
-pub(super) const KEYSTROKE_INTERVAL: Duration = Duration::from_millis(80);
 /// Lists every pane, ending with its directory, which may hold tabs, after its title, which tmux
 /// keeps free of them. tmux titles an untitled pane with the host name, which names no program.
 const LISTING_FORMAT: &str = "#{pane_id}\t#{session_name}\t#{session_attached}\t\
@@ -116,25 +113,14 @@ fn parse_listing(output: &[u8]) -> anyhow::Result<Vec<TerminalSessionPanes>> {
 #[cfg(target_os = "linux")]
 fn read_foreground_groups(sessions: &mut [TerminalSessionPanes]) {
     for pane in sessions.iter_mut().flat_map(|session| &mut session.panes) {
-        let group = std::fs::read_to_string(format!("/proc/{}/stat", pane.pid))
-            .ok()
-            .and_then(|stat| stat_terminal_group(&stat));
+        let group = crate::process_stat::read_process_stat(pane.pid)
+            .and_then(|line| crate::process_stat::ProcessStat::parse(&line)?.terminal_group);
         pane.foreground_group = match group {
-            Some(group) if group == pane.pid => TerminalPaneForegroundGroup::Pane,
+            Some(group) if group.get() == pane.pid => TerminalPaneForegroundGroup::Pane,
             Some(_) => TerminalPaneForegroundGroup::Other,
             None => TerminalPaneForegroundGroup::Unknown,
         };
     }
-}
-
-/// The `tpgid` of a `/proc/<pid>/stat` line: the sixth field after the command, whose last `)`
-/// ends it since the command may hold spaces and parentheses. A process without a terminal has
-/// none.
-#[cfg(any(target_os = "linux", test))]
-fn stat_terminal_group(stat: &str) -> Option<u32> {
-    let (_, fields) = stat.rsplit_once(')')?;
-    let group: i64 = fields.split_whitespace().nth(5)?.parse().ok()?;
-    u32::try_from(group).ok().filter(|group| *group > 0)
 }
 
 fn pane_target(pane: TerminalPaneId) -> String {
@@ -332,21 +318,6 @@ mod tests {
             "%0\twork\t1\t0\tyes\t11\tzsh\t/usr/bin/zsh\t\t/\n",
         ] {
             assert!(parse_listing(invalid.as_bytes()).is_err(), "{invalid:?}");
-        }
-    }
-
-    #[test]
-    fn stat_lines_name_the_group_leading_the_terminal() {
-        assert_eq!(
-            stat_terminal_group("41 (zsh) S 40 41 41 34817 41 4194560 0 0"),
-            Some(41)
-        );
-        assert_eq!(
-            stat_terminal_group("41 (a) b) (c) S 40 41 41 34817 57 4194560"),
-            Some(57)
-        );
-        for invalid in ["41 (zsh) S 40 41 41 0 -1 0", "41 (zsh) S 40 41", "41 zsh S"] {
-            assert_eq!(stat_terminal_group(invalid), None, "{invalid:?}");
         }
     }
 

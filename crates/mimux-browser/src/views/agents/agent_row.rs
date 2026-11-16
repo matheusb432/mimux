@@ -19,6 +19,7 @@ use mimux_models::{
 use wasm_bindgen::JsCast as _;
 
 use super::{
+    activity_since::{ActivitySince, ActivitySinceTone},
     agent_labels::{
         elapsed_text, request_kind_text, request_text, since_text, step_text, thread_end_text,
     },
@@ -59,6 +60,7 @@ pub(crate) struct AgentRowActions {
     pub(crate) now: ReadSignal<AgentTime>,
     /// Agents whose answer is on its way.
     pub(crate) answering: Signal<HashSet<AgentKey>>,
+    /// Opens an agent's session, as the feed names it: with no host on the box it came from.
     pub(crate) open: Callback<HostSession>,
     pub(crate) answer: Callback<(AgentKey, AgentActivityRevision, AgentAnswer)>,
 }
@@ -75,6 +77,7 @@ pub(crate) fn AgentRow(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let hosted = agent.hosted();
+    let badge_host = hosted.host.cloned();
     let session = hosted.session();
     let since = thread
         .as_ref()
@@ -125,11 +128,7 @@ pub(crate) fn AgentRow(
                 <ListRow on_click=open_session>
                     <AgentRowLeading ending />
                     <span class="agents-row-main">
-                        <AgentRowTitle
-                            harness
-                            session=session.name().to_string()
-                            host=session.host().cloned()
-                        />
+                        <AgentRowTitle harness session=session.name().to_string() host=badge_host />
                         {detail
                             .map(|text| {
                                 view! {
@@ -202,8 +201,9 @@ fn AgentRowMeta(
     let i18n = use_i18n();
     view! {
         <span class="agents-row-meta">
-            <span class="agents-row-since">
-                {move || {
+            <ActivitySince
+                tone=ActivitySinceTone::from_agent(&activity, closed)
+                text=Signal::derive(move || {
                     let elapsed = AgentElapsed::between(since, now.get());
                     if closed {
                         td_string!(
@@ -212,8 +212,8 @@ fn AgentRowMeta(
                     } else {
                         since_text(i18n.get_locale(), &activity, elapsed)
                     }
-                }}
-            </span>
+                })
+            />
             {context.map(|percent| view! { <AgentContextUse percent /> })}
         </span>
     }

@@ -1,5 +1,7 @@
 mod changes;
+mod herdr_core_address;
 pub mod notices;
+pub mod program_status;
 
 use std::{
     borrow::Borrow,
@@ -11,7 +13,7 @@ use std::{
 pub use changes::TerminalSessionActivitiesChanges;
 use thiserror::Error;
 
-use crate::{HostSession, RemoteHost, SessionName, text::printable_text};
+use crate::{GatewayMachine, HostSession, RemoteHost, SessionName, text::printable_text};
 
 /// Bounds this machine's sessions in one scan or snapshot.
 pub const TERMINAL_ACTIVITY_SESSIONS_MAX: usize = 1024;
@@ -109,6 +111,18 @@ impl TerminalActivitySession {
         self.0.host()
     }
 
+    /// The session `gateway` named, with `gateway`'s name where it named no host.
+    #[must_use]
+    pub fn named_from(&self, gateway: &GatewayMachine) -> Self {
+        Self(gateway.absolute_session(self.0.clone()))
+    }
+
+    /// The session as a request to `gateway` names it.
+    #[must_use]
+    pub fn relative_to(&self, gateway: &GatewayMachine) -> Self {
+        Self(gateway.relative_session(&self.0))
+    }
+
     #[must_use]
     pub const fn name(&self) -> &SessionName {
         self.0.name()
@@ -183,7 +197,8 @@ impl TerminalAttentionVersion {
     }
 }
 
-/// Identifies a pane within one multiplexer server, such as tmux's `%12`.
+/// Identifies a pane within one multiplexer server, such as tmux's `%12`, or a herdr-core core's
+/// terminal by the number its address writes, such as 7 for `t7`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TerminalPaneId(u32);
 
@@ -224,7 +239,7 @@ const OTHER_SHELL_PROGRAMS: [&str; 6] = ["fish", "csh", "tcsh", "nu", "elvish", 
 /// shell's leading `-` is ignored.
 #[must_use]
 pub fn is_known_shell_process(name: &str) -> bool {
-    is_known_shell_program(name.strip_prefix('-').unwrap_or(name))
+    is_known_shell_program(name.trim_prefix('-'))
 }
 
 /// Whether `program`, a program name without a login shell's leading `-`, is a known shell.
@@ -246,7 +261,7 @@ impl TerminalForeground {
         if is_known_shell_process(name) {
             return Self::Shell;
         }
-        let name = name.strip_prefix('-').unwrap_or(name);
+        let name = name.trim_prefix('-');
         printable_text(name, TERMINAL_COMMAND_NAME_CHARS_MAX)
             .map_or(Self::Shell, |name| Self::Command(TerminalCommandName(name)))
     }
@@ -436,6 +451,27 @@ impl TerminalSessionActivities {
         )
     }
 
+    /// The activities `gateway` reported, keyed by sessions named absolutely.
+    #[must_use]
+    pub fn named_from(&self, gateway: &GatewayMachine) -> Self {
+        self.rekeyed(|session| session.named_from(gateway))
+    }
+
+    /// The activities keyed as `gateway` names their sessions, which its later changes follow.
+    #[must_use]
+    pub fn relative_to(&self, gateway: &GatewayMachine) -> Self {
+        self.rekeyed(|session| session.relative_to(gateway))
+    }
+
+    fn rekeyed(&self, key: impl Fn(&TerminalActivitySession) -> TerminalActivitySession) -> Self {
+        Self(
+            self.0
+                .iter()
+                .map(|(session, activity)| (key(session), activity.clone()))
+                .collect(),
+        )
+    }
+
     #[must_use]
     pub fn same_sessions(&self, other: &Self) -> bool {
         self.0.len() == other.0.len() && self.0.keys().all(|name| other.0.contains_key(name))
@@ -570,6 +606,22 @@ impl TerminalActivitySubscriptions {
         &self.sessions
     }
 
+    /// The subscriptions as a request to `gateway` names their sessions.
+    #[must_use]
+    pub fn relative_to(&self, gateway: &GatewayMachine) -> Self {
+        Self {
+            sessions: self
+                .sessions
+                .iter()
+                .map(|session| session.relative_to(gateway))
+                .collect(),
+            viewed: self
+                .viewed
+                .as_ref()
+                .map(|session| session.relative_to(gateway)),
+        }
+    }
+
     #[must_use]
     pub const fn viewed(&self) -> Option<&TerminalActivitySession> {
         self.viewed.as_ref()
@@ -591,6 +643,26 @@ pub enum TerminalActivitySnapshot {
     Unsupported,
     Unavailable,
     Known(TerminalSessionActivities),
+}
+
+impl TerminalActivitySnapshot {
+    /// The snapshot `gateway` reported, its sessions named absolutely.
+    #[must_use]
+    pub fn named_from(&self, gateway: &GatewayMachine) -> Self {
+        match self {
+            Self::Known(activities) => Self::Known(activities.named_from(gateway)),
+            Self::Unsupported | Self::Unavailable => self.clone(),
+        }
+    }
+
+    /// The snapshot as `gateway` names its sessions, which its later changes follow.
+    #[must_use]
+    pub fn relative_to(&self, gateway: &GatewayMachine) -> Self {
+        match self {
+            Self::Known(activities) => Self::Known(activities.relative_to(gateway)),
+            Self::Unsupported | Self::Unavailable => self.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

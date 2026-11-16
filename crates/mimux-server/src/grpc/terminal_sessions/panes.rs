@@ -1,5 +1,5 @@
-//! Lists, reads, and types into tmux panes, and runs commands in their shells, on this machine or
-//! through a configured host's own Mimux.
+//! Lists, reads, and types into tmux panes or herdr-core terminals, and runs commands in their
+//! shells, on this machine or through a configured host's own Mimux.
 
 use std::fmt::Display;
 
@@ -31,6 +31,7 @@ use tonic::{Code, Response, Status};
 
 use crate::{
     grpc::{error_detail, host_forward, invalid_argument, logged_status},
+    mux::{LocalPanes, PaneServer},
     state::AppState,
 };
 
@@ -41,7 +42,7 @@ pub(super) async fn list(
     if let Some(host) = request.host.take() {
         return forward(state, host, HostForwardMethod::ListTerminalPanes, &request).await;
     }
-    let sessions = list_terminal_panes::execute(ListTerminalPanes, &state.terminal_activity_client)
+    let sessions = list_terminal_panes::execute(ListTerminalPanes, &state.local_panes)
         .await
         .map_err(|error| match error {
             ListTerminalPanesError::UnsupportedLifecycle => {
@@ -49,15 +50,16 @@ pub(super) async fn list(
             }
             ListTerminalPanesError::Panes(_) => unavailable("listing terminal panes", &error),
         })?;
-    #[cfg(unix)]
-    let tmux_socket_path = Some(host_path::to_text(
-        &mimux_infra::tmux::default_server_socket_path(),
-    ));
-    #[cfg(not(unix))]
-    let tmux_socket_path = None;
+    let server = state.local_panes.as_ref().and_then(LocalPanes::server);
+    let (tmux_socket_path, herdr_core_socket_path) = match server {
+        Some(PaneServer::Tmux(socket)) => (Some(host_path::to_text(&socket)), None),
+        Some(PaneServer::HerdrCore(socket)) => (None, Some(host_path::to_text(&socket))),
+        None => (None, None),
+    };
     Ok(Response::new(pb::ListTerminalPanesResponse {
         sessions: sessions.into_iter().map(session_panes).collect(),
         tmux_socket_path,
+        herdr_core_socket_path,
     }))
 }
 
@@ -91,7 +93,7 @@ pub(super) async fn capture(
             pane: request.pane_id.map(TerminalPaneId::new),
             line_count,
         },
-        &state.terminal_activity_client,
+        &state.local_panes,
     )
     .await
     .map_err(|error| match error {
@@ -138,7 +140,7 @@ pub(super) async fn send(
             pane: request.pane_id.map(TerminalPaneId::new),
             input,
         },
-        &state.terminal_activity_client,
+        &state.local_panes,
     )
     .await
     .map_err(|error| match error {
@@ -212,7 +214,7 @@ pub(super) async fn run(
         },
         &state.db,
         state.terminal.clone(),
-        &state.terminal_activity_client,
+        &state.local_panes,
         &state.file_system,
     )
     .await

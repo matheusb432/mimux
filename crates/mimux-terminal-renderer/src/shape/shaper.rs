@@ -1,6 +1,6 @@
 //! Run segmentation and `harfrust` shaping for a terminal row.
 //!
-//! Run boundaries follow Ghostty 1.3.1's `src/font/shaper/run.zig` and glyph-to-cell
+//! Run boundaries follow Ghostty 1.4.0's `src/font/shaper/run.zig` and glyph-to-cell
 //! assignment follows `src/font/shaper/harfbuzz.zig` (see `LICENSE-GHOSTTY`).
 
 use std::collections::HashMap;

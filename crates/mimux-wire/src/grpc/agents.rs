@@ -18,14 +18,14 @@ use mimux_models::{
 };
 
 use super::DecodeModelError;
-use crate::pb;
+use crate::{
+    agents::session_environment::{AgentReportPanes, MultiplexerPane},
+    pb,
+};
 
-/// A report and the tmux server its pane belongs to.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AgentReportRequest {
-    pub tmux_socket_path: String,
-    pub report: AgentReport,
-}
+/// A report from the panes its agent's environment names, which the server resolves to the pane
+/// of the multiplexer it drives.
+pub type AgentReportRequest = AgentReport<AgentReportPanes>;
 
 /// An answer to an agent on this machine, or on a configured host.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -213,12 +213,7 @@ impl From<&AgentQuestions> for pb::AgentQuestions {
                     option_descriptions: question
                         .descriptions()
                         .iter()
-                        .map(|description| {
-                            description
-                                .as_ref()
-                                .map(ToString::to_string)
-                                .unwrap_or_default()
-                        })
+                        .map(|description| description.as_ref().map_or_default(ToString::to_string))
                         .collect(),
                 })
                 .collect(),
@@ -306,12 +301,15 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
     fn from(request: &AgentReportRequest) -> Self {
         use pb::report_agent_event_request::Event;
 
-        let report = &request.report;
+        let report = request;
         let event = match &report.event {
             AgentEvent::SessionStarted(source) => Event::SessionStarted(pb::AgentSessionStarted {
                 after_clear: *source == AgentSessionStartSource::Clear,
             }),
             AgentEvent::PromptSubmitted => Event::PromptSubmitted(pb::AgentPromptSubmitted {}),
+            AgentEvent::CodeOutputDelivered => {
+                Event::CodeOutputDelivered(pb::AgentCodeOutputDelivered {})
+            }
             AgentEvent::ToolStarted {
                 step,
                 tool_use,
@@ -376,10 +374,17 @@ impl From<&AgentReportRequest> for pb::ReportAgentEventRequest {
             AgentEvent::SubagentStarted(subagent) => subagent.agent_type.as_ref(),
             _ => None,
         };
+        let tmux = report.pane.tmux.as_ref();
         Self {
             conversation_id: report.thread.conversation.to_string(),
-            tmux_socket_path: request.tmux_socket_path.clone(),
-            pane_id: report.pane.get(),
+            tmux_socket_path: tmux.map_or_else(String::new, |pane| pane.server_socket.clone()),
+            pane_id: tmux.map_or(0, |pane| pane.pane.get()),
+            herdr_core_terminal: report.pane.herdr_core.as_ref().map(|terminal| {
+                pb::HerdrCoreTerminal {
+                    socket_path: terminal.server_socket.clone(),
+                    terminal_id: terminal.pane.get(),
+                }
+            }),
             observed_at_unix_micros: report.observed_at.unix_micros(),
             task_ids: report
                 .tasks
@@ -418,24 +423,29 @@ impl TryFrom<pb::ReportAgentEventRequest> for AgentReportRequest {
             .ok()
             .and_then(|ids| AgentTaskIds::try_new(ids).ok())
             .ok_or(DecodeModelError::InvalidField("task_ids"))?;
+        let tmux = (!request.tmux_socket_path.is_empty()).then(|| MultiplexerPane {
+            server_socket: request.tmux_socket_path,
+            pane: TerminalPaneId::new(request.pane_id),
+        });
+        let herdr_core = request.herdr_core_terminal.map(|terminal| MultiplexerPane {
+            server_socket: terminal.socket_path,
+            pane: TerminalPaneId::new(terminal.terminal_id),
+        });
         Ok(Self {
-            tmux_socket_path: request.tmux_socket_path,
-            report: AgentReport {
-                thread: AgentThreadKey {
-                    harness: decode_harness(request.harness),
-                    conversation: conversation(request.conversation_id)?,
-                },
-                pane: TerminalPaneId::new(request.pane_id),
-                observed_at: AgentTime::from_unix_micros(request.observed_at_unix_micros),
-                tasks,
-                claude_home: claude_home(request.claude_home, "claude_home")?,
-                working_directory: request
-                    .working_directory
-                    .map(AgentWorkingDirectory::try_new)
-                    .transpose()
-                    .map_err(|_| DecodeModelError::InvalidField("working_directory"))?,
-                event,
+            thread: AgentThreadKey {
+                harness: decode_harness(request.harness),
+                conversation: conversation(request.conversation_id)?,
             },
+            pane: AgentReportPanes { tmux, herdr_core },
+            observed_at: AgentTime::from_unix_micros(request.observed_at_unix_micros),
+            tasks,
+            claude_home: claude_home(request.claude_home, "claude_home")?,
+            working_directory: request
+                .working_directory
+                .map(AgentWorkingDirectory::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("working_directory"))?,
+            event,
         })
     }
 }
@@ -450,6 +460,7 @@ fn decode_report_event(
     Ok(match event {
         Event::SessionStarted(started) => AgentEvent::SessionStarted(started.into()),
         Event::PromptSubmitted(_) => AgentEvent::PromptSubmitted,
+        Event::CodeOutputDelivered(_) => AgentEvent::CodeOutputDelivered,
         Event::ToolStarted(started) => AgentEvent::ToolStarted {
             step: decode_step(started.step)?,
             tool_use: tool_use(started.tool_use_id)?,
@@ -1224,6 +1235,7 @@ mod tests {
             AgentEvent::SessionStarted(AgentSessionStartSource::Other),
             AgentEvent::SessionStarted(AgentSessionStartSource::Clear),
             AgentEvent::PromptSubmitted,
+            AgentEvent::CodeOutputDelivered,
             AgentEvent::ToolStarted {
                 step: step.clone(),
                 tool_use: tool_use.clone(),
@@ -1278,24 +1290,37 @@ mod tests {
             AgentEvent::StatusMeasured(AgentStatusLine::default()),
         ];
         for event in events {
-            let request = AgentReportRequest {
-                tmux_socket_path: "/tmp/tmux-1000/default".to_owned(),
-                report: report(7, event),
-            };
+            let request = report(7, event).with_pane(AgentReportPanes {
+                tmux: Some(MultiplexerPane {
+                    server_socket: "/tmp/tmux-1000/default".to_owned(),
+                    pane: TerminalPaneId::new(7),
+                }),
+                herdr_core: Some(MultiplexerPane {
+                    server_socket: "/run/user/1000/herdr-core/default.sock".to_owned(),
+                    pane: TerminalPaneId::new(20),
+                }),
+            });
             let encoded = pb::ReportAgentEventRequest::from(&request);
-            assert_eq!(AgentReportRequest::try_from(encoded), Ok(request));
+            assert_eq!(AgentReportRequest::try_from(encoded), Ok(request.clone()));
+            for panes in [
+                AgentReportPanes::tmux("/tmp/tmux-1000/default", TerminalPaneId::new(0)),
+                AgentReportPanes::herdr_core("/run/hc.sock", TerminalPaneId::new(3)),
+                AgentReportPanes::default(),
+            ] {
+                let request = request.clone().with_pane(panes);
+                let encoded = pb::ReportAgentEventRequest::from(&request);
+                assert_eq!(AgentReportRequest::try_from(encoded), Ok(request));
+            }
         }
     }
 
     #[test]
     fn reports_reject_invalid_fields() {
-        let request = AgentReportRequest {
-            tmux_socket_path: String::new(),
-            report: report(
-                1,
-                AgentEvent::SessionStarted(AgentSessionStartSource::Other),
-            ),
-        };
+        let request = report(
+            1,
+            AgentEvent::SessionStarted(AgentSessionStartSource::Other),
+        )
+        .with_pane(AgentReportPanes::default());
         let mut encoded = pb::ReportAgentEventRequest::from(&request);
         encoded.event = Some(pb::report_agent_event_request::Event::ContextUsedPercent(
             101,
@@ -1327,10 +1352,9 @@ mod tests {
 
     #[test]
     fn an_earlier_versions_unnamed_subagent_call_is_refused_rather_than_read_as_the_main_threads() {
-        let mut encoded = pb::ReportAgentEventRequest::from(&AgentReportRequest {
-            tmux_socket_path: String::new(),
-            report: report(1, AgentEvent::PromptSubmitted),
-        });
+        let mut encoded = pb::ReportAgentEventRequest::from(
+            &report(1, AgentEvent::PromptSubmitted).with_pane(AgentReportPanes::default()),
+        );
         encoded.event = Some(pb::report_agent_event_request::Event::ToolFinished(
             pb::AgentToolFinished {
                 tool_use_id: None,

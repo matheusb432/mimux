@@ -65,8 +65,9 @@ impl AgentMonitor {
         }
     }
 
-    /// Records how this host replicates `host`, which marks its threads stale or current.
-    pub(super) fn record_peer_sync(&self, host: &RemoteHost, sync: AgentHostSync) {
+    /// Records how this host replicates `host`, which marks its threads stale or current, and
+    /// returns whether that changed.
+    pub(super) fn record_peer_sync(&self, host: &RemoteHost, sync: AgentHostSync) -> bool {
         let changed = {
             let mut state = self.lock();
             state
@@ -82,6 +83,7 @@ impl AgentMonitor {
         if changed {
             self.0.history_stale.notify_one();
         }
+        changed
     }
 
     /// Keeps the history current until dropped.

@@ -4,6 +4,8 @@
 use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
 use mimux_models::{HostSession, ProjectBeside, ProjectId, reorder_sessions_in_place};
 
+use super::{ShellEvent, WindowSessions, WindowShell};
+
 /// Why the desktop could not save a move, which put the tabs back, for the tab row's end.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabMoveFailure {
@@ -28,6 +30,38 @@ pub fn moved_order(
         } => reorder_sessions_in_place(&sessions, reordered),
         MoveDesktopTabs::Project { project, beside } => moved_project_order(tabs, project, beside),
     }
+}
+
+/// Ghostty's `move_tab` for tab `index` of `tabs` within its project's run, the neighboring tabs
+/// of its project: the run's sessions with the tab moved `offset` places, wrapping around the
+/// run's ends as Ghostty wraps around its tab list; none when the tab has no project or would stay
+/// in place, as the only tab of its run does.
+#[must_use]
+pub fn shifted_tab_move(
+    tabs: &[(HostSession, Option<ProjectId>)],
+    index: usize,
+    offset: isize,
+) -> Option<MoveDesktopTabs> {
+    let project = tabs.get(index)?.1.as_ref()?;
+    let in_project = |tab: &&(HostSession, Option<ProjectId>)| tab.1.as_ref() == Some(project);
+    let start = index - tabs[..index].iter().rev().take_while(in_project).count();
+    let end = index + 1 + tabs[index + 1..].iter().take_while(in_project).count();
+    let mut sessions: Vec<HostSession> = tabs[start..end]
+        .iter()
+        .map(|(session, _)| session.clone())
+        .collect();
+    let from = index - start;
+    let shift = usize::try_from(offset.rem_euclid(isize::try_from(sessions.len()).ok()?)).ok()?;
+    let to = (from + shift) % sessions.len();
+    if to == from {
+        return None;
+    }
+    let moved = sessions.remove(from);
+    sessions.insert(to, moved);
+    Some(MoveDesktopTabs::Tabs {
+        project: project.clone(),
+        sessions,
+    })
 }
 
 /// A run of one project's neighboring tabs, or a tab without a project, by the tabs' indexes.
@@ -91,6 +125,83 @@ fn moved_project_order(
     Some(order)
 }
 
+impl WindowShell {
+    /// Shows the row's tabs in the order `drop` leaves them and asks the desktop to save it,
+    /// forgetting why an earlier move failed. A window that keeps its own sessions moves none.
+    pub fn move_tabs(&mut self, drop: MoveDesktopTabs) {
+        if !self.moves_tabs() {
+            return;
+        }
+        if let Some(order) = moved_order(&self.session_projects(), &drop) {
+            self.tabs.arrange_sessions(&order);
+        }
+        self.tab_move_failure = None;
+        self.send(ShellEvent::MoveTabs(drop));
+    }
+
+    /// Ghostty's `move_tab`: moves the shown tab `offset` places within its project's run of
+    /// tabs, wrapping around the run's ends, as a drag within the run moves it, and asks the
+    /// desktop to save the order. Returns whether the tab moved: a tab outside every project, the
+    /// Settings tab, the only tab of its run, and the tabs of a window that keeps its own sessions
+    /// stay where they are.
+    pub fn move_shown_tab(&mut self, offset: isize) -> bool {
+        if !self.moves_tabs() {
+            return false;
+        }
+        let Some(shown) = self.tabs.shown_in_row() else {
+            return false;
+        };
+        let Some(index) = self
+            .tabs
+            .sessions()
+            .iter()
+            .position(|tab| tab.id() == shown)
+        else {
+            return false;
+        };
+        let Some(drop) = shifted_tab_move(&self.session_projects(), index, offset) else {
+            return false;
+        };
+        self.move_tabs(drop);
+        true
+    }
+
+    fn moves_tabs(&self) -> bool {
+        !self.closing && self.sessions == WindowSessions::ProfileTabs
+    }
+
+    /// The session tabs in order, each with its project.
+    fn session_projects(&self) -> Vec<(HostSession, Option<ProjectId>)> {
+        self.tabs
+            .sessions()
+            .iter()
+            .map(|tab| {
+                (
+                    tab.session().clone(),
+                    self.current_project(tab).map(|project| project.id),
+                )
+            })
+            .collect()
+    }
+
+    /// Why the last tab move did not save, for the tab row's end.
+    #[must_use]
+    pub const fn tab_move_failure(&self) -> Option<&TabMoveFailure> {
+        self.tab_move_failure.as_ref()
+    }
+
+    /// Lets a tab move's failure go once it faded.
+    pub fn clear_tab_move_failure(&mut self, id: u64) {
+        if self
+            .tab_move_failure
+            .as_ref()
+            .is_some_and(|failure| failure.id == id)
+        {
+            self.tab_move_failure = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +241,37 @@ mod tests {
             sessions: vec![row[1].0.clone(), row[0].0.clone()],
         };
         assert_eq!(names(moved_order(&row, &drop)).as_deref(), Some("a-1 a b"));
+    }
+
+    #[test]
+    fn a_shifted_tab_moves_within_its_run_and_wraps_around_its_ends() {
+        let row = tabs("x a:A a-1:A a-2:A b:B a-3:A");
+        let shifted = |index, offset| {
+            shifted_tab_move(&row, index, offset).and_then(|drop| match drop {
+                MoveDesktopTabs::Tabs {
+                    project: moved,
+                    sessions,
+                } => {
+                    assert_eq!(moved, project("A"));
+                    names(Some(sessions))
+                }
+                MoveDesktopTabs::Project { .. } => None,
+            })
+        };
+        assert_eq!(shifted(1, 1).as_deref(), Some("a-1 a a-2"));
+        assert_eq!(shifted(2, -1).as_deref(), Some("a-1 a a-2"));
+        // Past either end of the run, the tab wraps to its other end.
+        assert_eq!(shifted(3, 1).as_deref(), Some("a-2 a a-1"));
+        assert_eq!(shifted(1, -1).as_deref(), Some("a-1 a-2 a"));
+        assert_eq!(shifted(1, 5).as_deref(), Some("a-1 a-2 a"));
+        assert_eq!(shifted(1, isize::MIN).as_deref(), Some("a-1 a a-2"));
+        // A whole turn, a tab without a project, and the only tab of its run stay in place.
+        assert_eq!(shifted(1, 3), None);
+        assert_eq!(shifted(1, 0), None);
+        assert_eq!(shifted(0, 1), None);
+        assert_eq!(shifted(4, 1), None);
+        assert_eq!(shifted(5, -1), None);
+        assert_eq!(shifted(6, 1), None);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Ghostty 1.3.1 keybindings for mimux-gui: Ghostty's default Linux bindings with the configured
+//! Ghostty 1.4.0 keybindings for mimux-gui: Ghostty's default Linux bindings with the configured
 //! `keybind` entries applied over them as Ghostty's `Keybinds` applies them, matched against key
 //! events as `Binding.Set.getEvent` matches them, and what each bound action does here.
 //!
@@ -441,6 +441,8 @@ pub enum WindowAction {
     LastTab,
     /// A one-based position; past the last tab selects the last.
     GotoTab(usize),
+    /// Ghostty's `move_tab`: moves the shown tab by a signed offset among its project's tabs.
+    MoveTab(isize),
     ReloadConfig,
     /// Ghostty's `open_config`: the window's Settings tab, which runs the settings picker; the
     /// quake and Ask windows, which have no Settings tab, toggle their Appearance panel instead.
@@ -521,6 +523,7 @@ pub fn effect(action: &KeybindAction) -> BindingEffect {
         KeybindAction::NextTab => Window(WindowAction::NextTab),
         KeybindAction::LastTab => Window(WindowAction::LastTab),
         KeybindAction::GotoTab(position) => Window(WindowAction::GotoTab(*position)),
+        KeybindAction::MoveTab(offset) => Window(WindowAction::MoveTab(*offset)),
         KeybindAction::CloseTab(mode) => Window(WindowAction::CloseTab(*mode)),
         KeybindAction::CloseSurface => Window(WindowAction::CloseTab(CloseTabMode::This)),
         KeybindAction::ReloadConfig => Window(WindowAction::ReloadConfig),
@@ -549,7 +552,6 @@ pub fn effect(action: &KeybindAction) -> BindingEffect {
         KeybindAction::DeactivateKeyTable => Keyboard(KeyboardAction::DeactivateTable),
         KeybindAction::DeactivateAllKeyTables => Keyboard(KeyboardAction::DeactivateAllTables),
         KeybindAction::EndKeySequence => Keyboard(KeyboardAction::EndSequence),
-        KeybindAction::MoveTab(_) => Unsupported("move_tab"),
         KeybindAction::ClearScreen => Unsupported("clear_screen"),
         KeybindAction::Other(other) => other_effect(other),
     }

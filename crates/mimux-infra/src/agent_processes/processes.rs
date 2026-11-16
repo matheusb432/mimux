@@ -16,6 +16,10 @@ pub struct AgentProcess {
 pub struct ClaudeProcessEnvironment {
     pub claude_config_dir: Option<String>,
     pub tmux: Option<String>,
+    /// The address of the herdr-core terminal it runs in, such as `t7`.
+    pub hc_terminal_id: Option<String>,
+    /// The socket of that terminal's core.
+    pub hc_terminal_socket: Option<String>,
 }
 
 /// Bounds the environment read from one process.
@@ -89,6 +93,8 @@ pub fn claude_process_environment(pid: u32) -> Option<ClaudeProcessEnvironment> 
         let slot = match name {
             "CLAUDE_CONFIG_DIR" => &mut environment.claude_config_dir,
             "TMUX" => &mut environment.tmux,
+            "HC_TERMINAL_ID" => &mut environment.hc_terminal_id,
+            "HC_TERMINAL_SOCKET" => &mut environment.hc_terminal_socket,
             _ => continue,
         };
         *slot = Some(value.to_owned());
@@ -145,13 +151,18 @@ mod tests {
     }
 
     #[test]
-    fn a_process_environment_names_its_claude_home_and_tmux_server() {
+    fn a_process_environment_names_its_claude_home_and_multiplexer_terminals() {
         let mut child = Command::new("sleep")
             .arg("30")
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("CLAUDE_CONFIG_DIR", "/home/ana/.claude-work")
             .env("TMUX", "/tmp/tmux-1000/default,7212,0")
+            .env("HC_TERMINAL_ID", "t7")
+            .env(
+                "HC_TERMINAL_SOCKET",
+                "/run/user/1000/herdr-core/default.sock",
+            )
             .env("HOME", "/home/ana")
             .stdin(Stdio::null())
             .spawn()
@@ -164,6 +175,8 @@ mod tests {
             Some(ClaudeProcessEnvironment {
                 claude_config_dir: Some("/home/ana/.claude-work".to_owned()),
                 tmux: Some("/tmp/tmux-1000/default,7212,0".to_owned()),
+                hc_terminal_id: Some("t7".to_owned()),
+                hc_terminal_socket: Some("/run/user/1000/herdr-core/default.sock".to_owned()),
             })
         );
     }

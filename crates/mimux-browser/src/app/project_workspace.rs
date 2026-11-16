@@ -1,4 +1,4 @@
-use std::{convert::Infallible, fmt, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use leptos::prelude::*;
 use leptos_router::{
@@ -6,7 +6,7 @@ use leptos_router::{
     hooks::{use_location, use_query_map},
 };
 use mimux_models::{
-    HostSession, ProjectId,
+    GatewayMachine, HostSession, ProjectId,
     apps::{AppId, AppLink},
 };
 
@@ -30,6 +30,7 @@ use crate::{
             app_frame_status::{AppFrameNotice, AppFrameStatus},
             app_frames::{AppFrameKey, AppFrames},
         },
+        connections::gateway::Gateway,
         files::{
             files_route::{FilesDirectory, FilesRoute, FilesRouteContext},
             files_view::FilesView,
@@ -56,7 +57,7 @@ impl SavedWorkspaceContexts {
 }
 
 impl FromStr for SavedWorkspaceContexts {
-    type Err = Infallible;
+    type Err = !;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self(
@@ -158,6 +159,7 @@ fn app_item_destination(
     saved: &[WorkspaceRoute],
     app: AppId,
     link: AppLink,
+    gateway: &GatewayMachine,
 ) -> AppItemDestination {
     let Some(project) = project else {
         return AppItemDestination::Screen { app, link };
@@ -168,6 +170,7 @@ fn app_item_destination(
         .cloned()
         .unwrap_or_else(|| {
             WorkspaceRoute::first_session(project.clone(), ProjectSection::Terminal)
+                .named_from(gateway)
         });
     route.section = ProjectSection::App(app);
     route.link = link;
@@ -178,7 +181,7 @@ fn app_item_destination(
 pub(crate) struct WorkspaceRoutes {
     current: Memo<Option<(HostSession, WorkspaceRoute)>>,
     saved: RwSignal<Vec<WorkspaceRoute>>,
-    projects: LocalResource<Result<Vec<mimux_models::Project>, crate::shared::grpc::RequestError>>,
+    projects: crate::views::projects::api::query::ProjectCatalog,
 }
 
 impl WorkspaceRoutes {
@@ -223,8 +226,9 @@ impl WorkspaceRoutes {
         app: AppId,
         link: AppLink,
     ) -> AppItemDestination {
+        let gateway = expect_context::<Gateway>().machine_untracked();
         self.saved
-            .with_untracked(|saved| app_item_destination(project, saved, app, link))
+            .with_untracked(|saved| app_item_destination(project, saved, app, link, &gateway))
     }
 
     /// Makes `route` its context's remembered route, which opening the context shows, and returns
@@ -291,16 +295,23 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
     let query = use_query_map();
     let location = use_location();
     let projects = use_list_projects();
+    let gateway = expect_context::<Gateway>();
     let current = Memo::new(move |_| {
         let projects = projects.get()?.ok()?;
         let path = location.pathname.get();
+        let gateway = gateway.machine();
         if let Some(route) = WorkspaceRoute::parse(&path, &location.search.get()) {
+            if route.awaits_gateway_name(&gateway) {
+                return None;
+            }
+            let route = route.named_from(&gateway);
             return Some((route.session(&projects)?, route));
         }
         if path != AppRoute::TerminalSession.path() {
             return None;
         }
-        let name = HostSession::from_key(&query.with(|query| query.get(TERMINAL_QUERY))?)?;
+        let name = HostSession::from_key(&query.with(|query| query.get(TERMINAL_QUERY))?)
+            .map(|name| gateway.absolute_session(name))?;
         let project =
             crate::views::terminal::terminal_model::project_sessions::project_for_session(
                 &projects, &name,
@@ -318,7 +329,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
     });
     let routes = WorkspaceRoutes {
         current,
-        saved: RwSignal::new(restore_contexts()),
+        saved: RwSignal::new(restore_contexts(&gateway.machine_untracked())),
         projects,
     };
     provide_context(routes);
@@ -347,6 +358,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
             .then(|| query.with(|query| query.get(TERMINAL_QUERY)))
             .flatten()
             .and_then(|name| HostSession::from_key(&name))
+            .map(|name| gateway.machine().absolute_session(name))
     });
     let project = use_session_project(target.into());
     let section = Memo::new(move |_| {
@@ -692,14 +704,21 @@ fn ProjectSettings(project_id: ProjectId) -> impl IntoView {
     }
 }
 
-fn restore_contexts() -> Vec<WorkspaceRoute> {
+/// Reads the contexts this browser remembers, a context saved without its machine as on
+/// `gateway`.
+fn restore_contexts(gateway: &GatewayMachine) -> Vec<WorkspaceRoute> {
     window()
         .local_storage()
         .ok()
         .flatten()
         .and_then(|storage| CONTEXTS_STORAGE_KEY.read(&storage).ok().flatten())
-        .map(|saved| saved.0)
-        .unwrap_or_default()
+        .map_or_default(|saved| {
+            saved
+                .0
+                .into_iter()
+                .map(|route| route.named_from(gateway))
+                .collect()
+        })
 }
 
 #[cfg(test)]
@@ -779,7 +798,13 @@ mod tests {
             route("/workspaces/projects/MUX/2/terminal"),
         ];
         let destination = |project: Option<&ProjectId>, saved: &[WorkspaceRoute]| {
-            app_item_destination(project, saved, heron.clone(), link.clone())
+            app_item_destination(
+                project,
+                saved,
+                heron.clone(),
+                link.clone(),
+                &GatewayMachine::default(),
+            )
         };
         assert_eq!(
             destination(Some(&mux), &saved),
@@ -807,13 +832,13 @@ mod tests {
     fn saved_workspace_contexts_preserve_valid_routes_and_bound_recovery() {
         let route = "/workspaces/projects/mux/2/files?directory=%2Fwork";
         let app = "/workspaces/projects/mux/3/apps/heron?link=rounds%2Fdawn%2F2%2F";
-        let decoded = app.parse::<SavedWorkspaceContexts>().unwrap();
+        let Ok(decoded) = app.parse::<SavedWorkspaceContexts>();
         assert_eq!(decoded.to_string(), app, "app sections keep their link");
         let stored = std::iter::repeat_n(route, CONTEXTS_MAX + 1)
             .chain(std::iter::once("invalid"))
             .collect::<Vec<_>>()
             .join("\n");
-        let decoded = stored.parse::<SavedWorkspaceContexts>().unwrap();
+        let Ok(decoded) = stored.parse::<SavedWorkspaceContexts>();
         assert_eq!(decoded.0.len(), CONTEXTS_MAX);
         assert_eq!(decoded.0[0].project.as_ref(), "MUX");
         assert_eq!(decoded.to_string().lines().count(), CONTEXTS_MAX);

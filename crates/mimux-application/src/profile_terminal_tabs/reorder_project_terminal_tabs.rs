@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Context as _;
-use mimux_models::{HostSession, PROFILE_TERMINAL_TABS_MAX, ProjectId};
+use mimux_models::{HostSession, MachineName, PROFILE_TERMINAL_TABS_MAX, ProjectId};
 use thiserror::Error;
 
 use super::persistence;
@@ -94,6 +94,7 @@ enum ReorderState {
 pub async fn execute(
     command: ReorderProjectTerminalTabs,
     connection: &mut sqlx::SqliteConnection,
+    local_machine: &MachineName,
 ) -> Result<(), ReorderProjectTerminalTabsError> {
     let mut transaction = database::begin_write(connection)
         .await
@@ -110,13 +111,18 @@ pub async fn execute(
         ));
     }
 
-    let sessions_current =
-        persistence::load_project_tab_sessions(&mut transaction, &command.project_id).await?;
+    let sessions_current = persistence::load_project_tab_sessions(
+        &mut transaction,
+        &command.project_id,
+        local_machine,
+    )
+    .await?;
     if classify_reorder(&sessions_current, &command.reorder)? == ReorderState::Apply {
         persistence::store_project_tab_order(
             &mut transaction,
             &command.project_id,
             command.reorder.sessions_replacement(),
+            local_machine,
         )
         .await?;
     }

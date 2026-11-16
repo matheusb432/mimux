@@ -1,16 +1,13 @@
-use mimux_application::{
-    ports::FileSystemProbe as _,
-    terminal::{
-        check_remote_terminal_session::{self, CheckRemoteTerminalSession},
-        check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
-        delete_remote_terminal_session::{self, DeleteRemoteTerminalSessionError},
-        delete_terminal_session::{self, DeleteTerminalSessionError},
-        ensure_terminal_session::{self, EnsureTerminalSessionError},
-        list_terminal_sessions::{self, ListTerminalSessionsError},
-        resolve_terminal_path::{self, ResolveTerminalPath, ResolveTerminalPathError},
-        start_scratch_terminal_session::{
-            self, StartScratchTerminalSession, StartScratchTerminalSessionError,
-        },
+use mimux_application::terminal::{
+    check_remote_terminal_session::{self, CheckRemoteTerminalSession},
+    check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
+    delete_remote_terminal_session::{self, DeleteRemoteTerminalSessionError},
+    delete_terminal_session::{self, DeleteTerminalSessionError},
+    ensure_terminal_session::{self, EnsureTerminalSessionError},
+    list_terminal_sessions::{self, ListTerminalSessionsError},
+    resolve_terminal_path::{self, ResolveTerminalPath, ResolveTerminalPathError},
+    start_scratch_terminal_session::{
+        self, ScratchSessionMachine, StartScratchTerminalSession, StartScratchTerminalSessionError,
     },
 };
 use mimux_models::{
@@ -21,16 +18,18 @@ use mimux_wire::{
     host_forward::HostForwardMethod,
     pb::{
         self, CheckTerminalSessionRequest, CheckTerminalSessionResponse,
-        DeleteTerminalSessionRequest, DeleteTerminalSessionResponse, ErrorReason,
+        DeleteTerminalSessionRequest, DeleteTerminalSessionResponse, ErrorDetail, ErrorReason,
         ListTerminalSessionsRequest, ListTerminalSessionsResponse,
         terminal_session_service_server::TerminalSessionService,
     },
 };
+use prost::Message as _;
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{
         error_detail, files::file_operation_status, host_forward, invalid_argument, logged_status,
+        status,
     },
     state::{AppState, CommittedChange},
 };
@@ -150,30 +149,37 @@ impl TerminalSessionService for TerminalSessionApi {
             .ok()
             .and_then(|base| ScratchSessionBase::try_new(base).ok())
             .ok_or_else(|| invalid_argument("name_base"))?;
-        let host = request
-            .host
-            .map(RemoteHost::try_new)
+        let directory = request
+            .directory
+            .map(|directory| ProjectPath::try_new(directory.into()))
             .transpose()
-            .map_err(|_| invalid_argument("host"))?;
-        let home = self
-            .state
-            .file_system
-            .home_dir()
-            .and_then(|home| ProjectPath::try_new(home).ok())
-            .ok_or_else(|| {
-                Status::unavailable("the server's home directory is unavailable for new sessions")
-            })?;
-        let _host_operation = match &host {
-            Some(host) => self.state.remote_hosts.lock_host_operation(host).await,
-            None => None,
+            .map_err(|_| invalid_argument("directory"))?;
+        let machine = match (request.host, directory) {
+            (None, directory) => ScratchSessionMachine::Local { directory },
+            (Some(host), None) => ScratchSessionMachine::Remote(
+                RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?,
+            ),
+            (Some(_), Some(_)) => {
+                return Err(status(
+                    Code::InvalidArgument,
+                    "a directory applies only to a session on this machine",
+                    error_detail(ErrorReason::InvalidArgument),
+                ));
+            }
         };
-        let remote = host.is_some();
+        let _host_operation = match &machine {
+            ScratchSessionMachine::Remote(host) => {
+                self.state.remote_hosts.lock_host_operation(host).await
+            }
+            ScratchSessionMachine::Local { .. } => None,
+        };
+        let remote = matches!(machine, ScratchSessionMachine::Remote(_));
         let started = start_scratch_terminal_session::execute(
-            StartScratchTerminalSession { base, host },
+            StartScratchTerminalSession { base, machine },
             &self.state.db,
             &self.state.active_terminal_shell_lifecycle,
             self.state.terminal.clone(),
-            &home,
+            &self.state.file_system,
             self.state.remote_hosts.configured(),
             &self.state.remote_hosts.client,
         )
@@ -208,6 +214,7 @@ impl TerminalSessionService for TerminalSessionApi {
             },
             self.state.terminal.clone(),
             &self.state.database,
+            &self.state.local_machine,
             &self.state.agents,
         )
         .await
@@ -428,6 +435,26 @@ fn start_scratch_terminal_session_status(error: StartScratchTerminalSessionError
         StartScratchTerminalSessionError::BaseOwned { .. } => {
             Status::failed_precondition(error.to_string())
         }
+        StartScratchTerminalSessionError::DirectoryNotFound(ref directory) => Status::with_details(
+            Code::FailedPrecondition,
+            error.to_string(),
+            ErrorDetail {
+                path: Some(directory.to_string()),
+                ..error_detail(ErrorReason::NotDirectory)
+            }
+            .encode_to_vec()
+            .into(),
+        ),
+        StartScratchTerminalSessionError::HomeUnavailable => {
+            Status::unavailable("the server's home directory is unavailable for new sessions")
+        }
+        StartScratchTerminalSessionError::DirectoryUnreadable { .. } => logged_status(
+            "reading a new session's directory failed",
+            &error,
+            Code::Internal,
+            "the new session's directory could not be read",
+            error_detail(ErrorReason::Unexpected),
+        ),
         StartScratchTerminalSessionError::Unexpected(error) => logged_status(
             "reading projects for a scratch session failed",
             &error,

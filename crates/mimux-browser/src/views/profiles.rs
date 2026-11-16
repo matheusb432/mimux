@@ -1,6 +1,7 @@
 //! Profile settings, project selection, and API operations.
 
 pub(crate) mod api;
+pub(crate) mod chosen_profile;
 pub(crate) mod create_profile_dialog;
 pub(crate) mod profile_appearance;
 pub(crate) mod profile_projects;

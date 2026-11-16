@@ -42,8 +42,7 @@ pub enum Command {
     UpdateFonts,
     /// Compile the client SCSS stylesheet with the native Rust compiler.
     Styles,
-    /// Rasterize the hand-authored SVG icon into its committed PWA PNGs and copy it for the desktop
-    /// entry.
+    /// Rasterize the hand-authored SVG icon into its committed PWA PNGs.
     Icons,
 }
 

@@ -346,6 +346,7 @@ fn entries(scene: &Scene, ids: &[NativeTabId]) -> Vec<TabRowEntry> {
             mark: None,
             selected: index == scene.opened,
             stopped: tab.card == Some(StatusCardAction::Reopen),
+            scratch: false,
         })
         .collect()
 }

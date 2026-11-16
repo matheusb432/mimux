@@ -548,13 +548,11 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
                     let label_indices = ranked
                         .matched
                         .as_ref()
-                        .map(|matched| matched.name_indices().to_vec())
-                        .unwrap_or_default();
+                        .map_or_default(|matched| matched.name_indices().to_vec());
                     let detail_indices = ranked
                         .matched
                         .as_ref()
-                        .map(|matched| matched.location_indices().to_vec())
-                        .unwrap_or_default();
+                        .map_or_default(|matched| matched.location_indices().to_vec());
                     view! {
                         <ListRow
                             test_id=test_ids::FILES_ROW.value()
@@ -663,12 +661,10 @@ fn ServerSearchRow(
         FileSearchMatcher::default().match_path(&query, &entry.name, &entry.relative_path);
     let name_indices = matched
         .as_ref()
-        .map(|matched| matched.name_indices().to_vec())
-        .unwrap_or_default();
+        .map_or_default(|matched| matched.name_indices().to_vec());
     let location_indices = matched
         .as_ref()
-        .map(|matched| matched.location_indices().to_vec())
-        .unwrap_or_default();
+        .map_or_default(|matched| matched.location_indices().to_vec());
     let dir_like = entry.kind.is_dir_like();
     let openable = entry.kind.is_openable();
     let row_kind = if dir_like {
@@ -1079,9 +1075,7 @@ fn EntryRow(
     };
     let label = entry.name.clone();
     let audio_path = (!dir_like && openable).then(|| full.clone());
-    let label_match_indices = matched
-        .map(|matched| matched.name_indices().to_vec())
-        .unwrap_or_default();
+    let label_match_indices = matched.map_or_default(|matched| matched.name_indices().to_vec());
 
     view! {
         <div class="files-entry">

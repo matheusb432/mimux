@@ -1,4 +1,4 @@
-//! Where this user's Ghostty configuration and themes live, found as Ghostty 1.3.1 finds them on
+//! Where this user's Ghostty configuration and themes live, found as Ghostty 1.4.0 finds them on
 //! Linux, for the window's configuration and the appearance choices it offers.
 
 use std::{

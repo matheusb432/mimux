@@ -209,7 +209,8 @@ fn MissingProjectMuxSessionDialogContent(
     let description = create_project_terminal_session_confirmation(
         i18n.get_locale(),
         project.display_name().as_ref(),
-        &session_name.to_string(),
+        &expect_context::<crate::views::connections::gateway::Gateway>()
+            .session_label(&session_name),
     );
     let close_name = StoredValue::new(session_name.clone());
     let create = Callback::new(move |()| {

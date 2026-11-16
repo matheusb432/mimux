@@ -14,10 +14,8 @@ use std::{
 use gtk4::{gio, glib, prelude::*};
 use mimux_models::quake::placement::QuakeEdge;
 
-use super::dock::{
-    DOCK_CONTRACT_VERSION, QUAKE_INTERFACE, QuakeDock, SHELL_BUS_NAME, SHELL_CALL_TIMEOUT,
-    SHELL_INTERFACE, SHELL_PATH, SummonReason,
-};
+use super::dock::{DOCK_CONTRACT_VERSION, QUAKE_INTERFACE, QuakeDock, SummonReason};
+use crate::shell_bus;
 
 const INTERFACE_XML: &str = r#"<node>
   <interface name="io.github.mimux.Quake1">
@@ -124,26 +122,14 @@ impl QuakeDockBus {
     /// Asks the extension to show the quake, sliding it in and giving it focus; false when no
     /// extension answered, so the caller presents the window itself.
     pub async fn show_through_shell(&self) -> bool {
-        let options = glib::VariantDict::new(None);
-        options.insert("application-id", self.application_id.as_str());
-        options.insert("reason", "request");
-        let timeout_ms = i32::try_from(SHELL_CALL_TIMEOUT.as_millis()).unwrap_or(i32::MAX);
-        let reply = self
-            .state
-            .connection
-            .call_future(
-                Some(SHELL_BUS_NAME),
-                SHELL_PATH,
-                SHELL_INTERFACE,
-                "Show",
-                Some(&glib::Variant::tuple_from_iter([options.end()])),
-                None,
-                gio::DBusCallFlags::NO_AUTO_START,
-                timeout_ms,
-            )
-            .await;
+        let reply = shell_bus::show_window(
+            &self.state.connection,
+            &self.application_id,
+            Some("request"),
+        )
+        .await;
         let answered = match reply {
-            Ok(_) => true,
+            Ok(()) => true,
             Err(error) => {
                 if self.state.shell_answered.get() {
                     tracing::info!(

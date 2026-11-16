@@ -72,12 +72,12 @@ Callers that show no destination, such as native clients, omit it and upload int
 They create the destination on first upload and number duplicate filenames; opening an absent destination is read-only.
 An upload naming a configured host runs `mimux project upload <project> - --name=<name> --json` there over SSH with the bytes on its input, so that host's Mimux resolves its own project and destination; it takes no confirmation.
 The forwarder reads the stored path from that JSON report and recognizes a host whose Mimux predates the command by exit status 2 without the `mimux: ` error prefix, so keep the command's arguments, report, and error prefix compatible.
-The browser's uploads, including the terminal's quick upload, stay on this machine.
+The browser's uploads stay on this machine, except the terminal's quick upload from a session on another host, which forwards the whole file into that host's copy of the session's project; its dialog names the project and host instead of a folder, since that host resolves the folder.
 
 A read, or a listing of a folder a terminal session shows, that names a configured host runs `mimux forward <method>` there over SSH with the request, its host cleared, on its input; that host's server answers it as it answers its own clients, and the reply carries its response or its status with details, so callers see the host's own errors.
 `mimux forward` refuses requests that name a host, so a relay never chains.
-A session's listing keeps subfolders and only the files its project's [quick-read policy](../../crates/mimux-models/src/project/quick_read.rs) allows, and a project that disables quick-read refuses it, as [terminal paths](terminal.md#activity-and-quick-read) resolve.
-Files dropped on mimux-gui's terminals upload into the session's own machine, as [its guide](../gui.md#uploading-files) describes.
+A session's listing keeps subfolders and only the files its project's [quick-read policy](../../crates/mimux-models/src/project/quick_read.rs) allows, and a project that disables quick-read refuses it, as [terminal paths](terminal/activity.md#activity-and-quick-read) resolve.
+Files dropped on mimux-gui's terminals upload into the session's own machine, as [its guide](../gui/input.md#uploading-files) describes.
 Uploads under `.mimux` preserve existing `.gitignore` text and ensure its final rule is `*`.
 The project uploads route bypasses Git filtering within that destination.
 
@@ -161,10 +161,10 @@ The response's data kind says whether the file continues, since the server ends 
 A line longer than the preview's row bound continues on rows of its own, as the browser's source rows do, because a text view lays out each line as one paragraph; U+0000, which a text view refuses, shows as U+2400.
 [Markdown runs](../../crates/mimux-gui/src/file_preview/markdown.rs) convert documents within the shared rendering bound into styled text with link targets and anchors, following the browser's raw-HTML and link rules.
 [The preview view](../../crates/mimux-gui/src/file_preview_view.rs) draws them without chrome; it scrolls to anchors itself and reports web and file links to its owner.
-Open in app on another host's file reads it whole through the same relay with [session files](../../crates/mimux-gui/src/session_files.rs) and opens a local copy, as [the GUI guide](../gui.md#paths-in-the-terminal) describes; a reply holding less than the whole file is refused.
+Open in app on another host's file reads it whole through the same relay with [session files](../../crates/mimux-gui/src/session_files.rs) and opens a local copy, as [the GUI guide](../gui/input.md#paths-in-the-terminal) describes; a reply holding less than the whole file is refused.
 
 ## Verification
 
 Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test integration directory_listing::` for directory behavior.
-[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs), [upload session tests](../../crates/mimux-server/tests/upload_sessions.rs), and preview tests verify process contracts; `just bench-upload-resume` sends 100 MiB through the browser's dialog over a throttled uplink that drops twice and reports the bytes sent; [remote host tests](../../crates/mimux-server/tests/remote_hosts.rs) verify forwarded uploads against a stubbed `ssh`, and [GUI file preview tests](../../crates/mimux-gui-tests/tests/file_preview.rs) read invented files through a real server into native previews and copy another host's files through a stubbed `ssh`.
-Use [Verification](verification.md) for browser checks and [Terminal](terminal.md#activity-and-quick-read) for terminal-detected files.
+[gRPC file](../../crates/mimux-server/tests/grpc_endpoints/files.rs) and [project upload](../../crates/mimux-server/tests/grpc_endpoints/project_uploads.rs) tests, [upload session tests](../../crates/mimux-server/tests/upload_sessions.rs), and preview tests verify process contracts; `just bench-upload-resume` sends 100 MiB through the browser's dialog over a throttled uplink that drops twice and reports the bytes sent; [remote host tests](../../crates/mimux-server/tests/remote_hosts.rs) verify forwarded uploads against a stubbed `ssh`, and [GUI file preview tests](../../crates/mimux-gui-tests/tests/file_preview.rs) read invented files through a real server into native previews and copy another host's files through a stubbed `ssh`.
+Use [Verification](verification.md) for browser checks and [Terminal](terminal/activity.md#activity-and-quick-read) for terminal-detected files.

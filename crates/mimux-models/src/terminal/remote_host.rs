@@ -61,6 +61,43 @@ impl Display for RemoteHost {
 )]
 pub struct RemoteHostError;
 
+/// A machine by the name its `[remote] name` gives it, such as `tower`, which every other
+/// machine's SSH alias for it repeats, so it names the same machine on every machine.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct MachineName(RemoteHost);
+
+impl MachineName {
+    pub fn try_new(value: String) -> Result<Self, RemoteHostError> {
+        RemoteHost::try_new(value).map(Self)
+    }
+
+    /// The alias other machines reach this machine by.
+    #[must_use]
+    pub const fn as_remote_host(&self) -> &RemoteHost {
+        &self.0
+    }
+}
+
+impl AsRef<str> for MachineName {
+    fn as_ref(&self) -> &str {
+        self.0.as_ref()
+    }
+}
+
+impl FromStr for MachineName {
+    type Err = RemoteHostError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_new(value.to_owned())
+    }
+}
+
+impl Display for MachineName {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
 /// A multiplexer session together with the host that runs it; no host means this machine.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct HostSession {
@@ -92,6 +129,22 @@ impl HostSession {
         &self.name
     }
 
+    /// The machine that runs the session when `local` names this machine: its host, or `local`.
+    #[must_use]
+    pub fn machine<'a>(&'a self, local: &'a MachineName) -> &'a RemoteHost {
+        self.host.as_ref().unwrap_or(local.as_remote_host())
+    }
+
+    /// The session `machine` runs, with no host when `machine` is `local`, this machine.
+    #[must_use]
+    pub fn on_machine(machine: RemoteHost, name: SessionName, local: &MachineName) -> Self {
+        if &machine == local.as_remote_host() {
+            Self::local(name)
+        } else {
+            Self::remote(machine, name)
+        }
+    }
+
     /// Encodes the session as `name`, or `host:name` for another host; neither contains `:`.
     #[must_use]
     pub fn key(&self) -> String {
@@ -111,6 +164,75 @@ impl HostSession {
             ),
             None => Self::local(SessionName::try_new(key.to_owned()).ok()?),
         })
+    }
+}
+
+/// The machine a client's calls reach, which a host left out of its answers and requests names,
+/// or unknown until that machine names itself. A client that calls whichever of several machines
+/// answers names sessions absolutely and converts at its boundary with this.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct GatewayMachine(Option<MachineName>);
+
+impl GatewayMachine {
+    #[must_use]
+    pub const fn new(machine: Option<MachineName>) -> Self {
+        Self(machine)
+    }
+
+    #[must_use]
+    pub const fn name(&self) -> Option<&MachineName> {
+        self.0.as_ref()
+    }
+
+    /// The machine as the host a session on it names, or no host while it is unknown.
+    #[must_use]
+    pub fn host(&self) -> Option<&RemoteHost> {
+        self.0.as_ref().map(MachineName::as_remote_host)
+    }
+
+    /// Whether a session on `host`, as an answer or a model names it, runs on this machine.
+    #[must_use]
+    pub fn runs(&self, host: Option<&RemoteHost>) -> bool {
+        host.is_none() || host == self.host()
+    }
+
+    /// The host an answer's `host` names: this machine where it names none.
+    #[must_use]
+    pub fn absolute_host(&self, host: Option<RemoteHost>) -> Option<RemoteHost> {
+        host.or_else(|| self.host().cloned())
+    }
+
+    /// The host a request names for a session on `host`: none for this machine's sessions.
+    #[must_use]
+    pub fn relative_host(&self, host: Option<&RemoteHost>) -> Option<RemoteHost> {
+        host.filter(|host| !self.runs(Some(host))).cloned()
+    }
+
+    /// The session an answer names, with this machine's name where it names no host.
+    #[must_use]
+    pub fn absolute_session(&self, session: HostSession) -> HostSession {
+        HostSession {
+            host: self.absolute_host(session.host),
+            name: session.name,
+        }
+    }
+
+    /// The session as a request to this machine names it: with no host for its own sessions.
+    #[must_use]
+    pub fn relative_session(&self, session: &HostSession) -> HostSession {
+        HostSession {
+            host: self.relative_host(session.host.as_ref()),
+            name: session.name.clone(),
+        }
+    }
+
+    /// The session named `name` on this machine.
+    #[must_use]
+    pub fn session(&self, name: SessionName) -> HostSession {
+        HostSession {
+            host: self.host().cloned(),
+            name,
+        }
     }
 }
 
@@ -385,5 +507,57 @@ mod tests {
             assert_eq!(HostSession::from_key(&session.key()), Some(session));
         }
         assert_eq!(HostSession::from_key("notebook:bad.name"), None);
+    }
+
+    #[test]
+    fn a_gateway_names_its_own_sessions_absolutely_and_drops_its_name_from_requests() {
+        let name = SessionName::try_new("alpha-2".to_owned()).unwrap();
+        let tower = RemoteHost::try_new("tower".to_owned()).unwrap();
+        let gus = RemoteHost::try_new("gus".to_owned()).unwrap();
+        let gateway = GatewayMachine::new(Some(MachineName::try_new("tower".to_owned()).unwrap()));
+        let own = HostSession::local(name.clone());
+        let other = HostSession::remote(gus.clone(), name.clone());
+
+        let absolute = gateway.absolute_session(own.clone());
+        assert_eq!(absolute, HostSession::remote(tower.clone(), name.clone()));
+        assert_eq!(gateway.absolute_session(other.clone()), other);
+        assert_eq!(gateway.relative_session(&absolute), own);
+        assert_eq!(gateway.relative_session(&other), other);
+        assert_eq!(gateway.session(name.clone()), absolute);
+        assert!(gateway.runs(None) && gateway.runs(Some(&tower)) && !gateway.runs(Some(&gus)));
+
+        let after_failover =
+            GatewayMachine::new(Some(MachineName::try_new("gus".to_owned()).unwrap()));
+        assert_eq!(
+            after_failover.relative_session(&absolute),
+            absolute,
+            "a session on the box that went away keeps naming that box"
+        );
+        assert_eq!(after_failover.relative_session(&other), own);
+
+        let unknown = GatewayMachine::default();
+        assert_eq!(unknown.absolute_session(own.clone()), own);
+        assert_eq!(unknown.relative_session(&other), other);
+        assert_eq!(unknown.session(name.clone()), own);
+    }
+
+    #[test]
+    fn sessions_name_their_machine_absolutely_and_this_machine_by_no_host() {
+        let tower = MachineName::try_new("tower".to_owned()).unwrap();
+        let gus = RemoteHost::try_new("gus".to_owned()).unwrap();
+        let name = SessionName::try_new("alpha-2".to_owned()).unwrap();
+        let local = HostSession::local(name.clone());
+        let remote = HostSession::remote(gus.clone(), name.clone());
+
+        assert_eq!(local.machine(&tower), tower.as_remote_host());
+        assert_eq!(remote.machine(&tower), &gus);
+        for session in [local, remote] {
+            let machine = session.machine(&tower).clone();
+            assert_eq!(
+                HostSession::on_machine(machine, name.clone(), &tower),
+                session
+            );
+        }
+        assert!(MachineName::try_new("host:22".to_owned()).is_err());
     }
 }

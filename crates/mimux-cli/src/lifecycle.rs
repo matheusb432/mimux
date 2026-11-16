@@ -34,8 +34,9 @@ pub async fn setup(
     let database_path = database_path()?;
     let settings = setup_settings(&database_path).await?;
     match settings.terminal_shell_lifecycle.as_str() {
-        "tmux" => require_multiplexer("tmux", "-V")?,
-        "zellij" => require_multiplexer("zellij", "--version")?,
+        // A database the server has not migrated yet can hold `zellij`, which it migrates to tmux.
+        "tmux" | "zellij" => require_multiplexer("tmux", "-V")?,
+        "herdr-core" => require_multiplexer("hc", "--version")?,
         _ => {}
     }
 

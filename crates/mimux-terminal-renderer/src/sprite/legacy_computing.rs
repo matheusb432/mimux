@@ -1,7 +1,7 @@
 //! Symbols for Legacy Computing, U+1FB00 to U+1FBEF: sextants, smooth mosaics, eighth blocks,
 //! fills, diagonals, and circle segments.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/symbols_for_legacy_computing.zig` (see
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/symbols_for_legacy_computing.zig` (see
 //! `LICENSE-GHOSTTY`).
 
 use tiny_skia::LineCap;

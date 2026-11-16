@@ -1,6 +1,6 @@
 //! Ghostty `custom-shader` files translated for the OpenGL renderer.
 //!
-//! Ported from Ghostty 1.3.1's `src/renderer/shadertoy.zig` (see `LICENSE-GHOSTTY`): a shader
+//! Ported from Ghostty 1.4.0's `src/renderer/shadertoy.zig` (see `LICENSE-GHOSTTY`): a shader
 //! file implements Shadertoy's `mainImage`, and [`CustomShader::from_source`] prepends Ghostty's
 //! prelude, which declares the uniform block every shader reads and the terminal frame as
 //! `iChannel0`, compiles the result with glslang for Vulkan 1.2 into SPIR-V 1.5, and converts

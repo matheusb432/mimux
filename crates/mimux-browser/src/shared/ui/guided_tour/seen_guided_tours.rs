@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, convert::Infallible, fmt, str::FromStr};
+use std::{collections::BTreeSet, fmt, str::FromStr};
 
 const SEEN_GUIDED_TOURS_MAX: usize = 32;
 
@@ -17,7 +17,7 @@ impl SeenGuidedTours {
 }
 
 impl FromStr for SeenGuidedTours {
-    type Err = Infallible;
+    type Err = !;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self(
@@ -50,13 +50,13 @@ mod tests {
 
     #[test]
     fn stored_tours_round_trip_and_ignore_blank_lines() {
-        let mut seen = "home\n\n  \n".parse::<SeenGuidedTours>().unwrap();
+        let Ok(mut seen) = "home\n\n  \n".parse::<SeenGuidedTours>();
         seen.insert("project-workspace");
 
         let stored = seen.to_string();
 
         assert_eq!(stored, "home\nproject-workspace");
-        let restored = stored.parse::<SeenGuidedTours>().unwrap();
+        let Ok(restored) = stored.parse::<SeenGuidedTours>();
         assert!(restored.contains("home"));
         assert!(restored.contains("project-workspace"));
         assert!(!restored.contains("files"));
@@ -69,7 +69,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        let seen = stored.parse::<SeenGuidedTours>().unwrap();
+        let Ok(seen) = stored.parse::<SeenGuidedTours>();
 
         assert_eq!(seen.0.len(), SEEN_GUIDED_TOURS_MAX);
     }

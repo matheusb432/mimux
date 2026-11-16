@@ -23,7 +23,7 @@ use mimux_models::{
     },
     terminal_activity::TerminalPaneId,
 };
-use mimux_wire::{agents::AgentReportRequest, pb};
+use mimux_wire::{agents::session_environment::AgentReportPanes, pb};
 use support::{
     desktop::{Fixture, agent_panes, agents_panel, keys, selected, tab},
     local, within,
@@ -41,20 +41,17 @@ fn mark(shell: &WindowShell, session: &HostSession) -> Option<SessionMark> {
 }
 
 async fn report(fixture: &Fixture, event: AgentEvent) {
-    let request = AgentReportRequest {
-        tmux_socket_path: fixture.server.tmux_socket(),
-        report: AgentReport {
-            thread: AgentThreadKey {
-                harness: AgentHarness::ClaudeCode,
-                conversation: AgentConversationId::try_new("conversation-1".to_owned()).unwrap(),
-            },
-            pane: TerminalPaneId::new(5),
-            observed_at: agents::current_agent_time(),
-            tasks: AgentTaskIds::default(),
-            claude_home: None,
-            working_directory: None,
-            event,
+    let request = AgentReport {
+        thread: AgentThreadKey {
+            harness: AgentHarness::ClaudeCode,
+            conversation: AgentConversationId::try_new("conversation-1".to_owned()).unwrap(),
         },
+        pane: AgentReportPanes::tmux(fixture.server.tmux_socket(), TerminalPaneId::new(5)),
+        observed_at: agents::current_agent_time(),
+        tasks: AgentTaskIds::default(),
+        claude_home: None,
+        working_directory: None,
+        event,
     };
     let mut agents = fixture.client.agents();
     within(

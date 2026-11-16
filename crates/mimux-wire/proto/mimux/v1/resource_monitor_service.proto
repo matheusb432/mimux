@@ -2,8 +2,10 @@ syntax = "proto3";
 
 package mimux.v1;
 
-// Recordings of what this machine's tmux server, each session's processes, mimux itself, and the
-// system use, which the server samples from Linux /proc. docs/agents/backend.md describes the
+import "mimux/v1/terminal_stream.proto";
+
+// Recordings of what the multiplexer this machine's server drives, tmux or herdr-core, each
+// session's processes, mimux itself, and the system use, which the server samples from Linux /proc. docs/agents/backend.md describes the
 // contract. Every method fails with UNAVAILABLE and ERROR_REASON_RESOURCE_MONITOR_UNAVAILABLE on a
 // server that keeps no recordings: one not running on Linux, or one that started while another
 // server on this machine held its recordings. The message says which and what to do.
@@ -125,7 +127,7 @@ message ResourceReport {
   // Pauses longer than two intervals, as while the server was down.
   uint32 gap_count = 5;
   uint64 gap_seconds = 6;
-  optional TmuxServerSummary tmux_server = 7;
+  optional MultiplexerServerSummary multiplexer_server = 7;
   // Every session any sample held.
   uint32 session_count = 8;
   // The busiest and largest sessions, busiest first.
@@ -151,17 +153,23 @@ message MemorySummary {
   uint64 max_bytes = 3;
 }
 
-message TmuxServerSummary {
+// tmux's server or herdr-core's core, by its own time.
+message MultiplexerServerSummary {
+  // The last server's.
+  TerminalMultiplexer multiplexer = 10;
   // The last server's.
   uint32 pid = 1;
   uint32 restarts = 2;
   optional CpuSummary cpu = 3;
   MemorySummary rss = 4;
   uint32 threads_max = 5;
-  uint32 clients_last = 6;
-  uint32 clients_max = 7;
+  // tmux's clients drawing a session; absent without a tmux sample.
+  optional uint32 clients_last = 6;
+  optional uint32 clients_max = 7;
   uint32 sessions_last = 8;
   uint32 sessions_max = 9;
+  // herdr-core's holders, which run its terminals' programs, by their own time.
+  optional ProcessGroupSummary holders = 11;
 }
 
 message SessionSummary {
@@ -171,8 +179,10 @@ message SessionSummary {
   MemorySummary rss = 4;
   uint32 processes_last = 5;
   uint32 processes_max = 6;
-  uint32 clients_last = 7;
-  uint32 clients_max = 8;
+  // Absent without a sample that counted its clients, as under herdr-core, which does not count a
+  // terminal's viewers.
+  optional uint32 clients_last = 7;
+  optional uint32 clients_max = 8;
   // At most 3: its busiest and largest processes across the samples that listed them.
   repeated ProcessSummary top_processes = 9;
 }
@@ -209,7 +219,7 @@ message SystemSummary {
 message ResourceSnapshot {
   int64 sampled_at_unix_micros = 1;
   uint32 window_millis = 2;
-  optional TmuxServerUsage tmux_server = 3;
+  optional MultiplexerServerUsage multiplexer_server = 3;
   // Every session the server held.
   uint32 session_count = 4;
   // The busiest and largest sessions, busiest first.
@@ -219,14 +229,20 @@ message ResourceSnapshot {
   SystemUsage system = 8;
 }
 
-message TmuxServerUsage {
+// tmux's server or herdr-core's core, by its own time.
+message MultiplexerServerUsage {
+  TerminalMultiplexer multiplexer = 7;
   uint32 pid = 1;
   optional float cpu_percent = 2;
   uint64 rss_bytes = 3;
   uint32 threads = 4;
-  // Clients drawing a session, apart from control-mode ones such as mimux's observers.
-  uint32 clients = 5;
-  uint32 control_clients = 6;
+  // tmux's clients drawing a session, apart from control-mode ones such as mimux's observers;
+  // absent under herdr-core.
+  optional uint32 clients = 5;
+  optional uint32 control_clients = 6;
+  // herdr-core's holders, which run its terminals' programs, by their own time; absent under tmux
+  // and while none runs.
+  optional ProcessGroupUsage holders = 8;
 }
 
 message SessionUsage {
@@ -234,8 +250,10 @@ message SessionUsage {
   optional float cpu_percent = 2;
   uint64 rss_bytes = 3;
   uint32 processes = 4;
+  // tmux panes, or the one herdr-core terminal.
   uint32 panes = 5;
-  uint32 clients = 6;
+  // Absent under herdr-core, which does not count a terminal's viewers.
+  optional uint32 clients = 6;
   // At most 4: its busiest, then its largest, leaving out small idle ones.
   repeated ProcessUsage top_processes = 7;
 }

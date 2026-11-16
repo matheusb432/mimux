@@ -1,4 +1,4 @@
-//! Ghostty 1.3.1 windows on the private display: version checks, launches, and captures.
+//! Ghostty 1.4.0 windows on the private display: version checks, launches, and captures.
 
 use std::{
     fs,
@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// The Ghostty release the oracle reproduces.
-pub const GHOSTTY_VERSION: &str = "1.3.1";
+pub const GHOSTTY_VERSION: &str = "1.4.0";
 
 const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const STREAM_WRITE_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -36,7 +36,7 @@ impl GhosttyBinary {
         let text = String::from_utf8_lossy(&output.stdout);
         let first_line = text.lines().next().unwrap_or_default();
         ensure!(
-            first_line == format!("Ghostty {GHOSTTY_VERSION}"),
+            reports_required_version(first_line),
             "{} reports `{first_line}`; the oracle needs Ghostty {GHOSTTY_VERSION}",
             path.display()
         );
@@ -81,6 +81,31 @@ impl TerminalLauncher for GhosttyBinary {
             .with_context(|| format!("writing {}", config.display()))?;
         Ok(GhosttyBinary::command(self, &config))
     }
+}
+
+/// Whether the first line of `ghostty --version` names [`GHOSTTY_VERSION`], optionally followed
+/// by the semver build metadata distributions append to their builds, such as `+omarchy.1`.
+fn reports_required_version(first_line: &str) -> bool {
+    let Some(version) = first_line.strip_prefix("Ghostty ") else {
+        return false;
+    };
+    let release = match version.split_once('+') {
+        Some((release, build)) if is_semver_build_metadata(build) => release,
+        Some(_) => return false,
+        None => version,
+    };
+    release == GHOSTTY_VERSION
+}
+
+/// Whether `text` is semver build metadata: dot-separated, non-empty identifiers of ASCII
+/// letters, digits, and hyphens.
+fn is_semver_build_metadata(text: &str) -> bool {
+    text.split('.').all(|identifier| {
+        !identifier.is_empty()
+            && identifier
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
 }
 
 /// Shows `fixture` in a fresh Ghostty window sized to its surface and captures the settled
@@ -224,4 +249,40 @@ pub fn write_script(path: &Path, script: &str) -> Result<()> {
     fs::write(path, script).with_context(|| format!("writing {}", path.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
         .with_context(|| format!("making {} executable", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_required_release_qualifies_with_or_without_build_metadata() {
+        assert!(reports_required_version(&format!(
+            "Ghostty {GHOSTTY_VERSION}"
+        )));
+        assert!(reports_required_version(&format!(
+            "Ghostty {GHOSTTY_VERSION}+omarchy.1"
+        )));
+        assert!(reports_required_version(&format!(
+            "Ghostty {GHOSTTY_VERSION}+build-7.x86-64"
+        )));
+    }
+
+    #[test]
+    fn other_versions_and_malformed_lines_do_not_qualify() {
+        for line in [
+            "Ghostty 1.3.1".to_owned(),
+            format!("Ghostty {GHOSTTY_VERSION}-dev"),
+            format!("Ghostty {GHOSTTY_VERSION}-dev+abc"),
+            format!("Ghostty {GHOSTTY_VERSION}+"),
+            format!("Ghostty {GHOSTTY_VERSION}+omarchy..1"),
+            format!("Ghostty {GHOSTTY_VERSION}+omarchy 1"),
+            format!("Ghostty {GHOSTTY_VERSION} "),
+            format!("ghostty {GHOSTTY_VERSION}"),
+            GHOSTTY_VERSION.to_owned(),
+            String::new(),
+        ] {
+            assert!(!reports_required_version(&line), "`{line}` qualified");
+        }
+    }
 }

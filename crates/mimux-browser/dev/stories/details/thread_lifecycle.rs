@@ -181,8 +181,7 @@ fn ThreadDemoContent(phase: Option<ResumePhase>) -> impl IntoView {
                 directory: stored
                     .working_directory
                     .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
+                    .map_or_default(ToString::to_string),
                 command: AgentResumeCommand::from_thread(stored).to_string(),
                 phase: phase.unwrap_or(ResumePhase::Ready),
                 error: (phase == Some(ResumePhase::CheckFailed))

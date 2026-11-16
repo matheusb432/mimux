@@ -1,6 +1,6 @@
 //! The font grid for a decoded Ghostty configuration.
 //!
-//! Follows the font settings Ghostty 1.3.1's `SharedGridSet.DerivedConfig` reads (see
+//! Follows the font settings Ghostty 1.4.0's `SharedGridSet.DerivedConfig` reads (see
 //! `LICENSE-GHOSTTY`); settings the configuration models do not carry keep Ghostty's defaults.
 
 use mimux_models::ghostty::{

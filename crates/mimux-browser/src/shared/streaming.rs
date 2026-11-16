@@ -11,6 +11,7 @@ use futures_util::{
     future::{LocalBoxFuture, Shared},
 };
 use mimux_client::MimuxClient;
+use mimux_models::GatewayMachine;
 use mimux_transport::limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS;
 use mimux_wire::{
     pb,
@@ -123,6 +124,8 @@ fn webtransport_available() -> bool {
 struct StreamSession {
     generation: SessionGeneration,
     transport: WebTransport,
+    /// The box the session reached, which an absent host in its streams names.
+    gateway: GatewayMachine,
 }
 
 struct SessionConnection {
@@ -279,6 +282,8 @@ async fn open_session(
     generation: SessionGeneration,
     opening_transport: Rc<RefCell<Option<WebTransport>>>,
 ) -> Result<StreamSession, Status> {
+    // The bootstrap request starts at once, so it goes where the route leads now.
+    let gateway = client.gateway_machine();
     let bootstrap = client
         .connections()
         .open_stream_connection(mimux_client::request(pb::OpenStreamConnectionRequest {}))
@@ -315,6 +320,7 @@ async fn open_session(
     Ok(StreamSession {
         generation,
         transport,
+        gateway,
     })
 }
 
@@ -352,6 +358,7 @@ pub(crate) struct BrowserStream {
     writer_abort: futures_util::future::AbortHandle,
     buffer: BytesMut,
     session_generation: SessionGeneration,
+    gateway: GatewayMachine,
 }
 
 impl BrowserStream {
@@ -409,6 +416,7 @@ impl BrowserStream {
             writer_abort,
             buffer: BytesMut::new(),
             session_generation: session.generation,
+            gateway: session.gateway,
         };
         stream.sender.send(
             &pb::StreamOpen {
@@ -417,6 +425,11 @@ impl BrowserStream {
             .encode_to_vec(),
         )?;
         Ok(stream)
+    }
+
+    /// The box whose own sessions the stream names with no host.
+    pub(crate) const fn gateway(&self) -> &GatewayMachine {
+        &self.gateway
     }
 
     pub(crate) async fn next(&mut self) -> Result<Option<Bytes>, Status> {
@@ -505,6 +518,11 @@ impl<T: prost::Message + Default> Updates<T> {
         }
         result
     }
+    /// The box whose own sessions the updates name with no host.
+    pub(crate) const fn gateway(&self) -> &GatewayMachine {
+        self.stream.gateway()
+    }
+
     pub(crate) async fn message(&mut self) -> Result<Option<T>, Status> {
         if let Some(message) = self.first_message.take() {
             return Ok(Some(message));

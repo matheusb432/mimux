@@ -5,7 +5,7 @@ use std::process::Stdio;
 
 use anyhow::Context as _;
 use mimux_application::ports::terminal_activity_client::{
-    HostActivityClient, HostActivityWatch, HostActivityWatchError,
+    HostActivityWatch, HostActivityWatchError,
 };
 use mimux_models::RemoteHost;
 use tokio::{
@@ -19,7 +19,6 @@ use super::{
     SSH_FAILURE_EXIT_CODE, Ssh, UNSHARED_CONNECTION_OPTIONS,
     frames::{EndedStream, ended_stream},
     remote_command,
-    tmux_activity::SshTmuxActivity,
 };
 
 /// Bounds one frame, matching the activity stream frame bound of the host's Mimux.
@@ -40,7 +39,10 @@ pub struct SshActivityWatch {
 impl Ssh {
     /// Runs `mimux terminal activity watch` on the host on its own connection, without prompting
     /// for credentials.
-    fn watch_terminal_activity(&self, host: &RemoteHost) -> anyhow::Result<SshActivityWatch> {
+    pub(super) fn watch_terminal_activity(
+        &self,
+        host: &RemoteHost,
+    ) -> anyhow::Result<SshActivityWatch> {
         let mut command = tokio::process::Command::new(self.executable);
         command
             .arg("-T")
@@ -138,7 +140,7 @@ impl SshActivityWatch {
             }
             Some(MIMUX_UNAVAILABLE_EXIT_CODE) => HostActivityWatchError::Ended(anyhow::anyhow!(
                 "the Mimux on {host} is unavailable: {}",
-                stderr.strip_prefix(MIMUX_ERROR_PREFIX).unwrap_or(&stderr)
+                stderr.trim_prefix(MIMUX_ERROR_PREFIX)
             )),
             _ => HostActivityWatchError::Ended(anyhow::anyhow!(
                 "the Mimux on {host} stopped streaming activity ({status}): {stderr}"
@@ -170,14 +172,6 @@ impl HostActivityWatch for SshActivityWatch {
                 ))
             }
         }
-    }
-}
-
-impl HostActivityClient for SshTmuxActivity {
-    type Watch = SshActivityWatch;
-
-    fn watch_activity(&self) -> anyhow::Result<SshActivityWatch> {
-        self.ssh().watch_terminal_activity(self.host())
     }
 }
 

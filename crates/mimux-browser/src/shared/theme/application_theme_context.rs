@@ -32,6 +32,8 @@ fn apply(theme: ApplicationThemeId) {
 pub fn provide_theme() -> ThemeContext {
     let (name, set_name) = APPLICATION_THEME_STORAGE_KEY.use_value();
 
+    // Applied before the first frame as well, so a launch never draws the default theme.
+    apply(name.get_untracked());
     Effect::new(move |_| apply(name.get()));
 
     let context = ThemeContext { name, set_name };

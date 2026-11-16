@@ -14,7 +14,7 @@ use crate::{
         toast::toast_context::ToastContext,
         ui::{file_system_browser::file_name, icon_button::IconButton, lucide_icon::LucideIcon},
     },
-    views::connections::computers::ComputerSelection,
+    views::connections::gateway::Gateway,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -120,9 +120,14 @@ pub(super) fn AudioPlayButton(path: String, #[prop(optional)] disabled: bool) ->
     {
         return ().into_any();
     }
+    let gateway = expect_context::<Gateway>();
+    // The player loads the URL itself, which cannot carry a bearer credential; the file's
+    // preview still plays it.
+    if gateway.uses_bearer_credential() {
+        return ().into_any();
+    }
     let playback = expect_context::<AudioPlayback>();
-    let computer = expect_context::<ComputerSelection>();
-    let url = computer.url(&FilePreviewRequest { path: path.clone() }.url());
+    let url = gateway.url(&FilePreviewRequest { path: path.clone() }.url());
     let path = StoredValue::new(path);
     let active = Memo::new(move |_| {
         playback

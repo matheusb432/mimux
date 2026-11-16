@@ -22,12 +22,6 @@ pub const QUAKE_INTERFACE: &str = "io.github.mimux.Quake1";
 /// The contract version both sides report, so either can tell an older peer after `just update`
 /// replaced the quake while GNOME Shell keeps the extension it loaded.
 pub const DOCK_CONTRACT_VERSION: u32 = 1;
-/// GNOME Shell's bus name, on whose connection the extension serves [`SHELL_INTERFACE`].
-pub const SHELL_BUS_NAME: &str = "org.gnome.Shell";
-pub const SHELL_PATH: &str = "/io/github/mimux/Shell";
-pub const SHELL_INTERFACE: &str = "io.github.mimux.Shell1";
-/// How long the quake waits for the extension to answer before presenting itself.
-pub const SHELL_CALL_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long focus stays elsewhere before autohide hides the quake, so focus flicker does not.
 const AUTOHIDE_DELAY: Duration = Duration::from_millis(300);

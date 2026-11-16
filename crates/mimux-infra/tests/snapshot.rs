@@ -241,23 +241,54 @@ async fn saved_tabs(database: &Path) -> Vec<(Option<String>, String)> {
     tabs
 }
 
+async fn record_local_machine(database: &Path, name: &str) {
+    let pool = mimux_infra::db::build_runtime_pool(database).await.unwrap();
+    sqlx::query("INSERT INTO local_machine (local_machine_id, name) VALUES (1, ?1)")
+        .bind(name)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+async fn local_machine_names(database: &Path) -> Vec<String> {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(database))
+        .await
+        .unwrap();
+    let names = sqlx::query_scalar("SELECT name FROM local_machine")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    names
+}
+
 #[tokio::test]
 async fn handoff_carries_this_machines_tabs_and_keeps_each_machines_remote_tabs() {
     let directory = tempfile::tempdir().unwrap();
     let source = migrated_database(&directory.path().join("source"), &["work"], None).await;
-    seed_project_tabs(&source, &[(None, "alpha"), (Some("desk"), "alpha-1")]).await;
+    record_local_machine(&source, "tower").await;
+    seed_project_tabs(
+        &source,
+        &[(Some("tower"), "alpha"), (Some("desk"), "alpha-1")],
+    )
+    .await;
     let snapshot = directory.path().join("snapshot.db");
     mimux_infra::snapshot::export_database_snapshot(&source, &snapshot)
         .await
         .unwrap();
     assert_eq!(saved_tabs(&snapshot).await, [(None, "alpha".to_owned())]);
+    assert_eq!(local_machine_names(&snapshot).await, Vec::<String>::new());
 
     let receiver = migrated_database(&directory.path().join("receiver"), &["work"], None).await;
+    record_local_machine(&receiver, "gus").await;
     seed_project_tabs(
         &receiver,
         &[
             (Some("notebook"), "alpha-2"),
-            (None, "alpha-3"),
+            (Some("gus"), "alpha-3"),
             (Some("notebook"), "alpha-4"),
         ],
     )
@@ -275,4 +306,217 @@ async fn handoff_carries_this_machines_tabs_and_keeps_each_machines_remote_tabs(
             (Some("notebook".to_owned()), "alpha-4".to_owned())
         ]
     );
+    assert_eq!(local_machine_names(&staged).await, Vec::<String>::new());
+}
+
+async fn execute_on(database: &Path, statement: &'static str) {
+    let pool = mimux_infra::db::build_runtime_pool(database).await.unwrap();
+    sqlx::query(statement).execute(&pool).await.unwrap();
+    pool.close().await;
+}
+
+async fn count_on(database: &Path, statement: &'static str) -> i64 {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(database))
+        .await
+        .unwrap();
+    let count = sqlx::query_scalar(statement)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    count
+}
+
+/// Each machine keeps its LAN access and its workspace store, whose records and peers name this
+/// machine's replication; an import marks the target's store to restamp, so the snapshot's
+/// workspace reaches its peers.
+#[tokio::test]
+async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = migrated_database(&directory.path().join("source"), &["work"], None).await;
+    record_local_machine(&source, "tower").await;
+    execute_on(
+        &source,
+        "INSERT INTO workspace_store (workspace_store_id, incarnation, sync_rev, clock_hlc) \
+         VALUES (1, 7, 0, 0)",
+    )
+    .await;
+    execute_on(
+        &source,
+        "UPDATE system_settings SET file_icon_theme = 'material'",
+    )
+    .await;
+    execute_on(
+        &source,
+        "INSERT INTO workspace_peer (peer_machine, sync_rev, joined_at) VALUES ('gus', 0, 1)",
+    )
+    .await;
+    execute_on(
+        &source,
+        "INSERT INTO lan_configuration (singleton, enabled, port) VALUES (1, 1, 7682)",
+    )
+    .await;
+    let snapshot = directory.path().join("snapshot.db");
+    mimux_infra::snapshot::export_database_snapshot(&source, &snapshot)
+        .await
+        .unwrap();
+    for statement in [
+        "SELECT count(*) FROM workspace_store",
+        "SELECT count(*) FROM workspace_record",
+        "SELECT count(*) FROM workspace_peer",
+        "SELECT count(*) FROM lan_configuration",
+    ] {
+        assert_eq!(count_on(&snapshot, statement).await, 0, "{statement}");
+    }
+
+    let receiver = migrated_database(&directory.path().join("receiver"), &["work"], None).await;
+    record_local_machine(&receiver, "gus").await;
+    execute_on(
+        &receiver,
+        "INSERT INTO workspace_store (workspace_store_id, incarnation, sync_rev, clock_hlc) \
+         VALUES (1, 9, 0, 0)",
+    )
+    .await;
+    execute_on(
+        &receiver,
+        "UPDATE system_settings SET file_icon_theme = 'material'",
+    )
+    .await;
+    execute_on(
+        &receiver,
+        "INSERT INTO workspace_peer (peer_machine, sync_rev, joined_at) VALUES ('tower', 0, 1)",
+    )
+    .await;
+    execute_on(
+        &receiver,
+        "INSERT INTO lan_configuration (singleton, enabled, port) VALUES (1, 0, 7690)",
+    )
+    .await;
+    let staged = directory.path().join("staged.db");
+    mimux_infra::snapshot::stage_database_snapshot(&snapshot, &staged, &receiver)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        count_on(
+            &staged,
+            "SELECT count(*) FROM workspace_store WHERE incarnation = 9 AND restamp = 1"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count_on(
+            &staged,
+            "SELECT count(*) FROM workspace_record WHERE kind = 'system_settings'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count_on(
+            &staged,
+            "SELECT count(*) FROM workspace_peer WHERE peer_machine = 'tower'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count_on(
+            &staged,
+            "SELECT count(*) FROM lan_configuration WHERE enabled = 0 AND port = 7690"
+        )
+        .await,
+        1
+    );
+}
+
+async fn shared_ids(database: &Path) -> Vec<(String, String, String)> {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(database))
+        .await
+        .unwrap();
+    let ids = sqlx::query_as(
+        "SELECT 'layout', title, shared_id FROM terminal_layout \
+         UNION ALL SELECT 'keybar', title, shared_id FROM terminal_keybar \
+         UNION ALL SELECT 'controls', title, shared_id FROM terminal_controls \
+         UNION ALL SELECT 'menu', display_name, shared_id FROM cmd_palette_menu \
+             WHERE shared_id IS NOT NULL \
+         UNION ALL SELECT 'action', ifnull(display_name, terminal_action_id), shared_id \
+             FROM terminal_action WHERE shared_id IS NOT NULL \
+         UNION ALL SELECT 'profile', name, shared_id FROM profile \
+         ORDER BY 1, 2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+    ids
+}
+
+/// A snapshot whose records took other shared IDs, as one from before shared IDs or from another
+/// machine does, keeps the replaced records' IDs for the ones that match, so an import updates
+/// them on joined machines instead of deleting and recreating them.
+#[tokio::test]
+async fn an_imported_record_keeps_the_shared_id_of_the_record_it_replaces() {
+    use mimux_application::workspace::{
+        keep_workspace_shared_ids::{self, KeepWorkspaceSharedIds},
+        list_shared_workspace_records::{self, ListSharedWorkspaceRecords},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let replaced = migrated_database(&directory.path().join("replaced"), &["work"], None).await;
+    let imported =
+        migrated_database(&directory.path().join("imported"), &["work", "phone"], None).await;
+    let (replaced_ids, imported_ids) = (shared_ids(&replaced).await, shared_ids(&imported).await);
+    assert_ne!(
+        replaced_ids[0].2, imported_ids[0].2,
+        "each database minted its own IDs"
+    );
+
+    let replaced_pool = mimux_infra::snapshot::open_replaced_database(&replaced)
+        .await
+        .unwrap()
+        .unwrap();
+    let records = list_shared_workspace_records::execute(
+        ListSharedWorkspaceRecords,
+        &mut replaced_pool.acquire().await.unwrap(),
+    )
+    .await
+    .unwrap();
+    replaced_pool.close().await;
+    let imported_pool = mimux_infra::snapshot::open_staged_database(&imported)
+        .await
+        .unwrap();
+    let kept = keep_workspace_shared_ids::execute(
+        KeepWorkspaceSharedIds { replaced: records },
+        &mut imported_pool.acquire().await.unwrap(),
+    )
+    .await
+    .unwrap();
+    imported_pool.close().await;
+
+    let renamed = shared_ids(&imported).await;
+    let phone = renamed
+        .iter()
+        .find(|(kind, name, _)| kind == "profile" && name == "phone")
+        .unwrap()
+        .clone();
+    let only_imported = imported_ids
+        .iter()
+        .find(|(kind, name, _)| kind == "profile" && name == "phone")
+        .unwrap();
+    assert_eq!(
+        &phone, only_imported,
+        "a record only the snapshot holds keeps its ID"
+    );
+    let matched: Vec<_> = renamed
+        .into_iter()
+        .filter(|record| *record != phone)
+        .collect();
+    assert_eq!(matched, replaced_ids);
+    assert_eq!(kept.renamed, replaced_ids.len());
 }

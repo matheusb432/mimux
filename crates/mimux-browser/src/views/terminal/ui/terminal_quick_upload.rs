@@ -1,7 +1,7 @@
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::{UploadDirectoryPath, terminal::shell_escaped_path};
+use mimux_models::{Project, UploadDirectoryPath, terminal::shell_escaped_path};
 
 use super::super::{
     profile_terminal_tabs::ProfileTerminalTabsContext, terminal_state::TerminalSessionsContext,
@@ -36,18 +36,27 @@ pub(in crate::views::terminal) fn TerminalQuickUpload() -> impl IntoView {
     let tabs = expect_context::<ProfileTerminalTabsContext>();
     let sessions = expect_context::<TerminalSessionsContext>();
     let constraints = use_upload_file_constraints();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     let directory = Signal::derive(move || {
-        // Uploads land on this machine, so a session on another host offers none.
-        let active = sessions
-            .active_terminal
-            .get()
-            .filter(|session| session.host().is_none())?;
+        let active = sessions.active_terminal.get()?;
         let project_id = tabs.project_id_for_session(&active)?;
+        let projects = projects.get()?.ok()?;
         let project = projects
-            .get()?
-            .ok()?
             .into_iter()
-            .find(|project| project.id() == &project_id && project.is_active())?;
+            .find(|project| project.id() == &project_id);
+        // Another host's Mimux resolves its own copy of the project and refuses a paused one.
+        if let Some(host) = gateway.machine().relative_host(active.host()) {
+            let project_name = project.map_or_else(
+                || project_id.to_string(),
+                |project| project.display_name().to_string(),
+            );
+            return Some(UploadDestination::RemoteProject {
+                host,
+                project_id,
+                project_name,
+            });
+        }
+        let project = project.filter(Project::is_active)?;
         let path = UploadDirectoryPath::try_new(project.upload_directory().resolve(project.path()))
             .ok()?;
         Some(UploadDestination::Project { project_id, path })

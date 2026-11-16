@@ -1,4 +1,4 @@
-//! SPIR-V to GLSL 430 through SPIRV-Cross's C interface, with the options of Ghostty 1.3.1's
+//! SPIR-V to GLSL 430 through SPIRV-Cross's C interface, with the options of Ghostty 1.4.0's
 //! `glslFromSpv`, and the reflection that tells whether a shader animates.
 
 use std::{

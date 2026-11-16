@@ -1,4 +1,4 @@
-//! Nerd Font icon constraints generated from Ghostty 1.3.1's `src/font/nerd_font_attributes.zig`.
+//! Nerd Font icon constraints generated from Ghostty 1.4.0's `src/font/nerd_font_tables.zig`.
 //!
 //! Ghostty generates its table from the Nerd Fonts `font-patcher` scaling rules, which are MIT
 //! licensed by the Nerd Fonts authors; see `LICENSE-GHOSTTY` for Ghostty's license.

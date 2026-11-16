@@ -1,4 +1,4 @@
-//! Records what this box's tmux server, sessions, mimux, and system use through the server's
+//! Records what this box's multiplexer, sessions, mimux, and system use through the server's
 //! resource monitors; reports and snapshots are the text the server renders.
 
 use std::{fmt::Write as _, time::Duration};

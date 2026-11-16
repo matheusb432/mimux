@@ -153,6 +153,8 @@ impl Field {
 pub(super) struct PetSection {
     runtime: Option<PathBuf>,
     pub(super) settings: Option<DeskSettings>,
+    /// Whether a running Clawd waits for a monitor to wake, so he publishes no settings yet.
+    pub(super) is_waiting_for_monitor: bool,
     pub(super) failure: Option<String>,
 }
 
@@ -161,6 +163,7 @@ impl PetSection {
         Self {
             runtime,
             settings: None,
+            is_waiting_for_monitor: false,
             failure: None,
         }
     }
@@ -174,8 +177,16 @@ impl PetSection {
                 Some("The desktop runtime directory is unavailable.".to_owned()),
             ),
         };
-        let changed = settings != self.settings || failure != self.failure;
+        let is_waiting_for_monitor = settings.is_none()
+            && failure.is_none()
+            && self.runtime.as_deref().is_some_and(|runtime| {
+                pet_control::is_waiting_for_monitor(runtime).unwrap_or(false)
+            });
+        let changed = settings != self.settings
+            || is_waiting_for_monitor != self.is_waiting_for_monitor
+            || failure != self.failure;
         self.settings = settings;
+        self.is_waiting_for_monitor = is_waiting_for_monitor;
         self.failure = failure;
         changed
     }
@@ -192,6 +203,10 @@ impl PetSection {
         if !field.is_choice() && !activate {
             return Ok(());
         }
+        anyhow::ensure!(
+            self.settings.is_some() || !self.is_waiting_for_monitor,
+            pet_control::MONITOR_WAKE_NOTICE
+        );
         let settings = self
             .settings
             .as_ref()

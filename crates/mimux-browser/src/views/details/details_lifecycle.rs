@@ -43,7 +43,7 @@ pub(crate) fn ClosedThreadList(count: Signal<usize>, children: ChildrenFn) -> im
         <Show when=move || { count.get() > 0 }>
             <section class="details-closed">
                 <ListRow
-                    on_click=Callback::new(move |()| set_open.set(!open.get_untracked()))
+                    on_click=Callback::new(move |()| set_open.update(bool::toggle))
                     attr:aria-expanded=move || open.get().to_string()
                 >
                     <LucideIcon icon=icondata::LuArchive size=18 />

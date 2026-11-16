@@ -27,15 +27,6 @@ impl From<ClientStart> for pb::ReportClientStartRequest {
                         pb::ClientPageRestartReason::ConnectionRestored
                     }
                     PageRestartReason::Paired => pb::ClientPageRestartReason::Paired,
-                    PageRestartReason::ComputerSwitched => {
-                        pb::ClientPageRestartReason::ComputerSwitched
-                    }
-                    PageRestartReason::ComputerFellBack => {
-                        pb::ClientPageRestartReason::ComputerFellBack
-                    }
-                    PageRestartReason::ComputerForgotten => {
-                        pb::ClientPageRestartReason::ComputerForgotten
-                    }
                 })
             }),
         }
@@ -89,9 +80,6 @@ fn decode_restart_reason(reason: i32) -> Result<PageRestartReason, DecodeModelEr
             Ok(PageRestartReason::ConnectionRestored)
         }
         pb::ClientPageRestartReason::Paired => Ok(PageRestartReason::Paired),
-        pb::ClientPageRestartReason::ComputerSwitched => Ok(PageRestartReason::ComputerSwitched),
-        pb::ClientPageRestartReason::ComputerFellBack => Ok(PageRestartReason::ComputerFellBack),
-        pb::ClientPageRestartReason::ComputerForgotten => Ok(PageRestartReason::ComputerForgotten),
         pb::ClientPageRestartReason::Unspecified => {
             Err(DecodeModelError::InvalidField("restart_reason"))
         }
@@ -113,7 +101,7 @@ mod tests {
             ClientStart {
                 navigation: PageNavigation::Navigate,
                 previous_page_end: PreviousPageEnd::Unloaded,
-                restart_reason: Some(PageRestartReason::ComputerFellBack),
+                restart_reason: Some(PageRestartReason::Paired),
             },
         ] {
             assert_eq!(

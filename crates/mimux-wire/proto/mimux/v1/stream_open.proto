@@ -11,6 +11,7 @@ import "mimux/v1/remote_hosts_stream.proto";
 import "mimux/v1/system_settings_stream.proto";
 import "mimux/v1/terminal_stream.proto";
 import "mimux/v1/usage_stream.proto";
+import "mimux/v1/workspace_stream.proto";
 
 // First frame on each stream. Every stream frame is one message preceded by its unsigned 32-bit
 // big-endian encoded byte length.
@@ -28,5 +29,6 @@ message StreamOpen {
     WatchAgentsRequest agents = 9;
     WatchUsageRequest usage = 10;
     WatchAppItemsRequest app_items = 11;
+    WatchWorkspaceRequest workspace = 12;
   }
 }

@@ -9,7 +9,9 @@ use crate::{
     shared::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
-        ui::{disclosure::use_disclosure_with_initial, lucide_icon::LucideIcon},
+        ui::{
+            disclosure::use_disclosure_with_initial, lucide_icon::LucideIcon, skeleton::Skeleton,
+        },
     },
     views::profiles::{
         api::{
@@ -108,7 +110,7 @@ pub(in crate::views::terminal) fn ProfileSwitcher() -> impl IntoView {
     });
 
     view! {
-        <Show when=move || visible.get()>
+        <Show when=move || visible.get() fallback=ProfileSwitcherPlaceholder>
             <ProfileSwitcherDropdown
                 profiles_resource
                 active_profile_resource
@@ -118,6 +120,18 @@ pub(in crate::views::terminal) fn ProfileSwitcher() -> impl IntoView {
                 on_select=select_profile
             />
         </Show>
+    }
+}
+
+/// Holds the profile name's place while the profiles load.
+#[component]
+fn ProfileSwitcherPlaceholder() -> impl IntoView {
+    view! {
+        <div class="terminal-profile-switcher" aria-busy="true">
+            <span class="ui-page-title-text terminal-profile-trigger">
+                <Skeleton width="8rem" />
+            </span>
+        </div>
     }
 }
 

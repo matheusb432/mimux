@@ -20,6 +20,21 @@ fn context(
     pointer: Option<&Path>,
     conversation: Option<&str>,
 ) -> TestResult<Output> {
+    let hook = conversation.map(|conversation| {
+        json!({
+            "session_id": conversation,
+            "hook_event_name": "UserPromptSubmit",
+            "prompt": "what is this session doing?",
+        })
+    });
+    run_context(fixture, pointer, hook.as_ref())
+}
+
+fn run_context(
+    fixture: &CliFixture,
+    pointer: Option<&Path>,
+    hook: Option<&Value>,
+) -> TestResult<Output> {
     let mut command = fixture.command()?;
     command.args(["ask", "context"]);
     match pointer {
@@ -32,12 +47,7 @@ fn context(
         .stderr(Stdio::piped())
         .spawn()?;
     let mut input = child.stdin.take().ok_or("the hook has no stdin")?;
-    if let Some(conversation) = conversation {
-        let hook = json!({
-            "session_id": conversation,
-            "hook_event_name": "UserPromptSubmit",
-            "prompt": "what is this session doing?",
-        });
+    if let Some(hook) = hook {
         input.write_all(hook.to_string().as_bytes())?;
     }
     drop(input);
@@ -138,5 +148,23 @@ fn an_unchanged_context_is_handed_to_each_new_conversation() -> TestResult {
     handed(&context(&fixture, Some(&pointer), None)?)?;
     handed(&context(&fixture, Some(&pointer), None)?)?;
     assert_silent(&context(&fixture, Some(&pointer), Some("c-2"))?);
+    Ok(())
+}
+
+#[test]
+fn code_output_delivered_through_the_hook_is_handed_no_context() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let directory = tempfile::tempdir()?;
+    let pointer = directory.path().join("ask.json");
+    fs::write(&pointer, json!({"viewed_session": "notes"}).to_string())?;
+    let code_output = json!({
+        "session_id": "c-1",
+        "hook_event_name": "UserPromptSubmit",
+        "source": "poll_event",
+        "prompt": "build finished",
+    });
+
+    assert_silent(&run_context(&fixture, Some(&pointer), Some(&code_output))?);
+    handed(&context(&fixture, Some(&pointer), Some("c-1"))?)?;
     Ok(())
 }

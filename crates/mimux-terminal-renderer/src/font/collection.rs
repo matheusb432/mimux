@@ -1,6 +1,6 @@
 //! Ordered faces per style with lazy loading and fallback size normalization.
 //!
-//! Follows Ghostty 1.3.1's `src/font/Collection.zig` (see `LICENSE-GHOSTTY`).
+//! Follows Ghostty 1.4.0's `src/font/Collection.zig` (see `LICENSE-GHOSTTY`).
 
 use std::{
     collections::HashMap,

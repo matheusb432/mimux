@@ -1,6 +1,7 @@
 use std::{
     ffi::OsStr,
     fs, io,
+    mem::DropGuard,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -25,26 +26,29 @@ const MACHINE_LOCAL_CONFIG_KEYS: [&[&str]; 3] =
 pub fn dispatch(command: DataCommand) -> Result<Outcome, Error> {
     match command {
         DataCommand::Export { to } => export(&to),
-        DataCommand::Import { from } => import(&from),
+        DataCommand::Import { from, force } => import(&from, force),
     }
 }
 
 fn export(to: &Path) -> Result<Outcome, Error> {
     run_server_data([OsStr::new("export"), OsStr::new("--to"), to.as_os_str()])?;
-    if let Err(error) = copy_portable_config(to) {
-        let _ = fs::remove_dir_all(to);
-        return Err(error);
-    }
+    let partial_snapshot = DropGuard::new(to, |directory| {
+        let _ = fs::remove_dir_all(directory);
+    });
+    copy_portable_config(to)?;
+    DropGuard::dismiss(partial_snapshot);
     Ok(success(String::new()))
 }
 
-fn import(from: &Path) -> Result<Outcome, Error> {
+fn import(from: &Path, force: bool) -> Result<Outcome, Error> {
     let imported_config = prepare_imported_config(from)?;
-    run_server_data([
+    let stage = [
         OsStr::new("stage-import"),
         OsStr::new("--from"),
         from.as_os_str(),
-    ])?;
+    ];
+    let forced = force.then_some(OsStr::new("--force"));
+    run_server_data(stage.into_iter().chain(forced))?;
 
     let server_was_active = matches!(
         MimuxService::status().map_err(|error| crate::lifecycle::native_service_error(&error))?,
@@ -291,12 +295,11 @@ mod tests {
             document
                 .get("apps")
                 .and_then(Item::as_array_of_tables)
-                .map(|apps| {
+                .map_or_default(|apps| {
                     apps.iter()
                         .filter_map(|app| app["id"].as_str().map(str::to_owned))
                         .collect()
                 })
-                .unwrap_or_default()
         };
         let mut imported = document(&format!("[server]\nport = 7700\n\n{}", app("desk")));
         keep_machine_local_config(

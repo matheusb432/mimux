@@ -177,34 +177,45 @@ impl ConnectionSecurity {
                     .map(str::trim)
                     .find_map(|cookie| cookie.strip_prefix("mimux_session="))
             });
-        let Some(credential) = bearer
-            .or(cookie)
-            .and_then(|value| ConnectionCredential::parse(value.to_owned()).ok())
-        else {
-            return Ok(None);
-        };
-        let hash = credential_hash(&credential);
-        if bearer.is_some() && hash == self.host_hash {
+        // A page sends its bearer credential to every box and the box that served it also holds
+        // its cookie, which still admits the page when the bearer credential no longer does.
+        let candidates = [
+            bearer.map(|value| (value, CredentialCarrier::Bearer)),
+            cookie.map(|value| (value, CredentialCarrier::Cookie)),
+        ];
+        let mut devices = self.devices.lock().await;
+        for (value, carrier) in candidates.into_iter().flatten() {
+            let Ok(credential) = ConnectionCredential::parse(value.to_owned()) else {
+                continue;
+            };
+            let hash = credential_hash(&credential);
+            if carrier == CredentialCarrier::Bearer && hash == self.host_hash {
+                return Ok(Some(ConnectionAccess {
+                    device: None,
+                    cancellation: ConnectionCancellation::default(),
+                }));
+            }
+            let Some(device) = authenticate::execute(hash, &self.database).await? else {
+                continue;
+            };
+            // A cookie needs the page that paired it; a bearer credential needs it only when a
+            // page sends it, since native clients send no page origin.
+            let page_matches = origin.map(|origin| origin.page == device.origin);
+            if page_matches == Some(false)
+                || (carrier == CredentialCarrier::Cookie && page_matches.is_none())
+            {
+                continue;
+            }
+            let cancellation = devices.entry(device.id.clone()).or_default().clone();
             return Ok(Some(ConnectionAccess {
-                device: None,
-                cancellation: ConnectionCancellation::default(),
+                device: Some(device.id),
+                cancellation: ConnectionCancellation {
+                    device: cancellation,
+                    listener: CancellationToken::new(),
+                },
             }));
         }
-        let mut devices = self.devices.lock().await;
-        let Some(device) = authenticate::execute(hash, &self.database).await? else {
-            return Ok(None);
-        };
-        if bearer.is_none() && origin.is_none_or(|origin| origin.page != device.origin) {
-            return Ok(None);
-        }
-        let cancellation = devices.entry(device.id.clone()).or_default().clone();
-        Ok(Some(ConnectionAccess {
-            device: Some(device.id),
-            cancellation: ConnectionCancellation {
-                device: cancellation,
-                listener: CancellationToken::new(),
-            },
-        }))
+        Ok(None)
     }
 
     pub(crate) async fn revoke(&self, device: PairedDeviceId) -> Result<(), tonic::Status> {
@@ -215,7 +226,18 @@ impl ConnectionSecurity {
         if let Some(cancellation) = devices.remove(&device) {
             cancellation.cancel();
         }
+        self.pairing_changes.send_replace(());
         Ok(())
+    }
+
+    /// Ends the sessions and streams of a device whose row another writer deleted, as a revocation
+    /// replicated from a peer does. Authentication reads the row under the same lock, so a
+    /// session it admits later finds no device.
+    pub(crate) async fn end_device_sessions(&self, device: &PairedDeviceId) {
+        if let Some(cancellation) = self.devices.lock().await.remove(device) {
+            cancellation.cancel();
+        }
+        self.pairing_changes.send_replace(());
     }
 
     pub(crate) async fn admit_pairing(&self) -> Result<(), tonic::Status> {
@@ -233,6 +255,13 @@ impl ConnectionSecurity {
         attempts.1 += 1;
         Ok(())
     }
+}
+
+/// How a request carried a credential.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CredentialCarrier {
+    Bearer,
+    Cookie,
 }
 
 /// A route behind connection authentication, which decides how its rejections are encoded.

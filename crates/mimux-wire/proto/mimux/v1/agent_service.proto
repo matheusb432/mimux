@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
-// Claude Code and Codex agents in this machine's tmux panes. The MUX-0290 spec describes their
-// states, reports, and answers.
+// Claude Code and Codex agents in this machine's tmux panes or herdr-core terminals. The MUX-0290
+// spec describes their states, reports, and answers.
 service AgentService {
   rpc ReportAgentEvent(ReportAgentEventRequest) returns (ReportAgentEventResponse);
   rpc AnswerAgent(AnswerAgentRequest) returns (AnswerAgentResponse);
@@ -14,15 +14,18 @@ service AgentService {
   rpc ResumeAgentThread(ResumeAgentThreadRequest) returns (ResumeAgentThreadResponse);
 }
 
-// One Claude Code hook or status line run in a pane of this machine's default tmux server. The
-// server ignores a report older than the agent's newest. Reports from another tmux server return
-// FAILED_PRECONDITION.
+// One Claude Code hook or status line run in a pane of the multiplexer this machine's server
+// drives: its default tmux server or its herdr-core core. The server ignores a report older than
+// the agent's newest. A report that names no pane of that multiplexer, such as one from another
+// tmux server, returns FAILED_PRECONDITION.
 message ReportAgentEventRequest {
   string conversation_id = 1;
-  // The tmux server socket, the first field of `TMUX`.
+  // The tmux server socket, the first field of `TMUX`; empty outside tmux.
   string tmux_socket_path = 2;
   // The pane number of `TMUX_PANE`, without its `%`.
   uint32 pane_id = 3;
+  // The herdr-core terminal the agent runs in; earlier versions send none.
+  HerdrCoreTerminal herdr_core_terminal = 27;
   // When the reporting command started, in microseconds since the Unix epoch.
   int64 observed_at_unix_micros = 4;
   // The pwf tasks of the agent's session, in order.
@@ -58,10 +61,19 @@ message ReportAgentEventRequest {
     // A subagent's or background agent's `agent_id`.
     string subagent_started = 25;
     string subagent_stopped = 26;
+    AgentCodeOutputDelivered code_output_delivered = 28;
   }
 }
 
 message ReportAgentEventResponse {}
+
+// A herdr-core terminal as a process inside it finds it named.
+message HerdrCoreTerminal {
+  // The socket of its core, `HC_TERMINAL_SOCKET`.
+  string socket_path = 1;
+  // The number its address `HC_TERMINAL_ID` writes, such as 7 for `t7`.
+  uint32 terminal_id = 2;
+}
 
 // The coding agent a conversation runs in; earlier versions report only Claude Code.
 enum AgentHarness {
@@ -82,6 +94,9 @@ message AgentSessionStarted {
 }
 
 message AgentPromptSubmitted {}
+
+// Code Mode handed Claude the output of code that ran in the background.
+message AgentCodeOutputDelivered {}
 
 message AgentIdle {}
 

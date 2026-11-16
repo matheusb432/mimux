@@ -17,13 +17,24 @@ just test
 Focused Cargo commands do not replace these gates.
 Run `just setup` once in a fresh checkout or worktree: it creates the development database that SQL macros compile against and builds the client the server embeds, and the gates stop until it has.
 Use `just --list` and `just --list <module>` to discover recipes in the checkout.
+Other checkouts may run the same gates concurrently; stop your run through its own process or job rather than broad command-line matching such as `pkill -f`.
+Within one checkout, stop an earlier run, including one a tool timeout left running, before starting another: tests execute the binaries Cargo copies into `target/debug`, and a later build rewriting them fails those tests with "Text file busy".
+
+Test pure decisions beside their owner, and persistence, protocol, or process behavior at its owning integration boundary; size fixtures to the behavior under test rather than to production scale.
+Each crate builds its `tests/` files as one `integration` target whose `tests/main.rs` declares every file as a module; declare a new file there, and select one with `just test -p <crate> --test integration <file>::`.
+Run desktop and GUI checks on a private headless display, as their recipes do; [Verification](docs/agents/verification.md#native-platforms) owns the isolation rules.
+
+## Crates
+
+`mimux-models` holds domain invariants, `mimux-wire` serialization, `mimux-application` use cases and capability ports, and `mimux-infra` external adapters; the server, CLI, MCP server, native terminal (`mimux-gui`), browser client, and desktop pet compose them, mostly through the shared gRPC client in `mimux-client`.
+[The architecture gate](xtask/src/verbs/check_structure.rs) owns crate roles and allowed dependency edges, through its `PACKAGE_ROLES` and `allowed` definitions, and runs in `just check`; [crate instructions](crates/AGENTS.md) own the boundary rules.
 
 ## Rules
 
 - Never edit the [README](./README.md).
 - Run `just update` from the main checkout without asking once a verified change to the CLI, server, mimux-gui, Mimux Shell, or mimux-pet is committed on `main`.
-  It reinstalls them here and on the other box, gus or the tower, restarts a running server and Clawd on the new build, and stops a running quake window, which Mimux Shell starts again hidden, and a running Ask window, which its keybinding relaunches.
-  This permits Clawd to redraw his windows on the live display and the quake and Ask windows to close; terminal sessions reattach, and the Ask window's conversations keep running in their sessions.
+  It reinstalls them here and on the other box, gus or the tower, restarts a running server and Clawd on the new build, and stops a running quake window, which Mimux Shell starts again hidden, and a running Ask window, which the recipe starts again minimized when it ran in GNOME.
+  This permits Clawd to redraw his windows on the live display, the quake and Ask windows to close, and the Ask window to start again minimized there; terminal sessions reattach, and the Ask window's conversations keep running in their sessions.
   A change to mimux-pet alone needs only `just pet update`, which updates this box.
 - Write artifacts such as screenshots, logs, reports, and audition mockups with their media and scripts under `.artifacts/<topic>/` in the main checkout, the first path `git worktree list` prints, even from a worktree, so they outlive it.
   Recipes and tools that write their own `.artifacts/` output keep writing it in the checkout that runs them.
@@ -31,8 +42,7 @@ Use `just --list` and `just --list <module>` to discover recipes in the checkout
 
 ### Git guidance
 
-- Before closing a task developed on another branch, squash its commits into one per major outcome, rebase them onto `main`, and fast-forward `main` to them without a merge commit.
-  Then run `tools/git/fast-forward-other-box-main.sh` to fast-forward the other box's `main`, remove the task's worktree, and delete its branch.
+- Land a task developed on another branch with `pwf task land` after squashing its commits into one per major outcome.
 
 ## Task guides
 
@@ -41,15 +51,16 @@ Read the guide for the affected behavior and implementation boundary.
 
 - [Files](docs/agents/files.md): browsing, search, previews, and uploads.
 - [Apps](docs/agents/apps.md): configured local apps, their sockets, and how mimux fronts them.
-- [Terminal](docs/agents/terminal.md): sessions, streams, tabs, activity, quick-read, and terminal settings.
-- [Architecture](docs/agents/architecture.md): crate ownership and dependency direction.
+- [Terminal](docs/agents/terminal.md): sessions, streams, tabs, panes, activity, quick-read, agents, and browser terminal controls, indexed by area.
+- [GUI](docs/gui.md): what the native terminal, mimux-gui, does, indexed by area; [its checks](docs/agents/gui-checks.md) list its integration tests, scenes, and renderer oracle.
+- [Architecture](docs/agents/architecture.md): which crate and module owns each responsibility, and the native terminal's boundaries.
 - [CLI](docs/agents/cli.md): installed commands, service lifecycle, health, and private access.
 - [MCP](docs/agents/mcp.md): the `mimux mcp` server coding agents use, its tools, output, and registration.
 - [Backend](docs/agents/backend.md): database lifecycle, stores, diagnostics, resource monitors, and adapters.
 - [Client](docs/agents/client.md): workspace navigation and shared UI contracts.
 - [Desktop pet](docs/agents/pet.md): Clawd's recipes, server link, directories, and their legacy fallbacks.
 - [GNOME Shell](docs/agents/gnome-shell.md): Mimux Shell, the extension that docks the quake, its contract with mimux-gui, and its checks.
-- [Verification](docs/agents/verification.md): test selection, runtime checks, and benchmarks.
+- [Verification](docs/agents/verification.md): test targets, hermetic server and browser checks, native platform isolation, and benchmarks.
 
 ## Maintaining agent docs
 

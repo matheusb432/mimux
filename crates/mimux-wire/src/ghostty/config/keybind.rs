@@ -194,7 +194,7 @@ enum LegacyKey {
     Character(char, Option<PhysicalKey>),
 }
 
-/// Ghostty 1.1 key names that 1.3.1 still accepts.
+/// Ghostty 1.1 key names that 1.4.0 still accepts.
 const LEGACY_KEYS: &[(&str, LegacyKey)] = &[
     ("zero", LegacyKey::Character('0', Some(PhysicalKey::Digit0))),
     ("one", LegacyKey::Character('1', Some(PhysicalKey::Digit1))),
@@ -427,7 +427,7 @@ enum Parameter {
     Required,
 }
 
-/// Ghostty 1.3.1 actions without a [`KeybindAction`] variant.
+/// Ghostty 1.4.0 actions without a [`KeybindAction`] variant.
 const OTHER_ACTIONS: &[(&str, Parameter)] = &[
     ("reset", Parameter::None),
     ("copy_url_to_clipboard", Parameter::None),
@@ -446,11 +446,14 @@ const OTHER_ACTIONS: &[(&str, Parameter)] = &[
     ("write_screen_file", Parameter::Required),
     ("write_selection_file", Parameter::Required),
     ("new_window", Parameter::None),
+    ("move_tab_to_new_window", Parameter::None),
     ("toggle_tab_overview", Parameter::None),
     ("prompt_surface_title", Parameter::None),
     ("prompt_tab_title", Parameter::None),
+    ("prompt_window_title", Parameter::None),
     ("set_surface_title", Parameter::Required),
     ("set_tab_title", Parameter::Required),
+    ("set_window_title", Parameter::Required),
     ("new_split", Parameter::Optional),
     ("goto_split", Parameter::Required),
     ("goto_window", Parameter::Required),
@@ -462,7 +465,7 @@ const OTHER_ACTIONS: &[(&str, Parameter)] = &[
     ("inspector", Parameter::Required),
     ("show_gtk_inspector", Parameter::None),
     ("show_on_screen_keyboard", Parameter::None),
-    ("open_config", Parameter::None),
+    ("open_config", Parameter::Optional),
     ("close_window", Parameter::None),
     ("close_all_windows", Parameter::None),
     ("toggle_maximize", Parameter::None),
@@ -632,7 +635,7 @@ mod tests {
             keybind.sequence(),
             [trigger(ctrl(), TriggerKey::Unicode('='))]
         );
-        assert_eq!(keybind.action(), &KeybindAction::Text("=".to_owned()));
+        assert_eq!(keybind.action(), &KeybindAction::Text(b"=".to_vec()));
 
         assert_eq!(
             bind("ctrl+/=text:/")?.sequence(),
@@ -682,6 +685,9 @@ mod tests {
             "a=cursor_key:x",
             "a=new_window:now",
             "a=goto_split",
+            "a=move_tab_to_new_window:1",
+            "a=prompt_window_title:logs",
+            "a=set_window_title",
             "a=copy_to_clipboard:rtf",
             "a=set_font_size:nan",
             "a=increase_font_size:inf",
@@ -701,9 +707,11 @@ mod tests {
             ("esc:d", KeybindAction::Esc("d".to_owned())),
             (
                 r"text:\x1b:wq\n",
-                KeybindAction::Text("\u{1b}:wq\n".to_owned()),
+                KeybindAction::Text(b"\x1b:wq\n".to_vec()),
             ),
-            ("text:", KeybindAction::Text(String::new())),
+            (r"text:\xe9", KeybindAction::Text(vec![0xe9])),
+            ("text:é", KeybindAction::Text("é".as_bytes().to_vec())),
+            ("text:", KeybindAction::Text(Vec::new())),
             ("goto_tab:3", KeybindAction::GotoTab(3)),
             ("move_tab:-1", KeybindAction::MoveTab(-1)),
             ("close_tab", KeybindAction::CloseTab(CloseTabMode::This)),
@@ -738,6 +746,32 @@ mod tests {
             ),
         ] {
             assert_eq!(decode_action(input), Ok(expected), "{input}");
+        }
+    }
+
+    #[test]
+    fn actions_new_in_ghostty_1_4_decode_as_other_actions() {
+        for (input, name, parameter) in [
+            ("move_tab_to_new_window", "move_tab_to_new_window", None),
+            ("prompt_window_title", "prompt_window_title", None),
+            (
+                "set_window_title:build logs",
+                "set_window_title",
+                Some("build logs"),
+            ),
+            ("set_window_title:", "set_window_title", Some("")),
+            ("open_config", "open_config", None),
+            ("open_config:os_open", "open_config", Some("os_open")),
+            ("open_config:new_window", "open_config", Some("new_window")),
+        ] {
+            assert_eq!(
+                decode_action(input),
+                Ok(KeybindAction::Other(OtherKeybindAction {
+                    name,
+                    parameter: parameter.map(str::to_owned),
+                })),
+                "{input}"
+            );
         }
     }
 }

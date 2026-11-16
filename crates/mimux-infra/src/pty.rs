@@ -27,13 +27,8 @@ pub struct ChildSpec {
 }
 
 /// Names the variables a multiplexer exports to identify its own panes.
-pub(crate) const NESTED_MULTIPLEXER_ENVIRONMENT: [&str; 5] = [
-    "TMUX",
-    "TMUX_PANE",
-    "ZELLIJ",
-    "ZELLIJ_SESSION_NAME",
-    "ZELLIJ_PANE_ID",
-];
+pub(crate) const NESTED_MULTIPLEXER_ENVIRONMENT: [&str; 4] =
+    ["TMUX", "TMUX_PANE", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET"];
 
 fn clear_nested_multiplexer(cmd: &mut CommandBuilder) {
     // Prevent a multiplexer from treating the child as a nested client.
@@ -187,26 +182,6 @@ impl PtyProcess {
     /// Dropping the process performs the same cleanup.
     pub fn shutdown(mut self) {
         self.terminate();
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn wait_for_output(&self, timeout: std::time::Duration) -> std::io::Result<bool> {
-        let fd = self
-            .master
-            .as_raw_fd()
-            .ok_or_else(|| std::io::Error::other("PTY does not expose its output descriptor"))?;
-        let mut descriptor = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
-        // SAFETY: descriptor names the master owned by self and remains valid for this call.
-        let ready = unsafe { libc::poll(&raw mut descriptor, 1, timeout_ms) };
-        if ready < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(ready > 0)
     }
 
     /// Names the terminal device the child sees, which multiplexers use to identify its client.
@@ -497,9 +472,11 @@ mod tests {
         let mut cmd = CommandBuilder::new("tmux");
         cmd.env("TMUX", "/tmp/tmux/default,1,0");
         cmd.env("TMUX_PANE", "%1");
-        cmd.env("ZELLIJ", "0");
-        cmd.env("ZELLIJ_SESSION_NAME", "work");
-        cmd.env("ZELLIJ_PANE_ID", "1");
+        cmd.env("HC_TERMINAL_ID", "t7");
+        cmd.env(
+            "HC_TERMINAL_SOCKET",
+            "/run/user/1000/herdr-core/default.sock",
+        );
         cmd.env("MIMUX_TEST_KEEP", "keep");
 
         clear_nested_multiplexer(&mut cmd);

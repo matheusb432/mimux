@@ -69,13 +69,9 @@ impl ToVariant for SummonContext {
             (
                 tab.session
                     .host()
-                    .map(|host| host.as_ref().to_owned())
-                    .unwrap_or_default(),
+                    .map_or_default(|host| host.as_ref().to_owned()),
                 tab.session.name().to_string(),
-                tab.project
-                    .as_ref()
-                    .map(ToString::to_string)
-                    .unwrap_or_default(),
+                tab.project.as_ref().map_or_default(ToString::to_string),
             )
         });
         (self.window_active, host, session, project).to_variant()

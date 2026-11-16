@@ -15,7 +15,10 @@ use mimux_models::{
 use mimux_wire::pb;
 use prost::Message as _;
 
-use super::{AgentMonitor, thread_sync::accept_announcement};
+use super::{
+    AgentMonitor,
+    thread_sync::{AgentSyncRefusal, accept_announcement},
+};
 use crate::{demand, retry_delay::RetryDelay};
 
 const RETRY_DELAY_MIN: Duration = Duration::from_secs(2);
@@ -74,8 +77,8 @@ pub(super) async fn observe(monitor: &AgentMonitor, host: RemoteHost) {
                 continue;
             }
         };
-        if let ObservationEnd::Failed(reason) = ended {
-            let reason = format!("{reason:#}");
+        if let ObservationEnd::Failed(error) = ended {
+            let reason = format!("{error:#}");
             tracing::debug!(%host, %reason, "observing remote agents failed");
             if mode.live {
                 monitor.record_remote(
@@ -83,8 +86,8 @@ pub(super) async fn observe(monitor: &AgentMonitor, host: RemoteHost) {
                     RemoteHostAgentsObservation::Unreachable(reason.clone()),
                 );
             }
-            if mode.sync {
-                monitor.record_peer_sync(&host, AgentHostSync::Unreachable(reason));
+            if mode.sync && monitor.record_peer_sync(&host, AgentHostSync::Unreachable(reason)) {
+                report_other_name(&error);
             }
         }
         let delay = delays.after(false);
@@ -98,6 +101,20 @@ pub(super) async fn observe(monitor: &AgentMonitor, host: RemoteHost) {
             Ok(()) = syncs.changed() => {}
             () = mode_changed(&mut watchers, mode) => left_live(monitor, &host, mode),
         }
+    }
+}
+
+/// Warns once a host's refusal for announcing another machine's name begins: saved tabs and agent
+/// threads name machines by the name each announces, so a host whose alias here differs reads as
+/// another machine.
+fn report_other_name(error: &anyhow::Error) {
+    if let Some(AgentSyncRefusal::OtherName { dialed, announced }) = error.downcast_ref() {
+        tracing::warn!(
+            host = %dialed,
+            announced = %announced,
+            "a configured host announces another machine name; its `[remote] name` must equal \
+             the alias this machine dials it by"
+        );
     }
 }
 

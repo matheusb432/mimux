@@ -123,7 +123,7 @@ fn sprite_characters_are_the_codepoints_ghostty_draws() {
     assert!(SpriteCodepoint::new(0xE0D3).is_none());
 }
 
-/// The cell sizes Ghostty 1.3.1 draws its reference images at: width, ascent, descent, and line
+/// The cell sizes Ghostty 1.4.0 draws its reference images at: width, ascent, descent, and line
 /// thickness.
 const REFERENCE_SIZES: [(u32, u32, u32, u32); 4] = [
     (18, 30, 6, 4),

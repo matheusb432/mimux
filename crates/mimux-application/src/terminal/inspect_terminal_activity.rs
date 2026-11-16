@@ -46,7 +46,7 @@ pub fn scan_from_panes(
 fn session_title(pane: &TerminalPaneInspection) -> Option<TerminalTitle> {
     TerminalTitle::from_text(&pane.title).or_else(|| {
         let process = &pane.foreground_process_name;
-        TerminalTitle::from_text(process.strip_prefix('-').unwrap_or(process))
+        TerminalTitle::from_text(process.trim_prefix('-'))
     })
 }
 

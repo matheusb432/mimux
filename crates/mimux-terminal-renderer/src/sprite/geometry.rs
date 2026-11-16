@@ -1,6 +1,6 @@
 //! Line weights, cell fractions, and placement shared by the character sprites.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/common.zig` (see `LICENSE-GHOSTTY`).
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/common.zig` (see `LICENSE-GHOSTTY`).
 
 use std::ops::BitOr;
 

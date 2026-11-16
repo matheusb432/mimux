@@ -1,0 +1,229 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// Asks a box for the workspace records it changed after `cursor`, or every record without one.
+// The box announces itself first, then sends its records in change order, a page at a time, and
+// each later change as it commits, until the stream closes. A box's peer opens this stream through
+// `mimux workspace watch` on that box.
+message WatchWorkspaceRequest {
+  optional WorkspaceCursor cursor = 1;
+}
+
+message WorkspaceCursor {
+  fixed64 incarnation = 1;
+  uint64 sync_rev = 2;
+}
+
+message WatchWorkspaceResponse {
+  oneof response {
+    WorkspaceAnnouncement announcement = 1;
+    WorkspaceRecords records = 2;
+  }
+}
+
+// The box's machine name, the life of its store, and the last change it holds.
+message WorkspaceAnnouncement {
+  string machine = 1;
+  fixed64 incarnation = 2;
+  uint64 sync_rev = 3;
+  // The Tailscale HTTPS origin at which the box serves the app, which the observing box tells its
+  // clients so they can call this box instead; absent while the box serves none.
+  optional string https_origin = 4;
+}
+
+// Records in change order, and the revision a cursor reaches once it holds them. `more` is set
+// when records the box had committed as it read these follow at once; a receiver holding records
+// without it has caught up with the box.
+message WorkspaceRecords {
+  repeated WorkspaceRecord records = 1;
+  uint64 through_sync_rev = 2;
+  bool more = 3;
+}
+
+// One version of a record. `kind` and `key` are the record's identity, as `workspace_record`
+// stores them; a tombstone sets `deleted` and carries no value, and a record that is not deleted
+// but carries no value this build knows comes from a newer peer.
+message WorkspaceRecord {
+  string kind = 1;
+  string key = 2;
+  int64 version_hlc = 3;
+  string version_machine = 4;
+  uint64 sync_rev = 5;
+  bool deleted = 6;
+  oneof value {
+    WorkspaceTerminalAction terminal_action = 10;
+    WorkspaceTerminalBuiltInAction terminal_built_in_action = 11;
+    WorkspaceTerminalWidgetControl terminal_widget_control = 12;
+    WorkspaceTerminalKeybar terminal_keybar = 13;
+    WorkspaceCmdPaletteMenu cmd_palette_menu = 14;
+    WorkspaceTerminalControls terminal_controls = 15;
+    WorkspaceTerminalLayout terminal_layout = 16;
+    WorkspaceSystemSettings system_settings = 17;
+    WorkspaceProject project = 18;
+    WorkspaceProjectTabs project_tabs = 19;
+    WorkspaceProfile profile = 20;
+    WorkspaceProfileOrder profile_order = 21;
+    WorkspaceProfileProjects profile_projects = 22;
+    WorkspacePairedDevice paired_device = 23;
+  }
+}
+
+// A terminal action by the identity every box gives it.
+message WorkspaceTerminalActionReference {
+  oneof action {
+    string built_in = 1;
+    string custom = 2;
+  }
+}
+
+// A placeable control: a widget, or an action's control.
+message WorkspaceTerminalControlReference {
+  oneof control {
+    string widget = 1;
+    WorkspaceTerminalActionReference action = 2;
+  }
+}
+
+message WorkspaceTerminalAction {
+  optional string display_name = 1;
+  optional string icon_id = 2;
+  optional string color_override = 3;
+  oneof payload {
+    WorkspaceTerminalActionText text = 4;
+    WorkspaceTerminalActionKeyCombination key_combination = 5;
+  }
+  optional string control_opacity = 6;
+}
+
+message WorkspaceTerminalActionText {
+  string text = 1;
+  bool submit = 2;
+}
+
+message WorkspaceTerminalActionKeyCombination {
+  string key = 1;
+  optional string modifier = 2;
+}
+
+message WorkspaceTerminalBuiltInAction {
+  optional string display_name = 1;
+  optional string icon_id = 2;
+  optional string color_override = 3;
+  optional string control_opacity = 4;
+}
+
+message WorkspaceTerminalWidgetControl {
+  string opacity = 1;
+}
+
+message WorkspaceTerminalKeybar {
+  string title = 1;
+  repeated WorkspaceTerminalActionReference actions = 2;
+}
+
+// A command menu graph: its root first, then the submenus its entries open by position here.
+message WorkspaceCmdPaletteMenu {
+  repeated WorkspaceCmdPaletteMenuNode menus = 1;
+}
+
+message WorkspaceCmdPaletteMenuNode {
+  string display_name = 1;
+  string icon_id = 2;
+  repeated WorkspaceCmdPaletteMenuEntry entries = 3;
+}
+
+message WorkspaceCmdPaletteMenuEntry {
+  oneof entry {
+    WorkspaceTerminalActionReference action = 1;
+    uint32 submenu = 2;
+  }
+}
+
+message WorkspaceTerminalControls {
+  string title = 1;
+  repeated WorkspaceTerminalControlsVariant variants = 2;
+}
+
+message WorkspaceTerminalControlsVariant {
+  bool keyboard_shown = 1;
+  double viewport_width = 2;
+  double viewport_height = 3;
+  double screen_width = 4;
+  double screen_height = 5;
+  repeated WorkspaceTerminalControlPlacement placements = 6;
+}
+
+message WorkspaceTerminalControlPlacement {
+  uint32 position = 1;
+  WorkspaceTerminalControlReference control = 2;
+  double x = 3;
+  double y = 4;
+}
+
+message WorkspaceTerminalLayout {
+  string title = 1;
+  string icon_id = 2;
+  string color = 3;
+  string cmd_palette_menu = 4;
+  string keybar = 5;
+  string controls = 6;
+}
+
+message WorkspaceSystemSettings {
+  string file_icon_theme = 1;
+  string terminal_tab_title_mode = 2;
+  string default_terminal_layout = 3;
+}
+
+message WorkspaceProject {
+  string display_name = 1;
+  string directory = 2;
+  string mux_session_name = 3;
+  optional string color = 4;
+  string appearance_icon = 5;
+  optional string appearance_color_override = 6;
+  string created_at = 7;
+  optional string paused_at = 8;
+  string viewable_extensions = 9;
+  string file_ignore_mode = 10;
+  string upload_directory_kind = 11;
+  string upload_directory = 12;
+  optional bool push_notifications_enabled = 13;
+  string terminal_tab_title = 14;
+  string quick_read_mode = 15;
+  optional string terminal_layout = 16;
+}
+
+message WorkspaceProjectTab {
+  string machine = 1;
+  string session = 2;
+}
+
+message WorkspaceProjectTabs {
+  repeated WorkspaceProjectTab tabs = 1;
+}
+
+message WorkspaceProfile {
+  string name = 1;
+  string file_filter = 2;
+  string appearance_icon = 3;
+  string appearance_color = 4;
+  optional string terminal_layout = 5;
+}
+
+message WorkspaceProfileOrder {
+  repeated string profiles = 1;
+}
+
+message WorkspaceProfileProjects {
+  repeated string shown = 1;
+  repeated string paused = 2;
+}
+
+message WorkspacePairedDevice {
+  bytes credential_hash = 1;
+  string label = 2;
+  string origin = 3;
+  int64 created_at = 4;
+}

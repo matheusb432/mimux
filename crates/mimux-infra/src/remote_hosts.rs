@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use mimux_models::{RemoteHost, agents::AgentHostName};
+use mimux_models::{MachineName, RemoteHost};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -67,7 +67,7 @@ pub fn read(path: &Path) -> Result<Vec<RemoteHost>, RemoteHostsConfigError> {
 
 /// Reads `remote.name`, the name this machine's peers' SSH aliases give it; a missing file or key
 /// names none.
-pub fn read_name(path: &Path) -> Result<Option<AgentHostName>, RemoteHostsConfigError> {
+pub fn read_name(path: &Path) -> Result<Option<MachineName>, RemoteHostsConfigError> {
     let Some(document) = read_document(path)? else {
         return Ok(None);
     };
@@ -96,14 +96,14 @@ fn read_document(path: &Path) -> Result<Option<toml_edit::DocumentMut>, RemoteHo
         })
 }
 
-fn parse_name(document: &toml_edit::DocumentMut) -> Result<Option<AgentHostName>, String> {
+fn parse_name(document: &toml_edit::DocumentMut) -> Result<Option<MachineName>, String> {
     let Some(name) = document.get("remote").and_then(|remote| remote.get("name")) else {
         return Ok(None);
     };
     let name = name
         .as_str()
         .ok_or_else(|| "must be this machine's name as a string, such as \"tower\"".to_owned())?;
-    AgentHostName::try_new(name.to_owned())
+    MachineName::try_new(name.to_owned())
         .map(Some)
         .map_err(|error| format!("is `{name}`, but {error}"))
 }

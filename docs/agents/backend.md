@@ -42,13 +42,15 @@ An add that fails as unreachable or out of time may have added its task, and one
 
 ## Resource monitors
 
-Resource monitors record what this machine's tmux server, each session's processes, mimux-server, mimux-gui, and the system use, so an agent can look for optimization chances over a stretch of work.
+Resource monitors record what this machine's multiplexer, each session's processes, mimux-server, mimux-gui, and the system use, so an agent can look for optimization chances over a stretch of work.
+The multiplexer is the lifecycle's: the tmux server with its clients, or herdr-core's core with its holders, the processes that run its terminals' programs.
 [The service contract](../../crates/mimux-wire/proto/mimux/v1/resource_monitor_service.proto) and [`mimux monitor`](../cli-api.md#resource-monitors) expose them on this machine only.
 
-[The reader](../../crates/mimux-infra/src/resource_monitors.rs) scans every process's `/proc/<pid>/stat` with the system's load and memory, and, under the tmux lifecycle, [one tmux client run](../../crates/mimux-infra/src/tmux/resource_layout.rs) that lists the server's panes and clients.
-Other lifecycles and hermetic servers record no tmux figures, and servers on other platforms report monitors as unavailable.
-When that tmux run fails or times out, the sample keeps its system and process figures and marks its tmux server and session figures missing, which reports and snapshots note.
-[Sampling](../../crates/mimux-models/src/resource_monitors/sample.rs) gives each process to its nearest owning ancestor: a pane's process for that pane's session, mimux-server, or a mimux-gui process.
+[The reader](../../crates/mimux-infra/src/resource_monitors.rs) scans every process's `/proc/<pid>/stat` with the system's load and memory, and the multiplexer's layout: under the tmux lifecycle, [one tmux client run](../../crates/mimux-infra/src/tmux/resource_layout.rs) that lists the server's panes and clients, and under the herdr-core lifecycle, [one connection to the core's socket](../../crates/mimux-infra/src/herdr_core/resource_layout.rs) that asks for the core, its holders, and its terminals and, unlike `hc`, starts no core when none runs.
+The direct-shell lifecycle and hermetic servers record no multiplexer figures, and servers on other platforms report monitors as unavailable.
+When the multiplexer fails or does not answer in time, the sample keeps its system and process figures and marks its multiplexer server and session figures missing, which reports and snapshots note.
+herdr-core does not count a terminal's viewers, so its samples and reports hold no client counts, and the observation of sessions without clients leaves its sessions out.
+[Sampling](../../crates/mimux-models/src/resource_monitors/sample.rs) gives each process to its nearest owning ancestor: a pane's process or herdr-core terminal's program for that session, mimux-server, or a mimux-gui process; the multiplexer's server and holders count only as themselves, even when mimux-server started them.
 A group's CPU share sums what each process it holds now used since the previous sample, with the children it reaped meanwhile less what they had used by then, so builds of short-lived processes count and a pane that moves to another session brings only its time since; a process's share counts its own time, and resident memory sums count shared pages once per process.
 The same module bounds the sessions and top processes one sample keeps.
 
@@ -70,7 +72,7 @@ A recording stops taking samples short of the file size bound and ends as interr
 
 SQLx checks queries online against the disposable database prepared by [database setup](../../xtask/src/verbs/database.rs).
 
-Infrastructure applies the embedded catalog while constructing the runtime pool, before binding listeners or reading application state.
+Infrastructure applies the embedded catalog while constructing the runtime pool, before binding listeners or reading application state; the server then records its machine name in the database, as [Terminal](terminal/tabs.md#tab-intent-and-navigation) describes.
 A database lock serializes startup; each SQLx migration is transactional, and ledger validation rejects dirty, unknown, or changed entries.
 The installed server migrates its database on startup; there is no separate installed migrator.
 
@@ -93,7 +95,27 @@ A merge writes only the rows it takes that differ from those held, with each thr
 The process root drains requests before stopping and joining the database worker.
 Abort-on-drop handles interrupted startup or owners without orderly shutdown.
 
+## Workspace replication
+
+Joined boxes replicate the workspace both ways; [the records model](../../crates/mimux-models/src/workspace/record.rs) lists each replicated aggregate, its key, and its value, and what stays with each box.
+Records name one another by shared IDs every box gives them, since each database numbers its rows on its own; [migration 0017](../../crates/mimux-migrator/migrations/0017_workspace_replication.sql) adds `shared_id` to the roots without a natural key and mints one for every row inserted without it.
+
+- **Capture.** The migration's triggers stamp a record's version, a [hybrid logical clock reading](../../crates/mimux-models/src/workspace/version.rs) with this machine's name, and its place in the change sequence on every write, whichever connection makes it, foreign-key cascades included; machine-local columns stamp nothing.
+  They stay inert until [opening the store](../../crates/mimux-application/src/workspace/open_workspace_store.rs) at startup, which versions what they missed and tombstones recorded keys whose aggregate is gone, and while a peer's page applies.
+  A table or trigger added without stamping fails [the capture tests](../../crates/mimux-infra/tests/workspace_capture.rs).
+- **Stream.** `mimux workspace watch`, run by a peer over SSH, opens [the record stream](../../crates/mimux-server/src/webtransport/workspace.rs): an announcement, then the records after the peer's cursor in change order, a page at a time, then each change as it commits; [the store follower](../../crates/mimux-server/src/workspace_replication.rs) wakes it on committed changes and on pairing changes, so a revocation leaves at once, and polls for writes from other processes; a page marks when more records committed before it follow at once.
+- **Gateways.** The announcement carries the Tailscale HTTPS origin the box serves the app at, which [replication](../../crates/mimux-server/src/workspace_replication.rs) reads from its Tailscale access at startup, periodically while it has peers, and after each Tailscale request; the observing box keeps each peer's announced origin and lists its peers with them in the authentication answer to an authenticated caller, from which [the PWA](client.md#connections-and-shared-state) learns the boxes it may call.
+- **Applier.** [Applying a page](../../crates/mimux-application/src/workspace/apply_workspace_records.rs) keeps the newer version of each record, values before tombstones and each after what it references, through [the workspace store](../../crates/mimux-infra/src/workspace/store.rs) in one transaction with the peer's cursor; projects and layout deletions go through the shared stores, so `ProjectCache` stays coherent.
+  A record whose reference has not arrived, that clashes with another, whose version runs further ahead of this box's clock than [the lead bound](../../crates/mimux-models/src/workspace/version.rs), or that this build [cannot read](../../crates/mimux-wire/src/grpc/workspace.rs) waits parked alone while the rest of its page applies; parked records [retry](../../crates/mimux-application/src/workspace/retry_parked_workspace_records.rs) after each page, at startup, after each change here, and periodically while any wait. A tombstone of a record something here references waits parked while the stream marks that more records follow, then loses once caught up, and the record is stamped again.
+  A deletion that changes other records here, such as a layout cleared from profiles, stamps them at the deletion's version unless they hold a later one, so the peer's later edits to them still apply; tombstones of a project's tabs or a profile's projects empty an owner that lives on.
+  Whether a project is paused here decides its position in each profile, whatever the peer's record held.
+  The server then publishes the committed changes the page made and ends the sessions of devices it removed; a stop or sync request interrupts an observer only while it waits for the peer, never between applying a page and publishing it. A page that fails to apply leaves the peer refused with the reason and a warning.
+  The last writer wins per record, so two boxes changing one record at once, such as opening tabs in one project, keep one box's change.
+- **Joining.** Replication runs only with peers this box joined. [Joining](../../crates/mimux-server/src/workspace_replication/joining.rs) makes the other box a copy of this one's workspace: [the replacement](../../crates/mimux-models/src/workspace/replacement.rs) matches the records both hold, by shared ID or by what names them, so the other box keeps their row IDs, and reports what the other box deletes, replaces, and keeps. Only paired devices are a union: this box [adds](../../crates/mimux-application/src/workspace/add_workspace_devices.rs) the other box's, and the other box [adopts](../../crates/mimux-application/src/workspace/adopt_workspace.rs) this box's records at their versions, deletes what this box lacks but its devices, and keeps its devices. Both boxes first rehearse their writes in transactions they roll back, and the join stops when either refuses any; otherwise it backs up both databases and each commits all or nothing. Leaving removes the peer on one box only.
+- **Snapshots.** The workspace store is machine state in snapshots. [Importing](../../crates/mimux-server/src/data.rs) refuses a box with joined peers unless forced, gives the imported records that [match](../../crates/mimux-application/src/workspace/keep_workspace_shared_ids.rs) the replaced ones their shared IDs, and restamps every record but the target's paired devices, so it replaces the workspace on the joined boxes.
+
 ## Verification
 
 [Verification](verification.md) owns test boundaries and disposable runtime checks.
-[Terminal](terminal.md#stream-and-resume-contracts) owns terminal backpressure and recovery behavior.
+[The two-server tests](../../crates/mimux-server/tests/workspace/replication.rs) run joined hermetic servers whose `ssh` relays to each other's record stream.
+[Terminal](terminal/streams.md#stream-and-resume-contracts) owns terminal backpressure and recovery behavior.

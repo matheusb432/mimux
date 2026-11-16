@@ -268,7 +268,7 @@ async fn measure(step: &mut Step<'_>, projects: usize, output: bool) -> Result<S
         swipes.push(measurement);
         rss = rss.max(tree.rss_bytes()?);
         let to = if index % 4 < 2 {
-            first_active = !first_active;
+            first_active.toggle();
             neighbor
         } else {
             from

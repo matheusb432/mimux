@@ -193,11 +193,13 @@ inherits = "dev"
 debug = false
 strip = "symbols"
 
+# Thin LTO across 16 codegen units keeps `just update` to minutes; whole-program LTO
+# in one unit took about 12 minutes for a client 16% smaller compressed.
 [profile.release]
 strip = true
 opt-level = "z"
-lto = true
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 
 # The pet rasterises every frame on the CPU, which size optimisation slows.
 [profile.release.package.mimux-pet]

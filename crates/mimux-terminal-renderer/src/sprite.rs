@@ -14,6 +14,7 @@ mod canvas;
 mod decoration;
 mod geometric_shapes;
 mod geometry;
+mod inset;
 mod legacy_computing;
 mod legacy_computing_supplement;
 mod powerline;
@@ -85,7 +86,7 @@ impl Sprite {
     }
 }
 
-/// A codepoint Ghostty 1.3.1 draws itself rather than taking from a font.
+/// A codepoint Ghostty 1.4.0 draws itself rather than taking from a font.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SpriteCodepoint(u32);
 
@@ -105,7 +106,7 @@ impl SpriteCodepoint {
 
 type DrawFunction = fn(u32, &mut Canvas, &CellMetrics);
 
-/// The codepoints each Unicode block's drawing covers, as Ghostty 1.3.1 lists them.
+/// The codepoints each Unicode block's drawing covers, as Ghostty 1.4.0 lists them.
 const CODEPOINT_RANGES: [(RangeInclusive<u32>, DrawFunction); 25] = [
     (0x2500..=0x257F, box_drawing::draw),
     (0x2580..=0x259F, block_elements::draw),

@@ -27,7 +27,10 @@ use mimux_models::{
 };
 use thiserror::Error;
 
-use crate::ports::{TerminalClient, TerminalClientError, TerminalTarget};
+use crate::ports::{
+    FileSystemError, FileSystemErrorKind, FileSystemProbe, TerminalClient, TerminalClientError,
+    TerminalTarget,
+};
 
 /// Bounds the names a new session tries when concurrent creators keep taking the chosen one
 /// first.
@@ -72,6 +75,52 @@ pub(crate) async fn create_first_free_session(
         }
     }
     Ok(None)
+}
+
+/// Why a new session cannot start in the directory it names.
+#[derive(Debug, Error)]
+pub(crate) enum NewSessionDirectoryError {
+    #[error("the directory {0} does not exist")]
+    NotFound(ProjectPath),
+    #[error("reading the directory {directory}")]
+    Unreadable {
+        directory: ProjectPath,
+        #[source]
+        source: FileSystemError,
+    },
+    #[error("the server knows no home directory for a new session; name its directory")]
+    HomeUnavailable,
+}
+
+/// The directory a new session outside every project starts in: `directory`, else the home
+/// directory, which must exist as a directory.
+pub(crate) fn scratch_session_directory(
+    file_system: &impl FileSystemProbe,
+    directory: Option<ProjectPath>,
+) -> Result<ProjectPath, NewSessionDirectoryError> {
+    let directory = match directory {
+        Some(directory) => directory,
+        None => file_system
+            .home_dir()
+            .and_then(|home| ProjectPath::try_new(home).ok())
+            .ok_or(NewSessionDirectoryError::HomeUnavailable)?,
+    };
+    existing_session_directory(file_system, directory)
+}
+
+/// Requires `directory` to exist as a directory, so a new session cannot start elsewhere.
+pub(crate) fn existing_session_directory(
+    file_system: &impl FileSystemProbe,
+    directory: ProjectPath,
+) -> Result<ProjectPath, NewSessionDirectoryError> {
+    match file_system.metadata(directory.as_path()) {
+        Ok(metadata) if metadata.is_dir => Ok(directory),
+        Ok(_) => Err(NewSessionDirectoryError::NotFound(directory)),
+        Err(error) if error.kind == FileSystemErrorKind::NotFound => {
+            Err(NewSessionDirectoryError::NotFound(directory))
+        }
+        Err(source) => Err(NewSessionDirectoryError::Unreadable { directory, source }),
+    }
 }
 
 struct ProjectShellConfiguration {

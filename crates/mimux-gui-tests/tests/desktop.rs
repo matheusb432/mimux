@@ -19,7 +19,7 @@ use support::{
         Fixture, keys, panes_listing, selected, session_tmux, shows, tab, type_into,
         unconfigured_ghostty,
     },
-    local, project, remote_host, write_executable,
+    local, project, relay_remote_activity, remote_host, write_executable,
 };
 
 use crate::support;
@@ -287,8 +287,8 @@ async fn a_lost_server_disconnects_the_desktop_until_it_reconnects_with_the_same
 }
 
 /// Runs `alpha` on `notebook`, whose program `vim` titles itself `notes.md` in its pane scans and
-/// whose activity observer follows `remote-output`, as [`remote_host`] describes. This machine's
-/// pane scans find no panes, so its activity is known.
+/// whose Mimux streams its activity, as [`remote_host`] describes. This machine's pane scans find
+/// no panes, so its activity is known.
 fn notebook_with_titled_alpha(executables: &Path) {
     panes_listing(executables, "exit 0");
     remote_host(executables, &["alpha"]);
@@ -297,7 +297,7 @@ fn notebook_with_titled_alpha(executables: &Path) {
         "%7\talpha\t1\tvim\tnotes.md\n",
     )
     .unwrap();
-    std::fs::write(executables.join("remote-output"), "").unwrap();
+    relay_remote_activity(executables, &[("alpha", 0, "notes.md")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,17 +356,15 @@ async fn a_tab_on_another_host_shows_its_program_title_and_attention() {
     let remote = entry(shell, true).unwrap();
     assert!(!remote.selected && remote.mark.is_none());
 
-    let observing = fixture.executables.path().join("remote-observing");
+    let watching = fixture.executables.path().join("remote-watching");
     fixture
         .window
-        .until("observed the notebook session", |_| observing.exists())
+        .until("followed the notebook's activity", |_| watching.exists())
         .await;
-    // A bell rung before the stub follows its output, or before the server holds the observer's
-    // first attention, marks nothing, so it rings again until one marks the tab.
-    let mut output = std::fs::OpenOptions::new()
-        .append(true)
-        .open(fixture.executables.path().join("remote-output"))
-        .unwrap();
+    // Attention the host reports before the server holds the session's first version marks
+    // nothing, so the host raises it again until one marks the tab.
+    let executables = fixture.executables.path().to_owned();
+    let mut revision = 0;
     fixture
         .window
         .until_nudged(
@@ -374,7 +372,10 @@ async fn a_tab_on_another_host_shows_its_program_title_and_attention() {
             |shell| {
                 entry(shell, true).is_some_and(|entry| entry.mark == Some(SessionMark::Attention))
             },
-            || std::io::Write::write_all(&mut output, b"%output %7 ring\\007\n").unwrap(),
+            || {
+                revision += 1;
+                relay_remote_activity(&executables, &[("alpha", revision, "notes.md")]);
+            },
         )
         .await;
     assert_eq!(entry(&fixture.window.shell, false).unwrap().mark, None);

@@ -5,9 +5,12 @@ use std::rc::Rc;
 use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, read_file_error_message, use_i18n};
-use mimux_models::file_preview::{
-    DocumentFormat, FilePreviewKind, markdown::MARKDOWN_RENDERED_BYTES_MAX,
-    syntax_tokens::SyntaxTokens,
+use mimux_models::{
+    GatewayMachine,
+    file_preview::{
+        DocumentFormat, FilePreviewKind, markdown::MARKDOWN_RENDERED_BYTES_MAX,
+        syntax_tokens::SyntaxTokens,
+    },
 };
 use mimux_ui_contracts::test_ids;
 use mimux_wire::file_preview::{self, FilePreviewRequest};
@@ -32,7 +35,7 @@ use crate::{
         zoom::{ZoomRange, ZoomScale, use_scroll_zoom},
     },
     views::{
-        connections::computers::ComputerSelection,
+        connections::gateway::Gateway,
         files::{
             markdown_html::render_markdown_html,
             open_file_preview, read_file,
@@ -75,10 +78,13 @@ impl PreviewMode {
     }
 }
 
-/// Rendered HTML runs from this machine's preview server, so another host's HTML shows as source.
-fn preview_kind(location: &FileLocation) -> FilePreviewKind {
+/// Rendered HTML runs from the preview server of the box the app calls, `gateway`, so another
+/// machine's HTML shows as source.
+fn preview_kind(location: &FileLocation, gateway: &GatewayMachine) -> FilePreviewKind {
     match FilePreviewKind::from_path(&location.path) {
-        FilePreviewKind::Document(DocumentFormat::Html) if location.host.is_some() => {
+        FilePreviewKind::Document(DocumentFormat::Html)
+            if !gateway.runs(location.host.as_ref()) =>
+        {
             FilePreviewKind::Text
         }
         kind => kind,
@@ -94,7 +100,7 @@ fn FileViewer(
     on_open_file: Callback<String>,
 ) -> impl IntoView {
     let name = file_name(&location.path);
-    let kind = preview_kind(&location);
+    let kind = preview_kind(&location, &expect_context::<Gateway>().machine_untracked());
     let extent = RwSignal::new(FileReadExtent::Preview);
     let body = match kind {
         FilePreviewKind::Image => view! { <ImagePreview location name zoom extent /> }.into_any(),
@@ -130,14 +136,14 @@ pub(crate) fn FileViewerShelf(
         viewing.with(|location| {
             location
                 .as_ref()
-                .map(|location| file_name(&location.path))
-                .unwrap_or_default()
+                .map_or_default(|location| file_name(&location.path))
         })
     });
     let close_label = Signal::derive(move || {
         let title = title.get();
         format!("{}: {title}", t_string!(i18n, common.close))
     });
+    let gateway = expect_context::<Gateway>();
     let dismiss = Callback::new(move |()| {
         mode.set(PreviewMode::default());
         details_open.set(false);
@@ -165,7 +171,7 @@ pub(crate) fn FileViewerShelf(
                         format!("{}: {}", t_string!(i18n, files.file_details), title.get())
                     }
                     aria-expanded=move || details_open.get().to_string()
-                    on:click=move |_| details_open.update(|open| *open = !*open)
+                    on:click=move |_| details_open.update(bool::toggle)
                 >
                     {move || view! { <FileNameLabel name=title.get() /> }}
                     <span class="files-preview-title-icon" aria-hidden="true">
@@ -184,7 +190,9 @@ pub(crate) fn FileViewerShelf(
                         viewing
                             .get()
                             .map(|FileLocation { host, path }| {
-                                let shown_path = host
+                                let shown_path = gateway
+                                    .machine()
+                                    .relative_host(host.as_ref())
                                     .map_or_else(|| path.clone(), |host| format!("{host}:{path}"));
                                 view! {
                                     <div class="files-preview-details">
@@ -218,10 +226,14 @@ fn PreviewControls(
     zoom: RwSignal<ZoomScale>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let gateway = expect_context::<Gateway>();
     let document = move || {
         viewing.with(|location| {
             location.as_ref().is_some_and(|location| {
-                matches!(preview_kind(location), FilePreviewKind::Document(_))
+                matches!(
+                    preview_kind(location, &gateway.machine()),
+                    FilePreviewKind::Document(_)
+                )
             })
         })
     };
@@ -229,7 +241,8 @@ fn PreviewControls(
         mode.get() == PreviewMode::Rendered
             && viewing.with(|location| {
                 location.as_ref().is_some_and(|location| {
-                    preview_kind(location) == FilePreviewKind::Document(DocumentFormat::Html)
+                    preview_kind(location, &gateway.machine())
+                        == FilePreviewKind::Document(DocumentFormat::Html)
                 })
             })
     };
@@ -453,18 +466,20 @@ fn record_natural_width(image: &web_sys::HtmlImageElement) {
 }
 
 /// Plays this machine's audio through the HTTP range URL, so the player loads only what it plays;
-/// another host's audio is read whole.
+/// another host's audio, and audio of a computer the app reaches with a bearer credential, which
+/// the URL cannot carry, is read whole.
 #[component]
 fn AudioPreview(
     location: FileLocation,
     name: String,
     extent: RwSignal<FileReadExtent>,
 ) -> impl IntoView {
-    if location.host.is_some() {
+    let gateway = expect_context::<Gateway>();
+    if !gateway.machine_untracked().runs(location.host.as_ref()) || gateway.uses_bearer_credential()
+    {
         return view! { <ReadAudioPreview location name /> }.into_any();
     }
-    let computer = expect_context::<ComputerSelection>();
-    let src = computer.url(
+    let src = gateway.url(
         &FilePreviewRequest {
             path: location.path.clone(),
         }
@@ -595,11 +610,14 @@ fn DocumentPreview(
 fn RenderedHtmlPreview(path: String, title: String, reload: RwSignal<u64>) -> impl IntoView {
     let i18n = use_i18n();
     let title = StoredValue::new(title);
-    let computer = StoredValue::new(expect_context::<ComputerSelection>());
+    let gateway = expect_context::<Gateway>();
     let preview = LocalResource::new(move || {
         let _ = reload.get();
         let path = path.clone();
-        async move { open_file_preview::open(&computer.get_value(), path).await }
+        // A move to another box, or another credential, opens the preview anew.
+        gateway.generation();
+        gateway.credential_generation();
+        async move { open_file_preview::open(gateway, path).await }
     });
     view! {
         {move || match preview.get() {
@@ -610,10 +628,7 @@ fn RenderedHtmlPreview(path: String, title: String, reload: RwSignal<u64>) -> im
                     <iframe
                         data-testid=test_ids::FILES_HTML_FRAME.value()
                         class="files-html-preview"
-                        src=computer
-                            .with_value(|computer| {
-                                computer.url(&file_preview::mounted_url(&grant, &path))
-                            })
+                        src=gateway.url(&file_preview::mounted_url(&grant, &path))
                         sandbox=file_preview::SANDBOX_TOKENS
                         allow=file_preview::FRAME_PERMISSIONS
                         referrerpolicy="no-referrer"
@@ -824,7 +839,7 @@ fn request_error_view(locale: Locale, error: &RequestError) -> AnyView {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::RemoteHost;
+    use mimux_models::{MachineName, RemoteHost};
 
     use super::*;
 
@@ -835,14 +850,24 @@ mod tests {
             host: Some(RemoteHost::try_new("laptop".to_owned()).unwrap()),
             ..local.clone()
         };
+        let gateway = GatewayMachine::new(Some(MachineName::try_new("tower".to_owned()).unwrap()));
         assert_eq!(
-            preview_kind(&local),
+            preview_kind(&local, &gateway),
             FilePreviewKind::Document(DocumentFormat::Html)
         );
-        assert_eq!(preview_kind(&remote), FilePreviewKind::Text);
+        assert_eq!(preview_kind(&remote, &gateway), FilePreviewKind::Text);
         assert_eq!(
-            preview_kind(&remote.sibling("/srv/notes.md".to_owned())),
+            preview_kind(&remote.sibling("/srv/notes.md".to_owned()), &gateway),
             FilePreviewKind::Document(DocumentFormat::Markdown)
+        );
+        let on_gateway = FileLocation {
+            host: Some(RemoteHost::try_new("tower".to_owned()).unwrap()),
+            ..local
+        };
+        assert_eq!(
+            preview_kind(&on_gateway, &gateway),
+            FilePreviewKind::Document(DocumentFormat::Html),
+            "a file a session on the box the app calls names renders there"
         );
     }
 }

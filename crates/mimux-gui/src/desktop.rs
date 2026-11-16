@@ -976,6 +976,7 @@ fn desktop_status(state: &State) -> DesktopStatus {
         profile_id: ProfileId::try_new(state.profile).ok(),
         connected: state.connected,
         message: state.message.clone(),
+        activity: String::new(),
         offline_hosts: state
             .offline_hosts
             .iter()

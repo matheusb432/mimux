@@ -26,9 +26,6 @@ pub enum PageRestartReason {
     ServerContractChanged,
     ConnectionRestored,
     Paired,
-    ComputerSwitched,
-    ComputerFellBack,
-    ComputerForgotten,
 }
 
 /// One page start, as the page reports it to its server.

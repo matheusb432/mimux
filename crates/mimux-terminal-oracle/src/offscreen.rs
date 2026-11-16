@@ -7,7 +7,7 @@
 //! gate keeps the renderer crate independent of the engine, so this harness composes the two the
 //! way mimux-gui does.
 
-use std::ffi::c_void;
+use std::{ffi::c_void, mem::DropGuard};
 
 use anyhow::{Context as _, Result};
 use glow::HasContext as _;
@@ -187,29 +187,25 @@ impl HeadlessGl {
             )
         }
         .map_err(|error| unavailable("opening the surfaceless EGL display", &error))?;
-        let created = Self::create_context(&egl, display);
-        match created {
-            Ok(context) => {
-                // SAFETY: the context is current on this thread, and every pointer comes from
-                // eglGetProcAddress for that name or is null.
-                let gl = unsafe {
-                    glow::Context::from_loader_function(|name| {
-                        egl.get_proc_address(name)
-                            .map_or(std::ptr::null(), |function| function as *const c_void)
-                    })
-                };
-                Ok(Self {
-                    egl,
-                    display,
-                    context,
-                    gl,
-                })
-            }
-            Err(error) => {
-                let _ = egl.terminate(display);
-                Err(error)
-            }
-        }
+        let terminating_display = DropGuard::new(display, |display| {
+            let _ = egl.terminate(display);
+        });
+        let context = Self::create_context(&egl, display)?;
+        // SAFETY: the context is current on this thread, and every pointer comes from
+        // eglGetProcAddress for that name or is null.
+        let gl = unsafe {
+            glow::Context::from_loader_function(|name| {
+                egl.get_proc_address(name)
+                    .map_or(std::ptr::null(), |function| function as *const c_void)
+            })
+        };
+        DropGuard::dismiss(terminating_display);
+        Ok(Self {
+            egl,
+            display,
+            context,
+            gl,
+        })
     }
 
     fn create_context(

@@ -1,6 +1,6 @@
 //! Braille Patterns, U+2800 to U+28FF.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/braille.zig` (see `LICENSE-GHOSTTY`).
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/braille.zig` (see `LICENSE-GHOSTTY`).
 
 use super::canvas::{Canvas, Shade, signed};
 use crate::metrics::CellMetrics;

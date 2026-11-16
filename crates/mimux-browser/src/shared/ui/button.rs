@@ -1,6 +1,6 @@
 use leptos::{html, prelude::*};
 
-use super::loading_ping::LoadingPing;
+use super::spinner::Spinner;
 
 /// Selects the semantic emphasis of a [`Button`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -112,7 +112,7 @@ pub fn Button(
                 }
             }
         >
-            <LoadingPing active=loading inherit_color=true />
+            <Spinner active=loading />
             {children()}
         </button>
     }

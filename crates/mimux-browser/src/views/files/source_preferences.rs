@@ -1,6 +1,6 @@
 //! Device-local reading preferences for every source preview.
 
-use std::{convert::Infallible, fmt, str::FromStr};
+use std::{fmt, str::FromStr};
 
 use crate::shared::browser_storage::BrowserStorageKey;
 
@@ -114,7 +114,7 @@ impl fmt::Display for SourcePreferences {
 }
 
 impl FromStr for SourcePreferences {
-    type Err = Infallible;
+    type Err = !;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let preferences = value.split_once(':').and_then(|(font_size, wrap_mode)| {
@@ -147,16 +147,16 @@ mod tests {
     fn invalid_storage_cannot_create_unreadable_font_sizes() {
         for value in ["0:wrap", "255:scroll", "14:unknown", "", "garbage"] {
             assert_eq!(
-                value.parse::<SourcePreferences>().unwrap(),
-                SourcePreferences::default()
+                value.parse::<SourcePreferences>(),
+                Ok(SourcePreferences::default())
             );
         }
         assert_eq!(
-            "18:scroll".parse::<SourcePreferences>().unwrap(),
-            SourcePreferences {
+            "18:scroll".parse::<SourcePreferences>(),
+            Ok(SourcePreferences {
                 font_size: SourceFontSize::Px18,
                 wrap_mode: SourceWrapMode::Scroll,
-            }
+            })
         );
     }
 

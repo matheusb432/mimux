@@ -9,7 +9,12 @@ use mimux_models::apps::{
 };
 use mimux_wire::pb;
 
-use crate::shared::grpc::RequestError;
+use crate::shared::{
+    grpc::RequestError,
+    snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
+};
+
+const LOCAL_APPS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("apps");
 
 /// A configured app as the server listed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +94,28 @@ impl TryFrom<pb::LocalApp> for ListedApp {
     }
 }
 
+impl From<&ListedApp> for pb::LocalApp {
+    fn from(app: &ListedApp) -> Self {
+        let state = match app.state {
+            ListedAppState::Ready => pb::LocalAppState::Ready,
+            ListedAppState::Stopped => pb::LocalAppState::Stopped,
+            ListedAppState::Unreachable => pb::LocalAppState::Unreachable,
+            ListedAppState::Starting => pb::LocalAppState::Starting,
+            ListedAppState::StartFailed => pb::LocalAppState::StartFailed,
+        };
+        Self {
+            id: app.id.to_string(),
+            name: app.name.to_string(),
+            start_command: app
+                .start_command
+                .as_ref()
+                .map_or_default(|command| command.argv().to_vec()),
+            state: state.into(),
+            icon: app.icon.as_ref().map(Into::into),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct LocalApps {
     /// The last listing that loaded, kept through failed refreshes so frames stay mounted.
@@ -99,9 +126,43 @@ struct LocalApps {
 /// Owns the configured apps' listing until the app shell is disposed.
 pub(crate) fn provide_local_apps() {
     let grpc_client = expect_context::<MimuxClient>();
-    let resource =
-        expect_context::<QueryClient>().local_resource(list_apps_query(grpc_client), || ());
-    let latest = Memo::new(move |_| resource.get().and_then(Result::ok));
+    let query_client = expect_context::<QueryClient>();
+    let snapshot = expect_context::<SnapshotStore>();
+    let saved = snapshot
+        .restore::<pb::ListAppsResponse>(LOCAL_APPS_SNAPSHOT)
+        .and_then(|response| {
+            response
+                .apps
+                .into_iter()
+                .map(ListedApp::try_from)
+                .collect::<Result<Vec<_>, _>>()
+                .ok()
+        });
+    if let Some(apps) = saved.clone() {
+        query_client.set_query_local(list_apps_query(grpc_client.clone()), (), Ok(apps));
+        query_client.invalidate_query(list_apps_query(grpc_client.clone()), ());
+    }
+    let resource = query_client.local_resource(list_apps_query(grpc_client), || ());
+    let saved = StoredValue::new(saved);
+    let latest = Memo::new(move |_| {
+        resource
+            .get()
+            .and_then(Result::ok)
+            .or_else(|| saved.get_value())
+    });
+    snapshot.follow(
+        LOCAL_APPS_SNAPSHOT,
+        move || latest.track(),
+        move || {
+            latest
+                .try_with_untracked(|apps| {
+                    apps.as_ref().map(|apps| pb::ListAppsResponse {
+                        apps: apps.iter().map(Into::into).collect(),
+                    })
+                })
+                .flatten()
+        },
+    );
     let listed = Memo::new(move |previous: Option<&Vec<ListedApp>>| {
         latest
             .get()

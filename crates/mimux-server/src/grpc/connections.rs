@@ -14,8 +14,9 @@ use mimux_infra::connections::{
     tailscale::{SetTailscaleAccessError, TailscaleCliError},
 };
 use mimux_models::connections::{
-    ConnectionLabel, ConnectionOrigin, PairedDeviceId, PairingCredential, PairingGrant,
-    TailscaleUnavailableReason, client_start::ClientStart,
+    ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionLabel, ConnectionOrigin,
+    PairedDeviceId, PairingCredential, PairingGrant, TailscaleUnavailableReason, WorkspaceGateway,
+    client_start::ClientStart,
 };
 use mimux_wire::pb::{
     self, ErrorDetail, ErrorReason, connection_service_server::ConnectionService,
@@ -33,6 +34,8 @@ pub(crate) struct ConnectionApi {
     pub(crate) security: ConnectionSecurity,
     pub(crate) lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
     pub(crate) transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
+    pub(crate) local_machine: mimux_models::MachineName,
+    pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
 }
 
 #[tonic::async_trait]
@@ -64,8 +67,10 @@ impl ConnectionService for ConnectionApi {
         &self,
         _: Request<pb::GetTailscaleAccessRequest>,
     ) -> Result<Response<pb::GetTailscaleAccessResponse>, Status> {
+        let access = self.security.tailscale.status().await;
+        self.workspace.note_tailscale_access(&access);
         Ok(Response::new(pb::GetTailscaleAccessResponse {
-            access: Some(self.security.tailscale.status().await.into()),
+            access: Some(access.into()),
         }))
     }
     async fn enable_tailscale_access(
@@ -78,6 +83,7 @@ impl ConnectionService for ConnectionApi {
             .set_enabled(true)
             .await
             .map_err(|error| tailscale_status(&error))?;
+        self.workspace.note_tailscale_access(&access);
         Ok(Response::new(pb::EnableTailscaleAccessResponse {
             access: Some(access.into()),
         }))
@@ -92,6 +98,7 @@ impl ConnectionService for ConnectionApi {
             .set_enabled(false)
             .await
             .map_err(|error| tailscale_status(&error))?;
+        self.workspace.note_tailscale_access(&access);
         Ok(Response::new(pb::DisableTailscaleAccessResponse {
             access: Some(access.into()),
         }))
@@ -141,16 +148,29 @@ impl ConnectionService for ConnectionApi {
         &self,
         request: Request<pb::GetConnectionAuthenticationRequest>,
     ) -> Result<Response<pb::GetConnectionAuthenticationResponse>, Status> {
-        let access = request.extensions().get::<ConnectionAccess>();
-        Ok(Response::new(pb::GetConnectionAuthenticationResponse {
-            authenticated: access.is_some(),
-            device_id: access
-                .and_then(|access| access.device.as_ref().map(|id| id.as_str().to_owned())),
-            wire_contract: mimux_wire::WIRE_CONTRACT.to_owned(),
-            upload_size_bytes_max: Some(
-                get_upload_file_constraints::execute(GetUploadFileConstraints).size_bytes_max,
-            ),
-        }))
+        let access = match request.extensions().get::<ConnectionAccess>() {
+            Some(access) => ConnectionAuthenticationAccess::Authenticated {
+                device: access.device.clone(),
+                machine: Some(self.local_machine.clone()),
+                workspace_peers: self
+                    .workspace
+                    .gateways()
+                    .into_iter()
+                    .map(|(machine, origin)| WorkspaceGateway { machine, origin })
+                    .collect(),
+            },
+            None => ConnectionAuthenticationAccess::Unauthenticated,
+        };
+        Ok(Response::new(
+            ConnectionAuthentication {
+                access,
+                wire_contract: Some(mimux_wire::WIRE_CONTRACT.to_owned()),
+                upload_size_bytes_max: Some(
+                    get_upload_file_constraints::execute(GetUploadFileConstraints).size_bytes_max,
+                ),
+            }
+            .into(),
+        ))
     }
 
     async fn issue_pairing_credential(
@@ -215,6 +235,7 @@ impl ConnectionService for ConnectionApi {
             })?
             .clone();
         let request = request.into_inner();
+        let credential_in_response = request.credential_in_response;
         let credential = PairingCredential::parse(request.credential)
             .map_err(|_| connection_status(&ConnectionError::InvalidPairing))?;
         let label = ConnectionLabel::parse(request.label).map_err(|_| {
@@ -224,6 +245,7 @@ impl ConnectionService for ConnectionApi {
                 ErrorReason::InvalidArgument,
             )
         })?;
+        let served_page = origin.page == origin.server;
         let device_credential = generate_credential()
             .map_err(|_| unexpected("A device credential could not be generated."))?;
         let id_credential =
@@ -245,7 +267,18 @@ impl ConnectionService for ConnectionApi {
         self.security.pairing_changes.send_replace(());
         let mut response = Response::new(pb::PairDeviceResponse {
             device_id: device_id.as_str().to_owned(),
+            device_credential: if credential_in_response {
+                device_credential.expose().to_owned()
+            } else {
+                String::new()
+            },
         });
+        // A page of another box's origin keeps only the credential, since Safari keeps a cookie
+        // this box sets for it briefly; a page this box served also keeps the cookie, which admits
+        // it when the credential it sends no longer does.
+        if credential_in_response && !served_page {
+            return Ok(response);
+        }
         let secure = if origin.server.is_secure() {
             "; Secure"
         } else {

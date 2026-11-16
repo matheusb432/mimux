@@ -6,17 +6,26 @@ use mimux_wire::{
 use wasm_bindgen::JsCast as _;
 use wasm_bindgen_futures::JsFuture;
 
-use crate::{shared::grpc::RequestError, views::connections::computers::ComputerSelection};
+use crate::{shared::grpc::RequestError, views::connections::gateway::Gateway};
 
 pub(crate) async fn open(
-    computer: &ComputerSelection,
+    gateway: Gateway,
     path: String,
 ) -> Result<(ConnectionCredential, FilePreviewPath), RequestError> {
     let window = web_sys::window().ok_or(RequestError::Transport)?;
     let request = web_sys::RequestInit::new();
     request.set_referrer_policy(web_sys::ReferrerPolicy::Origin);
     request.set_credentials(web_sys::RequestCredentials::Include);
-    let url = computer.url(&FilePreviewRequest { path: path.clone() }.mount_url());
+    if let Some(credential) =
+        crate::views::connections::device_credential::credential_for(&gateway.origin_untracked())
+    {
+        let headers = web_sys::Headers::new().map_err(|_| RequestError::Transport)?;
+        headers
+            .set("authorization", &format!("Bearer {}", credential.expose()))
+            .map_err(|_| RequestError::Transport)?;
+        request.set_headers(&headers);
+    }
+    let url = gateway.url(&FilePreviewRequest { path: path.clone() }.mount_url());
     let response = JsFuture::from(window.fetch_with_str_and_init(&url, &request))
         .await
         .map_err(|_| RequestError::Transport)?

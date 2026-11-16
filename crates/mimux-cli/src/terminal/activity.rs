@@ -1,8 +1,6 @@
 //! `mimux terminal activity watch`: this machine's terminal activity for another host's Mimux,
 //! which runs it through `ssh` to follow the sessions it shows from here.
 
-use std::io::Read as _;
-
 use clap::{Args, Subcommand};
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
 use mimux_client::request;
@@ -15,19 +13,14 @@ use mimux_wire::{
     },
 };
 use prost::bytes::Bytes;
-use tokio::{
-    io::{AsyncWrite, AsyncWriteExt as _},
-    sync::mpsc,
-};
+use tokio::{io::AsyncWrite, sync::mpsc};
 
+use super::stdio_frames;
 use crate::{
     error::Error,
     output::{ExitCode, Outcome},
     rpc,
 };
-
-/// Bounds the subscriptions read ahead of the server stream.
-const INPUT_FRAMES_QUEUE_MAX: usize = 4;
 
 #[derive(Debug, Args)]
 pub(super) struct Arguments {
@@ -72,42 +65,22 @@ async fn watch(port: ConfiguredServerPort) -> Result<Outcome, Error> {
         .await
         .map_err(unavailable)?;
     let (outgoing, incoming) = stream.split();
-    let result = relay(input_frames(), tokio::io::stdout(), incoming, outgoing).await;
+    let result = relay(
+        stdio_frames::input_frames(
+            TERMINAL_ACTIVITY_CLIENT_FRAME_BYTES_MAX,
+            "an activity subscription",
+        ),
+        tokio::io::stdout(),
+        incoming,
+        outgoing,
+    )
+    .await;
     connection.close().await;
     result.map(|()| Outcome {
         code: ExitCode::Success,
         stdout: String::new(),
         stderr: String::new(),
     })
-}
-
-/// Reads standard input's length-prefixed frames on a detached thread, since Tokio's standard
-/// input reads block runtime shutdown until they return. The channel closes at the end of input,
-/// after reporting a frame past its bound.
-fn input_frames() -> mpsc::Receiver<Result<Vec<u8>, Error>> {
-    let (frames, received) = mpsc::channel(INPUT_FRAMES_QUEUE_MAX);
-    std::thread::spawn(move || {
-        let mut input = std::io::stdin().lock();
-        loop {
-            let mut length = [0; 4];
-            if input.read_exact(&mut length).is_err() {
-                return;
-            }
-            let length = u32::from_be_bytes(length) as usize;
-            if length > TERMINAL_ACTIVITY_CLIENT_FRAME_BYTES_MAX {
-                let _ = frames.blocking_send(Err(Error::InvalidInvocation(format!(
-                    "an activity subscription of {length} bytes exceeds \
-                     {TERMINAL_ACTIVITY_CLIENT_FRAME_BYTES_MAX}"
-                ))));
-                return;
-            }
-            let mut frame = vec![0; length];
-            if input.read_exact(&mut frame).is_err() || frames.blocking_send(Ok(frame)).is_err() {
-                return;
-            }
-        }
-    });
-    received
 }
 
 /// Passes subscriptions from `input` to the server, asking for this machine's subscribed
@@ -143,14 +116,7 @@ async fn relay(
                 let frame = deflater
                     .deflate(frame.to_vec())
                     .map_err(|error| Error::Unexpected(error.to_string()))?;
-                let length = u32::try_from(frame.len())
-                    .map_err(|_| Error::Unexpected("an activity frame is too large".to_owned()))?;
-                let written = async {
-                    output.write_all(&length.to_be_bytes()).await?;
-                    output.write_all(&frame).await?;
-                    output.flush().await
-                };
-                if written.await.is_err() {
+                if stdio_frames::write_frame(&mut output, &frame).await.is_err() {
                     return Ok(());
                 }
             }

@@ -349,14 +349,14 @@ fn up_refuses_a_port_owned_by_another_process() {
     assert!(!directory.path().join(".run/serve.pid").exists());
 }
 
-fn zellij_fixture() -> tempfile::TempDir {
+fn herdr_core_fixture() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
 
     let directory = tempfile::tempdir().unwrap();
-    let executable = directory.path().join("zellij");
+    let executable = directory.path().join("hc");
     std::fs::write(
         &executable,
-        "#!/bin/sh\ncase \"$*\" in\n  --version) printf 'zellij test\\n' ;;\n  'list-sessions --no-formatting') printf 'work [Created 1s ago]\\n' ;;\n  *) printf 'unexpected zellij args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n  --version) printf 'hc test\\n' ;;\n  'ls --json') printf '%s\\n' '{\"terminals\":[{\"address\":\"t1\",\"name\":\"work\",\"state\":\"live\"}]}' ;;\n  *) printf 'unexpected hc args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
     ).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     directory
@@ -386,24 +386,45 @@ fn status_without_mux_lists_the_saved_multiplexer() {
     let _port_guard = lock_port_allocator();
     let directory = tempfile::tempdir().unwrap();
     let data_home = tempfile::tempdir().unwrap();
-    save_terminal_shell_lifecycle(data_home.path(), "zellij");
-    let zellij = zellij_fixture();
+    save_terminal_shell_lifecycle(data_home.path(), "herdr-core");
+    let hc = herdr_core_fixture();
     let port = free_port();
 
     let output = bin_with_data_home(data_home.path())
         .current_dir(directory.path())
         .env("MIMUX_PORT", port.to_string())
-        .env("PATH", path_with(zellij.path()))
+        .env("PATH", path_with(hc.path()))
         .arg("status")
         .output()
         .unwrap();
 
     assert_success(&output);
     assert!(
-        String::from_utf8_lossy(&output.stdout).ends_with("\nzellij sessions:\n  work\n"),
+        String::from_utf8_lossy(&output.stdout).ends_with("\nherdr-core sessions:\n  work\n"),
         "stdout: {}",
         String::from_utf8_lossy(&output.stdout)
     );
+    assert_eq!(output.stderr, b"");
+}
+
+#[test]
+fn status_without_mux_uses_tmux_when_the_saved_lifecycle_is_direct_shells() {
+    let _port_guard = lock_port_allocator();
+    let fixture = StatusFixture::new();
+    save_terminal_shell_lifecycle(fixture.data_home.path(), "shell");
+    let port = free_port();
+
+    let output = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .env("MIMUX_PORT", port.to_string())
+        .env("PATH", path_with(fixture.tmux.path()))
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["sessions"], serde_json::json!(["work"]));
     assert_eq!(output.stderr, b"");
 }
 

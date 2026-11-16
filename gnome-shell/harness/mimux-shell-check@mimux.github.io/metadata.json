@@ -2,5 +2,5 @@
   "uuid": "mimux-shell-check@mimux.github.io",
   "name": "Mimux Shell check",
   "description": "Drives the Mimux Shell extension in a private headless shell and records what it did.",
-  "shell-version": ["46"]
+  "shell-version": ["46", "50", "51"]
 }

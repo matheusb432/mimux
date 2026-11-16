@@ -1,7 +1,11 @@
-use mimux_models::connections::{
-    ConnectionLabel, ConnectionOrigin, HttpsConnectionOrigin, LanAccessIssue, LanStatus,
-    PairedDeviceId, PairingCredential, PairingGrant, PairingState, TailscaleAccess,
-    TailscaleUnavailable, TailscaleUnavailableReason,
+use mimux_models::{
+    MachineName,
+    connections::{
+        ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionLabel,
+        ConnectionOrigin, HttpsConnectionOrigin, LanAccessIssue, LanStatus, PairedDeviceId,
+        PairingCredential, PairingGrant, PairingState, TailscaleAccess, TailscaleUnavailable,
+        TailscaleUnavailableReason, WorkspaceGateway,
+    },
 };
 
 use super::DecodeModelError;
@@ -64,6 +68,97 @@ impl TryFrom<pb::LanAccess> for LanStatus {
             issue,
         })
     }
+}
+
+impl From<ConnectionAuthentication> for pb::GetConnectionAuthenticationResponse {
+    fn from(authentication: ConnectionAuthentication) -> Self {
+        let (authenticated, device_id, machine_name, workspace_peers) = match authentication.access
+        {
+            ConnectionAuthenticationAccess::Unauthenticated => (false, None, None, Vec::new()),
+            ConnectionAuthenticationAccess::Authenticated {
+                device,
+                machine,
+                workspace_peers,
+            } => (
+                true,
+                device.map(|device| device.as_str().to_owned()),
+                machine.map(|machine| machine.to_string()),
+                workspace_peers
+                    .into_iter()
+                    .map(|peer| pb::WorkspaceGateway {
+                        machine_name: peer.machine.to_string(),
+                        origin: peer.origin.map(|origin| origin.as_str().to_owned()),
+                    })
+                    .collect(),
+            ),
+        };
+        Self {
+            authenticated,
+            device_id,
+            wire_contract: authentication.wire_contract.unwrap_or_default(),
+            upload_size_bytes_max: authentication.upload_size_bytes_max,
+            machine_name,
+            workspace_peers,
+        }
+    }
+}
+
+/// A server names no device, machine, or workspace peer to a caller it has not authenticated.
+impl TryFrom<pb::GetConnectionAuthenticationResponse> for ConnectionAuthentication {
+    type Error = DecodeModelError;
+
+    fn try_from(response: pb::GetConnectionAuthenticationResponse) -> Result<Self, Self::Error> {
+        let access = if response.authenticated {
+            ConnectionAuthenticationAccess::Authenticated {
+                device: response
+                    .device_id
+                    .map(PairedDeviceId::parse)
+                    .transpose()
+                    .map_err(|_| DecodeModelError::InvalidField("authentication.device_id"))?,
+                machine: response
+                    .machine_name
+                    .map(MachineName::try_new)
+                    .transpose()
+                    .map_err(|_| DecodeModelError::InvalidField("authentication.machine_name"))?,
+                workspace_peers: response
+                    .workspace_peers
+                    .into_iter()
+                    .map(decode_workspace_gateway)
+                    .collect::<Result<_, _>>()?,
+            }
+        } else if response.device_id.is_some() {
+            return Err(DecodeModelError::InvalidField("authentication.device_id"));
+        } else if response.machine_name.is_some() {
+            return Err(DecodeModelError::InvalidField(
+                "authentication.machine_name",
+            ));
+        } else if !response.workspace_peers.is_empty() {
+            return Err(DecodeModelError::InvalidField(
+                "authentication.workspace_peers",
+            ));
+        } else {
+            ConnectionAuthenticationAccess::Unauthenticated
+        };
+        Ok(Self {
+            access,
+            wire_contract: Some(response.wire_contract).filter(|contract| !contract.is_empty()),
+            upload_size_bytes_max: response.upload_size_bytes_max,
+        })
+    }
+}
+
+fn decode_workspace_gateway(
+    gateway: pb::WorkspaceGateway,
+) -> Result<WorkspaceGateway, DecodeModelError> {
+    Ok(WorkspaceGateway {
+        machine: MachineName::try_new(gateway.machine_name)
+            .map_err(|_| DecodeModelError::InvalidField("workspace_peers.machine_name"))?,
+        origin: gateway
+            .origin
+            .map(|origin| HttpsConnectionOrigin::try_new(&origin))
+            .transpose()
+            .map_err(|_| DecodeModelError::InvalidField("workspace_peers.origin"))?,
+    })
 }
 
 impl From<PairingGrant> for pb::IssuePairingCredentialResponse {
@@ -226,6 +321,87 @@ impl TryFrom<pb::TailscaleAccess> for TailscaleAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authentication_names_the_machine_only_to_an_authenticated_caller() {
+        let authenticated = ConnectionAuthentication {
+            access: ConnectionAuthenticationAccess::Authenticated {
+                device: Some(PairedDeviceId::parse("0123456789abcdef".repeat(2)).unwrap()),
+                machine: Some(MachineName::try_new("tower".to_owned()).unwrap()),
+                workspace_peers: vec![
+                    WorkspaceGateway {
+                        machine: MachineName::try_new("gus".to_owned()).unwrap(),
+                        origin: Some(
+                            HttpsConnectionOrigin::try_new("https://gus.example.ts.net").unwrap(),
+                        ),
+                    },
+                    WorkspaceGateway {
+                        machine: MachineName::try_new("rig".to_owned()).unwrap(),
+                        origin: None,
+                    },
+                ],
+            },
+            wire_contract: Some("contract".to_owned()),
+            upload_size_bytes_max: Some(1024),
+        };
+        let response = pb::GetConnectionAuthenticationResponse::from(authenticated.clone());
+        assert_eq!(response.machine_name.as_deref(), Some("tower"));
+        assert_eq!(
+            ConnectionAuthentication::try_from(response.clone()).unwrap(),
+            authenticated
+        );
+
+        let older = pb::GetConnectionAuthenticationResponse {
+            authenticated: true,
+            ..pb::GetConnectionAuthenticationResponse::default()
+        };
+        assert_eq!(
+            ConnectionAuthentication::try_from(older).unwrap(),
+            ConnectionAuthentication {
+                access: ConnectionAuthenticationAccess::Authenticated {
+                    device: None,
+                    machine: None,
+                    workspace_peers: Vec::new(),
+                },
+                wire_contract: None,
+                upload_size_bytes_max: None,
+            }
+        );
+
+        let misnamed = pb::GetConnectionAuthenticationResponse {
+            machine_name: Some("host:22".to_owned()),
+            ..response.clone()
+        };
+        assert_eq!(
+            ConnectionAuthentication::try_from(misnamed),
+            Err(DecodeModelError::InvalidField(
+                "authentication.machine_name"
+            ))
+        );
+        let peer_without_https = pb::GetConnectionAuthenticationResponse {
+            workspace_peers: vec![pb::WorkspaceGateway {
+                machine_name: "gus".to_owned(),
+                origin: Some("http://gus.example.ts.net".to_owned()),
+            }],
+            ..response.clone()
+        };
+        assert_eq!(
+            ConnectionAuthentication::try_from(peer_without_https),
+            Err(DecodeModelError::InvalidField("workspace_peers.origin"))
+        );
+        let unauthenticated_with_machine = pb::GetConnectionAuthenticationResponse {
+            authenticated: false,
+            device_id: None,
+            workspace_peers: Vec::new(),
+            ..response
+        };
+        assert_eq!(
+            ConnectionAuthentication::try_from(unauthenticated_with_machine),
+            Err(DecodeModelError::InvalidField(
+                "authentication.machine_name"
+            ))
+        );
+    }
 
     #[test]
     fn lan_status_rejects_invalid_ports_origins_and_issues() {

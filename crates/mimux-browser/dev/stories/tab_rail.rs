@@ -132,8 +132,7 @@ impl RailDemo {
         self.projects.with(|projects| {
             projects
                 .get(index)
-                .map(|project| project.sessions.clone())
-                .unwrap_or_default()
+                .map_or_default(|project| project.sessions.clone())
         })
     }
 

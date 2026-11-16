@@ -1,3 +1,4 @@
+use mimux_client::local_server::pet_control;
 use mimux_models::{
     PROFILE_PROJECTS_MAX, TerminalTabTitleMode,
     ghostty::{
@@ -72,6 +73,7 @@ const APPEARANCE_VALUE_WIDTH_MAX: u16 = 24;
 const APPEARANCE_SOURCE_WIDTH: u16 = 10;
 const APPEARANCE_LABEL_WIDTH: u16 = 12;
 const APPEARANCE_ARROW_WIDTH: u16 = 2;
+const ASK_LABEL_WIDTH: u16 = 8;
 const APPEARANCE_COLUMN_GAPS: u16 = 4;
 const USAGE_HARNESS_WIDTH: u16 = 6;
 const USAGE_CHOICE_WIDTH: u16 = 17;
@@ -297,6 +299,7 @@ impl Picker {
                 Section::Appearance => self.render_appearance(frame, content),
                 Section::Usage => self.render_usage(frame, content),
                 Section::Pet => self.render_pet(frame, content),
+                Section::Ask => self.render_ask(frame, content),
             }
         } else {
             self.render_disconnected(frame, body);
@@ -1024,11 +1027,11 @@ impl Picker {
 
     fn render_pet(&mut self, frame: &mut Frame<'_>, area: Rect) {
         let Some(settings) = self.pet.settings.clone() else {
-            let message = self
-                .pet
-                .failure
-                .as_deref()
-                .unwrap_or("Clawd is not running. Start him with mimux-pet show.");
+            let message = match &self.pet.failure {
+                Some(failure) => failure.as_str(),
+                None if self.pet.is_waiting_for_monitor => pet_control::MONITOR_WAKE_NOTICE,
+                None => "Clawd is not running. Start him with mimux-pet show.",
+            };
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), area);
             return;
         };
@@ -1077,6 +1080,73 @@ impl Picker {
                 self.targets
                     .push((next, Target::Adjust { row, forward: true }));
             }
+        }
+    }
+
+    fn render_ask(&mut self, frame: &mut Frame<'_>, area: Rect) {
+        let intro_line = match &self.ask.failure {
+            Some(failure) => Line::styled(format!("● {failure}"), Style::new().fg(WARNING)),
+            None => Line::styled(
+                "The Ask window's next conversation starts Claude Code with this launcher. \
+                 Changes save at once.",
+                Style::new().fg(MUTED),
+            ),
+        };
+        let [intro, rows] =
+            Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+        frame.render_widget(Paragraph::new(intro_line).wrap(Wrap { trim: true }), intro);
+        for (row, area, selected) in self.visible_rows(frame, rows) {
+            let [label, previous, value, next, status] = Layout::horizontal([
+                Constraint::Length(ASK_LABEL_WIDTH),
+                Constraint::Length(APPEARANCE_ARROW_WIDTH),
+                Constraint::Length(APPEARANCE_VALUE_WIDTH_MAX),
+                Constraint::Length(APPEARANCE_ARROW_WIDTH),
+                Constraint::Min(0),
+            ])
+            .flex(Flex::Start)
+            .spacing(1)
+            .areas(area);
+            frame.render_widget(
+                Span::styled(
+                    "Launcher",
+                    if selected {
+                        Style::new().bold()
+                    } else {
+                        Style::new().fg(LABEL)
+                    },
+                ),
+                label,
+            );
+            let arrow = Style::new().fg(if selected { ACCENT } else { MUTED });
+            frame.render_widget(Span::styled(" ◀", arrow), previous);
+            frame.render_widget(
+                Line::styled(
+                    self.ask
+                        .launcher
+                        .as_ref()
+                        .map_or("unreadable", |launcher| launcher.as_str())
+                        .to_owned(),
+                    Style::new().bold(),
+                )
+                .centered(),
+                value,
+            );
+            frame.render_widget(Span::styled("▶ ", arrow), next);
+            let (found, color) = if self.ask.is_found() {
+                ("on PATH", SUCCESS)
+            } else {
+                ("not found", WARNING)
+            };
+            frame.render_widget(Span::styled(found, Style::new().fg(color)), status);
+            self.targets.push((
+                previous,
+                Target::Adjust {
+                    row,
+                    forward: false,
+                },
+            ));
+            self.targets
+                .push((next, Target::Adjust { row, forward: true }));
         }
     }
 
@@ -1680,7 +1750,7 @@ impl Picker {
                 chip(PickerCommand::Activate, "Apply"),
                 chip(PickerCommand::Cancel, dismiss),
             ],
-            super::Screen::Usage => vec![
+            super::Screen::Usage | super::Screen::Ask => vec![
                 pair(PickerCommand::Left, PickerCommand::Right, "Change"),
                 chip(PickerCommand::NextSection, "Next section"),
                 chip(PickerCommand::Cancel, dismiss),

@@ -13,7 +13,7 @@ use mimux_models::{
     terminal_activity::TerminalPaneId,
 };
 use mimux_wire::{
-    agents::{AgentReportRequest, AgentResumeRequest},
+    agents::{AgentResumeRequest, session_environment::AgentReportPanes},
     pb::{self, terminal_session_service_client::TerminalSessionServiceClient},
 };
 use tonic::Code;
@@ -247,19 +247,16 @@ async fn a_stopped_thread_resumes_once_in_its_last_session_with_its_command_and_
     let mut finished = finished();
     finished.push(AgentEvent::SessionEnded(AgentSessionEndReason::Other));
     for (offset, event) in (0..).zip(finished) {
-        let request = AgentReportRequest {
-            tmux_socket_path: fixture.socket(),
-            report: AgentReport {
-                thread: thread(),
-                pane: TerminalPaneId::new(3),
-                observed_at: AgentTime::from_unix_micros(at + offset),
-                tasks: AgentTaskIds::default(),
-                claude_home: ClaudeHome::try_new("/home/ana/.claude-work".to_owned()).ok(),
-                working_directory: AgentWorkingDirectory::try_new(directory.clone()).ok(),
-                event,
-            },
+        let request = AgentReport {
+            thread: thread(),
+            pane: AgentReportPanes::tmux(fixture.socket(), TerminalPaneId::new(3)),
+            observed_at: AgentTime::from_unix_micros(at + offset),
+            tasks: AgentTaskIds::default(),
+            claude_home: ClaudeHome::try_new("/home/ana/.claude-work".to_owned()).ok(),
+            working_directory: AgentWorkingDirectory::try_new(directory.clone()).ok(),
+            event,
         };
-        if matches!(request.report.event, AgentEvent::SessionEnded(_)) {
+        if matches!(request.event, AgentEvent::SessionEnded(_)) {
             assert_resume_of_the_live_thread_is_refused(&fixture).await;
         }
         fixture

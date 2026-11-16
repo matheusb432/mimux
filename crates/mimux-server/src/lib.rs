@@ -26,6 +26,7 @@ pub mod state;
 pub mod stream;
 mod terminal_activity;
 mod webtransport;
+mod workspace_replication;
 
 use std::net::IpAddr;
 
@@ -41,8 +42,8 @@ pub use stream::ECHO_TERM;
 /// use mimux_models::TerminalMultiplexer;
 /// use mimux_server::build_picker_child;
 ///
-/// let spec = build_picker_child("mimux-server", Some(TerminalMultiplexer::Zellij));
-/// assert_eq!(spec.args, ["--mux", "zellij", "pick"]);
+/// let spec = build_picker_child("mimux-server", Some(TerminalMultiplexer::Tmux));
+/// assert_eq!(spec.args, ["--mux", "tmux", "pick"]);
 /// ```
 #[must_use]
 pub fn build_picker_child(

@@ -3,7 +3,9 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use anyhow::Context as _;
 use clap::Parser as _;
 use mimux_application::{
-    agents::open_agent_store, ports::FileSystemProbe as _, system_settings::get_system_settings,
+    agents::open_agent_store, ports::FileSystemProbe as _,
+    profile_terminal_tabs::adopt_local_machine_name, system_settings::get_system_settings,
+    workspace::open_workspace_store,
 };
 use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 
@@ -12,8 +14,7 @@ use crate::{
     cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
     is_loopback,
     mux::{
-        TMUX_BINARY_ENVIRONMENT, compose_driver, compose_terminal,
-        resolve_terminal_shell_lifecycle, resolve_tmux,
+        MultiplexerExecutables, compose_driver, compose_terminal, resolve_terminal_shell_lifecycle,
     },
     state::{AppState, ConfiguredAutostartManager, DynTerminal, StreamState},
 };
@@ -35,7 +36,7 @@ pub async fn run() -> anyhow::Result<()> {
             ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
                 operational_multiplexer(cli.serve.mux).await?,
-                configured_tmux()?,
+                &MultiplexerExecutables::from_environment()?,
                 resolved_home()?,
             );
             crate::ops::run_status(multiplexer.as_ref(), json)
@@ -44,7 +45,7 @@ pub async fn run() -> anyhow::Result<()> {
             ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
                 operational_multiplexer(cli.serve.mux).await?,
-                configured_tmux()?,
+                &MultiplexerExecutables::from_environment()?,
                 resolved_home()?,
             );
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_ref())
@@ -132,10 +133,6 @@ fn ensure_multiplexer_available(hermetic: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn configured_tmux() -> anyhow::Result<mimux_infra::tmux::Tmux> {
-    resolve_tmux(std::env::var_os(TMUX_BINARY_ENVIRONMENT))
-}
-
 fn resolved_home() -> anyhow::Result<PathBuf> {
     mimux_infra::fs::LocalFileSystem
         .home_dir()
@@ -204,6 +201,16 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
     result
 }
 
+/// Gives herdr-core a clean login environment before clients attach, since the restart that may
+/// take ends every attachment, and a server start has already ended this server's own.
+async fn ensure_herdr_core_login_environment(herdr_core: mimux_infra::herdr_core::HerdrCore) {
+    if let Err(error) =
+        tokio::task::spawn_blocking(move || herdr_core.prepare_terminal_start()).await
+    {
+        tracing::warn!(%error, "herdr-core environment check panicked");
+    }
+}
+
 async fn serve(
     arguments: ServeArgs,
     working_directory: &std::path::Path,
@@ -212,7 +219,7 @@ async fn serve(
 ) -> anyhow::Result<()> {
     let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
     let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
-    let host_name = crate::remote_hosts::configured_host_name(arguments.hermetic)?;
+    let local_machine = crate::remote_hosts::configured_machine_name(arguments.hermetic)?;
 
     let data_root = application_data_root(arguments.hermetic, working_directory, debug_build);
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
@@ -224,15 +231,23 @@ async fn serve(
                 database_path.display()
             )
         })?;
+    adopt_local_machine_name(&pool, &local_machine).await?;
+    open_workspace_store(&pool).await?;
     let configured_lifecycle = saved_startup_lifecycle(&pool).await?;
     let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
     let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
     let multiplexer = terminal_adapter_lifecycle.and_then(TerminalShellLifecycle::multiplexer);
     let home = resolved_home()?;
-    let tmux = configured_tmux()?;
+    let executables = MultiplexerExecutables::from_environment()?;
     let terminal: DynTerminal =
-        compose_terminal(terminal_adapter_lifecycle, tmux.clone(), home.clone());
-    let terminal_activity_client = (multiplexer == Some(TerminalMultiplexer::Tmux)).then_some(tmux);
+        compose_terminal(terminal_adapter_lifecycle, &executables, home.clone());
+    if multiplexer == Some(TerminalMultiplexer::HerdrCore) {
+        ensure_herdr_core_login_environment(executables.herdr_core.clone()).await;
+    }
+    let herdr_core_activity = (multiplexer == Some(TerminalMultiplexer::HerdrCore))
+        .then(|| mimux_infra::herdr_core::HerdrCoreActivity::new(executables.herdr_core.clone()));
+    let terminal_activity_client =
+        (multiplexer == Some(TerminalMultiplexer::Tmux)).then_some(executables.tmux);
 
     let picker = build_picker_child(&self_executable, multiplexer);
     let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
@@ -248,21 +263,23 @@ async fn serve(
             })?;
     let state = AppState::new(
         pool,
+        local_machine.clone(),
         autostart,
         push,
         StreamState::new(picker, working_directory.to_path_buf()),
         terminal_activity_client,
+        herdr_core_activity,
         terminal,
         active_lifecycle,
         upload_staging,
     )
     .with_remote_hosts(
-        crate::remote_hosts::configured_hosts(arguments.hermetic),
-        mimux_infra::ssh::SshRemoteHosts::new(home.clone()),
+        crate::remote_hosts::configured_hosts(arguments.hermetic, &local_machine),
+        mimux_infra::ssh::SshRemoteHosts::default(),
     );
     let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
     let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);
-    let state = compose_agents(state, host_name, &database_path, homes).await?;
+    let state = compose_agents(state, local_machine.into(), &database_path, homes).await?;
     let claude_usage_client =
         crate::claude_usage::compose_client(arguments.hermetic, &claude_accounts);
     let state = state
@@ -291,19 +308,104 @@ async fn serve(
     ))?;
     let (application, grpc_health, lan, security) =
         compose_connections(&state, &database_path, bound_address, &transport).await?;
-    let transport_shutdown = tokio_util::sync::CancellationToken::new();
-    let transport_worker =
-        tokio::spawn(transport.run(state.clone(), security, transport_shutdown.clone()));
+    let connections_shutdown = tokio_util::sync::CancellationToken::new();
+    let connection_workers =
+        spawn_connection_workers(&state, security, transport, &connections_shutdown);
     report_ready(bound_address, data_root.as_path(), arguments.hermetic);
     let db = state.db.clone();
     let result = serve_application(state, listener, (*application).clone(), grpc_health).await;
-    transport_shutdown.cancel();
-    transport_worker
-        .await
-        .context("joining WebTransport listener")?;
+    connections_shutdown.cancel();
+    join_workers(connection_workers).await?;
     lan.shutdown().await;
     db.shutdown().await?;
     result
+}
+
+/// Starts what serves the other boxes and clients beside the gRPC listener: workspace replication
+/// and the WebTransport listener.
+fn spawn_connection_workers(
+    state: &AppState,
+    security: crate::connections::ConnectionSecurity,
+    transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> [(&'static str, tokio::task::JoinHandle<()>); 2] {
+    [
+        (
+            "joining workspace replication",
+            tokio::spawn(state.workspace.clone().run(
+                state.clone(),
+                security.clone(),
+                shutdown.clone(),
+            )),
+        ),
+        (
+            "joining WebTransport listener",
+            tokio::spawn(transport.run(state.clone(), security, shutdown.clone())),
+        ),
+    ]
+}
+
+/// Records this machine's name in the database before anything reads its saved tabs, naming the
+/// tabs an earlier Mimux or an imported snapshot left without one.
+async fn adopt_local_machine_name(
+    pool: &sqlx::SqlitePool,
+    local_machine: &mimux_models::MachineName,
+) -> anyhow::Result<()> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .context("acquiring database connection for this machine's name")?;
+    let adopted = adopt_local_machine_name::execute(
+        adopt_local_machine_name::AdoptLocalMachineName {
+            name: local_machine.clone(),
+        },
+        &mut connection,
+    )
+    .await
+    .context("recording this machine's name in the database")?;
+    if adopted.terminal_tabs_named > 0 {
+        tracing::info!(
+            machine = %local_machine,
+            tabs = adopted.terminal_tabs_named,
+            "named this machine's saved tabs"
+        );
+    }
+    if let Some(name_previous) = adopted.name_previous {
+        tracing::warn!(
+            machine = %local_machine,
+            machine_previous = %name_previous,
+            "`remote.name` changed; saved tabs on the previous name now read as that machine's"
+        );
+    }
+    Ok(())
+}
+
+/// Opens the workspace store once this machine's name is recorded, versioning what the triggers
+/// could not: a new or imported database's records.
+async fn open_workspace_store(
+    pool: &sqlx::SqlitePool,
+) -> anyhow::Result<mimux_application::workspace::store::WorkspaceStoreIdentity> {
+    let mut connection = pool
+        .acquire()
+        .await
+        .context("acquiring database connection for the workspace store")?;
+    let opened = open_workspace_store::execute(
+        open_workspace_store::OpenWorkspaceStore {
+            fresh_incarnation: mimux_infra::workspace::random_incarnation()?,
+        },
+        &mut connection,
+    )
+    .await
+    .context("opening the workspace store")?;
+    if opened.records_stamped > 0 || opened.records_tombstoned > 0 {
+        tracing::info!(
+            stamped = opened.records_stamped,
+            tombstoned = opened.records_tombstoned,
+            sync_rev = opened.identity.sync_rev.get(),
+            "versioned workspace records"
+        );
+    }
+    Ok(opened.identity)
 }
 
 async fn saved_startup_lifecycle(
@@ -343,8 +445,7 @@ async fn compose_agents(
     // The CLI finds the spool beside the database it reads the host credential next to.
     let spool = database_path
         .with_file_name(mimux_wire::agents::report_spool::AGENT_REPORT_SPOOL_FILE_NAME);
-    let tmux = state.terminal_activity_client.clone();
-    let state = state.with_agents(tmux, store, spool, homes);
+    let state = state.with_agents(store, spool, homes);
     state.agents.replay_spool().await;
     state.agents.recover_sessions().await;
     Ok(state)
@@ -400,7 +501,12 @@ async fn compose_connections(
     let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
     let grpc_api = crate::grpc::GrpcApi::build(state.clone())
         .await?
-        .with_connections(security.clone(), lan.clone(), transport.clone())
+        .with_connections(
+            security.clone(),
+            lan.clone(),
+            transport.clone(),
+            state.local_machine.clone(),
+        )
         .await;
     let (grpc_router, grpc_health) = grpc_api.into_parts();
     let protect =
@@ -417,6 +523,34 @@ async fn compose_connections(
     Ok((application, grpc_health, lan, security))
 }
 
+/// The activity monitor and the client of the lifecycle that supplies this machine's activity.
+struct LocalActivity {
+    monitor: Option<crate::terminal_activity::TerminalActivityMonitor>,
+    tmux: Option<mimux_infra::tmux::Tmux>,
+    herdr_core: Option<mimux_infra::herdr_core::HerdrCoreActivity>,
+}
+
+/// Starts the activity monitor on the lifecycle's client, when the lifecycle supplies activity.
+fn spawn_activity_monitor<F, R>(
+    local: LocalActivity,
+    remote: crate::terminal_activity::RemoteActivitySources<F>,
+    push: crate::terminal_activity::AttentionPushDispatch<mimux_infra::web_push::WebPushGateway>,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>>
+where
+    F: Fn(mimux_models::RemoteHost) -> R + Send + 'static,
+    R: mimux_application::ports::terminal_activity_client::HostActivityClient,
+{
+    let monitor = local.monitor?;
+    Some(match (local.tmux, local.herdr_core) {
+        (Some(tmux), _) => tokio::spawn(monitor.run(tmux, remote, push, cancellation)),
+        (None, Some(herdr_core)) => {
+            tokio::spawn(monitor.run(herdr_core, remote, push, cancellation))
+        }
+        (None, None) => return None,
+    })
+}
+
 async fn serve_application(
     state: AppState,
     listener: tokio::net::TcpListener,
@@ -429,7 +563,7 @@ async fn serve_application(
         hosts: state.remote_hosts.clone(),
         clients: {
             let remote_hosts = state.remote_hosts.client.clone();
-            move |host| remote_hosts.tmux_activity(host)
+            move |host| remote_hosts.host_activity(host)
         },
     };
     let remote_hosts_worker = tokio::spawn(
@@ -461,28 +595,32 @@ async fn serve_application(
             .clone()
             .run(app_project_paths_receiver, activity_cancellation.clone()),
     );
+    let workspace_store_worker = tokio::spawn(state.workspace.clone().follow_store(
+        state.database.clone(),
+        state.committed_changes.subscribe(),
+        activity_cancellation.clone(),
+    ));
     let claude_usage_worker = tokio::spawn(
         state
             .claude_usage
             .clone()
             .run(activity_cancellation.clone()),
     );
-    let activity_worker = match (state.terminal_activity, state.terminal_activity_client) {
-        (Some(monitor), Some(client)) => {
-            let push = crate::terminal_activity::AttentionPushDispatch {
-                database: state.database,
-                gateway: state.push,
-                committed_changes: state.committed_changes.subscribe(),
-            };
-            Some(tokio::spawn(monitor.run(
-                client,
-                remote_activity,
-                push,
-                activity_cancellation.clone(),
-            )))
-        }
-        _ => None,
-    };
+    let activity_worker = spawn_activity_monitor(
+        LocalActivity {
+            monitor: state.terminal_activity,
+            tmux: state.terminal_activity_client,
+            herdr_core: state.herdr_core_activity,
+        },
+        remote_activity,
+        crate::terminal_activity::AttentionPushDispatch {
+            machine: state.local_machine.clone(),
+            database: state.database,
+            gateway: state.push,
+            committed_changes: state.committed_changes.subscribe(),
+        },
+        activity_cancellation.clone(),
+    );
     let result = crate::grpc::serve(
         listener,
         application,
@@ -507,6 +645,10 @@ async fn serve_application(
         ("joining app items monitor", app_items_worker),
         ("joining app project paths", app_project_paths_worker),
         ("joining Claude usage monitor", claude_usage_worker),
+        (
+            "joining the workspace store follower",
+            workspace_store_worker,
+        ),
     ]);
     let joined = join_workers(workers).await;
     replayed.and(joined)?;

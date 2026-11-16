@@ -1,4 +1,5 @@
-//! `mimux monitor`: server-owned recordings of tmux, session, mimux, and system resource usage.
+//! `mimux monitor`: server-owned recordings of multiplexer, session, mimux, and system resource
+//! usage.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +22,7 @@ use crate::{
     rpc,
 };
 
-const SCHEMA_VERSION: u8 = 1;
+const SCHEMA_VERSION: u8 = 2;
 const WAIT_POLL_MIN: Duration = Duration::from_secs(2);
 const WAIT_POLL_MAX: Duration = Duration::from_secs(30);
 /// How long past its deadline `wait` keeps polling a recording that has not ended, as while the
@@ -471,7 +472,7 @@ struct ReportRecord {
     gap_count: u32,
     gap_seconds: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tmux_server: Option<TmuxServerSummaryRecord>,
+    multiplexer_server: Option<MultiplexerServerSummaryRecord>,
     session_count: u32,
     sessions: Vec<SessionSummaryRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -497,7 +498,7 @@ impl TryFrom<pb::ResourceReport> for ReportRecord {
             sample_count: report.sample_count,
             gap_count: report.gap_count,
             gap_seconds: report.gap_seconds,
-            tmux_server: report.tmux_server.map(Into::into),
+            multiplexer_server: report.multiplexer_server.map(Into::into),
             session_count: report.session_count,
             sessions: report.sessions.into_iter().map(Into::into).collect(),
             mimux_server: report.mimux_server.map(Into::into),
@@ -546,8 +547,20 @@ impl From<pb::MemorySummary> for MemoryRecord {
     }
 }
 
+/// `tmux` or `herdr-core`; absent for a multiplexer this CLI does not know.
+fn multiplexer_name(multiplexer: i32) -> Option<&'static str> {
+    match pb::TerminalMultiplexer::try_from(multiplexer).ok()? {
+        pb::TerminalMultiplexer::Tmux => Some("tmux"),
+        pb::TerminalMultiplexer::HerdrCore => Some("herdr-core"),
+        pb::TerminalMultiplexer::Unspecified => None,
+    }
+}
+
+/// tmux's server or herdr-core's core.
 #[derive(Serialize)]
-struct TmuxServerSummaryRecord {
+struct MultiplexerServerSummaryRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multiplexer: Option<&'static str>,
     pid: u32,
     restarts: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -555,15 +568,20 @@ struct TmuxServerSummaryRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     rss: Option<MemoryRecord>,
     threads_max: u32,
-    clients_last: u32,
-    clients_max: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clients_last: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clients_max: Option<u32>,
     sessions_last: u32,
     sessions_max: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holders: Option<GroupSummaryRecord>,
 }
 
-impl From<pb::TmuxServerSummary> for TmuxServerSummaryRecord {
-    fn from(server: pb::TmuxServerSummary) -> Self {
+impl From<pb::MultiplexerServerSummary> for MultiplexerServerSummaryRecord {
+    fn from(server: pb::MultiplexerServerSummary) -> Self {
         Self {
+            multiplexer: multiplexer_name(server.multiplexer),
             pid: server.pid,
             restarts: server.restarts,
             cpu: server.cpu.map(Into::into),
@@ -573,6 +591,7 @@ impl From<pb::TmuxServerSummary> for TmuxServerSummaryRecord {
             clients_max: server.clients_max,
             sessions_last: server.sessions_last,
             sessions_max: server.sessions_max,
+            holders: server.holders.map(Into::into),
         }
     }
 }
@@ -587,8 +606,10 @@ struct SessionSummaryRecord {
     rss: Option<MemoryRecord>,
     processes_last: u32,
     processes_max: u32,
-    clients_last: u32,
-    clients_max: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clients_last: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clients_max: Option<u32>,
     top_processes: Vec<ProcessSummaryRecord>,
 }
 
@@ -692,7 +713,7 @@ struct SnapshotRecord {
     sampled_at: String,
     window_millis: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tmux_server: Option<TmuxServerUsageRecord>,
+    multiplexer_server: Option<MultiplexerServerUsageRecord>,
     session_count: u32,
     sessions: Vec<SessionUsageRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -708,13 +729,17 @@ impl From<pb::ResourceSnapshot> for SnapshotRecord {
         Self {
             sampled_at: time_text(snapshot.sampled_at_unix_micros),
             window_millis: snapshot.window_millis,
-            tmux_server: snapshot.tmux_server.map(|server| TmuxServerUsageRecord {
-                pid: server.pid,
-                cpu_percent: server.cpu_percent,
-                rss_bytes: server.rss_bytes,
-                threads: server.threads,
-                clients: server.clients,
-                control_clients: server.control_clients,
+            multiplexer_server: snapshot.multiplexer_server.map(|server| {
+                MultiplexerServerUsageRecord {
+                    multiplexer: multiplexer_name(server.multiplexer),
+                    pid: server.pid,
+                    cpu_percent: server.cpu_percent,
+                    rss_bytes: server.rss_bytes,
+                    threads: server.threads,
+                    clients: server.clients,
+                    control_clients: server.control_clients,
+                    holders: server.holders.map(Into::into),
+                }
             }),
             session_count: snapshot.session_count,
             sessions: snapshot
@@ -753,15 +778,22 @@ impl From<pb::ResourceSnapshot> for SnapshotRecord {
     }
 }
 
+/// tmux's server or herdr-core's core.
 #[derive(Serialize)]
-struct TmuxServerUsageRecord {
+struct MultiplexerServerUsageRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    multiplexer: Option<&'static str>,
     pid: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     cpu_percent: Option<f32>,
     rss_bytes: u64,
     threads: u32,
-    clients: u32,
-    control_clients: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clients: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_clients: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    holders: Option<GroupUsageRecord>,
 }
 
 #[derive(Serialize)]
@@ -772,7 +804,8 @@ struct SessionUsageRecord {
     rss_bytes: u64,
     processes: u32,
     panes: u32,
-    clients: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clients: Option<u32>,
     top_processes: Vec<ProcessUsageRecord>,
 }
 

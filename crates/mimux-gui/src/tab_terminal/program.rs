@@ -38,6 +38,9 @@ const HANGUP_GRACE: Duration = Duration::from_secs(1);
 const EXIT_DRAIN_DURATION_MAX: Duration = Duration::from_millis(500);
 /// The engine emulates xterm's sequences.
 const TERM: &str = "xterm-256color";
+/// GTK settings the window extends for its own rendering; its programs start without them, as
+/// Ghostty 1.4's do.
+const GTK_VARIABLES_WITHHELD: [&str; 3] = ["GDK_DEBUG", "GDK_DISABLE", "GSK_RENDERER"];
 
 /// A program, its arguments, and the variables it adds to the window's environment.
 #[derive(Clone, Debug)]
@@ -94,6 +97,9 @@ impl Program {
         rustix::termios::tcsetwinsize(&controller, winsize(dimensions))?;
         rustix::io::ioctl_fionbio(&controller, true)?;
         let mut process = tokio::process::Command::new(&command.program);
+        for variable in GTK_VARIABLES_WITHHELD {
+            process.env_remove(variable);
+        }
         process
             .args(&command.arguments)
             .envs(

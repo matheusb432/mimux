@@ -341,7 +341,12 @@ fn bench_workspace_reads(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
             fixture()?,
             async |_| Ok(GetProfileTerminalTabs { profile_id: id }),
             async |request, fixture| {
-                Ok(get_profile_terminal_tabs::execute(request, &mut fixture.connection).await?)
+                Ok(get_profile_terminal_tabs::execute(
+                    request,
+                    &mut fixture.connection,
+                    &mimux_models::MachineName::try_new("tower".to_owned())?,
+                )
+                .await?)
             },
             |tabs| assert_eq!(tabs.tabs().len(), if empty { 0 } else { 16 }),
         )?;

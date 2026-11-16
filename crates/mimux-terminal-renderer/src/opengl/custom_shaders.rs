@@ -4,7 +4,7 @@
 //! runs only the shaders.
 //!
 //! Ported from the custom shader steps of `drawFrame` and `CustomShaderState` in Ghostty
-//! 1.3.1's `src/renderer/generic.zig` and the texture, sampler, and pass options of
+//! 1.4.0's `src/renderer/generic.zig` and the texture, sampler, and pass options of
 //! `src/renderer/OpenGL.zig` and `src/renderer/opengl/` (see `LICENSE-GHOSTTY`). The chain's
 //! textures are sRGB and every pass draws with `GL_FRAMEBUFFER_SRGB` enabled, as in Ghostty, so
 //! a shader samples linear colors when the cells blend linearly and gamma-encoded ones

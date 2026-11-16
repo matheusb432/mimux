@@ -1,4 +1,8 @@
-use std::{ffi::OsString, num::NonZeroU16, path::PathBuf};
+use std::{
+    ffi::OsString,
+    num::{NonZeroU16, NonZeroU64},
+    path::PathBuf,
+};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mimux_models::{HostSession, RemoteHost, SessionName, connections::ConfiguredServerPort};
@@ -54,7 +58,8 @@ pub(crate) enum DevelopmentCommand {
     #[command(name = "dev-tab-menu", hide = true)]
     TabMenu(DevTabMenuArguments),
     /// Development only: draws the tab row with invented project tabs, without a server, drags
-    /// them with xdotool, and writes the window mid-drag and after each drop to PNG files.
+    /// them with input emulated through GNOME's remote desktop, and writes the window mid-drag
+    /// and after each drop to PNG files.
     #[command(name = "dev-tab-drag", hide = true)]
     TabDrag(DevTabDragArguments),
     /// Development only: runs a program on a local pseudo-terminal in a window that draws it as
@@ -62,10 +67,19 @@ pub(crate) enum DevelopmentCommand {
     /// server. The window closes when the program exits.
     #[command(name = "dev-terminal", hide = true)]
     Terminal(DevTerminalArguments),
-    /// Development only: draws the Ask window's label row over invented conversation text,
+    /// Development only: draws invented terminal text in a window in the private GNOME Shell of
+    /// `gnome-shell/harness/session.sh`, or in a Hyprland session, and fails unless the screen
+    /// shows the terminal's frame pixel for pixel.
+    #[command(name = "dev-scale-check", hide = true)]
+    ScaleCheck(DevScaleCheckArguments),
+    /// Development only: draws the Ask window's header bar over invented conversation text,
     /// without a server, and writes the window to a PNG file.
     #[command(name = "dev-ask", hide = true)]
     Ask(DevAskArguments),
+    /// Development only: records the private GNOME Shell's monitor to a `WebM` file while a
+    /// command runs, through Mutter's screen cast and the session's `PipeWire`.
+    #[command(name = "dev-record", hide = true)]
+    Record(DevRecordArguments),
     /// Development only: opens the task picker on invented pwf tasks and options over invented
     /// terminal text, without a server, and writes the window to a PNG file.
     #[command(name = "dev-task-picker", hide = true)]
@@ -116,6 +130,9 @@ pub(crate) struct DevAskArguments {
     /// Where to write the picture.
     #[arg(long)]
     pub output: PathBuf,
+    /// Draws a conversation that is starting: the header says so over an empty terminal.
+    #[arg(long)]
+    pub starting: bool,
 }
 
 #[derive(Debug, Args)]
@@ -155,9 +172,10 @@ pub(crate) struct DevAgentsArguments {
     /// Glass scenes: a stylesheet loaded over the window's own, such as an audition's tuning.
     #[arg(long)]
     pub stylesheet: Option<PathBuf>,
-    /// Glass scenes: drags the column's edge with xdotool, which needs an X display of its own,
-    /// writes what each drawn frame showed to this file, and fails if the edge strays from the
-    /// pointer or the grid reflows other than once as the drag ends.
+    /// Glass scenes: drags the column's edge with input emulated through GNOME's remote desktop,
+    /// which needs a GNOME Shell of its own, writes what each drawn frame showed to this file, and
+    /// fails if the edge strays from the pointer or the grid reflows other than once as the drag
+    /// ends.
     #[arg(long)]
     pub drag_log: Option<PathBuf>,
 }
@@ -308,6 +326,11 @@ pub(crate) enum QuakeCommand {
 
 #[derive(Debug, Args)]
 pub(crate) struct AskArguments {
+    /// Starts the Ask window for the GNOME Shell extension, which keeps it hidden until toggled,
+    /// on no conversation: leaves a running Ask window as it is, and exits when the server does
+    /// not answer instead of opening the recovery window.
+    #[arg(long)]
+    pub background: bool,
     #[command(subcommand)]
     pub command: Option<AskCommand>,
 }
@@ -326,6 +349,16 @@ pub(crate) enum AskCommand {
 }
 
 #[derive(Debug, Args)]
+pub(crate) struct DevRecordArguments {
+    /// The `WebM` file the recording goes to.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// The command to run while recording, after `--`.
+    #[arg(last = true, required = true)]
+    pub command: Vec<OsString>,
+}
+
+#[derive(Debug, Args)]
 pub(crate) struct DevTerminalArguments {
     /// The only Ghostty configuration file the window reads.
     #[arg(long)]
@@ -336,9 +369,30 @@ pub(crate) struct DevTerminalArguments {
     /// Rows of the grid the window opens with.
     #[arg(long, default_value = "24")]
     pub rows: NonZeroU16,
+    /// Measures the animated shader's presented frames for this many seconds, prints how they
+    /// meet `custom-shader-fps`, closes the window, and fails when they miss it.
+    #[arg(long)]
+    pub pacing_check_seconds: Option<NonZeroU64>,
     /// The program to run and its arguments, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DevScaleCheckArguments {
+    /// The directory to write the screen's terminal, its frame, and their differences into.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// After the first check, sets the window's monitor to this scale and checks again with the
+    /// window open, into the output's `rescaled` directory: with `gdctl` in the private GNOME
+    /// Shell, and in a Hyprland session with `hyprctl`, at the monitor's preferred mode and an
+    /// automatic position, which the monitor keeps after the check.
+    #[arg(long)]
+    pub rescale: Option<f64>,
+    /// Draws GTK's title bar and shadow around the window, which move the terminal on its
+    /// surface.
+    #[arg(long)]
+    pub decorated: bool,
 }
 
 #[cfg(test)]
@@ -425,7 +479,7 @@ mod tests {
         let command = |arguments: &[&str]| match Invocation::try_parse_from(arguments)
             .map(|invocation| invocation.command)
         {
-            Ok(Some(Command::Ask(AskArguments { command }))) => Ok(command),
+            Ok(Some(Command::Ask(AskArguments { command, .. }))) => Ok(command),
             _ => Err(()),
         };
         assert!(matches!(
@@ -441,6 +495,15 @@ mod tests {
             Ok(Some(AskCommand::Stop))
         ));
         assert!(command(&["mimux-gui", "ask", "open", "alpha"]).is_err());
+        assert!(matches!(
+            Invocation::try_parse_from(["mimux-gui", "ask", "--background"])
+                .unwrap()
+                .command,
+            Some(Command::Ask(AskArguments {
+                background: true,
+                command: None
+            }))
+        ));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use mimux_models::resource_monitors::reading::ResourceReading;
 use thiserror::Error;
 
-/// Reads what this machine's processes, its tmux server, and the system use now.
+/// Reads what this machine's processes, its multiplexer's server, and the system use now.
 pub trait ResourceReader: Send + Sync + 'static {
     fn read_resources(
         &self,

@@ -6,6 +6,10 @@ import {
   autohideStarts,
 } from "../mimux-shell@mimux.github.io/policy/autohide.js";
 import {
+  CopySelection,
+  copyRequest,
+} from "../mimux-shell@mimux.github.io/policy/copy.js";
+import {
   failuresAfterExit,
   HEALTHY_RUN_MS,
   RELAUNCH_FAILURES_MAX,
@@ -13,6 +17,7 @@ import {
 } from "../mimux-shell@mimux.github.io/policy/launch.js";
 import {
   chooseMonitor,
+  usableMonitor,
   decodePlacement,
   DEFAULT_PLACEMENT,
   dockRect,
@@ -25,7 +30,9 @@ import {
 } from "../mimux-shell@mimux.github.io/policy/placement.js";
 import {
   applicationObjectPath,
+  askApplicationIdBeside,
   defaultQuakeId,
+  isAskApplicationId,
   quakePort,
 } from "../mimux-shell@mimux.github.io/policy/quake-id.js";
 import {
@@ -90,6 +97,24 @@ test("quake ids name a port, and the default quake prefers the configured port",
     "io.github.mimux.Gui.Quake.p7900",
   );
   expect(defaultQuakeId({ configuredPort: 0, installedIds: [] })).toBeNull();
+  expect(askApplicationIdBeside("io.github.mimux.Gui.Quake.p7900")).toBe(
+    "io.github.mimux.Gui.Ask.p7900",
+  );
+  expect(askApplicationIdBeside(null)).toBeNull();
+});
+
+test("Ask application ids name a port", () => {
+  expect(isAskApplicationId("io.github.mimux.Gui.Ask.p7681")).toBe(true);
+  for (const other of [
+    null,
+    "io.github.mimux.Gui.Ask",
+    "io.github.mimux.Gui.Ask.p0",
+    "io.github.mimux.Gui.Ask.p65536",
+    "io.github.mimux.Gui.Ask.p7681.extra",
+    "io.github.mimux.Gui.Quake.p7681",
+  ]) {
+    expect(isAskApplicationId(other)).toBe(false);
+  }
 });
 
 test("the placement keeps defaults for missing or invalid entries and clamps shares", () => {
@@ -119,8 +144,30 @@ test("the placement keeps defaults for missing or invalid entries and clamps sha
   expect(sizeFor(placement, "eDP-1")).toEqual({ width: 0.1, height: 1 });
 });
 
+test("monitor policies fall back to the primary, or to none, for monitors Mutter does not have", () => {
+  const monitors = { count: 2, primary: 0, pointer: 1, focused: 1 };
+  for (const policy of ["primary", "pointer", "focus"]) {
+    expect(
+      chooseMonitor({ policy, ...monitors, pointer: -1, focused: -1 }),
+    ).toBe(0);
+    expect(chooseMonitor({ policy, ...monitors, pointer: 5, focused: 5 })).toBe(
+      0,
+    );
+    expect(chooseMonitor({ policy, ...monitors, count: 0 })).toBe(null);
+  }
+  expect(chooseMonitor({ policy: "primary", ...monitors, primary: -1 })).toBe(
+    null,
+  );
+  expect(chooseMonitor({ policy: "pointer", ...monitors, primary: -1 })).toBe(
+    1,
+  );
+  expect(chooseMonitor({ policy: "focus", ...monitors, focused: -1 })).toBe(1);
+  expect(usableMonitor(3, { count: 2, primary: 1 })).toBe(1);
+  expect(usableMonitor(1.5, { count: 2, primary: 0 })).toBe(0);
+});
+
 test("monitor policies pick the primary, the pointer's, or the focused window's monitor", () => {
-  const monitors = { primary: 0, pointer: 1, focused: 2 };
+  const monitors = { count: 3, primary: 0, pointer: 1, focused: 2 };
   expect(chooseMonitor({ policy: "primary", ...monitors })).toBe(0);
   expect(chooseMonitor({ policy: "pointer", ...monitors })).toBe(1);
   expect(chooseMonitor({ policy: "focus", ...monitors })).toBe(2);
@@ -272,4 +319,24 @@ test("relaunches back off, stop after too many failures, and a healthy run forge
   expect(failuresAfterExit({ failures: 4, ranMs: HEALTHY_RUN_MS })).toBe(0);
   expect(failuresAfterExit({ failures: 4, ranMs: 500 })).toBe(5);
   expect(failuresAfterExit({ failures: 0, ranMs: null })).toBe(1);
+});
+
+test("a copy replaces the clipboard unless it names the primary selection", () => {
+  expect(copyRequest({ text: "copied", selection: null })).toEqual({
+    text: "copied",
+    selection: CopySelection.CLIPBOARD,
+  });
+  expect(copyRequest({ text: "", selection: "primary" })).toEqual({
+    text: "",
+    selection: CopySelection.PRIMARY,
+  });
+});
+
+test("a copy without text or naming another selection is refused", () => {
+  expect(() => copyRequest({ text: null, selection: "clipboard" })).toThrow(
+    "Copy needs a text option",
+  );
+  expect(() => copyRequest({ text: "copied", selection: "secondary" })).toThrow(
+    "secondary names no selection",
+  );
 });

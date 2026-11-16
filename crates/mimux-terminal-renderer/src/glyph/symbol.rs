@@ -1,6 +1,6 @@
 //! Codepoint classes that decide how a cell's glyph is constrained.
 //!
-//! Ported from Ghostty 1.3.1's `src/renderer/cell.zig` and its `is_symbol` Unicode
+//! Ported from Ghostty 1.4.0's `src/renderer/cell.zig` and its `is_symbol` Unicode
 //! property (see `LICENSE-GHOSTTY`).
 
 use super::{

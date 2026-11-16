@@ -82,59 +82,100 @@ pub const ATTACHED_PROGRAM: &str = r#"
 ///   pane scans print.
 /// - Its Mimux starts project and scratch sessions, which join `remote-sessions`, recording each
 ///   request in `remote-calls`.
-/// - Attaching records the command in `remote-attachments`, waits while `remote-hold` exists, and
-///   runs [`ATTACHED_PROGRAM`], which reports `REMOTE_ATTACHED`, on the terminal `/dev/pts/77`
-///   there. The tmux commands that flag that client are recorded in `remote-flags`.
-/// - An activity observer fails unless `remote-output` exists, which it then follows, creating
-///   `remote-observing` once it does.
+/// - Its terminal relays run [`ATTACHED_PROGRAM`], which reports `REMOTE_ATTACHED`, as the
+///   `mimux-gui-test-host-relay` stand-in describes: each records its session and visibility in
+///   `remote-attachments`, waits while `remote-hold` exists, and records later visibility changes
+///   in `remote-flags`. Each relay's process ID is kept in `remote-relays`.
+/// - Its Mimux streams activity only while `remote-watch-frames` exists, replaying that file's
+///   frames, and creates `remote-watching` once it does; otherwise its server is not running.
 /// - While `remote-offline` exists, every connection fails as an unreachable host's does, and each
-///   attachment attempt is recorded in `remote-failed-connections`.
+///   relay attempt is recorded in `remote-failed-connections`.
 pub fn remote_host(directory: &Path, sessions: &[&str]) {
     let listed = sessions.join("\n") + "\n";
     std::fs::write(directory.join("remote-sessions"), listed).unwrap();
-    write_executable(
-        directory,
-        "ssh",
-        &format!(
-            r#"#!/bin/bash
+    std::fs::write(directory.join("remote-program"), ATTACHED_PROGRAM).unwrap();
+    let script = r#"#!/bin/bash
 directory="$(dirname "$0")"
 for argument in "$@"; do remote="$argument"; done
 if test -f "$directory/remote-offline"; then
-  if [[ "$remote" == *mimux-ssh-ready* ]]; then
+  if [[ "$remote" == *"'terminal' 'relay'"* ]]; then
     printf 'failed\n' >> "$directory/remote-failed-connections"
   fi
   printf 'ssh: host unreachable\n' >&2
   exit 255
 fi
 case "$remote" in
-  *"'list-sessions'"*) cat "$directory/remote-sessions" ;;
-  *"'list-panes'"*) cat "$directory/remote-panes" 2>/dev/null || true ;;
+  *"'terminal' 'list' '--json'"*)
+    awk 'BEGIN { printf "[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 } END { printf "]" }' \
+      "$directory/remote-sessions" ;;
+  *"'terminal' 'panes' '--json'"*)
+    touch "$directory/remote-panes"
+    awk -F '\t' 'BEGIN { printf "[" }
+      { printf "%s{\"session_name\":\"%s\",\"panes\":[{\"pane_id\":\"%s\",\"active\":%s,\"foreground_command\":\"%s\",\"title\":\"%s\"}]}",
+          (NR > 1 ? "," : ""), $2, $1, ($3 == "1" ? "true" : "false"), $4, $5 }
+      END { printf "]" }' "$directory/remote-panes" ;;
   *"'project' 'sessions'"*)
     printf '%s\n' "$remote" >> "$directory/remote-calls"
-    printf '%s\n' "${{remote##* }}" | tr -d "'" >> "$directory/remote-sessions" ;;
+    printf '%s\n' "${remote##* }" | tr -d "'" >> "$directory/remote-sessions" ;;
   *"'terminal' 'scratch'"*)
     printf '%s\n' "$remote" >> "$directory/remote-calls"
-    name="$(printf '%s' "${{remote##* }}" | tr -d "'")"
+    name="$(printf '%s' "${remote##* }" | tr -d "'")"
     grep -qxF -- "$name" "$directory/remote-sessions" && name="$name-1"
     printf '%s\n' "$name" | tee -a "$directory/remote-sessions" ;;
-  *"'refresh-client'"*) printf '%s\n' "$remote" >> "$directory/remote-flags" ;;
-  *"'-C' 'attach-session'"*)
-    test -f "$directory/remote-output" || exit 255
-    read -r command
-    printf 'mimux-output-observer-ready\n%%end 1 1 0\n'
-    touch "$directory/remote-observing"
-    exec tail -n 0 -f "$directory/remote-output" ;;
-  *"'attach-session'"*)
-    printf '%s\n' "$remote" >> "$directory/remote-attachments"
-    while test -f "$directory/remote-hold"; do sleep 0.05; done
-    printf '\036mimux-ssh-ready /dev/pts/77\037'
-    ATTACHED=REMOTE_ATTACHED
-    {ATTACHED_PROGRAM} ;;
+  *"'terminal' 'activity' 'watch'"*)
+    if ! test -f "$directory/remote-watch-frames"; then
+      printf 'mimux: the server is not running\n' >&2
+      exit 5
+    fi
+    touch "$directory/remote-watching"
+    exec tail -c +1 -f "$directory/remote-watch-frames" ;;
+  *"'terminal' 'relay'"*)
+    printf '%s\n' "$$" >> "$directory/remote-relays"
+    MIMUX_TEST_HOST_DIRECTORY="$directory" exec "@RELAY@" ;;
   *) exit 64 ;;
 esac
-"#
-        ),
+"#;
+    write_executable(
+        directory,
+        "ssh",
+        &script.replace("@RELAY@", env!("CARGO_BIN_EXE_mimux-gui-test-host-relay")),
     );
+}
+
+/// Appends a frame of `notebook`'s activity stream, as its `mimux terminal activity watch`
+/// relays it, to the `remote-watch-frames` that [`remote_host`] replays: each session's
+/// attention revision in one generation and its title.
+pub fn relay_remote_activity(directory: &Path, sessions: &[(&str, u64, &str)]) {
+    use std::io::Write as _;
+
+    use mimux_models::terminal_activity::{
+        TerminalActivitySession, TerminalActivitySessionName, TerminalActivitySnapshot,
+        TerminalAttentionVersion, TerminalSessionActivities, TerminalSessionActivity,
+        TerminalTitle,
+    };
+
+    let activities = sessions.iter().map(|(name, revision, title)| {
+        (
+            TerminalActivitySession::local(
+                TerminalActivitySessionName::try_new((*name).to_owned()).unwrap(),
+            ),
+            TerminalSessionActivity {
+                attention: Some(TerminalAttentionVersion::new(41, *revision)),
+                title: TerminalTitle::from_text(title),
+            },
+        )
+    });
+    let frame = mimux_wire::terminal_activity::encode(&TerminalActivitySnapshot::Known(
+        TerminalSessionActivities::try_new(activities).unwrap(),
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(directory.join("remote-watch-frames"))
+        .unwrap();
+    file.write_all(&u32::try_from(frame.len()).unwrap().to_be_bytes())
+        .unwrap();
+    file.write_all(&frame).unwrap();
 }
 
 /// The lines of the file at `path`, none while it does not exist.

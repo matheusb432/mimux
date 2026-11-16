@@ -26,6 +26,8 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 const QUESTION_TOOL_NAME: &str = "AskUserQuestion";
 /// The `SessionStart` source and `SessionEnd` reason of `/clear`, which Codex shares.
 const CLEAR: &str = "clear";
+/// The `UserPromptSubmit` source of code output Code Mode hands Claude, rather than a prompt.
+const POLL_EVENT: &str = "poll_event";
 const INPUT_REQUESTED_MESSAGE: &str = "Claude needs your input";
 /// The `tool_input` fields that best summarize a call, in order of preference.
 const STEP_SUMMARY_FIELDS: [&str; 10] = [
@@ -63,7 +65,8 @@ struct HookInput {
     session_id: String,
     hook_event_name: String,
     cwd: Option<String>,
-    /// `SessionStart`'s `startup`, `resume`, `clear`, or `compact`.
+    /// `SessionStart`'s `startup`, `resume`, `clear`, or `compact`; `UserPromptSubmit`'s
+    /// `poll_event`.
     source: Option<String>,
     /// `SessionEnd`'s `clear`, `logout`, `prompt_input_exit`, or `other`.
     reason: Option<String>,
@@ -157,16 +160,44 @@ pub fn decode_hook(input: impl Read) -> Result<Option<ClaudeHookReport>, ClaudeH
     }))
 }
 
-#[derive(Deserialize)]
-struct HookConversation {
-    session_id: String,
+/// What submitted the prompt a `UserPromptSubmit` hook ran for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClaudePromptOrigin {
+    User,
+    /// Code Mode handed Claude the output of code that ran in the background.
+    CodeOutput,
 }
 
-/// Reads the conversation a hook ran for, its input's `session_id`, ignoring the rest.
-pub fn decode_hook_conversation(input: impl Read) -> Result<AgentConversationId, ClaudeHookError> {
-    let input: HookConversation = serde_json::from_reader(input.take(HOOK_INPUT_BYTES_MAX))
+/// The prompt a `UserPromptSubmit` hook ran for.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaudePromptHook {
+    pub conversation: AgentConversationId,
+    pub origin: ClaudePromptOrigin,
+}
+
+#[derive(Deserialize)]
+struct PromptHookInput {
+    session_id: String,
+    source: Option<String>,
+}
+
+/// Reads a `UserPromptSubmit` hook's input: its conversation and what submitted the prompt.
+pub fn decode_prompt_hook(input: impl Read) -> Result<ClaudePromptHook, ClaudeHookError> {
+    let input: PromptHookInput = serde_json::from_reader(input.take(HOOK_INPUT_BYTES_MAX))
         .map_err(ClaudeHookError::Unreadable)?;
-    AgentConversationId::try_new(input.session_id).map_err(|_| ClaudeHookError::InvalidConversation)
+    Ok(ClaudePromptHook {
+        conversation: AgentConversationId::try_new(input.session_id)
+            .map_err(|_| ClaudeHookError::InvalidConversation)?,
+        origin: prompt_origin(input.source.as_deref()),
+    })
+}
+
+fn prompt_origin(source: Option<&str>) -> ClaudePromptOrigin {
+    if source == Some(POLL_EVENT) {
+        ClaudePromptOrigin::CodeOutput
+    } else {
+        ClaudePromptOrigin::User
+    }
 }
 
 /// A hook's `cwd`, unless it is not an absolute path.
@@ -327,7 +358,10 @@ fn hook_event(input: &HookInput) -> Option<AgentEvent> {
     Some(match input.hook_event_name.as_str() {
         "SessionStart" => AgentEvent::SessionStarted(session_start_source(input.source.as_deref())),
         "SessionEnd" => AgentEvent::SessionEnded(session_end_reason(input.reason.as_deref())),
-        "UserPromptSubmit" => AgentEvent::PromptSubmitted,
+        "UserPromptSubmit" => match prompt_origin(input.source.as_deref()) {
+            ClaudePromptOrigin::User => AgentEvent::PromptSubmitted,
+            ClaudePromptOrigin::CodeOutput => AgentEvent::CodeOutputDelivered,
+        },
         "PreToolUse" => match questions() {
             Some(questions) => AgentEvent::QuestionsAsked {
                 questions,
@@ -484,6 +518,13 @@ mod tests {
         assert_eq!(
             decode(&hook("UserPromptSubmit", r#","prompt":"go""#)),
             Some(AgentEvent::PromptSubmitted)
+        );
+        assert_eq!(
+            decode(&hook(
+                "UserPromptSubmit",
+                r#","prompt":"output","source":"poll_event""#
+            )),
+            Some(AgentEvent::CodeOutputDelivered)
         );
         assert_eq!(
             decode(&hook("Stop", "")),

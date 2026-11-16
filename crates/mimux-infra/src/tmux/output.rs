@@ -145,7 +145,7 @@ impl TmuxOutputObserver {
             }
             payload = &payload[separator + 3..];
         }
-        let payload = payload.strip_suffix(b"\n").unwrap_or(payload);
+        let payload = payload.trim_suffix(b"\n");
         unescape_control_output(payload, &mut self.pane_output)?;
         let signals = pane_scanner(&mut self.scanners, pane_id).scan(&self.pane_output);
         let title_set = signals.title_set.then_some(TerminalOutputEvent::TitleSet);

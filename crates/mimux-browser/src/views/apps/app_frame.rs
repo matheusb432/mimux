@@ -25,7 +25,7 @@ use super::{
 };
 use crate::{
     shared::{foreground::ForegroundContext, grpc::report_request_error},
-    views::connections::computers::ComputerSelection,
+    views::connections::gateway::Gateway,
 };
 
 /// The message kind apps post to their parent to say where their frame is.
@@ -104,7 +104,7 @@ struct AppFrameSignals {
     /// Counts mounts, so a late answer to a replaced one is dropped.
     generation: StoredValue<u64>,
     key: StoredValue<AppFrameKey>,
-    computer: StoredValue<ComputerSelection>,
+    gateway: Gateway,
     frames: AppFrames,
 }
 
@@ -117,7 +117,7 @@ impl AppFrameSignals {
             clock: StoredValue::new(AppGrantClock::new(js_sys::Date::now())),
             generation: StoredValue::new(0),
             key: StoredValue::new(key),
-            computer: StoredValue::new(expect_context::<ComputerSelection>()),
+            gateway: expect_context::<Gateway>(),
             frames: AppFrames::expect(),
         }
     }
@@ -140,8 +140,8 @@ impl AppFrameSignals {
     fn load(self, grant: &ConnectionCredential, link: &AppLink) {
         self.note_link(link);
         let url = self
-            .computer
-            .with_value(|computer| computer.url(&mimux_wire::apps::mounted_url(grant, link)));
+            .gateway
+            .url(&mimux_wire::apps::mounted_url(grant, link));
         self.source.set(Some(url));
     }
 }
@@ -224,6 +224,21 @@ fn remount_when_seen_late(
             mount.run((frame.link.get_value(), true));
         }
         seen
+    });
+}
+
+/// Remounts at the frame's last link on the box the app moved to, or with the credential it
+/// carries now, since the frame needs a grant that box issued to that credential's pairing.
+fn remount_after_gateway_changes(frame: AppFrameSignals, mount: Callback<(AppLink, bool)>) {
+    Effect::new(move |previous: Option<(u64, u64)>| {
+        let generations = (
+            frame.gateway.generation(),
+            frame.gateway.credential_generation(),
+        );
+        if previous.is_some_and(|previous| previous != generations) {
+            mount.run((frame.link.get_value(), true));
+        }
+        generations
     });
 }
 
@@ -323,6 +338,7 @@ pub(crate) fn AppFrame(
     mount.run((initial_link, false));
     follow_link(frame, link);
     remount_when_seen_late(frame, shown, mount);
+    remount_after_gateway_changes(frame, mount);
     listen_for_location_reports(frame, frame_ref, on_location);
     let notice = frame_notice(frame, listed);
     let retry = Callback::new(move |()| mount.run((frame.link.get_value(), false)));

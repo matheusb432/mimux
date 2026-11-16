@@ -16,7 +16,12 @@ use mimux_wire::pb;
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::{ToolError, caller::Caller, connection::Server, vocabulary};
+use crate::{
+    ToolError,
+    caller::{Caller, CallerPane},
+    connection::Server,
+    vocabulary,
+};
 
 const CLOSED_LIMIT_DEFAULT: usize = 10;
 
@@ -66,7 +71,7 @@ pub(crate) async fn execute(
     let feeds = connection.feeds().await?;
     let snapshot = feeds.agents(false).await;
     feeds.close().await;
-    Ok(render_live(&snapshot?, caller.pane()))
+    Ok(render_live(&snapshot?, caller.pane().map(CallerPane::id)))
 }
 
 fn render_live(snapshot: &AgentsSnapshot, caller_pane: Option<TerminalPaneId>) -> String {

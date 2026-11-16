@@ -22,6 +22,7 @@ mod catalog_changes;
 mod claude_usage;
 mod remote_hosts;
 mod terminal;
+mod workspace;
 
 pub(crate) type StreamReader = tokio_util::codec::FramedRead<wtransport::RecvStream, FrameCodec>;
 pub(crate) type StreamWriter = tokio_util::codec::FramedWrite<wtransport::SendStream, FrameCodec>;
@@ -303,6 +304,9 @@ async fn dispatch(
         }
         Some(pb::stream_open::Request::Usage(_)) => {
             forward_updates(socket, Ok(claude_usage::watch(&state))).await;
+        }
+        Some(pb::stream_open::Request::Workspace(request)) => {
+            forward_updates(socket, workspace::watch(&state, &access, request).await).await;
         }
         Some(pb::stream_open::Request::Pairing(request)) => {
             forward_updates(

@@ -16,6 +16,7 @@ mimux-pet restart
 
 `mimux-pet` and `mimux-pet show` show Clawd, starting the pet when none runs.
 A new launch waits for his first frame to reach the X server and reports startup failures instead of silently succeeding.
+While no monitor is on, as while every display sleeps, Clawd waits for one to wake before he opens his windows; the launch says so and succeeds, and mimux-gui's Pet settings say so too.
 Launching again remaps, raises, and repaints the existing pet; saved positions are fitted within a connected monitor.
 `mimux-pet hide` hides him until the next `show`.
 
@@ -32,6 +33,7 @@ A thrown or dropped Clawd's window still moves sixty times a second, and takes t
 `mimux-pet restart` restarts the running pet on the installed build.
 It stops him the way a signal does, then starts the new build with his own command line and environment, so his frame size, visibility, and desktop session carry over, even from another terminal or over SSH.
 It does nothing while no pet runs, and it also replaces a pet the earlier `clawd-stage` binary started.
+A new build that cannot show him yet does not fail the restart: while no monitor is on it says he will appear when one wakes, and once no graphical session serves his display it says he will start at the next login, where an autostart entry runs `mimux-pet show`.
 Earlier builds offered a second look through `--look`; the pet still accepts the flag and ignores it, so a pet such a build started restarts with its size.
 
 ## Menus
@@ -99,7 +101,7 @@ A widget saved before it had its own size starts at the size it drew at beside C
 The widget's size, visibility, and free position survive restarts.
 Hiding Clawd keeps the usage widget visible.
 
-Each tracked account has a choice in the Usage section of [mimux-gui's settings picker](gui.md#settings-picker), including when only one is tracked.
+Each tracked account has a choice in the Usage section of [mimux-gui's settings picker](gui/configuration.md#settings-picker), including when only one is tracked.
 It offers these choices and saves them whether or not Clawd runs; a running Clawd takes them up within about a second.
 These choices also control the native terminal’s Agents usage line and details, which an open sidebar redraws as soon as either saves them:
 
@@ -143,7 +145,7 @@ A click or a key that opens a session gives the launch an X startup notification
 
 ## Session activity
 
-Clawd follows the Claude Code and Codex agents Mimux's server reports, on this machine and on the hosts it watches, as [mimux-gui's Agents panel](gui.md#agents-panel) does; an agent appears once its session's hooks report to the server, and leaves when its session ends or its pane closes.
+Clawd follows the Claude Code and Codex agents Mimux's server reports, on this machine and on the hosts it watches, as [mimux-gui's Agents panel](gui/agents.md#agents-panel) does; an agent appears once its session's hooks report to the server, and leaves when its session ends or its pane closes.
 Answer questions and permissions in mimux-gui. Codex reports no prompt cache, so its sessions do not trigger a cache warning.
 While the server is down, Clawd idles and the menu's status strip and the widget say so; he follows the server again as soon as it answers.
 
@@ -171,7 +173,7 @@ With several sessions counted, each click opens one and leaves the others counte
 
 ## Accounts and boxes
 
-Clawd shows the Claude and Codex accounts Mimux's server reports: the accounts listed under `[[usage.accounts]]` in Mimux's `config.toml`, in their order, then each other home a session's status line reports, as [Claude and Codex usage](gui.md#claude-and-codex-usage) describes.
+Clawd shows the Claude and Codex accounts Mimux's server reports: the accounts listed under `[[usage.accounts]]` in Mimux's `config.toml`, in their order, then each other home a session's status line reports, as [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) describes.
 Each account has its own visibility choice in mimux-gui’s Usage settings, including Codex.
 A lone account goes unnamed on the widget.
 
@@ -183,7 +185,7 @@ No GNOME extension or desktop setting is installed or changed.
 ## Usage
 
 The widget and menu show the usage Mimux's server reports for each account: both windows' shares and resets, or why an account has none.
-The server takes it from its sessions' status lines, and fetches the listed accounts' usage itself, as [Claude and Codex usage](gui.md#claude-and-codex-usage) describes; Clawd never reads a login or calls the usage service.
+The server takes it from its sessions' status lines, and fetches the listed accounts' usage itself, as [Claude and Codex usage](gui/agents.md#claude-and-codex-usage) describes; Clawd never reads a login or calls the usage service.
 A window used past its limit shows as full; missing windows and elapsed reset windows show unavailable values instead of zero or old percentages.
 Usage the server holds for too long without a new sample reads as `—`.
 

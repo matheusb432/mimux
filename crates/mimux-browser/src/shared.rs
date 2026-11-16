@@ -9,6 +9,7 @@ pub(crate) mod foreground;
 pub(crate) mod grpc;
 pub(crate) mod haptic_feedback;
 pub(crate) mod sequence;
+pub(crate) mod snapshot_store;
 pub(crate) mod text_presentation;
 pub(crate) mod theme;
 pub(crate) mod toast;

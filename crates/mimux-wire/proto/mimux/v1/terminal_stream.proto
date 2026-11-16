@@ -65,11 +65,25 @@ message TerminalServerFrame {
     TerminalEnded ended = 5;
     TerminalRecentFiles recent_files = 6;
     TerminalResumeProbe resume_probe_ack = 7;
+    TerminalAttachedChange attached = 10;
     // Another, uncompressed server frame as raw DEFLATE. Every compressed frame on a stream
     // continues one shared compression context and ends with a sync flush whose final
     // 00 00 FF FF marker is omitted.
     bytes deflated = 9;
   }
+}
+
+// The terminal the stream shows from here on: its session's own, or the session's scratch
+// companion, which Alt+w toggles on lifecycles whose attachments keep one. A stream starts on its
+// session's own terminal.
+enum TerminalAttached {
+  TERMINAL_ATTACHED_UNSPECIFIED = 0;
+  TERMINAL_ATTACHED_SESSION = 1;
+  TERMINAL_ATTACHED_SCRATCH = 2;
+}
+
+message TerminalAttachedChange {
+  TerminalAttached attached = 1;
 }
 
 message TerminalServerHello {
@@ -78,6 +92,15 @@ message TerminalServerHello {
 
   TerminalReconnectPolicy reconnect_policy = 1;
   bool fresh_screen = 2;
+  // The multiplexer that keeps the session on the server's machine; unspecified for a configured
+  // host's session and for terminals no multiplexer keeps.
+  TerminalMultiplexer multiplexer = 5;
+}
+
+enum TerminalMultiplexer {
+  TERMINAL_MULTIPLEXER_UNSPECIFIED = 0;
+  TERMINAL_MULTIPLEXER_TMUX = 1;
+  TERMINAL_MULTIPLEXER_HERDR_CORE = 2;
 }
 
 enum TerminalReconnectPolicy {

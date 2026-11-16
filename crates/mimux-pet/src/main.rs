@@ -64,7 +64,9 @@ enum Command {
     Hide,
     /// Restart the running pet on the installed build, keeping its size and visibility.
     ///
-    /// Does nothing while no pet runs. An update runs this once the new build is installed.
+    /// Does nothing while no pet runs. While no monitor is on, the new build waits for one, and
+    /// once his session has ended it does not start; either says so and succeeds. An update runs
+    /// this once the new build is installed.
     Restart,
     /// Run the desktop pet in the foreground.
     #[command(hide = true)]

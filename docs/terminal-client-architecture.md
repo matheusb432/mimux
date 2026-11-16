@@ -29,7 +29,7 @@ mimux-gui implements them in-process with [its own adapters](../crates/mimux-gui
 | -- | -- |
 | Show sessions and creation choices for a profile | `GetTerminalCatalog` in [TerminalSessionService](../crates/mimux-wire/proto/mimux/v1/terminal_session_service.proto), backed by [the catalog operation](../crates/mimux-application/src/terminal/get_terminal_catalog.rs) and [pure projection](../crates/mimux-models/src/terminal_catalog.rs). |
 | Start or reopen a project session | `EnsureTerminalSession`, backed by [the ensure operation](../crates/mimux-application/src/terminal/ensure_terminal_session.rs). The server resolves active project ownership and the working directory. An existing session, including a concurrent creation, satisfies the request. |
-| Start an ad-hoc session outside every project | `StartScratchTerminalSession`, backed by [the start operation](../crates/mimux-application/src/terminal/start_scratch_terminal_session.rs). The server names it after the client's [base](../crates/mimux-models/src/terminal/scratch_session.rs), skipping running sessions and active projects' names, and starts it in the home directory, on another host through that host's own Mimux. |
+| Start an ad-hoc session outside every project | `StartScratchTerminalSession`, backed by [the start operation](../crates/mimux-application/src/terminal/start_scratch_terminal_session.rs). The server names it after the client's [base](../crates/mimux-models/src/terminal/scratch_session.rs), skipping running sessions and active projects' names, and starts it in the home directory, or on this machine in a directory the client names, on another host through that host's own Mimux. |
 | Save or close shared tab intent | [ProfileTerminalTabService](../crates/mimux-wire/proto/mimux/v1/profile_terminal_tab_service.proto). Saving a tab and starting a process are separate intents; closing a tab preserves its process. |
 | Terminate a session | `DeleteTerminalSession` ends the local or remote session and removes saved tab intent across profiles before replying. |
 | Observe remote availability | [Remote host snapshots](../crates/mimux-wire/proto/mimux/v1/remote_hosts_stream.proto) on the shared streaming connection. [The server monitor](../crates/mimux-server/src/remote_hosts.rs) owns SSH discovery, backoff, and requested-refresh spacing. |
@@ -47,7 +47,7 @@ Direct-shell sessions follow their existing stream lifecycle; `EnsureTerminalSes
 
 Use the [shared wire codecs](../crates/mimux-wire/src/grpc.rs) to construct domain values from responses.
 The [server transport](../crates/mimux-server/src/grpc.rs) and [shared client](../crates/mimux-client/src/lib.rs) own authentication, message limits, deadlines, service registration, and status details.
-The terminal byte stream keeps its existing ordering, backpressure, visibility, and resume contracts in the [terminal guide](agents/terminal.md#stream-and-resume-contracts).
+The terminal byte stream keeps its existing ordering, backpressure, visibility, and resume contracts in the [terminal guide](agents/terminal/streams.md#stream-and-resume-contracts).
 
 ## Renderer replacement boundary
 

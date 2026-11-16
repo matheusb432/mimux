@@ -283,6 +283,7 @@ fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
         &TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+            multiplexer: None,
         },
     );
     let rejection = TerminalServerFrame::Rejected {

@@ -22,7 +22,7 @@ pub(super) struct DecodedLines {
 /// Skips a byte order mark, blank lines, and `#` comments; trims blanks around keys and values
 /// and strips one pair of double quotes surrounding a value.
 pub(super) fn decode(text: &str) -> DecodedLines {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = text.trim_prefix('\u{feff}');
     let mut decoded = DecodedLines::default();
     for (index, raw) in text.split('\n').enumerate() {
         let line = index + 1;

@@ -16,6 +16,7 @@ pub(super) async fn get(
         ProfileId::try_new(request.profile_id).map_err(|_| invalid_argument("profile_id"))?;
     let catalog = get_terminal_catalog::execute(
         profile_id,
+        &state.local_machine,
         &state.database,
         &state.db,
         state.terminal.clone(),

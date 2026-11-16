@@ -107,6 +107,7 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
                 insert_after,
             },
             &mut connection,
+            &self.state.local_machine,
             self.state.remote_hosts.configured(),
         )
         .await
@@ -131,6 +132,7 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
                 sessions,
             },
             &mut connection,
+            &self.state.local_machine,
         )
         .await
         .map_err(close_status)?;
@@ -159,6 +161,7 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
                 reorder,
             },
             &mut connection,
+            &self.state.local_machine,
         )
         .await
         .map_err(reorder_status)?;
@@ -185,6 +188,7 @@ async fn load_tabs(state: &AppState, profile_id: ProfileId) -> Result<ProfileTer
     get_profile_terminal_tabs::execute(
         get_profile_terminal_tabs::GetProfileTerminalTabs { profile_id },
         &mut connection,
+        &state.local_machine,
     )
     .await
     .map_err(get_status)

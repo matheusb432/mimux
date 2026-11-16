@@ -125,6 +125,16 @@ const standIn = (method, parameters = null, port = PORT) =>
     parameters,
   );
 
+/** Activates the stand-in Ask window's application action `action`, with no activation token. */
+const standInAsk = (action) =>
+  call(
+    `io.github.mimux.Gui.Ask.p${PORT}`,
+    `/io/github/mimux/Gui/Ask/p${PORT}`,
+    "org.gtk.Actions",
+    "Activate",
+    new GLib.Variant("(sava{sv})", [action, [], {}]),
+  );
+
 async function calls(method) {
   const [json] = await standIn("Calls");
   return JSON.parse(json).filter((entry) => entry.method === method);
@@ -134,6 +144,12 @@ function windowTitled(title) {
   return global.display
     .list_all_windows()
     .find((window) => window.get_title() === title);
+}
+
+/** Whether the dash, which lists running applications, shows `window`'s application. */
+function inDash(window) {
+  const app = Shell.WindowTracker.get_default().get_window_app(window);
+  return Shell.AppSystem.get_default().get_running().includes(app);
 }
 
 function launch(commandline, environment = {}) {
@@ -171,14 +187,15 @@ function sameRect(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+/** GNOME 51 drops `Clutter.get_default_backend` for the stage context's backend. */
+const seat = () =>
+  (
+    global.stage.context?.get_backend?.() ?? Clutter.get_default_backend()
+  ).get_default_seat();
 const keyboard = () =>
-  Clutter.get_default_backend()
-    .get_default_seat()
-    .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+  seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
 const pointer = () =>
-  Clutter.get_default_backend()
-    .get_default_seat()
-    .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
+  seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
 const now = () => GLib.get_monotonic_time();
 
 async function key(device, keyval, pressed) {
@@ -193,6 +210,23 @@ async function key(device, keyval, pressed) {
 async function tap(device, keyval) {
   await key(device, keyval, true);
   await key(device, keyval, false);
+}
+
+async function combo(device, ...keyvals) {
+  for (const keyval of keyvals) {
+    await key(device, keyval, true);
+  }
+  for (const keyval of [...keyvals].reverse()) {
+    await key(device, keyval, false);
+  }
+}
+
+function clipboardText(type) {
+  return new Promise((resolve) =>
+    St.Clipboard.get_default().get_text(type, (_clipboard, text) =>
+      resolve(text),
+    ),
+  );
 }
 
 async function chord(device) {
@@ -243,6 +277,7 @@ async function checks(record) {
       window.skip_taskbar === true,
       "the quake skips the taskbar and Alt+Tab",
     );
+    expect(!inDash(window), "the quake has no dash icon");
     expect(global.display.focus_window === window, "the shown quake has focus");
     const summoned = await calls("Summoned");
     expect(
@@ -260,6 +295,7 @@ async function checks(record) {
       async () => (await shellState()) === "hidden",
     );
     expect(window.minimized, "the hidden quake is minimized");
+    expect(!inDash(window), "the hidden quake has no dash icon");
     expect((await calls("Started")).length === 1, "the quake kept running");
   });
 
@@ -578,6 +614,77 @@ async function checks(record) {
     expect((await calls("Summoned")).length === 0, "nothing summoned it");
   });
 
+  await record("lists the Ask window only while it shows", async () => {
+    launch(`gjs -m ${harness}/other-window.js`, { MIMUX_CHECK_ASK: "1" });
+    const window = await waitFor("the stand-in Ask window", () =>
+      windowTitled("Stand-in Ask"),
+    );
+    await waitFor("the shown Ask window in the dash", () => inDash(window));
+    expect(window.skip_taskbar !== true, "the shown Ask window is in Alt+Tab");
+    window.minimize();
+    await waitFor(
+      "the minimized Ask window to leave the dash",
+      () => !inDash(window),
+    );
+    expect(window.skip_taskbar === true, "the hidden Ask window skips Alt+Tab");
+    window.activate(global.get_current_time());
+    await waitFor("the raised Ask window back in the dash", () =>
+      inDash(window),
+    );
+    expect(window.skip_taskbar !== true, "the raised Ask window is in Alt+Tab");
+    window.delete(global.get_current_time());
+  });
+
+  await record(
+    "a summon without a token raises the hidden Ask window",
+    async () => {
+      windowTitled("Stand-in Ask")?.delete(global.get_current_time());
+      await waitFor(
+        "the previous stand-in Ask window to close",
+        () => !windowTitled("Stand-in Ask"),
+      );
+      launch(`gjs -m ${harness}/other-window.js`, {
+        MIMUX_CHECK_ASK: "background",
+      });
+      const window = await waitFor("the stand-in Ask window", () =>
+        windowTitled("Stand-in Ask"),
+      );
+      await sleep(1000);
+      expect(window.minimized, "the background start stays minimized");
+      expect(!inDash(window), "the background start has no dash icon");
+      for (const summon of ["the first summon", "a summon after closing"]) {
+        await standInAsk("present");
+        await waitFor(
+          `${summon} to raise the Ask window`,
+          () => !window.minimized,
+        );
+        await waitFor(`${summon} to focus the Ask window`, () =>
+          window.has_focus(),
+        );
+        expect(
+          inDash(window),
+          `the Ask window raised by ${summon} is in the dash`,
+        );
+        await standInAsk("minimize");
+        await waitFor(
+          "the Ask window minimizing itself",
+          () => window.minimized,
+        );
+      }
+      window.delete(global.get_current_time());
+      const refused = await shell("Show", {
+        "application-id": new GLib.Variant(
+          "s",
+          `io.github.mimux.Gui.Ask.p${PORT - 1}`,
+        ),
+      }).then(
+        () => false,
+        () => true,
+      );
+      expect(refused, "showing an Ask window that does not run fails");
+    },
+  );
+
   await record("never docks a window the quake does not name", async () => {
     launch(`gjs -m ${harness}/stand-in-quake.js`, {
       MIMUX_STANDIN_PORT: "7997",
@@ -614,7 +721,267 @@ async function checks(record) {
       await shoot("recovery");
       window.delete(global.get_current_time());
     });
+
+    await copyChecks(record, keys);
+    await scrollChecks(record);
   }
+}
+
+/**
+ * Copies from mimux-gui's terminal, as GNOME's other applications receive them. On Wayland,
+ * Mutter drops a client's own write while it lacks keyboard focus or input newer than another
+ * application's copy, which the second and third checks recreate.
+ */
+async function copyChecks(record, keys) {
+  // The run's private home, so no trigger outlives its run.
+  const trigger = `${GLib.get_home_dir()}/copy-trigger`;
+  const terminalWindow = () =>
+    global.display
+      .list_all_windows()
+      .find(
+        (window) =>
+          window.get_gtk_application_id() === "io.github.mimux.Gui.DevTerminal",
+      );
+  const copied = async (clipboard, primary) =>
+    (await clipboardText(St.ClipboardType.CLIPBOARD)) === clipboard &&
+    (await clipboardText(St.ClipboardType.PRIMARY)) === primary;
+
+  await record("mimux-gui's copy binding copies a selection", async () => {
+    const config = `${GLib.get_home_dir()}/ghostty.conf`;
+    GLib.file_set_contents(config, "");
+    launch(
+      `${realGui} dev-terminal --config ${config} -- sh ${harness}/copy-program.sh ${trigger}`,
+    );
+    const terminal = await waitFor(
+      "mimux-gui's terminal",
+      terminalWindow,
+      20_000,
+    );
+    // GNOME does not focus a window that opens while another window has focus.
+    Main.activateWindow(terminal, global.get_current_time());
+    await waitFor(
+      "the terminal's focus",
+      () => global.display.focus_window === terminal,
+    );
+    // The program's line reaches the terminal before Ctrl+Shift+A selects it.
+    await sleep(2000);
+    await combo(
+      keys,
+      Clutter.KEY_Control_L,
+      Clutter.KEY_Shift_L,
+      Clutter.KEY_a,
+    );
+    await combo(
+      keys,
+      Clutter.KEY_Control_L,
+      Clutter.KEY_Shift_L,
+      Clutter.KEY_c,
+    );
+    await waitFor("the selection in both selections", async () => {
+      const clipboard = await clipboardText(St.ClipboardType.CLIPBOARD);
+      const primary = await clipboardText(St.ClipboardType.PRIMARY);
+      return (
+        clipboard?.includes("copy-binding-text") &&
+        primary?.includes("copy-binding-text")
+      );
+    });
+  });
+
+  await record(
+    "mimux-gui copies a program's text while another window has focus",
+    async () => {
+      launch(`gjs -m ${harness}/other-window.js`);
+      const other = await waitFor("the other window", () =>
+        windowTitled("Other window"),
+      );
+      Main.activateWindow(other, global.get_current_time());
+      await waitFor(
+        "the other window's focus",
+        () => global.display.focus_window === other,
+      );
+      GLib.file_set_contents(`${trigger}.1`, "");
+      await waitFor("the program's copies", () =>
+        copied("program-clipboard-1", "program-primary-1"),
+      );
+    },
+  );
+
+  await record(
+    "mimux-gui copies a program's text after another application copied",
+    async () => {
+      const terminal = terminalWindow();
+      Main.activateWindow(terminal, global.get_current_time());
+      await waitFor(
+        "the terminal's focus",
+        () => global.display.focus_window === terminal,
+      );
+      await tap(keys, Clutter.KEY_Shift_L);
+      launch(`gjs -m ${harness}/other-window.js`, {
+        MIMUX_CHECK_COPY: "copying-window-text",
+      });
+      const copying = await waitFor("the copying window", () =>
+        windowTitled("Copying window"),
+      );
+      await waitFor(
+        "the copying window's focus",
+        () => global.display.focus_window === copying,
+      );
+      await tap(keys, Clutter.KEY_c);
+      await waitFor(
+        "the copying window's copy",
+        async () =>
+          (await clipboardText(St.ClipboardType.CLIPBOARD)) ===
+          "copying-window-text",
+      );
+      // Focus returns without input to the terminal, as after Alt+Tab or the quake's shortcut.
+      Main.activateWindow(terminal, global.get_current_time());
+      await waitFor(
+        "the terminal's focus",
+        () => global.display.focus_window === terminal,
+      );
+      GLib.file_set_contents(`${trigger}.2`, "");
+      await waitFor("the program's copies", () =>
+        copied("program-clipboard-2", "program-primary-2"),
+      );
+      copying.delete(global.get_current_time());
+      terminal.delete(global.get_current_time());
+    },
+  );
+}
+
+/**
+ * Scrolls mimux-gui's terminal as Mutter delivers a mouse wheel and a touchpad, counting the rows
+ * each scroll moves in the wheel reports a program receives. Mutter sends a wheel's notches, whole
+ * or a high-resolution wheel's fractions, as Wayland's `axis_value120`, and a touchpad's motion as
+ * surface pixels.
+ */
+async function scrollChecks(record) {
+  // Ghostty's default `mouse-scroll-multiplier`, which an empty configuration keeps.
+  const ROWS_PER_NOTCH = 3;
+  // mimux-gui multiplies a touchpad's pixels by ten, as Ghostty's GTK runtime does.
+  const TOUCHPAD_PIXELS_PER_SURFACE_PIXEL = 10;
+  // The run's private home, so the log does not outlive its run.
+  const log = `${GLib.get_home_dir()}/scroll-log`;
+  GLib.file_set_contents(log, "");
+  const read = () => new TextDecoder().decode(GLib.file_get_contents(log)[1]);
+  const reports = (button) => read().split(`\x1b[<${button};`).length - 1;
+  // Each wheel report, button 64 up and 65 down, stands for one row.
+  const rowsUp = () => reports(64) - reports(65);
+  const scrolled = async (scroll) => {
+    const before = rowsUp();
+    await scroll();
+    await sleep(300);
+    return rowsUp() - before;
+  };
+  const mouse = pointer();
+  const wheel = (direction) =>
+    mouse.notify_discrete_scroll(now(), direction, Clutter.ScrollSource.WHEEL);
+  // Mutter sends a continuous wheel scroll of `dy` as an `axis_value120` of 12 * dy.
+  const wheelEighth = () =>
+    mouse.notify_scroll_continuous(
+      now(),
+      0,
+      -1.25,
+      Clutter.ScrollSource.WHEEL,
+      Clutter.ScrollFinishFlags.NONE,
+    );
+  const swipe = (dy, finish = Clutter.ScrollFinishFlags.NONE) =>
+    mouse.notify_scroll_continuous(
+      now(),
+      0,
+      dy,
+      Clutter.ScrollSource.FINGER,
+      finish,
+    );
+  let terminal = null;
+  let cellHeight = 0;
+
+  await record(
+    "mimux-gui's terminal reports the pointer to a program",
+    async () => {
+      const config = `${GLib.get_home_dir()}/ghostty.conf`;
+      GLib.file_set_contents(config, "");
+      launch(
+        `${realGui} dev-terminal --config ${config} -- sh ${harness}/scroll-program.sh ${log}`,
+      );
+      terminal = await waitFor(
+        "mimux-gui's terminal",
+        () =>
+          global.display
+            .list_all_windows()
+            .find(
+              (window) =>
+                window.get_gtk_application_id() ===
+                "io.github.mimux.Gui.DevTerminal",
+            ),
+        20_000,
+      );
+      Main.activateWindow(terminal, global.get_current_time());
+      // The terminal answers the cell size request with `CSI 6 ; height ; width t`.
+      cellHeight = await waitFor(
+        "the terminal's cell size",
+        () => Number(read().split("\x1b[6;")[1]?.split(";")[0] ?? 0),
+        10_000,
+      );
+      // A wheel report needs the pointer's cell, which the terminal learns from motion.
+      const frame = frameOf(terminal);
+      mouse.notify_absolute_motion(now(), frame.x - 20, frame.y - 20);
+      let step = 0;
+      await waitFor("a motion report", () => {
+        step += 1;
+        mouse.notify_absolute_motion(
+          now(),
+          frame.x + frame.width / 2 + step,
+          frame.y + frame.height / 2 + step,
+        );
+        return reports(35) > 0;
+      });
+    },
+  );
+
+  await record(
+    "a wheel notch scrolls mimux-gui's terminal by its rows",
+    async () => {
+      const up = await scrolled(() => wheel(Clutter.ScrollDirection.UP));
+      expect(up === ROWS_PER_NOTCH, `a notch up moved ${up} rows`);
+      const down = await scrolled(() => wheel(Clutter.ScrollDirection.DOWN));
+      expect(down === -ROWS_PER_NOTCH, `a notch down moved ${down} rows`);
+    },
+  );
+
+  await record(
+    "a high-resolution wheel's eighths of a notch add up to a notch's rows",
+    async () => {
+      const eighths = [];
+      for (let eighth = 0; eighth < 8; eighth++) {
+        eighths.push(await scrolled(wheelEighth));
+      }
+      const rows = eighths.reduce((sum, moved) => sum + moved, 0);
+      expect(
+        eighths[0] === 0 && rows === ROWS_PER_NOTCH,
+        `the eighths moved ${eighths} rows`,
+      );
+    },
+  );
+
+  await record(
+    "a touchpad scrolls mimux-gui's terminal by its pixels, and a wheel by rows after it",
+    async () => {
+      const rowsFor = (pixels) =>
+        Math.trunc((pixels * TOUCHPAD_PIXELS_PER_SURFACE_PIXEL) / cellHeight);
+      const short = await scrolled(() => swipe(-5));
+      expect(short === rowsFor(5), `5 px moved ${short} rows`);
+      const long = await scrolled(() => swipe(-20));
+      expect(long === rowsFor(20), `20 px moved ${long} rows`);
+      await scrolled(() => swipe(0, Clutter.ScrollFinishFlags.VERTICAL));
+      const notch = await scrolled(() => wheel(Clutter.ScrollDirection.UP));
+      expect(
+        notch === ROWS_PER_NOTCH,
+        `a notch after the touchpad moved ${notch} rows`,
+      );
+      terminal.delete(global.get_current_time());
+    },
+  );
 }
 
 /** GNOME Shell re-enables every extension loaded after one it disables, so this runs once. */

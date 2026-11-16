@@ -190,7 +190,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, and the desktop pet on Linux, restarting a running server on its new build and a running Clawd and stopping a running quake and Ask window, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, and the desktop pet on Linux, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -221,14 +221,22 @@ update *args:
         "$HOME/.local/bin/mimux-pet" restart
     fi
     # A running quake or Ask window keeps the build it started from, so it stops; the quake's
-    # extension starts the new build hidden, and the Ask window's keybinding launches it on the
-    # next toggle, where its sessions and conversations reattach. GNOME Shell keeps the extension
-    # it loaded until the next login.
+    # extension starts the new build hidden, and so does this recipe for an Ask window that ran in
+    # GNOME, once the server is back, where its sessions and conversations reattach. GNOME Shell
+    # keeps the extension it loaded until the next login.
+    gui="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux-gui"
+    ask_environment=()
     if [[ $(uname -s) == Linux ]]; then
         just gui shell-install
-        "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux-gui" quake stop \
+        "$gui" quake stop \
             || echo "The quake window did not stop; it keeps its old build until it closes." >&2
-        "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mimux-gui" ask stop \
+        # The Ask window's environment names its desktop session, which this recipe may run
+        # outside of, as over SSH.
+        ask_pid=$("$gui" ask status 2>/dev/null | sed -n 's/.*(pid \([0-9]*\),.*/\1/p')
+        if [[ -n $ask_pid ]]; then
+            mapfile -d '' ask_environment <"/proc/$ask_pid/environ" || ask_environment=()
+        fi
+        "$gui" ask stop \
             || echo "The Ask window did not stop; it keeps its old build until it closes." >&2
     fi
     # A running server keeps the build it started from, which newer clients' requests fail
@@ -239,6 +247,11 @@ update *args:
     if "$mimux" status >/dev/null 2>&1; then
         "$mimux" setup
         "$mimux" up
+    fi
+    # Only GNOME keeps a window minimized from its first frame; elsewhere it would show.
+    if (( ${#ask_environment[@]} )) && printf '%s\n' "${ask_environment[@]}" | grep -q '^XDG_CURRENT_DESKTOP=.*GNOME'; then
+        env -i "${ask_environment[@]}" setsid -f "$gui" ask --background >/dev/null 2>&1 </dev/null \
+            || echo "The Ask window did not start again in the background; its keybinding starts it." >&2
     fi
     if command -v loom >/dev/null; then
         loom box update --to gus --to tower "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \

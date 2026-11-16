@@ -6,25 +6,60 @@ use std::{
 use anyhow::Context as _;
 use mimux_gui::atomic_write::write_if_changed;
 use mimux_models::connections::ConfiguredServerPort;
-use mimux_wire::desktop_entry::{self, DesktopAction, DesktopEntry};
+use mimux_wire::desktop_entry::{DesktopAction, DesktopEntry};
 
 use crate::window_role::{ApplicationId, WindowRole};
 
-/// The quake entry's action that the GNOME Shell extension runs to start the quake hidden.
-pub(crate) const QUAKE_BACKGROUND_ACTION: &str = "background";
+/// The quake and Ask entries' action that the GNOME Shell extension runs to start their window
+/// hidden.
+pub(crate) const BACKGROUND_ACTION: &str = "background";
+
+/// One role's logo, which the role's entries name by its absolute path.
+#[derive(Clone, Copy, Debug)]
+struct LauncherIcon {
+    file_name: &'static str,
+    svg: &'static [u8],
+}
+
+impl LauncherIcon {
+    /// Directory of the logos relative to the user data directory.
+    const DIRECTORY: &str = "icons/hicolor/scalable/apps";
+
+    const fn for_role(role: WindowRole) -> Self {
+        match role {
+            WindowRole::Main => Self {
+                file_name: "io.github.mimux.Mimux.svg",
+                svg: include_bytes!("launcher_entry/main.svg"),
+            },
+            WindowRole::Quake => Self {
+                file_name: "io.github.mimux.Mimux.Quake.svg",
+                svg: include_bytes!("launcher_entry/quake.svg"),
+            },
+            WindowRole::Ask => Self {
+                file_name: "io.github.mimux.Mimux.Ask.svg",
+                svg: include_bytes!("launcher_entry/ask.svg"),
+            },
+        }
+    }
+
+    fn path(self, data: &Path) -> PathBuf {
+        data.join(Self::DIRECTORY).join(self.file_name)
+    }
+}
 
 /// The launcher entry for one role on one port, ready to write beneath the user data directory.
 pub(crate) struct LauncherEntry {
     path: PathBuf,
     contents: String,
     icon: PathBuf,
+    icon_svg: &'static [u8],
 }
 
 impl LauncherEntry {
     /// The entry runs `executable` with the same configuration and port, so a launcher click, or
-    /// for the quake window its GNOME extension, raises or starts this role's window. Only the
-    /// session window's entry shows in application menus: the extension launches the quake, since
-    /// it places the window, and a keybinding toggles the Ask window.
+    /// for the quake and Ask windows the GNOME extension, raises or starts this role's window. Only
+    /// the session window's entry shows in application menus: the extension launches the quake,
+    /// since it places the window, and a keybinding toggles the Ask window.
     pub(crate) fn new(
         role: WindowRole,
         id: &ApplicationId,
@@ -33,7 +68,8 @@ impl LauncherEntry {
         configuration: &Path,
         data: &Path,
     ) -> anyhow::Result<Self> {
-        let icon = data.join(desktop_entry::ICON_PATH);
+        let launcher_icon = LauncherIcon::for_role(role);
+        let icon = launcher_icon.path(data);
         let utf8 = |path: &Path, name: &str| {
             path.to_str()
                 .map(str::to_owned)
@@ -49,7 +85,7 @@ impl LauncherEntry {
         exec.extend(role.subcommand());
         let background_exec: Vec<&str> = exec.iter().copied().chain(["--background"]).collect();
         let background = [DesktopAction {
-            id: QUAKE_BACKGROUND_ACTION,
+            id: BACKGROUND_ACTION,
             name: "Start hidden",
             exec: &background_exec,
         }];
@@ -69,16 +105,17 @@ impl LauncherEntry {
             icon: &utf8(&icon, "icon")?,
             window_class: id.as_str(),
             hidden: role != WindowRole::Main,
-            actions: if role == WindowRole::Quake {
-                &background
-            } else {
+            actions: if role == WindowRole::Main {
                 &[]
+            } else {
+                &background
             },
         };
         Ok(Self {
             path: data.join(entry.path()),
             contents: entry.encode(),
             icon,
+            icon_svg: launcher_icon.svg,
         })
     }
 
@@ -98,7 +135,7 @@ impl LauncherEntry {
     /// window bound to the entry it loaded, and a rewrite would separate the window from its
     /// pinned launcher.
     pub(crate) fn refresh(&self) -> io::Result<()> {
-        write_if_changed(&self.icon, desktop_entry::ICON_SVG)?;
+        write_if_changed(&self.icon, self.icon_svg)?;
         write_if_changed(&self.path, self.contents.as_bytes())
     }
 }
@@ -167,6 +204,9 @@ mod tests {
                     "Exec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 {subcommand}"
                 ),
                 format!("StartupWMClass=io.github.mimux.Gui.{id}.p7681"),
+                format!(
+                    "Icon=/home/dev/.local/share/icons/hicolor/scalable/apps/io.github.mimux.Mimux.{id}.svg"
+                ),
                 "NoDisplay=true".to_owned(),
             ] {
                 assert!(
@@ -177,18 +217,15 @@ mod tests {
             }
         }
         assert!(!entry(data).contents.contains("NoDisplay"));
-        let quake = role_entry(WindowRole::Quake, data).contents;
-        assert!(
-            quake.ends_with(
-                "Actions=background;\n\n[Desktop Action background]\nName=Start hidden\nExec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 quake --background\n"
-            ),
-            "the extension starts the quake hidden through its action\n{quake}"
-        );
-        assert!(
-            !role_entry(WindowRole::Ask, data)
-                .contents
-                .contains("Actions=")
-        );
+        for (role, subcommand) in [(WindowRole::Quake, "quake"), (WindowRole::Ask, "ask")] {
+            let contents = role_entry(role, data).contents;
+            assert!(
+                contents.ends_with(&format!(
+                    "Actions=background;\n\n[Desktop Action background]\nName=Start hidden\nExec=env MIMUX_CONFIG=/home/dev/.config/mimux/config.toml /opt/mimux/bin/mimux-gui --port 7681 {subcommand} --background\n"
+                )),
+                "the extension starts the window hidden through its action\n{contents}"
+            );
+        }
     }
 
     #[test]
@@ -203,9 +240,25 @@ mod tests {
 
         entry.refresh().unwrap();
         assert_eq!(fs::read_to_string(entry.path()).unwrap(), entry.contents);
-        assert_eq!(
-            fs::read(data.path().join(desktop_entry::ICON_PATH)).unwrap(),
-            desktop_entry::ICON_SVG
+    }
+
+    #[test]
+    fn each_role_installs_its_own_logo() {
+        let data = tempfile::tempdir().unwrap();
+        let roles = [WindowRole::Main, WindowRole::Quake, WindowRole::Ask];
+        for role in roles {
+            role_entry(role, data.path()).refresh().unwrap();
+        }
+        let logos: Vec<_> = roles
+            .iter()
+            .map(|&role| fs::read(LauncherIcon::for_role(role).path(data.path())).unwrap())
+            .collect();
+        for (role, logo) in roles.iter().zip(&logos) {
+            assert_eq!(logo.as_slice(), LauncherIcon::for_role(*role).svg);
+        }
+        assert!(
+            logos[0] != logos[1] && logos[1] != logos[2] && logos[0] != logos[2],
+            "the roles share a logo"
         );
     }
 }

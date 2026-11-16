@@ -60,8 +60,7 @@ pub(crate) fn TerminalLayoutField(
             .layouts()
             .iter()
             .find(|layout| Some(layout.id()) == inherited.get())
-            .map(|layout| layout.configuration().title().to_string())
-            .unwrap_or_default();
+            .map_or_default(|layout| layout.configuration().title().to_string());
         let mut options = vec![SelectOption::new(
             "",
             td_string!(
@@ -106,7 +105,7 @@ pub(crate) fn TerminalLayoutField(
             test_id=field_id
             options
             selected_value=Signal::derive(move || {
-                value.get().selection().map(|id| id.to_string()).unwrap_or_default()
+                value.get().selection().map_or_default(|id| id.to_string())
             })
             aria_label=label.clone()
             on_change=Callback::new(move |raw: String| {

@@ -120,8 +120,7 @@ fn ArrangementRow(controls: TerminalControls) -> impl IntoView {
             .get()
             .and_then(Result::ok)
             .and_then(|controls| controls.into_iter().find(|controls| controls.id() == id))
-            .map(|controls| controls.title().to_string())
-            .unwrap_or_default()
+            .map_or_default(|controls| controls.title().to_string())
     });
     let open = RwSignal::new(false);
     let client = expect_context::<MimuxClient>();

@@ -11,7 +11,7 @@ use mimux_application::{
         open_terminal::{self, Error, OpenTerminal},
     },
 };
-use mimux_models::{RemoteHost, terminal::SessionName};
+use mimux_models::{RemoteHost, TerminalMultiplexer, terminal::SessionName};
 use mimux_wire::{
     pb,
     terminal::{
@@ -86,6 +86,7 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
 struct TerminalStreamPolicy {
     reconnect: TerminalReconnectPolicy,
     state: TerminalStreamState,
+    multiplexer: Option<TerminalMultiplexer>,
 }
 
 async fn accept_terminal_socket(
@@ -100,6 +101,7 @@ async fn accept_terminal_socket(
     let hello = encoder.encode(&TerminalServerFrame::Hello {
         reconnect_policy: policy.reconnect,
         stream_state: policy.state,
+        multiplexer: policy.multiplexer,
     })?;
     socket
         .writer
@@ -155,6 +157,7 @@ async fn handle_named_terminal_socket(
                     TerminalStreamPolicy {
                         reconnect: TerminalReconnectPolicy::Explicit,
                         state: TerminalStreamState::Fresh,
+                        multiplexer: None,
                     },
                     None,
                     cancellation,
@@ -207,6 +210,7 @@ async fn handle_named_terminal_socket(
                 mimux_models::TerminalShellLifecycle::Multiplexer(_) => TerminalStreamState::Fresh,
                 mimux_models::TerminalShellLifecycle::Shell => TerminalStreamState::Continued,
             },
+            multiplexer: state.active_terminal_shell_lifecycle.multiplexer(),
         },
         Some(recent_files),
         cancellation,
@@ -239,6 +243,7 @@ async fn handle_remote_terminal_socket(
         },
         &state.remote_hosts.snapshot(),
         &state.remote_hosts.client,
+        &crate::remote_hosts::RelayedTerminals::new(state.remote_hosts.client.clone()),
     )
     .await
     .map(|opened| {
@@ -287,6 +292,7 @@ async fn handle_remote_terminal_socket(
         TerminalStreamPolicy {
             reconnect: TerminalReconnectPolicy::Automatic,
             state: TerminalStreamState::Fresh,
+            multiplexer: None,
         },
         None,
         cancellation,
@@ -309,6 +315,7 @@ async fn handle_picker_terminal_socket(
                 TerminalStreamPolicy {
                     reconnect: TerminalReconnectPolicy::Explicit,
                     state: TerminalStreamState::Fresh,
+                    multiplexer: None,
                 },
                 None,
                 cancellation,

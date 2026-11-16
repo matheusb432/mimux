@@ -1,17 +1,13 @@
-//! `--drag-log` for the glass scenes: drags the column's edge with xdotool on the scene's private
-//! X display, as a person drags it: out past the widest the column may grow, back in past its
-//! narrowest, and out again before letting go. Each drawn frame goes to the log: the pointer and
-//! the column's edge in stage pixels, where the pointer holds the edge, the pointer events the
-//! frame took, and how long its layout and paint took. The scene fails when a frame's edge strays
-//! from where the pointer holds it, or the grid reflows other than once, as the drag ends.
-//!
-//! The pointer reaches the display at the stage's pixels times the window's scale, which holds
-//! while the window is the display's only one, at its origin, as on `xvfb-run` without a window
-//! manager.
+//! `--drag-log` for the glass scenes: drags the column's edge with
+//! [emulated input](crate::dev_input), as a person drags it: out past the widest the column may
+//! grow, back in past its narrowest, and out again before letting go. Each drawn frame goes to the
+//! log: the pointer and the column's edge in stage pixels, where the pointer holds the edge, the
+//! pointer events the frame took, and how long its layout and paint took. The scene fails when a
+//! frame's edge strays from where the pointer holds it, or the grid reflows other than once, as
+//! the drag ends.
 
 use std::{
     cell::{Cell, RefCell},
-    ffi::OsString,
     fmt::Write as _,
     path::{Path, PathBuf},
     rc::Rc,
@@ -19,12 +15,16 @@ use std::{
 };
 
 use anyhow::Context as _;
-use gtk4::{gdk, gio, glib, graphene, prelude::*};
+use gtk4::{gdk, glib, graphene, prelude::*};
+
+use crate::dev_input::{EmulatedInput, InputStep};
 
 /// How far the pointer moves between two of its events, in stage pixels.
 const STEP_PX: f64 = 5.0;
 /// The time between two pointer events, about a 125 Hz mouse's.
 const STEP_INTERVAL: Duration = Duration::from_millis(8);
+/// How long the pointer rests before its button goes down or up.
+const BUTTON_REST: Duration = Duration::from_millis(100);
 /// How far right of the column's edge the drag presses; the edge keeps that distance from the
 /// pointer.
 const GRAB_OFFSET_PX: f64 = 3.0;
@@ -87,6 +87,7 @@ struct PointerTrail {
 /// Drags the column's edge and checks what the window drew meanwhile, once the drag ended and
 /// the window settled.
 pub(super) async fn run(scene: DragScene) -> anyhow::Result<()> {
+    let input = EmulatedInput::connect(&scene.window).await?;
     let handle = find_by_class(scene.stage.upcast_ref(), HANDLE_CLASS)
         .context("the column has no resize handle")?;
     let edge_x = edge_x(&handle, &scene.stage).context("the resize handle is not on the stage")?;
@@ -110,25 +111,14 @@ pub(super) async fn run(scene: DragScene) -> anyhow::Result<()> {
     follow_pointer(&scene, &handle, &trail);
     let frames = Rc::new(RefCell::new(Vec::new()));
     let signals = record_frames(&clock, &scene, &handle, &trail, &frames);
-    let arguments = xdotool_arguments(
-        &drag_path(edge_x, limits),
-        f64::from(scene.stage.height()) / 2.0,
-        origin,
-        f64::from(scene.window.scale_factor()),
-    );
-    let dragged = async {
-        gio::Subprocess::newv(
-            &arguments
-                .iter()
-                .map(OsString::as_os_str)
-                .collect::<Vec<_>>(),
-            gio::SubprocessFlags::NONE,
-        )?
-        .wait_check_future()
+    let dragged = input
+        .play(drag_steps(
+            &drag_path(edge_x, limits),
+            f64::from(scene.stage.height()) / 2.0,
+            origin,
+        ))
         .await
-    }
-    .await
-    .context("dragging with xdotool");
+        .context("dragging the column's edge");
     glib::timeout_future(RELEASE_SETTLE).await;
     for signal in signals {
         clock.disconnect(signal);
@@ -166,43 +156,29 @@ fn drag_path(edge_x: f64, limits: WidthLimits) -> Vec<f64> {
     path
 }
 
-/// The xdotool command that presses at `path`'s first point, moves through the rest, and lets
-/// go, all at `pointer_y`; the stage lies at `origin` in the window, at `scale` display pixels to
-/// a stage pixel.
-fn xdotool_arguments(
-    path: &[f64],
-    pointer_y: f64,
-    origin: (f64, f64),
-    scale: f64,
-) -> Vec<OsString> {
+/// Presses at `path`'s first point, moves through the rest, and lets go, all at `pointer_y` and
+/// on whole pixels; the stage lies at `origin` on the window's surface.
+fn drag_steps(path: &[f64], pointer_y: f64, origin: (f64, f64)) -> Vec<InputStep> {
     let (origin_x, origin_y) = origin;
-    let y = ((origin_y + pointer_y) * scale).round();
-    let display_x = |x: f64| ((origin_x + x) * scale).round();
-    let mut arguments: Vec<String> = vec!["xdotool".into()];
+    let y = (origin_y + pointer_y).round();
+    let surface_x = |x: f64| (origin_x + x).round();
+    let mut steps = Vec::new();
     let mut points = path.iter();
     if let Some(&first) = points.next() {
-        arguments.extend([
-            "mousemove".into(),
-            display_x(first).to_string(),
-            y.to_string(),
-            "sleep".into(),
-            "0.1".into(),
-            "mousedown".into(),
-            "1".into(),
+        steps.extend([
+            InputStep::move_to(surface_x(first), y),
+            InputStep::Wait(BUTTON_REST),
+            InputStep::Press,
         ]);
     }
-    let interval = format!("{:.3}", STEP_INTERVAL.as_secs_f64());
     for &x in points {
-        arguments.extend([
-            "sleep".into(),
-            interval.clone(),
-            "mousemove".into(),
-            display_x(x).to_string(),
-            y.to_string(),
+        steps.extend([
+            InputStep::Wait(STEP_INTERVAL),
+            InputStep::move_to(surface_x(x), y),
         ]);
     }
-    arguments.extend(["sleep".into(), "0.1".into(), "mouseup".into(), "1".into()]);
-    arguments.into_iter().map(OsString::from).collect()
+    steps.extend([InputStep::Wait(BUTTON_REST), InputStep::Release]);
+    steps
 }
 
 /// Follows the pointer's events as the window takes them, before any widget does.

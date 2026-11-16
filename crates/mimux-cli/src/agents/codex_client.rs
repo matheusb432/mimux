@@ -1,6 +1,7 @@
 //! The Codex client a hook's conversation shows in. Codex documents a hook's input and working
 //! directory but not the process or environment it runs in; Codex 0.167 runs hooks in its shared
-//! app-server daemon, whose `TMUX_PANE` and `PWF_SESSION` are wherever the daemon first started.
+//! app-server daemon, whose `TMUX_PANE`, `HC_TERMINAL_ID`, and `PWF_SESSION` are wherever the
+//! daemon first started.
 //! So a hook's own environment never places its agent: only a Codex terminal client process that
 //! shows the conversation does, and a conversation without one, such as a turn an app-server
 //! client like `agentctl codex run` drives, places nothing.
@@ -12,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub(super) struct ClientEnvironment {
     pub(super) tmux: Option<String>,
     pub(super) tmux_pane: Option<String>,
+    pub(super) hc_terminal_socket: Option<String>,
+    pub(super) hc_terminal_id: Option<String>,
     pub(super) pwf_session: Option<String>,
 }
 
@@ -21,6 +24,8 @@ impl ClientEnvironment {
         Self {
             tmux: std::env::var("TMUX").ok(),
             tmux_pane: std::env::var("TMUX_PANE").ok(),
+            hc_terminal_socket: std::env::var("HC_TERMINAL_SOCKET").ok(),
+            hc_terminal_id: std::env::var("HC_TERMINAL_ID").ok(),
             pwf_session: std::env::var("PWF_SESSION").ok(),
         }
     }
@@ -38,6 +43,8 @@ impl ClientEnvironment {
             let slot = match name {
                 "TMUX" => &mut environment.tmux,
                 "TMUX_PANE" => &mut environment.tmux_pane,
+                "HC_TERMINAL_SOCKET" => &mut environment.hc_terminal_socket,
+                "HC_TERMINAL_ID" => &mut environment.hc_terminal_id,
                 "PWF_SESSION" => &mut environment.pwf_session,
                 _ => continue,
             };
@@ -216,7 +223,7 @@ mod tests {
             environment: ClientEnvironment {
                 tmux: Some("/tmp/tmux-1000/default,10,0".to_owned()),
                 tmux_pane: Some(pane.to_owned()),
-                pwf_session: None,
+                ..ClientEnvironment::default()
             },
         }
     }
@@ -300,11 +307,13 @@ mod tests {
     }
 
     #[test]
-    fn a_process_environment_gives_its_pane_and_tasks() {
+    fn a_process_environment_gives_its_panes_and_tasks() {
         let entries = [
             b"HOME=/home/ana".as_slice(),
             b"TMUX=/tmp/tmux-1000/default,10,0",
             b"TMUX_PANE=%19",
+            b"HC_TERMINAL_SOCKET=/run/user/1000/herdr-core/default.sock",
+            b"HC_TERMINAL_ID=t4",
             b"PWF_SESSION=s1:codex:ORB-12",
             b"broken",
         ];
@@ -313,6 +322,8 @@ mod tests {
             ClientEnvironment {
                 tmux: Some("/tmp/tmux-1000/default,10,0".to_owned()),
                 tmux_pane: Some("%19".to_owned()),
+                hc_terminal_socket: Some("/run/user/1000/herdr-core/default.sock".to_owned()),
+                hc_terminal_id: Some("t4".to_owned()),
                 pwf_session: Some("s1:codex:ORB-12".to_owned()),
             }
         );

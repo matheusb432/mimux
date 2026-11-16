@@ -1,4 +1,4 @@
-//! GDK key events as the engine's physical keys and modifiers, after Ghostty 1.3.1's
+//! GDK key events as the engine's physical keys and modifiers, after Ghostty 1.4.0's
 //! `src/apprt/gtk/key.zig` and `keyEvent` in `src/apprt/gtk/class/surface.zig`.
 
 use gtk4::gdk;
@@ -148,15 +148,51 @@ fn key_from_keyval(keyval: gdk::Key) -> Option<Key> {
         .map(|(_, key)| *key)
 }
 
-/// The physical key of an event: the key at `keycode`'s position, unless the layout's `keyval`
-/// names a key and either one may be remapped, so options such as `caps:swapescape` apply while
-/// writing system keys keep their position under non-Latin layouts.
-pub(super) fn physical_key(keyval: gdk::Key, keycode: u32) -> Key {
+/// Keyvals XKB gives keys it turns into modifiers, which GDK does not always report as modifier
+/// events, such as `Mode_switch`; Ghostty's `isModifierKeyval`.
+const MODIFIER_KEYVALS: &[gdk::Key] = &[
+    gdk::Key::Shift_L,
+    gdk::Key::Shift_R,
+    gdk::Key::Shift_Lock,
+    gdk::Key::Control_L,
+    gdk::Key::Control_R,
+    gdk::Key::Caps_Lock,
+    gdk::Key::Meta_L,
+    gdk::Key::Meta_R,
+    gdk::Key::Alt_L,
+    gdk::Key::Alt_R,
+    gdk::Key::Super_L,
+    gdk::Key::Super_R,
+    gdk::Key::Hyper_L,
+    gdk::Key::Hyper_R,
+    gdk::Key::Num_Lock,
+    gdk::Key::Mode_switch,
+    gdk::Key::ISO_Lock,
+    gdk::Key::ISO_Level2_Latch,
+    gdk::Key::ISO_Level3_Shift,
+    gdk::Key::ISO_Level3_Latch,
+    gdk::Key::ISO_Level3_Lock,
+    gdk::Key::ISO_Level5_Shift,
+    gdk::Key::ISO_Level5_Latch,
+    gdk::Key::ISO_Level5_Lock,
+    gdk::Key::ISO_Group_Latch,
+    gdk::Key::ISO_Group_Lock,
+];
+
+/// The physical key of an event, as Ghostty 1.4.0's `remapKey` resolves it: the key the layout's
+/// `keyval` names when either it or the key at `keycode`'s position may be remapped, so options
+/// such as `caps:swapescape` apply while writing system keys keep their position under non-Latin
+/// layouts; no key for a modifier the keyval does not name, such as the `ISO_Level3_Shift` that
+/// layouts with an Alt Graph key put on the right Alt key, since the key XKB turned into it would
+/// otherwise reach the program; else the key at `keycode`'s position. `is_modifier` is whether
+/// GDK reports the event as a modifier's.
+pub(super) fn physical_key(keyval: gdk::Key, keycode: u32, is_modifier: bool) -> Key {
     let positional = Key::from_xkb_keycode(keycode);
     match key_from_keyval(keyval) {
         Some(remapped) if !positional.is_writing_system() || !remapped.is_writing_system() => {
             remapped
         }
+        _ if is_modifier || MODIFIER_KEYVALS.contains(&keyval) => Key::Unidentified,
         _ => positional,
     }
 }
@@ -215,24 +251,48 @@ mod tests {
     const KEYCODE_A: u32 = 38;
     const KEYCODE_CAPS_LOCK: u32 = 66;
     const KEYCODE_ESCAPE: u32 = 9;
+    const KEYCODE_DELETE: u32 = 119;
+    const KEYCODE_RIGHT_ALT: u32 = 108;
 
     #[test]
     fn writing_system_keys_keep_their_position_and_others_follow_the_layout() {
-        assert_eq!(physical_key(gdk::Key::a, KEYCODE_A), Key::A);
+        let key = |keyval, keycode| physical_key(keyval, keycode, false);
+        assert_eq!(key(gdk::Key::a, KEYCODE_A), Key::A);
         // Shifted, the keyval names no key, so the position decides.
-        assert_eq!(physical_key(gdk::Key::A, KEYCODE_A), Key::A);
+        assert_eq!(key(gdk::Key::A, KEYCODE_A), Key::A);
         // A Cyrillic layout types another letter at A's position.
-        assert_eq!(physical_key(gdk::Key::Cyrillic_ef, KEYCODE_A), Key::A);
+        assert_eq!(key(gdk::Key::Cyrillic_ef, KEYCODE_A), Key::A);
         // A Dvorak-like layout moves letters, which keep their position too.
-        assert_eq!(physical_key(gdk::Key::o, KEYCODE_A), Key::A);
+        assert_eq!(key(gdk::Key::o, KEYCODE_A), Key::A);
         // caps:swapescape puts Escape on the Caps Lock key and the other way around.
+        assert_eq!(key(gdk::Key::Escape, KEYCODE_CAPS_LOCK), Key::Escape);
+        assert_eq!(key(gdk::Key::Caps_Lock, KEYCODE_ESCAPE), Key::CapsLock);
+    }
+
+    #[test]
+    fn keys_xkb_turns_into_unnamed_modifiers_are_no_key() {
+        // AltGr layouts put ISO_Level3_Shift on the right Alt key.
         assert_eq!(
-            physical_key(gdk::Key::Escape, KEYCODE_CAPS_LOCK),
-            Key::Escape
+            physical_key(gdk::Key::ISO_Level3_Shift, KEYCODE_RIGHT_ALT, true),
+            Key::Unidentified
         );
         assert_eq!(
-            physical_key(gdk::Key::Caps_Lock, KEYCODE_ESCAPE),
-            Key::CapsLock
+            physical_key(gdk::Key::Alt_R, KEYCODE_RIGHT_ALT, true),
+            Key::AltRight
+        );
+        // GDK does not report Mode_switch as a modifier.
+        assert_eq!(
+            physical_key(gdk::Key::Mode_switch, KEYCODE_DELETE, false),
+            Key::Unidentified
+        );
+        // A modifier event whose keyval names nothing Ghostty knows.
+        assert_eq!(
+            physical_key(gdk::Key::VoidSymbol, KEYCODE_DELETE, true),
+            Key::Unidentified
+        );
+        assert_eq!(
+            physical_key(gdk::Key::VoidSymbol, KEYCODE_DELETE, false),
+            Key::Delete
         );
     }
 

@@ -280,29 +280,54 @@ impl DesktopClient for RpcDesktopClient {
 }
 
 impl RpcDesktopClient {
-    /// Starts a session outside every project on this machine, or on `host`, named after `base`;
-    /// returns the session the server started.
+    /// Starts a session outside every project on this machine, or on `host`, named after `base`,
+    /// in the home directory there; returns the session the server started.
     pub async fn start_scratch_session(
         &self,
         base: &ScratchSessionBase,
         host: Option<&RemoteHost>,
     ) -> anyhow::Result<HostSession> {
         let session_name = self
-            .client
-            .terminal_sessions()
-            .start_scratch_terminal_session(host_request(pb::StartScratchTerminalSessionRequest {
+            .request_scratch_session(pb::StartScratchTerminalSessionRequest {
                 name_base: base.to_string(),
                 host: host.map(ToString::to_string),
-            }))
-            .await
-            .map_err(rpc_error)?
-            .into_inner()
-            .session_name;
-        let session_name = SessionName::try_new(session_name)?;
+                directory: None,
+            })
+            .await?;
         Ok(match host {
             Some(host) => HostSession::remote(host.clone(), session_name),
             None => HostSession::local(session_name),
         })
+    }
+
+    /// Starts a session outside every project on this machine, named after `base`, in
+    /// `directory`; returns the session's name.
+    pub async fn start_scratch_session_in_directory(
+        &self,
+        base: &ScratchSessionBase,
+        directory: &ProjectPath,
+    ) -> anyhow::Result<SessionName> {
+        self.request_scratch_session(pb::StartScratchTerminalSessionRequest {
+            name_base: base.to_string(),
+            host: None,
+            directory: Some(directory.to_string()),
+        })
+        .await
+    }
+
+    async fn request_scratch_session(
+        &self,
+        request: pb::StartScratchTerminalSessionRequest,
+    ) -> anyhow::Result<SessionName> {
+        let session_name = self
+            .client
+            .terminal_sessions()
+            .start_scratch_terminal_session(host_request(request))
+            .await
+            .map_err(rpc_error)?
+            .into_inner()
+            .session_name;
+        Ok(SessionName::try_new(session_name)?)
     }
 
     /// Starts a session outside every project on this machine, named after `base`, in

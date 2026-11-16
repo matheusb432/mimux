@@ -1,4 +1,4 @@
-//! One window's keyboard state for its bindings, after Ghostty 1.3.1's `maybeHandleBinding` in
+//! One window's keyboard state for its bindings, after Ghostty 1.4.0's `maybeHandleBinding` in
 //! `src/Surface.zig`: key sequences in progress and the keys they swallowed, active key tables,
 //! and the last press a binding consumed, whose releases it consumes too.
 //!

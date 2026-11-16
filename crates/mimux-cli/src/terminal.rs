@@ -10,6 +10,8 @@ mod keybar;
 mod layout;
 mod menu;
 mod panes;
+mod relay;
+mod stdio_frames;
 
 #[cfg(target_os = "linux")]
 mod attach;
@@ -81,6 +83,11 @@ enum TerminalCommand {
     /// Type a command line and Enter into a shell: a new project or scratch session's, or the
     /// pane a running session shows when it runs a shell.
     Run(panes::RunArguments),
+    /// Show one of this machine's sessions to another host's Mimux. Standard input carries a
+    /// terminal hello, then client frames; standard output carries the server's frames. Each is
+    /// length-prefixed.
+    #[command(hide = true)]
+    Relay,
     /// Attach to an existing session; Ctrl+] detaches without closing its saved tab.
     Attach {
         #[arg(value_parser = parse_session_name)]
@@ -114,6 +121,7 @@ async fn start_scratch(
         .start_scratch_terminal_session(host_request(pb::StartScratchTerminalSessionRequest {
             name_base: base.into_inner(),
             host: host.as_ref().map(ToString::to_string),
+            directory: None,
         }))
         .await
         .map_err(|status| rpc::error(&status))?
@@ -200,6 +208,7 @@ pub(crate) async fn run(
         TerminalCommand::Menu(arguments) => menu::run(port, arguments).await,
         TerminalCommand::Controls(arguments) => controls::run(port, arguments).await,
         TerminalCommand::Activity(arguments) => activity::run(port, arguments).await,
+        TerminalCommand::Relay => Box::pin(relay::run(port)).await,
         TerminalCommand::List { host, json } => Box::pin(list(port, host, json)).await,
         TerminalCommand::Check { session, host } => {
             let client = crate::rpc::connect(port).await?;

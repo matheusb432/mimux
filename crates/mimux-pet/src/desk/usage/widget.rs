@@ -11,7 +11,7 @@ use super::{
         place::{Drag, WindowPosition, centre, default_position},
         saved,
         scale::PixelRepeat,
-        window::{DeskInput, DeskWindow, monitor_layout, picker::BoundsPicker},
+        window::{DeskInput, DeskWindow, picker::BoundsPicker},
     },
     UsageMonitor,
     accounts_shown::AccountsShown,
@@ -99,15 +99,14 @@ impl UsageWidget {
         pet_position_legacy: WindowPosition,
         pet_monitor: &Monitor,
         pet_scale: Scale,
+        layout: &MonitorLayout,
     ) -> anyhow::Result<Self> {
         let saved = saved::load::<SavedPlacement>(saved::USAGE_WIDGET_FILE_NAME);
         let state = saved::state_directory();
         let accounts_shown = state
             .as_ref()
             .map(usage_display::read_accounts_shown)
-            .map(AccountsShown::from)
-            .unwrap_or_default();
-        let layout = monitor_layout()?;
+            .map_or_default(AccountsShown::from);
         let scale = saved
             .as_ref()
             .and_then(SavedPlacement::scale)
@@ -118,9 +117,9 @@ impl UsageWidget {
         let placement = saved
             .map_or_else(
                 || Placement::near_pet(pet_position, pet_size, pet_monitor, size),
-                |saved| saved.resolve(pet_position_legacy, &layout, size),
+                |saved| saved.resolve(pet_position_legacy, layout, size),
             )
-            .follow(&layout, size);
+            .follow(layout, size);
         let placement = Placement { scale, ..placement };
         let window = DeskWindow::open(size, PixelRepeat::One, placement.position, "Clawd usage")?;
         let mut widget = Self {

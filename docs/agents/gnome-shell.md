@@ -1,7 +1,7 @@
 # GNOME Shell extension
 
-Mimux Shell, the extension in [`gnome-shell/mimux-shell@mimux.github.io`](../../gnome-shell/mimux-shell@mimux.github.io), docks, shows, and hides the quake window.
-[The GUI guide](../gui.md#mimux-shell) owns its user-facing behavior and setup.
+Mimux Shell, the extension in [`gnome-shell/mimux-shell@mimux.github.io`](../../gnome-shell/mimux-shell@mimux.github.io), docks, shows, and hides the quake window, starts the Ask window minimized at login and keeps it out of the window lists while minimized, and places mimux-gui's copies on the clipboard.
+[The GUI guide](../gui/quake.md#mimux-shell) owns its user-facing behavior and setup.
 
 ## Boundary
 
@@ -10,7 +10,7 @@ mimux-gui owns the placement, motion timings, autohide delay, size memory, and p
 The extension keeps only what needs the shell: shortcuts, which must work while no quake runs, window adoption, geometry, motion, focus tracking, window flags, and launching.
 
 - [`extension.js`](../../gnome-shell/mimux-shell@mimux.github.io/extension.js) wires shortcuts, windows, bus names, and `Shell1`.
-- [`quake.js`](../../gnome-shell/mimux-shell@mimux.github.io/quake.js) drives one quake's window; [`quake-link.js`](../../gnome-shell/mimux-shell@mimux.github.io/quake-link.js) is its `Quake1` client; [`monitors.js`](../../gnome-shell/mimux-shell@mimux.github.io/monitors.js) maps monitors to connectors through Mutter's DisplayConfig, which GI lacks on GNOME 46.
+- [`quake.js`](../../gnome-shell/mimux-shell@mimux.github.io/quake.js) drives one quake's window; [`quake-link.js`](../../gnome-shell/mimux-shell@mimux.github.io/quake-link.js) is its `Quake1` client; [`ask.js`](../../gnome-shell/mimux-shell@mimux.github.io/ask.js) lists the Ask windows only while they show and raises one that asks; [`monitors.js`](../../gnome-shell/mimux-shell@mimux.github.io/monitors.js) maps monitors to connectors through Mutter's DisplayConfig, which GI lacks on GNOME 46.
 - [`policy/`](../../gnome-shell/mimux-shell@mimux.github.io/policy) holds every decision as pure modules without `gi://` imports, tested by [`bun test`](../../gnome-shell/tests). Put a new decision there rather than in the executors.
 
 quake-terminal is GPL-3.0-or-later and Mimux is MIT: take behavior from it, not code.
@@ -22,8 +22,10 @@ Those two files hold the interface descriptions and [the dock](../../crates/mimu
 
 - `just update` replaces the quake while GNOME Shell keeps the extension it loaded until the next login, so both sides tolerate the other's age: add keys and methods rather than changing them, remove a method only when an older caller handles its failure as the newer side behaves, read missing keys as defaults, and ignore unknown ones. Bump `DOCK_CONTRACT_VERSION` and the extension's `CONTRACT_VERSION` together only for a change an older peer cannot ignore.
 - The quake presents itself when no `Shell1` answers, so it works without the extension.
+- `Shell1.Show` given an Ask window's `application-id` raises and focuses that window, which [the Ask window](../../crates/mimux-gui/src/session_window/lifecycle.rs) asks for whenever it shows after mapping, since GNOME raises no window for its own request without an activation token. An extension that predates this, or one with no such window, fails the call, and the window presents itself.
 - The extension docks a window only once the quake's `WindowPath` names it, which keeps the recovery window and dialogs undocked; it keeps a candidate transparent while it waits, so the quake reports its window before presenting it.
 - Build every D-Bus argument tuple with `glib::Variant::tuple_from_iter` when it holds a `Variant`: a Rust tuple boxes it as `v`, which callers reject.
+- `Shell1.Copy` sets the clipboard or primary selection as GNOME Shell, which Mutter's focus and input-serial rules for a Wayland client's own copy do not limit; [the copy policy](../../gnome-shell/mimux-shell@mimux.github.io/policy/copy.js) reads its options. [mimux-gui's desktop clipboard](../../crates/mimux-gui/src/desktop_clipboard.rs) calls it for every copy and copies through GTK when it fails, as with an extension that predates it.
 
 ## Verification
 
@@ -31,7 +33,8 @@ Those two files hold the interface descriptions and [the dock](../../crates/mimu
 [The quake dock tests](../../crates/mimux-gui-tests/tests/quake_dock.rs) call `Quake1` on a private session bus.
 
 After changing the executors, the contract, or the harness, run `just gui shell-check`.
-It runs [the check extension](../../gnome-shell/harness/mimux-shell-check@mimux.github.io/extension.js) beside Mimux Shell in a private headless GNOME Shell inside a bounded user scope, once on X11 over Xvfb and once on Wayland, against [the stand-in quake](../../gnome-shell/harness/stand-in-quake.js) and the built mimux-gui's recovery window, and writes results, logs, and screenshots into `.artifacts/shell-check/<mode>/`.
+[The harness](../../gnome-shell/harness/run.sh) runs [the check extension](../../gnome-shell/harness/mimux-shell-check@mimux.github.io/extension.js) beside Mimux Shell in the private headless GNOME Shell that [the session runner](../../gnome-shell/harness/session.sh) starts on Wayland inside a bounded user scope, against [the stand-in quake](../../gnome-shell/harness/stand-in-quake.js), the built mimux-gui's recovery window, and its `dev-terminal`'s copies, which [a program](../../gnome-shell/harness/copy-program.sh) makes while another window has focus and after another application copied, and its scrolling under a wheel's whole and fractional notches and a touchpad, counted in the wheel reports [another program](../../gnome-shell/harness/scroll-program.sh) receives, and writes results, logs, and screenshots into `.artifacts/shell-check/`.
+[A second run](../../gnome-shell/harness/monitor-off.sh) plugs the session's monitor in through [a virtual monitor process](../../gnome-shell/harness/virtual-monitor.js), ends it as a monitor switched off disconnects, and checks that the stand-in quake relaunches hidden and takes show and hide requests with no monitor, then shows once the monitor is back.
 Under software rendering GNOME Shell turns animations off, which the checks undo, and a private display's frame clock runs a slide in a few milliseconds, so a check that needs a slide mid-flight slows it with `slow_down_factor`.
 A nested shell cannot stand in for Wayland from GNOME 49 on; the headless shell can.
 
@@ -45,5 +48,9 @@ Before adding one, check these known changes:
 
 - GNOME 47 removes `Clutter.Color`, and GNOME 49 `Meta.Rectangle`; the extension passes plain rectangles.
 - GNOME 48 moves `get_window_actors` to `global.compositor`; the extension does not call it.
-- GNOME 49 changes the maximize API, which `unmaximize` in `quake.js` detects, and adds Mutter's own way to keep a window out of window lists; `hideFromWindowLists` in `quake.js` overrides `skip_taskbar` in JavaScript, which only GNOME Shell 46 to 48 read.
-- GNOME 49 turns X11 sessions off by default and GNOME 50 removes them; the Wayland checks cover what remains.
+- GNOME 49 changes the maximize API, which `unmaximize` in `quake.js` detects, and adds Mutter's own way to keep a window out of window lists, which also refuses to minimize such a window; [`window-lists.js`](../../gnome-shell/mimux-shell@mimux.github.io/window-lists.js) uses it where it exists, lists the window again for each minimize, and otherwise overrides `skip_taskbar` in JavaScript, which only GNOME Shell 46 to 48 read.
+- GNOME 49 turns X11 sessions off by default and GNOME 50 removes them, and GNOME 51's `gnome-shell` has no `--x11` option; the checks run on Wayland only.
+- GNOME 51 learns a Wayland window's class before its GTK object path, so `considerWindow` in `quake.js` also adopts a candidate when its path arrives; the stand-in quake presents its window after naming it, as mimux-gui does, so the checks keep that order.
+- Mutter aborts GNOME Shell, rather than throwing, when asked for the work area of a monitor index it does not have, as `-1` from a window or pointer on no monitor, or any index while every monitor sleeps; `quake.js` passes each index through `usableMonitor` in [the placement policy](../../gnome-shell/mimux-shell@mimux.github.io/policy/placement.js) and leaves the quake undocked while none is usable.
+- GNOME 51 moves the one-monitor OSD to `osdWindowManager.showOne` and drops `Clutter.get_default_backend` for `global.stage.context.get_backend()`.
+- GNOME 51 can crash while it shuts down; [the session runner](../../gnome-shell/harness/session.sh) runs a copy of `gnome-shell` outside the packaged directories, so Apport ignores a crash of the private shell instead of reporting it on the live display.

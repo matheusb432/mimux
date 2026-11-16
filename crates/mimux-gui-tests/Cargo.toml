@@ -13,13 +13,29 @@ autotests = false
 name = "mimux-gui-test-server"
 path = "src/main.rs"
 
+# The tests' `ssh` runs this as a configured host's installed CLI.
+[[bin]]
+name = "mimux-gui-test-cli"
+path = "src/cli.rs"
+
+# The tests' `ssh` runs this in place of a configured host's `mimux terminal relay`.
+[[bin]]
+name = "mimux-gui-test-host-relay"
+path = "src/host_relay/main.rs"
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }
+mimux-cli = { workspace = true }
 mimux-server = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+mimux-wire = { workspace = true }
+portable-pty = "0.9"
+prost = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 mimux-application = { workspace = true }

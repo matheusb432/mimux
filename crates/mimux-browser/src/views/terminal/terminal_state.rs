@@ -5,6 +5,7 @@ use leptos_i18n::td_string;
 use mimux_i18n::{Locale, terminal_rejection_message};
 use mimux_models::{
     HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles,
+    terminal::AttachedTerminal,
 };
 use mimux_transport::{
     client::ConnState,
@@ -169,6 +170,8 @@ pub(in crate::views::terminal) struct TerminalSession {
     pub connection: ConnState,
     pub failure: Option<TerminalFailure>,
     pub recent_files: RecentFiles,
+    /// The terminal the session's stream shows; each new stream starts on the session's own.
+    pub attached: AttachedTerminal,
 }
 
 impl TerminalSession {
@@ -238,6 +241,7 @@ impl TerminalSessions {
             connection: ConnState::New,
             failure: None,
             recent_files: RecentFiles::default(),
+            attached: AttachedTerminal::Session,
         });
         Ok(())
     }
@@ -370,7 +374,31 @@ impl TerminalSessions {
         if connection != ConnState::Failed {
             session.failure = None;
         }
+        // The next stream starts on the session's own terminal.
+        if connection != ConnState::Connected {
+            session.attached = AttachedTerminal::Session;
+        }
         true
+    }
+
+    pub fn set_attached(
+        &mut self,
+        name: &HostSession,
+        generation: SessionGeneration,
+        attached: AttachedTerminal,
+    ) -> bool {
+        let Some(session) = self.find_matching_mut(name, generation) else {
+            return false;
+        };
+        session.attached = attached;
+        true
+    }
+
+    /// Whether the session's stream shows the session's scratch companion.
+    #[must_use]
+    pub fn shows_scratch(&self, name: &HostSession) -> bool {
+        self.find(name)
+            .is_some_and(|session| session.attached == AttachedTerminal::Scratch)
     }
 
     pub fn set_failure(
@@ -880,6 +908,41 @@ mod tests {
         assert_eq!(
             sessions.find(&name).unwrap().recent_files,
             files(&["/srv/b.md", "/srv/a.md"])
+        );
+    }
+
+    #[test]
+    fn a_session_shows_its_scratch_until_its_stream_says_otherwise_or_is_replaced() {
+        let name = self::name("work");
+        let mut sessions = TerminalSessions::default();
+        sessions.open(name.clone()).unwrap();
+        let generation = sessions.find(&name).unwrap().generation;
+        sessions.set_connection(&name, generation, ConnState::Connected);
+        assert!(!sessions.shows_scratch(&name));
+
+        assert!(!sessions.set_attached(&name, SessionGeneration(999), AttachedTerminal::Scratch));
+        assert!(!sessions.shows_scratch(&name));
+        assert!(sessions.set_attached(&name, generation, AttachedTerminal::Scratch));
+        assert!(sessions.shows_scratch(&name));
+        sessions.set_connection(&name, generation, ConnState::Connected);
+        assert!(
+            sessions.shows_scratch(&name),
+            "a resumed stream keeps its scratch"
+        );
+        sessions.set_attached(&name, generation, AttachedTerminal::Session);
+        assert!(!sessions.shows_scratch(&name));
+
+        sessions.set_attached(&name, generation, AttachedTerminal::Scratch);
+        sessions.set_connection(
+            &name,
+            generation,
+            ConnState::Reconnecting {
+                attempt: ReconnectAttempt::First,
+            },
+        );
+        assert!(
+            !sessions.shows_scratch(&name),
+            "a replacement stream starts on the session"
         );
     }
 

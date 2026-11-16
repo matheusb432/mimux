@@ -15,8 +15,8 @@ use mimux_application::{
 use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
-    DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalRecentFilesUpdate,
-    TerminalServerFrame, TerminalServerFrameEncoder, TerminalVisibility,
+    AttachedTerminal, DecodeTerminalFrameError, TerminalClientFrame, TerminalData,
+    TerminalRecentFilesUpdate, TerminalServerFrame, TerminalServerFrameEncoder, TerminalVisibility,
     decode_terminal_client_frame, encode_terminal_server_frame,
     quick_read::TerminalQuickReadIngestor,
 };
@@ -238,6 +238,7 @@ pub(crate) async fn bridge(
     } = output;
     let working_directory = recent_files.as_ref().map(|_| session.working_directory());
     let visibility_control = session.visibility_control();
+    let mut attached_terminal = session.attached_terminal();
     let Some(io) = session.take_io() else {
         tracing::error!("terminal byte streams were already transferred");
         let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
@@ -298,18 +299,18 @@ pub(crate) async fn bridge(
                     break reason;
                 }
             }
-            files = receive_recent_file_update(&mut recent_file_updates), if recent_file_updates.is_some() => {
-                match files {
-                    Some(files) => {
-                        let Some(update) = TerminalRecentFilesUpdate::between(&recent_files_sent, &files) else {
-                            continue;
-                        };
-                        recent_files_sent = files;
-                        if control_sender.try_send(TerminalServerFrame::RecentFiles(update)).is_err() {
-                            break BridgeStop::ControlSaturated;
-                        }
-                    }
-                    None => recent_file_updates = None,
+            Some(attached) = receive_attached_terminal(&mut attached_terminal), if attached_terminal.is_some() => {
+                if control_sender.try_send(TerminalServerFrame::Attached(attached)).is_err() {
+                    break BridgeStop::ControlSaturated;
+                }
+            }
+            Some(files) = receive_recent_file_update(&mut recent_file_updates), if recent_file_updates.is_some() => {
+                let Some(update) = TerminalRecentFilesUpdate::between(&recent_files_sent, &files) else {
+                    continue;
+                };
+                recent_files_sent = files;
+                if control_sender.try_send(TerminalServerFrame::RecentFiles(update)).is_err() {
+                    break BridgeStop::ControlSaturated;
                 }
             }
         }
@@ -431,10 +432,26 @@ async fn apply_visibility(
     }
 }
 
+/// The terminal the attachment shows once it changes; once the attachment stops reporting it,
+/// `None`, after which the receiver is gone.
+async fn receive_attached_terminal(
+    receiver: &mut Option<watch::Receiver<AttachedTerminal>>,
+) -> Option<AttachedTerminal> {
+    if receiver.as_mut()?.changed().await.is_err() {
+        *receiver = None;
+    }
+    Some(*receiver.as_mut()?.borrow_and_update())
+}
+
+/// The next recent files; once detection stops, `None`, after which the receiver is gone.
 async fn receive_recent_file_update(
     receiver: &mut Option<TerminalQuickReadUpdates>,
 ) -> Option<RecentFiles> {
-    receiver.as_mut()?.changed().await
+    let files = receiver.as_mut()?.changed().await;
+    if files.is_none() {
+        *receiver = None;
+    }
+    files
 }
 
 async fn finish_detection_worker(worker: Option<DetectionWorker>) {

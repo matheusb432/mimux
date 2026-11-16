@@ -1,0 +1,669 @@
+//! The quake list's rows, selection, and commands against a fixed catalog and set of tabs.
+
+use mimux_models::{
+    Profile, ProfileFileFilter, ProfileId, ProfileName, Project, ProjectMuxSessionName,
+    ProjectName, ProjectPath, ProjectStatus, RemoteHostListing, RemoteHostSessions,
+    profiles::appearance::ProfileAppearance, terminal_catalog::TerminalCatalog,
+};
+
+use super::*;
+use crate::test_fixtures::{host, local, project_id, remote, session_name};
+
+/// `Work` holds the project `atlas`; this machine runs `atlas`, `quake`, and `quake-1`;
+/// `laptop` runs `quake` and `rig` does not answer.
+fn catalog() -> TerminalCatalog {
+    let project = Project::new(
+        project_id("ATL"),
+        ProjectName::try_new("Atlas".to_owned()).unwrap(),
+        ProjectMuxSessionName::try_new("atlas".to_owned()).unwrap(),
+        ProjectPath::try_new("/work/atlas".into()).unwrap(),
+        Some(ProjectColor::default()),
+        ProjectStatus::Active,
+    );
+    let profile = Profile::try_new(
+        ProfileId::try_new(1).unwrap(),
+        ProfileName::try_new("Work".to_owned()).unwrap(),
+        [project.id().clone()],
+        ProfileFileFilter::ProfileProjects,
+        ProfileAppearance::try_new("code", "#ef72a8").unwrap(),
+    )
+    .unwrap();
+    TerminalCatalog::from_sources(
+        ProfileId::try_new(1).unwrap(),
+        vec![profile],
+        &[project],
+        &[
+            session_name("atlas"),
+            session_name("quake"),
+            session_name("quake-1"),
+        ],
+        vec![
+            RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
+                host: host("laptop"),
+                listing: RemoteHostListing::Running(vec![session_name("quake")]),
+            },
+            RemoteHostSessions {
+                connection: mimux_models::RemoteHostConnection::default(),
+                host: host("rig"),
+                listing: RemoteHostListing::Unreachable {
+                    reason: "connection refused".to_owned(),
+                    last_known_sessions: Vec::new(),
+                },
+            },
+        ],
+        &[],
+    )
+}
+
+struct Fixture {
+    catalog: TerminalCatalog,
+    sessions: Vec<HostSession>,
+    selected: usize,
+    scratch: Vec<HostSession>,
+    list: QuakeList,
+}
+
+impl Fixture {
+    /// The quake shows `quake` here, `atlas` here, and `quake` on `laptop`.
+    fn new() -> Self {
+        Self {
+            catalog: catalog(),
+            sessions: vec![local("quake"), local("atlas"), remote("laptop", "quake")],
+            selected: 0,
+            scratch: vec![local("quake"), local("quake-1"), remote("laptop", "quake")],
+            list: QuakeList::default(),
+        }
+    }
+
+    fn command(&mut self, command: QuakeListCommand) -> Option<QuakeListEffect> {
+        let Self {
+            catalog,
+            sessions,
+            selected,
+            scratch,
+            list,
+        } = self;
+        list.command(command, &context(catalog, sessions, *selected, scratch))
+    }
+
+    fn view(&self) -> Option<QuakeListView> {
+        self.list.view(&context(
+            &self.catalog,
+            &self.sessions,
+            self.selected,
+            &self.scratch,
+        ))
+    }
+
+    /// Each row as `title (machine) -> verb`, naming the machine only where the row does.
+    fn rows(&self) -> Vec<String> {
+        self.view()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| {
+                let machine = machine_label(row.machine.as_ref());
+                format!("{}{machine} -> {}", row.title, row.verb)
+            })
+            .collect()
+    }
+}
+
+/// The quake shows `sessions` as tabs numbered from 1, `selected` among them.
+fn context<'a>(
+    catalog: &'a TerminalCatalog,
+    sessions: &'a [HostSession],
+    selected: usize,
+    scratch: &'a [HostSession],
+) -> QuakeContext<'a> {
+    QuakeContext {
+        tabs: sessions
+            .iter()
+            .enumerate()
+            .map(|(index, session)| QuakeTab {
+                id: NativeTabId::for_tests(index as u64 + 1),
+                session,
+                mark: None,
+                selected: index == selected,
+                stopped: false,
+            })
+            .collect(),
+        catalog: Some(catalog),
+        sessions_outside_projects: scratch,
+    }
+}
+
+impl QuakeRow {
+    /// The footer's keys while this row is selected.
+    fn footer_keys(&self, fixture: &Fixture) -> Vec<String> {
+        let view = fixture.view().unwrap();
+        assert_eq!(view.selected_row(), Some(self));
+        view.footer
+            .into_iter()
+            .map(|hint| hint.keys.to_owned())
+            .collect()
+    }
+}
+
+fn machine_label(machine: Option<&Machine>) -> String {
+    match machine {
+        Some(Machine::Local) => " (here)".to_owned(),
+        Some(Machine::Remote {
+            host,
+            offline: true,
+        }) => format!(" ({host}, offline)"),
+        Some(Machine::Remote {
+            host,
+            offline: false,
+        }) => format!(" ({host})"),
+        None => String::new(),
+    }
+}
+
+#[test]
+fn the_list_leads_with_project_shells_then_groups_sessions_by_machine_and_offers_the_rest() {
+    let mut fixture = Fixture::new();
+    assert_eq!(fixture.view(), None);
+    assert_eq!(
+        fixture.command(QuakeListCommand::Toggle),
+        Some(QuakeListEffect::RefreshSessions),
+        "an opening list asks for current sessions"
+    );
+    assert_eq!(
+        fixture.rows(),
+        [
+            "New shell in Atlas (here) -> Start",
+            "quake -> Shown",
+            "atlas -> Switch",
+            "quake -> Switch",
+            "quake-1 (here) -> Attach",
+            "New session (here) -> Start",
+            "New session (laptop) -> Start",
+            "Attach a running session -> Open",
+        ]
+    );
+    let list = fixture.view().unwrap();
+    assert_eq!(
+        list.selected,
+        Some(1),
+        "the list opens on the shown session"
+    );
+    assert_eq!(list.rows[2].shortcut, Some(2));
+    let sections: Vec<_> = list.rows[..4].iter().map(|row| &row.section).collect();
+    assert_eq!(
+        sections,
+        [
+            &QuakeSection::ProjectShells,
+            &QuakeSection::Sessions(Machine::Local),
+            &QuakeSection::Sessions(Machine::Local),
+            &QuakeSection::Sessions(Machine::Remote {
+                host: host("laptop"),
+                offline: false
+            }),
+        ],
+        "the quake's sessions name their machine in their section's header"
+    );
+    assert_eq!(list.rows[2].detail, None, "Atlas would repeat atlas");
+    assert_eq!(list.rows[1].detail.as_deref(), Some("Scratch session"));
+}
+
+#[test]
+fn project_shells_start_on_a_host_that_left_and_right_choose_and_the_quake_keeps() {
+    let mut fixture = Fixture::new();
+    fixture.command(QuakeListCommand::Toggle);
+    fixture.command(QuakeListCommand::Select(0));
+    let shell = |fixture: &Fixture| fixture.view().unwrap().rows[0].clone();
+    assert_eq!(shell(&fixture).machine, Some(Machine::Local));
+    assert_eq!(
+        shell(&fixture).detail,
+        None,
+        "its host marker names its machine"
+    );
+    let laptop = Some(Machine::Remote {
+        host: host("laptop"),
+        offline: false,
+    });
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    assert_eq!(
+        shell(&fixture).machine,
+        laptop,
+        "rig does not answer, so laptop follows this machine"
+    );
+    let footer = fixture.view().unwrap().footer;
+    assert!(footer.iter().any(|hint| hint.keys == "← →"), "{footer:?}");
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    assert_eq!(shell(&fixture).machine, Some(Machine::Local), "it wraps");
+    fixture.command(QuakeListCommand::CycleHost { forward: false });
+    assert_eq!(shell(&fixture).machine, laptop);
+    assert_eq!(
+        fixture.view().unwrap().selected,
+        Some(0),
+        "the shell stays selected"
+    );
+    let atlas = project_id("ATL");
+    assert_eq!(
+        fixture.command(QuakeListCommand::Activate),
+        Some(QuakeListEffect::StartProjectShell {
+            project: atlas,
+            host: Some(host("laptop")),
+            insert_after: None,
+        }),
+        "a shell row's session joins its machine's last"
+    );
+    assert_eq!(fixture.view(), None);
+    fixture.command(QuakeListCommand::Toggle);
+    assert_eq!(shell(&fixture).machine, laptop, "closing keeps the host");
+
+    fixture.command(QuakeListCommand::Select(1));
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    assert_eq!(
+        shell(&fixture).machine,
+        laptop,
+        "a session row's host marker leaves the shell's host"
+    );
+}
+
+/// The selected row after selecting the row titled `title` under `section`.
+fn select_row(fixture: &mut Fixture, title: &str, section: &QuakeSection) -> QuakeRow {
+    let index = fixture
+        .view()
+        .unwrap()
+        .rows
+        .iter()
+        .position(|row| row.title == title && &row.section == section)
+        .unwrap();
+    fixture.command(QuakeListCommand::Select(index));
+    fixture.view().unwrap().selected_row().unwrap().clone()
+}
+
+fn selected_row(fixture: &Fixture) -> QuakeRow {
+    fixture.view().unwrap().selected_row().unwrap().clone()
+}
+
+#[test]
+fn a_session_rows_host_marker_moves_until_the_selection_leaves_it() {
+    let mut fixture = Fixture::new();
+    fixture.command(QuakeListCommand::Toggle);
+    let here = QuakeSection::Sessions(Machine::Local);
+    let row = select_row(&mut fixture, "atlas", &here);
+    assert_eq!(row.machine, None, "its section names its machine");
+    assert!(
+        row.footer_keys(&fixture).contains(&"← →".to_owned()),
+        "laptop answers, so the row can move"
+    );
+
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    let laptop = Some(Machine::Remote {
+        host: host("laptop"),
+        offline: false,
+    });
+    let moved = selected_row(&fixture);
+    assert_eq!(
+        moved.machine, laptop,
+        "rig does not answer, so laptop follows"
+    );
+    assert_eq!(moved.verb, "Open");
+    assert_eq!(moved.title, "atlas");
+    let footer = moved.footer_keys(&fixture);
+    assert!(
+        ["Enter", "← →", "Del", "Ctrl+Del"]
+            .iter()
+            .all(|key| footer.contains(&(*key).to_owned())),
+        "{footer:?}"
+    );
+    assert_eq!(
+        fixture.command(QuakeListCommand::CloseSession),
+        Some(QuakeListEffect::CloseTab(NativeTabId::for_tests(2))),
+        "Delete still closes the row's own tab"
+    );
+
+    select_row(&mut fixture, "atlas", &here);
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    assert_eq!(
+        selected_row(&fixture).machine,
+        None,
+        "it wraps to the session's own machine"
+    );
+    assert_eq!(selected_row(&fixture).verb, "Switch");
+
+    fixture.command(QuakeListCommand::CycleHost { forward: false });
+    assert_eq!(selected_row(&fixture).machine, laptop);
+    fixture.command(QuakeListCommand::Down);
+    fixture.command(QuakeListCommand::Up);
+    assert_eq!(
+        selected_row(&fixture).machine,
+        None,
+        "leaving the row lets its pick go"
+    );
+
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    assert_eq!(
+        fixture.command(QuakeListCommand::Activate),
+        Some(QuakeListEffect::OpenProjectSession {
+            project: project_id("ATL"),
+            host: Some(host("laptop")),
+        }),
+        "laptop shows no atlas tab, so Enter opens atlas there"
+    );
+    assert_eq!(fixture.view(), None);
+    fixture.command(QuakeListCommand::Toggle);
+    assert_eq!(
+        select_row(&mut fixture, "atlas", &here).machine,
+        None,
+        "closing the list lets the pick go"
+    );
+}
+
+#[test]
+fn a_project_rows_pick_switches_to_the_projects_tab_on_that_host() {
+    let mut fixture = Fixture::new();
+    fixture.sessions.push(remote("laptop", "atlas"));
+    fixture.command(QuakeListCommand::Toggle);
+    select_row(
+        &mut fixture,
+        "atlas",
+        &QuakeSection::Sessions(Machine::Local),
+    );
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    assert_eq!(selected_row(&fixture).verb, "Switch");
+    assert_eq!(
+        fixture.command(QuakeListCommand::Activate),
+        Some(QuakeListEffect::SelectTab(NativeTabId::for_tests(4)))
+    );
+}
+
+#[test]
+fn a_scratch_rows_pick_starts_a_scratch_session_on_that_machine() {
+    let mut fixture = Fixture::new();
+    fixture.command(QuakeListCommand::Toggle);
+    let laptop_section = QuakeSection::Sessions(Machine::Remote {
+        host: host("laptop"),
+        offline: false,
+    });
+    select_row(&mut fixture, "quake", &laptop_section);
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    let moved = selected_row(&fixture);
+    assert_eq!(
+        (moved.machine, moved.verb),
+        (Some(Machine::Local), "Start"),
+        "laptop's quake moves on to this machine"
+    );
+    assert_eq!(
+        fixture.command(QuakeListCommand::Activate),
+        Some(QuakeListEffect::Start {
+            host: None,
+            insert_after: None,
+        })
+    );
+
+    fixture.command(QuakeListCommand::Toggle);
+    select_row(
+        &mut fixture,
+        "quake",
+        &QuakeSection::Sessions(Machine::Local),
+    );
+    fixture.command(QuakeListCommand::CycleHost { forward: false });
+    assert_eq!(
+        fixture.command(QuakeListCommand::Activate),
+        Some(QuakeListEffect::Start {
+            host: Some(host("laptop")),
+            insert_after: None,
+        })
+    );
+}
+
+#[test]
+fn a_session_row_stays_put_while_no_other_machine_answers() {
+    let mut fixture = Fixture::new();
+    fixture.catalog.remote_hosts.clear();
+    fixture.sessions.truncate(2);
+    fixture.command(QuakeListCommand::Toggle);
+    let row = select_row(
+        &mut fixture,
+        "atlas",
+        &QuakeSection::Sessions(Machine::Local),
+    );
+    assert!(!row.footer_keys(&fixture).contains(&"← →".to_owned()));
+    fixture.command(QuakeListCommand::CycleHost { forward: true });
+    assert_eq!(selected_row(&fixture), row);
+}
+
+#[test]
+fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_and_machine() {
+    let mut fixture = Fixture::new();
+    fixture.sessions.push(remote("laptop", "atlas"));
+    let atlas = project_id("ATL");
+    for (selected, effect) in [
+        (
+            0,
+            QuakeListEffect::Start {
+                host: None,
+                insert_after: Some(local("quake")),
+            },
+        ),
+        (
+            1,
+            QuakeListEffect::StartProjectShell {
+                project: atlas.clone(),
+                host: None,
+                insert_after: Some(local("atlas")),
+            },
+        ),
+        (
+            2,
+            QuakeListEffect::Start {
+                host: Some(host("laptop")),
+                insert_after: Some(remote("laptop", "quake")),
+            },
+        ),
+        (
+            3,
+            QuakeListEffect::StartProjectShell {
+                project: atlas.clone(),
+                host: Some(host("laptop")),
+                insert_after: Some(remote("laptop", "atlas")),
+            },
+        ),
+    ] {
+        fixture.selected = selected;
+        fixture.command(QuakeListCommand::Toggle);
+        assert_eq!(
+            fixture.command(QuakeListCommand::NewTab),
+            Some(effect),
+            "tab {selected}"
+        );
+        assert_eq!(fixture.view(), None, "the list steps aside");
+    }
+
+    fixture.selected = usize::MAX;
+    assert_eq!(
+        fixture.command(QuakeListCommand::NewTab),
+        Some(QuakeListEffect::RefreshSessions),
+        "with no tab shown, it opens the list"
+    );
+    assert!(fixture.view().is_some());
+}
+
+#[test]
+fn toggling_opens_the_list_on_the_shown_session_and_closes_it() {
+    let mut fixture = Fixture::new();
+    fixture.selected = 1;
+    fixture.command(QuakeListCommand::Toggle);
+    assert_eq!(
+        fixture.view().unwrap().selected_row().unwrap().title,
+        "atlas"
+    );
+    fixture.command(QuakeListCommand::Toggle);
+    assert_eq!(fixture.view(), None);
+}
+
+#[test]
+fn rows_switch_attach_start_or_open_the_picker_and_close_the_list() {
+    let mut fixture = Fixture::new();
+    let activate = |fixture: &mut Fixture, title: &str, machine: Option<Machine>| {
+        fixture.command(QuakeListCommand::Toggle);
+        let index = fixture
+            .view()
+            .unwrap()
+            .rows
+            .iter()
+            .position(|row| row.title == title && (machine.is_none() || row.machine == machine))
+            .unwrap();
+        fixture.command(QuakeListCommand::Select(index));
+        fixture.command(QuakeListCommand::Activate)
+    };
+    assert_eq!(
+        activate(&mut fixture, "atlas", None),
+        Some(QuakeListEffect::SelectTab(NativeTabId::for_tests(2)))
+    );
+    assert_eq!(fixture.view(), None);
+    assert_eq!(
+        activate(&mut fixture, "quake-1", None),
+        Some(QuakeListEffect::Attach(local("quake-1")))
+    );
+    let laptop = Some(Machine::Remote {
+        host: host("laptop"),
+        offline: false,
+    });
+    assert_eq!(
+        activate(&mut fixture, "New session", laptop),
+        Some(QuakeListEffect::Start {
+            host: Some(host("laptop")),
+            insert_after: None,
+        })
+    );
+    assert_eq!(
+        activate(&mut fixture, "Attach a running session", None),
+        Some(QuakeListEffect::OpenPicker)
+    );
+    fixture.command(QuakeListCommand::Toggle);
+    assert!(
+        fixture
+            .view()
+            .unwrap()
+            .rows
+            .iter()
+            .all(|row| row.key != QuakeRowKey::New(Some(host("rig"))))
+    );
+}
+
+#[test]
+fn digits_jump_to_a_session_and_delete_closes_the_selected_one() {
+    let mut fixture = Fixture::new();
+    fixture.command(QuakeListCommand::Toggle);
+    fixture.command(QuakeListCommand::Down);
+    assert_eq!(
+        fixture.command(QuakeListCommand::CloseSession),
+        Some(QuakeListEffect::CloseTab(NativeTabId::for_tests(2)))
+    );
+    assert!(fixture.view().is_some(), "closing keeps the list open");
+    assert_eq!(
+        selected_row(&fixture).section,
+        QuakeSection::Sessions(Machine::Remote {
+            host: host("laptop"),
+            offline: false,
+        }),
+        "the selection moves to the session after the closed one"
+    );
+    fixture.sessions.remove(1);
+    assert_eq!(
+        fixture.command(QuakeListCommand::CloseSession),
+        Some(QuakeListEffect::CloseTab(NativeTabId::for_tests(2))),
+        "so Delete again closes that one"
+    );
+    assert_eq!(
+        (selected_row(&fixture).title, selected_row(&fixture).section),
+        ("quake".to_owned(), QuakeSection::Sessions(Machine::Local)),
+        "the last session's selection moves to the one before it"
+    );
+    fixture.sessions.remove(1);
+    assert_eq!(
+        fixture.command(QuakeListCommand::CloseSession),
+        Some(QuakeListEffect::CloseTab(NativeTabId::for_tests(1)))
+    );
+    fixture.sessions = vec![local("quake"), local("atlas"), remote("laptop", "quake")];
+    assert_eq!(
+        fixture.command(QuakeListCommand::Jump(2)),
+        Some(QuakeListEffect::SelectTab(NativeTabId::for_tests(3)))
+    );
+    assert_eq!(fixture.command(QuakeListCommand::Jump(7)), None);
+}
+
+#[test]
+fn killing_asks_first_and_escape_keeps_the_session() {
+    let mut fixture = Fixture::new();
+    fixture.command(QuakeListCommand::Toggle);
+    fixture.command(QuakeListCommand::Down);
+    assert_eq!(fixture.command(QuakeListCommand::Kill), None);
+    let list = fixture.view().unwrap();
+    assert!(
+        list.notice.as_deref().unwrap().contains("atlas"),
+        "{list:?}"
+    );
+    assert_eq!(list.footer[0].label, "kill");
+    assert_eq!(fixture.command(QuakeListCommand::Close), None);
+    assert!(fixture.view().unwrap().notice.is_none(), "Esc keeps it");
+    assert!(fixture.view().is_some(), "and leaves the list open");
+
+    fixture.command(QuakeListCommand::Kill);
+    assert_eq!(
+        fixture.command(QuakeListCommand::Activate),
+        Some(QuakeListEffect::Kill(local("atlas")))
+    );
+    assert!(fixture.view().unwrap().notice.is_none());
+    assert_eq!(
+        selected_row(&fixture).section,
+        QuakeSection::Sessions(Machine::Remote {
+            host: host("laptop"),
+            offline: false,
+        }),
+        "the selection moves to the session after the killed one"
+    );
+
+    let running = fixture
+        .view()
+        .unwrap()
+        .rows
+        .iter()
+        .position(|row| row.title == "quake-1")
+        .unwrap();
+    fixture.command(QuakeListCommand::Select(running));
+    fixture.command(QuakeListCommand::Kill);
+    assert_eq!(
+        fixture.command(QuakeListCommand::Activate),
+        Some(QuakeListEffect::Kill(local("quake-1"))),
+        "a session the quake does not show can be killed too"
+    );
+    let new = fixture
+        .view()
+        .unwrap()
+        .rows
+        .iter()
+        .position(|row| row.title == "New session")
+        .unwrap();
+    fixture.command(QuakeListCommand::Select(new));
+    fixture.command(QuakeListCommand::Kill);
+    assert!(fixture.view().unwrap().notice.is_none(), "nothing to kill");
+}
+
+#[test]
+fn an_empty_quake_pins_its_list_open() {
+    let mut fixture = Fixture::new();
+    fixture.sessions.clear();
+    let list = fixture.view().unwrap();
+    assert!(list.pinned);
+    assert!(
+        list.footer
+            .iter()
+            .all(|hint| hint.keys != "1–9" && hint.keys != "Esc"),
+        "{:?}",
+        list.footer
+    );
+    assert_eq!(list.selected_row().unwrap().title, "New shell in Atlas");
+    assert_eq!(list.selected_row().unwrap().verb, "Start");
+    fixture.command(QuakeListCommand::Close);
+    fixture.command(QuakeListCommand::Toggle);
+    assert!(fixture.view().is_some());
+}

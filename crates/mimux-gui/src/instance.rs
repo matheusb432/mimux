@@ -203,8 +203,7 @@ fn quake_open_commandline(launch: &str, session: &HostSession) -> String {
     let quote = |word: &str| glib::shell_quote(word).to_string_lossy().into_owned();
     let host = session
         .host()
-        .map(|host| format!(" --host {}", quote(host.as_ref())))
-        .unwrap_or_default();
+        .map_or_default(|host| format!(" --host {}", quote(host.as_ref())));
     format!("{launch} open{host} -- {}", quote(session.name().as_ref()))
 }
 

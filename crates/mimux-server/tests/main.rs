@@ -23,3 +23,4 @@ mod task_tracker;
 mod terminal_activity;
 mod terminal_endpoints;
 mod upload_sessions;
+mod workspace;

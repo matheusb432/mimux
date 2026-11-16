@@ -1,6 +1,6 @@
 //! The subset of Ghostty's configuration that Mimux's native terminal applies.
 //!
-//! Values follow [Ghostty 1.3.1](https://ghostty.org/docs/config/reference) on Linux;
+//! Values follow [Ghostty 1.4.0](https://ghostty.org/docs/config/reference) on Linux;
 //! `mimux_wire::ghostty::config` decodes them from configuration files.
 
 use std::{
@@ -45,7 +45,7 @@ pub struct GhosttyConfig {
     pub background_opacity: BackgroundOpacity,
     pub window_padding_x: WindowPadding,
     pub window_padding_y: WindowPadding,
-    pub window_padding_balance: bool,
+    pub window_padding_balance: WindowPaddingBalance,
     pub window_padding_color: WindowPaddingColor,
     pub cursor_style: CursorStyle,
     /// `None` blinks and honors DEC mode 12; a value ignores that mode.
@@ -85,7 +85,7 @@ impl Default for GhosttyConfig {
             background_opacity: BackgroundOpacity::OPAQUE,
             window_padding_x: WindowPadding::default(),
             window_padding_y: WindowPadding::default(),
-            window_padding_balance: false,
+            window_padding_balance: WindowPaddingBalance::Disabled,
             window_padding_color: WindowPaddingColor::Background,
             cursor_style: CursorStyle::Block,
             cursor_style_blink: None,
@@ -93,7 +93,7 @@ impl Default for GhosttyConfig {
             custom_shader_animation: CustomShaderAnimation::Focused,
             custom_shader_fps: ShaderFrameRate::default(),
             keybinds: Vec::new(),
-            copy_on_select: CopyOnSelect::Selection,
+            copy_on_select: CopyOnSelect::Primary,
             clipboard_paste_protection: true,
             click_repeat_interval: CLICK_REPEAT_INTERVAL_DEFAULT,
             mouse_scroll_multiplier: MouseScrollMultiplier::default(),
@@ -151,7 +151,7 @@ pub struct FreetypeLoadFlags {
 }
 
 impl Default for FreetypeLoadFlags {
-    /// Ghostty 1.3.1's defaults.
+    /// Ghostty 1.4.0's defaults.
     fn default() -> Self {
         Self {
             hinting: true,
@@ -437,15 +437,32 @@ impl FromStr for ShaderFrameRate {
     }
 }
 
-/// Where selected text is copied without an explicit copy action.
+/// Where selected text is copied without an explicit copy action, Ghostty 1.4.0's
+/// `copy-on-select` on Linux.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CopyOnSelect {
-    /// Ghostty's `false`.
+    /// Ghostty's `none`, or `false`.
     Disabled,
-    /// Ghostty's `true`: the primary selection clipboard.
-    Selection,
-    /// The selection and system clipboards.
+    /// Ghostty's `primary`, or `true`: the primary selection.
+    Primary,
+    /// The system clipboard.
     Clipboard,
+    /// The primary selection and the system clipboard.
+    Both,
+}
+
+/// Where the space left beside and below whole cells goes, Ghostty's `window-padding-balance`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum WindowPaddingBalance {
+    /// Ghostty's `false`: the grid sits on the configured top and left padding, and the space
+    /// pads the right and bottom edges.
+    Disabled,
+    /// Ghostty's `true`: the space spreads evenly around the grid, but the top padding stays at
+    /// most the configured left and right padding plus a cell's width, halved, and the rest pads
+    /// the bottom.
+    TopLimited,
+    /// Ghostty's `equal`: the space spreads evenly around the grid.
+    Equal,
 }
 
 /// What fills the padding around the grid, Ghostty's `window-padding-color`.
@@ -474,7 +491,7 @@ pub enum MouseShiftCapture {
 
 impl MouseShiftCapture {
     /// Whether a Shift-modified mouse event goes to the program, given what it last asked for
-    /// through XTSHIFTESCAPE, as Ghostty 1.3.1's `Surface.mouseShiftCapture` decides.
+    /// through XTSHIFTESCAPE, as Ghostty 1.4.0's `Surface.mouseShiftCapture` decides.
     #[must_use]
     pub fn captures(self, requested: Option<bool>) -> bool {
         match self {

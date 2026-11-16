@@ -111,8 +111,7 @@ impl RadialMenuState {
         let mut resolved_path = self.graph.with_untracked(|graph| {
             graph
                 .as_ref()
-                .map(|graph| resolve_navigation_path(graph, &requested_path))
-                .unwrap_or_default()
+                .map_or_default(|graph| resolve_navigation_path(graph, &requested_path))
         });
         if resolved_path.pop().is_some() {
             self.navigation_path.set(resolved_path);

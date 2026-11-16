@@ -10,8 +10,9 @@ use mimux_models::{
 
 use super::{
     Tmux,
-    panes::{KEYSTROKE_INTERVAL, escape_trailing_semicolon, send},
+    panes::{escape_trailing_semicolon, send},
 };
+use crate::multiplexer::KEYSTROKE_INTERVAL;
 
 /// The tmux client arguments of each `send-keys` that types `input` into `pane`, in order.
 fn send_arguments(pane: TerminalPaneId, input: &AgentInput) -> Vec<Vec<String>> {

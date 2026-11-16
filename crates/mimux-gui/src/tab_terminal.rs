@@ -19,6 +19,7 @@
 //! [`TerminalEngine`]: mimux_terminal_engine::TerminalEngine
 
 mod attachment_timing;
+mod link_click;
 mod program;
 mod reattachment;
 mod stream;
@@ -31,13 +32,14 @@ use std::{
     time::Instant,
 };
 
+pub use link_click::{ControlClickOwner, LinkClick};
 use mimux_models::HostSession;
 use mimux_terminal_engine::{
     ClipboardDestination, ClipboardWrite, EngineOptions, RenderFrame, SurfaceLayout,
     TerminalDefaults,
 };
 use mimux_wire::terminal::{
-    TerminalData, TerminalDimensions, TerminalDimensionsError, TerminalRejection,
+    AttachedTerminal, TerminalData, TerminalDimensions, TerminalDimensionsError, TerminalRejection,
     TerminalVisibility,
 };
 pub use program::ProgramCommand;
@@ -48,8 +50,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 pub(crate) use user_input::KeyIdentity;
 pub use user_input::{
-    BindingAction, BindingInput, InputSettings, PointerAction, PointerInput, ScrollInput,
-    UserInput, ViewportScroll,
+    BindingAction, BindingInput, InputSettings, PointerAction, PointerInput, ScrollDistance,
+    ScrollInput, UserInput, ViewportScroll,
 };
 
 use self::{
@@ -153,6 +155,9 @@ pub struct ProgramState {
 pub enum TabTerminalEvent {
     Bell,
     Clipboard(ClipboardRequest),
+    /// A Ctrl+click the window answers, on attachments whose multiplexer leaves link opening to
+    /// it.
+    OpenLink(LinkClick),
 }
 
 /// Something only the window's toolkit can do with a clipboard.
@@ -289,6 +294,7 @@ pub struct TabTerminal {
     retry: watch::Sender<()>,
     close: CancellationToken,
     attachment: watch::Receiver<AttachmentState>,
+    attached_terminal: watch::Receiver<AttachedTerminal>,
     /// When the stream first attached, which is when the terminal first took input.
     first_attached: Arc<OnceLock<Instant>>,
     program: watch::Receiver<ProgramState>,
@@ -375,6 +381,9 @@ impl TabTerminal {
         let (visibility, visibility_receiver) = watch::channel(visibility);
         let (retry, retry_receiver) = watch::channel(());
         let (attachment, attachment_receiver) = watch::channel(AttachmentState::Connecting);
+        let (attached_terminal, attached_terminal_receiver) =
+            watch::channel(AttachedTerminal::Session);
+        let (control_click, control_click_receiver) = watch::channel(ControlClickOwner::Program);
         let (program, program_receiver) = watch::channel(ProgramState::default());
         let (frame_updates, frame_updates_receiver) = watch::channel(());
         let frame = FrameSlot {
@@ -396,6 +405,7 @@ impl TabTerminal {
             program,
             frame: frame.clone(),
             frame_updates,
+            control_click: control_click_receiver,
         }
         .spawn(thread_name, thread_exit)?;
         let close = CancellationToken::new();
@@ -408,6 +418,8 @@ impl TabTerminal {
             retry: retry_receiver,
             close: close.clone(),
             attachment,
+            attached_terminal,
+            control_click,
             first_attached: Arc::clone(&first_attached),
         };
         runtime.spawn(supervise(source, channels, thread_exit_receiver));
@@ -420,6 +432,7 @@ impl TabTerminal {
                 retry,
                 close,
                 attachment: attachment_receiver,
+                attached_terminal: attached_terminal_receiver,
                 first_attached,
                 program: program_receiver,
                 frame,
@@ -473,6 +486,14 @@ impl TabTerminal {
     #[must_use]
     pub fn attachment(&self) -> watch::Receiver<AttachmentState> {
         self.attachment.clone()
+    }
+
+    /// Follows the terminal the attachment shows: its session's own, or the session's scratch
+    /// companion, which Alt+w toggles on lifecycles that keep one. A local program and every new
+    /// attachment show the session's own.
+    #[must_use]
+    pub fn attached_terminal(&self) -> watch::Receiver<AttachedTerminal> {
+        self.attached_terminal.clone()
     }
 
     /// When the terminal first attached and took input, if it has.

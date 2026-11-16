@@ -8,8 +8,7 @@ use std::{
 };
 
 use mimux_application::{
-    ports::terminal_activity_client::{HostActivityClient, TerminalActivityClient},
-    terminal::inspect_terminal_activity,
+    ports::terminal_activity_client::HostActivityClient, terminal::inspect_terminal_activity,
 };
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostListing, RemoteHostSessions,
@@ -29,8 +28,8 @@ pub(crate) struct RemoteActivitySources<F> {
 }
 
 /// One followed host's scans, its activity stream, and the client its sessions' observers use.
-pub(super) struct RemoteHostScanner<R> {
-    pub(super) client: Arc<RemoteSessionClient<R>>,
+pub(super) struct RemoteHostScanner {
+    pub(super) client: Arc<RemoteSessionClient>,
     feed: HostFeed,
     /// Observers report title updates here, so the host is rescanned soon after.
     pub(super) title_updates: Arc<Notify>,
@@ -41,27 +40,27 @@ pub(super) struct RemoteHostScanner<R> {
     latest: Option<TerminalSessionScan>,
 }
 
-impl<R> RemoteHostScanner<R> {
+impl RemoteHostScanner {
     pub(super) const fn latest(&self) -> Option<&TerminalSessionScan> {
         self.latest.as_ref()
     }
 }
 
 /// Follows each subscribed host, and the scans of those whose latest listing runs.
-pub(super) struct RemoteActivity<F, R> {
+pub(super) struct RemoteActivity<F> {
     clients: F,
     hosts: RemoteHosts,
     listings: tokio::sync::watch::Receiver<Vec<RemoteHostSessions>>,
     listings_open: bool,
-    scanners: HashMap<RemoteHost, RemoteHostScanner<R>>,
+    scanners: HashMap<RemoteHost, RemoteHostScanner>,
     /// Each followed host's new scans are reported here.
     pub(super) scanned: Arc<Notify>,
 }
 
-impl<F, R> RemoteActivity<F, R>
+impl<F, R> RemoteActivity<F>
 where
     F: Fn(RemoteHost) -> R,
-    R: TerminalActivityClient + HostActivityClient,
+    R: HostActivityClient,
 {
     pub(super) fn new(sources: RemoteActivitySources<F>) -> Self {
         Self {
@@ -84,7 +83,7 @@ where
         }
     }
 
-    pub(super) fn scanner(&self, host: &RemoteHost) -> Option<&RemoteHostScanner<R>> {
+    pub(super) fn scanner(&self, host: &RemoteHost) -> Option<&RemoteHostScanner> {
         self.scanners.get(host)
     }
 
@@ -201,12 +200,12 @@ fn hosts_to_scan<'a>(
 }
 
 /// Follows `host`'s scans and activity stream, or `None` for a host that is not configured.
-fn start_scanner<R: TerminalActivityClient + HostActivityClient>(
+fn start_scanner<R: HostActivityClient>(
     clients: &impl Fn(RemoteHost) -> R,
     hosts: &RemoteHosts,
     host: &RemoteHost,
     scanned: &Arc<Notify>,
-) -> Option<RemoteHostScanner<R>> {
+) -> Option<RemoteHostScanner> {
     let follower = hosts.follow_scans(host)?;
     let mut panes = follower.panes.clone();
     let scanned = Arc::clone(scanned);
@@ -215,10 +214,9 @@ fn start_scanner<R: TerminalActivityClient + HostActivityClient>(
             scanned.notify_one();
         }
     });
-    let client = Arc::new(clients(host.clone()));
-    let feed = HostFeed::start(Arc::clone(&client), host.clone());
+    let feed = HostFeed::start(Arc::new(clients(host.clone())), host.clone());
     Some(RemoteHostScanner {
-        client: Arc::new(feed.session_client(client)),
+        client: Arc::new(feed.session_client()),
         feed,
         title_updates: Arc::clone(&follower.rescans),
         follower,
@@ -227,7 +225,7 @@ fn start_scanner<R: TerminalActivityClient + HostActivityClient>(
     })
 }
 
-async fn stop_scanners<R>(scanners: impl Iterator<Item = RemoteHostScanner<R>>) {
+async fn stop_scanners(scanners: impl Iterator<Item = RemoteHostScanner>) {
     for scanner in scanners {
         scanner.forwarding.abort();
         let _ = scanner.forwarding.await;

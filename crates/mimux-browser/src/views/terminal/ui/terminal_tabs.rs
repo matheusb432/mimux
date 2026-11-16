@@ -5,9 +5,13 @@ use leptos_i18n::{t_string, td_string};
 use mimux_i18n::use_i18n;
 use mimux_models::{
     HostSession, ProjectId, agents::SessionMark, apps::items::AppIcon,
-    project::terminal_tab_title::ProjectTerminalTabTitle,
+    project::terminal_tab_title::ProjectTerminalTabTitle, terminal::AttachedTerminal,
 };
 use mimux_ui_contracts::test_ids;
+
+use crate::views::connections::{
+    connection_status::ConnectionStatusTone, connection_status_indicator::ShownConnectionTone,
+};
 
 mod drawer;
 
@@ -18,7 +22,8 @@ use super::{
         profile_terminal_tabs::ProfileTerminalTabsContext,
         terminal_activity::TerminalActivityContext,
         terminal_model::terminal_tabs::{
-            VisibleTerminalTab, cycle_tab_session, terminal_tab_accessible_name, visible_tabs,
+            SCRATCH_MARK_GLYPH, SCRATCH_MARK_LABEL, VisibleTerminalTab, attached_terminal_identity,
+            cycle_tab_session, terminal_tab_accessible_name, visible_tabs,
         },
         terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
     },
@@ -64,6 +69,7 @@ pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<Visibl
     let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     Memo::new(move |_| {
         let active_profile = active_profile_resource.get().and_then(Result::ok).flatten();
         let projects = active_projects(
@@ -81,6 +87,7 @@ pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<Visibl
             &projects,
             &available_session_names,
             &open,
+            &gateway.machine(),
         )
     })
 }
@@ -101,6 +108,18 @@ pub(in crate::views::terminal) fn TerminalTabs(
     let agents = expect_context::<AgentsContext>();
     let app_items = expect_context::<AppItemsContext>();
     let needs_you = Memo::new(move |_| agents.needs_owner() || app_items.needs_you());
+    // Terminal screens have no app bar, so the rail's Home marks a status that asks for attention;
+    // Home's app bar shows it whole.
+    let connection_mark = use_context::<ShownConnectionTone>();
+    let connection_tone = move || {
+        connection_mark
+            .and_then(|mark| mark.0.get())
+            .map_or("none", |tone| match tone {
+                ConnectionStatusTone::Warning => "warning",
+                ConnectionStatusTone::Danger => "danger",
+                ConnectionStatusTone::Progress | ConnectionStatusTone::Info => "none",
+            })
+    };
     Effect::new(move |_| {
         terminal.active_terminal.track();
         controls.close();
@@ -126,6 +145,11 @@ pub(in crate::views::terminal) fn TerminalTabs(
                                 class="terminal-home-agents-dot"
                                 aria-hidden="true"
                                 data-hidden=move || (!needs_you.get()).to_string()
+                            ></span>
+                            <span
+                                class="terminal-home-connection-mark"
+                                aria-hidden="true"
+                                data-tone=connection_tone
                             ></span>
                         </span>
                     </TabRailAction>
@@ -290,6 +314,8 @@ fn TerminalTabTitle(
     let title_session = session_name.clone();
     let terminal_title = Memo::new(move |_| activity.title(&title_session));
 
+    let scratch_session = session_name.clone();
+
     view! {
         {move || {
             projects_resource
@@ -301,13 +327,19 @@ fn TerminalTabTitle(
                 .map_or_else(
                     || {
                         let session_name = session_name.clone();
+                        let gateway = expect_context::<
+                            crate::views::connections::gateway::Gateway,
+                        >();
                         let label = move || {
                             terminal_title
                                 .with(|title| {
                                     request_text_presentation(
                                         &title_mode
                                             .get()
-                                            .label(&session_name.to_string(), title.as_ref()),
+                                            .label(
+                                                &gateway.session_label(&session_name),
+                                                title.as_ref(),
+                                            ),
                                     )
                                 })
                         };
@@ -334,6 +366,30 @@ fn TerminalTabTitle(
                     },
                 )
         }}
+        <TerminalTabScratchMark session_name=scratch_session />
+    }
+}
+
+/// Marks a tab whose stream shows its session's scratch companion; the tab's accessible name
+/// carries the same word.
+#[component]
+fn TerminalTabScratchMark(session_name: HostSession) -> impl IntoView {
+    let terminal = expect_context::<TerminalSessionsContext>();
+    let shows_scratch = Memo::new(move |_| {
+        terminal
+            .sessions
+            .with(|sessions| sessions.shows_scratch(&session_name))
+    });
+
+    view! {
+        <Show when=move || shows_scratch.get()>
+            <span class="terminal-tab-scratch" aria-hidden="true">
+                <span class="terminal-tab-scratch-glyph">
+                    {request_text_presentation(SCRATCH_MARK_GLYPH)}
+                </span>
+                {SCRATCH_MARK_LABEL}
+            </span>
+        </Show>
     }
 }
 
@@ -344,6 +400,8 @@ fn use_terminal_tab_accessible_name(
     let projects_resource = use_list_projects();
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
     let activity = expect_context::<TerminalActivityContext>();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
+    let terminal = expect_context::<TerminalSessionsContext>();
     Signal::derive(move || {
         let identity = projects_resource
             .with(|result| {
@@ -359,7 +417,13 @@ fn use_terminal_tab_accessible_name(
                 )
                 .then(|| format!("{} ({accessible_name})", project.display_name()))
             })
-            .unwrap_or_else(|| accessible_name.to_string());
+            .unwrap_or_else(|| gateway.session_label(&accessible_name));
+        let attached = terminal.sessions.with(|sessions| {
+            sessions
+                .find(&accessible_name)
+                .map_or_else(AttachedTerminal::default, |session| session.attached)
+        });
+        let identity = attached_terminal_identity(identity, attached);
         terminal_tab_accessible_name(
             title_mode.get(),
             &identity,

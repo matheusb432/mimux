@@ -52,7 +52,7 @@ pub fn to_text(path: &Path) -> String {
 
 fn windows_text(text: &str) -> String {
     let ordinary = text.strip_prefix(r"\\?\UNC\").map_or_else(
-        || text.strip_prefix(r"\\?\").unwrap_or(text).to_owned(),
+        || text.trim_prefix(r"\\?\").to_owned(),
         |share| format!(r"\\{share}"),
     );
     ordinary.replace('\\', "/")

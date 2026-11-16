@@ -1,6 +1,6 @@
 //! Box Drawing, U+2500 to U+257F.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/box.zig` (see `LICENSE-GHOSTTY`).
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/box.zig` (see `LICENSE-GHOSTTY`).
 
 use tiny_skia::LineCap;
 

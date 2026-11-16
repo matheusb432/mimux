@@ -1,4 +1,4 @@
-//! Text an input method is composing, drawn at the cursor as Ghostty 1.3.1 draws it: the
+//! Text an input method is composing, drawn at the cursor as Ghostty 1.4.0 draws it: the
 //! `Preedit.range` of `src/renderer/State.zig` places it, `rebuildRow` in
 //! `src/renderer/generic.zig` leaves the covered cells empty, and `addPreeditCell` draws each
 //! character unshaped in the default foreground over a single underline. The cursor is hidden
@@ -51,7 +51,7 @@ impl Preedit {
             }
         }
         let width = u16::try_from(width).unwrap_or(u16::MAX);
-        let end = start.saturating_add(width);
+        let end = start.saturating_add(width.saturating_sub(1));
         let shift = end.saturating_sub(last);
         PreeditRange {
             first: start.saturating_sub(shift),
@@ -62,9 +62,6 @@ impl Preedit {
 }
 
 /// The columns a preedit covers, inclusive, and how many leading characters do not fit.
-///
-/// As in Ghostty, `last` is one past the text's final column, so the cell after the text stays
-/// empty too.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PreeditRange {
     pub(super) first: u16,
@@ -185,12 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn preedits_start_at_the_cursor_and_shift_left_to_fit() {
+    fn preedits_cover_their_own_cells_from_the_cursor_and_shift_left_to_fit() {
         assert_eq!(Preedit::new(Vec::new()), None);
-        assert_eq!(range("abc", 2, 9), (2, 5, 0));
-        // Ending past the last column shifts the text left.
-        assert_eq!(range("abc", 8, 9), (6, 9, 0));
-        assert_eq!(range("日本", 7, 9), (5, 9, 0));
+        assert_eq!(range("a", 2, 9), (2, 2, 0));
+        assert_eq!(range("가", 2, 9), (2, 3, 0));
+        assert_eq!(range("abc", 2, 9), (2, 4, 0));
+        // Ending past the last column shifts the text left just enough to end on it.
+        assert_eq!(range("가", 9, 9), (8, 9, 0));
+        assert_eq!(range("abc", 8, 9), (7, 9, 0));
+        assert_eq!(range("日本", 7, 9), (6, 9, 0));
     }
 
     #[test]
@@ -261,16 +261,17 @@ mod tests {
         let backgrounds = cells.backgrounds();
         assert_eq!(backgrounds[5], [red_r, red_g, red_b, u8::MAX]);
         assert!(
-            backgrounds[6..=10]
+            backgrounds[6..=9]
                 .iter()
                 .all(|background| *background == [0; 4])
         );
-        assert_eq!(backgrounds[11], [red_r, red_g, red_b, u8::MAX]);
+        // The cell after the text keeps its background and character.
+        assert_eq!(backgrounds[10], [red_r, red_g, red_b, u8::MAX]);
         // Each character draws its glyph and an underline per covered cell.
         assert_eq!(instances_at(&cells, 6), 2);
         assert_eq!(instances_at(&cells, 7), 1);
         assert_eq!(instances_at(&cells, 8), 2);
-        assert_eq!(instances_at(&cells, 10), 0);
+        assert_eq!(instances_at(&cells, 10), 1);
         let [red, green, blue] = foreground.components();
         assert!(
             cells.foreground_lists()[1]
@@ -290,7 +291,7 @@ mod tests {
     #[test]
     fn preedits_wider_than_the_space_drop_their_first_characters() {
         // Five cells from column 5: six of seven characters remain, shifted left.
-        assert_eq!(range("abcdefg", 5, 9), (3, 9, 1));
-        assert_eq!(range("日本語", 6, 9), (3, 9, 0));
+        assert_eq!(range("abcdefg", 5, 9), (4, 9, 1));
+        assert_eq!(range("日本語", 6, 9), (4, 9, 0));
     }
 }

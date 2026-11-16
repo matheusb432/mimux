@@ -1,5 +1,5 @@
 //! GLSL to SPIR-V through glslang's C interface, with the inputs and link rules of Ghostty
-//! 1.3.1's `spirvFromGlsl`.
+//! 1.4.0's `spirvFromGlsl`.
 
 use std::{
     ffi::{CStr, c_char},

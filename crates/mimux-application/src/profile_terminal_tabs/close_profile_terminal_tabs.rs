@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Context as _;
-use mimux_models::{HostSession, ProfileId, ProfileTerminalTabs};
+use mimux_models::{HostSession, MachineName, ProfileId, ProfileTerminalTabs};
 use thiserror::Error;
 
 use super::persistence;
@@ -26,6 +26,7 @@ pub enum CloseProfileTerminalTabsError {
 pub async fn execute(
     command: CloseProfileTerminalTabs,
     connection: &mut sqlx::SqliteConnection,
+    local_machine: &MachineName,
 ) -> Result<ProfileTerminalTabs, CloseProfileTerminalTabsError> {
     let mut transaction = database::begin_write(connection)
         .await
@@ -43,12 +44,12 @@ pub async fn execute(
         }
         sqlx::query(
             "DELETE FROM project_terminal_tab \
-             WHERE host IS ?1 AND session_name = ?2 AND project_id IN ( \
+             WHERE host = ?1 AND session_name = ?2 AND project_id IN ( \
                  SELECT project_id FROM profile_project \
                  WHERE profile_id = ?3 AND position IS NOT NULL \
              )",
         )
-        .bind(session.host().map(AsRef::<str>::as_ref))
+        .bind(session.machine(local_machine).as_ref())
         .bind(session.name().as_ref())
         .bind(command.profile_id.as_ref())
         .execute(&mut *transaction)
@@ -56,7 +57,7 @@ pub async fn execute(
         .context("closing profile terminal tab")?;
     }
 
-    let tabs = persistence::load_tabs(&mut transaction, command.profile_id)
+    let tabs = persistence::load_tabs(&mut transaction, command.profile_id, local_machine)
         .await?
         .context("profile disappeared during terminal tabs close")?;
     transaction

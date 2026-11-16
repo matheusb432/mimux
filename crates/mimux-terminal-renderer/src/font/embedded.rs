@@ -1,4 +1,4 @@
-//! Fonts compiled into the renderer, as Ghostty 1.3.1 embeds them; `fonts/PROVENANCE` gives
+//! Fonts compiled into the renderer, as Ghostty 1.4.0 embeds them; `fonts/PROVENANCE` gives
 //! their sources and licenses.
 
 /// A font file compiled into the renderer.
@@ -6,14 +6,14 @@
 pub enum EmbeddedFont {
     /// Symbols Nerd Font from Nerd Fonts 3.4.0: icons in the private use areas.
     SymbolsNerdFont,
-    /// Noto Color Emoji 2.034.
+    /// Noto Color Emoji 2.051.
     NotoColorEmoji,
-    /// Noto Emoji 1.002, the monochrome emoji for text presentation.
+    /// Noto Emoji 3.005, the monochrome emoji for text presentation.
     NotoEmoji,
 }
 
 impl EmbeddedFont {
-    /// The fonts Ghostty 1.3.1 embeds after `JetBrains Mono`, in its order.
+    /// The fonts Ghostty 1.4.0 embeds after `JetBrains Mono`, in its order.
     pub const GHOSTTY: [Self; 3] = [Self::SymbolsNerdFont, Self::NotoColorEmoji, Self::NotoEmoji];
 
     /// The font file's bytes.

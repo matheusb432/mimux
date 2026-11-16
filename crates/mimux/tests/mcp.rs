@@ -71,7 +71,7 @@ fn calls_while_the_server_is_down_report_it_and_how_to_recover() -> TestResult {
     );
     assert!(status.contains("\ngui: unknown: "), "{status}");
     assert!(
-        status.ends_with("\ncaller: claude-code outside tmux\n"),
+        status.ends_with("\ncaller: claude-code outside tmux and herdr-core\n"),
         "{status}"
     );
 

@@ -22,3 +22,4 @@ pub mod terminal_actions;
 
 pub mod terminal_controls;
 pub mod terminal_layouts;
+pub mod workspace;

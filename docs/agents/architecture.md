@@ -1,8 +1,6 @@
 # Project architecture
 
-[Cargo.toml](../../Cargo.toml) owns workspace membership.
-The [architecture gate](../../xtask/src/verbs/check_structure.rs) owns crate classification and allowed dependency edges and runs through `just check`.
-Use its `PACKAGE_ROLES` and `allowed` definitions when adding a crate or changing dependencies.
+[Cargo.toml](../../Cargo.toml) owns workspace membership, and [the root instructions](../../AGENTS.md#crates) summarize the layers and the architecture gate.
 
 ## Crate owners
 

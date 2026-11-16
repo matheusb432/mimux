@@ -552,8 +552,8 @@ fn TerminalShellLifecycleSetting(state: SystemSettingsContext) -> impl IntoView 
                     TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux) => {
                         t_string!(i18n, system_settings.shell_lifecycle_tmux)
                     }
-                    TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij) => {
-                        t_string!(i18n, system_settings.shell_lifecycle_zellij)
+                    TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::HerdrCore) => {
+                        t_string!(i18n, system_settings.shell_lifecycle_herdr_core)
                     }
                 };
                 SelectOption::new(lifecycle.as_str(), label, false)

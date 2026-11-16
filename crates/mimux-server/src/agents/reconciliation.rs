@@ -3,10 +3,7 @@
 //! pane scan ends the threads whose process is gone. The records are read off the registry's
 //! lock, on a blocking thread.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, path::PathBuf};
 
 use mimux_infra::agent_processes::{
     self, ClaudeSessionFile, claude_process_environment, codex_thread_liveness, process_liveness,
@@ -17,20 +14,21 @@ use mimux_models::agents::{
 use mimux_wire::agents::session_environment;
 
 use super::{AgentMonitor, inspect_panes, now};
+use crate::mux::PaneServer;
 
 impl AgentMonitor {
-    /// Registers the running Claude Code sessions in this machine's tmux panes that no report and
-    /// no stored thread named, as sessions that ran while the server was down. A startup runs it
-    /// once, after restoring the stored threads and replaying the spool, before serving; it
-    /// inspects panes only when such a session runs.
+    /// Registers the running Claude Code sessions in this machine's multiplexer panes that no
+    /// report and no stored thread named, as sessions that ran while the server was down. A
+    /// startup runs it once, after restoring the stored threads and replaying the spool, before
+    /// serving; it inspects panes only when such a session runs.
     pub(crate) async fn recover_sessions(&self) {
-        let (Some(tmux), Some(socket)) = (&self.0.tmux, &self.0.tmux_socket) else {
+        let (Some(local_panes), Some(server)) = (&self.0.panes, &self.0.pane_server) else {
             return;
         };
         let (_, homes) = self.live_threads_with_claude_homes();
-        let socket = socket.clone();
+        let server = server.clone();
         let sessions =
-            match tokio::task::spawn_blocking(move || running_sessions(&homes, &socket)).await {
+            match tokio::task::spawn_blocking(move || running_sessions(&homes, &server)).await {
                 Ok(sessions) => sessions,
                 Err(error) => {
                     tracing::warn!(%error, "reading Claude Code sessions stopped");
@@ -51,7 +49,7 @@ impl AgentMonitor {
         if unknown.is_empty() {
             return;
         }
-        let Some(panes) = inspect_panes(tmux).await else {
+        let Some(panes) = inspect_panes(local_panes).await else {
             return;
         };
         let mut state = self.lock();
@@ -110,22 +108,18 @@ impl AgentMonitor {
     }
 }
 
-/// The sessions of `homes` whose process runs on the tmux server at `socket`, as its hooks
-/// would report them.
-fn running_sessions(homes: &[ClaudeHome], socket: &Path) -> Vec<ClaudeLiveSession> {
+/// The sessions of `homes` whose process runs in a pane of `server`, as its hooks would report
+/// them.
+fn running_sessions(homes: &[ClaudeHome], server: &PaneServer) -> Vec<ClaudeLiveSession> {
     agent_processes::read_claude_sessions(homes)
         .into_iter()
         .filter_map(|file| {
-            let pane = file.pane?;
             if process_liveness(file.process) != AgentProcessLiveness::Running {
                 return None;
             }
             let environment = claude_process_environment(file.process.pid)?;
-            let tmux_socket = environment
-                .tmux
-                .as_deref()
-                .and_then(session_environment::tmux_socket_path)?;
-            (Path::new(tmux_socket) == socket).then(|| ClaudeLiveSession {
+            let pane = server.claude_process_pane(file.pane, &environment)?;
+            Some(ClaudeLiveSession {
                 conversation: file.conversation,
                 pane,
                 status: file.status,

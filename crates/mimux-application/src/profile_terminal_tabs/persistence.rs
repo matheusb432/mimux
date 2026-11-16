@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use mimux_models::{
-    HostSession, ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId,
+    HostSession, MachineName, ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId,
     ProjectMuxSessionName, RemoteHost, SessionName, find_project_session_owner,
 };
 use sqlx::Row as _;
@@ -9,10 +9,12 @@ pub(super) struct ManagedProjectSession {
     pub(super) project_id: ProjectId,
 }
 
-/// Reads a profile's tabs in its project order, each project's in their stored order.
+/// Reads a profile's tabs in its project order, each project's in their stored order, `local`'s
+/// with no host.
 pub(super) async fn load_tabs(
     connection: &mut sqlx::SqliteConnection,
     profile_id: ProfileId,
+    local: &MachineName,
 ) -> anyhow::Result<Option<ProfileTerminalTabs>> {
     let rows = sqlx::query(
         r"
@@ -60,7 +62,7 @@ pub(super) async fn load_tabs(
             canonical.session_index(&session_name).is_some(),
             "stored terminal session {session_name} is not managed by project {project_id}"
         );
-        let session = decode_host_session(row.try_get("host")?, session_name)?;
+        let session = decode_host_session(row.try_get("host")?, session_name, local)?;
         tabs.push(ProfileTerminalTab::new(project_id, session));
     }
 
@@ -69,10 +71,11 @@ pub(super) async fn load_tabs(
         .map(Some)
 }
 
-/// Reads a project's tabs in their stored order.
+/// Reads a project's tabs in their stored order, `local`'s with no host.
 pub(super) async fn load_project_tab_sessions(
     connection: &mut sqlx::SqliteConnection,
     project_id: &ProjectId,
+    local: &MachineName,
 ) -> anyhow::Result<Vec<HostSession>> {
     let rows = sqlx::query(
         "SELECT host, session_name FROM project_terminal_tab \
@@ -86,16 +89,17 @@ pub(super) async fn load_project_tab_sessions(
         .map(|row| {
             let session_name = SessionName::try_new(row.try_get::<String, _>("session_name")?)
                 .context("validating stored terminal session name")?;
-            decode_host_session(row.try_get("host")?, session_name)
+            decode_host_session(row.try_get("host")?, session_name, local)
         })
         .collect()
 }
 
-/// Stores `sessions`, every tab of the project, in that order.
+/// Stores `sessions`, every tab of the project, in that order; those with no host run on `local`.
 pub(super) async fn store_project_tab_order(
     connection: &mut sqlx::SqliteConnection,
     project_id: &ProjectId,
     sessions: &[HostSession],
+    local: &MachineName,
 ) -> anyhow::Result<()> {
     // Positions are unique within a project and checked row by row, so the tabs first move past
     // every position in use before taking their new ones.
@@ -116,10 +120,10 @@ pub(super) async fn store_project_tab_order(
         let position = i64::try_from(position).context("converting terminal tab position")?;
         let updated = sqlx::query(
             "UPDATE project_terminal_tab SET position = ?4 \
-             WHERE project_id = ?1 AND host IS ?2 AND session_name = ?3",
+             WHERE project_id = ?1 AND host = ?2 AND session_name = ?3",
         )
         .bind(project_id.as_ref())
-        .bind(session.host().map(AsRef::<str>::as_ref))
+        .bind(session.machine(local).as_ref())
         .bind(session.name().as_ref())
         .bind(position)
         .execute(&mut *connection)
@@ -134,14 +138,18 @@ pub(super) async fn store_project_tab_order(
     Ok(())
 }
 
+/// A stored tab names the machine that runs its session; one that names none predates the
+/// server adopting this machine's name and is this machine's.
 fn decode_host_session(
     host: Option<String>,
     session_name: SessionName,
+    local: &MachineName,
 ) -> anyhow::Result<HostSession> {
     Ok(match host {
-        Some(host) => HostSession::remote(
+        Some(host) => HostSession::on_machine(
             RemoteHost::try_new(host).context("validating stored terminal host")?,
             session_name,
+            local,
         ),
         None => HostSession::local(session_name),
     })

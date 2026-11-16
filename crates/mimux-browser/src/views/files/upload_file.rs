@@ -11,7 +11,7 @@ use mimux_client::{
     streamed_upload::{StreamedUploadTooLarge, UploadProgress},
 };
 use mimux_i18n::{Locale, upload_file_error_message, use_i18n};
-use mimux_models::{ProjectId, UploadDirectoryPath, UploadFileNameError};
+use mimux_models::{ProjectId, RemoteHost, UploadDirectoryPath, UploadFileNameError};
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::ErrorReason;
 use num_traits::ToPrimitive as _;
@@ -268,7 +268,13 @@ fn UploadFileActionContent(
             }
             match result {
                 Ok(path) => {
-                    crate::views::files::read_file::invalidate_file(query_client, &path);
+                    crate::views::files::read_file::invalidate_file(
+                        query_client,
+                        &crate::views::files::read_file::FileLocation {
+                            host: draft.directory.host().cloned(),
+                            path: path.clone(),
+                        },
+                    );
                     flow.set(None);
                     completed.0.run(());
                     if let UploadCompletion::Paste(paste) = completion {
@@ -388,7 +394,7 @@ fn UploadFileActionContent(
                         format_file_size(draft.selection.size_bytes()),
                     );
                     let directory = StoredValue::new(
-                        draft.directory.path().as_path().to_string_lossy().into_owned(),
+                        draft.directory.described(i18n.get_locale_untracked()),
                     );
                     let failed_message = StoredValue::new(failed_message);
                     let primary_label = StoredValue::new(primary_label);
@@ -583,12 +589,37 @@ pub(crate) enum UploadDestination {
         project_id: ProjectId,
         path: UploadDirectoryPath,
     },
+    /// A project's current upload folder on another host, whose own Mimux resolves the folder,
+    /// so the dialog names the project and host instead of a path.
+    RemoteProject {
+        host: RemoteHost,
+        project_id: ProjectId,
+        project_name: String,
+    },
 }
 
 impl UploadDestination {
-    fn path(&self) -> &UploadDirectoryPath {
+    /// The host that stores the file, absent for this machine.
+    fn host(&self) -> Option<&RemoteHost> {
         match self {
-            Self::Directory(path) | Self::Project { path, .. } => path,
+            Self::Directory(_) | Self::Project { .. } => None,
+            Self::RemoteProject { host, .. } => Some(host),
+        }
+    }
+
+    fn described(&self, locale: Locale) -> String {
+        match self {
+            Self::Directory(path) | Self::Project { path, .. } => {
+                path.as_path().to_string_lossy().into_owned()
+            }
+            Self::RemoteProject {
+                host, project_name, ..
+            } => td_string!(
+                locale,
+                files.upload_remote_destination,
+                project = project_name.as_str(),
+                host = host.as_ref()
+            ),
         }
     }
 }

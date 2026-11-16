@@ -1,0 +1,74 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-skeleton {
+    display: inline-block;
+    flex-shrink: 0;
+    vertical-align: middle;
+    background-color: var(--surface2);
+
+    @include ui.motion {
+      animation: var(--animate-pulse);
+    }
+
+    &[data-shape="text"] {
+      max-width: 100%;
+      height: 0.8em;
+      border-radius: var(--radius-sm);
+    }
+
+    &[data-shape="tile"] {
+      width: ui.space(10);
+      height: ui.space(10);
+      border-radius: var(--radius-xl);
+    }
+
+    &[data-shape="round"] {
+      aspect-ratio: 1;
+      border-radius: ui.$round-radius;
+    }
+  }
+}
+
+@mixin presentation {
+  .ui-skeleton-screen {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .ui-skeleton-screen-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+    padding-block: var(--spacing);
+    @include ui.type(lg);
+  }
+
+  .ui-skeleton-screen-actions {
+    display: flex;
+    gap: ui.space(2);
+
+    & > .ui-skeleton {
+      height: var(--spacing-touch-target);
+    }
+  }
+
+  .ui-skeleton-screen-rows {
+    display: flex;
+    flex-direction: column;
+    padding-block: ui.space(2);
+  }
+
+  .ui-skeleton-screen-row {
+    display: flex;
+    min-height: ui.space(14);
+    align-items: center;
+    gap: ui.space(3);
+    padding-inline: var(--spacing);
+  }
+}

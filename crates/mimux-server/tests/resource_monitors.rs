@@ -141,7 +141,11 @@ async fn recordings_sample_report_resume_after_a_restart_and_stop() {
         .into_inner();
     let summary = report.report.unwrap();
     assert_eq!(summary.sessions[0].name, "work");
-    assert_eq!(summary.tmux_server.unwrap().pid, std::process::id());
+    let multiplexer_server = summary.multiplexer_server.unwrap();
+    assert_eq!(
+        (multiplexer_server.multiplexer(), multiplexer_server.pid),
+        (pb::TerminalMultiplexer::Tmux, std::process::id())
+    );
     assert!(
         report
             .text
@@ -261,4 +265,55 @@ async fn a_server_finding_the_monitors_held_names_their_holder() {
          that server, or stop it and restart this one"
     );
     drop(lock);
+}
+
+#[tokio::test]
+async fn snapshots_on_herdr_core_report_its_core_holders_and_terminals() {
+    use mimux_wire::pb::terminal_session_service_client::TerminalSessionServiceClient;
+
+    use crate::terminal_endpoints::herdr_core::HerdrCoreFixture;
+
+    let Some(fixture) = HerdrCoreFixture::new() else {
+        return;
+    };
+    let server = support::spawn_on_free_port(|port| fixture.spawn_server(port));
+    let port = server.port();
+    TerminalSessionServiceClient::new(support::connect(port).await)
+        .start_scratch_terminal_session(pb::StartScratchTerminalSessionRequest {
+            name_base: "work".to_owned(),
+            host: None,
+            directory: None,
+        })
+        .await
+        .unwrap();
+
+    let snapshot = client(port)
+        .await
+        .get_resource_snapshot(pb::GetResourceSnapshotRequest { top_count: None })
+        .await
+        .unwrap()
+        .into_inner();
+
+    let text = snapshot.text;
+    let snapshot = snapshot.snapshot.unwrap();
+    let server_usage = snapshot.multiplexer_server.unwrap();
+    assert_eq!(
+        server_usage.multiplexer(),
+        pb::TerminalMultiplexer::HerdrCore,
+        "{text}"
+    );
+    assert_eq!(server_usage.clients, None);
+    assert_eq!(server_usage.holders.unwrap().processes, 1, "{text}");
+    let work = snapshot
+        .sessions
+        .iter()
+        .find(|session| session.name == "work")
+        .unwrap();
+    assert_eq!((work.panes, work.clients), (1, None), "{text}");
+    assert!(work.processes >= 1, "{text}");
+    assert!(
+        text.contains(&format!("\nherdr-core server: pid {}, ", server_usage.pid)),
+        "{text}"
+    );
+    assert!(text.contains("\nherdr-core holders: "), "{text}");
 }

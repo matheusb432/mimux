@@ -1,27 +1,31 @@
-//! The window's one GL area, which draws whichever tab the window shows, and the font, cell, and
-//! GPU state behind it.
+//! The window's one [`TerminalCanvas`], which draws whichever tab the window shows, and the
+//! font, cell, and GPU state behind it.
 //!
-//! The renderer's GPU objects belong to the area's GL context: they are created when the area
-//! realizes and freed when it unrealizes, with the context current, as [`CellRenderer`] requires.
+//! The renderer's GPU objects belong to the canvas's GL context: they are created when the
+//! canvas realizes and freed when it unrealizes, with the context current, as [`CellRenderer`]
+//! requires. The canvas draws at its surface's scale, fractional ones included, so every
+//! conversion between the widget's logical pixels and the terminal's framebuffer goes through
+//! the [`SurfacePixels`] it draws.
+//!
 //! The window's [`TerminalFont`] builds every tab's cells; each tab keeps only CPU-side
 //! [`TerminalCells`], rebuilt from its frame's damaged rows before each draw and released once the
 //! shell stops listing the tab, which is after its workers stopped; the next render frees the
 //! released tab's image textures.
 //!
-//! The area renders when the shown tab's terminal publishes a frame, at most once per drawn
+//! The canvas renders when the shown tab's terminal publishes a frame, at most once per drawn
 //! frame, and when it resizes, the shown tab changes, focus changes, the cursor blinks, or an
 //! input method's preedit changes, and at `custom-shader-fps` while an animated custom shader
 //! runs. Hidden tabs are never rebuilt; their frames keep accumulating damage until they show
-//! again. [`TerminalInput`] sends the area's keyboard, pointer, and focus input to the shown tab's
-//! terminal, after the window's keybindings.
+//! again. [`TerminalInput`] sends the canvas's keyboard, pointer, and focus input to the shown
+//! tab's terminal, after the window's keybindings.
 //!
 //! A reloaded configuration replaces the font, colors, padding, cursor settings, custom shaders,
 //! and keybindings of every tab at once; a font size a binding chose survives it, as in Ghostty.
 //! It opens the font's faces anew only when it chooses other faces, and compiles the custom
 //! shaders anew only when they changed.
 //!
-//! A column over the area's start edge, such as the Agents sidebar, insets the grid of every
-//! tab, and so does a band over its top edge, such as the session window's top bar. The area
+//! A column over the canvas's start edge, such as the Agents sidebar, insets the grid of every
+//! tab, and so does a band over its top edge, such as the session window's top bar. The canvas
 //! blurs its custom shader picture beneath the column's glass, beneath the band, beneath a panel
 //! the window's overlay layer shows over it, and beneath the cards over the stage, each in its
 //! own pane. Focus within the column counts as the terminal's for `custom-shader-animation`, so
@@ -33,9 +37,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::c_void,
     hash::Hash,
-    num::NonZeroU32,
     ops::Range,
     rc::{Rc, Weak},
     time::{Duration, Instant},
@@ -68,20 +70,15 @@ use crate::{
     shader_animation::{CursorHopFrames, ShaderAnimation, animation_allowed},
     stage_card_glass::StageCard,
     surface_layout::{StartColumn, SurfaceMetrics, SurfacePixels, surface_layout_below},
+    terminal_canvas::{self, TerminalCanvas},
     terminal_config::TerminalConfig,
     terminal_font::TerminalFont,
     terminal_input::{BindingWindow, ImeCursor, PathPointer, TerminalInput},
 };
 
-/// The renderer's shaders need OpenGL 4.3, as Ghostty 1.3.1's do.
-const GL_VERSION_REQUIRED: (i32, i32) = (4, 3);
-/// libepoxy is GTK's own GL dispatcher, so its entry points follow whichever API GTK chose:
-/// EGL or GLX, desktop GL or GLES.
-const EPOXY_LIBRARY: &str = "libepoxy.so.0";
-const EPOXY_SYMBOL_PREFIX: &str = "epoxy_";
-/// Ghostty 1.3.1's `CURSOR_BLINK_INTERVAL` in `src/renderer/Thread.zig`.
+/// Ghostty 1.4.0's `CURSOR_BLINK_INTERVAL` in `src/renderer/Thread.zig`.
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(600);
-/// Ghostty 1.3.1's `processOutputLocked` in `src/termio/Termio.zig` restarts the blink on
+/// Ghostty 1.4.0's `processOutputLocked` in `src/termio/Termio.zig` restarts the blink on
 /// output at most this often, so a flood of output does not reset it continuously.
 const CURSOR_BLINK_OUTPUT_RESET_INTERVAL_MIN: Duration = Duration::from_millis(500);
 
@@ -94,7 +91,7 @@ pub(crate) struct ShownTerminal<Id> {
 }
 
 pub(crate) struct TerminalSurface<Id> {
-    area: gtk4::GLArea,
+    canvas: TerminalCanvas,
     state: Rc<RefCell<SurfaceState<Id>>>,
     cursor: Rc<SurfaceCursor>,
     input: Rc<TerminalInput>,
@@ -109,7 +106,7 @@ pub(crate) struct TerminalSurface<Id> {
 /// Receives the tab whose program output a painted frame first showed, and when it painted.
 type OutputPaintedHook<Id> = Rc<RefCell<Option<Box<dyn FnOnce(Id, Instant)>>>>;
 
-/// When the renderer started for the area's GL context, and how long that took.
+/// When the renderer started for the canvas's GL context, and how long that took.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RendererStart {
     pub(crate) finished: Instant,
@@ -120,19 +117,10 @@ pub(crate) struct RendererStart {
 }
 
 impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
-    /// Opens the configured fonts at the configuration's initial scale; without them the area
+    /// Opens the configured fonts at the configuration's initial scale; without them the canvas
     /// draws only the background.
     pub(crate) fn new(config: TerminalConfig) -> Self {
-        let area = gtk4::GLArea::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .focusable(true)
-            .focus_on_click(true)
-            .has_depth_buffer(false)
-            .has_stencil_buffer(false)
-            .allowed_apis(gdk::GLAPI::GL)
-            .build();
-        area.set_required_version(GL_VERSION_REQUIRED.0, GL_VERSION_REQUIRED.1);
+        let canvas = TerminalCanvas::new();
         let font = match TerminalFont::new(&config.ghostty, config.initial_scale()) {
             Ok(font) => Some(font),
             Err(error) => {
@@ -157,56 +145,56 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             gpu: None,
             renderer_start: None,
         }));
-        let cursor = Rc::new(SurfaceCursor::new(&area));
-        let input = TerminalInput::attach(&area, keybindings, {
+        let cursor = Rc::new(SurfaceCursor::new(&canvas));
+        let input = TerminalInput::attach(&canvas, keybindings, {
             let state = Rc::clone(&state);
-            let area = area.downgrade();
+            let canvas = canvas.downgrade();
             move || {
-                let pixels = surface_pixels(&area.upgrade()?);
-                state.borrow().ime_cursor(pixels)
+                let pixels = canvas.upgrade()?.pixels();
+                // Input method and focus signals can arrive while the state is being changed; the
+                // next report places the input method then.
+                state.try_borrow().ok()?.ime_cursor(pixels)
             }
         });
         let rendered = Rc::new(Notify::new());
         let output_painted: OutputPaintedHook<Id> = Rc::default();
-        area.connect_realize({
+        canvas.connect_realize({
             let state = Rc::clone(&state);
-            move |area| realize(area, &state)
+            move |canvas| realize(canvas, &state)
         });
-        area.connect_unrealize({
+        canvas.connect_unrealize({
             let state = Rc::clone(&state);
-            move |area| unrealize(area, &state)
+            move |canvas| unrealize(canvas, &state)
         });
-        area.connect_render({
+        canvas.connect_render({
             let state = Rc::clone(&state);
             let cursor = Rc::clone(&cursor);
             let input = Rc::clone(&input);
             let rendered = Rc::clone(&rendered);
             let output_painted = Rc::clone(&output_painted);
-            let animation = ShaderAnimation::new(&area);
-            move |area, _| {
+            let animation = ShaderAnimation::new(&canvas);
+            move |canvas, pixels| {
                 let view = cursor.view();
-                let drawn =
-                    state
-                        .borrow_mut()
-                        .render(surface_pixels(area), view, input.preedit().as_ref());
+                let drawn = state
+                    .borrow_mut()
+                    .render(pixels, view, input.preedit().as_ref());
                 cursor.set_blinking(drawn.cursor_blinks);
-                report_output_painted(area, drawn.output_of, &output_painted);
+                report_output_painted(canvas, drawn.output_of, &output_painted);
                 let animating = state.borrow().shader_animates(view.focused);
                 let rate = state.borrow().config.ghostty.custom_shader_fps;
                 animation.frame_drawn(animating, rate);
                 // A drawn frame may have replaced the path under a resting pointer.
                 input.repoint_paths();
                 rendered.notify_waiters();
-                glib::Propagation::Stop
             }
         });
         let focus = gtk4::EventControllerFocus::new();
         focus.connect_enter(focus_handler(&cursor, &input, true));
         focus.connect_leave(focus_handler(&cursor, &input, false));
-        area.add_controller(focus);
-        let cursor_hops = CursorHopFrames::new(&area);
+        canvas.add_controller(focus);
+        let cursor_hops = CursorHopFrames::new(&canvas);
         Self {
-            area,
+            canvas,
             state,
             cursor,
             input,
@@ -223,19 +211,19 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         self.output_painted.replace(Some(Box::new(hook)));
     }
 
-    /// When the renderer started for the area's GL context; `None` before the area realized or
+    /// When the renderer started for the canvas's GL context; `None` before the canvas realized or
     /// when its renderer did not start.
     pub(crate) fn renderer_start(&self) -> Option<RendererStart> {
         self.state.borrow().renderer_start
     }
 
-    pub(crate) const fn widget(&self) -> &gtk4::GLArea {
-        &self.area
+    pub(crate) const fn widget(&self) -> &TerminalCanvas {
+        &self.canvas
     }
 
-    /// The area's allocated size; `None` before its first allocation.
+    /// The pixels the canvas covers; `None` before it lies on a surface.
     pub(crate) fn pixels(&self) -> Option<SurfacePixels> {
-        surface_pixels(&self.area)
+        self.canvas.pixels()
     }
 
     /// Lays out a terminal shown on `pixels` at `scale`, first sizing the window's font for it.
@@ -257,7 +245,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         let changed = self.state.borrow_mut().start_column != column;
         if changed {
             self.state.borrow_mut().start_column = column;
-            self.area.queue_render();
+            self.canvas.queue_draw();
         }
         changed
     }
@@ -270,7 +258,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         if previous == band {
             return false;
         }
-        self.area.queue_render();
+        self.canvas.queue_draw();
         previous.map(|band| band.height) != band.map(|band| band.height)
     }
 
@@ -279,7 +267,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         let changed = self.state.borrow().glass != glass;
         if changed {
             self.state.borrow_mut().glass = glass;
-            self.area.queue_render();
+            self.canvas.queue_draw();
         }
     }
 
@@ -309,11 +297,11 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         let changed = self.state.borrow().panes_glass != panes;
         if changed {
             self.state.borrow_mut().panes_glass = panes;
-            self.area.queue_render();
+            self.canvas.queue_draw();
         }
     }
 
-    /// Whether the area blurs what lies beneath glass over it: a tab shows, and its renderer runs
+    /// Whether the canvas blurs what lies beneath glass over it: a tab shows, and its renderer runs
     /// custom shaders whose glass passes work.
     pub(crate) fn blurs_glass(&self) -> bool {
         let state = self.state.borrow();
@@ -330,11 +318,11 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         let changed =
             std::mem::replace(&mut self.state.borrow_mut().focus_beside, focused) != focused;
         if changed {
-            self.area.queue_render();
+            self.canvas.queue_draw();
         }
     }
 
-    /// Draws `shown` from now on, or the background without it; the area's input reaches it.
+    /// Draws `shown` from now on, or the background without it; the canvas's input reaches it.
     /// Returns whether it shows a tab it did not show before, which the caller gives the keyboard
     /// unless something over the terminal holds it.
     pub(crate) fn show(&self, shown: Option<&ShownTerminal<Id>>) -> bool {
@@ -353,14 +341,14 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         }
         self.frame_watcher.replace(shown.map(|shown| FrameWatcher {
             task: watch_frames(
-                self.area.downgrade(),
+                self.canvas.downgrade(),
                 Rc::downgrade(&self.cursor),
                 Rc::clone(&self.rendered),
                 shown.frame.clone(),
                 shown.frame_updates.clone(),
             ),
         }));
-        self.area.queue_render();
+        self.canvas.queue_draw();
         shown.is_some()
     }
 
@@ -371,7 +359,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
 
     /// Follows the window becoming active or inactive.
     pub(crate) fn update_focus(&self) {
-        let focused = has_input_focus(&self.area);
+        let focused = has_input_focus(&self.canvas);
         self.cursor.set_focused(focused);
         self.input.set_focused(focused);
     }
@@ -395,7 +383,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
     pub(crate) fn cells(&self) -> SurfaceCells<Id> {
         SurfaceCells {
             state: Rc::clone(&self.state),
-            area: self.area.downgrade(),
+            canvas: self.canvas.downgrade(),
         }
     }
 
@@ -408,10 +396,10 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         keycode: u32,
         state: gdk::ModifierType,
     ) -> bool {
-        !self.area.has_focus() && self.input.window_key(controller, keyval, keycode, state)
+        !self.canvas.has_focus() && self.input.window_key(controller, keyval, keycode, state)
     }
 
-    /// Changes the font size of every terminal the area draws, as a font size binding asks; the
+    /// Changes the font size of every terminal the canvas draws, as a font size binding asks; the
     /// caller lays the shown terminal out again. False without a font.
     pub(crate) fn change_font_size(&self, change: FontSizeChange) -> bool {
         {
@@ -423,7 +411,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             font.set_points(change.apply(font.points(), configured));
             state.font_size_adjusted = change != FontSizeChange::Reset;
         }
-        self.area.queue_render();
+        self.canvas.queue_draw();
         true
     }
 
@@ -444,7 +432,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             }
         }
         self.cursor_hops.set_hopping(moving);
-        self.area.queue_render();
+        self.canvas.queue_draw();
     }
 
     /// Draws every tab with a reloaded configuration from now on; the caller lays the shown
@@ -468,7 +456,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             state.shaders_changed |= state.config.custom_shaders != config.custom_shaders;
             state.config = config;
         }
-        self.area.queue_render();
+        self.canvas.queue_draw();
     }
 }
 
@@ -482,20 +470,20 @@ struct SurfaceState<Id> {
     shaders_changed: bool,
     /// Moves the cursor custom shaders read while a shader preview asks for motion.
     cursor_motion: Option<CursorMotion>,
-    /// The column over the area's start edge that every grid lies beside.
+    /// The column over the canvas's start edge that every grid lies beside.
     start_column: StartColumn,
-    /// The glass beneath that column, whose picture the area blurs.
+    /// The glass beneath that column, whose picture the canvas blurs.
     glass: Option<ColumnGlass>,
-    /// The band over the area's top edge that every grid lies below, whose picture the area
+    /// The band over the canvas's top edge that every grid lies below, whose picture the canvas
     /// blurs.
     top_band: Option<BandGlass>,
-    /// The glass beneath a panel and the stage's cards over the area.
+    /// The glass beneath a panel and the stage's cards over the canvas.
     panes_glass: PanesGlass,
     /// Whether the keyboard is within a widget beside the terminal.
     focus_beside: bool,
     tabs: HashMap<Id, TerminalCells>,
     shown: Option<ShownFrame<Id>>,
-    /// Present while the area is realized with a usable context.
+    /// Present while the canvas is realized with a usable context.
     gpu: Option<Gpu>,
     /// When the renderer first started.
     renderer_start: Option<RendererStart>,
@@ -554,7 +542,7 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
     /// tab.
     fn render(
         &mut self,
-        pixels: Option<SurfacePixels>,
+        pixels: SurfacePixels,
         view: CursorView,
         preedit: Option<&Preedit>,
     ) -> Drawn<Id> {
@@ -570,8 +558,7 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
             gpu.set_custom_shaders(&self.config.custom_shaders);
         }
         let background = premultiplied_background(&self.config.ghostty);
-        let (Some(shown), Some(font), Some(pixels)) = (&self.shown, self.font.as_mut(), pixels)
-        else {
+        let (Some(shown), Some(font)) = (&self.shown, self.font.as_mut()) else {
             gpu.clear(background);
             return Drawn::NOTHING;
         };
@@ -636,7 +623,7 @@ impl<Id> SurfaceState<Id> {
         )
     }
 
-    /// The shown terminal's cursor cell on a surface of `pixels`, in physical pixels.
+    /// The shown terminal's cursor cell on a surface of `pixels`, in the canvas's logical pixels.
     fn ime_cursor(&self, pixels: Option<SurfacePixels>) -> Option<ImeCursor> {
         let (shown, font, pixels) = (self.shown.as_ref()?, self.font.as_ref()?, pixels?);
         let position = shown.slot.with_frame(|frame| frame.cursor().position)?;
@@ -649,11 +636,15 @@ impl<Id> SurfaceState<Id> {
                     .saturating_add(padding),
             )
         };
+        let (x, y) = pixels.logical_point(
+            offset(position.column, width, layout.padding.left),
+            offset(position.row, height, layout.padding.top),
+        );
         Some(ImeCursor {
-            x: offset(position.column, width, layout.padding.left),
-            y: offset(position.row, height, layout.padding.top),
-            width: f64::from(width),
-            height: f64::from(height),
+            x,
+            y,
+            width: pixels.scale.logical_f64(f64::from(width)),
+            height: pixels.scale.logical_f64(f64::from(height)),
         })
     }
 }
@@ -661,14 +652,15 @@ impl<Id> SurfaceState<Id> {
 /// The shown terminal's cells under surface points, and where they draw.
 pub(crate) struct SurfaceCells<Id> {
     state: Rc<RefCell<SurfaceState<Id>>>,
-    area: glib::WeakRef<gtk4::GLArea>,
+    canvas: glib::WeakRef<TerminalCanvas>,
 }
 
 impl<Id> SurfaceCells<Id> {
     /// The cell drawn at `point`, in physical pixels, with its row; `None` over the padding or
     /// without a shown terminal.
     pub(crate) fn pointed_cell(&self, point: SurfacePoint) -> Option<PointedCell> {
-        let cell = cell_at(&self.layout()?, point)?;
+        let pixels = self.canvas.upgrade()?.pixels()?;
+        let cell = cell_at(&self.layout(pixels)?, point)?;
         let state = self.state.borrow();
         state
             .shown
@@ -677,33 +669,38 @@ impl<Id> SurfaceCells<Id> {
             .with_frame(|frame| PointedCell::from_frame(frame, cell))
     }
 
-    /// Where `columns` of `row` draw, in the area's logical pixels.
+    /// Where `columns` of `row` draw, in the canvas's logical pixels.
     pub(crate) fn bounds(&self, row: u16, columns: Range<u16>) -> Option<gdk::Rectangle> {
-        let layout = self.layout()?;
-        let scale = self.area.upgrade()?.scale_factor().max(1);
-        let logical = |pixels: u32| i32::try_from(pixels).unwrap_or(i32::MAX) / scale;
-        let (width, height) = (layout.cell.width(), layout.cell.height());
-        let start = u32::from(columns.start)
-            .saturating_mul(width)
-            .saturating_add(layout.padding.left);
-        let top = u32::from(row)
-            .saturating_mul(height)
-            .saturating_add(layout.padding.top);
-        let length = u32::from(columns.end.saturating_sub(columns.start)).saturating_mul(width);
-        Some(gdk::Rectangle::new(
-            logical(start),
-            logical(top),
-            logical(length),
-            logical(height),
-        ))
+        let pixels = self.canvas.upgrade()?.pixels()?;
+        Some(cell_bounds(&self.layout(pixels)?, pixels, row, columns))
     }
 
-    fn layout(&self) -> Option<SurfaceLayout> {
-        let pixels = surface_pixels(&self.area.upgrade()?)?;
+    fn layout(&self, pixels: SurfacePixels) -> Option<SurfaceLayout> {
         let state = self.state.borrow();
         let font = state.font.as_ref()?;
         Some(state.grid_layout(font.cell(), font.scale(), pixels))
     }
+}
+
+/// The logical rectangle that covers every framebuffer pixel `layout` draws `columns` of `row` on,
+/// on a surface of `pixels`.
+fn cell_bounds(
+    layout: &SurfaceLayout,
+    pixels: SurfacePixels,
+    row: u16,
+    columns: Range<u16>,
+) -> gdk::Rectangle {
+    let (width, height) = (layout.cell.width(), layout.cell.height());
+    let start = u32::from(columns.start)
+        .saturating_mul(width)
+        .saturating_add(layout.padding.left);
+    let top = u32::from(row)
+        .saturating_mul(height)
+        .saturating_add(layout.padding.top);
+    let length = u32::from(columns.end.saturating_sub(columns.start)).saturating_mul(width);
+    let (x, width) = pixels.logical_span_x(start, length);
+    let (y, height) = pixels.logical_span_y(top, height);
+    gdk::Rectangle::new(x, y, width, height)
 }
 
 /// The cell `layout` draws at `point`, in physical pixels; `None` over the padding before the
@@ -743,7 +740,7 @@ impl Drop for FrameWatcher {
 }
 
 fn watch_frames(
-    area: glib::WeakRef<gtk4::GLArea>,
+    canvas: glib::WeakRef<TerminalCanvas>,
     cursor: Weak<SurfaceCursor>,
     rendered: Rc<Notify>,
     frame: FrameSlot,
@@ -751,7 +748,7 @@ fn watch_frames(
 ) -> glib::JoinHandle<()> {
     glib::spawn_future_local(async move {
         while frame_updates.changed().await.is_ok() {
-            let (Some(area), Some(cursor)) = (area.upgrade(), cursor.upgrade()) else {
+            let (Some(canvas), Some(cursor)) = (canvas.upgrade(), cursor.upgrade()) else {
                 return;
             };
             cursor.output_arrived();
@@ -760,20 +757,20 @@ fn watch_frames(
             }
             // A waiter registers when created, so the render cannot slip in before it.
             let render_finished = rendered.notified();
-            area.queue_render();
-            drop((area, cursor));
+            canvas.queue_draw();
+            drop((canvas, cursor));
             render_finished.await;
         }
     })
 }
 
-/// The shown cursor's focus and blink phase, after Ghostty 1.3.1's renderer thread
+/// The shown cursor's focus and blink phase, after Ghostty 1.4.0's renderer thread
 /// (`src/renderer/Thread.zig`): a blinking cursor toggles every [`CURSOR_BLINK_INTERVAL`] while
 /// the surface has focus, and gaining focus or receiving output shows it and restarts the
 /// interval. Typing restarts it through the program's echo, as in Ghostty. The timer runs only
 /// while the shown cursor blinks and the surface has focus.
 struct SurfaceCursor {
-    area: glib::WeakRef<gtk4::GLArea>,
+    canvas: glib::WeakRef<TerminalCanvas>,
     focused: Cell<bool>,
     /// Whether the last drawn frame shows a blinking cursor.
     blinking: Cell<bool>,
@@ -783,9 +780,9 @@ struct SurfaceCursor {
 }
 
 impl SurfaceCursor {
-    fn new(area: &gtk4::GLArea) -> Self {
+    fn new(canvas: &TerminalCanvas) -> Self {
         Self {
-            area: area.downgrade(),
+            canvas: canvas.downgrade(),
             focused: Cell::new(false),
             blinking: Cell::new(false),
             blink_visible: Cell::new(true),
@@ -807,8 +804,8 @@ impl SurfaceCursor {
         }
         self.stop_blinking();
         self.sync_blinking();
-        if let Some(area) = self.area.upgrade() {
-            area.queue_render();
+        if let Some(canvas) = self.canvas.upgrade() {
+            canvas.queue_draw();
         }
     }
 
@@ -851,8 +848,8 @@ impl SurfaceCursor {
                 return glib::ControlFlow::Break;
             };
             cursor.blink_visible.set(!cursor.blink_visible.get());
-            if let Some(area) = cursor.area.upgrade() {
-                area.queue_render();
+            if let Some(canvas) = cursor.canvas.upgrade() {
+                canvas.queue_draw();
             }
             glib::ControlFlow::Continue
         });
@@ -874,7 +871,7 @@ impl Drop for SurfaceCursor {
     }
 }
 
-/// The renderer and the GL entry points of the area's context.
+/// The renderer and the GL entry points of the canvas's context.
 struct Gpu {
     gl: glow::Context,
     renderer: CellRenderer,
@@ -886,20 +883,16 @@ struct Gpu {
 
 #[derive(Debug, thiserror::Error)]
 enum GpuError {
-    #[error("loading {EPOXY_LIBRARY}: {0}")]
+    #[error("loading the OpenGL entry points: {0}")]
     Epoxy(#[from] libloading::Error),
     #[error(transparent)]
     Renderer(#[from] CellRendererError),
 }
 
 impl Gpu {
-    /// Requires the area's GL context to be current.
+    /// Requires the canvas's GL context to be current.
     fn new() -> Result<Self, GpuError> {
-        // SAFETY: GTK already links libepoxy, so opening it runs no new initializers.
-        let epoxy = unsafe { Library::new(EPOXY_LIBRARY) }?;
-        // SAFETY: the caller made a GL context current, and every pointer comes from libepoxy's
-        // dispatch table for that name or is null.
-        let gl = unsafe { glow::Context::from_loader_function(|name| entry_point(&epoxy, name)) };
+        let (gl, epoxy) = terminal_canvas::load_epoxy_gl()?;
         let renderer = CellRenderer::new(&gl)?;
         Ok(Self {
             gl,
@@ -917,7 +910,7 @@ impl Gpu {
         }
     }
 
-    /// Draws into the framebuffer GTK bound for the area.
+    /// Draws into the framebuffer the canvas bound for the frame.
     fn draw(&mut self, frame: &CellFrame<'_>) {
         if let Err(error) = self.renderer.draw(&self.gl, frame)
             && !std::mem::replace(&mut self.draw_failed, true)
@@ -927,23 +920,23 @@ impl Gpu {
     }
 
     fn clear(&self, [red, green, blue, alpha]: [f32; 4]) {
-        // SAFETY: GTK makes the area's context current before emitting `render`.
+        // SAFETY: the canvas makes its context current before running its render handlers.
         unsafe {
             self.gl.clear_color(red, green, blue, alpha);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
         }
     }
 
-    /// Frees the GPU objects; requires the area's GL context to be current.
+    /// Frees the GPU objects; requires the canvas's GL context to be current.
     fn destroy(self) {
         self.renderer.destroy(&self.gl);
     }
 }
 
-fn realize<Id>(area: &gtk4::GLArea, state: &RefCell<SurfaceState<Id>>) {
-    area.make_current();
-    // GTK stores context creation failures on the area and draws them in place of the surface.
-    if let Some(error) = area.error() {
+fn realize<Id>(canvas: &TerminalCanvas, state: &RefCell<SurfaceState<Id>>) {
+    canvas.make_current();
+    // The canvas keeps context creation failures and draws them in place of frames.
+    if let Some(error) = canvas.error() {
         eprintln!("the terminal has no OpenGL context, so it draws nothing: {error}");
         return;
     }
@@ -965,7 +958,7 @@ fn realize<Id>(area: &gtk4::GLArea, state: &RefCell<SurfaceState<Id>>) {
         }
         Err(error) => {
             eprintln!("the terminal renderer did not start, so it draws nothing: {error}");
-            area.set_error(Some(&glib::Error::new(
+            canvas.set_error(Some(&glib::Error::new(
                 gdk::GLError::NotAvailable,
                 &error.to_string(),
             )));
@@ -973,50 +966,19 @@ fn realize<Id>(area: &gtk4::GLArea, state: &RefCell<SurfaceState<Id>>) {
     }
 }
 
-/// Runs before GTK's own unrealize handler destroys the context.
-fn unrealize<Id>(area: &gtk4::GLArea, state: &RefCell<SurfaceState<Id>>) {
+/// Runs before the canvas's own unrealize handler destroys the context.
+fn unrealize<Id>(canvas: &TerminalCanvas, state: &RefCell<SurfaceState<Id>>) {
     let Some(gpu) = state.borrow_mut().gpu.take() else {
         return;
     };
-    area.make_current();
-    match area.error() {
-        None => gpu.destroy(),
-        Some(error) => eprintln!("the terminal renderer's GPU objects leaked: {error}"),
+    if canvas.make_current() {
+        gpu.destroy();
+    } else {
+        eprintln!("the terminal renderer's GPU objects leaked: its context is gone");
     }
 }
 
-/// libepoxy exports each GL function as a function-pointer variable named `epoxy_<name>`.
-fn entry_point(epoxy: &Library, name: &str) -> *const c_void {
-    let symbol = format!("{EPOXY_SYMBOL_PREFIX}{name}");
-    // SAFETY: the symbol, when present, is a data symbol holding a function pointer.
-    match unsafe { epoxy.get::<*const *const c_void>(symbol.as_bytes()) } {
-        // SAFETY: the variable lives in the loaded library and holds a valid dispatch pointer.
-        Ok(variable) => unsafe { **variable },
-        Err(_) => std::ptr::null(),
-    }
-}
-
-/// The area's size in physical pixels; `None` before its first allocation.
-fn surface_pixels(area: &gtk4::GLArea) -> Option<SurfacePixels> {
-    let scale = area.scale_factor();
-    physical_pixels(
-        area.width().saturating_mul(scale),
-        area.height().saturating_mul(scale),
-        scale,
-    )
-}
-
-/// `width` and `height` in physical pixels at the widget's `scale` factor.
-pub(crate) fn physical_pixels(width: i32, height: i32, scale: i32) -> Option<SurfacePixels> {
-    let positive = |length: i32| u32::try_from(length).ok().filter(|length| *length > 0);
-    Some(SurfacePixels {
-        width: positive(width)?,
-        height: positive(height)?,
-        scale: NonZeroU32::new(positive(scale)?)?,
-    })
-}
-
-/// Follows focus entering or leaving the area; entering counts only in an active window.
+/// Follows focus entering or leaving the canvas; entering counts only in an active window.
 fn focus_handler(
     cursor: &Rc<SurfaceCursor>,
     input: &Rc<TerminalInput>,
@@ -1031,15 +993,15 @@ fn focus_handler(
         let focused = entered
             && controller
                 .widget()
-                .is_some_and(|area| window_is_active(&area));
+                .is_some_and(|canvas| window_is_active(&canvas));
         cursor.set_focused(focused);
         input.set_focused(focused);
     }
 }
 
-/// Keyboard input reaches the area only while it has its window's focus and the window is active.
-fn has_input_focus(area: &gtk4::GLArea) -> bool {
-    area.has_focus() && window_is_active(area)
+/// Keyboard input reaches the canvas only while it has its window's focus and the window is active.
+fn has_input_focus(canvas: &TerminalCanvas) -> bool {
+    canvas.has_focus() && window_is_active(canvas)
 }
 
 fn window_is_active(widget: &impl IsA<gtk4::Widget>) -> bool {
@@ -1052,7 +1014,7 @@ fn window_is_active(widget: &impl IsA<gtk4::Widget>) -> bool {
 /// Hands the hook the tab `output_of`, when the frame just drawn first showed its output, once
 /// that frame painted.
 fn report_output_painted<Id: 'static>(
-    area: &gtk4::GLArea,
+    canvas: &TerminalCanvas,
     output_of: Option<Id>,
     hook: &OutputPaintedHook<Id>,
 ) {
@@ -1060,14 +1022,14 @@ fn report_output_painted<Id: 'static>(
         return;
     };
     if let Some(hook) = hook.borrow_mut().take() {
-        after_next_paint(area, move |painted| hook(id, painted));
+        after_next_paint(canvas, move |painted| hook(id, painted));
     }
 }
 
-/// Runs `then` with the time once the area's frame clock finished painting its next frame, or at
+/// Runs `then` with the time once the canvas's frame clock finished painting its next frame, or at
 /// once without a frame clock.
-fn after_next_paint(area: &gtk4::GLArea, then: impl FnOnce(Instant) + 'static) {
-    let Some(clock) = area.frame_clock() else {
+fn after_next_paint(canvas: &TerminalCanvas, then: impl FnOnce(Instant) + 'static) {
+    let Some(clock) = canvas.frame_clock() else {
         then(Instant::now());
         return;
     };
@@ -1094,16 +1056,16 @@ fn shows_blinking_cursor(frame: &RenderFrame) -> bool {
 }
 
 /// The configured metrics of a surface of `pixels` whose font measures `cell` at its scale,
-/// inset by `column`'s width there.
+/// inset to the framebuffer pixel edge nearest `column`'s edge there.
 fn surface_metrics(
     config: &TerminalConfig,
     column: StartColumn,
     (cell, scale): (CellPixelSize, ContentScale),
     pixels: SurfacePixels,
 ) -> SurfaceMetrics {
-    let width = column.width_beside(pixels.width / pixels.scale.get());
+    let width = column.width_beside(pixels.scale.logical_floor(pixels.width));
     SurfaceMetrics {
-        inset_left: width.saturating_mul(pixels.scale.get()),
+        inset_left: pixels.physical_edge_x(f64::from(width)),
         ..config.surface_metrics(cell, scale)
     }
 }
@@ -1128,7 +1090,7 @@ fn surface_geometry(pixels: SurfacePixels, layout: SurfaceLayout) -> SurfaceGeom
 }
 
 /// The configured background at its `background-opacity`, premultiplied as GTK composites the
-/// area.
+/// canvas.
 fn premultiplied_background(config: &GhosttyConfig) -> [f32; 4] {
     #[expect(
         clippy::cast_possible_truncation,
@@ -1144,34 +1106,45 @@ fn premultiplied_background(config: &GhosttyConfig) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
+    use mimux_models::ghostty::config::WindowPaddingBalance;
     use mimux_terminal_engine::Padding;
 
     use super::*;
-    use crate::surface_layout::{SurfaceMetrics, surface_layout};
+    use crate::surface_layout::{FramebufferScale, SurfaceMetrics, surface_layout};
 
-    #[test]
-    fn the_pointer_finds_the_cells_of_a_grid_beside_a_column() {
-        let layout = surface_layout(
-            SurfacePixels {
-                width: 1600,
-                height: 600,
-                scale: NonZeroU32::new(2).unwrap(),
-            },
+    fn framebuffer(scale: FramebufferScale) -> SurfacePixels {
+        SurfacePixels::aligned(1600, 600, scale).unwrap()
+    }
+
+    fn layout_beside_column(scale: FramebufferScale, padding: u32) -> SurfaceLayout {
+        surface_layout(
+            framebuffer(scale),
             SurfaceMetrics {
                 cell: CellPixelSize::new(
                     NonZeroU32::new(16).unwrap(),
                     NonZeroU32::new(32).unwrap(),
                 ),
                 padding: Padding {
-                    top: 4,
-                    right: 4,
-                    bottom: 4,
-                    left: 4,
+                    top: padding,
+                    right: padding,
+                    bottom: padding,
+                    left: padding,
                 },
-                padding_balance: false,
+                padding_balance: WindowPaddingBalance::Disabled,
                 inset_left: 800,
             },
-        );
+        )
+    }
+
+    fn double() -> FramebufferScale {
+        FramebufferScale::from_surface_scale(2.0).unwrap()
+    }
+
+    #[test]
+    fn the_pointer_finds_the_cells_of_a_grid_beside_a_column() {
+        let layout = layout_beside_column(double(), 4);
         assert_eq!(layout.grid.columns(), 49);
         let point = |x, y| SurfacePoint { x, y };
         assert_eq!(cell_at(&layout, point(400.0, 100.0)), None);
@@ -1184,5 +1157,78 @@ mod tests {
             cell_at(&layout, point(804.0 + 16.0 * 3.5, 4.0 + 32.0 * 2.5)),
             Some(TerminalCell { column: 3, row: 2 })
         );
+        // The pointer's logical position reaches the cell it lies over on the framebuffer.
+        let pointer = framebuffer(double()).physical_point(402.0 + 8.0 * 3.5, 2.0 + 16.0 * 2.5);
+        assert_eq!(
+            cell_at(&layout, pointer),
+            Some(TerminalCell { column: 3, row: 2 })
+        );
+    }
+
+    #[test]
+    fn cell_bounds_cover_the_cells_framebuffer_pixels_in_logical_pixels() {
+        // An odd padding starts the cells mid logical pixel, at 426.5 by 34.5, and the bounds
+        // take in both halves.
+        let layout = layout_beside_column(double(), 5);
+        assert_eq!(
+            cell_bounds(&layout, framebuffer(double()), 2, 3..5),
+            gdk::Rectangle::new(426, 34, 17, 17)
+        );
+        let even = layout_beside_column(double(), 4);
+        assert_eq!(
+            cell_bounds(&even, framebuffer(double()), 2, 3..5),
+            gdk::Rectangle::new(426, 34, 16, 16)
+        );
+        let unscaled = layout_beside_column(FramebufferScale::UNSCALED, 5);
+        assert_eq!(
+            cell_bounds(&unscaled, framebuffer(FramebufferScale::UNSCALED), 2, 3..5),
+            gdk::Rectangle::new(853, 69, 32, 32)
+        );
+    }
+
+    #[test]
+    fn at_a_fractional_scale_the_pointer_and_cell_bounds_meet_on_the_same_cells() {
+        // At 150%, with the canvas's origin half a framebuffer pixel before its first pixel, as
+        // on a canvas whose surface position lands mid pixel.
+        let scale = FramebufferScale::from_surface_scale(1.5).unwrap();
+        let span = scale.device_span(23.0, 1000.0);
+        let pixels = SurfacePixels::from_device_spans(span, span, scale).unwrap();
+        let layout = surface_layout(
+            pixels,
+            SurfaceMetrics {
+                cell: CellPixelSize::new(
+                    NonZeroU32::new(12).unwrap(),
+                    NonZeroU32::new(25).unwrap(),
+                ),
+                padding: Padding {
+                    top: 3,
+                    right: 3,
+                    bottom: 3,
+                    left: 3,
+                },
+                padding_balance: WindowPaddingBalance::Disabled,
+                inset_left: 0,
+            },
+        );
+        let bounds = cell_bounds(&layout, pixels, 4, 10..11);
+        // Each logical point inside the cell's bounds, shrunk by a pixel to leave its rounding,
+        // finds that cell.
+        for (x, y) in [
+            (bounds.x() + 1, bounds.y() + 1),
+            (
+                bounds.x() + bounds.width() - 1,
+                bounds.y() + bounds.height() - 1,
+            ),
+        ] {
+            let point = pixels.physical_point(f64::from(x), f64::from(y));
+            assert_eq!(
+                cell_at(&layout, point),
+                Some(TerminalCell { column: 10, row: 4 }),
+                "{x}, {y}"
+            );
+        }
+        // Framebuffer pixel 123 starts cell 10 at 3 + 10 * 12: logical (123 + 0.5) / 1.5 = 82.33.
+        assert_eq!(bounds.x(), 82);
+        assert_eq!(bounds.width(), 9);
     }
 }

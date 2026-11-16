@@ -10,8 +10,6 @@ pub enum TextInputType {
     Text,
     /// Exposes browser search-input behavior.
     Search,
-    /// Opens the platform's web-address keyboard without automatic capitalization.
-    Url,
 }
 
 impl TextInputType {
@@ -20,7 +18,6 @@ impl TextInputType {
         match self {
             Self::Text => "text",
             Self::Search => "search",
-            Self::Url => "url",
         }
     }
 }

@@ -1,14 +1,15 @@
-//! `mimux-gui dev-ask`: draws the Ask window's label row over invented conversation text, in the
-//! chrome colors of a Ghostty configuration that sets none, without a server, then writes the
-//! window to a PNG file.
+//! `mimux-gui dev-ask`: draws the Ask window's header bar over invented conversation text, or
+//! saying the conversation is starting over an empty terminal, in the chrome colors of a Ghostty
+//! configuration that sets none, without a server, then writes the window to a PNG file.
 
 use std::{path::PathBuf, process::ExitCode, time::Duration};
 
 use gtk4::{gdk, glib, prelude::*};
+use mimux_gui::ask::ASK_STARTING_ACTIVITY;
 use mimux_models::ghostty::config::GhosttyConfig;
 
 use crate::{
-    ask_label::AskLabelRow,
+    ask_header::AskHeaderBar,
     dev_scene::{self, SceneExit},
     dev_tab_menu,
     invocation::DevAskArguments,
@@ -38,13 +39,19 @@ const SETTLE_DURATION: Duration = Duration::from_millis(600);
 
 pub(crate) fn run(arguments: &DevAskArguments) -> anyhow::Result<ExitCode> {
     let output = arguments.output.clone();
+    let starting = arguments.starting;
     dev_scene::run(APPLICATION_ID, move |application, exit| {
-        open_window(application, output, exit);
+        open_window(application, output, starting, exit);
         Ok(())
     })
 }
 
-fn open_window(application: &libadwaita::Application, output: PathBuf, exit: &SceneExit) {
+fn open_window(
+    application: &libadwaita::Application,
+    output: PathBuf,
+    starting: bool,
+    exit: &SceneExit,
+) {
     if let Some(display) = gdk::Display::default() {
         style::load(
             &display,
@@ -52,10 +59,15 @@ fn open_window(application: &libadwaita::Application, output: PathBuf, exit: &Sc
         );
         dev_tab_menu::load_invented_terminal_style(&display);
     }
-    let label = AskLabelRow::new();
-    label.show(LABEL);
+    let header = AskHeaderBar::new();
+    let (activity, conversation) = if starting {
+        (ASK_STARTING_ACTIVITY, "")
+    } else {
+        ("", CONVERSATION)
+    };
+    header.show(LABEL, activity);
     let text = gtk4::Label::builder()
-        .label(CONVERSATION)
+        .label(conversation)
         .xalign(0.0)
         .yalign(0.0)
         .halign(gtk4::Align::Start)
@@ -70,15 +82,15 @@ fn open_window(application: &libadwaita::Application, output: PathBuf, exit: &Sc
         .build();
     terminal.append(&text);
     let content = libadwaita::ToolbarView::new();
-    content.add_top_bar(label.widget());
+    content.add_top_bar(header.widget());
     content.set_content(Some(&terminal));
-    let window = gtk4::ApplicationWindow::builder()
+    let window = libadwaita::ApplicationWindow::builder()
         .application(application)
-        .decorated(false)
         .default_width(WINDOW_WIDTH_PX)
         .default_height(WINDOW_HEIGHT_PX)
-        .child(&content)
-        .build();
+        .content(&content)
+        .build()
+        .upcast::<gtk4::ApplicationWindow>();
     style::show_window_background(
         &window,
         ChromeColors::from_config(&GhosttyConfig::default()),
@@ -89,7 +101,7 @@ fn open_window(application: &libadwaita::Application, output: PathBuf, exit: &Sc
         glib::spawn_future_local(async move {
             glib::timeout_future(SETTLE_DURATION).await;
             exit.report(dev_scene::write_picture(&window, &output).await);
-            drop(label);
+            drop(header);
             window.close();
         });
     });

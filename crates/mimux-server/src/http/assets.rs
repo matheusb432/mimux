@@ -163,7 +163,7 @@ fn is_content_hashed_build_asset(path: &str) -> bool {
     if path.contains('/') || !matches!(extension, "css" | "js" | "wasm") {
         return false;
     }
-    let stem = stem.strip_suffix("_bg").unwrap_or(stem);
+    let stem = stem.trim_suffix("_bg");
     stem.rsplit_once('-').is_some_and(|(name, hash)| {
         !name.is_empty()
             && hash.len() == 16

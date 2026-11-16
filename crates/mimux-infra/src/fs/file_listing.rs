@@ -62,8 +62,7 @@ impl FileLister {
         listing.is_truncated |= tracked.is_truncated;
         let changed = self
             .git_stdout(root, &["--modified"], budget)
-            .map(|modified| git_listed_paths(&modified.stdout).collect::<HashSet<_>>())
-            .unwrap_or_default();
+            .map_or_default(|modified| git_listed_paths(&modified.stdout).collect::<HashSet<_>>());
         for path in git_listed_paths(&tracked.stdout) {
             if !budget.take_entry() {
                 listing.is_truncated = true;

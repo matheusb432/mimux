@@ -1,5 +1,8 @@
 //! Session search shared by the native session pickers: matches a query against session, project,
-//! and host names, closest first, so a name typed in full always ranks first.
+//! and host names, closest first, so a name typed in full ranks first unless it is another host's
+//! offer and the search also finds a session to start in its project on this machine.
+
+use std::collections::HashMap;
 
 use crate::fuzzy_match::{find, fold, scattered};
 
@@ -11,6 +14,8 @@ pub trait SearchableSession {
     fn project_name(&self) -> &str;
     /// The host running the session; `None` for this machine.
     fn host_name(&self) -> Option<&str>;
+    /// Whether the host's last listing showed the session running.
+    fn is_live(&self) -> bool;
     /// Whether the row offers to start the project's session on its host.
     fn is_host_offer(&self) -> bool;
 }
@@ -30,6 +35,10 @@ impl SearchableSession for super::TerminalCatalogSession {
 
     fn host_name(&self) -> Option<&str> {
         self.session.host().map(AsRef::as_ref)
+    }
+
+    fn is_live(&self) -> bool {
+        self.live
     }
 
     fn is_host_offer(&self) -> bool {
@@ -74,7 +83,8 @@ impl SessionMatch {
     }
 }
 
-/// Returns the sessions matching `query`, closest first, then shortest; an empty query keeps
+/// Returns the sessions matching `query`, closest first, then shortest, with each host offer after
+/// the matched rows that start its project's session on this machine; an empty query keeps
 /// catalog order.
 pub fn rank<S: SearchableSession>(sessions: &[S], query: &str) -> Vec<SessionMatch> {
     let query: Vec<char> = query.trim().chars().map(fold).collect();
@@ -92,7 +102,44 @@ pub fn rank<S: SearchableSession>(sessions: &[S], query: &str) -> Vec<SessionMat
         })
         .collect();
     ranked.sort_by_key(|(closeness, length, matched)| (*closeness, *length, matched.catalog_row));
-    ranked.into_iter().map(|(_, _, matched)| matched).collect()
+    host_offers_after_local_starts(
+        sessions,
+        ranked.into_iter().map(|(_, _, matched)| matched).collect(),
+    )
+}
+
+/// Moves each host offer ranked above a row that starts its project's session on this machine to
+/// right after the last such row, so the closest session to start runs here; other rows keep
+/// their order.
+fn host_offers_after_local_starts<S: SearchableSession>(
+    sessions: &[S],
+    ranked: Vec<SessionMatch>,
+) -> Vec<SessionMatch> {
+    let entry = |matched: &SessionMatch| sessions.get(matched.catalog_row);
+    let mut last_local_start_by_project: HashMap<&str, usize> = HashMap::new();
+    for (position, matched) in ranked.iter().enumerate() {
+        if let Some(entry) = entry(matched)
+            && entry.host_name().is_none()
+            && !entry.is_live()
+        {
+            last_local_start_by_project.insert(entry.project_key(), position);
+        }
+    }
+    let anchors: Vec<(usize, bool)> = ranked
+        .iter()
+        .enumerate()
+        .map(|(position, matched)| {
+            entry(matched)
+                .filter(|entry| entry.is_host_offer())
+                .and_then(|offer| last_local_start_by_project.get(offer.project_key()))
+                .filter(|local_start| **local_start > position)
+                .map_or((position, false), |local_start| (*local_start, true))
+        })
+        .collect();
+    let mut anchored: Vec<((usize, bool), SessionMatch)> =
+        anchors.into_iter().zip(ranked).collect();
+    anchored.sort_by_key(|(anchor, _)| *anchor);
+    anchored.into_iter().map(|(_, matched)| matched).collect()
 }
 
 fn closeness<S: SearchableSession>(
@@ -216,6 +263,7 @@ mod tests {
         project: &'static str,
         project_name: &'static str,
         host: Option<&'static str>,
+        live: bool,
         host_offer: bool,
     }
 
@@ -236,6 +284,10 @@ mod tests {
             self.host
         }
 
+        fn is_live(&self) -> bool {
+            self.live
+        }
+
         fn is_host_offer(&self) -> bool {
             self.host_offer
         }
@@ -247,7 +299,17 @@ mod tests {
             project: project_name,
             project_name,
             host: None,
+            live: true,
             host_offer: false,
+        }
+    }
+
+    fn offer(host: &'static str, session: &'static str, project_name: &'static str) -> Entry {
+        Entry {
+            host: Some(host),
+            live: false,
+            host_offer: true,
+            ..entry(session, project_name)
         }
     }
 
@@ -303,12 +365,32 @@ mod tests {
     }
 
     #[test]
-    fn host_offers_collapse_to_the_chosen_or_closest_host_per_project() {
-        let offer = |host: &'static str, session: &'static str, project_name: &'static str| Entry {
-            host: Some(host),
-            host_offer: true,
-            ..entry(session, project_name)
+    fn host_offers_follow_the_rows_that_start_their_project_on_this_machine() {
+        let catalog = vec![
+            entry("kite", "Kite"),
+            Entry {
+                live: false,
+                ..entry("kite-1", "Kite")
+            },
+            entry("kite-2", "Kite"),
+            offer("notebook", "kite", "Kite"),
+            offer("notebook", "kites", "Kites"),
+        ];
+        let ranked = |query| {
+            rank(&catalog, query)
+                .into_iter()
+                .map(|matched| matched.catalog_row)
+                .collect::<Vec<_>>()
         };
+
+        assert_eq!(ranked("kite"), [0, 4, 1, 3, 2]);
+        assert_eq!(ranked("kite-"), [1, 2]);
+        assert_eq!(ranked("note"), [3, 4]);
+        assert_eq!(ranked(""), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn host_offers_collapse_to_the_chosen_or_closest_host_per_project() {
         let catalog = vec![
             entry("mux", "Mux"),
             offer("notebook", "mux", "Mux"),
@@ -338,16 +420,11 @@ mod tests {
 
     #[test]
     fn collapsed_offers_keep_ranked_rows_and_list_their_alternatives_in_catalog_order() {
-        let offer = |host, project_name| Entry {
-            host: Some(host),
-            host_offer: true,
-            ..entry("session", project_name)
-        };
         let catalog = vec![
-            offer("rig", "Mux"),
-            offer("rig", "Gateway"),
-            offer("notebook", "Mux"),
-            offer("notebook", "Gateway"),
+            offer("rig", "session", "Mux"),
+            offer("rig", "session", "Gateway"),
+            offer("notebook", "session", "Mux"),
+            offer("notebook", "session", "Gateway"),
             entry("session", "Other"),
         ];
         let matches = [3, 0, 4, 2, 1, 2, 999]

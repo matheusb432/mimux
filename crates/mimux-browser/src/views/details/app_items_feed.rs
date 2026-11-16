@@ -17,9 +17,23 @@ use crate::shared::{
     error::log_warning,
     foreground::{ForegroundContext, ForegroundGeneration, now_ms},
     grpc::RequestError,
+    snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::{Updates, reconnect_backoff::ReconnectBackoff},
     wire_contract::use_wire_contract_check,
 };
+
+const APP_ITEMS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("app_items");
+
+/// The feed as the snapshot keeps it: every app's items, or every app's counts.
+#[derive(Clone, PartialEq, prost::Message)]
+struct SavedAppItems {
+    #[prost(message, repeated, tag = "1")]
+    apps: Vec<mimux_wire::pb::AppItems>,
+    #[prost(message, repeated, tag = "2")]
+    summaries: Vec<mimux_wire::pb::AppItemsSummary>,
+    #[prost(bool, tag = "3")]
+    summarized: bool,
+}
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
 /// A server before apps refuses their stream, so reopening backs off this far.
@@ -38,6 +52,45 @@ pub(crate) enum AppItemsFeed {
 }
 
 impl AppItemsFeed {
+    /// Whether the feed holds apps, which a new stream refreshes rather than replaces with a
+    /// loading state.
+    const fn is_known(&self) -> bool {
+        matches!(self, Self::Known(_) | Self::Summarized(_))
+    }
+
+    fn to_saved(&self) -> Option<SavedAppItems> {
+        match self {
+            Self::Known(feeds) => Some(SavedAppItems {
+                apps: feeds.iter().map(Into::into).collect(),
+                summaries: Vec::new(),
+                summarized: false,
+            }),
+            Self::Summarized(summaries) => Some(SavedAppItems {
+                apps: Vec::new(),
+                summaries: summaries.iter().map(Into::into).collect(),
+                summarized: true,
+            }),
+            Self::Loading | Self::Unavailable => None,
+        }
+    }
+
+    fn from_saved(saved: SavedAppItems) -> Result<Self, DecodeModelError> {
+        if saved.summarized {
+            return saved
+                .summaries
+                .into_iter()
+                .map(AppItemsSummary::try_from)
+                .collect::<Result<_, _>>()
+                .map(Self::Summarized);
+        }
+        saved
+            .apps
+            .into_iter()
+            .map(AppFeed::try_from)
+            .collect::<Result<_, _>>()
+            .map(Self::Known)
+    }
+
     /// Each app's counts; `None` while they are loading or unavailable.
     fn summaries(&self) -> Option<Vec<AppItemsSummary>> {
         match self {
@@ -99,7 +152,16 @@ pub(crate) fn provide_app_items_feed() {
     let grpc_client = expect_context::<MimuxClient>();
     let foreground = expect_context::<ForegroundContext>();
     let request_wire_contract_check = use_wire_contract_check();
-    let feed = RwSignal::new(AppItemsFeed::Loading);
+    let snapshot = expect_context::<SnapshotStore>();
+    let saved = snapshot
+        .restore::<SavedAppItems>(APP_ITEMS_SNAPSHOT)
+        .and_then(|saved| AppItemsFeed::from_saved(saved).ok());
+    let feed = RwSignal::new(saved.unwrap_or_default());
+    snapshot.follow(
+        APP_ITEMS_SNAPSHOT,
+        move || feed.track(),
+        move || feed.try_with_untracked(AppItemsFeed::to_saved).flatten(),
+    );
     let summaries = Memo::new(move |_| feed.with(AppItemsFeed::summaries));
     let detail_screens = RwSignal::new(0_usize);
     provide_context(AppItemsContext {
@@ -123,9 +185,12 @@ pub(crate) fn provide_app_items_feed() {
                 return (generation, detail);
             }
             abort_stream(abort_handle);
-            // Items change while the page is hidden, so what it showed is no longer known; a
-            // screen that only asks for more detail keeps the counts until the items arrive.
-            if previous.is_none_or(|(previous, _)| previous != generation) {
+            // Known items stay on screen until the new stream's answers replace them, so
+            // returning to the page or losing the server moves nothing; the connection status
+            // reports what is stale.
+            if previous.is_none_or(|(previous, _)| previous != generation)
+                && !feed.with_untracked(AppItemsFeed::is_known)
+            {
                 feed.set(AppItemsFeed::Loading);
             }
             if generation.is_some() {
@@ -186,7 +251,7 @@ impl AppItemsStream {
                 Err(error) => {
                     self.check_contract_after(&error);
                     log_warning("opening app items stream failed", RequestError::from(error));
-                    self.feed.set(AppItemsFeed::Unavailable);
+                    self.mark_unavailable_unless_known();
                     None
                 }
             };
@@ -217,7 +282,13 @@ impl AppItemsStream {
                 }
             }
         }
-        self.feed.set(AppItemsFeed::Loading);
+    }
+
+    /// Reports items unavailable unless the feed already holds some, which stay on screen.
+    fn mark_unavailable_unless_known(&self) {
+        if !self.feed.with_untracked(AppItemsFeed::is_known) {
+            self.feed.set(AppItemsFeed::Unavailable);
+        }
     }
 
     fn check_contract_after(&self, error: &tonic::Status) {

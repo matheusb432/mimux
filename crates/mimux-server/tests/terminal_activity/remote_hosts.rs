@@ -17,39 +17,31 @@ use mimux_wire::{
 use prost::Message as _;
 
 use super::{
-    ActivitySocket, activity_of, advanced_within, append_line, connect, emit_output, fixture,
-    observed, snapshot, subscribe, support, titled, wait_for_scans,
+    ActivitySocket, activity_of, advanced_within, connect, emit_output, fixture, observed,
+    snapshot, subscribe, support, titled, wait_for_scans,
 };
 
-/// Answers as `notebook` does: its pane scans, which also list its sessions, read `remote-panes`,
-/// a separate session listing is counted in `remote-listings`, and an observer of a session
-/// follows `remote-output-<session>`. `remote-scan-hangs` stalls scans, and
-/// `remote-observer-fails` fails observers as a host that stopped answering does. Its Mimux
-/// streams activity only while `remote-watch-frames` exists, replaying that file's frames and
-/// recording its input in `remote-watch-input`; otherwise its server is not running.
+/// Answers as `notebook`'s Mimux does: its pane scans, which also list its sessions, print
+/// `remote-panes`, whose tab-separated lines name each pane, its session, whether it shows, its
+/// program, and its title; a separate session listing is counted in `remote-listings`.
+/// `remote-scan-hangs` stalls scans. It streams activity only while `remote-watch-frames`
+/// exists, replaying that file's frames and recording its input in `remote-watch-input`;
+/// otherwise its server is not running.
 const REMOTE_SSH: &str = r#"
 root=$(dirname "$0")
 for argument in "$@"; do remote="$argument"; done
 case "$remote" in
-  *"'list-sessions'"*)
+  *"'mimux' 'terminal' 'list' '--json'"*)
     printf 'listing\n' >> "$root/remote-listings"
-    cut -f 2 "$root/remote-panes" | sort -u ;;
-  *"'list-panes'"*)
+    cut -f 2 "$root/remote-panes" | sort -u \
+      | awk 'BEGIN { printf "[" } { printf "%s\"%s\"", (NR > 1 ? "," : ""), $0 } END { printf "]" }' ;;
+  *"'mimux' 'terminal' 'panes' '--json'"*)
     printf 'scan\n' >> "$root/remote-scans"
     [ -f "$root/remote-scan-hangs" ] && exec sleep 30
-    cat "$root/remote-panes" ;;
-  *"'-C' 'attach-session'"*)
-    name=$(printf '%s\n' "$remote" | sed "s/.*'=\(.*\)'$/\1/")
-    printf '%s\n' "$name" >> "$root/remote-observers"
-    if [ -f "$root/remote-observer-fails" ]; then
-      printf 'ssh: connect to host notebook port 22: No route to host\n' >&2
-      exit 255
-    fi
-    printf '%s\n' "$$" > "$root/remote-observer-pid-$name"
-    touch "$root/remote-output-$name"
-    read -r command
-    printf 'mimux-output-observer-ready\n%%end 1 1 0\n'
-    exec tail -n 0 -f "$root/remote-output-$name" ;;
+    awk -F '\t' 'BEGIN { printf "[" }
+      { printf "%s{\"session_name\":\"%s\",\"panes\":[{\"pane_id\":\"%s\",\"active\":%s,\"foreground_command\":\"%s\",\"title\":\"%s\"}]}",
+          (NR > 1 ? "," : ""), $2, $1, ($3 == "1" ? "true" : "false"), $4, $5 }
+      END { printf "]" }' "$root/remote-panes" ;;
   *"'mimux' 'terminal' 'activity' 'watch'"*)
     printf 'watch\n' >> "$root/remote-watches"
     if [ ! -f "$root/remote-watch-frames" ]; then
@@ -86,10 +78,6 @@ fn write_remote_panes(directory: &Path, panes: &str) {
         directory.join("remote-panes"),
     )
     .unwrap();
-}
-
-fn emit_remote_output(directory: &Path, name: &str, line: &str) {
-    append_line(&directory.join(format!("remote-output-{name}")), line);
 }
 
 fn line_count(path: PathBuf) -> usize {
@@ -177,6 +165,8 @@ fn attention(snapshot: &TerminalActivitySnapshot, key: &str) -> Option<TerminalA
 async fn a_remote_tabs_title_and_attention_reach_the_stream_apart_from_its_namesake() {
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
+    std::fs::write(fixture.path().join("remote-watch-frames"), b"").unwrap();
+    relay_remote_activity(fixture.path(), &[("work", 3, "notes.md")]);
     let server =
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
     let mut socket = connect(server.port()).await;
@@ -202,20 +192,13 @@ async fn a_remote_tabs_title_and_attention_reach_the_stream_apart_from_its_names
         "unsubscribed remote sessions stay out of snapshots"
     );
 
-    emit_remote_output(fixture.path(), "work", "%output %5 ring\\007");
+    relay_remote_activity(fixture.path(), &[("work", 4, "notes.md")]);
     let rang = advanced_within(&mut socket, "notebook:work", remote, Duration::from_secs(4)).await;
     let current = until_snapshot(&mut socket, Duration::from_secs(2), |_| true).await;
     assert_eq!(attention(&current, "work"), Some(local));
 
-    write_remote_panes(fixture.path(), "%5\twork\t1\tclaude\t\u{2736} Fix bug\n");
-    emit_remote_output(
-        fixture.path(),
-        "work",
-        "%output %5 \\033]2;\u{2736} Fix bug\\007",
-    );
+    relay_remote_activity(fixture.path(), &[("work", 4, "\u{2736} Fix bug")]);
     let title = TerminalTitle::from_text("\u{2736} Fix bug");
-    // The host's first scan ran when the tab subscribed, well within the fifteen seconds until its
-    // next periodic scan.
     let retitled = until_snapshot(&mut socket, Duration::from_secs(3), |snapshot| {
         titled(snapshot, "notebook:work") == title
     })
@@ -270,7 +253,7 @@ fn remote_watch_subscriptions(directory: &Path) -> Vec<terminal_activity::Decode
 }
 
 #[tokio::test]
-async fn a_hosts_own_activity_stream_replaces_its_tmux_observers_while_it_runs() {
+async fn a_hosts_own_activity_stream_drives_its_sessions_until_its_mimux_stops() {
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
     std::fs::write(fixture.path().join("remote-watch-frames"), b"").unwrap();
@@ -318,11 +301,6 @@ async fn a_hosts_own_activity_stream_replaces_its_tmux_observers_while_it_runs()
     );
     relay_remote_activity(fixture.path(), &[("work", 4, "peer: notes.md")]);
     advanced_within(&mut socket, "notebook:work", first, Duration::from_secs(4)).await;
-    assert_eq!(
-        line_count(fixture.path().join("remote-observers")),
-        0,
-        "no tmux observer runs beside the stream"
-    );
 
     std::fs::remove_file(fixture.path().join("remote-watch-frames")).unwrap();
     let pid = std::fs::read_to_string(fixture.path().join("remote-watch-pid")).unwrap();
@@ -330,10 +308,14 @@ async fn a_hosts_own_activity_stream_replaces_its_tmux_observers_while_it_runs()
         .arg(pid.trim())
         .status()
         .unwrap();
+    until_snapshot(&mut socket, Duration::from_secs(6), |snapshot| {
+        attention(snapshot, "notebook:work").is_none()
+    })
+    .await;
     wait_for_lines(
-        fixture.path().join("remote-observers"),
-        1,
-        "observers after the host's Mimux stopped",
+        fixture.path().join("remote-watches"),
+        2,
+        "streams asked after the host's Mimux stopped",
     )
     .await;
 }
@@ -401,7 +383,7 @@ async fn subscriptions_from_clients_without_remote_fields_follow_only_this_machi
             if sessions.iter().all(|(session, _)| session.host().is_none())),
         "{snapshot:?}"
     );
-    for file in ["remote-scans", "remote-observers"] {
+    for file in ["remote-scans", "remote-watches"] {
         assert_eq!(line_count(fixture.path().join(file)), 0, "{file}");
     }
 }
@@ -410,21 +392,20 @@ async fn subscriptions_from_clients_without_remote_fields_follow_only_this_machi
 async fn a_failing_host_backs_off_without_delaying_this_machines_activity() {
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
-    std::fs::write(fixture.path().join("remote-observer-fails"), "").unwrap();
     let server =
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
     let mut socket = connect(server.port()).await;
     subscribe(&mut socket, &["work", "notebook:work"]).await;
     let local = observed(&mut socket, "work").await.unwrap();
-    let observers = fixture.path().join("remote-observers");
-    wait_for_lines(observers.clone(), 1, "remote observer attempts").await;
+    let watches = fixture.path().join("remote-watches");
+    wait_for_lines(watches.clone(), 1, "remote stream attempts").await;
     let first_attempt = Instant::now();
 
-    // Retries wait two, then four, then eight seconds; without backing off, a failing observer
+    // Retries wait two, then four, then eight seconds; without backing off, a failing stream
     // would retry every two seconds.
     tokio::time::sleep(Duration::from_secs(10).saturating_sub(first_attempt.elapsed())).await;
-    let attempts = line_count(observers);
-    assert!((2..=3).contains(&attempts), "{attempts} observer attempts");
+    let attempts = line_count(watches);
+    assert!((2..=3).contains(&attempts), "{attempts} stream attempts");
 
     std::fs::write(fixture.path().join("remote-scan-hangs"), "").unwrap();
     let scans = fixture.path().join("remote-scans");
@@ -437,15 +418,17 @@ async fn a_failing_host_backs_off_without_delaying_this_machines_activity() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-async fn closing_a_remote_tab_stops_its_observer_and_its_hosts_scans() {
+async fn closing_a_remote_tab_stops_its_hosts_stream_and_scans() {
     let root = tempfile::tempdir().unwrap();
     let fixture = remote_fixture();
+    std::fs::write(fixture.path().join("remote-watch-frames"), b"").unwrap();
+    relay_remote_activity(fixture.path(), &[("work", 1, "notes.md")]);
     let server =
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
     let mut socket = connect(server.port()).await;
     subscribe(&mut socket, &["work", "notebook:work"]).await;
     assert!(observed(&mut socket, "notebook:work").await.is_some());
-    let pid = std::fs::read_to_string(fixture.path().join("remote-observer-pid-work")).unwrap();
+    let pid = std::fs::read_to_string(fixture.path().join("remote-watch-pid")).unwrap();
     let pid = pid.trim();
     assert!(!reaped(pid));
 
@@ -454,7 +437,7 @@ async fn closing_a_remote_tab_stops_its_observer_and_its_hosts_scans() {
     while !reaped(pid) {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the remote observer outlived its tab"
+            "the host's stream outlived its tab"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

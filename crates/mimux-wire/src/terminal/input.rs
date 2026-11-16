@@ -148,19 +148,19 @@ pub fn terminal_action_bytes(definition: &TerminalActionDefinition) -> Option<Ve
     }
 }
 
-/// The bytes a Ghostty `csi:`, `esc:`, or `text:` keybind action writes, as Ghostty 1.3.1 writes
+/// The bytes a Ghostty `csi:`, `esc:`, or `text:` keybind action writes, as Ghostty 1.4.0 writes
 /// them in one request: `ESC [` or `ESC` and the parameter, or the decoded text. `None` for other
 /// actions.
 #[must_use]
 pub fn keybind_action_bytes(action: &KeybindAction) -> Option<Vec<u8>> {
-    let (prefix, text): (&[u8], &str) = match action {
-        KeybindAction::Csi(text) => (b"\x1b[", text),
-        KeybindAction::Esc(text) => (b"\x1b", text),
+    let (prefix, text): (&[u8], &[u8]) = match action {
+        KeybindAction::Csi(text) => (b"\x1b[", text.as_bytes()),
+        KeybindAction::Esc(text) => (b"\x1b", text.as_bytes()),
         KeybindAction::Text(text) => (b"", text),
         _ => return None,
     };
     let mut bytes = prefix.to_vec();
-    bytes.extend_from_slice(text.as_bytes());
+    bytes.extend_from_slice(text);
     Some(encode_terminal_input(TerminalInput::Verbatim(bytes), None).into_bytes())
 }
 
@@ -703,11 +703,9 @@ mod tests {
                 b"\x1b[1;5A".as_slice(),
             ),
             (KeybindAction::Esc("d".to_owned()), b"\x1bd".as_slice()),
-            (
-                KeybindAction::Text("\u{1}c".to_owned()),
-                b"\x01c".as_slice(),
-            ),
-            (KeybindAction::Text("é".to_owned()), "é".as_bytes()),
+            (KeybindAction::Text(b"\x01c".to_vec()), b"\x01c".as_slice()),
+            (KeybindAction::Text("é".as_bytes().to_vec()), "é".as_bytes()),
+            (KeybindAction::Text(vec![0xe9]), b"\xe9"),
         ] {
             assert_eq!(keybind_action_bytes(&action).as_deref(), Some(expected));
         }

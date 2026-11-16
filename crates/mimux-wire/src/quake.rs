@@ -12,6 +12,17 @@ pub struct SavedQuake {
     pub sessions: Vec<String>,
     /// The session the quake showed last, as its key in `sessions`.
     pub shown: Option<String>,
+    /// The scratch session the quake started on this machine for each startup project.
+    pub startup_sessions: Vec<SavedQuakeStartupSession>,
+}
+
+/// A startup project and the scratch session the quake started for it on this machine.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SavedQuakeStartupSession {
+    /// The project's ID.
+    pub project: String,
+    /// The session's name.
+    pub session: String,
 }
 
 /// The sizes the user resized the quake to, per monitor, kept as JSON in its port's

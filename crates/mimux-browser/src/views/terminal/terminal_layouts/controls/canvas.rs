@@ -307,7 +307,7 @@ fn EditorTools(workspace: Workspace) -> impl IntoView {
                 variant=ButtonVariant::Secondary
                 aria_label=t_string!(i18n,floating_controls.try_label)
                 on_click=Callback::new(move |()| {
-                    workspace.preview.update(|preview| *preview = !*preview);
+                    workspace.preview.update(bool::toggle);
                     workspace.selected.set(None);
                 })
             >
@@ -338,8 +338,7 @@ fn CanvasControl(
             .visible()
             .iter()
             .find(|placement| placement.target() == target)
-            .map(|placement| placement.point())
-            .unwrap_or_default()
+            .map_or_default(|placement| placement.point())
     });
     let displayed = Memo::new(move |_| {
         drag.get().filter(|drag| drag.target == target).map_or_else(

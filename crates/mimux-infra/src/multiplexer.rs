@@ -8,17 +8,23 @@ use std::{
 use mimux_models::terminal::{SessionName, SessionNameError};
 
 use crate::child_process_log::{
-    ChildProcessVerbosity, run_logged_output_within, run_logged_status,
+    ChildProcessVerbosity, run_logged_answer_within, run_logged_output_within, run_logged_status,
 };
 
 mod adapter;
 pub(crate) mod driver;
 pub(crate) mod server_start;
 
+pub(crate) use adapter::AttachmentRequest;
 pub use adapter::MultiplexerAdapter;
 
 /// Bounds each non-interactive multiplexer command so a wedged server fails the caller.
 const COMMAND_DURATION_MAX: Duration = Duration::from_secs(3);
+
+/// Claude Code's question dialog misreads keys that arrive together, so adapters type each
+/// keystroke of an input this long after the one before; 50 ms sufficed in a disposable tmux
+/// session.
+pub(crate) const KEYSTROKE_INTERVAL: Duration = Duration::from_millis(80);
 
 /// Reports a terminal multiplexer command failure.
 ///
@@ -94,12 +100,30 @@ pub(crate) fn run_bounded(
         .map_err(|error| format!("failed to run {driver}: {error}"))
 }
 
+/// Runs a non-interactive multiplexer command within [`COMMAND_DURATION_MAX`] whose unsuccessful
+/// exit the caller reads as an answer.
+pub(crate) fn run_bounded_answer(
+    driver: &'static str,
+    command: &mut Command,
+    verbosity: ChildProcessVerbosity,
+) -> Result<Output, String> {
+    run_logged_answer_within(command, verbosity, COMMAND_DURATION_MAX)
+        .map_err(|error| format!("failed to run {driver}: {error}"))
+}
+
+/// Describes an unsuccessful command by what it wrote to stderr, or to stdout for an executable
+/// that reports failures there.
 pub(crate) fn output_failure(driver: &'static str, action: &str, output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = if stderr.trim().is_empty() {
+        String::from_utf8_lossy(&output.stdout)
+    } else {
+        stderr
+    };
     format!(
         "{driver} failed to {action} with {}: {}",
         output.status,
-        stderr.trim()
+        detail.trim()
     )
 }
 

@@ -226,8 +226,7 @@ fn GuidedTourDialog(tour: GuidedTour, on_close: Callback<()>) -> impl IntoView {
         steps.with_value(|steps| {
             steps
                 .get(step_index.get())
-                .map(|step| text(step).to_owned())
-                .unwrap_or_default()
+                .map_or_default(|step| text(step).to_owned())
         })
     };
 

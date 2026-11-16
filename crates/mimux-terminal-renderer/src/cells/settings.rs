@@ -38,7 +38,7 @@ pub enum PaddingColor {
 /// Ghostty's `faint-opacity` default, 0.5, as `ceil(255 × opacity)`.
 const FAINT_ALPHA_DEFAULT: u8 = 128;
 
-/// Settings the cell builder and the GPU renderer apply, with Ghostty 1.3.1's Linux defaults
+/// Settings the cell builder and the GPU renderer apply, with Ghostty 1.4.0's Linux defaults
 /// for those the configuration model does not carry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellSettings {

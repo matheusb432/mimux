@@ -19,7 +19,9 @@ use mimux_gui::{
 use mimux_models::HostSession;
 use mimux_terminal_engine::SurfacePoint;
 
-use crate::{terminal_input::PathPointer, terminal_surface::SurfaceCells};
+use crate::{
+    terminal_canvas::TerminalCanvas, terminal_input::PathPointer, terminal_surface::SurfaceCells,
+};
 
 /// How long the pointer rests on a token before its machine is asked about it.
 const HOVER_REST_DURATION: Duration = Duration::from_millis(60);
@@ -32,7 +34,7 @@ pub(crate) type PathOpened = Rc<dyn Fn(NativeTabId, HostSession, MarkedPath)>;
 
 pub(crate) struct TerminalPathHover {
     this: Weak<Self>,
-    area: glib::WeakRef<gtk4::GLArea>,
+    area: glib::WeakRef<TerminalCanvas>,
     cells: SurfaceCells<NativeTabId>,
     mark: gtk4::Box,
     files: SessionFiles,
@@ -47,7 +49,7 @@ pub(crate) struct TerminalPathHover {
 impl TerminalPathHover {
     /// `mark`, from [`mark`], lies over `area`.
     pub(crate) fn new(
-        area: &gtk4::GLArea,
+        area: &TerminalCanvas,
         cells: SurfaceCells<NativeTabId>,
         mark: gtk4::Box,
         files: SessionFiles,

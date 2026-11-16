@@ -197,10 +197,7 @@ pub(super) struct UsageSection {
 impl UsageSection {
     pub(super) fn new(state: Option<PetStateDirectory>) -> Self {
         Self {
-            choices: state
-                .as_ref()
-                .map(usage_display::read_choices)
-                .unwrap_or_default(),
+            choices: state.as_ref().map_or_default(usage_display::read_choices),
             state,
             snapshot: None,
             lost: None,

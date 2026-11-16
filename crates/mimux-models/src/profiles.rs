@@ -138,6 +138,7 @@ pub struct Profile {
     file_filter: ProfileFileFilter,
     appearance: ProfileAppearance,
     terminal_layout: Option<TerminalLayoutId>,
+    shared_id: Option<crate::workspace::ProfileSharedId>,
 }
 
 impl Profile {
@@ -168,7 +169,22 @@ impl Profile {
             file_filter,
             appearance,
             terminal_layout: None,
+            shared_id: None,
         })
+    }
+
+    /// The profile under the identity every box gives it, which a server reports beside the ID
+    /// its own database numbers it by.
+    #[must_use]
+    pub fn with_shared_id(mut self, shared_id: Option<crate::workspace::ProfileSharedId>) -> Self {
+        self.shared_id = shared_id;
+        self
+    }
+
+    /// The identity every box gives the profile; absent from servers that predate it.
+    #[must_use]
+    pub const fn shared_id(&self) -> Option<&crate::workspace::ProfileSharedId> {
+        self.shared_id.as_ref()
     }
 
     #[must_use]

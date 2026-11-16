@@ -432,7 +432,7 @@ fn ActionList(
                     arrangement.with(|draft| draft.actions().is_empty())
                 })
                 on_click=Callback::new(move |()| {
-                    workspace.reorder.update(|reorder| *reorder = !*reorder);
+                    workspace.reorder.update(bool::toggle);
                 })
             >
                 <LucideIcon icon=icondata::LuArrowUpDown size=16 />

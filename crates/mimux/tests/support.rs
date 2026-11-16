@@ -182,6 +182,8 @@ impl Fixture {
             &format!("exec '{}' -f /dev/null \"$@\"\n", tmux.display()),
         )?;
         self.install_systemd_run()?;
+        // Panes run `sh` as a login shell, whose default prompt differs between dash and bash.
+        fs::write(self.path("home/.profile"), "PS1='$ '\n")?;
         let user = fs::metadata(self.directory.path())?.uid();
         let socket = self.path(&format!("tmux-tmpdir/tmux-{user}/default"));
         Ok(Some(TmuxServer {

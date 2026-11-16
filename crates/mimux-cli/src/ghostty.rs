@@ -27,11 +27,13 @@ pub(crate) enum PickerSection {
     Appearance,
     Usage,
     Pet,
+    Ask,
 }
 
 #[derive(Debug, Subcommand)]
 enum GhosttyCommand {
-    /// Open the session, profile, appearance, and usage picker for mimux-gui in this terminal.
+    /// Open the session, profile, appearance, usage, pet, and Ask picker for mimux-gui in this
+    /// terminal.
     #[command(
         after_help = "Rebind picker keys under [ghostty.settings.keys] in Mimux's config.toml (override its location with MIMUX_CONFIG)."
     )]

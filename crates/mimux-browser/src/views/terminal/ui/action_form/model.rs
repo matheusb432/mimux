@@ -246,8 +246,7 @@ impl ActionFormSetup {
             .to_owned(),
             color_override: configuration
                 .color_override()
-                .map(|color| color.to_string())
-                .unwrap_or_default(),
+                .map_or_default(|color| color.to_string()),
             ..ActionFormValues::new()
         };
         let preserved_definition = match configuration.definition() {

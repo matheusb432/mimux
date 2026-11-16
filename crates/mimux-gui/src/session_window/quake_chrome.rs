@@ -10,7 +10,7 @@ use std::{
 use gtk4::prelude::*;
 use mimux_gui::{quake::list::QuakeList, window_shell::side_panel::SidePanelSide};
 
-use super::{SessionWindow, tab_menu_hooks, weak_handler};
+use super::{SessionWindow, actions::tab_menu_hooks, weak_handler};
 use crate::{
     content_area::ContentArea,
     overlay_layer::{OverlayLayer, PanelSide},

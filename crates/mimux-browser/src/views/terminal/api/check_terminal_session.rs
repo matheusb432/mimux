@@ -8,6 +8,7 @@ pub(crate) async fn check_terminal_session(
     grpc_client: &MimuxClient,
     session: &HostSession,
 ) -> Result<bool, RequestError> {
+    let session = grpc_client.gateway_machine().relative_session(session);
     let response = grpc_client
         .terminal_sessions()
         .check_terminal_session(request(CheckTerminalSessionRequest {

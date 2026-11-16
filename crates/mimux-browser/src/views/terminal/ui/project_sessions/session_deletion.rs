@@ -38,6 +38,7 @@ pub(super) fn use_delete_terminal_session(
     let toasts = expect_context::<ToastContext>();
     let projects_resource = use_list_projects();
     let active_profile_resource = use_get_active_profile();
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     Callback::new(move |name: HostSession| {
         if pending.get_untracked() {
             return;
@@ -69,6 +70,7 @@ pub(super) fn use_delete_terminal_session(
             &projects,
             &available_names,
             &open,
+            &gateway.machine_untracked(),
         );
         spawn_local(async move {
             if let Err(cause) = delete_terminal_session(&grpc_client, &name).await {

@@ -20,7 +20,7 @@ use mimux_client::{host_request, request};
 use mimux_models::{
     agents::{
         AgentActivityRevision, AgentAnswer, AgentConversationId, AgentEvent, AgentHarness,
-        AgentQuestionAnswers, AgentReport, AgentStatusLine, AgentThreadKey, AgentTime,
+        AgentQuestionAnswers, AgentStatusLine, AgentThreadKey, AgentTime,
     },
     connections::ConfiguredServerPort,
 };
@@ -28,7 +28,9 @@ use mimux_wire::{
     agents::{
         AgentAnswerRequest, AgentReportRequest,
         claude_hook::{self, ClaudeHookReport},
-        codex_hook, session_environment, watch_environment,
+        codex_hook,
+        session_environment::{self, AgentReportPanes, PaneVariables},
+        watch_environment,
     },
     claude_usage::ClaudeUsageReport,
     pb,
@@ -64,7 +66,7 @@ pub(crate) struct Arguments {
 enum AgentsCommand {
     /// Report a Claude Code hook's or status line's input, or a Codex hook's, to the local
     /// server. Always exits successfully: while the server is down it spools the report for the
-    /// server to replay, and outside tmux it reports only the status line's usage.
+    /// server to replay, and outside tmux and herdr-core it reports only the status line's usage.
     Report {
         /// Read the status line's input instead of a hook's.
         #[arg(long)]
@@ -235,23 +237,30 @@ fn now() -> AgentTime {
     AgentTime::from_unix_micros(micros)
 }
 
-/// The tmux server socket and pane the agent runs in, from `TMUX` and `TMUX_PANE`.
-fn tmux_target(
-    environment: &ClientEnvironment,
-) -> Option<(String, mimux_models::terminal_activity::TerminalPaneId)> {
-    session_environment::tmux_socket_path(environment.tmux.as_deref()?)
-        .map(ToOwned::to_owned)
-        .zip(session_environment::tmux_pane(
-            environment.tmux_pane.as_deref()?,
-        ))
+/// The tmux pane and herdr-core terminal the agent runs in, from `TMUX` and `TMUX_PANE` and from
+/// `HC_TERMINAL_SOCKET` and `HC_TERMINAL_ID`; `None` when it runs in neither.
+fn report_panes(environment: &ClientEnvironment) -> Option<AgentReportPanes> {
+    let panes = AgentReportPanes::from_variables(PaneVariables {
+        tmux: environment.tmux.as_deref(),
+        tmux_pane: environment.tmux_pane.as_deref(),
+        hc_terminal_socket: environment.hc_terminal_socket.as_deref(),
+        hc_terminal_id: environment.hc_terminal_id.as_deref(),
+    });
+    (!panes.is_empty()).then_some(panes)
+}
+
+fn pane_marks(environment: &ClientEnvironment) -> claude_session::PaneMarks {
+    claude_session::PaneMarks {
+        tmux_pane: environment.tmux_pane.clone(),
+        hc_terminal_id: environment.hc_terminal_id.clone(),
+    }
 }
 
 fn pwf_session_tasks(environment: &ClientEnvironment) -> mimux_models::agents::AgentTaskIds {
     environment
         .pwf_session
         .as_deref()
-        .map(session_environment::pwf_session_tasks)
-        .unwrap_or_default()
+        .map_or_default(session_environment::pwf_session_tasks)
 }
 
 async fn report(
@@ -261,7 +270,7 @@ async fn report(
 ) -> Result<(), Error> {
     let invalid = |error: claude_hook::ClaudeHookError| Error::InvalidInvocation(error.to_string());
     let environment = ClientEnvironment::current();
-    let target = tmux_target(&environment);
+    let target = report_panes(&environment);
     let (decoded, usage) = if status_line {
         let mut input = Vec::new();
         std::io::stdin()
@@ -269,7 +278,7 @@ async fn report(
             .take(STATUS_LINE_INPUT_BYTES_MAX)
             .read_to_end(&mut input)
             .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
-        let decoded = match target {
+        let decoded = match &target {
             Some(_) => claude_hook::decode_status_line(input.as_slice()).map_err(invalid)?,
             None => None,
         };
@@ -289,34 +298,28 @@ async fn report(
         .and_then(|directory| session_environment::claude_home(&directory));
     // A session nested in another one in the same pane, such as a `claude -p` an agent runs,
     // would take over the pane's agent.
-    let decoded = decoded.filter(|report| {
-        !claude_session::runs_nested(
-            report.conversation.as_ref(),
-            environment.tmux_pane.as_deref(),
-        )
-    });
+    let own_pane = pane_marks(&environment);
+    let decoded = decoded
+        .filter(|report| !claude_session::runs_nested(report.conversation.as_ref(), &own_pane));
     let agent = target.zip(decoded).map(
         |(
-            (socket, pane),
+            pane,
             ClaudeHookReport {
                 conversation,
                 working_directory,
                 event,
             },
         )| AgentReportRequest {
-            tmux_socket_path: socket,
-            report: AgentReport {
-                thread: AgentThreadKey {
-                    harness: AgentHarness::ClaudeCode,
-                    conversation,
-                },
-                pane,
-                observed_at,
-                tasks: pwf_session_tasks(&environment),
-                claude_home: claude_home.clone(),
-                working_directory,
-                event,
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation,
             },
+            pane,
+            observed_at,
+            tasks: pwf_session_tasks(&environment),
+            claude_home: claude_home.clone(),
+            working_directory,
+            event,
         },
     );
     let usage = usage.map(|windows| ClaudeUsageReport {
@@ -339,7 +342,7 @@ async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Res
     let Some(environment) = codex_client_environment(&hook) else {
         return Ok(());
     };
-    let Some((socket, pane)) = tmux_target(&environment) else {
+    let Some(pane) = report_panes(&environment) else {
         return Ok(());
     };
     let measured = if matches!(hook.event, Some(AgentEvent::SessionEnded(_))) {
@@ -355,19 +358,16 @@ async fn report_codex(port: ConfiguredServerPort, observed_at: AgentTime) -> Res
         .into_iter()
         .chain(measured)
         .map(|event| AgentReportRequest {
-            tmux_socket_path: socket.clone(),
-            report: AgentReport {
-                thread: AgentThreadKey {
-                    harness: AgentHarness::Codex,
-                    conversation: hook.conversation.clone(),
-                },
-                pane,
-                observed_at,
-                tasks: tasks.clone(),
-                claude_home: None,
-                working_directory: hook.working_directory.clone(),
-                event,
+            thread: AgentThreadKey {
+                harness: AgentHarness::Codex,
+                conversation: hook.conversation.clone(),
             },
+            pane: pane.clone(),
+            observed_at,
+            tasks: tasks.clone(),
+            claude_home: None,
+            working_directory: hook.working_directory.clone(),
+            event,
         })
         .collect();
     if reports.is_empty() {
@@ -490,8 +490,7 @@ fn codex_status(hook: &codex_hook::CodexHookReport) -> AgentStatusLine {
         .transcript_path
         .as_deref()
         .and_then(|path| file_tail(Path::new(path), CODEX_TRANSCRIPT_TAIL_BYTES_MAX))
-        .map(|tail| codex_hook::transcript_context(&tail))
-        .unwrap_or_default();
+        .map_or_default(|tail| codex_hook::transcript_context(&tail));
     let codex_home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .filter(|home| home.is_absolute())
@@ -521,7 +520,7 @@ fn file_tail(path: &Path, bytes_max: u64) -> Option<Vec<u8>> {
 /// Resolves once standard input reaches its end. Tokio's standard input reads block runtime
 /// shutdown until they return, so a detached thread reads it instead; the process exits without
 /// waiting for that thread.
-fn input_closure() -> tokio::sync::oneshot::Receiver<()> {
+pub(crate) fn input_closure() -> tokio::sync::oneshot::Receiver<()> {
     let (closed, closure) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let mut discarded = [0; 256];

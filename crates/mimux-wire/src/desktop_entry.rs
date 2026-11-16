@@ -2,11 +2,6 @@
 
 use std::{fmt::Write as _, path::PathBuf};
 
-/// The Mimux logo, installed at [`ICON_PATH`] beneath the user data directory.
-pub const ICON_SVG: &[u8] = include_bytes!("desktop_entry/icon.svg");
-/// Location of the installed logo relative to the user data directory.
-pub const ICON_PATH: &str = "icons/hicolor/scalable/apps/io.github.mimux.Mimux.svg";
-
 /// One launcher entry. GNOME Shell matches a window to the entry whose file name, without the
 /// `.desktop` suffix, equals the window's application id, so the shell shows the entry's icon
 /// and pins the window as one app.

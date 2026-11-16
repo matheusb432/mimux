@@ -18,6 +18,7 @@ component-preview = ["dep:holt-book"]
 [dependencies]
 qrcode = { workspace = true }
 anyhow = { workspace = true }
+base64 = "0.22.1"
 bytes = { workspace = true }
 holt-book = { version = "0.2.1", optional = true }
 mimux-models = { workspace = true }
@@ -70,7 +71,7 @@ features = [
   "UrlSearchParams", "Element", "NodeList", "DomRect", "Performance",
   "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent",
   "FontFaceSet", "HtmlDialogElement", "Selection",
-  "Navigator", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
+  "Navigator", "Headers", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
   "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "Touch", "TouchEvent", "TouchList", "HtmlTextAreaElement",
   "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "WheelEvent",
   "ServiceWorkerContainer", "ServiceWorkerRegistration", "PushManager", "PushSubscription",

@@ -1,3 +1,4 @@
+@use "../../views/agents/activity_since" as activity-since;
 @use "../../views/agents/agent_list" as agent-list;
 @use "../../views/agents/agent_row" as agent-row;
 @use "../../views/agents/agent_resume_dialog" as agent-resume-dialog;
@@ -5,6 +6,8 @@
 @use "../../views/agents/usage_strip" as usage-strip;
 
 @layer components {
+  @include activity-since.activity-since-components;
+
   @include agent-row.agent-row-components;
   @include agent-resume-dialog.agent-resume-dialog-components;
 

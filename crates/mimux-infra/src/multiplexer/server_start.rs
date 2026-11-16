@@ -37,6 +37,9 @@ impl MultiplexerServerStart {
                 "--same-dir",
                 // A pane's OOM kill must not terminate every session sharing the server scope.
                 "--property=OOMPolicy=continue",
+                // Harbor's agents.slice lets systemd-oomd kill a scope under it, and its pane
+                // scopes ask to be avoided, which would leave the server first in line.
+                "--property=ManagedOOMPreference=omit",
                 // Harbor's agents.slice keeps agent sessions and their builds behind the desktop
                 // for CPU and memory; without that unit, systemd creates the slice with defaults.
                 "--slice=agents.slice",
@@ -57,7 +60,7 @@ mod tests {
 
     #[test]
     fn production_start_runs_in_an_unnamed_systemd_user_scope() {
-        let command = MultiplexerServerStart::production().command("zellij", "zellij");
+        let command = MultiplexerServerStart::production().command("tmux", "tmux");
 
         assert_eq!(command.get_program(), "systemd-run");
         assert_eq!(
@@ -69,11 +72,12 @@ mod tests {
                 "--collect",
                 "--same-dir",
                 "--property=OOMPolicy=continue",
+                "--property=ManagedOOMPreference=omit",
                 "--slice=agents.slice",
                 "--description",
-                "Mimux zellij server",
+                "Mimux tmux server",
                 "--",
-                "zellij",
+                "tmux",
             ]
         );
     }

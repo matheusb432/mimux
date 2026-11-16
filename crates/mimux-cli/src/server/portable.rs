@@ -68,7 +68,7 @@ fn is_mimux_server(name: &str, path: &str) -> bool {
     .into_iter()
     .flatten()
     .any(|candidate| {
-        let candidate = candidate.strip_suffix(".exe").unwrap_or(candidate);
+        let candidate = candidate.trim_suffix(".exe");
         if cfg!(target_os = "windows") {
             candidate.eq_ignore_ascii_case(SERVER_PROCESS_NAME)
         } else {

@@ -67,5 +67,5 @@ Home's Details row says what needs you, such as "3 agents and 3 rounds need you"
 Details lists each project with its agents and its apps' items, the project that needs you most first and open; tapping an item opens it in its project's tab for that app, and an item under Other opens on the app's own screen.
 Each app's mark in Details' header opens everything the app lists, with a count of its items that need you.
 
-On this computer, the native terminal's [Agents sidebar](gui.md#agents-panel) lists the items that need you beside the agents waiting on you, and its Agents button counts them.
+On this computer, the native terminal's [Agents sidebar](gui/agents.md#agents-panel) lists the items that need you beside the agents waiting on you, and its Agents button counts them.
 Clicking one asks the app to show it in the app's own window, raising the window or opening it, for an app that has one, such as Heron; Mimux never starts the app for it.

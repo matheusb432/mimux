@@ -117,7 +117,7 @@ impl Ssh {
         host: &RemoteHost,
         sync: Option<AgentWatchSync>,
     ) -> anyhow::Result<SshAgentsObserver> {
-        let sync_assignments = sync.map(AgentWatchSync::assignments).unwrap_or_default();
+        let sync_assignments = sync.map_or_default(AgentWatchSync::assignments);
         let mut remote = vec!["env", AGENTS_WATCH_CHANGES_VARIABLE_ASSIGNMENT];
         remote.extend(sync_assignments.iter().map(String::as_str));
         remote.extend(["mimux", "agents", "watch"]);
@@ -223,8 +223,9 @@ mod tests {
             "ssh",
             &format!("printf '%s\\n' \"$@\" > \"$(dirname \"$0\")/arguments\"\n{body}"),
         );
-        let mut hosts = SshRemoteHosts::new(directory.path().to_owned());
-        hosts.ssh = Ssh::at(executable);
+        let hosts = SshRemoteHosts {
+            ssh: Ssh::at(executable),
+        };
         (directory, hosts)
     }
 

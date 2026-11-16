@@ -1,6 +1,6 @@
 //! The geometric Powerline and Powerline Extra symbols: U+E0B0 to U+E0BF, U+E0D2, and U+E0D4.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/powerline.zig` (see `LICENSE-GHOSTTY`).
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/powerline.zig` (see `LICENSE-GHOSTTY`).
 
 use std::f64::consts::SQRT_2;
 
@@ -95,8 +95,27 @@ fn half_circle(width: f64, height: f64) -> SpritePath {
     path
 }
 
+/// The outline of [`half_circle`]. A pixel of horizontal line leads into and out of the curves,
+/// so the inset stroke ends square against the left edge rather than on the curves' slight
+/// slopes.
 fn half_circle_outline(canvas: &mut Canvas, metrics: &CellMetrics, width: f64, height: f64) {
-    canvas.inner_stroke_path(half_circle(width, height), f64::from(metrics.box_thickness));
+    let radius = width.min(height / 2.0);
+    let control = radius * ARC_CONTROL;
+    let mut path = SpritePath::default();
+    path.move_to(0.0, 0.0);
+    path.line_to(1.0, 0.0);
+    path.curve_to(control, 0.0, radius, radius - control, radius, radius);
+    path.line_to(radius, height - radius);
+    path.curve_to(
+        radius,
+        height - radius + control,
+        control,
+        height,
+        1.0,
+        height,
+    );
+    path.line_to(0.0, height);
+    canvas.inner_stroke_path(path, f64::from(metrics.box_thickness));
 }
 
 /// U+E0D2: the cell filled but for a band along its middle that opens into a wedge at the right

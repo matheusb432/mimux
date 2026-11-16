@@ -1,14 +1,15 @@
 //! The Profiles page and a profile's project editor, which saves the members it edits against the
-//! members it read.
+//! members it read, with the palette commands that open, edit, and save it.
 
 use mimux_models::{
-    Profile, ProfileId, Project, ProjectId,
+    PROFILE_PROJECTS_MAX, Profile, ProfileId, Project, ProjectId,
     profiles::{ProfileProjectMembership, ProfileProjectsDraft, ProfileProjectsDraftError},
 };
 
 use super::{
-    Highlighted, PaletteContext, PaletteRow, PaletteSection, ProfileProjects,
-    ProfileProjectsUpdate, RowAction, RowIcon, RowKey,
+    Highlighted, Notice, Page, Palette, PaletteContext, PaletteEffect, PalettePage,
+    PaletteRequestKind, PaletteRow, PaletteSection, ProfileProjects, ProfileProjectsUpdate,
+    RowAction, RowIcon, RowKey, requests::PendingKind,
 };
 use crate::window_shell::profile_selector::count_label;
 
@@ -183,4 +184,61 @@ pub(super) fn profile_name(context: &PaletteContext<'_>, profile_id: ProfileId) 
         .iter()
         .find(|profile| profile.id() == profile_id)
         .map(|profile| profile.name().to_string())
+}
+
+impl Palette {
+    pub(super) fn edit_projects(&mut self, rows: &[PaletteRow]) -> Option<PaletteEffect> {
+        let row = self
+            .selected_index(rows)
+            .and_then(|index| rows.get(index))?;
+        let RowKey::Profile(profile_id) = row.key else {
+            return None;
+        };
+        self.show_page(PalettePage::Projects(profile_id))
+    }
+
+    fn editor_mut(&mut self) -> Option<&mut ProjectsEditor> {
+        match &mut self.page {
+            Page::Projects(page) => page.editor.as_mut(),
+            Page::Sessions | Page::Profiles | Page::Hosts => None,
+        }
+    }
+
+    pub(super) fn toggle_project(&mut self, project_id: &ProjectId) {
+        let Some(editor) = self.editor_mut() else {
+            return;
+        };
+        match editor.toggle(project_id) {
+            Ok(()) => {}
+            Err(ProfileProjectsDraftError::CapacityReached) => {
+                self.notice = Some(Notice::Hint(format!(
+                    "A profile holds at most {PROFILE_PROJECTS_MAX} projects."
+                )));
+            }
+            Err(error) => self.notice = Some(Notice::Failure(error.to_string())),
+        }
+    }
+
+    pub(super) fn move_project(&mut self, toward_start: bool) {
+        let Some(RowKey::Project(project_id)) = self.selected.clone() else {
+            return;
+        };
+        if let Some(editor) = self.editor_mut() {
+            editor.move_member(&project_id, toward_start);
+        }
+    }
+
+    pub(super) fn save_projects(&mut self) -> Option<PaletteEffect> {
+        let editor = self.editor_mut()?;
+        let Some(update) = editor.update() else {
+            self.notice = Some(Notice::Hint("No project changes to save.".to_owned()));
+            return None;
+        };
+        let subject = editor.profile().name().to_string();
+        self.request(
+            PendingKind::SaveProjects,
+            subject,
+            PaletteRequestKind::SaveProfileProjects(update),
+        )
+    }
 }

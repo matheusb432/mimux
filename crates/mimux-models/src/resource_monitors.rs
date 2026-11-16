@@ -1,6 +1,6 @@
-//! Resource monitors: recordings the server samples from Linux `/proc` of what the tmux server,
-//! each session's processes, mimux itself, and the system use, and the reports computed from
-//! them. `docs/agents/backend.md` owns the contract.
+//! Resource monitors: recordings the server samples from Linux `/proc` of what the multiplexer,
+//! tmux or herdr-core, each session's processes, mimux itself, and the system use, and the
+//! reports computed from them. `docs/agents/backend.md` owns the contract.
 
 use std::{
     fmt::{self, Display, Formatter},
@@ -8,6 +8,8 @@ use std::{
 };
 
 use thiserror::Error;
+
+use crate::system_settings::TerminalMultiplexer;
 
 pub mod reading;
 pub mod report;
@@ -214,6 +216,17 @@ impl Display for MonitorTime {
         }
     }
 }
+
+/// How reports and snapshots name `multiplexer`'s server: tmux's server or herdr-core's core.
+pub(crate) const fn multiplexer_server_name(multiplexer: TerminalMultiplexer) -> &'static str {
+    match multiplexer {
+        TerminalMultiplexer::Tmux => "tmux server",
+        TerminalMultiplexer::HerdrCore => "herdr-core server",
+    }
+}
+
+/// How reports and snapshots name herdr-core's holders.
+pub(crate) const HERDR_CORE_HOLDERS_NAME: &str = "herdr-core holders";
 
 /// The noun that agrees with `count`.
 pub(crate) const fn plural(count: u32, one: &'static str, many: &'static str) -> &'static str {

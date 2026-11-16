@@ -146,6 +146,7 @@ pub async fn devices(port: ConfiguredServerPort, command: DeviceCommand) -> Resu
             let mut value = mimux_client::request(mimux_wire::pb::PairDeviceRequest {
                 credential: arguments.payload.0.credential.expose().to_owned(),
                 label: arguments.payload.0.label.as_str().to_owned(),
+                credential_in_response: false,
             });
             value.metadata_mut().insert(
                 "origin",

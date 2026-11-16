@@ -27,6 +27,10 @@ const LISTEN_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long the server may take to exit after `SIGTERM` before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
+/// The name the benchmark server's configuration gives its machine, which session names and
+/// workspace URLs carry once the app learns it.
+pub const MACHINE_NAME: &str = "benchmark-host";
+
 /// Server configuration for a performance workload.
 #[derive(Default)]
 pub struct ServerOptions {
@@ -279,6 +283,7 @@ impl ServerProcess {
                     let mut exchange = request(mimux_wire::pb::PairDeviceRequest {
                         credential: grant.credential,
                         label: "Benchmark browser".to_owned(),
+                        credential_in_response: false,
                     });
                     exchange
                         .metadata_mut()
@@ -435,7 +440,7 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
 
     // The server refuses to start without this machine's name; `options.config` holds tables.
     let config = format!(
-        "[remote]\nname = \"benchmark-host\"\n\n{}",
+        "[remote]\nname = \"{MACHINE_NAME}\"\n\n{}",
         options.config.as_deref().unwrap_or_default()
     );
     let config_path = data_home.path().join("config.toml");

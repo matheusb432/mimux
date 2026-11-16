@@ -9,8 +9,11 @@ pub mod claude_usage;
 pub mod connections;
 pub mod db;
 pub mod fs;
+pub mod herdr_core;
 pub mod hermetic;
 pub mod multiplexer;
+#[cfg(target_os = "linux")]
+mod process_stat;
 pub mod pty;
 pub mod pwf;
 pub mod remote_hosts;
@@ -20,7 +23,6 @@ pub mod snapshot;
 pub mod ssh;
 pub mod tmux;
 pub mod web_push;
-pub mod zellij;
 
 pub mod agent_threads;
 pub mod app_db;
@@ -28,3 +30,4 @@ pub mod profile_terminal_tabs;
 pub mod profiles;
 pub mod projects;
 pub mod terminal_layouts;
+pub mod workspace;

@@ -1,6 +1,6 @@
 //! Branch Drawing Characters, U+F5D0 to U+F60D, for git-like graphs in the terminal.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite/draw/branch.zig` (see `LICENSE-GHOSTTY`), which
+//! Ported from Ghostty 1.4.0's `src/font/sprite/draw/branch.zig` (see `LICENSE-GHOSTTY`), which
 //! follows the character set Kitty describes.
 
 use tiny_skia::LineCap;

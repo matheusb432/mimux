@@ -1,0 +1,877 @@
+//! One stream's attachment to a herdr-core session over the API's attach stream, which Alt+w
+//! flips to the session's scratch companion, `scratch-<session>`, and back.
+//!
+//! The attachment keeps one [link](link) to the core for its whole life and streams the terminal
+//! it shows on an attach channel of that link: keys reach the program as typed, Ctrl+\
+//! included, and resizes reach it at once. A flip closes the channel after the keys typed before
+//! Alt+w, returns the viewer's modes to their defaults, erases its screen and scrollback, and
+//! attaches the other terminal with the scrollback herdr-core keeps for it, so the two histories
+//! stay apart. The scratch starts in the folder of the session's foreground program the first
+//! time it shows, and keeps running while hidden; when its program ends, the attachment flips
+//! back.
+//!
+//! A shown attachment sets its terminal's size. A hidden one attaches without claiming the size,
+//! holds back its resizes, and passes its viewer's input as automatic input, so it takes the
+//! size from no other viewer, and claims it once shown.
+//!
+//! The attachment asks the viewer's terminal for its colors and cell size, and passes them to
+//! herdr-core, which answers its programs' queries with them.
+//!
+//! Ctrl+Q quits the coding agent in the foreground of the terminal the attachment shows, as the
+//! tmux binding does: the attachment types the agent's quit keys in Ctrl+Q's place, and passes
+//! Ctrl+Q to any other program.
+
+use std::{
+    io::Read,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, Weak,
+        mpsc::{Receiver, SyncSender, sync_channel},
+    },
+    thread::JoinHandle,
+};
+
+use anyhow::Context as _;
+use mimux_application::ports::{
+    TerminalIo, TerminalSession, TerminalVisibilityControl, TerminalWorkingDirectory,
+    TerminalWorkingDirectoryError,
+};
+use mimux_models::{
+    SessionName,
+    agents::AgentHarness,
+    files::AbsolutePath,
+    terminal::{
+        AttachedTerminal, QuitKeyInput, ScratchToggleInput, TerminalVisibility,
+        dimensions::TerminalDimensions, foreground_agent_from_process_names,
+        scratch_companion_name,
+    },
+};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+
+use self::{
+    display::{ASK_DISPLAY, DisplayFacts},
+    link::{CallError, CoreLink, LinkStreams, ResultHook, StreamEnd},
+};
+use super::{
+    HerdrCore,
+    frame::{FrameChannel, FrameKind},
+    terminal_name::HerdrTerminalName,
+};
+use crate::multiplexer::{
+    AttachmentRequest, KEYSTROKE_INTERVAL, driver::MultiplexerDriver as _,
+    server_start::MultiplexerServerStart,
+};
+
+mod display;
+mod link;
+
+/// Scrollback lines a flip asks herdr-core to paint before the screen, as many as the user's tmux
+/// keeps; herdr-core keeps fewer.
+const FLIP_HISTORY_LINES: u32 = 10_000;
+/// Written between two terminals' output on a flip: it cancels an escape sequence left
+/// unfinished, returns the modes the previous terminal's program may have set to their defaults
+/// on both screens, as `hc attach` does when it detaches, leaves the alternate screen, and erases
+/// the screen and the scrollback.
+const FLIP_RESET: &[u8] = b"\x18\x1b[?2026l\x1b[?1049h\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\
+\x1b[=0;1u\x1b[>4;0m\x1b[4l\x1b[20l\x1b[?1l\x1b[?5l\x1b[?6l\x1b[?66l\x1b[?67l\x1b[?69l\x1b[?9l\
+\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\
+\x1b[?1016l\x1b[?2004l\x1b[?2031l\x1b[?2033l\x1b[?2048l\x1b[?7h\x1b[?25h\x1b[?1007h\x1b[r\
+\x1b[0 q\x1b(B\x1b[0m\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]22;\x1b\\\
+\x1b[H\x1b[2J\x1b[3J";
+/// Output chunks waiting for the stream bridge; a full relay holds back the link's reader, and
+/// with it the credit the core streams on.
+const OUTPUT_RELAY_DEPTH: usize = 16;
+/// Client input frames waiting to reach the link, as for any PTY.
+const INPUT_QUEUE_DEPTH: usize = 32;
+
+/// The terminals one attachment shows.
+struct AttachmentTerminals {
+    session_name: SessionName,
+    session: HerdrTerminalName,
+    /// None when the session is a companion itself or its companion's name is longer than
+    /// herdr-core allows; Alt+w then reaches the program.
+    scratch: Option<(SessionName, HerdrTerminalName)>,
+}
+
+impl AttachmentTerminals {
+    fn new(session_name: &SessionName) -> anyhow::Result<Self> {
+        let session = HerdrTerminalName::try_from(session_name)?;
+        let scratch = scratch_companion_name(session_name).and_then(|companion| {
+            let terminal = HerdrTerminalName::try_from(&companion).ok()?;
+            Some((companion, terminal))
+        });
+        Ok(Self {
+            session_name: session_name.clone(),
+            session,
+            scratch,
+        })
+    }
+
+    fn session_name(&self, attached: AttachedTerminal) -> Option<&SessionName> {
+        match attached {
+            AttachedTerminal::Session => Some(&self.session_name),
+            AttachedTerminal::Scratch => self.scratch.as_ref().map(|(name, _)| name),
+        }
+    }
+
+    fn terminal(&self, attached: AttachedTerminal) -> Option<&HerdrTerminalName> {
+        match attached {
+            AttachedTerminal::Session => Some(&self.session),
+            AttachedTerminal::Scratch => self.scratch.as_ref().map(|(_, terminal)| terminal),
+        }
+    }
+}
+
+/// The attachment's output, as the stream bridge reads it.
+enum Relayed {
+    /// Output since a flip; the relay drops output of flips before the latest.
+    Output { flip: u64, bytes: Vec<u8> },
+    /// The link ended while the terminal may live on, so the viewer attaches again.
+    Lost,
+}
+
+/// The attachment's output, across flips: it ends once its terminal finishes, and fails once the
+/// link to the core is lost.
+struct RelayReader {
+    chunks: Receiver<Relayed>,
+    flip: u64,
+    pending: Vec<u8>,
+    offset: usize,
+}
+
+impl Read for RelayReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        while self.offset == self.pending.len() {
+            let Ok(chunk) = self.chunks.recv() else {
+                return Ok(0);
+            };
+            let (flip, bytes) = match chunk {
+                Relayed::Output { flip, bytes } => (flip, bytes),
+                Relayed::Lost => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        "the link to herdr-core ended",
+                    ));
+                }
+            };
+            if flip < self.flip {
+                continue;
+            }
+            self.flip = flip;
+            self.pending = bytes;
+            self.offset = 0;
+        }
+        let count = buffer.len().min(self.pending.len() - self.offset);
+        buffer[..count].copy_from_slice(&self.pending[self.offset..self.offset + count]);
+        self.offset += count;
+        Ok(count)
+    }
+}
+
+/// How the attachment's output ends.
+#[derive(Clone, Copy, Debug)]
+enum OutputEnd {
+    /// The session's terminal finished.
+    Ended,
+    /// The link ended, or the session's terminal waits for a new shell.
+    Lost,
+}
+
+/// Serializes flips; locked for a whole flip, before `stream` whenever both are.
+struct FlipState {
+    stopping: bool,
+}
+
+/// What the link's reader, input, resizes, and flips share, locked only briefly, and never while
+/// waiting on the link or the relay.
+struct StreamState {
+    /// The terminal `channel` shows.
+    attached: AttachedTerminal,
+    /// The attach channel of the terminal the attachment shows; none during a flip and once the
+    /// output ended.
+    channel: Option<FrameChannel>,
+    /// Whether `channel` takes automatic input.
+    automatic_input: bool,
+    /// Counts flips, so output of a channel a flip replaced is dropped.
+    flip: u64,
+    /// Feeds the attachment's output until it ends.
+    relay: Option<SyncSender<Relayed>>,
+    dimensions: TerminalDimensions,
+    visibility: TerminalVisibility,
+    display: DisplayFacts,
+    /// Flips back from a scratch whose program ended, which run off the link's reader.
+    returns: Vec<JoinHandle<()>>,
+}
+
+struct Shared {
+    me: Weak<Shared>,
+    driver: HerdrCore,
+    home: PathBuf,
+    server_start: MultiplexerServerStart,
+    terminals: AttachmentTerminals,
+    link: Arc<CoreLink>,
+    /// The terminal the attachment shows, which changes as an attach's result arrives, before
+    /// the reader relays the new terminal's paint.
+    shown: watch::Sender<AttachedTerminal>,
+    flips: Mutex<FlipState>,
+    stream: Mutex<StreamState>,
+}
+
+impl Shared {
+    fn flips(&self) -> MutexGuard<'_, FlipState> {
+        self.flips.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stream(&self) -> MutexGuard<'_, StreamState> {
+        self.stream.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts the session's scratch companion in the folder of the session's foreground program,
+    /// unless it runs.
+    fn ensure_scratch(&self) -> anyhow::Result<()> {
+        let (companion, terminal) = self
+            .terminals
+            .scratch
+            .as_ref()
+            .context("the session has no scratch companion")?;
+        if self
+            .driver
+            .session_exists(companion)
+            .map_err(anyhow::Error::msg)?
+        {
+            return Ok(());
+        }
+        let directory = self
+            .driver
+            .session_working_directory(&self.terminals.session_name)
+            .map_or_else(
+                |error| {
+                    tracing::warn!(
+                        session = %self.terminals.session_name,
+                        error = format!("{error:#}"),
+                        "the scratch starts in the home folder: the session's folder is unknown"
+                    );
+                    self.home.clone()
+                },
+                |directory| directory.as_path().to_path_buf(),
+            );
+        self.driver.prepare_terminal_start();
+        let Err(failure) = self
+            .driver
+            .start_terminal(self.server_start, terminal, &directory)
+        else {
+            return Ok(());
+        };
+        // Another attachment of the session may have started it meanwhile.
+        if self
+            .driver
+            .session_exists(companion)
+            .map_err(anyhow::Error::msg)?
+        {
+            return Ok(());
+        }
+        anyhow::bail!("herdr-core failed to start the scratch: {failure}")
+    }
+
+    /// Relays `bytes` as output of the latest flip, unless the output ended.
+    fn relay(&self, bytes: Vec<u8>) {
+        let (relay, flip) = {
+            let stream = self.stream();
+            (stream.relay.clone(), stream.flip)
+        };
+        if let Some(relay) = relay {
+            let _ = relay.send(Relayed::Output { flip, bytes });
+        }
+    }
+
+    /// Attaches `attached`'s terminal, painting `history` lines of its scrollback first.
+    fn attach(&self, attached: AttachedTerminal, history: u32) -> Result<(), CallError> {
+        let terminal = self
+            .terminals
+            .terminal(attached)
+            .ok_or_else(|| CallError::Refused("the session has no scratch companion".to_owned()))?;
+        let (dimensions, visibility, display) = {
+            let stream = self.stream();
+            (stream.dimensions, stream.visibility, stream.display.clone())
+        };
+        let params = json!({
+            "terminal": terminal.as_str(),
+            "cols": dimensions.columns(),
+            "rows": dimensions.rows(),
+            "history": history,
+            "display": display,
+            // A hidden attachment sets no size until it is shown.
+            "resumed": visibility == TerminalVisibility::Hidden,
+        });
+        let me = self.me.clone();
+        let takes_automatic_input = self.link.takes_automatic_input();
+        let on_result: ResultHook = Box::new(move |result: &Value| {
+            if let Some(shared) = me.upgrade() {
+                shared.attached(attached, result, takes_automatic_input);
+            }
+        });
+        self.link
+            .call("terminal.attach", &params, Some(on_result))?;
+        let (channel, size) = {
+            let stream = self.stream();
+            // A resize, or a show, that arrived while attaching applies now.
+            let missed = stream.dimensions != dimensions || visibility != stream.visibility;
+            (
+                stream.channel,
+                (missed && stream.visibility == TerminalVisibility::Shown)
+                    .then_some(stream.dimensions),
+            )
+        };
+        let channel = channel.ok_or_else(|| {
+            CallError::Refused("herdr-core attached without naming a channel".to_owned())
+        })?;
+        if let Some(size) = size {
+            self.send_size(channel, size);
+        }
+        Ok(())
+    }
+
+    /// Streams the attach channel `result` names, which shows `attached`, from here on.
+    fn attached(&self, attached: AttachedTerminal, result: &Value, takes_automatic_input: bool) {
+        let channel = FrameChannel::from_reply(result);
+        {
+            let mut stream = self.stream();
+            stream.channel = channel;
+            if channel.is_none() {
+                return;
+            }
+            stream.attached = attached;
+            stream.automatic_input = takes_automatic_input && result["automatic_input"] == true;
+        }
+        self.shown
+            .send_if_modified(|shown| std::mem::replace(shown, attached) != attached);
+    }
+
+    /// Sends the viewer's size, which makes the attachment the one whose size the terminal takes.
+    fn send_size(&self, channel: FrameChannel, dimensions: TerminalDimensions) {
+        let size = [
+            dimensions.columns().to_le_bytes(),
+            dimensions.rows().to_le_bytes(),
+        ]
+        .concat();
+        if let Err(error) = self.link.send(channel, FrameKind::Resize, &size) {
+            tracing::debug!(
+                error = format!("{error:#}"),
+                "herdr-core resize did not reach the core"
+            );
+        }
+    }
+
+    /// Ends the attachment's output.
+    fn end_output(&self, end: OutputEnd) {
+        let relay = {
+            let mut stream = self.stream();
+            stream.channel = None;
+            stream.relay.take()
+        };
+        if let (Some(relay), OutputEnd::Lost) = (relay, end) {
+            let _ = relay.send(Relayed::Lost);
+        }
+    }
+
+    /// Takes the viewer's replies to [`ASK_DISPLAY`] out of `frame` and passes what they
+    /// changed to the core; returns the rest, or none when nothing is left.
+    fn take_display_replies(&self, frame: Vec<u8>) -> Option<Vec<u8>> {
+        if !frame.contains(&0x1b) {
+            return Some(frame);
+        }
+        let (rest, changed) = {
+            let mut stream = self.stream();
+            let before = stream.display.clone();
+            let rest = stream.display.take_replies(&frame);
+            let changed = (stream.display != before)
+                .then(|| {
+                    stream
+                        .channel
+                        .map(|channel| (channel, stream.display.clone()))
+                })
+                .flatten();
+            (rest, changed)
+        };
+        if let Some((channel, facts)) = changed {
+            match serde_json::to_vec(&facts) {
+                Ok(facts) => {
+                    let _ = self.link.send(channel, FrameKind::Facts, &facts);
+                }
+                Err(error) => tracing::warn!(%error, "herdr-core display facts did not encode"),
+            }
+        }
+        (!rest.is_empty()).then_some(rest)
+    }
+
+    /// Sends a viewer's input to the shown terminal; between flips, it is dropped.
+    fn send_input(&self, frame: &[u8]) {
+        let (channel, kind) = {
+            let stream = self.stream();
+            // A hidden viewer's input answers queries rather than typing, so it claims no size.
+            let kind = if stream.visibility == TerminalVisibility::Hidden && stream.automatic_input
+            {
+                FrameKind::AutomaticInput
+            } else {
+                FrameKind::Data
+            };
+            (stream.channel, kind)
+        };
+        if let Some(channel) = channel
+            && let Err(error) = self.link.send(channel, kind, frame)
+        {
+            tracing::debug!(
+                error = format!("{error:#}"),
+                "herdr-core input did not reach the core"
+            );
+        }
+    }
+}
+
+impl LinkStreams for Shared {
+    fn data(&self, channel: FrameChannel, bytes: Vec<u8>) {
+        let (relay, flip) = {
+            let stream = self.stream();
+            if stream.channel != Some(channel) {
+                return;
+            }
+            (stream.relay.clone(), stream.flip)
+        };
+        if let Some(relay) = relay {
+            let _ = relay.send(Relayed::Output { flip, bytes });
+        }
+    }
+
+    fn closed(&self, channel: FrameChannel, end: StreamEnd) {
+        let (attached, flip) = {
+            let mut stream = self.stream();
+            if stream.channel != Some(channel) {
+                return;
+            }
+            stream.channel = None;
+            (stream.attached, stream.flip)
+        };
+        tracing::debug!(session = %self.terminals.session_name, ?attached, ?end, "herdr-core closed the attach stream");
+        match (attached, end) {
+            (AttachedTerminal::Session, StreamEnd::Finished { .. }) => {
+                self.end_output(OutputEnd::Ended);
+            }
+            (AttachedTerminal::Session, StreamEnd::Interrupted { .. } | StreamEnd::Unexplained) => {
+                self.end_output(OutputEnd::Lost);
+            }
+            (AttachedTerminal::Scratch, _) => {
+                let Some(shared) = self.me.upgrade() else {
+                    return;
+                };
+                // A flip waits on the link's reader for its attach, so it runs elsewhere.
+                let returning = std::thread::Builder::new()
+                    .name("herdr-core scratch return".to_owned())
+                    .spawn(move || return_from_scratch(&shared, flip));
+                match returning {
+                    Ok(returning) => {
+                        let mut stream = self.stream();
+                        stream.returns.retain(|returning| !returning.is_finished());
+                        stream.returns.push(returning);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "herdr-core scratch return failed to start");
+                        self.end_output(OutputEnd::Lost);
+                    }
+                }
+            }
+        }
+    }
+
+    fn lost(&self) {
+        tracing::info!(session = %self.terminals.session_name, "the link to herdr-core ended");
+        self.end_output(OutputEnd::Lost);
+    }
+}
+
+/// Shows the session again once the scratch shown since flip `flip` closed, unless a later flip
+/// replaced it or the attachment stops.
+fn return_from_scratch(shared: &Arc<Shared>, flip: u64) {
+    let flips = shared.flips();
+    if flips.stopping {
+        return;
+    }
+    {
+        let stream = shared.stream();
+        if stream.flip != flip || stream.relay.is_none() {
+            return;
+        }
+    }
+    flip_to(shared, AttachedTerminal::Session);
+}
+
+/// Closes the shown terminal's channel and shows `attached` in its place; the caller holds the
+/// flip lock.
+fn flip_to(shared: &Shared, attached: AttachedTerminal) {
+    if attached == AttachedTerminal::Scratch
+        && let Err(error) = shared.ensure_scratch()
+    {
+        tracing::warn!(
+            session = %shared.terminals.session_name,
+            error = format!("{error:#}"),
+            "herdr-core scratch failed to start"
+        );
+        return;
+    }
+    let replaced = {
+        let mut stream = shared.stream();
+        if stream.relay.is_none() {
+            return;
+        }
+        stream.flip += 1;
+        stream.channel.take()
+    };
+    // The core reads frames in order, so the keys typed before the flip reach their terminal.
+    if let Some(channel) = replaced {
+        let _ = shared.link.send(channel, FrameKind::Close, &[]);
+    }
+    shared.relay(FLIP_RESET.to_vec());
+    match shared.attach(attached, FLIP_HISTORY_LINES) {
+        Ok(()) => {}
+        Err(CallError::Refused(refusal)) => {
+            tracing::warn!(
+                session = %shared.terminals.session_name,
+                ?attached,
+                %refusal,
+                "herdr-core attach failed"
+            );
+            match attached {
+                AttachedTerminal::Scratch => flip_to(shared, AttachedTerminal::Session),
+                AttachedTerminal::Session => shared.end_output(OutputEnd::Ended),
+            }
+        }
+        Err(CallError::Lost) => shared.end_output(OutputEnd::Lost),
+    }
+}
+
+/// Shows the other terminal, unless the attachment stops or its output ended.
+fn toggle(shared: &Shared) {
+    let flips = shared.flips();
+    if flips.stopping {
+        return;
+    }
+    let attached = {
+        let stream = shared.stream();
+        if stream.relay.is_none() {
+            return;
+        }
+        stream.attached.toggled()
+    };
+    flip_to(shared, attached);
+}
+
+/// The coding agent in the foreground of the terminal the attachment shows, or none when none
+/// runs there or its processes are unknown.
+fn shown_foreground_agent(shared: &Shared) -> Option<AgentHarness> {
+    let attached = shared.stream().attached;
+    let terminal = shared.terminals.terminal(attached)?;
+    match shared.driver.foreground_process_names(terminal) {
+        Ok(names) => foreground_agent_from_process_names(names.iter().map(String::as_str)),
+        Err(error) => {
+            tracing::warn!(
+                terminal = terminal.as_str(),
+                error = format!("{error:#}"),
+                "Ctrl+Q reaches the program: its terminal's foreground is unknown"
+            );
+            None
+        }
+    }
+}
+
+/// Sends each keystroke in a frame of its own, [`KEYSTROKE_INTERVAL`] after the one before, so a
+/// program reads them as separate keys.
+fn type_keystrokes(shared: &Shared, keystrokes: Vec<Vec<u8>>) {
+    for (index, keystroke) in keystrokes.into_iter().enumerate() {
+        if index > 0 {
+            std::thread::sleep(KEYSTROKE_INTERVAL);
+        }
+        shared.send_input(&keystroke);
+    }
+}
+
+fn forward_input(mut input: mpsc::Receiver<Vec<u8>>, shared: &Shared) {
+    // Whether the program received the latest Ctrl+Q, and so receives its release.
+    let mut quit_key_reached_program = false;
+    while let Some(frame) = input.blocking_recv() {
+        let Some(frame) = shared.take_display_replies(frame) else {
+            continue;
+        };
+        if shared.terminals.scratch.is_some() {
+            match ScratchToggleInput::from_frame(&frame) {
+                ScratchToggleInput::Toggle => {
+                    toggle(shared);
+                    continue;
+                }
+                ScratchToggleInput::Release => continue,
+                ScratchToggleInput::Other => {}
+            }
+        }
+        match QuitKeyInput::from_frame(&frame) {
+            QuitKeyInput::Press(press) => {
+                if let Some(agent) = shown_foreground_agent(shared) {
+                    quit_key_reached_program = false;
+                    type_keystrokes(shared, press.agent_quit_keystrokes(agent));
+                    continue;
+                }
+                quit_key_reached_program = true;
+            }
+            QuitKeyInput::Release if !quit_key_reached_program => continue,
+            QuitKeyInput::Release | QuitKeyInput::Other => {}
+        }
+        shared.send_input(&frame);
+    }
+}
+
+/// A herdr-core session's attachment for one stream.
+pub(super) struct HerdrCoreAttachment {
+    shared: Arc<Shared>,
+    io: Option<TerminalIo>,
+    shown: watch::Receiver<AttachedTerminal>,
+    input_thread: Option<JoinHandle<()>>,
+}
+
+impl HerdrCoreAttachment {
+    /// Attaches the request's session, painting its current screen.
+    pub(super) fn open(
+        driver: &HerdrCore,
+        request: &AttachmentRequest<'_>,
+    ) -> anyhow::Result<Self> {
+        let terminals = AttachmentTerminals::new(request.session_name)?;
+        let link = CoreLink::open(driver)?;
+        let (relay, chunks) = sync_channel(OUTPUT_RELAY_DEPTH);
+        let (shown_sender, shown) = watch::channel(AttachedTerminal::Session);
+        let shared = Arc::new_cyclic(|me| Shared {
+            me: me.clone(),
+            driver: driver.clone(),
+            home: request.home.to_path_buf(),
+            server_start: request.server_start,
+            terminals,
+            link: Arc::clone(&link),
+            shown: shown_sender,
+            flips: Mutex::new(FlipState { stopping: false }),
+            stream: Mutex::new(StreamState {
+                attached: AttachedTerminal::Session,
+                channel: None,
+                automatic_input: false,
+                flip: 0,
+                relay: Some(relay),
+                dimensions: request.dimensions,
+                visibility: request.visibility,
+                display: DisplayFacts::default(),
+                returns: Vec::new(),
+            }),
+        });
+        let streams: Weak<Shared> = Arc::downgrade(&shared);
+        link.serve(streams);
+        let (input, input_receiver) = mpsc::channel(INPUT_QUEUE_DEPTH);
+        let input_shared = Arc::clone(&shared);
+        let input_thread = std::thread::Builder::new()
+            .name("herdr-core attach input".to_owned())
+            .spawn(move || forward_input(input_receiver, &input_shared));
+        let input_thread = match input_thread {
+            Ok(input_thread) => input_thread,
+            Err(error) => {
+                link.close();
+                return Err(error.into());
+            }
+        };
+        let reader = RelayReader {
+            chunks,
+            flip: 0,
+            pending: Vec::new(),
+            offset: 0,
+        };
+        let mut attachment = Self {
+            shared,
+            io: Some(TerminalIo::new(Box::new(reader), input)),
+            shown,
+            input_thread: Some(input_thread),
+        };
+        let attached = {
+            let _flips = attachment.shared.flips();
+            attachment.shared.attach(AttachedTerminal::Session, 0)
+        };
+        if let Err(error) = attached {
+            attachment.stop();
+            return Err(anyhow::Error::new(error).context(format!(
+                "attaching herdr-core terminal {}",
+                attachment.shared.terminals.session.as_str()
+            )));
+        }
+        attachment.shared.relay(ASK_DISPLAY.to_vec());
+        Ok(attachment)
+    }
+
+    /// Ends the link and the attachment's output; the input thread ends once every input sender
+    /// is gone.
+    fn stop(&mut self) {
+        // An unclaimed reader would leave the link's reader waiting on a full relay, and an
+        // unclaimed input sender would keep the input queue open.
+        self.io = None;
+        {
+            let mut stream = self.shared.stream();
+            stream.channel = None;
+            stream.relay = None;
+        }
+        // Calls waiting on the link fail once it closes, which ends a flip under way.
+        self.shared.link.close();
+        self.shared.flips().stopping = true;
+        let returns = std::mem::take(&mut self.shared.stream().returns);
+        for returning in returns {
+            let _ = returning.join();
+        }
+    }
+}
+
+impl Drop for HerdrCoreAttachment {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl TerminalSession for HerdrCoreAttachment {
+    fn take_io(&mut self) -> Option<TerminalIo> {
+        self.io.take()
+    }
+
+    fn working_directory(&self) -> Arc<dyn TerminalWorkingDirectory> {
+        Arc::new(AttachedWorkingDirectory {
+            shared: Arc::clone(&self.shared),
+            shown: self.shown.clone(),
+        })
+    }
+
+    fn visibility_control(&self) -> Arc<dyn TerminalVisibilityControl> {
+        Arc::new(AttachmentVisibility {
+            shared: Arc::clone(&self.shared),
+        })
+    }
+
+    fn attached_terminal(&self) -> Option<watch::Receiver<AttachedTerminal>> {
+        Some(self.shown.clone())
+    }
+
+    fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
+        let channel = {
+            let mut stream = self.shared.stream();
+            stream.dimensions = dimensions;
+            stream
+                .channel
+                .filter(|_| stream.visibility == TerminalVisibility::Shown)
+        };
+        if let Some(channel) = channel {
+            self.shared.send_size(channel, dimensions);
+        }
+        Ok(())
+    }
+
+    fn shutdown(mut self: Box<Self>) {
+        self.stop();
+        // The bridge drops its input sender before shutting down, which closes the queue.
+        if let Some(input_thread) = self.input_thread.take() {
+            let _ = input_thread.join();
+        }
+    }
+}
+
+/// Lets a hidden attachment leave its terminal's size to shown ones.
+struct AttachmentVisibility {
+    shared: Arc<Shared>,
+}
+
+impl TerminalVisibilityControl for AttachmentVisibility {
+    fn set_visibility(&self, visibility: TerminalVisibility) -> anyhow::Result<()> {
+        let shown = {
+            let mut stream = self.shared.stream();
+            stream.visibility = visibility;
+            (visibility == TerminalVisibility::Shown)
+                .then_some(stream.channel.map(|channel| (channel, stream.dimensions)))
+                .flatten()
+        };
+        if let Some((channel, dimensions)) = shown {
+            self.shared.send_size(channel, dimensions);
+            // The viewer's colors may have changed while it showed something else.
+            self.shared.relay(ASK_DISPLAY.to_vec());
+        }
+        Ok(())
+    }
+}
+
+/// The folder of the foreground program of the terminal the attachment shows.
+struct AttachedWorkingDirectory {
+    shared: Arc<Shared>,
+    shown: watch::Receiver<AttachedTerminal>,
+}
+
+impl TerminalWorkingDirectory for AttachedWorkingDirectory {
+    fn current_directory(&self) -> Result<AbsolutePath, TerminalWorkingDirectoryError> {
+        let attached = *self.shown.borrow();
+        let session_name = self
+            .shared
+            .terminals
+            .session_name(attached)
+            .ok_or(TerminalWorkingDirectoryError::Unavailable)?;
+        self.shared
+            .driver
+            .session_working_directory(session_name)
+            .map_err(TerminalWorkingDirectoryError::Inspection)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read as _;
+
+    use super::{RelayReader, Relayed};
+
+    fn reader(chunks: Vec<Relayed>) -> RelayReader {
+        let (relay, receiver) = std::sync::mpsc::sync_channel(chunks.len());
+        for chunk in chunks {
+            relay.send(chunk).unwrap();
+        }
+        RelayReader {
+            chunks: receiver,
+            flip: 0,
+            pending: Vec::new(),
+            offset: 0,
+        }
+    }
+
+    fn output(flip: u64, bytes: &[u8]) -> Relayed {
+        Relayed::Output {
+            flip,
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn the_relay_drops_output_from_terminals_before_the_latest_flip() {
+        let mut reader = reader(vec![
+            output(0, b"session "),
+            output(1, b"[reset]"),
+            output(0, b"late session"),
+            output(1, b" scratch"),
+        ]);
+
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+
+        assert_eq!(output, "session [reset] scratch");
+    }
+
+    #[test]
+    fn a_lost_link_fails_the_output_after_what_came_before() {
+        let mut reader = reader(vec![output(0, b"screen"), Relayed::Lost]);
+
+        let mut output = Vec::new();
+        let error = reader.read_to_end(&mut output).unwrap_err();
+
+        assert_eq!(output, b"screen");
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+    }
+}

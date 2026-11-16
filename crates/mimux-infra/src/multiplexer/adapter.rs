@@ -1,7 +1,7 @@
 //! Implements the terminal ports once for every multiplexer driver.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
 };
@@ -17,8 +17,8 @@ use mimux_models::{
 };
 
 use super::{
-    Multiplexer, MultiplexerError, driver::MultiplexerDriver, output_failure, run_bounded,
-    run_interactive, server_start::MultiplexerServerStart, validated_session_names,
+    Multiplexer, MultiplexerError, driver::MultiplexerDriver, server_start::MultiplexerServerStart,
+    validated_session_names,
 };
 use crate::{
     child_process_log::{ChildProcessVerbosity, run_logged_status},
@@ -100,25 +100,17 @@ fn create_detached_session<D: MultiplexerDriver>(
             session_name: name.clone(),
         });
     }
-    let output = run_bounded(
-        D::LABEL,
-        &mut driver.create_session_command(server_start, name, directory),
-        ChildProcessVerbosity::Info,
-    )
-    .map_err(anyhow::Error::msg)
-    .map_err(TerminalClientError::Creation)?;
-    if output.status.success() {
+    driver.prepare_session_creation();
+    let Err(failure) = driver.create_session(server_start, name, directory) else {
         return Ok(());
-    }
+    };
     // A concurrent creator may have taken the name after the first check.
     if has_session(driver, name).unwrap_or(false) {
         return Err(TerminalClientError::AlreadyExists {
             session_name: name.clone(),
         });
     }
-    Err(TerminalClientError::Creation(anyhow::Error::msg(
-        output_failure(D::LABEL, "create session", &output),
-    )))
+    Err(TerminalClientError::Creation(anyhow::Error::msg(failure)))
 }
 
 fn session_target<D: MultiplexerDriver>(
@@ -162,24 +154,21 @@ impl<D: MultiplexerDriver> TerminalClient for MultiplexerAdapter<D> {
         visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let session_name = session_target::<D>(target)?;
-        let spec = ChildSpec {
-            program: self.driver.executable().to_owned(),
-            args: D::attach_args(session_name, visibility),
-        };
-        let process =
-            PtyProcess::spawn(&spec, &self.home, dimensions).map_err(TerminalClientError::Open)?;
-        let visibility_control = Arc::new(ClientVisibility {
-            driver: self.driver.clone(),
-            client_tty: process.tty_name(),
-        });
-        Ok(Box::new(MultiplexerTerminalSession {
-            process,
-            working_directory: Arc::new(SessionWorkingDirectory {
-                driver: self.driver.clone(),
-                session_name: session_name.clone(),
-            }),
-            visibility_control,
-        }))
+        if !D::addresses(session_name) {
+            return Err(TerminalClientError::Open(anyhow::anyhow!(
+                "{} cannot address a session named {session_name}",
+                D::LABEL
+            )));
+        }
+        self.driver
+            .open_attachment(AttachmentRequest {
+                home: &self.home,
+                server_start: self.server_start,
+                session_name,
+                dimensions,
+                visibility,
+            })
+            .map_err(TerminalClientError::Open)
     }
 
     fn create(
@@ -225,13 +214,43 @@ impl<D: MultiplexerDriver> Multiplexer for MultiplexerAdapter<D> {
         if !D::addresses(name) {
             return Err(MultiplexerError::Name(SessionNameError));
         }
-        run_interactive(
-            D::LABEL,
-            &mut self
-                .driver
-                .attach_or_create_command(self.server_start, name),
-        )
+        self.driver
+            .attach_or_create(self.server_start, name, &self.home)
     }
+}
+
+/// What [`MultiplexerDriver::open_attachment`] attaches, and where.
+pub(crate) struct AttachmentRequest<'request> {
+    /// The neutral working directory for the attach client.
+    pub(crate) home: &'request Path,
+    pub(crate) server_start: MultiplexerServerStart,
+    pub(crate) session_name: &'request SessionName,
+    pub(crate) dimensions: TerminalDimensions,
+    pub(crate) visibility: TerminalVisibility,
+}
+
+/// Runs the driver's attach client for the request's session in a PTY of its own.
+pub(super) fn open_pty_attachment<D: MultiplexerDriver>(
+    driver: &D,
+    request: &AttachmentRequest<'_>,
+) -> anyhow::Result<Box<dyn TerminalSession>> {
+    let spec = ChildSpec {
+        program: driver.executable().to_owned(),
+        args: D::attach_args(request.session_name, request.visibility),
+    };
+    let process = PtyProcess::spawn(&spec, request.home, request.dimensions)?;
+    let visibility_control = Arc::new(ClientVisibility {
+        driver: driver.clone(),
+        client_tty: process.tty_name(),
+    });
+    Ok(Box::new(MultiplexerTerminalSession {
+        process,
+        working_directory: Arc::new(SessionWorkingDirectory {
+            driver: driver.clone(),
+            session_name: request.session_name.clone(),
+        }),
+        visibility_control,
+    }))
 }
 
 struct SessionWorkingDirectory<D> {

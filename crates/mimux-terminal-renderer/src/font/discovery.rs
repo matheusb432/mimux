@@ -1,6 +1,6 @@
 //! Font discovery through the system fontconfig library.
 //!
-//! Queries match Ghostty 1.3.1's `src/font/discovery.zig` (see `LICENSE-GHOSTTY`):
+//! Queries match Ghostty 1.4.0's `src/font/discovery.zig` (see `LICENSE-GHOSTTY`):
 //! every query asks for monospace spacing, and results come from `FcFontSort` so a
 //! family request always yields fontconfig's best substitute first.
 
@@ -383,8 +383,7 @@ impl DiscoveredFace {
     #[must_use]
     pub fn family(&self) -> String {
         self.string(constants::FC_FAMILY)
-            .map(|family| family.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|family| family.to_string_lossy().into_owned())
     }
 
     /// Whether any of the face's family names equals `family`, ignoring ASCII case.
@@ -399,8 +398,7 @@ impl DiscoveredFace {
     #[must_use]
     pub fn full_name(&self) -> String {
         self.string(constants::FC_FULLNAME)
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
+            .map_or_default(|name| name.to_string_lossy().into_owned())
     }
 
     pub(crate) fn variations(&self) -> &[FontVariation] {

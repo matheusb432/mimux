@@ -4,3 +4,8 @@ mod agent_threads;
 mod database;
 mod directory_listing;
 mod snapshot;
+mod workspace_apply;
+mod workspace_backup;
+mod workspace_capture;
+mod workspace_records;
+mod workspace_store;

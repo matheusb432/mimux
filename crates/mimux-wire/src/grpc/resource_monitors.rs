@@ -5,10 +5,13 @@ use mimux_models::resource_monitors::{
     ResourceMonitorId, ResourceMonitorLabel, ResourceMonitorPlan, ResourceMonitorSchedule,
     ResourceMonitorState,
     report::{
-        CpuSummary, MemorySummary, ProcessGroupSummary, ProcessSummary, ResourceReport,
-        SessionSummary, SystemSummary, TmuxServerSummary,
+        CpuSummary, MemorySummary, MultiplexerServerSummary, ProcessGroupSummary, ProcessSummary,
+        ResourceReport, SessionSummary, SystemSummary,
     },
-    sample::{ProcessGroupUsage, ProcessUsage, SessionUsage, TmuxServerUsage},
+    sample::{
+        MultiplexerCompanions, MultiplexerServerUsage, ProcessGroupUsage, ProcessUsage,
+        SessionUsage,
+    },
     snapshot::ResourceSnapshot,
 };
 
@@ -125,18 +128,20 @@ impl From<MemorySummary> for pb::MemorySummary {
     }
 }
 
-impl From<&TmuxServerSummary> for pb::TmuxServerSummary {
-    fn from(server: &TmuxServerSummary) -> Self {
+impl From<&MultiplexerServerSummary> for pb::MultiplexerServerSummary {
+    fn from(server: &MultiplexerServerSummary) -> Self {
         Self {
+            multiplexer: pb::TerminalMultiplexer::from(server.multiplexer).into(),
             pid: server.pid.get(),
             restarts: server.restarts,
             cpu: server.cpu.map(Into::into),
             rss: Some(server.rss.into()),
             threads_max: server.threads_max,
-            clients_last: server.clients_last,
-            clients_max: server.clients_max,
+            clients_last: server.clients.map(|clients| clients.last),
+            clients_max: server.clients.map(|clients| clients.max),
             sessions_last: server.sessions_last,
             sessions_max: server.sessions_max,
+            holders: server.holders.as_ref().map(Into::into),
         }
     }
 }
@@ -164,8 +169,8 @@ impl From<&SessionSummary> for pb::SessionSummary {
             rss: Some(session.rss.into()),
             processes_last: session.processes_last,
             processes_max: session.processes_max,
-            clients_last: session.clients_last,
-            clients_max: session.clients_max,
+            clients_last: session.clients.map(|clients| clients.last),
+            clients_max: session.clients.map(|clients| clients.max),
             top_processes: session.top_processes.iter().map(Into::into).collect(),
         }
     }
@@ -206,7 +211,7 @@ impl From<&ResourceReport> for pb::ResourceReport {
             sample_count: coverage.sample_count,
             gap_count: coverage.gap_count,
             gap_seconds: coverage.gap_total.as_secs(),
-            tmux_server: report.tmux_server.as_ref().map(Into::into),
+            multiplexer_server: report.multiplexer_server.as_ref().map(Into::into),
             session_count: report.session_count,
             sessions: report.sessions.iter().map(Into::into).collect(),
             mimux_server: report.mimux_server.as_ref().map(Into::into),
@@ -221,15 +226,26 @@ impl From<&ResourceReport> for pb::ResourceReport {
     }
 }
 
-impl From<&TmuxServerUsage> for pb::TmuxServerUsage {
-    fn from(server: &TmuxServerUsage) -> Self {
+impl From<&MultiplexerServerUsage> for pb::MultiplexerServerUsage {
+    fn from(server: &MultiplexerServerUsage) -> Self {
+        let (clients, control_clients, holders) = match &server.companions {
+            MultiplexerCompanions::Tmux {
+                clients,
+                control_clients,
+            } => (Some(*clients), Some(*control_clients), None),
+            MultiplexerCompanions::HerdrCore { holders } => {
+                (None, None, holders.as_ref().map(Into::into))
+            }
+        };
         Self {
+            multiplexer: pb::TerminalMultiplexer::from(server.multiplexer()).into(),
             pid: server.pid.get(),
             cpu_percent: share(server.cpu),
             rss_bytes: server.rss.get(),
             threads: server.threads,
-            clients: server.clients,
-            control_clients: server.control_clients,
+            clients,
+            control_clients,
+            holders,
         }
     }
 }
@@ -276,7 +292,7 @@ impl From<&ResourceSnapshot> for pb::ResourceSnapshot {
         Self {
             sampled_at_unix_micros: sample.sampled_at.unix_micros(),
             window_millis: u32::try_from(snapshot.window.as_millis()).unwrap_or(u32::MAX),
-            tmux_server: sample.tmux_server.as_ref().map(Into::into),
+            multiplexer_server: sample.multiplexer_server.as_ref().map(Into::into),
             session_count: snapshot.session_count,
             sessions: sample.sessions.iter().map(Into::into).collect(),
             mimux_server: sample.mimux_server.as_ref().map(Into::into),

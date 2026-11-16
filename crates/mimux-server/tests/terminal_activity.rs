@@ -14,6 +14,7 @@ use mimux_models::{
 };
 use mimux_wire::terminal_activity::{self, TerminalActivityClientFrame};
 
+mod herdr_core;
 mod remote_hosts;
 use crate::support;
 
@@ -581,7 +582,11 @@ async fn push_active_projects_notify_unviewed_attention_once_until_viewed() {
     assert_eq!(payload["notification"]["body"], "Build: Tests passed");
     assert_eq!(
         payload["notification"]["navigate"],
-        "https://mimux.example/terminal?term=work"
+        format!(
+            "https://mimux.example/terminal?term={}:work",
+            support::HOST_NAME
+        ),
+        "the link names this machine, so the app opens its session from either box"
     );
     assert_eq!(payload["notification"]["tag"], "work");
 

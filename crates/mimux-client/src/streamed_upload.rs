@@ -87,6 +87,30 @@ impl StreamedUpload<UploadProjectFileResponse> {
             upload_request_timeout(data_size_bytes),
         )
     }
+
+    /// Uploads into the current destination of `host`'s project, which that host's own Mimux
+    /// resolves, so the caller confirms no folder.
+    pub fn upload_remote_project_file(
+        project_id: String,
+        host: String,
+        file_name: String,
+        data_size_bytes: u64,
+    ) -> Result<Self, StreamedUploadTooLarge> {
+        let fields = UploadProjectFileRequest {
+            project_id,
+            directory_path: None,
+            file_name,
+            data: Vec::new(),
+            host: Some(host),
+        };
+        Self::new(
+            "UploadProjectFile",
+            &fields,
+            UPLOAD_PROJECT_FILE_DATA_FIELD,
+            data_size_bytes,
+            upload_request_timeout(data_size_bytes),
+        )
+    }
 }
 
 impl StreamedUpload<AppendUploadChunkResponse> {
@@ -355,8 +379,28 @@ mod tests {
                 project_id: "MUX".to_owned(),
                 directory_path: Some("/work/mux/.mimux/uploads".to_owned()),
                 file_name: "a.ogg".to_owned(),
-                data,
+                data: data.clone(),
                 host: None,
+            }
+        );
+
+        let upload = StreamedUpload::upload_remote_project_file(
+            "MUX".to_owned(),
+            "notebook".to_owned(),
+            "a.ogg".to_owned(),
+            size,
+        )
+        .unwrap();
+        let request =
+            UploadProjectFileRequest::decode(unframed_message(&wire_body(&upload, &data))).unwrap();
+        assert_eq!(
+            request,
+            UploadProjectFileRequest {
+                project_id: "MUX".to_owned(),
+                directory_path: None,
+                file_name: "a.ogg".to_owned(),
+                data,
+                host: Some("notebook".to_owned()),
             }
         );
     }

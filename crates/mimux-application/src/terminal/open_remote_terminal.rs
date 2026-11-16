@@ -4,7 +4,7 @@ use mimux_models::{
 };
 use thiserror::Error;
 
-use crate::ports::{RemoteHostClient, TerminalClientError, TerminalSession};
+use crate::ports::{RemoteHostClient, RemoteTerminalClient, TerminalClientError, TerminalSession};
 
 pub struct OpenRemoteTerminal {
     pub host: RemoteHost,
@@ -44,6 +44,7 @@ pub async fn execute(
     command: OpenRemoteTerminal,
     remote_hosts: &[RemoteHostSessions],
     client: &impl RemoteHostClient,
+    terminals: &impl RemoteTerminalClient,
 ) -> Result<OpenedRemoteTerminal, OpenRemoteTerminalError> {
     let listing = remote_hosts
         .iter()
@@ -71,9 +72,9 @@ pub async fn execute(
     } else {
         None
     };
-    let client = client.clone();
+    let terminals = terminals.clone();
     let session = tokio::task::spawn_blocking(move || {
-        client.open(
+        terminals.open(
             &command.host,
             &command.session_name,
             command.dimensions,
@@ -170,7 +171,9 @@ mod tests {
                 "attaching uploads no file"
             ))))
         }
+    }
 
+    impl RemoteTerminalClient for Host {
         fn open(
             &self,
             _: &RemoteHost,
@@ -214,6 +217,7 @@ mod tests {
                     listed.iter().map(|name| session(name)).collect(),
                 ),
             }],
+            &client,
             &client,
         )
         .await;

@@ -17,21 +17,21 @@ use mimux_models::TerminalMultiplexer;
 /// use mimux_server::cli::MultiplexerKind;
 ///
 /// assert_eq!(
-///     TerminalMultiplexer::from(MultiplexerKind::Zellij),
-///     TerminalMultiplexer::Zellij
+///     TerminalMultiplexer::from(MultiplexerKind::Tmux),
+///     TerminalMultiplexer::Tmux
 /// );
 /// ```
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MultiplexerKind {
     Tmux,
-    Zellij,
+    HerdrCore,
 }
 
 impl From<MultiplexerKind> for TerminalMultiplexer {
     fn from(kind: MultiplexerKind) -> Self {
         match kind {
             MultiplexerKind::Tmux => Self::Tmux,
-            MultiplexerKind::Zellij => Self::Zellij,
+            MultiplexerKind::HerdrCore => Self::HerdrCore,
         }
     }
 }
@@ -178,10 +178,17 @@ mod tests {
         let tmux = Cli::try_parse_from(["mimux-server", "--mux", "tmux"]).unwrap();
         assert_eq!(tmux.serve.mux, Some(MultiplexerKind::Tmux));
 
-        let zellij = Cli::try_parse_from(["mimux-server", "status", "--mux", "zellij"]).unwrap();
-        assert_eq!(zellij.serve.mux, Some(MultiplexerKind::Zellij));
+        let status =
+            Cli::try_parse_from(["mimux-server", "status", "--mux", "herdr-core"]).unwrap();
+        assert_eq!(status.serve.mux, Some(MultiplexerKind::HerdrCore));
+        assert_eq!(
+            TerminalMultiplexer::from(MultiplexerKind::HerdrCore).as_str(),
+            "herdr-core"
+        );
 
-        assert!(Cli::try_parse_from(["mimux-server", "--mux", "screen"]).is_err());
+        for unknown in ["screen", "zellij"] {
+            assert!(Cli::try_parse_from(["mimux-server", "--mux", unknown]).is_err());
+        }
     }
 
     #[test]

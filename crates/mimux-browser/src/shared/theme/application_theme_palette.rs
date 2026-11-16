@@ -2,7 +2,7 @@
 //!
 //! Built-in colors remain in `app/styles/tokens.scss`; Rust stores stable identifiers only.
 
-use std::{convert::Infallible, fmt, str::FromStr};
+use std::{fmt, str::FromStr};
 
 /// Built-in application theme selected by a persisted identifier.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -44,7 +44,7 @@ impl fmt::Display for ApplicationThemeId {
 }
 
 impl FromStr for ApplicationThemeId {
-    type Err = Infallible;
+    type Err = !;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self::from_storage(value))

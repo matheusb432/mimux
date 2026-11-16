@@ -1,18 +1,25 @@
-// Mimux's GNOME Shell extension: docks, shows, and hides the quake terminal. The quake's policy
-// lives in mimux-gui, which serves it as `io.github.mimux.Quake1`; the extension executes it and
-// serves `io.github.mimux.Shell1` for the quake, the CLI, and scripts.
+// Mimux's GNOME Shell extension: docks, shows, and hides the quake terminal, starts the Ask window
+// hidden at login, keeps it out of the window lists while hidden, and shows it when it asks, and
+// copies mimux-gui's text. The quake's policy lives in mimux-gui, which serves it as
+// `io.github.mimux.Quake1`; the extension executes it and serves `io.github.mimux.Shell1` for the
+// quake, the Ask window, mimux-gui's copies, the CLI, and scripts.
 
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import Meta from "gi://Meta";
 import Shell from "gi://Shell";
+import St from "gi://St";
 
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
+import { AskWindows } from "./ask.js";
 import { delay, MonitorConnectors } from "./monitors.js";
+import { CopySelection, copyRequest } from "./policy/copy.js";
 import {
+  askApplicationIdBeside,
   defaultQuakeId,
+  isAskApplicationId,
   QUAKE_ID_NAMESPACE,
   quakePort,
 } from "./policy/quake-id.js";
@@ -30,13 +37,16 @@ const SHELL_INTERFACE_XML = `<node>
     <method name="Toggle"><arg type="a{sv}" direction="in" name="options"/></method>
     <method name="Show"><arg type="a{sv}" direction="in" name="options"/></method>
     <method name="Hide"><arg type="a{sv}" direction="in" name="options"/></method>
+    <method name="Copy"><arg type="a{sv}" direction="in" name="options"/></method>
     <signal name="StateChanged">
       <arg type="s" name="application_id"/>
       <arg type="s" name="state"/>
     </signal>
   </interface>
 </node>`;
-/** How long after login the quake starts hidden, so it does not compete with the login. */
+/** The quake and Ask entries' action that starts their window hidden. */
+const BACKGROUND_ACTION = "background";
+/** How long after login the quake and the Ask window start hidden, so they do not compete with it. */
 const PRELAUNCH_DELAY_MS = 3000;
 /** How long a window's application id may take to arrive, as on Wayland after its creation. */
 const IDENTITY_WAIT_MS = 2000;
@@ -59,6 +69,7 @@ export default class MimuxShell extends Extension {
     this._settings = this.getSettings();
     this._monitors = new MonitorConnectors();
     this._quakes = new Map();
+    this._askWindows = new AskWindows();
     this._identities = new Map();
     this._prelaunchTimer = 0;
     this._startupSignal = 0;
@@ -158,6 +169,8 @@ export default class MimuxShell extends Extension {
       quake.destroy();
     }
     this._quakes.clear();
+    this._askWindows.destroy();
+    this._askWindows = null;
     this._monitors.destroy();
     this._monitors = null;
     this._settings = null;
@@ -238,12 +251,12 @@ export default class MimuxShell extends Extension {
     }
   }
 
-  // Windows: each window of a quake's application goes to that quake.
+  // Windows: each window of a quake's application goes to that quake, and each Ask window to the
+  // Ask windows.
 
   _trackWindow(window, { fresh }) {
     const id = applicationIdOf(window);
-    if (quakePort(id) !== null) {
-      this._quake(id).considerWindow(window, { fresh });
+    if (this._routeWindow(window, id, { fresh })) {
       return;
     }
     if (id !== null || this._identities.has(window)) {
@@ -256,9 +269,7 @@ export default class MimuxShell extends Extension {
         return;
       }
       this._forgetIdentity(window);
-      if (quakePort(named) !== null) {
-        this._quake(named).considerWindow(window, { fresh });
-      }
+      this._routeWindow(window, named, { fresh });
     };
     this._identities.set(window, {
       signals: [
@@ -272,6 +283,19 @@ export default class MimuxShell extends Extension {
         this._forgetIdentity(window);
       }),
     });
+  }
+
+  /** Hands `window` to its quake or the Ask windows, and says whether either took it. */
+  _routeWindow(window, applicationId, { fresh }) {
+    if (quakePort(applicationId) !== null) {
+      this._quake(applicationId).considerWindow(window, { fresh });
+      return true;
+    }
+    if (isAskApplicationId(applicationId)) {
+      this._askWindows.adopt(window, applicationId);
+      return true;
+    }
+    return false;
   }
 
   _forgetIdentity(window) {
@@ -297,7 +321,30 @@ export default class MimuxShell extends Extension {
       if (id !== null && this._quake(id).state === QuakeState.ABSENT) {
         this._quake(id).launch("hidden");
       }
+      this._launchAskHidden(askApplicationIdBeside(id));
     });
+  }
+
+  /**
+   * Starts the Ask window `applicationId` minimized through its entry's background action, which
+   * leaves a running one as it is, so the first summon raises a window that already drew. An entry
+   * written by a build without the action starts nothing.
+   */
+  _launchAskHidden(applicationId) {
+    if (applicationId === null) {
+      return;
+    }
+    const app = Shell.AppSystem.get_default().lookup_app(
+      `${applicationId}.desktop`,
+    );
+    if (!app?.app_info.list_actions().includes(BACKGROUND_ACTION)) {
+      return;
+    }
+    try {
+      app.launch_action(BACKGROUND_ACTION, global.get_current_time(), -1);
+    } catch (error) {
+      console.warn(`mimux-shell: launching ${applicationId}: ${error.message}`);
+    }
   }
 
   // io.github.mimux.Shell1
@@ -348,12 +395,29 @@ export default class MimuxShell extends Extension {
         extension._quakeFor(options)?.toggle();
       },
       Show(options) {
+        const id = stringOption(options, "application-id");
+        if (isAskApplicationId(id)) {
+          extension._askWindows.show(id);
+          return;
+        }
         extension
           ._quakeFor(options)
           ?.show(stringOption(options, "reason") ?? "request");
       },
       Hide(options) {
         extension._quakeFor(options)?.hide();
+      },
+      Copy(options) {
+        const { text, selection } = copyRequest({
+          text: stringOption(options, "text"),
+          selection: stringOption(options, "selection"),
+        });
+        St.Clipboard.get_default().set_text(
+          selection === CopySelection.PRIMARY
+            ? St.ClipboardType.PRIMARY
+            : St.ClipboardType.CLIPBOARD,
+          text,
+        );
       },
     };
   }

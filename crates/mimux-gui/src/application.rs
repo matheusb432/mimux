@@ -1,9 +1,8 @@
 mod startup;
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io::IsTerminal as _,
-    num::NonZeroU32,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -30,6 +29,7 @@ use crate::{
     launcher_entry::LauncherEntry,
     server_check,
     session_window::{self, SessionWindow},
+    surface_layout::FramebufferScale,
     terminal_config::{ConfigSource, ShaderPrefetch},
     window_role::{ApplicationId, WindowRole},
 };
@@ -93,6 +93,9 @@ struct WindowState {
     /// The Ask window's next toggle; a new Ask window first shows the conversation its launch
     /// calls for.
     ask_toggle: RefCell<Option<AskToggle>>,
+    /// Whether the first activation maps the window minimized, for an Ask window started in the
+    /// background.
+    minimized_start: Cell<bool>,
     activation_token: RefCell<Option<ActivationToken>>,
     /// The desktop and window shell, until the first activation builds the window around them.
     link: RefCell<Option<WindowLink>>,
@@ -108,7 +111,9 @@ struct WindowState {
 /// lets it take focus. The primary instance records its launch's steps in `timing`.
 pub(crate) fn run(launch: Launch, mut timing: LaunchTiming) -> anyhow::Result<glib::ExitCode> {
     let id = ApplicationId::new(launch.role, launch.port);
-    // X11 window managers read WM_CLASS from the program name; GNOME matches it to the entry.
+    // Under Wayland GTK names the application's windows by its id; the program name names them
+    // under X11, as WM_CLASS, and names windows outside the application. GNOME matches either to
+    // the launcher entry.
     glib::set_prgname(Some(id.as_str()));
     glib::set_application_name(launch.role.launcher_name());
     let application = libadwaita::Application::builder()
@@ -123,14 +128,18 @@ pub(crate) fn run(launch: Launch, mut timing: LaunchTiming) -> anyhow::Result<gl
                 .map(LaunchTarget::Session)
                 .or_else(|| launch.settings.then_some(LaunchTarget::Settings)),
         ),
-        ask_toggle: RefCell::new((launch.role == WindowRole::Ask).then(|| {
-            AskToggle {
-                tab: launch
-                    .summon
-                    .as_ref()
-                    .and_then(|read| read.context.tab.clone()),
-            }
-        })),
+        // A background start shows no conversation until the first toggle.
+        ask_toggle: RefCell::new((launch.role == WindowRole::Ask && !launch.background).then(
+            || {
+                AskToggle {
+                    tab: launch
+                        .summon
+                        .as_ref()
+                        .and_then(|read| read.context.tab.clone()),
+                }
+            },
+        )),
+        minimized_start: Cell::new(launch.role == WindowRole::Ask && launch.background),
         activation_token: RefCell::default(),
         link: RefCell::default(),
         launch_timing: RefCell::default(),
@@ -368,20 +377,33 @@ fn launcher_entry(role: WindowRole, launch: &Launch) -> anyhow::Result<LauncherE
     )
 }
 
-/// The content scale the window is expected to open at: the first monitor's scale factor under
-/// GTK's font resolution. Registering as the primary instance initialized GTK and its display.
+/// The content scale the window is expected to open at: [`expected_scale`] under GTK's font
+/// resolution. Registering as the primary instance initialized GTK and its display.
 pub(crate) fn expected_content_scale() -> ContentScale {
-    session_window::gtk_content_scale(expected_scale_factor())
+    session_window::gtk_content_scale(expected_scale())
 }
 
-/// The first monitor's scale factor, at which windows are expected to open.
-pub(crate) fn expected_scale_factor() -> NonZeroU32 {
-    gdk::Display::default()
-        .and_then(|display| display.monitors().item(0))
-        .and_downcast::<gdk::Monitor>()
-        .and_then(|monitor| u32::try_from(monitor.scale_factor()).ok())
-        .and_then(NonZeroU32::new)
-        .unwrap_or(NonZeroU32::MIN)
+/// The scale at which windows are expected to open: that of a window this process shows, as when
+/// its configuration reloads, else the first monitor's. Before its window shows, a process cannot
+/// tell which monitor the compositor will open it on, so the first layout sizes the font again
+/// for the monitor it opened on.
+pub(crate) fn expected_scale() -> FramebufferScale {
+    let shown = gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk4::Window>().ok())
+        .filter(WidgetExt::is_mapped)
+        .find_map(|window| window.surface())
+        .map(|surface| surface.scale());
+    let first_monitor = || {
+        gdk::Display::default()
+            .and_then(|display| display.monitors().item(0))
+            .and_downcast::<gdk::Monitor>()
+            .map(|monitor| monitor.scale())
+    };
+    shown
+        .or_else(first_monitor)
+        .and_then(FramebufferScale::from_surface_scale)
+        .unwrap_or(FramebufferScale::UNSCALED)
 }
 
 /// Forwards the profile, the session, the Ask toggle, and the activation token as actions, then
@@ -416,8 +438,7 @@ fn raise_existing(
     let opening = launch
         .session
         .as_ref()
-        .map(|session| format!(" to open {session}"))
-        .unwrap_or_default();
+        .map_or_default(|session| format!(" to open {session}"));
     let verb = if launch.summon.is_some() {
         "Toggled"
     } else {
@@ -625,6 +646,7 @@ fn present_window(application: &libadwaita::Application, state: &WindowState) {
     }
     match state.ask_toggle.take() {
         Some(toggle) => window.toggle_ask(toggle.tab, token.as_ref()),
+        None if state.minimized_start.take() => window.present_minimized(),
         None => window.present(token.as_ref()),
     }
 }

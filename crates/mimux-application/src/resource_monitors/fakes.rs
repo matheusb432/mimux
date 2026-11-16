@@ -12,8 +12,8 @@ use mimux_models::{
         MemoryBytes, MonitorTime, ProcessCommand, ProcessId, ResourceMonitor,
         ResourceMonitorEnding, ResourceMonitorId, ResourceMonitorPlan, ResourceMonitorSchedule,
         reading::{
-            LoadAverage, ProcessReading, ResourceReading, SystemUsage, TmuxLayout, TmuxPaneReading,
-            TmuxReading,
+            LoadAverage, MultiplexerLayout, MultiplexerReading, PaneReading, ProcessReading,
+            ResourceReading, SystemUsage, TmuxReading,
         },
         sample::ResourceSample,
     },
@@ -65,14 +65,14 @@ pub(crate) fn reading(seconds: u64, cpu_ticks: u64) -> ResourceReading {
                 threads: 4,
             },
         ],
-        tmux: TmuxLayout::Read(TmuxReading {
+        multiplexer: MultiplexerLayout::Read(MultiplexerReading::Tmux(TmuxReading {
             server_pid: ProcessId::new(10),
-            panes: vec![TmuxPaneReading {
+            panes: vec![PaneReading {
                 session: SessionName::try_new("work".to_owned()).unwrap(),
                 pid: ProcessId::new(20),
             }],
             clients: Vec::new(),
-        }),
+        })),
         mimux_server_pid: ProcessId::new(30),
         system: SystemUsage {
             cpu_count: 4,
@@ -133,8 +133,7 @@ impl FakeStore {
     pub(crate) fn samples(&self, id: &ResourceMonitorId) -> Vec<ResourceSample> {
         self.recordings()
             .get(id)
-            .map(|recording| recording.samples.clone())
-            .unwrap_or_default()
+            .map_or_default(|recording| recording.samples.clone())
     }
 
     fn recordings(&self) -> MutexGuard<'_, HashMap<ResourceMonitorId, ResourceRecording>> {

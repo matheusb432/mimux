@@ -1,7 +1,8 @@
-//! The configured hosts' tmux sessions, listed over SSH while something wants them.
+//! The configured hosts' sessions, listed over SSH by each host's own Mimux while something wants
+//! them.
 //!
-//! One command lists every pane of a host's tmux: it tells which sessions the host runs and, for
-//! the activity monitor, what each shows. A host is scanned periodically only while a client
+//! One command lists every pane of a host's sessions: it tells which sessions the host runs and,
+//! for the activity monitor, what each shows. A host is scanned periodically only while a client
 //! follows the listings or the activity of one of its sessions, and once for each explicit
 //! request otherwise.
 
@@ -15,8 +16,8 @@ use std::{
 use mimux_application::ports::terminal_activity_client::TerminalPaneInspection;
 use mimux_infra::ssh::SshRemoteHosts;
 use mimux_models::{
-    RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions, RemoteHostTime,
-    SessionName,
+    MachineName, RemoteHost, RemoteHostConnection, RemoteHostListing, RemoteHostSessions,
+    RemoteHostTime, SessionName,
 };
 use tokio::sync::{Mutex, MutexGuard, Notify, watch};
 use tokio_util::sync::CancellationToken;
@@ -25,6 +26,10 @@ use crate::{
     demand::{self, Demand, Interest},
     retry_delay::RetryDelay,
 };
+
+mod terminal_relay;
+
+pub(crate) use terminal_relay::RelayedTerminals;
 
 /// Keeps listings, and with them a shared SSH connection, fresh between requests.
 const LISTING_INTERVAL: Duration = Duration::from_secs(15);
@@ -290,8 +295,7 @@ impl RemoteHosts {
                 .borrow()
                 .iter()
                 .find(|state| &state.host == host)
-                .map(|state| state.listing.sessions_last_known().to_vec())
-                .unwrap_or_default(),
+                .map_or_default(|state| state.listing.sessions_last_known().to_vec()),
         }
     }
 
@@ -338,30 +342,37 @@ pub(crate) fn observation_time() -> RemoteHostTime {
     RemoteHostTime::from_unix_millis(milliseconds)
 }
 
-/// Reads `remote.hosts` from the user's configuration. A hermetic server reads only an explicit
+/// Reads `remote.hosts` from the user's configuration, warning when it lists `local_machine`,
+/// whose sessions there read as this machine's. A hermetic server reads only an explicit
 /// `MIMUX_CONFIG`, and an unreadable configuration names no hosts.
-pub(crate) fn configured_hosts(hermetic: bool) -> Vec<RemoteHost> {
+pub(crate) fn configured_hosts(hermetic: bool, local_machine: &MachineName) -> Vec<RemoteHost> {
     let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
     if hermetic && override_path.is_none() {
         return Vec::new();
     }
     let hosts = mimux_infra::remote_hosts::config_path(override_path)
         .and_then(|path| mimux_infra::remote_hosts::read(Path::new(&path)));
-    hosts.unwrap_or_else(|error| {
+    let hosts = hosts.unwrap_or_else(|error| {
         tracing::error!(
             error = format!("{:#}", anyhow::Error::new(error)),
             "ignoring configured remote hosts"
         );
         Vec::new()
-    })
+    });
+    if hosts.contains(local_machine.as_remote_host()) {
+        tracing::warn!(
+            host = %local_machine,
+            "`remote.hosts` lists this machine's own `remote.name`; its sessions there read as \
+             this machine's"
+        );
+    }
+    hosts
 }
 
-/// This machine's name among the hosts that share agent threads, `remote.name` in the
-/// configuration; hermetic servers read only the file `MIMUX_CONFIG` names. The server refuses to
-/// start without it.
-pub(crate) fn configured_host_name(
-    hermetic: bool,
-) -> anyhow::Result<mimux_models::agents::AgentHostName> {
+/// This machine's name, `remote.name` in the configuration, which names its saved tabs and agent
+/// threads on every machine; hermetic servers read only the file `MIMUX_CONFIG` names. The server
+/// refuses to start without it.
+pub(crate) fn configured_machine_name(hermetic: bool) -> anyhow::Result<MachineName> {
     let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
     if hermetic && override_path.is_none() {
         anyhow::bail!(

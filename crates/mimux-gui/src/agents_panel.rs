@@ -656,8 +656,7 @@ impl RowTop {
         self.session.set_label(view.session.name().as_ref());
         self.session.set_tooltip_text(Some(&view.title));
         let host = view.session.host();
-        self.host
-            .set_label(host.map(AsRef::as_ref).unwrap_or_default());
+        self.host.set_label(host.map_or_default(AsRef::as_ref));
         self.host.set_visible(host.is_some());
         self.show_maker(view);
         self.pin.set_visible(view.pinned);

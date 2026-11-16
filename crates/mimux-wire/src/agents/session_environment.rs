@@ -1,9 +1,113 @@
-//! Reads the environment that tmux, pwf, and Claude Code give an agent's hooks.
+//! Reads the environment that tmux, herdr-core, pwf, and Claude Code give an agent's hooks.
+
+use std::path::Path;
 
 use mimux_models::{
     agents::{AGENT_TASKS_MAX, AgentTaskId, AgentTaskIds, ClaudeHome},
     terminal_activity::TerminalPaneId,
 };
+
+/// A pane and the socket of the multiplexer server that runs it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MultiplexerPane {
+    pub server_socket: String,
+    pub pane: TerminalPaneId,
+}
+
+impl MultiplexerPane {
+    fn on_server(&self, socket: &Path) -> Option<TerminalPaneId> {
+        (Path::new(&self.server_socket) == socket).then_some(self.pane)
+    }
+}
+
+/// The multiplexer panes an agent's environment names, at most one per multiplexer, which the
+/// server resolves to the pane of the one it drives.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AgentReportPanes {
+    /// `TMUX`'s server socket and `TMUX_PANE`.
+    pub tmux: Option<MultiplexerPane>,
+    /// `HC_TERMINAL_SOCKET` and the terminal `HC_TERMINAL_ID` addresses.
+    pub herdr_core: Option<MultiplexerPane>,
+}
+
+/// The variables that place a process in a multiplexer's pane, as its environment holds them.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaneVariables<'a> {
+    pub tmux: Option<&'a str>,
+    pub tmux_pane: Option<&'a str>,
+    pub hc_terminal_socket: Option<&'a str>,
+    pub hc_terminal_id: Option<&'a str>,
+}
+
+impl AgentReportPanes {
+    /// The panes `variables` name; a multiplexer whose pair is incomplete or malformed names
+    /// none.
+    #[must_use]
+    pub fn from_variables(variables: PaneVariables<'_>) -> Self {
+        let tmux = variables
+            .tmux
+            .and_then(tmux_socket_path)
+            .zip(variables.tmux_pane.and_then(tmux_pane))
+            .map(|(socket, pane)| MultiplexerPane {
+                server_socket: socket.to_owned(),
+                pane,
+            });
+        let herdr_core = variables
+            .hc_terminal_socket
+            .filter(|socket| !socket.is_empty())
+            .zip(
+                variables
+                    .hc_terminal_id
+                    .and_then(TerminalPaneId::from_herdr_core_address),
+            )
+            .map(|(socket, pane)| MultiplexerPane {
+                server_socket: socket.to_owned(),
+                pane,
+            });
+        Self { tmux, herdr_core }
+    }
+
+    /// Only the tmux pane `pane` of the server listening at `server_socket`.
+    #[must_use]
+    pub fn tmux(server_socket: impl Into<String>, pane: TerminalPaneId) -> Self {
+        Self {
+            tmux: Some(MultiplexerPane {
+                server_socket: server_socket.into(),
+                pane,
+            }),
+            herdr_core: None,
+        }
+    }
+
+    /// Only the terminal `terminal` of the herdr-core core listening at `server_socket`.
+    #[must_use]
+    pub fn herdr_core(server_socket: impl Into<String>, terminal: TerminalPaneId) -> Self {
+        Self {
+            tmux: None,
+            herdr_core: Some(MultiplexerPane {
+                server_socket: server_socket.into(),
+                pane: terminal,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.tmux.is_none() && self.herdr_core.is_none()
+    }
+
+    /// The pane on the tmux server listening at `socket`, if the agent runs there.
+    #[must_use]
+    pub fn tmux_pane_at(&self, socket: &Path) -> Option<TerminalPaneId> {
+        self.tmux.as_ref()?.on_server(socket)
+    }
+
+    /// The terminal of the herdr-core core listening at `socket`, if the agent runs there.
+    #[must_use]
+    pub fn herdr_core_terminal_at(&self, socket: &Path) -> Option<TerminalPaneId> {
+        self.herdr_core.as_ref()?.on_server(socket)
+    }
+}
 
 /// The home of `CLAUDE_CONFIG_DIR`; only an absolute one names a home other than the default.
 #[must_use]
@@ -70,6 +174,42 @@ mod tests {
         for invalid in ["25", "%", "%-1", "%2x"] {
             assert_eq!(tmux_pane(invalid), None);
         }
+    }
+
+    #[test]
+    fn panes_come_from_complete_tmux_and_herdr_core_pairs() {
+        let both = AgentReportPanes::from_variables(PaneVariables {
+            tmux: Some("/tmp/tmux-1000/default,7212,19"),
+            tmux_pane: Some("%25"),
+            hc_terminal_socket: Some("/run/user/1000/herdr-core/default.sock"),
+            hc_terminal_id: Some("t1b"),
+        });
+        let tmux = Path::new("/tmp/tmux-1000/default");
+        let core = Path::new("/run/user/1000/herdr-core/default.sock");
+        assert_eq!(both.tmux_pane_at(tmux), Some(TerminalPaneId::new(25)));
+        assert_eq!(
+            both.herdr_core_terminal_at(core),
+            Some(TerminalPaneId::new(20))
+        );
+        assert_eq!(both.tmux_pane_at(core), None);
+        assert_eq!(
+            both.herdr_core_terminal_at(Path::new("/tmp/other.sock")),
+            None
+        );
+
+        let partial = AgentReportPanes::from_variables(PaneVariables {
+            tmux: Some("/tmp/tmux-1000/default,7212,19"),
+            hc_terminal_socket: Some(""),
+            hc_terminal_id: Some("t7"),
+            ..PaneVariables::default()
+        });
+        assert!(partial.is_empty());
+        let malformed = AgentReportPanes::from_variables(PaneVariables {
+            hc_terminal_socket: Some("/run/user/1000/herdr-core/default.sock"),
+            hc_terminal_id: Some("work"),
+            ..PaneVariables::default()
+        });
+        assert!(malformed.is_empty());
     }
 
     #[test]

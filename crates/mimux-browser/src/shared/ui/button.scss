@@ -30,7 +30,15 @@
       opacity: 40%;
     }
 
-    &:active {
+    // Busy work keeps the control legible: the spinner, not fading, says it cannot be tapped.
+    &[aria-busy="true"] {
+      cursor: progress;
+      opacity: 85%;
+    }
+
+    &:enabled:active {
+      filter: brightness(0.9);
+
       @include ui.motion {
         scale: 95% 95%;
       }

@@ -1,6 +1,6 @@
 use anyhow::Context as _;
 use mimux_models::{
-    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RemoteHost,
+    HostSession, MachineName, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RemoteHost,
 };
 use thiserror::Error;
 
@@ -39,6 +39,7 @@ pub enum OpenProfileTerminalTabError {
 pub async fn execute(
     command: OpenProfileTerminalTab,
     connection: &mut sqlx::SqliteConnection,
+    local_machine: &MachineName,
     configured_hosts: &[RemoteHost],
 ) -> Result<ProfileTerminalTabs, OpenProfileTerminalTabError> {
     if let Some(host) = command.session.host()
@@ -65,28 +66,32 @@ pub async fn execute(
         session: command.session.clone(),
     })?;
 
-    let host = command.session.host().map(AsRef::<str>::as_ref);
+    let machine = command.session.machine(local_machine).as_ref();
     let exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM project_terminal_tab \
-         WHERE project_id = ?1 AND host IS ?2 AND session_name = ?3)",
+         WHERE project_id = ?1 AND host = ?2 AND session_name = ?3)",
     )
     .bind(owner.project_id.as_ref())
-    .bind(host)
+    .bind(machine)
     .bind(command.session.name().as_ref())
     .fetch_one(&mut *transaction)
     .await
     .context("checking existing profile terminal tab")?;
     if !exists {
         ensure_capacity(&mut transaction, &owner.project_id).await?;
-        let mut sessions =
-            persistence::load_project_tab_sessions(&mut transaction, &owner.project_id).await?;
+        let mut sessions = persistence::load_project_tab_sessions(
+            &mut transaction,
+            &owner.project_id,
+            local_machine,
+        )
+        .await?;
         sqlx::query(
             "INSERT INTO project_terminal_tab (project_id, host, session_name, position) \
              SELECT ?1, ?2, ?3, ifnull(max(position) + 1, 0) \
              FROM project_terminal_tab WHERE project_id = ?1",
         )
         .bind(owner.project_id.as_ref())
-        .bind(host)
+        .bind(machine)
         .bind(command.session.name().as_ref())
         .execute(&mut *transaction)
         .await
@@ -99,12 +104,17 @@ pub async fn execute(
             && anchor_index + 1 < sessions.len()
         {
             sessions.insert(anchor_index + 1, command.session);
-            persistence::store_project_tab_order(&mut transaction, &owner.project_id, &sessions)
-                .await?;
+            persistence::store_project_tab_order(
+                &mut transaction,
+                &owner.project_id,
+                &sessions,
+                local_machine,
+            )
+            .await?;
         }
     }
 
-    let tabs = persistence::load_tabs(&mut transaction, command.profile_id)
+    let tabs = persistence::load_tabs(&mut transaction, command.profile_id, local_machine)
         .await?
         .context("profile disappeared during terminal tab open")?;
     transaction

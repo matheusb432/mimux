@@ -28,6 +28,7 @@ use tokio::time::Instant;
 
 pub(super) use self::keymap::Keymap;
 use self::{
+    ask::AskSection,
     keymap::{KeyChord, PickerCommand, Screen},
     pet::PetSection,
     profile_projects::ProfileProjectsEditor,
@@ -37,6 +38,7 @@ use self::{
 };
 use crate::{config::UserConfig, error::Error};
 
+mod ask;
 mod cursor_demo;
 mod keymap;
 mod pet;
@@ -71,15 +73,17 @@ enum Section {
     Appearance,
     Usage,
     Pet,
+    Ask,
 }
 
 impl Section {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Sessions,
         Self::Profiles,
         Self::Appearance,
         Self::Usage,
         Self::Pet,
+        Self::Ask,
     ];
 
     const fn index(self) -> usize {
@@ -89,6 +93,7 @@ impl Section {
             Self::Appearance => 2,
             Self::Usage => 3,
             Self::Pet => 4,
+            Self::Ask => 5,
         }
     }
 
@@ -99,6 +104,7 @@ impl Section {
             Self::Appearance => Screen::Appearance,
             Self::Usage => Screen::Usage,
             Self::Pet => Screen::Pet,
+            Self::Ask => Screen::Ask,
         }
     }
 
@@ -109,6 +115,7 @@ impl Section {
             Self::Appearance => "Appearance",
             Self::Usage => "Usage",
             Self::Pet => "Pet",
+            Self::Ask => "Ask",
         }
     }
 
@@ -118,13 +125,15 @@ impl Section {
             Self::Profiles => Self::Appearance,
             Self::Appearance => Self::Usage,
             Self::Usage => Self::Pet,
-            Self::Pet => Self::Sessions,
+            Self::Pet => Self::Ask,
+            Self::Ask => Self::Sessions,
         }
     }
 
     const fn previous(self) -> Self {
         match self {
-            Self::Sessions => Self::Pet,
+            Self::Sessions => Self::Ask,
+            Self::Ask => Self::Pet,
             Self::Pet => Self::Usage,
             Self::Profiles => Self::Sessions,
             Self::Appearance => Self::Profiles,
@@ -361,6 +370,8 @@ struct Picker {
     /// Account visibility for the pet and mimux-gui, which the picker saves itself.
     usage: UsageSection,
     pet: PetSection,
+    /// The Ask window's launcher, which the picker saves in Mimux's configuration itself.
+    ask: AskSection,
     selected_rows: [usize; Section::ALL.len()],
     scroll_offsets: [usize; Section::ALL.len()],
     notice: Option<Notice>,
@@ -388,6 +399,7 @@ pub(super) async fn run(
             super::PickerSection::Appearance => Section::Appearance,
             super::PickerSection::Usage => Section::Usage,
             super::PickerSection::Pet => Section::Pet,
+            super::PickerSection::Ask => Section::Ask,
         },
         focus: Focus::Content,
         query: String::new(),
@@ -406,6 +418,10 @@ pub(super) async fn run(
         appearance_revision: 0,
         usage: UsageSection::new(PetStateDirectory::from_environment()),
         pet: PetSection::new(mimux_client::local_server::pet_control::runtime_directory()),
+        ask: AskSection::new(
+            configuration.path().to_owned(),
+            ask::path_launchers(&std::env::var_os("PATH").unwrap_or_default()),
+        ),
         selected_rows: [0; Section::ALL.len()],
         scroll_offsets: [0; Section::ALL.len()],
         notice: catalog_failure.map(Notice::Failure),
@@ -415,6 +431,7 @@ pub(super) async fn run(
         pointer: None,
     };
     picker.pet.refresh();
+    picker.ask.refresh();
     let mut terminal = ratatui::init();
     let result = run_event_loop(&mut picker, &mut terminal, configuration).await;
     let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
@@ -663,6 +680,7 @@ impl Picker {
             Section::Appearance => Field::ALL.len(),
             Section::Usage => self.usage.row_count(),
             Section::Pet => pet::Field::ALL.len(),
+            Section::Ask => 1,
         }
     }
 
@@ -981,6 +999,10 @@ impl Picker {
                 self.section = Section::Pet;
                 self.pet.refresh();
             }
+            PickerCommand::ShowAsk => {
+                self.section = Section::Ask;
+                self.ask.refresh();
+            }
             PickerCommand::Up => self.move_up(),
             PickerCommand::Down => self.move_down(),
             PickerCommand::Left => self.move_sideways(false),
@@ -1157,6 +1179,7 @@ impl Picker {
             Focus::Content if self.section == Section::Sessions => self.cycle_offer_host(forward),
             Focus::Content if self.section == Section::Usage => self.cycle_usage_choice(forward),
             Focus::Content if self.section == Section::Pet => self.change_pet(forward, false),
+            Focus::Content if self.section == Section::Ask => self.cycle_ask_launcher(forward),
             Focus::Content => self.adjust(forward),
         }
     }
@@ -1172,12 +1195,21 @@ impl Picker {
             Section::Appearance => self.adjust(true),
             Section::Usage => self.cycle_usage_choice(true),
             Section::Pet => self.change_pet(true, true),
+            Section::Ask => self.cycle_ask_launcher(true),
         }
         Ok(())
     }
 
     fn change_pet(&mut self, forward: bool, activate: bool) {
         if let Err(error) = self.pet.apply(self.selected_row(), forward, activate) {
+            self.notice = Some(Notice::Failure(format!("{error:#}")));
+        }
+    }
+
+    /// Saves the next or previous launcher, which the Ask window reads before its next
+    /// conversation starts.
+    fn cycle_ask_launcher(&mut self, forward: bool) {
+        if let Err(error) = self.ask.cycle(forward) {
             self.notice = Some(Notice::Failure(format!("{error:#}")));
         }
     }
@@ -1213,6 +1245,7 @@ impl Picker {
             self.refresh_pending = true;
             redraw |= self.section == Section::Usage && self.usage.follow_saved();
             redraw |= self.section == Section::Pet && self.pet.refresh();
+            redraw |= self.section == Section::Ask && self.ask.refresh();
         }
         redraw
     }
@@ -1425,902 +1458,4 @@ fn cycle<T: Clone + PartialEq>(items: &[T], current: Option<&T>, forward: bool) 
 }
 
 #[cfg(test)]
-mod tests {
-    use anyhow::Context as _;
-    use crossterm::event::KeyEvent;
-    use mimux_models::{TerminalTabTitleMode, ghostty::InheritedAppearance};
-    use mimux_wire::ghostty::{Catalog, ProfileEntry};
-    use ratatui::{Terminal, backend::TestBackend};
-
-    use super::{usage::UsageFeed, *};
-
-    fn entry(session: &str, project_name: &str, live: bool) -> SessionEntry {
-        SessionEntry {
-            project: project_name.to_uppercase(),
-            project_name: project_name.to_owned(),
-            session: session.to_owned(),
-            live,
-            in_profile: true,
-            color: "#5fb3a1".to_owned(),
-            host: None,
-            host_offer: false,
-        }
-    }
-
-    fn state() -> State {
-        State {
-            schema_version: 1,
-            profile: 1,
-            catalog: Catalog {
-                profiles: vec![
-                    ProfileEntry {
-                        id: 1,
-                        name: "Work".to_owned(),
-                        color: "#ef72a8".to_owned(),
-                    },
-                    ProfileEntry {
-                        id: 2,
-                        name: "Home".to_owned(),
-                        color: "#72a8ef".to_owned(),
-                    },
-                ],
-                sessions: vec![
-                    entry("mux", "Mux", true),
-                    entry("mux-1", "Mux", false),
-                    entry("mux-2", "Mux", false),
-                    entry("gtl", "Gateway", true),
-                    entry("gtl-1", "Gateway", true),
-                    entry("gtl-2", "Gateway", false),
-                ],
-            },
-            tabs: vec!["mux".to_owned(), "gtl-1".to_owned()],
-            stopped: Vec::new(),
-            connected: true,
-            message: "Synced".to_owned(),
-            appearance: Appearance::default(),
-            inherited: InheritedAppearance {
-                font: None,
-                font_size_points: 12,
-                theme: None,
-                padding_points: 2,
-                opacity_percent: 100,
-                shaders: Vec::new(),
-                animate: mimux_models::ghostty::config::CustomShaderAnimation::Focused,
-                shader_fps: mimux_models::ghostty::config::ShaderFrameRate::default(),
-            },
-            previewing: false,
-            preview_owner: None,
-            tab_title_mode: TerminalTabTitleMode::Name,
-            remote_tabs: Vec::new(),
-            remote_stopped: Vec::new(),
-            offline_hosts: Vec::new(),
-        }
-    }
-
-    pub(super) fn picker() -> Picker {
-        let mut picker = Picker {
-            port: ConfiguredServerPort::try_new(4848).unwrap(),
-            keymap: Keymap::from_config(None, std::path::Path::new("config.toml")).unwrap(),
-            choices: Choices {
-                fonts: Vec::new(),
-                themes: Vec::new(),
-                shaders: shaders::tests::catalog(),
-            },
-            desktop: None,
-            section: Section::Sessions,
-            focus: Focus::Content,
-            query: String::new(),
-            session_matches: Vec::new(),
-            chosen_offer_hosts: HashMap::new(),
-            kill_pending: None,
-            edited_window: DesktopWindow::Main,
-            shader_editor: None,
-            shader_rows_offset: 0,
-            cursor_demo_tick: 0,
-            projects_editor: None,
-            server: None,
-            pending: None,
-            refresh_pending: false,
-            projects_generation: 0,
-            appearance_revision: 0,
-            usage: UsageSection::new(None),
-            pet: PetSection::new(None),
-            selected_rows: [0; Section::ALL.len()],
-            scroll_offsets: [0; Section::ALL.len()],
-            notice: None,
-            starting_desktop: false,
-            animation_frame: 0,
-            targets: Vec::new(),
-            pointer: None,
-        };
-        picker.update(state());
-        picker
-    }
-
-    fn press(picker: &mut Picker, code: KeyCode, modifiers: KeyModifiers) -> Option<PickerCommand> {
-        picker.input(&Event::Key(KeyEvent::new(code, modifiers)))
-    }
-
-    fn type_text(picker: &mut Picker, text: &str) {
-        for character in text.chars() {
-            assert_eq!(
-                press(picker, KeyCode::Char(character), KeyModifiers::NONE),
-                None
-            );
-        }
-    }
-
-    #[test]
-    fn search_cursor_stays_in_the_field_with_wide_and_combining_text() {
-        for width in [38, 45, 100] {
-            for query in [
-                "界".repeat(64),
-                "🦀".repeat(64),
-                "e\u{301}".repeat(32),
-                "a".repeat(64),
-            ] {
-                let mut picker = picker();
-                type_text(&mut picker, &query);
-                let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
-                terminal.draw(|frame| picker.render(frame)).unwrap();
-                let cursor = terminal.get_cursor_position().unwrap();
-                let search = picker
-                    .targets
-                    .iter()
-                    .find_map(|(area, target)| matches!(target, Target::Search).then_some(*area))
-                    .unwrap();
-                assert!(
-                    search.contains(cursor),
-                    "{width} columns: {query:?}, cursor {cursor:?}, field {search:?}"
-                );
-                assert_eq!(terminal.backend().buffer()[cursor].symbol(), " ");
-            }
-        }
-    }
-
-    #[test]
-    fn profiles_offer_enter_for_projects_and_space_for_activation() {
-        let mut picker = picker();
-        picker.section = Section::Profiles;
-        assert_eq!(
-            press(&mut picker, KeyCode::Enter, KeyModifiers::NONE),
-            Some(PickerCommand::Activate)
-        );
-        assert_eq!(
-            press(&mut picker, KeyCode::Char(' '), KeyModifiers::NONE),
-            Some(PickerCommand::Toggle)
-        );
-        assert_eq!(picker.click(Target::Row(0)), Some(PickerCommand::Activate));
-        assert_eq!(
-            picker.click(Target::SelectProfile(1)),
-            Some(PickerCommand::Toggle)
-        );
-        assert_eq!(picker.selected_row(), 1);
-    }
-
-    #[test]
-    fn tab_gaps_and_underlines_are_clickable_and_hover_changes_only_the_target() {
-        for (width, height) in [(38, 12), (45, 24), (100, 32)] {
-            let mut picker = picker();
-            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            terminal.draw(|frame| picker.render(frame)).unwrap();
-            let tabs: Vec<_> = picker
-                .targets
-                .iter()
-                .copied()
-                .filter(|(_, target)| matches!(target, Target::Section(_)))
-                .collect();
-            let buffer = terminal.backend().buffer();
-            let titles: String = (0..width)
-                .map(|x| buffer[(x, tabs[0].0.y)].symbol().to_owned())
-                .collect();
-            for section in Section::ALL {
-                assert!(
-                    titles.contains(section.title())
-                        || (section == Section::Appearance && titles.contains("Look")),
-                    "{titles:?} at {width}"
-                );
-            }
-            for pair in tabs.windows(2) {
-                assert_eq!(pair[0].0.right(), pair[1].0.x);
-            }
-            for (area, target) in tabs {
-                let before = terminal.backend().buffer().clone();
-                let position = Position::new(area.right() - 1, area.bottom() - 1);
-                let mouse = MouseEvent {
-                    kind: MouseEventKind::Moved,
-                    column: position.x,
-                    row: position.y,
-                    modifiers: KeyModifiers::NONE,
-                };
-                assert_eq!(picker.mouse(mouse), None);
-                assert_eq!(picker.hovered_target(), Some((area, target)));
-                terminal.draw(|frame| picker.render(frame)).unwrap();
-                assert_ne!(
-                    terminal.backend().buffer()[position].bg,
-                    before[position].bg
-                );
-                assert_eq!(
-                    terminal.backend().buffer()[(width - 1, 0)],
-                    before[(width - 1, 0)]
-                );
-                picker.mouse(MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    ..mouse
-                });
-                assert_eq!(Target::Section(picker.section), target);
-            }
-        }
-    }
-
-    fn row_text(picker: &mut Picker, row: usize) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        terminal.draw(|frame| picker.render(frame)).unwrap();
-        let area = picker
-            .targets
-            .iter()
-            .find_map(|(area, target)| (*target == Target::Row(row)).then_some(*area))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        area.positions()
-            .map(|position| buffer[position].symbol())
-            .collect()
-    }
-
-    #[test]
-    fn pet_settings_follow_the_pet_and_send_keyboard_and_mouse_changes() -> anyhow::Result<()> {
-        use std::os::unix::net::UnixDatagram;
-
-        use mimux_client::local_server::pet_control;
-        use mimux_wire::pet::{
-            Attachment, DeskRequest, DeskSettings, FloorChoice, Scale, WalkingChoice, WidgetScale,
-            WidgetStyle,
-        };
-
-        let directory = tempfile::tempdir()?;
-        let socket = UnixDatagram::bind(directory.path().join(pet_control::SOCKET_FILE_NAME))?;
-        socket.set_read_timeout(Some(Duration::from_secs(1)))?;
-        let settings = DeskSettings {
-            is_pet_visible: true,
-            is_usage_visible: true,
-            scale: Scale::One,
-            usage_style: WidgetStyle::Card,
-            usage_attachment: Attachment::Free,
-            is_usage_five_hour_shown: false,
-            usage_scale: WidgetScale::ONE,
-            floor: FloorChoice::ScreenBottom,
-            walking: WalkingChoice::DefaultWidth,
-        };
-        let path = directory.path().join(pet_control::SETTINGS_FILE_NAME);
-        std::fs::write(&path, serde_json::to_vec(&settings)?)?;
-        let mut picker = picker();
-        picker.pet = PetSection::new(Some(directory.path().to_owned()));
-        picker.section = Section::Usage;
-        let show = press(&mut picker, KeyCode::Char('5'), KeyModifiers::NONE).unwrap();
-        picker.execute(show)?;
-        assert_eq!(picker.section, Section::Pet);
-        assert!(row_text(&mut picker, 0).contains("Shown"));
-        picker.select_row(1);
-        let change = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-        picker.execute(change)?;
-        let mut bytes = [0; 1024];
-        let count = socket.recv(&mut bytes)?;
-        assert_eq!(
-            serde_json::from_slice::<DeskRequest>(&bytes[..count])?,
-            DeskRequest::SetScale {
-                scale: Scale::OneAndHalf
-            }
-        );
-
-        for (width, height) in [(38, 12), (45, 24), (100, 32)] {
-            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-            terminal.draw(|frame| picker.render(frame))?;
-            let area = Rect::new(0, 0, width, height);
-            assert!(
-                picker
-                    .targets
-                    .iter()
-                    .all(|(target, _)| target.intersection(area) == *target)
-            );
-        }
-        let action = picker
-            .click(Target::Adjust {
-                row: 8,
-                forward: true,
-            })
-            .unwrap();
-        picker.execute(action)?;
-        let count = socket.recv(&mut bytes)?;
-        assert_eq!(
-            serde_json::from_slice::<DeskRequest>(&bytes[..count])?,
-            DeskRequest::SetUsageVisible { is_visible: false }
-        );
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&DeskSettings {
-                scale: Scale::Half,
-                ..settings
-            })?,
-        )?;
-        picker.pet.refresh();
-        assert!(row_text(&mut picker, 1).contains("50%"));
-        std::fs::remove_file(path)?;
-        picker.pet.refresh();
-        assert!(picker.pet.settings.is_none());
-        assert!(picker.pet.apply(0, true, true).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn usage_lists_agent_rows_the_sidebar_and_a_lone_account_and_arrows_and_clicks_save_them()
-    -> anyhow::Result<()> {
-        use mimux_client::local_server::usage_display;
-        use mimux_models::{agents::AgentHarness, claude_usage::ClaudeAccountName};
-        use mimux_wire::usage_display::{AccountVisibility, SidebarAgentRows, SidebarUsageWindows};
-
-        let home = tempfile::tempdir()?;
-        let mut picker = picker();
-        let (state, section) = usage::tests::section_in(&home);
-        picker.usage = section;
-        for _ in 0..2 {
-            let next = press(&mut picker, KeyCode::Tab, KeyModifiers::NONE).unwrap();
-            picker.execute(next)?;
-        }
-        let usage = press(&mut picker, KeyCode::Char('4'), KeyModifiers::NONE).unwrap();
-        picker.execute(usage)?;
-        assert_eq!(picker.section, Section::Usage);
-        assert_eq!(picker.screen(), Screen::Usage);
-        let agent_rows = row_text(&mut picker, 0);
-        for expected in ["Agent rows", "Detailed", "how it ended"] {
-            assert!(
-                agent_rows.contains(expected),
-                "{agent_rows:?} lacks {expected:?}"
-            );
-        }
-        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-        picker.execute(right)?;
-        assert_eq!(
-            usage_display::read_choices(&state).agent_rows,
-            SidebarAgentRows::Compact
-        );
-        picker
-            .usage
-            .follow(UsageFeed::Following(usage::tests::snapshot(&[(
-                "main",
-                AgentHarness::ClaudeCode,
-                usage::tests::sampled(),
-            )])));
-        let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        picker.execute(down)?;
-        let main = ClaudeAccountName::try_new("main".to_owned())?;
-        let saved = || usage_display::read_accounts_shown(&state).visibility(&main);
-
-        let sidebar = row_text(&mut picker, 1);
-        for expected in ["Sidebar usage", "Fuller window", "whichever is fuller"] {
-            assert!(sidebar.contains(expected), "{sidebar:?} lacks {expected:?}");
-        }
-        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-        picker.execute(right)?;
-        assert_eq!(
-            usage_display::read_choices(&state).sidebar_windows,
-            SidebarUsageWindows::WeekWithFiveHour
-        );
-        let week = row_text(&mut picker, 1);
-        assert!(week.contains("Week, 5h beside"), "{week:?}");
-        let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        picker.execute(down)?;
-        let shown = row_text(&mut picker, 2);
-        for expected in ["main", "Claude", "Show", "shown · current"] {
-            assert!(shown.contains(expected), "{shown:?} lacks {expected:?}");
-        }
-        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-        picker.execute(right)?;
-        assert_eq!(saved(), AccountVisibility::Hide);
-        let hidden = row_text(&mut picker, 2);
-        assert!(
-            hidden.contains("Hide") && hidden.contains("hidden"),
-            "{hidden:?}"
-        );
-        let previous = picker
-            .targets
-            .iter()
-            .find_map(|(_, target)| {
-                matches!(
-                    target,
-                    Target::Adjust {
-                        row: 2,
-                        forward: false
-                    }
-                )
-                .then_some(*target)
-            })
-            .context("the row offers its previous choice")?;
-        let left = picker.click(previous).unwrap();
-        picker.execute(left)?;
-        assert_eq!(saved(), AccountVisibility::Show);
-        assert!(picker.notice.is_none());
-        picker.selected_rows[Section::Usage.index()] = 4;
-        picker.follow_usage_feed(UsageFeed::Following(usage::tests::snapshot(&[])));
-        assert_eq!(picker.selected_row(), 0);
-        Ok(())
-    }
-
-    #[test]
-    fn each_project_shows_one_host_offer_that_arrows_move_between_hosts() {
-        let mut picker = picker();
-        let mut state = state();
-        let offer = |host: &str, session: &str| SessionEntry {
-            host: Some(host.to_owned()),
-            host_offer: true,
-            ..entry(session, "Mux", false)
-        };
-        state
-            .catalog
-            .sessions
-            .splice(3..3, [offer("notebook", "mux-3"), offer("rig", "mux")]);
-        state.offline_hosts.push(OfflineHost {
-            host: "rig".to_owned(),
-            reason: "cannot reach rig".to_owned(),
-        });
-        picker.update(state);
-        assert_eq!(picker.session_matches().len(), 7);
-        picker.select_row(3);
-        let text = row_text(&mut picker, 3);
-        assert!(text.contains("+ ◀ notebook ▶ mux-3"), "{text}");
-        assert!(text.contains("↵ start"), "{text}");
-
-        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-        picker.execute(right).unwrap();
-        assert_eq!(picker.selected_row(), 3);
-        let text = row_text(&mut picker, 3);
-        assert!(text.contains("+ ◀ rig ▶ mux"), "{text}");
-        assert!(text.contains("◌ offline"), "{text}");
-        picker.execute(PickerCommand::Activate).unwrap();
-        assert!(
-            picker.notice
-                == Some(Notice::Failure(
-                    "rig is unreachable: cannot reach rig".to_owned()
-                ))
-        );
-
-        picker.set_query("rig".to_owned());
-        assert_eq!(picker.session_matches().len(), 1);
-        assert!(row_text(&mut picker, 0).contains("+ rig: mux"));
-        picker.set_query(String::new());
-        let left = press(&mut picker, KeyCode::Left, KeyModifiers::NONE).unwrap();
-        picker.select_row(3);
-        picker.execute(left).unwrap();
-        assert!(row_text(&mut picker, 3).contains("notebook ▶ mux-3"));
-    }
-
-    #[test]
-    fn remote_rows_carry_their_host_and_reflect_its_reachability() {
-        let mut picker = picker();
-        let mut state = state();
-        state.catalog.sessions.extend([
-            SessionEntry {
-                host: Some("notebook".to_owned()),
-                ..entry("mux-4", "Mux", true)
-            },
-            SessionEntry {
-                host: Some("notebook".to_owned()),
-                ..entry("gtl", "Gateway", true)
-            },
-            SessionEntry {
-                host: Some("notebook".to_owned()),
-                ..entry("mux-5", "Mux", false)
-            },
-        ]);
-        state.remote_tabs.push(RemoteSessionEntry {
-            host: "notebook".to_owned(),
-            session: "gtl".to_owned(),
-        });
-        picker.update(state.clone());
-        picker.set_query("notebook".to_owned());
-        assert_eq!(picker.session_matches().len(), 3);
-        let text = row_text(&mut picker, 0);
-        assert!(text.contains("notebook: gtl"), "{text}");
-        assert!(text.contains("↵ switch"), "{text}");
-        let text = row_text(&mut picker, 1);
-        assert!(text.contains("notebook: mux-4"), "{text}");
-        assert!(text.contains("▸ running"), "{text}");
-        picker.set_query("mux-5".to_owned());
-        assert!(row_text(&mut picker, 0).contains("↵ start"));
-
-        state.offline_hosts.push(OfflineHost {
-            host: "notebook".to_owned(),
-            reason: "cannot reach notebook".to_owned(),
-        });
-        picker.update(state);
-        assert!(row_text(&mut picker, 0).contains("↵ attach"));
-        picker.set_query("notebook".to_owned());
-        assert!(row_text(&mut picker, 1).contains("◌ offline"));
-        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        terminal.draw(|frame| picker.render(frame)).unwrap();
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect();
-        assert!(
-            screen.contains("notebook is unreachable: cannot reach notebook"),
-            "{screen}"
-        );
-
-        let kill = press(&mut picker, KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
-        picker.execute(kill).unwrap();
-        assert_eq!(
-            picker
-                .kill_pending
-                .as_ref()
-                .and_then(|entry| entry.host.as_deref()),
-            Some("notebook")
-        );
-    }
-
-    #[test]
-    fn outside_projects_are_searchable_dimmed_and_offer_to_add_and_open() {
-        let mut picker = picker();
-        let mut state = state();
-        state.catalog.sessions[3].in_profile = false;
-        picker.update(state);
-        picker.set_query("gtl".to_owned());
-        assert!(!picker.selected_session().unwrap().in_profile);
-        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        terminal.draw(|frame| picker.render(frame)).unwrap();
-        let area = picker
-            .targets
-            .iter()
-            .find_map(|(area, target)| (*target == Target::Row(0)).then_some(*area))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        assert!(area.positions().any(|position| {
-            buffer[position].symbol() == "g"
-                && buffer[position]
-                    .modifier
-                    .contains(ratatui::style::Modifier::DIM)
-        }));
-        let text: String = area
-            .positions()
-            .map(|position| buffer[position].symbol())
-            .collect();
-        assert!(text.contains("add & open"), "{text}");
-    }
-
-    fn selected_session(picker: &Picker) -> Option<&str> {
-        picker
-            .selected_session()
-            .map(|entry| entry.session.as_str())
-    }
-
-    #[test]
-    fn typing_searches_even_with_keys_bound_to_commands() {
-        let mut picker = picker();
-        type_text(&mut picker, "gtl-1");
-        assert_eq!(selected_session(&picker), Some("gtl-1"));
-
-        press(&mut picker, KeyCode::Backspace, KeyModifiers::NONE);
-        press(&mut picker, KeyCode::Backspace, KeyModifiers::NONE);
-        type_text(&mut picker, "q");
-        assert_eq!(picker.query, "gtlq");
-        assert_eq!(selected_session(&picker), None);
-        assert_eq!(
-            press(&mut picker, KeyCode::Enter, KeyModifiers::NONE),
-            Some(PickerCommand::Activate)
-        );
-    }
-
-    #[test]
-    fn unchanged_desktop_snapshots_do_not_request_another_frame() {
-        let mut picker = picker();
-        assert!(!picker.update(state()));
-
-        let mut changed = state();
-        changed.message = "Reconnecting".to_owned();
-        changed.connected = false;
-        assert!(picker.update(changed.clone()));
-        assert!(!picker.update(changed));
-
-        assert!(picker.disconnect());
-        assert!(!picker.disconnect());
-        assert!(picker.update(state()));
-    }
-
-    #[test]
-    fn catalog_refresh_updates_filtered_choices_and_clamps_the_selected_row() {
-        let mut picker = picker();
-        type_text(&mut picker, "gtl");
-        picker.select_row(2);
-        assert_eq!(selected_session(&picker), Some("gtl-2"));
-
-        let mut changed = state();
-        changed
-            .catalog
-            .sessions
-            .retain(|entry| entry.session != "gtl-2");
-        picker.update(changed);
-        assert_eq!(selected_session(&picker), Some("gtl-1"));
-
-        let mut changed = state();
-        changed.catalog.sessions = vec![entry("notes", "Gateway gtl", false)];
-        picker.update(changed);
-        assert_eq!(selected_session(&picker), Some("notes"));
-
-        picker.disconnect();
-        assert_eq!(selected_session(&picker), None);
-        picker.update(state());
-        assert_eq!(selected_session(&picker), Some("gtl"));
-        assert_eq!(picker.query, "gtl");
-    }
-
-    #[tokio::test]
-    async fn arrows_climb_to_the_section_tabs_and_typing_returns_to_the_search() {
-        let mut picker = picker();
-        for command in [PickerCommand::Down, PickerCommand::Up, PickerCommand::Up] {
-            picker.execute(command).unwrap();
-        }
-        assert_eq!(picker.screen(), Screen::Tabs);
-
-        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-        picker.execute(right).unwrap();
-        assert_eq!(picker.section, Section::Profiles);
-        let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        picker.execute(down).unwrap();
-        assert_eq!(picker.screen(), Screen::Profiles);
-
-        picker.section = Section::Sessions;
-        picker.focus = Focus::Tabs;
-        type_text(&mut picker, "m");
-        assert_eq!(picker.screen(), Screen::Sessions);
-        assert_eq!(picker.query, "m");
-    }
-
-    #[test]
-    fn escape_closes_the_confirmation_then_clears_the_search_then_quits() {
-        let mut picker = picker();
-        type_text(&mut picker, "gtl");
-        picker.kill_pending = Some(entry("gtl", "Gateway", true));
-        assert_eq!(
-            press(&mut picker, KeyCode::Esc, KeyModifiers::NONE),
-            Some(PickerCommand::Cancel)
-        );
-
-        assert!(picker.dismiss());
-        assert_eq!(picker.query, "gtl");
-        assert!(picker.dismiss());
-        assert_eq!(picker.query, "");
-        assert!(!picker.dismiss());
-    }
-
-    #[tokio::test]
-    async fn killing_requires_a_running_session_and_confirmation() {
-        let mut picker = picker();
-        type_text(&mut picker, "mux-1");
-        let kill = press(&mut picker, KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
-        picker.execute(kill).unwrap();
-        assert_eq!(picker.kill_pending, None);
-        assert!(matches!(picker.notice, Some(Notice::Hint(_))));
-
-        picker.set_query("gtl-1".to_owned());
-        picker.execute(kill).unwrap();
-        assert_eq!(
-            picker
-                .kill_pending
-                .as_ref()
-                .map(|entry| entry.session.as_str()),
-            Some("gtl-1")
-        );
-        assert_eq!(picker.screen(), Screen::ConfirmKill);
-        assert_eq!(
-            press(&mut picker, KeyCode::Char('q'), KeyModifiers::NONE),
-            None
-        );
-        assert_eq!(
-            press(&mut picker, KeyCode::Enter, KeyModifiers::NONE),
-            Some(PickerCommand::Confirm)
-        );
-
-        let mut terminal = Terminal::new(TestBackend::new(84, 24)).unwrap();
-        terminal.draw(|frame| picker.render(frame)).unwrap();
-        let commands: Vec<Target> = picker.targets.iter().map(|(_, target)| *target).collect();
-        assert_eq!(
-            commands,
-            [
-                Target::Command(PickerCommand::Cancel),
-                Target::Command(PickerCommand::Confirm)
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn the_project_editor_filters_reorders_and_discards_its_draft() {
-        let mut picker = picker();
-        picker.section = Section::Profiles;
-        picker.projects_editor = Some(profile_projects::tests::editor());
-        assert_eq!(picker.screen(), Screen::ProfileProjects);
-
-        type_text(&mut picker, "web");
-        assert_eq!(picker.query, "");
-        let add = press(&mut picker, KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        picker.execute(add).unwrap();
-        assert_eq!(
-            press(&mut picker, KeyCode::Esc, KeyModifiers::NONE),
-            Some(PickerCommand::Cancel)
-        );
-        assert!(picker.dismiss());
-        let editor = picker.projects_editor.as_ref().unwrap();
-        assert_eq!(editor.filter(), "");
-        assert_eq!(editor.member_count(), 4);
-        assert_eq!(editor.selected_entry().unwrap().project_id.as_ref(), "WEB");
-
-        let reorder = press(&mut picker, KeyCode::Up, KeyModifiers::SHIFT).unwrap();
-        picker.execute(reorder).unwrap();
-        let editor = picker.projects_editor.as_ref().unwrap();
-        assert_eq!(editor.selected_row(), 2);
-
-        let mut terminal = Terminal::new(TestBackend::new(84, 24)).unwrap();
-        terminal.draw(|frame| picker.render(frame)).unwrap();
-        let targets: Vec<Target> = picker.targets.iter().map(|(_, target)| *target).collect();
-        for target in [
-            Target::ProjectRow(3),
-            Target::ToggleProject(3),
-            Target::Command(PickerCommand::Save),
-        ] {
-            assert!(targets.contains(&target), "{target:?}");
-        }
-
-        assert!(picker.dismiss());
-        assert!(picker.projects_editor.is_none());
-        assert!(matches!(picker.notice, Some(Notice::Hint(_))));
-        assert_eq!(picker.screen(), Screen::Profiles);
-    }
-
-    fn shader_names(appearance: &Appearance) -> Option<Vec<String>> {
-        window_shader_names(appearance, DesktopWindow::Main)
-    }
-
-    fn window_shader_names(appearance: &Appearance, window: DesktopWindow) -> Option<Vec<String>> {
-        appearance.get(window).shaders.as_ref().map(|stack| {
-            stack
-                .paths()
-                .iter()
-                .map(|path| {
-                    path.as_ref()
-                        .file_stem()
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect()
-        })
-    }
-
-    #[tokio::test]
-    async fn leaving_the_shader_editor_keeps_selections_and_ends_browsing_previews() {
-        let mut picker = picker();
-        let stack = picker
-            .choices
-            .shaders
-            .selection_of_paths(&[shaders::tests::shader_path("tail")])
-            .stack(&picker.choices.shaders)
-            .unwrap();
-        let desktop = picker.desktop.as_mut().unwrap();
-        desktop.state.appearance.main.shaders = Some(stack.clone());
-        desktop.draft.main.shaders = Some(stack);
-        picker.section = Section::Appearance;
-        let shader_row = Field::ALL
-            .iter()
-            .position(|field| *field == Field::Shader)
-            .unwrap();
-        picker.select_row(shader_row);
-        picker.execute(PickerCommand::Activate).unwrap();
-        assert_eq!(picker.screen(), Screen::Shaders);
-
-        assert_eq!(
-            press(&mut picker, KeyCode::Char('r'), KeyModifiers::NONE),
-            None
-        );
-        picker.execute(PickerCommand::Down).unwrap();
-        let draft = &picker.desktop.as_ref().unwrap().draft;
-        assert_eq!(shader_names(draft), Some(vec!["tail".to_owned()]));
-        assert_eq!(
-            shader_names(&picker.preview_appearance().unwrap()),
-            Some(vec!["stardust".to_owned()])
-        );
-
-        assert!(picker.dismiss());
-        assert_eq!(picker.screen(), Screen::Appearance);
-        assert_eq!(
-            shader_names(&picker.preview_appearance().unwrap()),
-            Some(vec!["tail".to_owned()])
-        );
-
-        picker.execute(PickerCommand::Activate).unwrap();
-        for command in [PickerCommand::Down, PickerCommand::Activate] {
-            picker.execute(command).unwrap();
-        }
-        assert_eq!(picker.screen(), Screen::Appearance);
-        assert_eq!(
-            shader_names(&picker.desktop.as_ref().unwrap().draft),
-            Some(vec!["tail".to_owned()])
-        );
-    }
-
-    #[tokio::test]
-    async fn selecting_a_shader_changes_the_draft_until_ctrl_s_saves_it_with_the_rest() {
-        let mut picker = picker();
-        let font_size = Some(FontSize::try_new(18).unwrap());
-        picker.desktop.as_mut().unwrap().draft.main.font_size = font_size.clone();
-        picker.section = Section::Appearance;
-        let shader_row = Field::ALL
-            .iter()
-            .position(|field| *field == Field::Shader)
-            .unwrap();
-        picker.select_row(shader_row);
-        picker.execute(PickerCommand::Activate).unwrap();
-        for command in [PickerCommand::Down, PickerCommand::Toggle] {
-            picker.execute(command).unwrap();
-        }
-        assert!(picker.pending.is_none());
-        let draft = &picker.desktop.as_ref().unwrap().draft;
-        assert_eq!(shader_names(draft), Some(vec!["tail".to_owned()]));
-        assert_eq!(draft.main.font_size, font_size);
-        assert_eq!(picker.screen(), Screen::Shaders);
-
-        let save = press(&mut picker, KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
-        assert_eq!(save, PickerCommand::Save);
-        picker.execute(save).unwrap();
-        assert!(
-            picker
-                .pending
-                .as_ref()
-                .is_some_and(|request| request.kind == RequestKind::Mutation)
-        );
-        assert_eq!(picker.screen(), Screen::Shaders);
-    }
-
-    #[tokio::test]
-    async fn appearance_rows_edit_the_window_the_window_row_selects() {
-        let mut picker = picker();
-        picker.section = Section::Appearance;
-        let row = |field| Field::ALL.iter().position(|row| *row == field).unwrap();
-        picker.select_row(row(Field::EditedWindow));
-        picker.execute(PickerCommand::Right).unwrap();
-        assert_eq!(picker.edited_window, DesktopWindow::Quake);
-        picker.execute(PickerCommand::Reset).unwrap();
-        assert_eq!(picker.edited_window, DesktopWindow::Quake);
-
-        picker.select_row(row(Field::FontSize));
-        picker.execute(PickerCommand::Left).unwrap();
-
-        picker.select_row(row(Field::Shader));
-        picker.execute(PickerCommand::Activate).unwrap();
-        for command in [PickerCommand::Down, PickerCommand::Toggle] {
-            picker.execute(command).unwrap();
-        }
-        assert!(picker.dismiss());
-        picker.select_row(row(Field::Animation));
-        picker.execute(PickerCommand::Right).unwrap();
-
-        let draft = &picker.desktop.as_ref().unwrap().draft;
-        assert_eq!(
-            window_shader_names(draft, DesktopWindow::Quake),
-            Some(vec!["tail".to_owned()])
-        );
-        assert!(draft.quake.animate.is_some());
-        assert!(draft.quake.font_size.is_some());
-        for window in [DesktopWindow::Main, DesktopWindow::Ask] {
-            assert_eq!(
-                *draft.get(window),
-                mimux_models::ghostty::WindowAppearance::default()
-            );
-        }
-
-        picker.execute(PickerCommand::Reset).unwrap();
-        let draft = &picker.desktop.as_ref().unwrap().draft;
-        assert_eq!(draft.quake.animate, None);
-        assert!(draft.quake.shaders.is_some());
-    }
-}
+mod tests;

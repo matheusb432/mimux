@@ -108,7 +108,10 @@ impl TerminalEngine {
         Ok(selection.is_some())
     }
 
-    fn viewport_grid_ref(&self, position: ViewportPosition) -> Result<GridRef<'_>, EngineError> {
+    pub(crate) fn viewport_grid_ref(
+        &self,
+        position: ViewportPosition,
+    ) -> Result<GridRef<'_>, EngineError> {
         let grid = self.layout().grid;
         if !grid.contains(position) {
             return Err(EngineError::OutsideViewport { position, grid });

@@ -37,6 +37,7 @@ pub(crate) fn use_answer_agent(
     let i18n = use_i18n();
     let grpc_client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
+    let agents = expect_context::<super::agents_feed::AgentsContext>();
     Callback::new(
         move |(key, revision, answer): (AgentKey, AgentActivityRevision, AgentAnswer)| {
             if !answering
@@ -45,8 +46,11 @@ pub(crate) fn use_answer_agent(
             {
                 return;
             }
+            // The key names the feed's own box with no host; the answer goes to the box the app
+            // calls now.
+            let host = agents.gateway_untracked().absolute_host(key.host.clone());
             let request = AgentAnswerRequest {
-                host: key.host.clone(),
+                host: grpc_client.gateway_machine().relative_host(host.as_ref()),
                 thread: key.thread.clone(),
                 revision,
                 answer,

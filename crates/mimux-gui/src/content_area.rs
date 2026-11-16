@@ -2,8 +2,8 @@
 //! status card over it, the empty page, and the panel that replaces the cards while the server is
 //! lost.
 //!
-//! One GL area serves every tab, so the window holds a single GL context however many tabs it has
-//! shown. A tab's card and cells are released once the shell stops listing the tab, which is
+//! One terminal canvas serves every tab, so the window holds a single GL context however many tabs
+//! it has shown. A tab's card and cells are released once the shell stops listing the tab, which is
 //! after its terminal's workers stopped.
 //!
 //! A column over the stage's start edge, as the Agents sidebar is, insets the terminal's grid,
@@ -34,6 +34,7 @@ use crate::{
     stage_card_glass::StageCard,
     surface_layout::{StartColumn, SurfacePixels},
     surface_status::SurfaceStatus,
+    terminal_canvas::TerminalCanvas,
     terminal_config::TerminalConfig,
     terminal_input::BindingWindow,
     terminal_path_hover::{self, PathOpened, TerminalPathHover},
@@ -66,13 +67,9 @@ impl ContentArea {
         lost_server: LostServerHandler,
     ) -> Self {
         let surface = TerminalSurface::new(terminal);
-        surface.widget().connect_resize(move |area, width, height| {
-            if let Some(pixels) =
-                terminal_surface::physical_pixels(width, height, area.scale_factor())
-            {
-                on_resize(pixels);
-            }
-        });
+        surface
+            .widget()
+            .connect_resize(move |_, pixels| on_resize(pixels));
         let empty = EmptyPage::new();
         let overlay = gtk4::Overlay::builder()
             .child(surface.widget())
@@ -221,8 +218,8 @@ impl ContentArea {
         self.surface.set_top_band(band)
     }
 
-    /// The terminal's GL area, which takes no pointer input while a panel shows over it.
-    pub(crate) const fn terminal_widget(&self) -> &gtk4::GLArea {
+    /// The terminal's canvas, which takes no pointer input while a panel shows over it.
+    pub(crate) const fn terminal_widget(&self) -> &TerminalCanvas {
         self.surface.widget()
     }
 

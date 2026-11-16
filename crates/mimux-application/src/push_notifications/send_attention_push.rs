@@ -1,5 +1,6 @@
 use mimux_models::{
-    PushNotification, PushTarget, SessionName, terminal_activity::TerminalAttentionReason,
+    MachineName, PushNotification, PushTarget, SessionName,
+    terminal_activity::TerminalAttentionReason,
 };
 use thiserror::Error;
 
@@ -11,6 +12,8 @@ use crate::ports::{PushGateway, PushGatewayError};
 #[derive(Debug)]
 pub struct SendAttentionPush {
     pub project: PushTarget,
+    /// The machine that runs the session, which the notification's link names.
+    pub machine: MachineName,
     pub session: SessionName,
     pub reason: TerminalAttentionReason,
 }
@@ -42,8 +45,12 @@ pub async fn execute(
         return Ok(delivery);
     }
     let key_pair = ensure_vapid_key_pair(connection, gateway).await?;
-    let notification =
-        PushNotification::for_attention(&command.project, &command.session, &command.reason);
+    let notification = PushNotification::for_attention(
+        &command.project,
+        &command.machine,
+        &command.session,
+        &command.reason,
+    );
     for subscription in &subscriptions {
         match gateway.send(&key_pair, subscription, &notification).await {
             Ok(()) => delivery.delivered += 1,

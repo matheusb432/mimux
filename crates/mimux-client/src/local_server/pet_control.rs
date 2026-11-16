@@ -11,7 +11,11 @@ use mimux_wire::pet::{DeskRequest, DeskSettings};
 
 pub const SOCKET_FILE_NAME: &str = "desk.sock";
 pub const SETTINGS_FILE_NAME: &str = "desk-settings.json";
+/// Holds the process ID of a pet that waits for a monitor to wake before it opens its windows.
+pub const MONITOR_WAIT_FILE_NAME: &str = "desk-monitor-wait";
+pub const MONITOR_WAKE_NOTICE: &str = "No monitor is on, so Clawd will appear when one wakes.";
 const SETTINGS_BYTES_MAX: u64 = 16 * 1024;
+const MONITOR_WAIT_BYTES_MAX: u64 = 32;
 
 #[must_use]
 pub fn runtime_directory() -> Option<PathBuf> {
@@ -59,6 +63,23 @@ pub fn send_request(
     }
 }
 
+/// Whether a pet runs that waits for a monitor to wake. A file whose process is gone, as one a
+/// killed pet left, means none waits.
+pub fn is_waiting_for_monitor(runtime_directory: &Path) -> io::Result<bool> {
+    let file = match File::open(runtime_directory.join(MONITOR_WAIT_FILE_NAME)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut text = String::new();
+    file.take(MONITOR_WAIT_BYTES_MAX)
+        .read_to_string(&mut text)?;
+    let Ok(process_id) = text.trim().parse::<u32>() else {
+        return Ok(false);
+    };
+    Ok(Path::new("/proc").join(process_id.to_string()).exists())
+}
+
 /// The running pet's published settings, or `None` while no pet publishes any.
 pub fn read_settings(runtime_directory: &Path) -> io::Result<Option<DeskSettings>> {
     let path = settings_path(runtime_directory);
@@ -78,4 +99,29 @@ pub fn read_settings(runtime_directory: &Path) -> io::Result<Option<DeskSettings
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pet_waits_for_a_monitor_only_while_its_process_runs() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(MONITOR_WAIT_FILE_NAME);
+        assert!(!is_waiting_for_monitor(directory.path())?);
+
+        std::fs::write(&path, std::process::id().to_string())?;
+        assert!(is_waiting_for_monitor(directory.path())?);
+
+        let mut exited = std::process::Command::new("true").spawn()?;
+        let exited_id = exited.id();
+        exited.wait()?;
+        std::fs::write(&path, exited_id.to_string())?;
+        assert!(!is_waiting_for_monitor(directory.path())?);
+
+        std::fs::write(&path, "not a process")?;
+        assert!(!is_waiting_for_monitor(directory.path())?);
+        Ok(())
+    }
 }

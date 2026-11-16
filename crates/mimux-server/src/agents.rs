@@ -3,18 +3,16 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use mimux_application::{
     agents::{answer_agent::AgentAnswerLedger, resume_agent_thread::ResumableAgentThreads},
-    ports::{
-        AgentInputClient, TaskTracker as _, terminal_activity_client::TerminalActivityClient as _,
-    },
+    ports::{AgentInputClient, TaskTracker as _},
 };
-use mimux_infra::{agent_processes::AgentHomes, pwf::PwfTasks, tmux::Tmux};
+use mimux_infra::{agent_processes::AgentHomes, pwf::PwfTasks};
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostConnection, SessionName,
     agents::{
@@ -32,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     demand::{Demand, Interest},
+    mux::{LocalPanes, PaneServer},
     remote_hosts::{RemoteHosts, observation_time},
 };
 
@@ -62,9 +61,9 @@ pub(crate) struct AgentAttention {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AgentReportError {
-    #[error("agents report only from the default tmux server")]
-    OtherTmuxServer,
-    #[error("this platform reports no agents")]
+    #[error("agents report only from a pane of the multiplexer this server drives")]
+    OtherServer,
+    #[error("this lifecycle or platform reports no agents")]
     Unsupported,
 }
 
@@ -85,8 +84,9 @@ struct AgentMonitorInner {
     local: watch::Sender<AgentStatuses>,
     panes_stale: Notify,
     tasks_stale: Notify,
-    tmux: Option<Tmux>,
-    tmux_socket: Option<PathBuf>,
+    panes: Option<LocalPanes>,
+    /// The server of `panes`, which reports must come from.
+    pane_server: Option<PaneServer>,
     pwf: PwfTasks,
     remote_hosts: RemoteHosts,
     /// Streams that follow every agent, for which other hosts' observers follow their live
@@ -109,8 +109,8 @@ struct AgentMonitorInner {
     homes: AgentHomes,
 }
 
-/// Types into this machine's agent panes; without tmux there are no agents to answer.
-pub(crate) struct AgentTerminal(Option<Tmux>);
+/// Types into this machine's agent panes; without a multiplexer there are no agents to answer.
+pub(crate) struct AgentTerminal(Option<LocalPanes>);
 
 impl AgentInputClient for AgentTerminal {
     async fn send_agent_input(
@@ -119,7 +119,7 @@ impl AgentInputClient for AgentTerminal {
         input: AgentInput,
     ) -> anyhow::Result<()> {
         match &self.0 {
-            Some(tmux) => tmux.send_agent_input(pane, input).await,
+            Some(panes) => panes.send_agent_input(pane, input).await,
             None => anyhow::bail!("this machine runs no agents"),
         }
     }
@@ -130,8 +130,8 @@ impl AgentInputClient for AgentTerminal {
         command: &AgentResumeCommand,
     ) -> anyhow::Result<()> {
         match &self.0 {
-            Some(tmux) => tmux.send_resume_command(session, command).await,
-            None => anyhow::bail!("this machine runs no tmux to resume agents in"),
+            Some(panes) => panes.send_resume_command(session, command).await,
+            None => anyhow::bail!("this machine runs no multiplexer to resume agents in"),
         }
     }
 }
@@ -153,19 +153,14 @@ impl AgentMonitor {
     /// Restores the threads `store` holds, which it then keeps current, and checks their
     /// processes through the records `homes` keep.
     pub(crate) fn new(
-        tmux: Option<Tmux>,
+        panes: Option<LocalPanes>,
         hosts: RemoteHosts,
         pwf: PwfTasks,
         attention: Option<mpsc::Sender<AgentAttention>>,
         store: Option<AgentThreadsStore>,
         homes: AgentHomes,
     ) -> Self {
-        #[cfg(unix)]
-        let tmux_socket = tmux
-            .as_ref()
-            .map(|_| mimux_infra::tmux::default_server_socket_path());
-        #[cfg(not(unix))]
-        let tmux_socket = None;
+        let pane_server = panes.as_ref().and_then(LocalPanes::server);
         let remote_hosts: Vec<_> = hosts
             .configured()
             .iter()
@@ -210,8 +205,8 @@ impl AgentMonitor {
             local: watch::Sender::new(local),
             panes_stale: Notify::new(),
             tasks_stale: Notify::new(),
-            tmux,
-            tmux_socket,
+            panes,
+            pane_server,
             pwf,
             remote_hosts: hosts,
             remote_demand: Demand::default(),
@@ -232,7 +227,7 @@ impl AgentMonitor {
     }
 
     pub(crate) fn terminal(&self) -> AgentTerminal {
-        AgentTerminal(self.0.tmux.clone())
+        AgentTerminal(self.0.panes.clone())
     }
 
     fn lock(&self) -> MutexGuard<'_, AgentState> {
@@ -271,19 +266,20 @@ impl AgentMonitor {
         self.0.local.subscribe()
     }
 
-    /// Applies a report from this machine's default tmux server, and refuses one from another.
+    /// Applies a report from a pane of the multiplexer this server drives, and refuses one that
+    /// names none.
     pub(crate) async fn report(&self, request: AgentReportRequest) -> Result<(), AgentReportError> {
-        let Some(socket) = &self.0.tmux_socket else {
+        let Some(server) = &self.0.pane_server else {
             return Err(AgentReportError::Unsupported);
         };
-        if Path::new(&request.tmux_socket_path) != socket {
-            return Err(AgentReportError::OtherTmuxServer);
-        }
-        self.accept_report(request.report).await;
+        let pane = server
+            .report_pane(&request.pane)
+            .ok_or(AgentReportError::OtherServer)?;
+        self.accept_report(request.with_pane(pane)).await;
         Ok(())
     }
 
-    /// Applies a report from this machine's default tmux server. A report whose event can
+    /// Applies a report from a pane of this machine's multiplexer. A report whose event can
     /// register a thread the registry does not hold takes the thread up from its stored row;
     /// any other report for such a thread changes nothing, so it reads no row.
     async fn accept_report(&self, report: AgentReport) {
@@ -396,7 +392,7 @@ impl AgentMonitor {
     /// Inspects panes, and checks the live threads' processes, while agents run and whenever a
     /// report leaves a pane unnamed.
     async fn scan_panes(&self) {
-        let Some(tmux) = &self.0.tmux else {
+        let Some(local_panes) = &self.0.panes else {
             return std::future::pending().await;
         };
         let mut interval = tokio::time::interval(PANE_SCAN_INTERVAL);
@@ -408,7 +404,7 @@ impl AgentMonitor {
                     if self.lock().registry.is_empty() { continue; }
                 }
             }
-            let Some(panes) = inspect_panes(tmux).await else {
+            let Some(panes) = inspect_panes(local_panes).await else {
                 continue;
             };
             let checked_at = now();
@@ -518,9 +514,9 @@ impl AgentMonitor {
     }
 }
 
-/// The panes of this machine's default tmux server, or `None` when it cannot tell.
-async fn inspect_panes(tmux: &Tmux) -> Option<Vec<AgentPaneObservation>> {
-    let panes = match tmux.inspect_panes().await {
+/// The panes of this machine's multiplexer, or `None` when it cannot tell.
+async fn inspect_panes(local_panes: &LocalPanes) -> Option<Vec<AgentPaneObservation>> {
+    let panes = match local_panes.inspect_panes().await {
         Ok(panes) => panes,
         Err(error) => {
             tracing::debug!(%error, "inspecting panes for agents failed");

@@ -2,7 +2,12 @@
 
 use leptos::prelude::*;
 
-use crate::shared::ui::{chevron::Chevron, guided_tour::GuidedTourAnchor, list_row::ListRow};
+use crate::shared::ui::{
+    chevron::Chevron,
+    guided_tour::GuidedTourAnchor,
+    list_row::ListRow,
+    skeleton::{Skeleton, SkeletonShape},
+};
 
 pub(crate) const PROJECT_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("home-project");
 
@@ -98,5 +103,34 @@ pub(crate) fn DetailsProject(
                 <div class="details-project-entries">{children()}</div>
             </Show>
         </section>
+    }
+}
+
+/// Stands for `count` idle projects while the profile's projects load, with their rows' geometry.
+#[component]
+pub(crate) fn DetailsProjectPlaceholders(count: usize) -> impl IntoView {
+    const NAME_WIDTHS: [&str; 4] = ["6.5rem", "5rem", "7.5rem", "4.5rem"];
+    view! {
+        <div class="details-list" aria-busy="true">
+            {NAME_WIDTHS
+                .into_iter()
+                .cycle()
+                .take(count)
+                .map(|width| {
+                    view! {
+                        <section class="details-project" data-has-entries="false">
+                            <div class="details-project-heading">
+                                <Skeleton shape=SkeletonShape::Tile />
+                                <span class="details-project-text">
+                                    <span class="details-project-name">
+                                        <Skeleton width />
+                                    </span>
+                                </span>
+                            </div>
+                        </section>
+                    }
+                })
+                .collect_view()}
+        </div>
     }
 }

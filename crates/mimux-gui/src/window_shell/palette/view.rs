@@ -1,0 +1,338 @@
+//! What the palette shows: its rows with their icons, hosts, and Enter actions, the selection,
+//! the kill confirmation, notices, and the keys its footer names.
+
+use mimux_models::{HostSession, ProfileId, ProjectColor, ProjectIcon, ProjectId, RemoteHost};
+
+use super::{
+    Page, Palette, PaletteContext, PalettePage, SessionsScope,
+    profile_pages::{ProjectsEditor, profile_name},
+    session_rows::kill_confirmation,
+};
+use crate::window_shell::tabs::NativeTabId;
+
+/// Text with the characters that matched the search marked.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Highlighted {
+    pub text: String,
+    /// Character indices of `text` to mark.
+    pub positions: Vec<usize>,
+}
+
+impl Highlighted {
+    pub(super) fn plain(text: String) -> Self {
+        Self {
+            text,
+            positions: Vec::new(),
+        }
+    }
+}
+
+/// The host a session row names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HostChip {
+    Local,
+    Remote {
+        host: Highlighted,
+        /// The host's latest listing failed.
+        offline: bool,
+        /// The row can move to another host offering its project.
+        cycles: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaletteSection {
+    Sessions,
+    StartNew,
+    /// The window's own commands, such as uploading files or opening Settings.
+    Commands,
+    Profiles,
+    Members,
+    Available,
+    Hosts,
+}
+
+impl PaletteSection {
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions",
+            Self::StartNew => "Start new",
+            Self::Commands => "Commands",
+            Self::Profiles => "Profiles",
+            Self::Members => "In this profile",
+            Self::Available => "Other active projects",
+            Self::Hosts => "Hosts",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RowIcon {
+    /// A project's icon in the project's color.
+    Project {
+        icon: ProjectIcon,
+        color: ProjectColor,
+    },
+    /// A profile member missing from the project list.
+    MissingProject,
+    Profile,
+    Upload,
+    Settings,
+    Appearance,
+    Host,
+}
+
+/// Identifies a row across updates, so the selection follows it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RowKey {
+    Session(HostSession),
+    Profile(ProfileId),
+    Project(ProjectId),
+    Upload,
+    Settings,
+    Appearance,
+    Hosts,
+    Host(RemoteHost),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum RowAction {
+    SwitchTab(NativeTabId),
+    Open(HostSession),
+    OpenAvailable(HostSession),
+    Unreachable {
+        host: RemoteHost,
+        reason: String,
+    },
+    UseProfile(ProfileId),
+    /// Returns to the current profile's sessions.
+    CurrentProfile,
+    ToggleProject(ProjectId),
+    OpenSettings,
+    ToggleAppearance,
+    PickUploads,
+    ShowHosts,
+    RetryHost,
+    /// The tab behind the palette takes no files, for this reason.
+    UploadRefused(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaletteRow {
+    pub key: RowKey,
+    pub section: PaletteSection,
+    pub icon: RowIcon,
+    pub title: Highlighted,
+    /// The program the session's tab shows.
+    pub program: Option<String>,
+    pub detail: Highlighted,
+    pub host: Option<HostChip>,
+    /// What Enter does, such as `Attach`.
+    pub verb: String,
+    /// Outside the profile, or a project the profile does not hold.
+    pub dimmed: bool,
+    /// The row's open tab, which the row can close.
+    pub tab: Option<NativeTabId>,
+    pub(super) action: RowAction,
+    /// A session row's project.
+    pub(super) project: Option<ProjectId>,
+    pub(super) killable: bool,
+    /// The sessions a host offer can move between, in catalog order.
+    pub(super) offer_hosts: Vec<HostSession>,
+}
+
+/// The inline confirmation that replaces the row of a session about to be killed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KillConfirmation {
+    pub row: usize,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Notice {
+    Failure(String),
+    Success(String),
+    Hint(String),
+}
+
+/// A key and what it does, for the palette's footer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FooterHint {
+    pub keys: &'static str,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaletteView {
+    pub page: PalettePage,
+    pub text: String,
+    pub placeholder: &'static str,
+    /// What the search covers, beside the field.
+    pub scope: String,
+    pub rows: Vec<PaletteRow>,
+    pub selected: Option<usize>,
+    pub kill: Option<KillConfirmation>,
+    pub notice: Option<Notice>,
+    pub pending: bool,
+    /// Shown instead of rows when there are none.
+    pub empty: Option<String>,
+    pub footer: Vec<FooterHint>,
+}
+
+impl PaletteView {
+    #[must_use]
+    pub fn selected_row(&self) -> Option<&PaletteRow> {
+        self.rows.get(self.selected?)
+    }
+}
+
+impl Palette {
+    pub(in crate::window_shell) fn view(&self, context: &PaletteContext<'_>) -> PaletteView {
+        let rows = self.rows(context).rows;
+        let selected = self.selected_index(&rows);
+        let kill = self.kill_pending.as_ref().and_then(|session| {
+            let row = rows
+                .iter()
+                .position(|row| matches!(&row.key, RowKey::Session(held) if held == session))?;
+            Some(kill_confirmation(
+                row,
+                session,
+                rows[row].program.as_deref(),
+            ))
+        });
+        PaletteView {
+            page: self.page(),
+            text: self.text().to_owned(),
+            placeholder: match self.page {
+                Page::Sessions => "Search sessions",
+                Page::Profiles => "Filter profiles",
+                Page::Hosts => "Filter hosts",
+                Page::Projects(_) => "Filter projects by name, ID, or path",
+            },
+            scope: self.scope(context),
+            empty: rows.is_empty().then(|| self.empty_text(context)),
+            footer: self.footer(
+                rows.get(selected.unwrap_or(usize::MAX)),
+                kill.is_some(),
+                context.hideable,
+            ),
+            rows,
+            selected,
+            kill,
+            notice: self.notice.clone(),
+            pending: self.pending.is_some(),
+        }
+    }
+
+    fn scope(&self, context: &PaletteContext<'_>) -> String {
+        match &self.page {
+            Page::Sessions => match self.sessions_scope {
+                SessionsScope::Every => "Sessions, projects and hosts",
+                SessionsScope::WithoutTab => "Sessions to open in a new tab",
+            }
+            .to_owned(),
+            Page::Profiles => "Profiles".to_owned(),
+            Page::Hosts => "Configured hosts".to_owned(),
+            Page::Projects(page) => {
+                let name = page
+                    .editor
+                    .as_ref()
+                    .map(|editor| editor.profile().name().to_string())
+                    .or_else(|| profile_name(context, page.profile_id))
+                    .unwrap_or_else(|| "the profile".to_owned());
+                let unsaved = if page.editor.as_ref().is_some_and(ProjectsEditor::dirty) {
+                    ", unsaved"
+                } else {
+                    ""
+                };
+                format!("Projects in {name}{unsaved}")
+            }
+        }
+    }
+
+    fn empty_text(&self, context: &PaletteContext<'_>) -> String {
+        match &self.page {
+            Page::Sessions if context.catalog.is_none() => "Waiting for the server…".to_owned(),
+            Page::Sessions if self.query.trim().is_empty() => {
+                "This profile has no projects. Press Tab to choose a profile and add projects."
+                    .to_owned()
+            }
+            Page::Sessions => format!("No session matches “{}”.", self.query.trim()),
+            Page::Profiles => "No profile matches the filter.".to_owned(),
+            Page::Hosts => "No configured host matches the filter.".to_owned(),
+            Page::Projects(page) if page.editor.is_none() => "Loading projects…".to_owned(),
+            Page::Projects(_) => "No project matches the filter.".to_owned(),
+        }
+    }
+
+    /// The keys that apply to the selected row and page.
+    fn footer(
+        &self,
+        selected: Option<&PaletteRow>,
+        confirming: bool,
+        hideable: bool,
+    ) -> Vec<FooterHint> {
+        let hint = |keys, label: &str| FooterHint {
+            keys,
+            label: label.to_owned(),
+        };
+        if confirming {
+            return vec![hint("Enter", "kill session"), hint("Esc", "keep it")];
+        }
+        match &self.page {
+            Page::Sessions => {
+                let mut hints = selected.map_or_default(session_row_hints);
+                hints.push(hint("Tab", "profiles"));
+                if !self.query.is_empty() {
+                    hints.push(hint("Esc", "clear"));
+                } else if hideable {
+                    hints.push(hint("Esc", "close"));
+                }
+                hints
+            }
+            Page::Hosts => vec![
+                hint("Enter", "retry"),
+                hint("→", "diagnostics"),
+                hint("Tab", "sessions"),
+                hint("Esc", "back"),
+            ],
+            Page::Profiles => vec![
+                hint("Enter", "use profile"),
+                hint("→", "edit projects"),
+                hint("Tab", "sessions"),
+                hint("Esc", "back"),
+            ],
+            Page::Projects(_) => vec![
+                hint(
+                    "Enter",
+                    if selected.is_some_and(|row| row.section == PaletteSection::Members) {
+                        "remove"
+                    } else {
+                        "add"
+                    },
+                ),
+                hint("Shift ↑ ↓", "reorder"),
+                hint("Ctrl S", "save"),
+                hint("Esc", "back"),
+            ],
+        }
+    }
+}
+
+/// The keys that act on a session row.
+fn session_row_hints(row: &PaletteRow) -> Vec<FooterHint> {
+    [
+        Some(("Enter", row.verb.to_lowercase())),
+        matches!(row.key, RowKey::Host(_)).then(|| ("→", "diagnostics".to_owned())),
+        (row.offer_hosts.len() > 1).then(|| ("← →", "host".to_owned())),
+        row.killable
+            .then(|| ("Ctrl Del", "kill session".to_owned())),
+        row.tab.is_some().then(|| ("Del", "close tab".to_owned())),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(keys, label)| FooterHint { keys, label })
+    .collect()
+}

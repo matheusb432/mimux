@@ -110,6 +110,18 @@ impl ForegroundContext {
             return;
         }
         self.listeners.resumed_at.set(Some(now));
+        self.start_generation();
+    }
+
+    /// Reopens every stream and refreshes what follows the foreground, as a return to the page
+    /// does, such as when the server answers again.
+    pub(crate) fn reconnect(&self) {
+        if self.is_visible_untracked() {
+            self.start_generation();
+        }
+    }
+
+    fn start_generation(&self) {
         crate::shared::streaming::retry_session_soon();
         self.state.update(|state| {
             state.visible = true;

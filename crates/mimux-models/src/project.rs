@@ -33,7 +33,7 @@ pub struct ViewableFileExtension(String);
 impl ViewableFileExtension {
     pub fn try_new(mut value: String) -> Result<Self, ViewableFileExtensionError> {
         let normalized = value.trim();
-        let normalized = normalized.strip_prefix('.').unwrap_or(normalized);
+        let normalized = normalized.trim_prefix('.');
         let valid = !normalized.is_empty()
             && normalized.len() <= VIEWABLE_FILE_EXTENSION_BYTES_MAX
             && !normalized.starts_with('.')

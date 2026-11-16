@@ -5,19 +5,40 @@ This guide owns navigation and shared product UI contracts.
 
 ## Connections and shared state
 
-[Computer selection](../../crates/mimux-browser/src/views/connections/computers.rs) chooses the computer the client calls before the application mounts, through [the launch gate](../../crates/mimux-browser/src/views/connections/computer_launch.rs); [the reachability monitor](../../crates/mimux-browser/src/views/connections/computer_monitor.rs) reloads on another computer after an outage.
-Keep failover decisions in [the pure policy](../../crates/mimux-browser/src/views/connections/computer_failover.rs); [When a computer is off](../connections.md#when-a-computer-is-off) describes the user-facing contract.
-Switching computers reloads the page, because the client, query caches, and stream session belong to one computer.
-The authentication check reloads a page whose own computer reports another wire contract, at most once per contract in a tab, as [the pure decision](../../crates/mimux-browser/src/views/connections/contract_reload.rs) describes; a page calling another paired computer only shows the version notice.
+Every box of the workspace serves the same workspace, so the client calls whichever answers through one route: [the gateway](../../crates/mimux-browser/src/views/connections/gateway.rs) owns the box in use, its machine name, the boxes the app knows, and [the client route](../../crates/mimux-client/src/gateway_route.rs) that every `MimuxClient` clone, uploads included, resolves as each call starts.
+Do not create clients for the box in use elsewhere, and build media and frame URLs from the gateway when they load: app frames remount and HTML previews reopen after a move or a credential change, since grants belong to the box and pairing that issued them.
+[The known boxes](../../crates/mimux-browser/src/views/connections/workspace_boxes.rs) start from the page's box, named as stored, and learn the others from each box's authentication answer, which lists its workspace peers with the HTTPS origins they announced to it.
+[The gateway monitor](../../crates/mimux-browser/src/views/connections/gateway_monitor.rs) checks the box in use in the background, chooses another at launch or after a confirmed outage under [the pure policy](../../crates/mimux-browser/src/views/connections/gateway_choice.rs), or the one the user picks in Connections once it answers, and moves the route in place; each move, and learning the name of the box in use, closes the stream session, invalidates every query, and reopens every stream through the foreground context's `reconnect`, without reloading.
+[When a computer is off](../connections.md#when-a-computer-is-off) describes the user-facing contract.
+[The device credential](../../crates/mimux-browser/src/views/connections/device_credential.rs) owns the one bearer credential the client sends every box, its fallback to the credentials older apps kept per computer, and their upgrade; [Several computers in one app](../connections.md#several-computers-in-one-app) describes the contract.
+
+Server APIs name the serving box's sessions with no host, so the client names every session by its machine and converts at its RPC and stream boundary with [the gateway machine](../../crates/mimux-models/src/terminal/remote_host.rs): requests name sessions relative to the box the call goes to, answers are named absolutely with the box that answered, as the route or the stream session recorded it, and "this machine" checks and labels compare with the box in use.
+Feeds whose models stay relative, such as the agents feed, record the box their data came from and name sessions absolutely where they leave the feed.
+URLs, persisted contexts, and the snapshot name sessions absolutely; a route or key without a host, as older URLs and push links have, names the box in use.
+The app keeps its profile by its shared ID through [the chosen profile](../../crates/mimux-browser/src/views/profiles/chosen_profile.rs), and [gateway moves](../../crates/mimux-browser/src/app/gateway_moves.rs) close settings pages that name records by a box's own numbers.
+
+The authentication check reloads a page whose own box reports another wire contract, at most once per contract in a tab, as [the pure decision](../../crates/mimux-browser/src/views/connections/contract_reload.rs) describes; a page calling another box only shows the version notice.
 Streams that receive a frame they cannot decode request that check through [the shared context](../../crates/mimux-browser/src/shared/wire_contract.rs) before reconnecting.
 Every RPC takes its deadline from [the shared client's request helpers](../../crates/mimux-client/src/lib.rs), which size it for the slowest legitimate case: a request that names another host waits for that host's Mimux, and a file read for what it can return over a slow link; [the browser transport](../../crates/mimux-client/src/deadline.rs) aborts a fetch at its deadline, as tonic's channel ends native requests.
-The launch check's answer for the chosen computer is [the authentication gate's](../../crates/mimux-browser/src/views/connections/authentication_gate.rs) first check, and the gate's first answer carries the upload limit to [the upload constraints](../../crates/mimux-browser/src/views/files/upload_file/constraints.rs), which request it on their own only from a computer that did not report it.
+[The authentication gate](../../crates/mimux-browser/src/views/connections/authentication_gate.rs) renders the application during its first check when the pairing marker, the device credential, or a snapshot shows an earlier pairing, and otherwise holds the layout with the shared skeleton screen.
+It pairs with the page's box, whose codes the app's address names, and keeps the credential the pairing returns.
+Its first answer carries the upload limit to [the upload constraints](../../crates/mimux-browser/src/views/files/upload_file/constraints.rs), which request it on their own only from a box that did not report it.
+Pairing and reachability checks share the short check deadline of the gateway policy; other RPCs keep their own.
+
+[The snapshot store](../../crates/mimux-browser/src/shared/snapshot_store.rs) keeps one snapshot of the workspace, the protobuf messages of what Home and the tab rail render with every session named by its machine, and documents why it uses local storage and how it is bounded, versioned, and migrated from the snapshots it kept per server origin.
+Each owner of that data restores its entry when it starts and follows its value: query owners seed the query cache and read it synchronously until their resource resolves, so the first frame draws the snapshot, and feeds start from it.
+A failed refresh keeps a query's last answer through `latest_answer`, and feeds keep known data across stream reconnects; the connection status, not greyed content, says the data is stale.
+Without a snapshot, Home draws placeholders from [the skeleton primitive](../../crates/mimux-browser/src/shared/ui/skeleton.rs) with the geometry of the content they stand for.
+
+[The connection status](../../crates/mimux-browser/src/views/connections/connection_status.rs) classifies the pairing check, the other boxes' reachability, the box the app moved off, and the snapshot's staleness, and tracks a retry's outcome, in pure decisions.
+[Its indicator](../../crates/mimux-browser/src/views/connections/connection_status_indicator.rs) wires them to the application: it provides the status every screen's [app bar](../../crates/mimux-browser/src/shared/ui/app_bar.rs) shows at its end, so it covers no content and leaves the title its room, the tone the tab rail's Home button marks, and the details it opens.
+[Its presentation](../../crates/mimux-browser/src/views/connections/connection_status_mark.rs) draws [the shared status mark](../../crates/mimux-browser/src/shared/ui/status_mark.rs), a round icon button whose label carries the words, which the gallery's connection status and Home launch stories render without a server, as its Connections computers story renders [the boxes list](../../crates/mimux-browser/src/views/connections/workspace_boxes_list.rs).
 
 [Terminal availability](../../crates/mimux-browser/src/views/terminal/available_terminal_sessions.rs) follows remote snapshots while visible and refreshes listings on foreground.
 Keep local RPC and remote snapshot generations separate so late reads cannot undo observations or session mutations.
 [SSH host inspection](../../crates/mimux-browser/src/views/connections/remote_ssh_hosts.rs) reuses this owner.
 
-[The service worker](../../crates/mimux-browser/pwa/sw.js) falls back to the newest shell the server returned, so a failed or slow launch cannot start an older deployment.
+[The service worker](../../crates/mimux-browser/pwa/sw.js) waits briefly for the server's shell, then falls back to the newest shell the server returned, so a failed or slow launch starts at once and cannot start an older deployment.
 A window started from that fallback reloads once the server returns a different shell.
 Service-worker activation finishes after cache cleanup; it must not await page navigation, whose fetches wait for activation.
 
@@ -26,6 +47,7 @@ Service-worker activation finishes after cache cleanup; it must not await page n
 [Workspace routes](../../crates/mimux-browser/src/app/workspace_route.rs) own project, context-slot, section, and query values.
 Share their constants across declarations, parsing, and URL construction.
 Keep fixed section parsing in `const fn`; slot numbers, project validation, app IDs, and URL decoding run at runtime.
+A slot that names a machine resolves once the box the app calls has named itself, since only then is it known whether that machine is this box.
 A configured app's section is `apps/<id>`, with a `link` query naming where its frame is; only app sections carry it, and an unusable link opens the app's root rather than failing the route.
 Project settings keep the `settings` route segment, but no drawer mode selects them: the gear at the end of the tab rail, which [the terminal tabs](../../crates/mimux-browser/src/views/terminal/ui/terminal_tabs.rs) show while the active context belongs to a project, pushes the context's settings route.
 
@@ -83,6 +105,9 @@ The Profiles overview route redirects to Home.
 Use [PageTitle](../../crates/mimux-browser/src/shared/ui/page_title.rs), including through [AppBar](../../crates/mimux-browser/src/shared/ui/app_bar.rs), for headings.
 Generic titles lead with text; leading icons identify a project or profile.
 Use `PageTitleHelp` for concise guidance with the unframed help icon and a full touch target.
+
+Buttons and list rows show a pressed state, which iOS applies only because the application listens for touches.
+`Button`'s `loading` shows a spinner and keeps the label legible; clear a previous error when its work starts again, so a repeated failure reads as a new outcome.
 
 Keep selection and favorite indicators mounted so updates do not move adjacent content.
 Use [ColorInput](../../crates/mimux-browser/src/shared/ui/color_input.rs) for custom colors.

@@ -12,7 +12,9 @@ use std::{
 use clap::{Args, Subcommand};
 use mimux_models::{agents::AgentConversationId, ask::ASK_CONTEXT_FILE_VARIABLE};
 use mimux_wire::{
-    agents::claude_hook::{ClaudePromptContext, decode_hook_conversation},
+    agents::claude_hook::{
+        ClaudePromptContext, ClaudePromptHook, ClaudePromptOrigin, decode_prompt_hook,
+    },
     ask::{ASK_CONTEXT_POINTER_BYTES_MAX, AskContextPointer},
 };
 
@@ -34,7 +36,8 @@ enum AskCommand {
     /// `MIMUX_ASK_CONTEXT_FILE` names, as Claude Code's `UserPromptSubmit` hook output when it
     /// changed since the last prompt or the prompt belongs to another conversation, which the
     /// `session_id` of the hook input on standard input names; without a readable input it prints
-    /// the context on every prompt. Prints nothing without the variable or the file, and names an
+    /// the context on every prompt. Prints nothing for the code output Claude Code's Code Mode
+    /// hands Claude through the same hook, or without the variable or the file, and names an
     /// unreadable or invalid file on standard error; it exits successfully in each case, so the
     /// prompt goes ahead.
     Context,
@@ -59,21 +62,28 @@ pub(crate) fn run(arguments: &Arguments) -> Outcome {
     }
 }
 
-/// The conversation the hook input on standard input names, `None` when standard input is a
-/// terminal or holds no hook input.
-fn hook_conversation() -> Option<AgentConversationId> {
+/// The prompt the hook input on standard input names, `None` when standard input is a terminal or
+/// holds no hook input.
+fn prompt_hook() -> Option<ClaudePromptHook> {
     let input = io::stdin();
     if input.is_terminal() {
         return None;
     }
-    decode_hook_conversation(input.lock()).ok()
+    decode_prompt_hook(input.lock()).ok()
 }
 
 fn context(pointer: Option<OsString>) -> Outcome {
     let Some(pointer) = pointer.filter(|path| !path.is_empty()).map(PathBuf::from) else {
         return Outcome::silent();
     };
-    let conversation = hook_conversation();
+    let hook = prompt_hook();
+    if hook
+        .as_ref()
+        .is_some_and(|hook| hook.origin == ClaudePromptOrigin::CodeOutput)
+    {
+        return Outcome::silent();
+    }
+    let conversation = hook.map(|hook| hook.conversation);
     let mut sent = pointer.clone().into_os_string();
     sent.push(SENT_SUFFIX);
     let sent = PathBuf::from(sent);

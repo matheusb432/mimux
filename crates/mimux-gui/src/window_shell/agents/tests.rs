@@ -1,16 +1,27 @@
 use mimux_models::{
+    RemoteHost, RemoteHostTime,
     agents::{
-        AgentContextUse, AgentConversationId, AgentFailure, AgentQuestion, AgentQuestions,
-        AgentStatus, AgentStatuses, AgentStep, AgentTask, AgentTaskSummary, AgentText,
-        AgentToolName, AgentTurnEnding, RemoteHostAgents, RemoteHostAgentsObservation,
+        AgentActivity, AgentActivityRevision, AgentAnswer, AgentContextUse, AgentConversationId,
+        AgentFailure, AgentPending, AgentQuestion, AgentQuestions, AgentStatus, AgentStatuses,
+        AgentStep, AgentTask, AgentTaskId, AgentTaskSummary, AgentText, AgentToolName,
+        AgentTurnEnding, RemoteHostAgents, RemoteHostAgentsObservation,
     },
-    apps::items::{
-        AppFeedState, AppItem, AppItemDetail, AppItemId, AppItemState, AppItemTitle, AppItems,
+    apps::{
+        AppLink,
+        items::{
+            AppFeedState, AppItem, AppItemDetail, AppItemId, AppItemState, AppItemTitle, AppItems,
+        },
     },
 };
-use mimux_wire::usage_display::{SidebarAgentRows, UsageDisplayChoices};
+use mimux_wire::{
+    agents::AgentAnswerRequest,
+    usage_display::{SidebarAgentRows, UsageDisplayChoices},
+};
 
-use super::*;
+use super::{
+    app_items::{AppRevealFailure, NeedsYouRow},
+    *,
+};
 use crate::test_fixtures::{agent_status, host, local, session_name};
 
 const MINUTE: i64 = 60 * 1_000_000;

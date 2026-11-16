@@ -23,7 +23,7 @@ freetype-sys = "0.23.0"
 # A pure-Rust loader: the caller supplies the current context's entry points, so the renderer
 # links no GL library.
 glow = { workspace = true }
-# Custom shaders compile as Ghostty 1.3.1's do: glslang to SPIR-V, then SPIRV-Cross to GLSL 430.
+# Custom shaders compile as Ghostty 1.4.0's do: glslang to SPIR-V, then SPIRV-Cross to GLSL 430.
 # Both build their vendored C++ sources with the system C++ compiler and link statically. The
 # safe glslang crate supplies only glslang's default resource limits.
 glslang = "0.9.1"

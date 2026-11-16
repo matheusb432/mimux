@@ -1,4 +1,4 @@
-//! Ghostty 1.3.1's default Linux bindings, from `Keybinds.init` in `src/config/Config.zig`, in its
+//! Ghostty 1.4.0's default Linux bindings, from `Keybinds.init` in `src/config/Config.zig`, in its
 //! order: a later binding of the same trigger replaces an earlier one, as there.
 
 use mimux_models::ghostty::config::keybind::{
@@ -43,7 +43,7 @@ fn other(name: &'static str, parameter: Option<&str>) -> KeybindAction {
     })
 }
 
-/// The bindings Ghostty 1.3.1 starts with on Linux, before any `keybind` entry applies.
+/// The bindings Ghostty 1.4.0 starts with on Linux, before any `keybind` entry applies.
 #[expect(
     clippy::too_many_lines,
     reason = "Ghostty's default table, kept whole and in its order"
@@ -51,7 +51,7 @@ fn other(name: &'static str, parameter: Option<&str>) -> KeybindAction {
 pub(super) fn default_bindings() -> Vec<DefaultBinding> {
     use KeybindAction::{
         CloseSurface, CloseTab, CopyToClipboard, DecreaseFontSize, GotoTab, IncreaseFontSize,
-        LastTab, NewTab, NextTab, PasteFromClipboard, PasteFromSelection, PreviousTab,
+        LastTab, MoveTab, NewTab, NextTab, PasteFromClipboard, PasteFromSelection, PreviousTab,
         ReloadConfig, ResetFontSize, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
         SelectAll, ToggleCommandPalette,
     };
@@ -189,15 +189,17 @@ pub(super) fn default_bindings() -> Vec<DefaultBinding> {
         (physical(SHIFT, PageUp), ScrollPageUp, CONSUMED),
         (physical(SHIFT, PageDown), ScrollPageDown, CONSUMED),
         (
-            physical(CTRL_SHIFT, PageUp),
+            physical(CTRL_SHIFT, ArrowUp),
             other("jump_to_prompt", Some("-1")),
             CONSUMED,
         ),
         (
-            physical(CTRL_SHIFT, PageDown),
+            physical(CTRL_SHIFT, ArrowDown),
             other("jump_to_prompt", Some("1")),
             CONSUMED,
         ),
+        (physical(CTRL_SHIFT, PageUp), MoveTab(-1), PERFORMABLE),
+        (physical(CTRL_SHIFT, PageDown), MoveTab(1), PERFORMABLE),
         (
             character(CTRL_SHIFT, 'f'),
             other("start_search", None),

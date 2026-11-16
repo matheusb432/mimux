@@ -40,9 +40,13 @@ impl ResumeAttempt {
     ) {
         self.error.set(None);
         self.resuming.set(true);
+        // The key names the feed's own box with no host; the resume goes to the box the app calls.
+        let host = expect_context::<super::agents_feed::AgentsContext>()
+            .gateway_untracked()
+            .absolute_host(key.host.clone());
         spawn_local(async move {
             let request = AgentResumeRequest {
-                host: key.host.clone(),
+                host: client.gateway_machine().relative_host(host.as_ref()),
                 thread: key.thread.clone(),
             };
             let result = resume_thread(&client, &request).await;
@@ -58,7 +62,7 @@ impl ResumeAttempt {
             self.resuming.try_set(false);
             match result {
                 Ok(resumed) => {
-                    let session = match key.host {
+                    let session = match host {
                         Some(host) => HostSession::remote(host, resumed.session),
                         None => HostSession::local(resumed.session),
                     };
@@ -75,6 +79,17 @@ impl ResumeAttempt {
     }
 }
 
+/// Names a listed thread's session absolutely, as the feed that lists it names its own box's
+/// sessions with no host.
+fn thread_session_opener() -> impl Fn(&ListedThread) -> HostSession + Copy {
+    let agents = expect_context::<super::agents_feed::AgentsContext>();
+    move |thread| {
+        agents
+            .gateway_untracked()
+            .absolute_session(thread.agent().hosted().session())
+    }
+}
+
 #[component]
 pub(crate) fn AgentResumeDialog(
     selected: RwSignal<Option<ListedThread>>,
@@ -83,7 +98,7 @@ pub(crate) fn AgentResumeDialog(
     on_created: Callback<HostSession>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let client = expect_context::<MimuxClient>();
+    let (client, thread_session) = (expect_context::<MimuxClient>(), thread_session_opener());
     let checking_client = client.clone();
     let liveness = LocalResource::new(move || {
         let selected = selected.get();
@@ -91,7 +106,7 @@ pub(crate) fn AgentResumeDialog(
         let locale = i18n.get_locale_untracked();
         async move {
             let thread = selected?;
-            let result = check_terminal_session(&client, &thread.agent().hosted().session())
+            let result = check_terminal_session(&client, &thread_session(&thread))
                 .await
                 .map_err(|error| {
                     report_request_error(
@@ -158,7 +173,7 @@ pub(crate) fn AgentResumeDialog(
             }
             Some(Ok(true)) => {
                 open.set(false);
-                on_open.run(thread.agent().hosted().session());
+                on_open.run(thread_session(&thread));
             }
             Some(Ok(false)) => {
                 attempt.start(

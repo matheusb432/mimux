@@ -24,10 +24,11 @@ use mimux_models::{
         ResourceMonitorPlan, ResourceMonitorSchedule,
         reading::{LoadAverage, SystemUsage},
         sample::{
-            ProcessGroupUsage, ProcessUsage, ResourceSample, SESSIONS_PER_SAMPLE_MAX, SessionUsage,
-            TOP_PROCESSES_PER_SESSION_MAX, TmuxServerUsage,
+            MultiplexerCompanions, MultiplexerServerUsage, ProcessGroupUsage, ProcessUsage,
+            ResourceSample, SESSIONS_PER_SAMPLE_MAX, SessionUsage, TOP_PROCESSES_PER_SESSION_MAX,
         },
     },
+    system_settings::TerminalMultiplexer,
 };
 use serde::{Deserialize, Serialize};
 
@@ -383,8 +384,7 @@ fn summarize(path: &Path) -> anyhow::Result<ResourceMonitor> {
     let mut tail = Vec::new();
     (&mut file).take(TAIL_BYTES).read_to_end(&mut tail)?;
     let last_line = tail
-        .strip_suffix(b"\n")
-        .unwrap_or(&tail)
+        .trim_suffix(b"\n")
         .rsplit(|byte| *byte == b'\n')
         .next()
         .unwrap_or_default();
@@ -545,13 +545,18 @@ impl From<ResourceMonitorEndReason> for EndReasonLine {
     }
 }
 
+/// Holds at most one multiplexer's server or unread flag.
 #[derive(Deserialize, Serialize)]
 struct SampleLine {
     at: i64,
     #[serde(default, skip_serializing_if = "is_false")]
     tmux_unread: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    herdr_core_unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tmux_server: Option<TmuxServerLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    herdr_core: Option<HerdrCoreLine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sessions: Vec<SessionLine>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -575,6 +580,17 @@ struct TmuxServerLine {
 }
 
 #[derive(Deserialize, Serialize)]
+struct HerdrCoreLine {
+    pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cpu: Option<f32>,
+    rss: u64,
+    threads: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holders: Option<GroupLine>,
+}
+
+#[derive(Deserialize, Serialize)]
 struct SessionLine {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -582,7 +598,8 @@ struct SessionLine {
     rss: u64,
     processes: u32,
     panes: u32,
-    clients: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clients: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     top: Vec<ProcessLine>,
 }
@@ -659,17 +676,41 @@ impl GroupLine {
 impl From<&ResourceSample> for SampleLine {
     fn from(sample: &ResourceSample) -> Self {
         let system = sample.system;
+        let (tmux_server, herdr_core) = match &sample.multiplexer_server {
+            Some(server) => match &server.companions {
+                MultiplexerCompanions::Tmux {
+                    clients,
+                    control_clients,
+                } => (
+                    Some(TmuxServerLine {
+                        pid: server.pid.get(),
+                        cpu: share(server.cpu),
+                        rss: server.rss.get(),
+                        threads: server.threads,
+                        clients: *clients,
+                        control_clients: *control_clients,
+                    }),
+                    None,
+                ),
+                MultiplexerCompanions::HerdrCore { holders } => (
+                    None,
+                    Some(HerdrCoreLine {
+                        pid: server.pid.get(),
+                        cpu: share(server.cpu),
+                        rss: server.rss.get(),
+                        threads: server.threads,
+                        holders: holders.as_ref().map(GroupLine::from),
+                    }),
+                ),
+            },
+            None => (None, None),
+        };
         Self {
             at: sample.sampled_at.unix_micros(),
-            tmux_unread: sample.tmux_unread,
-            tmux_server: sample.tmux_server.as_ref().map(|server| TmuxServerLine {
-                pid: server.pid.get(),
-                cpu: share(server.cpu),
-                rss: server.rss.get(),
-                threads: server.threads,
-                clients: server.clients,
-                control_clients: server.control_clients,
-            }),
+            tmux_unread: sample.multiplexer_unread == Some(TerminalMultiplexer::Tmux),
+            herdr_core_unread: sample.multiplexer_unread == Some(TerminalMultiplexer::HerdrCore),
+            tmux_server,
+            herdr_core,
             sessions: sample
                 .sessions
                 .iter()
@@ -714,8 +755,21 @@ impl SampleLine {
         if self.sessions.len() > SESSIONS_PER_SAMPLE_MAX {
             bail!("a sample holds more sessions than its bound");
         }
-        if self.tmux_unread && (self.tmux_server.is_some() || !self.sessions.is_empty()) {
-            bail!("a sample tmux did not answer holds tmux figures");
+        let multiplexer_unread = match (self.tmux_unread, self.herdr_core_unread) {
+            (false, false) => None,
+            (true, false) => Some(TerminalMultiplexer::Tmux),
+            (false, true) => Some(TerminalMultiplexer::HerdrCore),
+            (true, true) => bail!("a sample names two multiplexers that did not answer"),
+        };
+        if self.tmux_server.is_some() && self.herdr_core.is_some() {
+            bail!("a sample holds two multiplexer servers");
+        }
+        if multiplexer_unread.is_some()
+            && (self.tmux_server.is_some()
+                || self.herdr_core.is_some()
+                || !self.sessions.is_empty())
+        {
+            bail!("a sample whose multiplexer did not answer holds its figures");
         }
         let sessions = self
             .sessions
@@ -725,20 +779,29 @@ impl SampleLine {
         let [one_minute, five_minutes, fifteen_minutes] = self.system.load;
         Ok(ResourceSample {
             sampled_at: MonitorTime::from_unix_micros(self.at),
-            tmux_unread: self.tmux_unread,
-            tmux_server: self
-                .tmux_server
-                .map(|server| {
-                    anyhow::Ok(TmuxServerUsage {
-                        pid: ProcessId::new(server.pid),
-                        cpu: decode_share(server.cpu)?,
-                        rss: MemoryBytes::new(server.rss),
-                        threads: server.threads,
+            multiplexer_unread,
+            multiplexer_server: match (self.tmux_server, self.herdr_core) {
+                (Some(server), _) => Some(MultiplexerServerUsage {
+                    pid: ProcessId::new(server.pid),
+                    cpu: decode_share(server.cpu)?,
+                    rss: MemoryBytes::new(server.rss),
+                    threads: server.threads,
+                    companions: MultiplexerCompanions::Tmux {
                         clients: server.clients,
                         control_clients: server.control_clients,
-                    })
-                })
-                .transpose()?,
+                    },
+                }),
+                (None, Some(core)) => Some(MultiplexerServerUsage {
+                    pid: ProcessId::new(core.pid),
+                    cpu: decode_share(core.cpu)?,
+                    rss: MemoryBytes::new(core.rss),
+                    threads: core.threads,
+                    companions: MultiplexerCompanions::HerdrCore {
+                        holders: core.holders.map(GroupLine::into_usage).transpose()?,
+                    },
+                }),
+                (None, None) => None,
+            },
             sessions,
             sessions_omitted: self.sessions_omitted,
             mimux_server: self.mimux_server.map(GroupLine::into_usage).transpose()?,
@@ -807,14 +870,16 @@ mod tests {
     fn sample(at: i64) -> ResourceSample {
         ResourceSample {
             sampled_at: MonitorTime::from_unix_micros(at),
-            tmux_unread: false,
-            tmux_server: Some(TmuxServerUsage {
+            multiplexer_unread: None,
+            multiplexer_server: Some(MultiplexerServerUsage {
                 pid: ProcessId::new(5563),
                 cpu: CpuPercent::try_new(0.4).ok(),
                 rss: MemoryBytes::MIB.saturating_mul(12),
                 threads: 1,
-                clients: 3,
-                control_clients: 2,
+                companions: MultiplexerCompanions::Tmux {
+                    clients: 3,
+                    control_clients: 2,
+                },
             }),
             sessions: vec![SessionUsage {
                 name: SessionName::try_new("work".to_owned()).unwrap(),
@@ -822,7 +887,7 @@ mod tests {
                 rss: MemoryBytes::GIB,
                 processes: 9,
                 panes: 2,
-                clients: 1,
+                clients: Some(1),
                 top_processes: vec![ProcessUsage {
                     pid: ProcessId::new(42),
                     command: ProcessCommand::new("rust-analyzer".to_owned()),
@@ -934,6 +999,40 @@ mod tests {
         assert_eq!(store.list_unreadable().await.unwrap(), []);
         assert!(!directory.path().join("0000000f.jsonl").exists());
         assert!(directory.path().join("notes.jsonl").exists());
+    }
+
+    #[tokio::test]
+    async fn herdr_core_samples_round_trip_without_client_counts() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = JsonlResourceMonitorStore::open(directory.path().to_path_buf()).unwrap();
+        let plan = plan(4, 0);
+        store.create(&plan).await.unwrap();
+        let mut herdr_core = sample(1);
+        herdr_core.multiplexer_server = Some(MultiplexerServerUsage {
+            pid: ProcessId::new(70),
+            cpu: None,
+            rss: MemoryBytes::MIB.saturating_mul(40),
+            threads: 6,
+            companions: MultiplexerCompanions::HerdrCore {
+                holders: Some(ProcessGroupUsage {
+                    cpu: None,
+                    rss: MemoryBytes::MIB.saturating_mul(8),
+                    processes: 2,
+                }),
+            },
+        });
+        herdr_core.sessions[0].clients = None;
+        let mut unread = sample(2);
+        unread.multiplexer_server = None;
+        unread.sessions.clear();
+        unread.multiplexer_unread = Some(TerminalMultiplexer::HerdrCore);
+        store.append_sample(&plan.id, &herdr_core).await.unwrap();
+        store.append_sample(&plan.id, &unread).await.unwrap();
+        drop(store);
+
+        let store = JsonlResourceMonitorStore::open(directory.path().to_path_buf()).unwrap();
+        let recording = store.read(&plan.id).await.unwrap().unwrap();
+        assert_eq!(recording.samples, [herdr_core, unread]);
     }
 
     #[tokio::test]

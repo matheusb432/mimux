@@ -121,6 +121,10 @@ impl SearchableSession for SessionEntry {
         self.host.as_deref()
     }
 
+    fn is_live(&self) -> bool {
+        self.live
+    }
+
     fn is_host_offer(&self) -> bool {
         self.host_offer
     }

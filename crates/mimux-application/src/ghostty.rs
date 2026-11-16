@@ -25,7 +25,7 @@ pub mod ports;
 pub mod preview_desktop_appearance;
 pub mod reconcile_desktop_tabs;
 pub mod require_desktop_shader;
-pub mod require_tmux;
+pub mod require_persistent_sessions;
 pub mod resolve_quake_startup_projects;
 pub mod restore_desktop_appearance;
 pub mod retitle_desktop_tabs;

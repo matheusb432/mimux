@@ -40,8 +40,7 @@ impl ProfileTerminalLayoutState {
         self.value.set(
             self.saved
                 .get_untracked()
-                .map(ProjectTerminalLayout::selected)
-                .unwrap_or_default(),
+                .map_or_default(ProjectTerminalLayout::selected),
         );
     }
 
@@ -74,8 +73,7 @@ impl ProfileTerminalLayoutState {
             self.value.set(
                 profile
                     .terminal_layout()
-                    .map(ProjectTerminalLayout::selected)
-                    .unwrap_or_default(),
+                    .map_or_default(ProjectTerminalLayout::selected),
             );
         }
     }

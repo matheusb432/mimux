@@ -479,7 +479,7 @@ fn icon_page(options: &[IconPickerOption], selected_id: &str, page_size: NonZero
     options
         .iter()
         .position(|option| option.id == selected_id)
-        .map(|position| position / page_size.get() + 1)
+        .map(|position| position / page_size + 1)
         .and_then(|page| u32::try_from(page).ok())
         .unwrap_or(1)
 }

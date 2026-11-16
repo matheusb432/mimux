@@ -29,7 +29,7 @@ portable-pty = "0.9"
 sqlx = { workspace = true }
 tempfile = { workspace = true }
 toml_edit = "0.25.13"
-tokio = { workspace = true, features = ["rt", "time", "process", "io-util", "macros", "net"] }
+tokio = { workspace = true, features = ["rt", "time", "process", "io-util", "macros", "net", "sync"] }
 tracing = { workspace = true }
 http = "1.4.2"
 jiff = { workspace = true }

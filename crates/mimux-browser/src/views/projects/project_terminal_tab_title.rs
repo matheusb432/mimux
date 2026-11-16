@@ -32,6 +32,7 @@ pub(crate) fn ProjectTerminalTabTitleContent(
     icon_replaced: Signal<bool>,
 ) -> impl IntoView {
     let tab_title = Memo::new(move |_| appearance.with(ProjectAppearance::terminal_tab_title));
+    let gateway = use_context::<crate::views::connections::gateway::Gateway>();
     let show_icon = move || tab_title.get().shows_icon() && !icon_replaced.get();
     let text = Memo::new(move |_| {
         terminal_title.with(|terminal_title| {
@@ -39,7 +40,10 @@ pub(crate) fn ProjectTerminalTabTitleContent(
                 tab_title.get(),
                 title_mode.get(),
                 project_name.as_ref(),
-                &session_name.to_string(),
+                &gateway.map_or_else(
+                    || session_name.to_string(),
+                    |gateway| gateway.session_label(&session_name),
+                ),
                 terminal_title.as_ref(),
             )
         })

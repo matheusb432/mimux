@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 use mimux_models::{ProfileId, ProjectColor, ProjectId, terminal_catalog::TerminalCatalog};
 
+use super::{RequestedProfile, ShellEvent, WindowShell};
+
 /// Bounds the color dots a row draws; its detail still counts every project.
 const PROJECT_COLORS_SHOWN_MAX: usize = 12;
 
@@ -84,6 +86,30 @@ pub fn profile_selector_rows(
 /// Such as `1 project` or `3 projects`.
 pub(crate) fn count_label(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+impl WindowShell {
+    /// Asks the desktop for what the profile selector lists beyond the catalog.
+    pub fn summarize_profiles(&self) {
+        self.send(ShellEvent::SummarizeProfiles);
+    }
+
+    /// The profile selector's rows, in the catalog's order.
+    #[must_use]
+    pub fn profile_selector(&self) -> Vec<ProfileSelectorRow> {
+        self.catalog.as_ref().map_or_else(Vec::new, |catalog| {
+            profile_selector_rows(
+                catalog,
+                self.status.profile_id,
+                self.tabs.sessions().len(),
+                &self.profile_summaries,
+            )
+        })
+    }
+
+    pub fn select_profile(&self, profile: RequestedProfile) {
+        self.send(ShellEvent::SelectProfile(profile));
+    }
 }
 
 #[cfg(test)]

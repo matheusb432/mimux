@@ -4,7 +4,7 @@ Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` lo
 
 Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
 
-New databases select the direct-shell lifecycle. An existing database keeps its current choice, including `tmux` or `zellij`. Windows requires neither multiplexer for the default path.
+New databases select the direct-shell lifecycle. An existing database keeps its current choice, except that a saved `zellij` choice becomes `tmux`. Windows requires no multiplexer for the default path.
 
 ## Platform ownership
 
@@ -18,9 +18,9 @@ The Windows task uses the already logged-in user's interactive token and the lea
 
 ## Platform differences
 
-Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, normally `cmd.exe`, on Windows. The tmux and zellij lifecycles need a Unix host. Terminal activity notices and attention push notifications come from tmux, so Windows and direct-shell installations have neither.
+Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, normally `cmd.exe`, on Windows. The tmux and herdr-core lifecycles need a Unix host. Terminal activity notices and attention push notifications come from tmux or herdr-core, so Windows and direct-shell installations have neither.
 
-launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `zellij` only in those directories. Direct shells are login shells and load the user's own profile.
+launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `hc` only in those directories. Direct shells are login shells and load the user's own profile.
 
 The server runs `tmux` from the service's `PATH` unless [`MIMUX_TMUX_BINARY`](../crates/mimux-server/src/mux.rs) names another executable. Set it in the service's environment, such as a systemd `environment.d` file, when `PATH` reaches tmux through a wrapper like a version-manager shim. Activity scans run tmux continuously, so each wrapper start adds CPU load and delays scans and attachments.
 

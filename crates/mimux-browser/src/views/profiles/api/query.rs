@@ -5,21 +5,99 @@ use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{Profile, ProfileId};
 use mimux_wire::pb::{
-    ErrorReason, GetActiveProfileRequest, GetProfileRequest, ListProfilesRequest,
+    self, ErrorReason, GetActiveProfileRequest, GetProfileRequest, ListProfilesRequest,
 };
 
-use crate::shared::grpc::RequestError;
+use crate::shared::{
+    grpc::RequestError,
+    snapshot_store::{SnapshotStore, latest_answer, snapshot_format::SnapshotEntryName},
+};
 
-pub(crate) type ProfilesResource = LocalResource<Result<Vec<Profile>, RequestError>>;
+pub(crate) type ProfilesResource = Memo<Option<Result<Vec<Profile>, RequestError>>>;
 pub(crate) type ProfileResource = LocalResource<Result<Profile, RequestError>>;
 pub(crate) type ActiveProfileMemo = Memo<Option<Result<Option<Profile>, RequestError>>>;
+
+const ACTIVE_PROFILE_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("profiles.active");
+const PROFILES_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("profiles.list");
 
 #[derive(Clone, Copy)]
 struct ActiveProfileContext(ActiveProfileMemo);
 
+#[derive(Clone, Copy)]
+struct ProfilesContext(ProfilesResource);
+
+/// Owns the active profile and the profile list until the app shell is disposed, starting from
+/// the snapshot's while their first answers load.
 pub(crate) fn provide_active_profile() {
-    let resource = expect_context::<QueryClient>().local_resource(active_profile_query(), || ());
-    provide_context(ActiveProfileContext(Memo::new(move |_| resource.get())));
+    let query_client = expect_context::<QueryClient>();
+    let snapshot = expect_context::<SnapshotStore>();
+    seed_profile_queries(query_client, snapshot);
+    let active = query_client.local_resource(active_profile_query(), || ());
+    let active = Memo::new(move |previous| {
+        let next = active
+            .get()
+            .or_else(|| query_client.get_cached_query(active_profile_query(), ()));
+        latest_answer(next, previous)
+    });
+    let profiles = query_client.local_resource(profiles_query(), || ());
+    let profiles = Memo::new(move |previous| {
+        let next = profiles
+            .get()
+            .or_else(|| query_client.get_cached_query(profiles_query(), ()));
+        latest_answer(next, previous)
+    });
+    provide_context(ActiveProfileContext(active));
+    provide_context(ProfilesContext(profiles));
+    snapshot.follow(
+        ACTIVE_PROFILE_SNAPSHOT,
+        move || active.track(),
+        move || {
+            active
+                .try_with_untracked(|active| {
+                    active
+                        .as_ref()?
+                        .as_ref()
+                        .ok()?
+                        .as_ref()
+                        .map(pb::Profile::from)
+                })
+                .flatten()
+        },
+    );
+    snapshot.follow(
+        PROFILES_SNAPSHOT,
+        move || profiles.track(),
+        move || {
+            profiles
+                .try_with_untracked(|profiles| {
+                    profiles
+                        .as_ref()?
+                        .as_ref()
+                        .ok()
+                        .map(|profiles| pb::ListProfilesResponse::from(profiles.as_slice()))
+                })
+                .flatten()
+        },
+    );
+}
+
+/// Caches the snapshot's profiles as stale answers, which their resources show at once and
+/// refresh in the background.
+fn seed_profile_queries(query_client: QueryClient, snapshot: SnapshotStore) {
+    if let Some(profile) = snapshot
+        .restore::<pb::Profile>(ACTIVE_PROFILE_SNAPSHOT)
+        .and_then(|profile| Profile::try_from(profile).ok())
+    {
+        query_client.set_query_local(active_profile_query(), (), Ok(Some(profile)));
+        query_client.invalidate_query(active_profile_query(), ());
+    }
+    if let Some(profiles) = snapshot
+        .restore::<pb::ListProfilesResponse>(PROFILES_SNAPSHOT)
+        .and_then(|response| Vec::<Profile>::try_from(response).ok())
+    {
+        query_client.set_query_local(profiles_query(), (), Ok(profiles));
+        query_client.invalidate_query(profiles_query(), ());
+    }
 }
 
 fn profiles_query() -> QueryScopeLocal<(), Result<Vec<Profile>, RequestError>> {
@@ -40,7 +118,7 @@ fn profile_query() -> QueryScopeLocal<ProfileId, Result<Profile, RequestError>> 
 }
 
 pub(crate) fn use_list_profiles() -> ProfilesResource {
-    expect_context::<QueryClient>().local_resource(profiles_query(), || ())
+    expect_context::<ProfilesContext>().0
 }
 
 pub(crate) fn use_get_active_profile() -> ActiveProfileMemo {
@@ -134,6 +212,11 @@ async fn get_active_profile() -> Result<Option<Profile>, RequestError> {
         .profiles()
         .get_active_profile(request(GetActiveProfileRequest {}))
         .await;
+    if response.is_ok()
+        && let Some(snapshot) = use_context::<SnapshotStore>()
+    {
+        snapshot.mark_fresh();
+    }
     match response {
         Ok(response) => response
             .into_inner()

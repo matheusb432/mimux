@@ -1,6 +1,6 @@
 use std::{
     ffi::OsStr,
-    io::{self, Read},
+    io::{self, Read, Write as _},
     process::{Command, ExitStatus, Output, Stdio},
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -173,15 +173,79 @@ pub(crate) fn run_logged_output_within(
     verbosity: ChildProcessVerbosity,
     duration_max: Duration,
 ) -> io::Result<Output> {
+    run_output_within(
+        command,
+        None,
+        verbosity,
+        duration_max,
+        UnsuccessfulExit::Failure,
+    )
+}
+
+/// Runs a short-lived command as [`run_logged_output_within`] does, writing `input` to its
+/// standard input and then closing it.
+pub(crate) fn run_logged_output_with_input_within(
+    command: &mut Command,
+    input: Vec<u8>,
+    verbosity: ChildProcessVerbosity,
+    duration_max: Duration,
+) -> io::Result<Output> {
+    run_output_within(
+        command,
+        Some(input),
+        verbosity,
+        duration_max,
+        UnsuccessfulExit::Failure,
+    )
+}
+
+/// Runs a short-lived command as [`run_logged_output_within`] does, for a caller that reads an
+/// unsuccessful exit's output as an answer, which it logs at the routine verbosity.
+pub(crate) fn run_logged_answer_within(
+    command: &mut Command,
+    verbosity: ChildProcessVerbosity,
+    duration_max: Duration,
+) -> io::Result<Output> {
+    run_output_within(
+        command,
+        None,
+        verbosity,
+        duration_max,
+        UnsuccessfulExit::Answer,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum UnsuccessfulExit {
+    Failure,
+    Answer,
+}
+
+fn run_output_within(
+    command: &mut Command,
+    input: Option<Vec<u8>>,
+    verbosity: ChildProcessVerbosity,
+    duration_max: Duration,
+    unsuccessful_exit: UnsuccessfulExit,
+) -> io::Result<Output> {
     let log = ChildProcessLog::for_command(command, verbosity);
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .inspect_err(|error| log.spawn_failed(error))?;
     let pid = Some(child.id());
     log.spawned(pid);
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+        // A child that stops reading must not hold this thread past the deadline; dropping the
+        // pipe once written closes the child's input.
+        std::thread::spawn(move || stdin.write_all(&input));
+    }
     let stdout = read_bounded_in_background(child.stdout.take(), BOUNDED_OUTPUT_BYTES_MAX);
     let stderr = read_bounded_in_background(child.stderr.take(), BOUNDED_OUTPUT_BYTES_MAX);
     let deadline = Instant::now() + duration_max;
@@ -210,7 +274,11 @@ pub(crate) fn run_logged_output_within(
         std::thread::sleep(poll_interval);
         poll_interval = (poll_interval * 2).min(BOUNDED_OUTPUT_POLL_INTERVAL_MAX);
     };
-    log.exited(pid, &ChildExit::from(status));
+    let exit = ChildExit::from(status);
+    match unsuccessful_exit {
+        UnsuccessfulExit::Answer if !exit.success => log.exited_with_expected_failure(pid, &exit),
+        UnsuccessfulExit::Failure | UnsuccessfulExit::Answer => log.exited(pid, &exit),
+    }
     while !stdout.is_finished() || !stderr.is_finished() {
         if Instant::now() >= deadline {
             return Err(io::Error::new(
@@ -387,6 +455,21 @@ mod tests {
         assert_eq!(output.status.code(), Some(3));
         assert_eq!(output.stdout, b"out");
         assert_eq!(output.stderr, b"err");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_output_feeds_the_input_and_then_closes_it() {
+        let output = run_logged_output_with_input_within(
+            &mut Command::new("cat"),
+            b"request\n".to_vec(),
+            ChildProcessVerbosity::Debug,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"request\n");
     }
 
     #[cfg(unix)]

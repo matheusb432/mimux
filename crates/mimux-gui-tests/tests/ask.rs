@@ -7,17 +7,29 @@
 use std::path::Path;
 
 use mimux_gui::{
-    ask::home::{ASK_HOME_PERSONA, ASK_HOME_SETTINGS},
+    ask::{
+        ASK_STARTING_ACTIVITY,
+        home::{ASK_HOME_PERSONA, ASK_HOME_SETTINGS},
+    },
     summon_context::SummonTab,
     window_shell::WindowShell,
 };
 use mimux_models::{
     HostSession, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, SessionName,
-    ask::{AskConversation, AskLaunchCommand, AskModel},
+    agents::{
+        AgentConversationId, AgentEvent, AgentHarness, AgentReport, AgentSessionStartSource,
+        AgentTaskIds, AgentThreadKey,
+    },
+    ask::{AskConversation, AskLaunchCommand, AskSettings},
+    terminal_activity::TerminalPaneId,
 };
-use mimux_wire::ask::AskContextPointer;
-use support::desktop::{
-    Controller, Fixture, keys, refusable_listing, shell_panes, shows, tab, untypeable_panes,
+use mimux_wire::{agents::session_environment::AgentReportPanes, ask::AskContextPointer, pb};
+use support::{
+    desktop::{
+        ASK_ALPHA_PANE, Controller, Fixture, ask_agent_panes, keys, refusable_listing, shell_panes,
+        shows, tab, untypeable_panes,
+    },
+    within,
 };
 
 use crate::support;
@@ -108,7 +120,7 @@ async fn a_project_summon_starts_its_conversation_in_the_ask_home_and_later_summ
     };
     let line = AskLaunchCommand::try_new(
         &alpha,
-        &AskModel::default(),
+        &AskSettings::default(),
         &pointer_path(&fixture, "ask-alpha"),
     )
     .unwrap();
@@ -142,6 +154,66 @@ async fn a_project_summon_starts_its_conversation_in_the_ask_home_and_later_summ
         .shell
         .summon(Some(viewed("alpha", Some("ALP"))));
     wait_for_conversation(&mut fixture, "ask-alpha", "ask · alpha").await;
+    assert_eq!(new_sessions(&fixture), 1, "{}", fixture.tmux_calls());
+}
+
+/// Reports, as Claude Code's `SessionStart` hook would, an agent starting in `ask-alpha`'s pane.
+async fn report_ask_alpha_agent_started(fixture: &Fixture) {
+    let request = AgentReport {
+        thread: AgentThreadKey {
+            harness: AgentHarness::ClaudeCode,
+            conversation: AgentConversationId::try_new("ask-1".to_owned()).unwrap(),
+        },
+        pane: AgentReportPanes::tmux(
+            fixture.server.tmux_socket(),
+            TerminalPaneId::new(ASK_ALPHA_PANE),
+        ),
+        observed_at: mimux_gui::window_shell::agents::current_agent_time(),
+        tasks: AgentTaskIds::default(),
+        claude_home: None,
+        working_directory: None,
+        event: AgentEvent::SessionStarted(AgentSessionStartSource::Other),
+    };
+    let mut agents = fixture.client.agents();
+    within(
+        "the agent's report",
+        agents.report_agent_event(pb::ReportAgentEventRequest::from(&request)),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_conversation_says_it_is_starting_until_its_agent_reports() {
+    let starting = |shell: &WindowShell| shell.status().activity == ASK_STARTING_ACTIVITY;
+    let mut fixture = start_with(ask_agent_panes).await;
+    fixture
+        .window
+        .shell
+        .summon(Some(viewed("alpha", Some("ALP"))));
+    wait_for_conversation(&mut fixture, "ask-alpha", "ask · alpha").await;
+    fixture
+        .window
+        .until("said the conversation is starting", starting)
+        .await;
+
+    report_ask_alpha_agent_started(&fixture).await;
+    fixture
+        .window
+        .until("stopped saying the conversation is starting", |shell| {
+            shell.status().activity.is_empty()
+        })
+        .await;
+
+    // Summoning the running conversation starts nothing to wait on.
+    fixture
+        .window
+        .shell
+        .summon(Some(viewed("alpha-2", Some("ALP"))));
+    let path = pointer_path(&fixture, "ask-alpha");
+    support::wait_for_file(&path, r#""viewed_session":"alpha-2""#).await;
+    wait_for_conversation(&mut fixture, "ask-alpha", "ask · alpha").await;
+    assert!(!starting(&fixture.window.shell));
     assert_eq!(new_sessions(&fixture), 1, "{}", fixture.tmux_calls());
 }
 
@@ -346,11 +418,17 @@ async fn an_invalid_model_is_named_and_starts_no_conversation_until_corrected() 
     );
     assert_eq!(new_sessions(&fixture), 1, "{}", fixture.tmux_calls());
 
-    std::fs::write(&configuration, "[ask]\nmodel = 'opus'\n").unwrap();
+    std::fs::write(
+        &configuration,
+        "[ask]\nmodel = 'opus'\nlauncher = 'claude-alt'\n",
+    )
+    .unwrap();
     fixture.window.shell.summon(Some(viewed("notes", None)));
     wait_for_conversation(&mut fixture, "ask", "ask").await;
     assert!(
-        fixture.tmux_calls().contains("--model opus"),
+        fixture
+            .tmux_calls()
+            .contains("claude-alt --permission-mode bypassPermissions --model opus"),
         "{}",
         fixture.tmux_calls()
     );

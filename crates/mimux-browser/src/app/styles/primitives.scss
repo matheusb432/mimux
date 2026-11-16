@@ -7,6 +7,9 @@
 @use "../../shared/ui/card" as card;
 @use "../../shared/ui/highlighted_text" as highlighted-text;
 @use "../../shared/ui/loading_ping" as loading-ping;
+@use "../../shared/ui/skeleton" as skeleton;
+@use "../../shared/ui/spinner" as spinner;
+@use "../../shared/ui/status_mark" as status-mark;
 @use "../../shared/ui/radial_progress" as radial-progress;
 @use "../../shared/ui/field_error" as field-error;
 @use "../../shared/ui/field_label" as field-label;
@@ -27,6 +30,9 @@
   @include card.base;
   @include highlighted-text.base;
   @include loading-ping.base;
+  @include skeleton.base;
+  @include spinner.base;
+  @include status-mark.base;
   @include radial-progress.base;
   @include field-error.base;
   @include field-label.base;
@@ -45,6 +51,7 @@
   @include card.presentation;
   @include notice-panel.presentation;
   @include loading-ping.presentation;
+  @include skeleton.presentation;
   @include status-state.presentation;
   @include icon-button.presentation;
   @include toast-context.presentation;

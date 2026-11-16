@@ -23,7 +23,7 @@ use mimux_wire::{
         task_tracker_service_server::TaskTrackerServiceServer,
         terminal_action_service_server::TerminalActionServiceServer,
         terminal_session_service_server::TerminalSessionServiceServer,
-        usage_service_server::UsageServiceServer,
+        usage_service_server::UsageServiceServer, workspace_service_server::WorkspaceServiceServer,
     },
 };
 use prost::Message as _;
@@ -48,6 +48,7 @@ mod task_tracker;
 mod terminal_actions;
 mod terminal_sessions;
 mod usage;
+mod workspace;
 
 use agents::AgentApi;
 use apps::AppApi;
@@ -74,11 +75,13 @@ const _: () =
 pub(crate) struct GrpcApi {
     router: Router,
     health_reporter: HealthReporter,
+    state: AppState,
 }
 
 impl GrpcApi {
     /// Builds same-origin native gRPC and gRPC-Web routes for the Axum listener.
     pub(crate) async fn build(state: AppState) -> anyhow::Result<Self> {
+        let workspace_state = state.clone();
         let agent_server = AgentServiceServer::new(AgentApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
@@ -173,6 +176,7 @@ impl GrpcApi {
         Ok(Self {
             router,
             health_reporter,
+            state: workspace_state,
         })
     }
 
@@ -181,15 +185,32 @@ impl GrpcApi {
         security: crate::connections::ConnectionSecurity,
         lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
         transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
+        local_machine: mimux_models::MachineName,
     ) -> Self {
         use mimux_wire::pb::connection_service_server::ConnectionServiceServer;
         self.health_reporter
             .set_serving::<ConnectionServiceServer<connections::ConnectionApi>>()
             .await;
+        self.health_reporter
+            .set_serving::<WorkspaceServiceServer<workspace::WorkspaceApi>>()
+            .await;
+        let workspace = WorkspaceServiceServer::new(workspace::WorkspaceApi::new(
+            self.state.clone(),
+            security.clone(),
+        ))
+        .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+        .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        self.router = self.router.merge(
+            tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(workspace))
+                .into_axum_router()
+                .reset_fallback(),
+        );
         let service = ConnectionServiceServer::new(connections::ConnectionApi {
             security,
             lan,
             transport,
+            local_machine,
+            workspace: self.state.workspace.clone(),
         })
         .max_decoding_message_size(4096)
         .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);

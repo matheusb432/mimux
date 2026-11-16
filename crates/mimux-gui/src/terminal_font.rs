@@ -1,5 +1,5 @@
 //! The window's font grid and cell builder, which build every tab's cells. Both hold `FreeType`
-//! and shaping state, so they stay on the GTK thread, where Ghostty 1.3.1 also sizes its fonts.
+//! and shaping state, so they stay on the GTK thread, where Ghostty 1.4.0 also sizes its fonts.
 
 use mimux_gui::terminal_cells::{CursorView, rebuild_cells};
 use mimux_models::ghostty::config::GhosttyConfig;
@@ -218,7 +218,7 @@ mod tests {
         font.set_scale(ContentScale::new(2.0).unwrap());
         assert_eq!(font.grid.size(), FontSize::new(12.0, 192, 192).unwrap());
         assert!(font.cell().height() > unscaled.height());
-        // 2.001 truncates to the same 192 DPI font, so the grid keeps its glyphs.
+        // 2.001 rounds to the same 192 DPI font, so the grid keeps its glyphs.
         let generation = font.grid.atlas_generation(AtlasKind::Grayscale);
         font.set_scale(ContentScale::new(2.001).unwrap());
         assert_eq!(font.grid.atlas_generation(AtlasKind::Grayscale), generation);

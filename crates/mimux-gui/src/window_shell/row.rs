@@ -1,9 +1,13 @@
-//! What the tab row shows for each session tab, derived from the tab inventory alone.
+//! What the tab row shows for each tab: its label, host, project, and mark, which the shell
+//! derives from its tabs, the latest catalog, and the tabs' bells and agents.
 
 use mimux_application::ghostty::ports::NativeTabProject;
 use mimux_models::{HostSession, ProjectId, RemoteHost, agents::SessionMark};
 
-use super::tabs::NativeTabId;
+use super::{
+    WindowShell,
+    tabs::{NativeTabId, SETTINGS_TITLE, SessionTab},
+};
 
 /// A session tab's text: the session's own name and, when the tab title mode includes it, the
 /// title of the program it shows.
@@ -108,6 +112,8 @@ pub struct TabRowEntry {
     pub selected: bool,
     /// The terminal detached or its session ended; the tab offers to reopen it.
     pub stopped: bool,
+    /// The tab shows its session's scratch companion rather than the session.
+    pub scratch: bool,
 }
 
 /// Marks where each run of neighboring tabs from one project starts and ends; a tab without a
@@ -127,6 +133,78 @@ pub fn project_runs(projects: &[Option<&ProjectId>]) -> Vec<ProjectRun> {
                 .is_none_or(|next| !same(*project, *next)),
         })
         .collect()
+}
+
+impl WindowShell {
+    /// The tab row's entries in tab order: the session tabs, then the Settings tab, which names no
+    /// host or project.
+    #[must_use]
+    pub fn tab_row(&self) -> Vec<TabRowEntry> {
+        let selected = self.tabs.shown_in_row();
+        let settings = self.tabs.settings().map(|id| TabRowEntry {
+            id,
+            key: TabRowKey::Settings,
+            label: TabLabel {
+                primary: SETTINGS_TITLE.to_owned(),
+                program: None,
+            },
+            host: None,
+            project: None,
+            mark: self.bells.contains(&id).then_some(SessionMark::Attention),
+            selected: selected == Some(id),
+            stopped: self.stop(id).is_some(),
+            scratch: false,
+        });
+        self.tabs
+            .sessions()
+            .iter()
+            .map(|tab| {
+                let project = self.current_project(tab);
+                TabRowEntry {
+                    id: tab.id(),
+                    key: TabRowKey::Session(tab.session().clone()),
+                    label: TabLabel::new(tab.session(), tab.title())
+                        .for_project(tab.session(), project.as_ref()),
+                    host: tab.session().host().map(|host| HostBadge {
+                        host: host.clone(),
+                        offline: self.status.offline_hosts.contains(host),
+                    }),
+                    project,
+                    mark: self.mark(tab.id(), tab.session()),
+                    selected: selected == Some(tab.id()),
+                    stopped: self.stop(tab.id()).is_some(),
+                    scratch: self.scratch_shown.contains(&tab.id()),
+                }
+            })
+            .chain(settings)
+            .collect()
+    }
+
+    /// The tab's project as the latest catalog describes it, so appearance changes reach tabs
+    /// already open.
+    pub(super) fn current_project(&self, tab: &SessionTab) -> Option<NativeTabProject> {
+        let project = tab.project()?;
+        let current = self.catalog.as_ref().and_then(|catalog| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.project == project.id)
+        });
+        Some(current.map_or_else(
+            || project.clone(),
+            |entry| NativeTabProject {
+                id: entry.project.clone(),
+                name: entry.project_name.clone(),
+                appearance: entry.appearance.clone(),
+            },
+        ))
+    }
+
+    fn mark(&self, id: NativeTabId, session: &HostSession) -> Option<SessionMark> {
+        let attention_pending =
+            self.bells.contains(&id) || self.activity.has_pending(std::slice::from_ref(session));
+        SessionMark::new(self.agents.session_agents(session), attention_pending)
+    }
 }
 
 #[cfg(test)]

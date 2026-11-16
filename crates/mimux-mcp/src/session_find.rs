@@ -120,7 +120,7 @@ struct Sources {
     hosts: Vec<RemoteHostSessions>,
     tabs: Option<ProfileTerminalTabs>,
     agents: AgentsSnapshot,
-    /// Empty when this machine's lifecycle is not tmux, or when listing them failed.
+    /// Empty on the direct-shell lifecycle, or when listing them failed.
     local_panes: PaneListing,
     /// Why this machine's panes could not be listed, other than a lifecycle without them.
     local_panes_failure: Option<String>,
@@ -164,6 +164,10 @@ impl SearchableSession for SessionRow<'_> {
 
     fn host_name(&self) -> Option<&str> {
         self.session.host().map(AsRef::as_ref)
+    }
+
+    fn is_live(&self) -> bool {
+        self.liveness != Liveness::Stopped
     }
 
     fn is_host_offer(&self) -> bool {
@@ -246,7 +250,7 @@ async fn read_sources(connection: &Connection) -> Result<Sources, ToolError> {
         };
         Ok::<_, ToolError>((agents, tabs))
     };
-    // Lifecycles other than tmux list no panes, so their sessions list without them.
+    // The direct-shell lifecycle lists no panes, so its sessions list without them.
     let (read, local_panes, host_panes) = tokio::join!(
         read,
         panes::list(client, None),
@@ -413,8 +417,7 @@ fn session_panes<'a>(sources: &'a Sources, session: &HostSession) -> Option<&'a 
             .host_panes
             .iter()
             .find(|(listed, _)| listed == host)
-            .map(|(_, panes)| panes.as_slice())
-            .unwrap_or_default(),
+            .map_or_default(|(_, panes)| panes.as_slice()),
     };
     panes.iter().find(|panes| &panes.session == session.name())
 }
@@ -647,7 +650,7 @@ mod tests {
             },
             local_panes_failure: None,
             local_panes: PaneListing {
-                tmux_socket: None,
+                server: None,
                 sessions: vec![
                     SessionPanes {
                         session: name("mux"),

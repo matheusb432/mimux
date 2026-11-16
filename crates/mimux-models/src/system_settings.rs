@@ -106,7 +106,8 @@ pub struct TerminalTabTitleModeError {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TerminalMultiplexer {
     Tmux,
-    Zellij,
+    /// herdr-core, which keeps one terminal per session.
+    HerdrCore,
 }
 
 impl TerminalMultiplexer {
@@ -114,7 +115,7 @@ impl TerminalMultiplexer {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Tmux => "tmux",
-            Self::Zellij => "zellij",
+            Self::HerdrCore => "herdr-core",
         }
     }
 }
@@ -133,7 +134,7 @@ impl TerminalShellLifecycle {
     pub const ALL: [Self; 3] = [
         Self::Shell,
         Self::Multiplexer(TerminalMultiplexer::Tmux),
-        Self::Multiplexer(TerminalMultiplexer::Zellij),
+        Self::Multiplexer(TerminalMultiplexer::HerdrCore),
     ];
 
     #[must_use]
@@ -160,7 +161,7 @@ impl TryFrom<&str> for TerminalShellLifecycle {
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value {
             "tmux" => Ok(Self::Multiplexer(TerminalMultiplexer::Tmux)),
-            "zellij" => Ok(Self::Multiplexer(TerminalMultiplexer::Zellij)),
+            "herdr-core" => Ok(Self::Multiplexer(TerminalMultiplexer::HerdrCore)),
             "shell" => Ok(Self::Shell),
             value => Err(TerminalShellLifecycleError {
                 value: value.to_owned(),
@@ -279,7 +280,7 @@ mod tests {
         );
         assert_eq!(
             TerminalShellLifecycle::ALL.map(TerminalShellLifecycle::as_str),
-            ["shell", "tmux", "zellij"]
+            ["shell", "tmux", "herdr-core"]
         );
         for lifecycle in TerminalShellLifecycle::ALL {
             assert_eq!(
@@ -288,7 +289,8 @@ mod tests {
             );
         }
         assert!(TerminalShellLifecycle::try_from("direct").is_err());
-        assert!(TerminalShellLifecycle::try_from("Zellij").is_err());
+        assert!(TerminalShellLifecycle::try_from("zellij").is_err());
+        assert!(TerminalShellLifecycle::try_from("herdr").is_err());
     }
 
     #[test]

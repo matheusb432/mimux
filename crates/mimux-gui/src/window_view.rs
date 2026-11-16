@@ -116,10 +116,12 @@ pub(crate) struct QuakeChromeView {
     pub(crate) list: Option<QuakeListView>,
 }
 
-/// What the Ask window's label row and notice draw.
+/// What the Ask window's header bar and notice draw.
 pub(crate) struct AskChromeView {
     /// The shown conversation's title; empty while none shows.
     pub(crate) label: String,
+    /// What the window waits on, such as the conversation's start; empty otherwise.
+    pub(crate) activity: String,
     pub(crate) status_message: String,
     pub(crate) has_conversation: bool,
 }
@@ -207,6 +209,7 @@ impl ChromeView {
                         .shown_in_row()
                         .and_then(|id| tabs.session(id))
                         .map_or_else(String::new, |tab| tab.title().to_owned()),
+                    activity: shell.status().activity.clone(),
                     status_message: shell.status().message.clone(),
                     has_conversation: !tabs.sessions().is_empty(),
                 })
@@ -225,16 +228,13 @@ fn shown_session(shell: &WindowShell) -> Option<(NativeTabId, HostSession)> {
 }
 
 fn host_monograms(shell: &WindowShell) -> HostMonograms {
-    let remote = shell
-        .catalog()
-        .map(|catalog| {
-            catalog
-                .remote_hosts
-                .iter()
-                .map(|sessions| sessions.host.to_string())
-                .collect()
-        })
-        .unwrap_or_default();
+    let remote = shell.catalog().map_or_default(|catalog| {
+        catalog
+            .remote_hosts
+            .iter()
+            .map(|sessions| sessions.host.to_string())
+            .collect()
+    });
     HostMonograms::new(gtk4::glib::host_name().to_string(), remote)
 }
 

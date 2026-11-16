@@ -10,11 +10,11 @@ use std::{
 use thiserror::Error;
 
 use super::{
-    CompactDuration, CpuPercent, MemoryBytes, MemoryChange, MonitorTime, ProcessCommand, ProcessId,
-    ResourceMonitor, plural,
-    sample::{ProcessGroupUsage, ResourceSample},
+    CompactDuration, CpuPercent, HERDR_CORE_HOLDERS_NAME, MemoryBytes, MemoryChange, MonitorTime,
+    ProcessCommand, ProcessId, ResourceMonitor, multiplexer_server_name, plural,
+    sample::{MultiplexerCompanions, ProcessGroupUsage, ResourceSample},
 };
-use crate::SessionName;
+use crate::{SessionName, system_settings::TerminalMultiplexer};
 
 const REPORT_PROCESSES_PER_SESSION_MAX: usize = 3;
 const REPORT_PROCESSES_BY_CPU_MAX: usize = 2;
@@ -26,11 +26,13 @@ const OBSERVED_COVERAGE_MIN: Duration = Duration::from_mins(5);
 const OBSERVED_CPU_SHARES_MIN: usize = 3;
 /// Memory grew when it rose by this share of its first reading and by the subject's minimum.
 const MEMORY_GROWTH_PERCENT_MIN: u64 = 25;
-const TMUX_SERVER_MEMORY_GROWTH_MIN: MemoryBytes = MemoryBytes::new(32 * 1024 * 1024);
+/// Also holds for herdr-core's holders.
+const MULTIPLEXER_SERVER_MEMORY_GROWTH_MIN: MemoryBytes = MemoryBytes::new(32 * 1024 * 1024);
 const MIMUX_MEMORY_GROWTH_MIN: MemoryBytes = MemoryBytes::new(64 * 1024 * 1024);
 const SESSION_MEMORY_GROWTH_MIN: MemoryBytes = MemoryBytes::new(256 * 1024 * 1024);
 /// A median CPU share at or above these keeps CPUs steadily busy.
-const TMUX_SERVER_STEADY_CPU_MIN: CpuPercent = CpuPercent(5.0);
+/// Also holds for herdr-core's holders.
+const MULTIPLEXER_SERVER_STEADY_CPU_MIN: CpuPercent = CpuPercent(5.0);
 const MIMUX_STEADY_CPU_MIN: CpuPercent = CpuPercent(10.0);
 const SESSION_STEADY_CPU_MIN: CpuPercent = CpuPercent(50.0);
 /// A process is busy when it is listed in at least half the samples, averaging this much.
@@ -80,7 +82,7 @@ pub struct ReportTopCountError;
 pub struct ResourceReport {
     pub monitor: ResourceMonitor,
     pub coverage: ReportCoverage,
-    pub tmux_server: Option<TmuxServerSummary>,
+    pub multiplexer_server: Option<MultiplexerServerSummary>,
     /// Every session any sample held.
     pub session_count: u32,
     /// The busiest and largest sessions, busiest first.
@@ -135,18 +137,41 @@ impl MemorySummary {
     }
 }
 
+/// tmux's server or herdr-core's core across the samples that found one.
 #[derive(Clone, Debug, PartialEq)]
-pub struct TmuxServerSummary {
+pub struct MultiplexerServerSummary {
+    /// The last server's.
+    pub multiplexer: TerminalMultiplexer,
     /// The last server's.
     pub pid: ProcessId,
     pub restarts: u32,
     pub cpu: Option<CpuSummary>,
     pub rss: MemorySummary,
     pub threads_max: u32,
-    pub clients_last: u32,
-    pub clients_max: u32,
+    /// tmux's clients drawing a session; absent without a tmux sample.
+    pub clients: Option<CountSummary>,
     pub sessions_last: u32,
     pub sessions_max: u32,
+    /// herdr-core's holders across the samples that found one.
+    pub holders: Option<ProcessGroupSummary>,
+}
+
+/// A count's last and largest values across the samples that held it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CountSummary {
+    pub last: u32,
+    pub max: u32,
+}
+
+impl CountSummary {
+    fn push(summary: &mut Option<Self>, value: u32) {
+        let summary = summary.get_or_insert(Self {
+            last: value,
+            max: value,
+        });
+        summary.last = value;
+        summary.max = summary.max.max(value);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,8 +182,8 @@ pub struct SessionSummary {
     pub rss: MemorySummary,
     pub processes_last: u32,
     pub processes_max: u32,
-    pub clients_last: u32,
-    pub clients_max: u32,
+    /// Clients drawing it, absent without a sample that counted them, as under herdr-core.
+    pub clients: Option<CountSummary>,
     /// The busiest and largest processes its samples listed.
     pub top_processes: Vec<ProcessSummary>,
 }
@@ -225,14 +250,15 @@ pub enum ResourceObservation {
     IdleSessionMemory {
         session: SessionName,
         rss: MemoryBytes,
-        clients: u32,
+        clients: Option<u32>,
         largest: Option<(ProcessCommand, MemoryBytes)>,
     },
     DetachedSessions {
         count: u32,
         rss: MemoryBytes,
     },
-    TmuxServerRestarted {
+    MultiplexerServerRestarted {
+        multiplexer: TerminalMultiplexer,
         restarts: u32,
     },
     SamplingGaps {
@@ -242,14 +268,17 @@ pub enum ResourceObservation {
     SessionsOmitted {
         samples: u32,
     },
-    TmuxUnread {
+    /// The multiplexer is the last one that did not answer.
+    MultiplexerUnread {
+        multiplexer: TerminalMultiplexer,
         samples: u32,
     },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ObservationSubject {
-    TmuxServer,
+    MultiplexerServer(TerminalMultiplexer),
+    HerdrCoreHolders,
     Session(SessionName),
     MimuxServer,
     MimuxGui,
@@ -258,7 +287,10 @@ pub enum ObservationSubject {
 impl Display for ObservationSubject {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TmuxServer => formatter.write_str("the tmux server"),
+            Self::MultiplexerServer(multiplexer) => {
+                write!(formatter, "the {}", multiplexer_server_name(*multiplexer))
+            }
+            Self::HerdrCoreHolders => write!(formatter, "the {HERDR_CORE_HOLDERS_NAME}"),
             Self::Session(name) => write!(formatter, "session {name}"),
             Self::MimuxServer => formatter.write_str("mimux-server"),
             Self::MimuxGui => formatter.write_str("mimux-gui"),
@@ -296,18 +328,30 @@ impl Display for ResourceObservation {
                 subject,
                 growth,
                 percent,
-            } => write!(formatter, "{subject}'s memory grew {growth} (+{percent}%)"),
+            } => {
+                let possessive = match subject {
+                    ObservationSubject::HerdrCoreHolders => "'",
+                    _ => "'s",
+                };
+                write!(
+                    formatter,
+                    "{subject}{possessive} memory grew {growth} (+{percent}%)"
+                )
+            }
             Self::IdleSessionMemory {
                 session,
                 rss,
                 clients,
                 largest,
             } => {
-                write!(
-                    formatter,
-                    "idle session {session} holds {rss} with {clients} {}",
-                    plural(*clients, "client", "clients")
-                )?;
+                write!(formatter, "idle session {session} holds {rss}")?;
+                if let Some(clients) = clients {
+                    write!(
+                        formatter,
+                        " with {clients} {}",
+                        plural(*clients, "client", "clients")
+                    )?;
+                }
                 if let Some((command, rss)) = largest {
                     write!(formatter, "; largest {command} {rss}")?;
                 }
@@ -317,9 +361,13 @@ impl Display for ResourceObservation {
                 formatter,
                 "{count} sessions had no client throughout, holding {rss}"
             ),
-            Self::TmuxServerRestarted { restarts } => write!(
+            Self::MultiplexerServerRestarted {
+                multiplexer,
+                restarts,
+            } => write!(
                 formatter,
-                "the tmux server restarted {restarts} {}; its memory figures span servers",
+                "the {} restarted {restarts} {}; its memory figures span servers",
+                multiplexer_server_name(*multiplexer),
                 plural(*restarts, "time", "times")
             ),
             Self::SamplingGaps { count, total } => write!(
@@ -334,10 +382,15 @@ impl Display for ResourceObservation {
                 plural(*samples, "sample", "samples"),
                 super::sample::SESSIONS_PER_SAMPLE_MAX
             ),
-            Self::TmuxUnread { samples } => write!(
+            Self::MultiplexerUnread {
+                multiplexer,
+                samples,
+            } => write!(
                 formatter,
-                "tmux server and session figures are missing from {samples} {}, as tmux did not answer",
-                plural(*samples, "sample", "samples")
+                "{} and session figures are missing from {samples} {}, as {} did not answer",
+                multiplexer_server_name(*multiplexer),
+                plural(*samples, "sample", "samples"),
+                multiplexer.as_str()
             ),
         }
     }
@@ -348,14 +401,14 @@ impl ResourceReport {
     #[must_use]
     pub fn new(monitor: ResourceMonitor, samples: &[ResourceSample], top: ReportTopCount) -> Self {
         let coverage = coverage(samples, monitor.plan.schedule.interval());
-        let tmux_server = tmux_server_summary(samples);
+        let multiplexer_server = multiplexer_server_summary(samples);
         let sessions = session_summaries(samples);
         let mimux_server = group_summary(samples.iter().map(|sample| sample.mimux_server.as_ref()));
         let mimux_gui = group_summary(samples.iter().map(|sample| sample.mimux_gui.as_ref()));
         let system = system_summary(samples);
         let observations = observe(&Observed {
             coverage,
-            tmux_server: tmux_server.as_ref(),
+            multiplexer_server: multiplexer_server.as_ref(),
             sessions: &sessions,
             mimux_server: mimux_server.as_ref(),
             mimux_gui: mimux_gui.as_ref(),
@@ -366,12 +419,12 @@ impl ResourceReport {
                     .filter(|sample| sample.sessions_omitted > 0)
                     .count(),
             ),
-            tmux_unread: count(samples.iter().filter(|sample| sample.tmux_unread).count()),
+            multiplexer_unread: multiplexer_unread(samples),
         });
         Self {
             monitor,
             coverage,
-            tmux_server,
+            multiplexer_server,
             session_count: count(sessions.len()),
             sessions: shown_sessions(sessions, top),
             mimux_server,
@@ -380,6 +433,15 @@ impl ResourceReport {
             observations,
         }
     }
+}
+
+/// The last multiplexer that did not answer, and how many samples one did not.
+fn multiplexer_unread(samples: &[ResourceSample]) -> Option<(TerminalMultiplexer, u32)> {
+    let mut unread = samples
+        .iter()
+        .filter_map(|sample| sample.multiplexer_unread);
+    let last = unread.next_back()?;
+    Some((last, count(unread.count()).saturating_add(1)))
 }
 
 fn coverage(samples: &[ResourceSample], interval: Duration) -> ReportCoverage {
@@ -458,18 +520,20 @@ impl MemoryTally {
     }
 }
 
-fn tmux_server_summary(samples: &[ResourceSample]) -> Option<TmuxServerSummary> {
+fn multiplexer_server_summary(samples: &[ResourceSample]) -> Option<MultiplexerServerSummary> {
     let mut cpu = CpuTally::default();
     let mut rss = MemoryTally::default();
-    let mut summary: Option<TmuxServerSummary> = None;
+    let mut holders = Vec::new();
+    let mut summary: Option<MultiplexerServerSummary> = None;
     for sample in samples {
-        let Some(server) = &sample.tmux_server else {
+        let Some(server) = &sample.multiplexer_server else {
             continue;
         };
         cpu.push(server.cpu);
         rss.push(server.rss);
         let sessions = count(sample.sessions.len()).saturating_add(sample.sessions_omitted);
-        let summary = summary.get_or_insert(TmuxServerSummary {
+        let summary = summary.get_or_insert(MultiplexerServerSummary {
+            multiplexer: server.multiplexer(),
             pid: server.pid,
             restarts: 0,
             cpu: None,
@@ -479,24 +543,32 @@ fn tmux_server_summary(samples: &[ResourceSample]) -> Option<TmuxServerSummary> 
                 max: server.rss,
             },
             threads_max: 0,
-            clients_last: 0,
-            clients_max: 0,
+            clients: None,
             sessions_last: 0,
             sessions_max: 0,
+            holders: None,
         });
         if summary.pid != server.pid {
             summary.restarts += 1;
             summary.pid = server.pid;
         }
+        summary.multiplexer = server.multiplexer();
         summary.threads_max = summary.threads_max.max(server.threads);
-        summary.clients_last = server.clients;
-        summary.clients_max = summary.clients_max.max(server.clients);
+        match &server.companions {
+            MultiplexerCompanions::Tmux { clients, .. } => {
+                CountSummary::push(&mut summary.clients, *clients);
+            }
+            MultiplexerCompanions::HerdrCore {
+                holders: sample_holders,
+            } => holders.push(sample_holders.as_ref()),
+        }
         summary.sessions_last = sessions;
         summary.sessions_max = summary.sessions_max.max(sessions);
     }
     let mut summary = summary?;
     summary.cpu = cpu.summary();
     summary.rss = rss.0?;
+    summary.holders = group_summary(holders.into_iter());
     Some(summary)
 }
 
@@ -507,8 +579,7 @@ struct SessionTally {
     rss: MemoryTally,
     processes_last: u32,
     processes_max: u32,
-    clients_last: u32,
-    clients_max: u32,
+    clients: Option<CountSummary>,
     processes: HashMap<(ProcessId, ProcessCommand), ProcessTally>,
 }
 
@@ -529,8 +600,9 @@ fn session_summaries(samples: &[ResourceSample]) -> Vec<SessionSummary> {
         tally.rss.push(session.rss);
         tally.processes_last = session.processes;
         tally.processes_max = tally.processes_max.max(session.processes);
-        tally.clients_last = session.clients;
-        tally.clients_max = tally.clients_max.max(session.clients);
+        if let Some(clients) = session.clients {
+            CountSummary::push(&mut tally.clients, clients);
+        }
         for process in &session.top_processes {
             let process_tally = tally
                 .processes
@@ -552,8 +624,7 @@ fn session_summaries(samples: &[ResourceSample]) -> Vec<SessionSummary> {
                 rss: tally.rss.0?,
                 processes_last: tally.processes_last,
                 processes_max: tally.processes_max,
-                clients_last: tally.clients_last,
-                clients_max: tally.clients_max,
+                clients: tally.clients,
                 top_processes: top_process_summaries(tally.processes),
             })
         })
@@ -684,13 +755,14 @@ fn system_summary(samples: &[ResourceSample]) -> Option<SystemSummary> {
 
 struct Observed<'report> {
     coverage: ReportCoverage,
-    tmux_server: Option<&'report TmuxServerSummary>,
+    multiplexer_server: Option<&'report MultiplexerServerSummary>,
     sessions: &'report [SessionSummary],
     mimux_server: Option<&'report ProcessGroupSummary>,
     mimux_gui: Option<&'report ProcessGroupSummary>,
     system: Option<&'report SystemSummary>,
     sessions_omitted: u32,
-    tmux_unread: u32,
+    /// The last multiplexer that did not answer, and how many samples one did not.
+    multiplexer_unread: Option<(TerminalMultiplexer, u32)>,
 }
 
 /// Findings from the thresholds, as many as fit beside the caveats, then every caveat, which
@@ -749,7 +821,7 @@ fn findings(observed: &Observed<'_>) -> Vec<ResourceObservation> {
     let detached = observed
         .sessions
         .iter()
-        .filter(|session| session.clients_max == 0)
+        .filter(|session| session.clients.is_some_and(|clients| clients.max == 0))
         .collect::<Vec<_>>();
     if count(detached.len()) >= DETACHED_SESSIONS_MIN {
         observations.push(ResourceObservation::DetachedSessions {
@@ -767,8 +839,12 @@ fn findings(observed: &Observed<'_>) -> Vec<ResourceObservation> {
 /// What makes the figures less complete or comparable than they look; at most one of each kind.
 fn caveats(observed: &Observed<'_>) -> Vec<ResourceObservation> {
     let mut observations = Vec::new();
-    if let Some(server) = observed.tmux_server.filter(|server| server.restarts > 0) {
-        observations.push(ResourceObservation::TmuxServerRestarted {
+    if let Some(server) = observed
+        .multiplexer_server
+        .filter(|server| server.restarts > 0)
+    {
+        observations.push(ResourceObservation::MultiplexerServerRestarted {
+            multiplexer: server.multiplexer,
             restarts: server.restarts,
         });
     }
@@ -783,9 +859,10 @@ fn caveats(observed: &Observed<'_>) -> Vec<ResourceObservation> {
             samples: observed.sessions_omitted,
         });
     }
-    if observed.tmux_unread > 0 {
-        observations.push(ResourceObservation::TmuxUnread {
-            samples: observed.tmux_unread,
+    if let Some((multiplexer, samples)) = observed.multiplexer_unread {
+        observations.push(ResourceObservation::MultiplexerUnread {
+            multiplexer,
+            samples,
         });
     }
     observations
@@ -802,14 +879,23 @@ type ObservedSubject = (
 /// Each subject with its CPU and memory and the thresholds it is held to.
 fn observed_subjects(observed: &Observed<'_>) -> Vec<ObservedSubject> {
     let mut subjects = Vec::new();
-    if let Some(server) = observed.tmux_server {
+    if let Some(server) = observed.multiplexer_server {
         subjects.push((
-            ObservationSubject::TmuxServer,
+            ObservationSubject::MultiplexerServer(server.multiplexer),
             server.cpu,
             server.rss,
-            TMUX_SERVER_STEADY_CPU_MIN,
-            TMUX_SERVER_MEMORY_GROWTH_MIN,
+            MULTIPLEXER_SERVER_STEADY_CPU_MIN,
+            MULTIPLEXER_SERVER_MEMORY_GROWTH_MIN,
         ));
+        if let Some(holders) = &server.holders {
+            subjects.push((
+                ObservationSubject::HerdrCoreHolders,
+                holders.cpu,
+                holders.rss,
+                MULTIPLEXER_SERVER_STEADY_CPU_MIN,
+                MULTIPLEXER_SERVER_MEMORY_GROWTH_MIN,
+            ));
+        }
     }
     if let Some(server) = observed.mimux_server {
         subjects.push((
@@ -899,7 +985,7 @@ fn idle_sessions(sessions: &[SessionSummary]) -> Vec<ResourceObservation> {
         .map(|session| ResourceObservation::IdleSessionMemory {
             session: session.name.clone(),
             rss: session.rss.last,
-            clients: session.clients_last,
+            clients: session.clients.map(|clients| clients.last),
             largest: session
                 .top_processes
                 .iter()
@@ -974,6 +1060,42 @@ impl Display for ProcessGroupSummary {
     }
 }
 
+/// Its line, and its holders' line under herdr-core.
+impl Display for MultiplexerServerSummary {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}: pid {}, ",
+            multiplexer_server_name(self.multiplexer),
+            self.pid
+        )?;
+        write_cpu(formatter, self.cpu)?;
+        write!(
+            formatter,
+            "{}, {} {}, ",
+            self.rss,
+            self.threads_max,
+            plural(self.threads_max, "thread", "threads"),
+        )?;
+        if let Some(clients) = self.clients {
+            write!(
+                formatter,
+                "clients {} (max {}), ",
+                clients.last, clients.max
+            )?;
+        }
+        writeln!(
+            formatter,
+            "sessions {} (max {})",
+            self.sessions_last, self.sessions_max
+        )?;
+        if let Some(holders) = &self.holders {
+            writeln!(formatter, "{HERDR_CORE_HOLDERS_NAME}: {holders}")?;
+        }
+        Ok(())
+    }
+}
+
 impl Display for ProcessSummary {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} pid {}: ", self.command, self.pid)?;
@@ -1013,20 +1135,8 @@ impl Display for ResourceReport {
             )?;
         }
         writeln!(formatter)?;
-        if let Some(server) = &self.tmux_server {
-            write!(formatter, "tmux server: pid {}, ", server.pid)?;
-            write_cpu(formatter, server.cpu)?;
-            writeln!(
-                formatter,
-                "{}, {} {}, clients {} (max {}), sessions {} (max {})",
-                server.rss,
-                server.threads_max,
-                plural(server.threads_max, "thread", "threads"),
-                server.clients_last,
-                server.clients_max,
-                server.sessions_last,
-                server.sessions_max
-            )?;
+        if let Some(server) = &self.multiplexer_server {
+            write!(formatter, "{server}")?;
         }
         if let Some(server) = &self.mimux_server {
             writeln!(formatter, "mimux-server: {server}")?;
@@ -1057,15 +1167,22 @@ impl Display for ResourceReport {
         for session in &self.sessions {
             write!(formatter, "- {}: ", session.name)?;
             write_cpu(formatter, session.cpu)?;
-            writeln!(
+            write!(
                 formatter,
-                "{}, {} {}, {} {}",
+                "{}, {} {}",
                 session.rss,
                 session.processes_last,
                 plural(session.processes_last, "process", "processes"),
-                session.clients_last,
-                plural(session.clients_last, "client", "clients")
             )?;
+            if let Some(clients) = session.clients {
+                write!(
+                    formatter,
+                    ", {} {}",
+                    clients.last,
+                    plural(clients.last, "client", "clients")
+                )?;
+            }
+            writeln!(formatter)?;
             for process in &session.top_processes {
                 writeln!(formatter, "  - {process}")?;
             }
@@ -1086,7 +1203,7 @@ mod tests {
     use crate::resource_monitors::{
         ResourceMonitorId, ResourceMonitorPlan, ResourceMonitorSchedule,
         reading::{LoadAverage, SystemUsage},
-        sample::{ProcessUsage, SessionUsage, TmuxServerUsage},
+        sample::{MultiplexerServerUsage, ProcessUsage, SessionUsage},
     };
 
     const MINUTE_MICROS: i64 = 60_000_000;
@@ -1121,7 +1238,7 @@ mod tests {
         value: &str,
         share: Option<CpuPercent>,
         rss: MemoryBytes,
-        clients: u32,
+        clients: Option<u32>,
     ) -> SessionUsage {
         SessionUsage {
             name: name(value),
@@ -1137,14 +1254,16 @@ mod tests {
     fn sample(minute: i64, sessions: Vec<SessionUsage>) -> ResourceSample {
         ResourceSample {
             sampled_at: MonitorTime::from_unix_micros(minute * MINUTE_MICROS),
-            tmux_unread: false,
-            tmux_server: Some(TmuxServerUsage {
+            multiplexer_unread: None,
+            multiplexer_server: Some(MultiplexerServerUsage {
                 pid: ProcessId::new(10),
                 cpu: (minute > 0).then_some(CpuPercent(1.0)),
                 rss: mib(12),
                 threads: 1,
-                clients: 2,
-                control_clients: 1,
+                companions: MultiplexerCompanions::Tmux {
+                    clients: 2,
+                    control_clients: 1,
+                },
             }),
             sessions,
             sessions_omitted: 0,
@@ -1178,7 +1297,7 @@ mod tests {
                     "build",
                     (minute > 0).then_some(CpuPercent(if minute == 9 { 400.0 } else { 120.0 })),
                     mib(500 + growth),
-                    1,
+                    Some(1),
                 );
                 build.top_processes = vec![ProcessUsage {
                     pid: ProcessId::new(22),
@@ -1190,7 +1309,7 @@ mod tests {
                     "notes",
                     (minute > 0).then_some(CpuPercent(0.0)),
                     mib(1500),
-                    0,
+                    Some(0),
                 );
                 notes.top_processes = vec![ProcessUsage {
                     pid: ProcessId::new(31),
@@ -1226,8 +1345,11 @@ mod tests {
         assert_eq!(build.rss.growth(), mib(1500).change_since(mib(500)));
         assert_eq!(build.top_processes[0].command.as_ref(), "cargo");
         assert_eq!(build.top_processes[0].samples, 7);
-        let server = report.tmux_server.unwrap();
-        assert_eq!((server.clients_last, server.sessions_max), (2, 2));
+        let server = report.multiplexer_server.unwrap();
+        assert_eq!(
+            (server.clients, server.sessions_max, server.holders),
+            (Some(CountSummary { last: 2, max: 2 }), 2, None)
+        );
         assert_eq!(server.cpu.unwrap().average, CpuPercent(1.0));
         assert!(report.mimux_gui.is_none());
     }
@@ -1263,7 +1385,7 @@ mod tests {
                             &format!("busy{index:02}"),
                             (minute > 0).then_some(CpuPercent(100.0)),
                             mib(100),
-                            1,
+                            Some(1),
                         )
                     })
                     .collect();
@@ -1271,12 +1393,12 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for sample in &mut samples[5..] {
-            sample.tmux_server.as_mut().unwrap().pid = ProcessId::new(11);
+            sample.multiplexer_server.as_mut().unwrap().pid = ProcessId::new(11);
             sample.sessions_omitted = 3;
         }
         let mut unread = sample(11, Vec::new());
-        unread.tmux_unread = true;
-        unread.tmux_server = None;
+        unread.multiplexer_unread = Some(TerminalMultiplexer::Tmux);
+        unread.multiplexer_server = None;
         samples.push(unread);
         let report = ResourceReport::new(monitor(7), &samples, ReportTopCount::DEFAULT);
         let lines = report
@@ -1328,7 +1450,7 @@ mod tests {
         let mut samples = vec![sample(
             0,
             (0..6)
-                .map(|index| session(&format!("old{index}"), None, mib(100), 0))
+                .map(|index| session(&format!("old{index}"), None, mib(100), Some(0)))
                 .collect(),
         )];
         samples[0].system.memory_available = MemoryBytes::GIB;
@@ -1375,6 +1497,88 @@ mod tests {
             "{text}"
         );
         assert!(report.to_string().len() < 2048);
+    }
+
+    #[test]
+    fn herdr_core_reports_its_server_and_holders_without_client_counts() {
+        let samples = recording()
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut sample)| {
+                let growth = u64::try_from(index).unwrap() * 16;
+                sample.multiplexer_server = Some(MultiplexerServerUsage {
+                    pid: ProcessId::new(10),
+                    cpu: sample.multiplexer_server.unwrap().cpu,
+                    rss: mib(40),
+                    threads: 6,
+                    companions: MultiplexerCompanions::HerdrCore {
+                        holders: Some(ProcessGroupUsage {
+                            cpu: (index > 0).then_some(CpuPercent(0.5)),
+                            rss: mib(8 + growth),
+                            processes: 1,
+                        }),
+                    },
+                });
+                for session in &mut sample.sessions {
+                    session.clients = None;
+                }
+                sample.sessions.extend(
+                    (0..5).map(|other| session(&format!("quiet{other}"), None, mib(10), None)),
+                );
+                sample
+            })
+            .collect::<Vec<_>>();
+        let report = ResourceReport::new(monitor(7), &samples, ReportTopCount::try_new(1).unwrap());
+        let server = report.multiplexer_server.as_ref().unwrap();
+        assert_eq!(
+            (server.multiplexer, server.clients),
+            (TerminalMultiplexer::HerdrCore, None)
+        );
+        assert_eq!(server.holders.unwrap().rss.last, mib(104));
+        let text = report.to_string();
+        let lines = text.lines().collect::<Vec<_>>();
+        assert_eq!(
+            lines[2..4],
+            [
+                "herdr-core server: pid 10, cpu avg 1.0% p95 1.0% max 1.0%, rss 40.0 MiB, 6 threads, sessions 7 (max 7)",
+                "herdr-core holders: cpu avg 0.5% p95 0.5% max 0.5%, rss 8.0 MiB -> 104.0 MiB (max 104.0 MiB, +96.0 MiB), 1 process",
+            ]
+        );
+        assert!(
+            text.contains("\n- build: cpu avg 166.7% p95 400.0% max 400.0%, rss 500.0 MiB -> 1.46 GiB (max 1.46 GiB, +1000.0 MiB), 3 processes\n"),
+            "{text}"
+        );
+        let observations = report
+            .observations
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        assert!(
+            observations
+                .contains(&"the herdr-core holders' memory grew +96.0 MiB (+1200%)".to_owned()),
+            "{observations:?}"
+        );
+        assert!(
+            observations
+                .contains(&"idle session notes holds 1.46 GiB; largest node 1.37 GiB".to_owned()),
+            "{observations:?}"
+        );
+        assert!(
+            !observations
+                .iter()
+                .any(|observation| observation.contains("no client")),
+            "{observations:?}"
+        );
+
+        let mut unread = samples;
+        unread[6].multiplexer_server = None;
+        unread[6].sessions.clear();
+        unread[6].multiplexer_unread = Some(TerminalMultiplexer::HerdrCore);
+        let report = ResourceReport::new(monitor(7), &unread, ReportTopCount::DEFAULT);
+        assert_eq!(
+            report.observations.last().unwrap().to_string(),
+            "herdr-core server and session figures are missing from 1 sample, as herdr-core did not answer"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read as _, Write as _},
+    mem::DropGuard,
     os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
 };
@@ -146,17 +147,18 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let written = OpenOptions::new()
+    let partial_staging_file = DropGuard::new(&staging_path, |staging_path| {
+        let _ = fs::remove_file(staging_path);
+    });
+    OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&staging_path)
-        .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| fs::rename(&staging_path, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&staging_path);
-    }
-    written
+        .open(&staging_path)?
+        .write_all(bytes)?;
+    fs::rename(&staging_path, path)?;
+    DropGuard::dismiss(partial_staging_file);
+    Ok(())
 }
 
 /// `<name>.<process>.tmp` beside the file, which readers that pick files by extension skip and

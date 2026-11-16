@@ -1,22 +1,21 @@
 @use "../../views/connections/authentication_gate" as authentication-gate;
 @use "../../views/connections/connections_view" as connections-view;
 @use "../../views/connections/pairing_code" as pairing-code;
-@use "../../views/connections/computer_switcher" as computer-switcher;
-@use "../../views/connections/computer_notice" as computer-notice;
+@use "../../views/connections/workspace_boxes_card" as workspace-boxes-card;
+@use "../../views/connections/connection_status_mark" as connection-status-mark;
 
 @layer components {
-  @include authentication-gate.styles;
+  @include connection-status-mark.styles;
   @include connections-view.styles;
   @include pairing-code.styles;
   @include connections-view.action-styles;
   @include pairing-code.qr-styles;
-  @include computer-switcher.styles;
-  @include computer-notice.styles;
+  @include workspace-boxes-card.styles;
   @include connections-view.setup-styles;
 }
 
 @layer compositions {
   @include authentication-gate.presentation-styles;
   @include connections-view.presentation-styles;
-  @include computer-switcher.presentation-styles;
+  @include workspace-boxes-card.presentation-styles;
 }

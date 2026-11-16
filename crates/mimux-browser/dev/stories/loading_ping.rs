@@ -33,7 +33,7 @@ fn delayed_feedback() -> AnyView {
                 </Button>
                 <Button
                     variant=ButtonVariant::Ghost
-                    on_click=Callback::new(move |()| mounted.update(|value| *value = !*value))
+                    on_click=Callback::new(move |()| mounted.update(bool::toggle))
                 >
                     "Toggle mount"
                 </Button>

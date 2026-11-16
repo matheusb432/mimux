@@ -1,6 +1,7 @@
 //! Which of a tab's parts fit its width, after the MUX-0303 Hidden pill, fade pick: the program
 //! title shrinks and then hides, then the host monogram hides, and only then does the name lose
-//! its end. The session mark, the project icon, and the close button always keep their room.
+//! its end. The session mark, the project icon, the scratch marker, and the close button always
+//! keep their room.
 
 /// Space between neighboring parts of a tab.
 pub(super) const PART_SPACING_PX: i32 = 7;
@@ -14,6 +15,8 @@ pub(super) struct TabParts {
     pub(super) mark: Option<i32>,
     pub(super) icon: Option<i32>,
     pub(super) name: i32,
+    /// Says the tab shows its session's scratch companion.
+    pub(super) scratch: Option<i32>,
     pub(super) program: Option<i32>,
     pub(super) host: Option<i32>,
     pub(super) close: Option<i32>,
@@ -30,11 +33,12 @@ pub(super) struct TabFit {
 }
 
 impl TabParts {
-    /// The session mark, the project icon, and the close button with their spacing; the name
-    /// may shrink away.
+    /// The session mark, the project icon, the scratch marker, and the close button with their
+    /// spacing; the name may shrink away.
     pub(super) fn width_min(self) -> i32 {
         self.mark.map_or(0, |width| width + PART_SPACING_PX)
             + self.icon.map_or(0, |width| width + PART_SPACING_PX)
+            + self.scratch.map_or(0, |width| width + PART_SPACING_PX)
             + self.close.map_or(0, |width| width + PART_SPACING_PX)
     }
 
@@ -81,6 +85,7 @@ mod tests {
         mark: None,
         icon: None,
         name: 60,
+        scratch: None,
         program: Some(30),
         host: Some(19),
         close: Some(24),
@@ -133,6 +138,26 @@ mod tests {
             shows(parts, before_program + PROGRAM_WIDTH_MIN_PX - 1),
             (60, None, false)
         );
+    }
+
+    #[test]
+    fn the_scratch_marker_keeps_its_room_while_the_others_give_way() {
+        let parts = TabParts {
+            scratch: Some(52),
+            ..SHOWN_REMOTE
+        };
+        assert_eq!(parts.width_min(), 52 + SPACE + 24 + SPACE);
+        assert_eq!(
+            parts.width_natural(),
+            SHOWN_REMOTE.width_natural() + 52 + SPACE
+        );
+        let without_program = parts.width_natural() - SPACE - 30;
+        assert_eq!(shows(parts, without_program), (60, None, true));
+        assert_eq!(
+            shows(parts, without_program - SPACE - 19 - 1),
+            (59, None, false)
+        );
+        assert_eq!(shows(parts, parts.width_min()), (0, None, false));
     }
 
     #[test]

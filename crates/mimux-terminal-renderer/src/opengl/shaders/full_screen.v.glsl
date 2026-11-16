@@ -1,4 +1,4 @@
-// Copied from Ghostty 1.3.1's src/renderer/shaders/glsl/full_screen.v.glsl.
+// Copied from Ghostty 1.4.0's src/renderer/shaders/glsl/full_screen.v.glsl.
 // Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors. MIT License; see
 // LICENSE-GHOSTTY in the mimux-terminal-renderer crate.
 #version 330 core

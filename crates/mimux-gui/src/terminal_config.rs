@@ -504,7 +504,7 @@ mod tests {
 
     use mimux_models::ghostty::{
         self, Appearance, FontFamily, ShaderStack, WindowAppearance,
-        config::{CursorStyle, CustomShader, CustomShaderAnimation},
+        config::{CursorStyle, CustomShader, CustomShaderAnimation, WindowPaddingBalance},
     };
     use mimux_wire::ghostty::appearance_config_text;
 
@@ -567,7 +567,10 @@ mod tests {
         let config = &load.config.ghostty;
         assert_eq!(config.font_size.points(), 14.0);
         assert_eq!(config.cursor_style, CursorStyle::Bar);
-        assert!(config.window_padding_balance);
+        assert_eq!(
+            config.window_padding_balance,
+            WindowPaddingBalance::TopLimited
+        );
         assert_eq!(load.files.len(), 3);
         assert_eq!(load.diagnostics.len(), 2);
         assert_eq!(ignored_keys(&load.diagnostics), ["window-height"]);
@@ -592,7 +595,7 @@ mod tests {
             ],
             [4, 8, 2]
         );
-        assert!(metrics.padding_balance);
+        assert_eq!(metrics.padding_balance, WindowPaddingBalance::TopLimited);
         assert_eq!(load.font.font_size, FontSize::new(14.0, 96, 96).unwrap());
     }
 

@@ -132,12 +132,6 @@ pub(super) fn HomeProjectList() -> impl IntoView {
     let blocks = home.blocks;
     let tabs = use_home_project_tabs(blocks.groups);
     view! {
-        <Show when=move || home.screen_state.get() == DetailsScreenState::Loading>
-            <StatusState
-                message=t_string!(i18n, details.loading)
-                variant=StatusStateVariant::Loading
-            />
-        </Show>
         <Show when=move || home.screen_state.get() == DetailsScreenState::Unavailable>
             <StatusState
                 message=t_string!(i18n, details.unavailable)
@@ -164,6 +158,7 @@ fn use_home_project_tabs(groups: Memo<Vec<DetailsProjectGroup>>) -> Memo<Vec<Vis
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
     let sessions = expect_context::<TerminalSessionsContext>().sessions;
+    let gateway = expect_context::<crate::views::connections::gateway::Gateway>();
     Memo::new(move |_| {
         let projects = groups.with(|groups| {
             groups
@@ -182,6 +177,7 @@ fn use_home_project_tabs(groups: Memo<Vec<DetailsProjectGroup>>) -> Memo<Vec<Vis
             &projects,
             &available.session_names_or_empty(),
             &sessions.with(TerminalSessions::names),
+            &gateway.machine(),
         )
         .into_iter()
         .filter(|tab| tab.project_id.is_some())
@@ -201,8 +197,7 @@ fn use_details_groups(
         let members = profile
             .get()?
             .ok()?
-            .map(|profile| profile.projects().to_vec())
-            .unwrap_or_default();
+            .map_or_default(|profile| profile.projects().to_vec());
         projects.with(|projects| {
             let catalog = projects.as_ref()?.as_ref().ok()?;
             Some((catalog.clone(), members))
@@ -269,13 +264,19 @@ fn use_details_blocks(
             .collect::<Vec<_>>()
     });
     let answering = RwSignal::new(HashSet::new());
+    let agents_feed = expect_context::<AgentsContext>();
     DetailsBlocks {
         groups,
         keys,
         agents: AgentRowActions {
             now,
             answering: answering.into(),
-            open: Callback::new(move |session| navigation.terminal.terminal(session)),
+            // The feed names its own box's agents with no host; their sessions open on that box.
+            open: Callback::new(move |session| {
+                navigation
+                    .terminal
+                    .terminal(agents_feed.gateway_untracked().absolute_session(session));
+            }),
             answer: use_answer_agent(answering),
         },
         threads,
@@ -341,8 +342,7 @@ fn DetailsGroupBlock(
             project.with(|project| {
                 project
                     .as_ref()
-                    .map(|project| project.appearance().clone())
-                    .unwrap_or_default()
+                    .map_or_default(|project| project.appearance().clone())
             })
         });
         ViewFn::from(move || view! { <ProjectAppearanceMark appearance size=20 /> })

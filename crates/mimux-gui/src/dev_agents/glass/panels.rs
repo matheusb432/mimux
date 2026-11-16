@@ -276,7 +276,7 @@ fn glass_follower(
 fn show_terminal(surface: &Rc<TerminalSurface<()>>, terminal: &Rc<TabTerminal>) {
     let resized_surface = Rc::downgrade(surface);
     let resized_terminal = Rc::downgrade(terminal);
-    surface.widget().connect_resize(move |_, _, _| {
+    surface.widget().connect_resize(move |_, _| {
         if let (Some(surface), Some(terminal)) =
             (resized_surface.upgrade(), resized_terminal.upgrade())
         {

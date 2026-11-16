@@ -8,18 +8,18 @@ pub struct ListTerminalPanes;
 
 #[derive(Debug, Error)]
 pub enum ListTerminalPanesError {
-    #[error("listing panes requires the tmux lifecycle")]
+    #[error("listing panes requires a multiplexer lifecycle")]
     UnsupportedLifecycle,
     #[error("listing terminal panes")]
     Panes(#[source] anyhow::Error),
 }
 
-/// Lists every pane of this machine's sessions through `panes`, this machine's tmux, which other
-/// lifecycles lack.
+/// Lists every pane of this machine's sessions through `panes`, this machine's multiplexer,
+/// which the direct-shell lifecycle lacks.
 #[cqrsy::query]
 #[expect(
     clippy::ref_option,
-    reason = "cqrsy admits only borrowed dependencies, and other lifecycles have no tmux"
+    reason = "cqrsy admits only borrowed dependencies, and the direct-shell lifecycle has no panes"
 )]
 pub async fn execute(
     _query: ListTerminalPanes,

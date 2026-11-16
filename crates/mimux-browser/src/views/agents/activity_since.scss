@@ -1,0 +1,50 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin activity-since-components {
+  .activity-since {
+    --activity-since-color: var(--faint);
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: ui.space(1);
+    border-radius: ui.$round-radius;
+    padding-inline: ui.space(2);
+    padding-block: ui.space(0.5);
+    @include ui.alpha(background-color, var(--activity-since-color), 16%);
+    color: var(--activity-since-color);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-semibold);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+
+    &[data-tone="working"] {
+      --activity-since-color: var(--syntax-type);
+    }
+
+    &[data-tone="waiting"] {
+      --activity-since-color: var(--warning);
+    }
+
+    &[data-tone="errored"] {
+      --activity-since-color: var(--danger);
+    }
+
+    &[data-tone="done"] {
+      --activity-since-color: var(--success);
+    }
+
+    // Nothing runs or waits on the user, so the time stays plain.
+    &[data-tone="stopped"],
+    &[data-tone="closed"] {
+      background-color: transparent;
+      padding-inline: 0;
+      font-weight: inherit;
+    }
+  }
+
+  .activity-since-icon {
+    display: grid;
+    place-items: center;
+    --lucide-stroke-width: 3;
+  }
+}

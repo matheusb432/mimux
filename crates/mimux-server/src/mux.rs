@@ -4,13 +4,17 @@ use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 use mimux_application::ports::TerminalClient;
 use mimux_infra::{
+    herdr_core::HerdrCore,
     multiplexer::{Multiplexer, MultiplexerAdapter},
     tmux::Tmux,
-    zellij::Zellij,
 };
 use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 
 use crate::cli::MultiplexerKind;
+
+mod local_panes;
+
+pub(crate) use local_panes::{LocalPanes, PaneServer};
 
 /// Selects the process-wide terminal lifecycle from the persisted setting and CLI override.
 ///
@@ -26,10 +30,10 @@ use crate::cli::MultiplexerKind;
 /// );
 /// assert_eq!(
 ///     resolve_terminal_shell_lifecycle(
-///         Some(MultiplexerKind::Zellij),
+///         Some(MultiplexerKind::Tmux),
 ///         TerminalShellLifecycle::Shell,
 ///     ),
-///     TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij)
+///     TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux)
 /// );
 /// ```
 #[must_use]
@@ -46,38 +50,79 @@ pub fn resolve_terminal_shell_lifecycle(
 /// Names the environment variable that selects the tmux executable.
 pub const TMUX_BINARY_ENVIRONMENT: &str = "MIMUX_TMUX_BINARY";
 
-/// Selects the tmux executable from [`TMUX_BINARY_ENVIRONMENT`], defaulting to `tmux` on `PATH`.
+/// Names the environment variable that selects herdr-core's `hc` executable.
+pub const HC_BINARY_ENVIRONMENT: &str = "MIMUX_HC_BINARY";
+
+/// The multiplexer executables this process drives, each from its override variable or else
+/// found on `PATH`.
 ///
 /// A wrapper found on `PATH`, such as a version-manager shim, adds its startup cost to every
-/// tmux command, and activity scans run them continuously.
-///
-/// # Examples
-///
-/// ```
-/// use mimux_infra::multiplexer::Multiplexer as _;
-/// use mimux_models::TerminalMultiplexer;
-/// use mimux_server::mux::{compose_driver, resolve_tmux};
-///
-/// let tmux = resolve_tmux(Some("/opt/tmux/bin/tmux".into())).unwrap();
-/// let driver = compose_driver(TerminalMultiplexer::Tmux, tmux, "/home/user".into());
-/// assert_eq!(driver.executable(), "/opt/tmux/bin/tmux");
-/// ```
-///
-/// # Errors
-///
-/// Returns an error when the configured value is empty or not UTF-8.
-pub fn resolve_tmux(configured: Option<OsString>) -> anyhow::Result<Tmux> {
+/// command, and tmux activity scans run them continuously.
+#[derive(Clone, Debug)]
+pub struct MultiplexerExecutables {
+    pub tmux: Tmux,
+    pub herdr_core: HerdrCore,
+}
+
+impl MultiplexerExecutables {
+    /// Reads [`TMUX_BINARY_ENVIRONMENT`] and [`HC_BINARY_ENVIRONMENT`] from this process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a set variable is empty or not UTF-8.
+    pub fn from_environment() -> anyhow::Result<Self> {
+        Self::from_overrides(
+            std::env::var_os(TMUX_BINARY_ENVIRONMENT),
+            std::env::var_os(HC_BINARY_ENVIRONMENT),
+        )
+    }
+
+    /// Selects each executable from its override, defaulting to the program name on `PATH`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mimux_infra::multiplexer::Multiplexer as _;
+    /// use mimux_models::TerminalMultiplexer;
+    /// use mimux_server::mux::{MultiplexerExecutables, compose_driver};
+    ///
+    /// let executables =
+    ///     MultiplexerExecutables::from_overrides(Some("/opt/tmux/bin/tmux".into()), None).unwrap();
+    /// let tmux = compose_driver(TerminalMultiplexer::Tmux, &executables, "/home/user".into());
+    /// assert_eq!(tmux.executable(), "/opt/tmux/bin/tmux");
+    /// let hc = compose_driver(
+    ///     TerminalMultiplexer::HerdrCore,
+    ///     &executables,
+    ///     "/home/user".into(),
+    /// );
+    /// assert_eq!(hc.executable(), "hc");
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when an override is empty or not UTF-8.
+    pub fn from_overrides(tmux: Option<OsString>, hc: Option<OsString>) -> anyhow::Result<Self> {
+        Ok(Self {
+            tmux: configured_executable(TMUX_BINARY_ENVIRONMENT, tmux)?
+                .map_or_else(Tmux::default, Tmux::at),
+            herdr_core: configured_executable(HC_BINARY_ENVIRONMENT, hc)?
+                .map_or_else(HerdrCore::default, HerdrCore::at),
+        })
+    }
+}
+
+fn configured_executable(
+    variable: &str,
+    configured: Option<OsString>,
+) -> anyhow::Result<Option<String>> {
     let Some(configured) = configured else {
-        return Ok(Tmux::default());
+        return Ok(None);
     };
     let executable = configured
         .into_string()
-        .map_err(|_| anyhow::anyhow!("{TMUX_BINARY_ENVIRONMENT} must be a UTF-8 path"))?;
-    anyhow::ensure!(
-        !executable.is_empty(),
-        "{TMUX_BINARY_ENVIRONMENT} must name a tmux executable"
-    );
-    Ok(Tmux::at(executable))
+        .map_err(|_| anyhow::anyhow!("{variable} must be a UTF-8 path"))?;
+    anyhow::ensure!(!executable.is_empty(), "{variable} must name an executable");
+    Ok(Some(executable))
 }
 
 /// Composes the application terminal port for serve mode.
@@ -85,21 +130,21 @@ pub fn resolve_tmux(configured: Option<OsString>) -> anyhow::Result<Tmux> {
 /// # Examples
 ///
 /// ```
-/// use mimux_infra::tmux::Tmux;
-/// use mimux_server::mux::compose_terminal;
+/// use mimux_server::mux::{MultiplexerExecutables, compose_terminal};
 ///
-/// let terminal = compose_terminal(None, Tmux::default(), "/home/user".into());
+/// let executables = MultiplexerExecutables::from_overrides(None, None).unwrap();
+/// let terminal = compose_terminal(None, &executables, "/home/user".into());
 /// assert_eq!(std::sync::Arc::strong_count(&terminal), 1);
 /// ```
 #[must_use]
 pub fn compose_terminal(
     lifecycle: Option<TerminalShellLifecycle>,
-    tmux: Tmux,
+    executables: &MultiplexerExecutables,
     home: PathBuf,
 ) -> Arc<dyn TerminalClient> {
     match lifecycle {
         Some(TerminalShellLifecycle::Multiplexer(multiplexer)) => {
-            compose_driver(multiplexer, tmux, home)
+            compose_driver(multiplexer, executables, home)
         }
         Some(TerminalShellLifecycle::Shell) => {
             Arc::new(mimux_infra::shell::LocalShellTerminalClient::default())
@@ -109,30 +154,20 @@ pub fn compose_terminal(
 }
 
 /// Composes the selected interactive and operational multiplexer adapter.
-///
-/// # Examples
-///
-/// ```
-/// use mimux_infra::tmux::Tmux;
-/// use mimux_models::TerminalMultiplexer;
-/// use mimux_server::mux::compose_driver;
-///
-/// let driver = compose_driver(
-///     TerminalMultiplexer::Zellij,
-///     Tmux::default(),
-///     "/home/user".into(),
-/// );
-/// assert_eq!(driver.label(), "zellij");
-/// ```
 #[must_use]
 pub fn compose_driver(
     multiplexer: TerminalMultiplexer,
-    tmux: Tmux,
+    executables: &MultiplexerExecutables,
     home: PathBuf,
 ) -> Arc<dyn Multiplexer> {
     match multiplexer {
-        TerminalMultiplexer::Tmux => Arc::new(MultiplexerAdapter::new(tmux, home)),
-        TerminalMultiplexer::Zellij => Arc::new(MultiplexerAdapter::new(Zellij::default(), home)),
+        TerminalMultiplexer::Tmux => {
+            Arc::new(MultiplexerAdapter::new(executables.tmux.clone(), home))
+        }
+        TerminalMultiplexer::HerdrCore => Arc::new(MultiplexerAdapter::new(
+            executables.herdr_core.clone(),
+            home,
+        )),
     }
 }
 
@@ -141,23 +176,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tmux_defaults_to_the_path_and_rejects_an_empty_override() {
-        let tmux = resolve_tmux(None).unwrap();
+    fn executables_default_to_the_path_and_reject_empty_overrides() {
+        let executables = MultiplexerExecutables::from_overrides(None, None).unwrap();
+        for (multiplexer, expected) in [
+            (TerminalMultiplexer::Tmux, "tmux"),
+            (TerminalMultiplexer::HerdrCore, "hc"),
+        ] {
+            assert_eq!(
+                compose_driver(multiplexer, &executables, "/home/user".into()).executable(),
+                expected
+            );
+        }
+        let hc = MultiplexerExecutables::from_overrides(None, Some("/opt/hc".into())).unwrap();
         assert_eq!(
-            compose_driver(TerminalMultiplexer::Tmux, tmux, "/home/user".into()).executable(),
-            "tmux"
+            compose_driver(TerminalMultiplexer::HerdrCore, &hc, "/home/user".into()).label(),
+            "herdr-core"
         );
-        assert!(resolve_tmux(Some(OsString::new())).is_err());
+        assert!(MultiplexerExecutables::from_overrides(Some(OsString::new()), None).is_err());
+        assert!(MultiplexerExecutables::from_overrides(None, Some(OsString::new())).is_err());
     }
 
     #[test]
     fn cli_override_takes_precedence_over_the_persisted_lifecycle() {
         assert_eq!(
             resolve_terminal_shell_lifecycle(
-                Some(crate::cli::MultiplexerKind::Tmux),
-                TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij),
+                Some(crate::cli::MultiplexerKind::HerdrCore),
+                TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux),
             ),
-            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux)
+            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::HerdrCore)
         );
         assert_eq!(
             resolve_terminal_shell_lifecycle(None, TerminalShellLifecycle::Shell),

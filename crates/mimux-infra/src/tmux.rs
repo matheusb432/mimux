@@ -18,7 +18,7 @@ use server_socket::TmuxServerSocket;
 use crate::{
     child_process_log::ChildProcessVerbosity,
     multiplexer::{
-        driver::MultiplexerDriver, output_failure, run_bounded,
+        MultiplexerError, driver::MultiplexerDriver, output_failure, run_bounded, run_interactive,
         server_start::MultiplexerServerStart,
     },
 };
@@ -78,6 +78,17 @@ impl Tmux {
             server_socket: TmuxServerSocket::At(path),
             ..self
         }
+    }
+
+    /// Attaches to the session or creates it in the calling terminal's directory, in one step.
+    fn attach_or_create_command(
+        &self,
+        server_start: MultiplexerServerStart,
+        name: &SessionName,
+    ) -> Command {
+        let mut command = self.command(Some(server_start));
+        command.args(["-u", "new-session", "-A", "-s", name.as_ref()]);
+        command
     }
 
     /// Reports whether an unsuccessful tmux client exit only means that no server is running.
@@ -273,9 +284,12 @@ impl MultiplexerDriver for Tmux {
         // Tmux may otherwise bootstrap a server before discovering there is no session to attach.
         // The browser renderer supports synchronized output, which `xterm-256color` does not
         // advertise. A window target needs the session separator. Smallest keeps phone and
-        // desktop input from repeatedly changing the shared application's geometry.
+        // desktop input from repeatedly changing the shared application's geometry. Mimux's
+        // terminals render UTF-8, which the locale tmux sees may not name, as over a
+        // non-interactive ssh command.
         let mut args = [
             "-N",
+            "-u",
             "-T",
             "sync",
             "set-option",
@@ -319,22 +333,24 @@ impl MultiplexerDriver for Tmux {
         Ok(())
     }
 
-    fn attach_or_create_command(
+    fn attach_or_create(
         &self,
         server_start: MultiplexerServerStart,
         name: &SessionName,
-    ) -> Command {
-        let mut command = self.command(Some(server_start));
-        command.args(["new-session", "-A", "-s", name.as_ref()]);
-        command
+        _directory: &Path,
+    ) -> Result<(), MultiplexerError> {
+        run_interactive(
+            Self::LABEL,
+            &mut self.attach_or_create_command(server_start, name),
+        )
     }
 
-    fn create_session_command(
+    fn create_session(
         &self,
         server_start: MultiplexerServerStart,
         name: &SessionName,
         directory: &ProjectPath,
-    ) -> Command {
+    ) -> Result<(), String> {
         let mut command = self.command(Some(server_start));
         command.args([
             "new-session",
@@ -344,7 +360,11 @@ impl MultiplexerDriver for Tmux {
             "-c",
             &directory.to_string(),
         ]);
-        command
+        let output = run_bounded(Self::LABEL, &mut command, ChildProcessVerbosity::Info)?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(output_failure(Self::LABEL, "create session", &output))
     }
 
     fn delete_session_command(&self, name: &SessionName) -> Command {
@@ -404,6 +424,7 @@ mod tests {
             Tmux::attach_args(&name("work"), TerminalVisibility::Shown),
             [
                 "-N",
+                "-u",
                 "-T",
                 "sync",
                 "set-option",
@@ -472,7 +493,7 @@ esac
 
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            ["new-session", "-A", "-s", "work"]
+            ["-u", "new-session", "-A", "-s", "work"]
         );
     }
 

@@ -2,7 +2,9 @@ use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use mimux_client::MimuxClient;
-use mimux_models::{HostSession, RemoteHostListing, RemoteHostSessions};
+use mimux_models::{
+    GatewayMachine, HostSession, MachineName, RemoteHostListing, RemoteHostSessions,
+};
 use mimux_wire::pb::{WatchRemoteHostsRequest, WatchRemoteHostsResponse, stream_open};
 
 use super::api::refresh_terminal_sessions::{TerminalSessionListing, refresh_terminal_sessions};
@@ -10,8 +12,36 @@ use crate::shared::{
     error::{log_error, log_warning},
     foreground::{ForegroundContext, ForegroundGeneration},
     grpc::RequestError,
+    snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
     streaming::Updates,
 };
+
+const SESSIONS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("sessions.workspace");
+/// The listing a per-origin snapshot kept, which names its box's sessions without a host.
+const LEGACY_SESSIONS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("sessions");
+
+/// A listing with the box that answered it, so its sessions keep naming their machine.
+#[derive(Clone, PartialEq, prost::Message)]
+struct SavedSessionListing {
+    #[prost(string, optional, tag = "1")]
+    machine: Option<String>,
+    #[prost(message, optional, tag = "2")]
+    listing: Option<mimux_wire::pb::ListTerminalSessionsResponse>,
+}
+
+impl SavedSessionListing {
+    fn new(listing: &TerminalSessionListing) -> Self {
+        Self {
+            machine: listing.gateway.name().map(ToString::to_string),
+            listing: Some(listing.into()),
+        }
+    }
+
+    fn decode(self) -> Option<TerminalSessionListing> {
+        let machine = self.machine.map(MachineName::try_new).transpose().ok()?;
+        TerminalSessionListing::decode(self.listing?, GatewayMachine::new(machine)).ok()
+    }
+}
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
 const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
@@ -76,7 +106,10 @@ impl AvailableSessionsState {
         let Some(Ok(listing)) = &mut self.listing else {
             return;
         };
-        listing.sessions.retain(|session| session.host().is_none());
+        let gateway = listing.gateway.clone();
+        listing
+            .sessions
+            .retain(|session| gateway.runs(session.host()));
         listing.remote_hosts.clone_from(&self.remote_hosts);
         for host in &self.remote_hosts {
             if let RemoteHostListing::Running(sessions) = &host.listing {
@@ -91,10 +124,15 @@ impl AvailableSessionsState {
 
     fn mutate_session(&mut self, session: &HostSession, created: bool) {
         self.local_generation = self.local_generation.wrapping_add(1);
-        if session.host().is_some() {
+        let gateway = match &self.listing {
+            Some(Ok(listing)) => listing.gateway.clone(),
+            _ => GatewayMachine::default(),
+        };
+        let remote = !gateway.runs(session.host());
+        if remote {
             self.remote_generation = self.remote_generation.wrapping_add(1);
         }
-        if let Some(host) = session.host()
+        if let Some(host) = session.host().filter(|_| remote)
             && let Some(host) = self
                 .remote_hosts
                 .iter_mut()
@@ -187,7 +225,35 @@ impl AvailableTerminalSessionsContext {
 
 pub(crate) fn provide_available_terminal_sessions() {
     let grpc_client = expect_context::<MimuxClient>();
-    let state = RwSignal::new(AvailableSessionsState::default());
+    let snapshot = expect_context::<SnapshotStore>();
+    let saved = snapshot
+        .restore::<SavedSessionListing>(SESSIONS_SNAPSHOT)
+        .and_then(SavedSessionListing::decode)
+        .or_else(|| {
+            let legacy = snapshot.restore::<mimux_wire::pb::ListTerminalSessionsResponse>(
+                LEGACY_SESSIONS_SNAPSHOT,
+            )?;
+            TerminalSessionListing::decode(legacy, snapshot.legacy_machine()).ok()
+        });
+    let state = RwSignal::new(AvailableSessionsState {
+        remote_hosts: saved
+            .as_ref()
+            .map_or_default(|listing| listing.remote_hosts.clone()),
+        listing: saved.map(Ok),
+        ..AvailableSessionsState::default()
+    });
+    snapshot.follow(
+        SESSIONS_SNAPSHOT,
+        move || state.track(),
+        move || {
+            state
+                .try_with_untracked(|state| match &state.listing {
+                    Some(Ok(listing)) => Some(SavedSessionListing::new(listing)),
+                    _ => None,
+                })
+                .flatten()
+        },
+    );
     let resource_client = grpc_client.clone();
     let resource = LocalResource::new(move || {
         let read = state.write().begin_read();
@@ -204,6 +270,38 @@ pub(crate) fn provide_available_terminal_sessions() {
     let context = AvailableTerminalSessionsContext { resource, state };
     provide_context(context);
     follow_remote_hosts(grpc_client, context);
+    retry_terminals_whose_sessions_return(context);
+}
+
+/// The sessions `current` lists that `previous` did not, as when the machine that runs them
+/// answers again.
+fn returned_sessions(previous: &[HostSession], current: &[HostSession]) -> Vec<HostSession> {
+    current
+        .iter()
+        .filter(|session| !previous.contains(session))
+        .cloned()
+        .collect()
+}
+
+/// Reconnects an open terminal that gave up while its session was not listed, as while the
+/// machine that runs it was off, once the session is listed again.
+fn retry_terminals_whose_sessions_return(context: AvailableTerminalSessionsContext) {
+    let terminal = expect_context::<super::terminal_state::TerminalSessionsContext>();
+    let has_failed = move |session: &HostSession| {
+        terminal.sessions.with_untracked(|sessions| {
+            sessions
+                .find(session)
+                .is_some_and(|open| open.connection == mimux_transport::client::ConnState::Failed)
+        })
+    };
+    Effect::new(move |previous: Option<Vec<HostSession>>| {
+        let current = context.session_names_or_empty();
+        returned_sessions(previous.as_deref().unwrap_or(&current), &current)
+            .iter()
+            .filter(|session| has_failed(session))
+            .for_each(|session| terminal.retry_terminal(session));
+        current
+    });
 }
 
 fn follow_remote_hosts(grpc_client: MimuxClient, context: AvailableTerminalSessionsContext) {
@@ -316,6 +414,7 @@ mod tests {
 
     fn listing(local_names: &[&str], hosts: Vec<RemoteHostSessions>) -> TerminalSessionListing {
         TerminalSessionListing {
+            gateway: GatewayMachine::default(),
             sessions: local_names.iter().map(|name| local(name)).collect(),
             remote_hosts: hosts,
         }
@@ -330,6 +429,86 @@ mod tests {
             .unwrap()
             .sessions
             .clone()
+    }
+
+    fn machine(name: &str) -> GatewayMachine {
+        GatewayMachine::new(Some(MachineName::try_new(name.to_owned()).unwrap()))
+    }
+
+    fn named(host: &str, name: &str) -> HostSession {
+        HostSession::remote(
+            RemoteHost::try_new(host.to_owned()).unwrap(),
+            SessionName::try_new(name.to_owned()).unwrap(),
+        )
+    }
+
+    #[test]
+    fn sessions_listed_again_are_the_ones_whose_terminals_reconnect() {
+        assert_eq!(
+            returned_sessions(
+                &[named("gus", "mux")],
+                &[named("gus", "mux"), named("tower", "mux")]
+            ),
+            [named("tower", "mux")]
+        );
+        assert_eq!(returned_sessions(&[named("tower", "mux")], &[]), []);
+    }
+
+    #[test]
+    fn a_listing_names_the_answering_box_and_its_saved_form_keeps_naming_it() {
+        let response = mimux_wire::pb::ListTerminalSessionsResponse {
+            session_names: vec!["mux".to_owned()],
+            remote_hosts: vec![remote_host("gus", &["mux"]).into()],
+        };
+        let listing = TerminalSessionListing::decode(response.clone(), machine("tower")).unwrap();
+        assert_eq!(
+            listing.sessions,
+            [named("tower", "mux"), named("gus", "mux")]
+        );
+        assert_eq!(
+            SavedSessionListing::new(&listing).decode(),
+            Some(listing.clone())
+        );
+        assert_eq!(
+            TerminalSessionListing::decode(response, machine("gus"))
+                .unwrap()
+                .sessions[0],
+            named("gus", "mux"),
+            "a migrated per-origin snapshot names its box's sessions by that box"
+        );
+    }
+
+    #[test]
+    fn the_box_the_app_left_lists_no_running_session_while_it_is_off() {
+        let mut state = AvailableSessionsState::default();
+        let read = state.begin_read();
+        let on_gus = TerminalSessionListing::decode(
+            mimux_wire::pb::ListTerminalSessionsResponse {
+                session_names: vec!["mux".to_owned()],
+                remote_hosts: vec![remote_host("tower", &["mux"]).into()],
+            },
+            machine("gus"),
+        )
+        .unwrap();
+        state.finish_read(read, Ok(on_gus)).unwrap();
+        assert_eq!(
+            sessions(&state),
+            [named("gus", "mux"), named("tower", "mux")]
+        );
+        state.receive_remote_hosts(vec![RemoteHostSessions {
+            listing: RemoteHostListing::Unreachable {
+                reason: "off".to_owned(),
+                last_known_sessions: Vec::new(),
+            },
+            ..remote_host("tower", &[])
+        }]);
+        assert_eq!(sessions(&state), [named("gus", "mux")]);
+        state.mutate_session(&named("gus", "mux-2"), true);
+        assert_eq!(
+            sessions(&state),
+            [named("gus", "mux"), named("gus", "mux-2")],
+            "a session started on the box the app calls is one of its own"
+        );
     }
 
     #[test]

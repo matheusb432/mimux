@@ -6,14 +6,14 @@ use std::{fmt::Write as _, path::PathBuf};
 use mimux_client::{local_server, request};
 use mimux_models::{
     RemoteHostSessions, SessionName, connections::ConfiguredServerPort,
-    system_settings::TerminalShellLifecycle, terminal_activity::TerminalPaneId,
+    system_settings::TerminalShellLifecycle,
 };
 use mimux_wire::pb;
 use tonic::Code;
 
 use crate::{
     ToolError,
-    caller::Caller,
+    caller::{Caller, CallerPane},
     connection::{Connection, Server},
     panes, vocabulary,
 };
@@ -112,7 +112,7 @@ fn server_answered(status: &tonic::Status) -> bool {
 }
 
 /// The caller's session, which an agent the server tracks in the caller's pane names, or else
-/// the local session that holds the pane; other lifecycles than tmux list no panes.
+/// the local session that holds the pane; the direct-shell lifecycle lists no panes.
 async fn caller_session(connection: &Connection, caller: &Caller) -> Option<SessionName> {
     let agents = async {
         let feeds = connection.feeds().await.ok()?;
@@ -123,7 +123,7 @@ async fn caller_session(connection: &Connection, caller: &Caller) -> Option<Sess
     let (agents, panes) = tokio::join!(agents, panes::list(&connection.client, None));
     caller
         .session(
-            &agents.map(|agents| agents.local).unwrap_or_default(),
+            &agents.map_or_default(|agents| agents.local),
             &panes.unwrap_or_default(),
         )
         .cloned()
@@ -166,7 +166,7 @@ enum GuiState {
 
 struct CallerReport<'a> {
     client: Option<&'a str>,
-    pane: Option<TerminalPaneId>,
+    pane: Option<CallerPane>,
     session: Option<SessionName>,
 }
 
@@ -232,9 +232,9 @@ fn render_server(server: &ServerReport, text: &mut String) {
 
 fn caller_text(caller: &CallerReport<'_>) -> String {
     let place = match (&caller.session, caller.pane) {
-        (Some(session), Some(pane)) => format!("in session {session}, pane %{}", pane.get()),
-        (None, Some(pane)) => format!("in pane %{}", pane.get()),
-        (_, None) => "outside tmux".to_owned(),
+        (Some(session), Some(pane)) => format!("in session {session}, {pane}"),
+        (None, Some(pane)) => format!("in {pane}"),
+        (_, None) => "outside tmux and herdr-core".to_owned(),
     };
     match caller.client {
         Some(client) => format!("{client} {place}"),
@@ -246,6 +246,7 @@ fn caller_text(caller: &CallerReport<'_>) -> String {
 mod tests {
     use mimux_models::{
         RemoteHost, RemoteHostConnection, RemoteHostListing, system_settings::TerminalMultiplexer,
+        terminal_activity::TerminalPaneId,
     };
 
     use super::*;
@@ -284,7 +285,7 @@ mod tests {
             gui: GuiState::Running,
             caller: CallerReport {
                 client: Some("claude-code"),
-                pane: Some(TerminalPaneId::new(3)),
+                pane: Some(CallerPane::Tmux(TerminalPaneId::new(3))),
                 session: Some(SessionName::try_new("mux".to_owned()).unwrap()),
             },
         };
@@ -346,7 +347,7 @@ mod tests {
             "server: unreachable: connection refused; start it with `mimux up`\n\
              version: 0.1.0\nport: 7681\n\
              log: unknown: the platform user state directory is unavailable\n\
-             gui: not running\ncaller: outside tmux\n"
+             gui: not running\ncaller: outside tmux and herdr-core\n"
         );
     }
 }

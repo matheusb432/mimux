@@ -1,27 +1,37 @@
 use leptos::{prelude::*, task::spawn_local};
+use leptos_fetch::QueryClient;
 use leptos_i18n::t_string;
-use leptos_router::{NavigateOptions, hooks::use_location};
-use mimux_client::{MimuxClient, request};
+use leptos_router::NavigateOptions;
+use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
-use mimux_models::connections::{
-    ConnectionLabel, PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId, PairingCredential,
-    PairingGrant, client_start::PageRestartReason, parse_pairing_url,
+use mimux_models::{
+    MachineName,
+    connections::{
+        ConnectionAuthentication, ConnectionAuthenticationAccess, ConnectionCredential,
+        ConnectionLabel, ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId,
+        PairingCredential, PairingGrant, WorkspaceGateway, client_start::PageRestartReason,
+        parse_pairing_url,
+    },
 };
 use mimux_ui_contracts::test_ids;
-use mimux_wire::pb::{self, ErrorReason};
+use mimux_wire::pb::ErrorReason;
 
 use super::{
-    computer_launch::LaunchReachability,
-    computer_monitor::follow_computer_reachability,
-    computers::ComputerSelection,
+    connection_status::AuthenticationState,
     contract_reload::reload_for_contract,
+    device_credential,
+    gateway::Gateway,
+    gateway_choice::BOX_CHECK_TIMEOUT_MS,
+    gateway_monitor::follow_gateway_reachability,
     page_start::{record_page_restart, report_page_start},
-    pair_device,
+    pair_device, workspace_boxes,
 };
 use crate::{
     shared::{
         browser_storage::{BrowserStorageKey, local_storage},
+        foreground::ForegroundContext,
         grpc::RequestError,
+        snapshot_store::SnapshotStore,
         ui::{
             button::{Button, ButtonType, ButtonVariant},
             field_label::FieldLabel,
@@ -60,41 +70,32 @@ struct PairingEntry {
     setup: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AuthenticationState {
-    Checking,
-    Paired,
-    Unpaired,
-    Disconnected,
-}
-
-impl AuthenticationState {
-    /// Names the state for browser tests, independent of the displayed copy.
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Checking => "checking",
-            Self::Paired => "paired",
-            Self::Unpaired => "unpaired",
-            Self::Disconnected => "disconnected",
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
-pub(super) struct ConnectionSession {
+pub(crate) struct ConnectionSession {
     pub state: RwSignal<AuthenticationState>,
     pub device_id: RwSignal<Option<PairedDeviceId>>,
-    /// The computer was built from other protobuf definitions than this client.
+    /// The box the app calls was built from other protobuf definitions than this client.
     pub different_version: Signal<bool>,
     pub initial_grant: RwSignal<Option<PairingGrant>>,
     pub refresh: RwSignal<u32>,
-    checking: Signal<bool>,
+    /// A pairing check is running.
+    pub checking: Signal<bool>,
     install_first: RwSignal<bool>,
     credential: RwSignal<String>,
     label: RwSignal<String>,
     pending: RwSignal<bool>,
-    error: RwSignal<Option<String>>,
+    /// The last check's or pairing's failure, cleared when either starts again.
+    pub error: RwSignal<Option<String>>,
     pair: Callback<(PairingCredential, ConnectionLabel)>,
+}
+
+impl ConnectionSession {
+    /// Checks the pairing again, clearing the previous failure so its outcome reads as new.
+    pub(super) fn retry(self) {
+        self.error.try_set(None);
+        self.refresh
+            .try_update(|value| *value = value.wrapping_add(1));
+    }
 }
 
 fn take_connection_entry() -> (Option<PairingEntry>, Option<PairingGrant>) {
@@ -143,18 +144,15 @@ fn take_connection_entry() -> (Option<PairingEntry>, Option<PairingGrant>) {
     (entry, grant)
 }
 
-/// Saved computers were paired before they were saved; the marker covers the page's server.
-fn paired_before(computer: &ComputerSelection) -> bool {
-    !computer.is_page_computer()
+/// The marker, or the device credential the app keeps, shows an earlier pairing.
+fn paired_before() -> bool {
+    device_credential::device_credential().is_some()
         || local_storage()
             .and_then(|storage| PAIRED_STORAGE_KEY.read(&storage).ok().flatten())
             .is_some()
 }
 
-fn remember_pairing(computer: &ComputerSelection, paired: bool) {
-    if !computer.is_page_computer() {
-        return;
-    }
+fn remember_pairing(paired: bool) {
     if let Some(storage) = local_storage() {
         if paired {
             let _ = PAIRED_STORAGE_KEY.write(&storage, &PairedMarker);
@@ -176,7 +174,7 @@ fn reports_other_contract(authentication: LocalResource<CheckedAuthentication>) 
 
 /// Reloads a page whose own server now speaks another wire contract, at most once per contract.
 fn reload_for_checked_contract(
-    computer: &ComputerSelection,
+    calls_page_box: bool,
     result: &Result<AuthenticationCheck, RequestError>,
 ) -> bool {
     let (Some(window), Ok(check)) = (web_sys::window(), result) else {
@@ -188,7 +186,7 @@ fn reload_for_checked_contract(
         .as_ref()
         .and_then(|storage| storage.get_item(CONTRACT_RELOAD_STORAGE_KEY).ok().flatten());
     if !reload_for_contract(
-        computer.is_page_computer(),
+        calls_page_box,
         mimux_wire::WIRE_CONTRACT,
         server_contract,
         reloaded_for.as_deref(),
@@ -220,18 +218,20 @@ pub(crate) fn report_page_start_once_paired() {
     });
 }
 
+/// Brings the app back after a pairing or an outage: a new pairing starts over from Home, and a
+/// box that answers again refreshes every query and stream in place.
 fn restore_application(previous: AuthenticationState) {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
     match previous {
         AuthenticationState::Unpaired => {
+            let Some(window) = web_sys::window() else {
+                return;
+            };
             record_page_restart(PageRestartReason::Paired);
             let _ = window.location().set_href("/");
         }
         AuthenticationState::Disconnected => {
-            record_page_restart(PageRestartReason::ConnectionRestored);
-            let _ = window.location().reload();
+            expect_context::<QueryClient>().invalidate_all_queries();
+            expect_context::<ForegroundContext>().reconnect();
         }
         AuthenticationState::Checking | AuthenticationState::Paired => {}
     }
@@ -244,10 +244,11 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let (entry, grant) = take_connection_entry();
     let entry = StoredValue::new(entry);
     let initial_grant = RwSignal::new(grant);
-    let computer = StoredValue::new(expect_context::<ComputerSelection>());
-    let remembered = computer.with_value(paired_before);
+    let gateway = expect_context::<Gateway>();
+    let remembered = paired_before();
     let install_first = RwSignal::new(!remembered && phone_browser());
-    let ready = RwSignal::new(remembered);
+    // A snapshot proves an earlier pairing too, so the app draws it while the check runs.
+    let ready = RwSignal::new(remembered || expect_context::<SnapshotStore>().has_saved_data());
     let state = RwSignal::new(AuthenticationState::Checking);
     let device_id = RwSignal::new(None);
     let refresh = RwSignal::new(0_u32);
@@ -262,7 +263,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let navigate = use_guarded_navigate();
     let first_check = StoredValue::new(true);
     let upload_limit = provide_reported_upload_limit();
-    let authentication = authentication_checks(client.clone(), refresh, entry);
+    let authentication = authentication_checks(client, gateway, refresh, entry);
     Effect::new(move || {
         let Some((generation, result)) = authentication.get() else {
             return;
@@ -271,24 +272,19 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
             return;
         }
         checked_generation.set(Some(generation));
-        if computer.with_value(|computer| reload_for_checked_contract(computer, &result)) {
+        if reload_for_checked_contract(gateway.is_page_box(), &result) {
             return;
         }
         let first = first_check.get_value();
         first_check.set_value(false);
-        upload_limit.report(
-            result
-                .as_ref()
-                .ok()
-                .and_then(|check| check.upload_size_bytes_max),
-        );
+        learn_from_check(gateway, upload_limit, &result);
         match result.map(|check| check.device_id) {
             Ok(Some(device)) => {
                 install_first.set(false);
                 credential.set(String::new());
                 device_id.set(Some(device));
                 error.set(None);
-                computer.with_value(|computer| remember_pairing(computer, true));
+                remember_pairing(true);
                 entry.set_value(None);
                 let previous = state.get_untracked();
                 state.set(AuthenticationState::Paired);
@@ -297,16 +293,14 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
             Ok(None) => {
                 device_id.set(None);
                 error.set(None);
-                computer.with_value(|computer| remember_pairing(computer, false));
+                remember_pairing(false);
                 state.set(AuthenticationState::Unpaired);
                 if first && (!remembered || entry.get_value().is_some()) {
                     navigate("/settings/connections", NavigateOptions::default());
                 }
             }
             Err(failure) => {
-                state.set(computer.with_value(|computer| {
-                    authentication_failed(&failure, computer, entry, device_id)
-                }));
+                state.set(authentication_failed(&failure, entry, device_id));
                 error.set(Some(super::report_connection_error(
                     "checking browser pairing failed",
                     i18n.get_locale(),
@@ -316,7 +310,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         }
         ready.set(true);
     });
-    let pair = pairing_callback(client, entry, pending, error, refresh);
+    let pair = pairing_callback(gateway, entry, pending, error, refresh);
     let session = ConnectionSession {
         state,
         device_id,
@@ -333,7 +327,9 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     };
     provide_context(session);
     provide_context(wire_contract_check(checked_generation, refresh));
-    provide_context(follow_computer_reachability(session));
+    // A pairing link pairs with the page's box, so the app stays there.
+    let at_launch = entry.with_value(Option::is_none);
+    provide_context(follow_gateway_reachability(session, gateway, at_launch));
     view! {
         <Show when=move || ready.get() fallback=AuthenticationPending>
             {children()}
@@ -341,9 +337,14 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     }
 }
 
+/// Holds the application's geometry while the first pairing check of a new app runs.
 #[component]
 fn AuthenticationPending() -> impl IntoView {
-    view! { <main id="app" data-testid="application-root" aria-busy="true"></main> }
+    view! {
+        <main id="app" data-testid="application-root" aria-busy="true">
+            <crate::shared::ui::skeleton::SkeletonScreen />
+        </main>
+    }
 }
 
 /// Rechecks authentication on request; a check in flight already answers it.
@@ -361,7 +362,6 @@ fn wire_contract_check(
 /// Forgets a pairing the server rejected and returns the state `failure` proves.
 fn authentication_failed(
     failure: &RequestError,
-    computer: &ComputerSelection,
     entry: StoredValue<Option<PairingEntry>>,
     device_id: RwSignal<Option<PairedDeviceId>>,
 ) -> AuthenticationState {
@@ -370,15 +370,17 @@ fn authentication_failed(
     {
         entry.set_value(None);
         device_id.set(None);
-        remember_pairing(computer, false);
+        remember_pairing(false);
         AuthenticationState::Unpaired
     } else {
         AuthenticationState::Disconnected
     }
 }
 
+/// Pairs with the page's box, whose pairing codes the app's own address names, and keeps the
+/// device credential it returns for every box.
 fn pairing_callback(
-    client: MimuxClient,
+    gateway: Gateway,
     entry: StoredValue<Option<PairingEntry>>,
     pending: RwSignal<bool>,
     error: RwSignal<Option<String>>,
@@ -389,17 +391,21 @@ fn pairing_callback(
         if pending.get_untracked() {
             return;
         }
-        let client = client.clone();
         pending.set(true);
         error.set(None);
         spawn_local(async move {
-            let result = pair_device::execute(&client, credential, label).await;
+            let result = match Gateway::client_for(&gateway.page()) {
+                Ok(client) => pair_device::execute_for_credential(&client, credential, label).await,
+                Err(_) => Err(RequestError::Transport),
+            };
             if pending.is_disposed() {
                 return;
             }
             pending.set(false);
             match result {
-                Ok(()) => {
+                Ok(credential) => {
+                    keep_paired_credential(gateway, Some(&credential));
+                    workspace_boxes::remember_last_gateway(&gateway.page());
                     entry.set_value(None);
                     refresh.update(|value| *value = value.wrapping_add(1));
                 }
@@ -413,164 +419,131 @@ fn pairing_callback(
     })
 }
 
+/// Keeps what a check of the box the app calls taught: its upload limit, the credential a setup
+/// link's pairing returned, the box's name, and its workspace's other boxes.
+fn learn_from_check(
+    gateway: Gateway,
+    upload_limit: crate::views::files::upload_file::constraints::UploadLimitReport,
+    result: &Result<AuthenticationCheck, RequestError>,
+) {
+    upload_limit.report(
+        result
+            .as_ref()
+            .ok()
+            .and_then(|check| check.upload_size_bytes_max),
+    );
+    if let Ok(check) = result {
+        keep_paired_credential(gateway, check.paired_credential.as_ref());
+        if let Some(machine) = &check.machine {
+            gateway.learn_workspace(&check.origin, machine, &check.peers);
+        }
+    }
+}
+
+/// Keeps the credential a pairing returned for every box, and sends it from now on.
+fn keep_paired_credential(gateway: Gateway, credential: Option<&ConnectionCredential>) {
+    let Some(credential) = credential else {
+        return;
+    };
+    match device_credential::store_device_credential(credential) {
+        Ok(()) => gateway.refresh_credential(),
+        Err(error) => {
+            crate::shared::error::log_error("keeping the device credential failed", error);
+        }
+    }
+}
+
 type AuthenticationChecks = LocalResource<(u32, Result<AuthenticationCheck, RequestError>)>;
 
-/// Checks this app's pairing whenever `refresh` changes, starting from the launch check's answer.
+/// Checks this app's pairing with the box it calls whenever `refresh` changes.
 fn authentication_checks(
     client: MimuxClient,
+    gateway: Gateway,
     refresh: RwSignal<u32>,
     entry: StoredValue<Option<PairingEntry>>,
 ) -> AuthenticationChecks {
-    let launch_answer = StoredValue::new(
-        use_context::<LaunchReachability>().and_then(|launch| launch.authentication),
-    );
     LocalResource::new(move || {
         let generation = refresh.get();
-        let launch_answer = launch_answer.try_update_value(Option::take).flatten();
-        let authentication = authenticate(client.connections(), entry.get_value(), launch_answer);
+        let origin = gateway.origin_untracked();
+        let authentication = authenticate(client.clone(), origin, entry.get_value());
         async move { (generation, authentication.await) }
     })
 }
 
 #[derive(Clone)]
 struct AuthenticationCheck {
+    /// The box that answered.
+    origin: ConnectionOrigin,
     device_id: Option<PairedDeviceId>,
     server_contract: String,
     upload_size_bytes_max: Option<u64>,
+    machine: Option<MachineName>,
+    peers: Vec<WorkspaceGateway>,
+    /// The credential a setup link's pairing returned.
+    paired_credential: Option<ConnectionCredential>,
 }
 
-/// Checks this app's pairing, starting from `launch_answer` when the launch check already asked.
+/// Checks this app's pairing within a reachability check's deadline, pairing it first through a
+/// setup link's code.
 async fn authenticate(
-    mut client: pb::connection_service_client::ConnectionServiceClient<
-        mimux_client::ClientTransport,
-    >,
+    client: MimuxClient,
+    origin: ConnectionOrigin,
     entry: Option<PairingEntry>,
-    launch_answer: Option<pb::GetConnectionAuthenticationResponse>,
 ) -> Result<AuthenticationCheck, RequestError> {
     let operation = async {
-        let authentication = match launch_answer {
-            Some(answer) => answer,
-            None => client
-                .get_connection_authentication(request(pb::GetConnectionAuthenticationRequest {}))
-                .await?
-                .into_inner(),
-        };
-        let upload_size_bytes_max = authentication.upload_size_bytes_max;
-        let server_contract = authentication.wire_contract;
-        let device_id = if authentication.authenticated {
-            authentication
-                .device_id
-                .ok_or(RequestError::InvalidResponse)?
-        } else if let Some(entry) = entry.filter(|entry| entry.setup) {
-            client
-                .pair_device(request(pb::PairDeviceRequest {
-                    credential: entry.credential,
-                    label: "Local browser".to_owned(),
-                }))
-                .await?
-                .into_inner()
-                .device_id
-        } else {
-            return Ok(AuthenticationCheck {
-                device_id: None,
-                server_contract,
-                upload_size_bytes_max,
-            });
-        };
-        let device_id =
-            PairedDeviceId::parse(device_id).map_err(|_| RequestError::InvalidResponse)?;
-        Ok(AuthenticationCheck {
-            device_id: Some(device_id),
-            server_contract,
+        let authentication = client.connection_authentication().await?;
+        let ConnectionAuthentication {
+            access,
+            wire_contract,
             upload_size_bytes_max,
-        })
+        } = authentication;
+        let mut check = AuthenticationCheck {
+            origin,
+            device_id: None,
+            server_contract: wire_contract.unwrap_or_default(),
+            upload_size_bytes_max,
+            machine: None,
+            peers: Vec::new(),
+            paired_credential: None,
+        };
+        match access {
+            ConnectionAuthenticationAccess::Authenticated {
+                device,
+                machine,
+                workspace_peers,
+            } => {
+                check.device_id = Some(device.ok_or(RequestError::InvalidResponse)?);
+                check.machine = machine;
+                check.peers = workspace_peers;
+            }
+            ConnectionAuthenticationAccess::Unauthenticated => {
+                let Some(entry) = entry.filter(|entry| entry.setup) else {
+                    return Ok(check);
+                };
+                let credential = PairingCredential::parse(entry.credential)
+                    .map_err(|_| RequestError::InvalidResponse)?;
+                let label = ConnectionLabel::parse("Local browser".to_owned())
+                    .map_err(|_| RequestError::InvalidResponse)?;
+                let paired =
+                    pair_device::execute_for_credential(&client, credential, label).await?;
+                check.paired_credential = Some(paired);
+                let authentication = client.connection_authentication().await?;
+                if let ConnectionAuthenticationAccess::Authenticated {
+                    device, machine, ..
+                } = authentication.access
+                {
+                    check.device_id = device;
+                    check.machine = machine;
+                }
+            }
+        }
+        Ok(check)
     };
-    let timeout = gloo_timers::future::TimeoutFuture::new(4_000);
+    let timeout = gloo_timers::future::TimeoutFuture::new(BOX_CHECK_TIMEOUT_MS);
     futures_util::pin_mut!(operation, timeout);
     match futures_util::future::select(operation, timeout).await {
         futures_util::future::Either::Left((result, _)) => result,
         futures_util::future::Either::Right(_) => Err(RequestError::Timeout),
-    }
-}
-
-#[component]
-pub(crate) fn ConnectionNotice() -> impl IntoView {
-    let i18n = use_i18n();
-    let session = expect_context::<ConnectionSession>();
-    let location = use_location();
-    let navigate = use_guarded_navigate();
-    let open_connections = Callback::new(move |()| {
-        navigate(
-            "/settings/connections",
-            leptos_router::NavigateOptions::default(),
-        );
-    });
-    let selection = expect_context::<ComputerSelection>();
-    let unanswering_computer = StoredValue::new(
-        selection
-            .has_alternatives()
-            .then(|| super::computers::computer_name(&selection.selected).to_owned()),
-    );
-    let different_version = move || {
-        location.pathname.get() != "/settings/connections"
-            && session.state.get() == AuthenticationState::Paired
-            && session.different_version.get()
-    };
-    view! {
-        <Show when=different_version>
-            <aside class="connection-notice" role="status" data-connection-version="different">
-                <span>{t_string!(i18n, connections.different_version_notice)}</span>
-            </aside>
-        </Show>
-        <Show when=move || {
-            location.pathname.get() != "/settings/connections"
-                && matches!(
-                    session.state.get(),
-                    AuthenticationState::Unpaired | AuthenticationState::Disconnected
-                )
-        }>
-            <aside
-                class="connection-notice"
-                role="status"
-                data-connection-state=move || session.state.get().as_str()
-            >
-                <span>
-                    {move || {
-                        if session.state.get() == AuthenticationState::Unpaired {
-                            t_string!(i18n, connections.pair_notice).to_owned()
-                        } else {
-                            unanswering_computer
-                                .with_value(|computer| match computer {
-                                    Some(computer) => {
-                                        t_string!(
-                                            i18n, connections.computer_not_answering, computer = computer.as_str()
-                                        )
-                                    }
-                                    None => t_string!(i18n, connections.disconnected).to_owned(),
-                                })
-                        }
-                    }}
-                </span>
-                <button
-                    type="button"
-                    class="connection-notice-action"
-                    on:click=move |_| open_connections.run(())
-                >
-                    {t_string!(i18n, connections.title)}
-                </button>
-                <button
-                    type="button"
-                    class="connection-notice-action"
-                    disabled=move || session.checking.get()
-                    aria-busy=move || session.checking.get().to_string()
-                    on:click=move |_| {
-                        session.refresh.update(|value| *value = value.wrapping_add(1));
-                    }
-                >
-                    {t_string!(i18n, connections.reconnect)}
-                </button>
-            </aside>
-        </Show>
     }
 }
 
@@ -636,9 +609,7 @@ pub(super) fn PairingForm() -> impl IntoView {
                     </p>
                     <Button
                         loading=session.checking
-                        on_click=Callback::new(move |()| {
-                            session.refresh.update(|value| *value = value.wrapping_add(1));
-                        })
+                        on_click=Callback::new(move |()| session.retry())
                     >
                         {t_string!(i18n, connections.reconnect)}
                     </Button>

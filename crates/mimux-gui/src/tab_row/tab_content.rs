@@ -1,5 +1,6 @@
-//! A tab's content: the session mark, the project icon or scratch glyph, the name, the host
-//! monogram, and the program title from the start, and the close button at the end.
+//! A tab's content: the session mark, the project icon or scratch glyph, the name, the scratch
+//! marker, the host monogram, and the program title from the start, and the close button at the
+//! end.
 //! [`TabParts::fit`] decides what shows; a cut name fades out over its last pixels instead of
 //! ending in an ellipsis. The shown tab keeps its close button's room, and another tab shows the
 //! button over the end of its parts while the pointer is over it, without widening.
@@ -17,17 +18,19 @@ pub(super) struct TabChildren {
     pub(super) mark: gtk4::Widget,
     pub(super) icon: gtk4::Widget,
     pub(super) name: gtk4::Label,
+    pub(super) scratch: gtk4::Widget,
     pub(super) program: gtk4::Label,
     pub(super) host: gtk4::Widget,
     pub(super) close: gtk4::Widget,
 }
 
 impl TabChildren {
-    fn all(&self) -> [&gtk4::Widget; 6] {
+    fn all(&self) -> [&gtk4::Widget; 7] {
         [
             &self.mark,
             &self.icon,
             self.name.upcast_ref(),
+            &self.scratch,
             self.program.upcast_ref(),
             &self.host,
             &self.close,
@@ -45,6 +48,7 @@ impl TabChildren {
             mark: width(&self.mark),
             icon: width(&self.icon),
             name: width(self.name.upcast_ref()).unwrap_or_default(),
+            scratch: width(&self.scratch),
             program: width(self.program.upcast_ref()),
             host: width(&self.host),
             close: width(&self.close),
@@ -153,8 +157,9 @@ impl TabContent {
         (minimum, natural, -1, -1)
     }
 
-    /// Lays the session mark, project icon, name, host monogram, and program title out from the
-    /// start and the close button at the end, hiding what [`TabParts::fit`] leaves out.
+    /// Lays the session mark, project icon, name, scratch marker, host monogram, and program
+    /// title out from the start and the close button at the end, hiding what [`TabParts::fit`]
+    /// leaves out.
     fn allocate_parts(&self, width: i32, height: i32) {
         let Some(children) = self.imp().children.get() else {
             return;
@@ -187,6 +192,10 @@ impl TabContent {
             natural: parts.name,
         });
         start += fit.name_width + PART_SPACING_PX;
+        if let Some(scratch) = parts.scratch {
+            place(&children.scratch, start, scratch, height);
+            start += scratch + PART_SPACING_PX;
+        }
         if let Some(host) = parts.host.filter(|_| fit.host_shown) {
             place(&children.host, start, host, height);
             start += host + PART_SPACING_PX;

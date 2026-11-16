@@ -238,7 +238,7 @@ fn usage_answer(line: &str) -> Option<Result<UsageWindows, ClaudeUsageFetchError
             .context("could not decode Codex's usage answer")
             .map_err(failed),
         (None, error) => {
-            let message = error.map(|error| error.message).unwrap_or_default();
+            let message = error.map_or_default(|error| error.message);
             Err(ClaudeUsageFetchError {
                 failure: ClaudeUsageFailure::SignIn,
                 detail: anyhow::anyhow!("Codex refused the usage request: {message}"),

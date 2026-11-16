@@ -44,7 +44,7 @@ use rmcp::{
 
 /// Server guidance shown to every agent; Codex shows only the first line before tool search.
 const INSTRUCTIONS: &str = "\
-mimux owns this box's terminal sessions (tmux), the Claude Code and Codex agents in them, and the mimux-gui window: find them with session_find and agent_find, read and type into panes with session_read and session_send, and run commands with session_run.
+mimux owns this box's terminal sessions (tmux or herdr-core), the Claude Code and Codex agents in them, and the mimux-gui window: find them with session_find and agent_find, read and type into panes with session_read and session_send, and run commands with session_run.
 Dispatch pwf tasks with agent_dispatch, which runs `pwf session`, rather than typing commands; answer a waiting agent with agent_answer; status reports the server, hosts, and your session.
 Use gui only when the user asks to change the window; admin (projects, profiles, settings, deleting sessions) stays on the CLI: run `mimux <command> --json`, listed by `mimux --help`.
 Record resource usage with monitor, waiting on long recordings with `mimux monitor wait ID` as a background process.";
@@ -310,7 +310,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Record or snapshot resource usage of this box's tmux server, sessions, mimux, and system."
+        description = "Record or snapshot resource usage of this box's multiplexer, sessions, mimux, and system."
     )]
     async fn monitor(
         &self,

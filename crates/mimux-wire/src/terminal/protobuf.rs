@@ -1,9 +1,12 @@
 use bytes::{Buf, Bytes};
 pub use mimux_models::terminal::{
-    TerminalVisibility,
+    AttachedTerminal, TerminalVisibility,
     dimensions::{TerminalDimensions, TerminalDimensionsError},
 };
-use mimux_models::{HostSession, RecentFilePath, RecentFiles, RemoteHost, SessionName, host_path};
+use mimux_models::{
+    HostSession, RecentFilePath, RecentFiles, RemoteHost, SessionName, TerminalMultiplexer,
+    host_path,
+};
 use prost::Message as _;
 use thiserror::Error;
 
@@ -135,6 +138,9 @@ pub enum TerminalServerFrame {
     Hello {
         reconnect_policy: TerminalReconnectPolicy,
         stream_state: TerminalStreamState,
+        /// The multiplexer that keeps the session on the server's machine; `None` for a
+        /// configured host's session, terminals no multiplexer keeps, and older servers.
+        multiplexer: Option<TerminalMultiplexer>,
     },
     Output(TerminalData),
     RecentFiles(TerminalRecentFilesUpdate),
@@ -143,6 +149,8 @@ pub enum TerminalServerFrame {
         error: TerminalRejection,
     },
     Ended,
+    /// The stream shows `AttachedTerminal` from here on.
+    Attached(AttachedTerminal),
 }
 
 #[derive(Debug, Error)]
@@ -163,6 +171,8 @@ pub enum DecodeTerminalFrameError {
     MissingRejectionReason,
     #[error("terminal hello has an unknown reconnect policy")]
     UnknownReconnectPolicy,
+    #[error("terminal attached-terminal change names no known terminal")]
+    UnknownAttachedTerminal,
     #[error("terminal recent-files frame contains an invalid path")]
     InvalidRecentFilePath,
     #[error("terminal recent-files frame is invalid")]
@@ -238,6 +248,7 @@ pub(super) fn decode_server_frame_proto(
             } else {
                 TerminalStreamState::Continued
             },
+            multiplexer: decode_multiplexer(hello.multiplexer),
         }),
         pb::terminal_server_frame::Payload::Output(output) => Ok(TerminalServerFrame::Output(
             TerminalData::try_new(output.data)?,
@@ -273,6 +284,9 @@ pub(super) fn decode_server_frame_proto(
             })
         }
         pb::terminal_server_frame::Payload::Ended(_) => Ok(TerminalServerFrame::Ended),
+        pb::terminal_server_frame::Payload::Attached(change) => Ok(TerminalServerFrame::Attached(
+            decode_attached_terminal(change.attached)?,
+        )),
     }
 }
 
@@ -307,9 +321,13 @@ pub(super) fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::Terminal
         TerminalServerFrame::Hello {
             reconnect_policy,
             stream_state,
+            multiplexer,
         } => Payload::Hello(pb::TerminalServerHello {
             reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
             fresh_screen: *stream_state == TerminalStreamState::Fresh,
+            multiplexer: multiplexer
+                .map_or(pb::TerminalMultiplexer::Unspecified, Into::into)
+                .into(),
         }),
         TerminalServerFrame::Output(data) => Payload::Output(pb::TerminalOutput {
             data: data.0.clone(),
@@ -332,9 +350,47 @@ pub(super) fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::Terminal
         }
         TerminalServerFrame::Rejected { error } => Payload::Rejected(rejection_to_proto(error)),
         TerminalServerFrame::Ended => Payload::Ended(pb::TerminalEnded {}),
+        TerminalServerFrame::Attached(attached) => Payload::Attached(pb::TerminalAttachedChange {
+            attached: encode_attached_terminal(*attached).into(),
+        }),
     };
     pb::TerminalServerFrame {
         payload: Some(payload),
+    }
+}
+
+fn encode_attached_terminal(attached: AttachedTerminal) -> pb::TerminalAttached {
+    match attached {
+        AttachedTerminal::Session => pb::TerminalAttached::Session,
+        AttachedTerminal::Scratch => pb::TerminalAttached::Scratch,
+    }
+}
+
+fn decode_attached_terminal(attached: i32) -> Result<AttachedTerminal, DecodeTerminalFrameError> {
+    match pb::TerminalAttached::try_from(attached) {
+        Ok(pb::TerminalAttached::Session) => Ok(AttachedTerminal::Session),
+        Ok(pb::TerminalAttached::Scratch) => Ok(AttachedTerminal::Scratch),
+        Ok(pb::TerminalAttached::Unspecified) | Err(_) => {
+            Err(DecodeTerminalFrameError::UnknownAttachedTerminal)
+        }
+    }
+}
+
+impl From<TerminalMultiplexer> for pb::TerminalMultiplexer {
+    fn from(multiplexer: TerminalMultiplexer) -> Self {
+        match multiplexer {
+            TerminalMultiplexer::Tmux => Self::Tmux,
+            TerminalMultiplexer::HerdrCore => Self::HerdrCore,
+        }
+    }
+}
+
+/// A multiplexer this client does not know, as a newer server may name, counts as none.
+fn decode_multiplexer(value: i32) -> Option<TerminalMultiplexer> {
+    match pb::TerminalMultiplexer::try_from(value).ok()? {
+        pb::TerminalMultiplexer::Tmux => Some(TerminalMultiplexer::Tmux),
+        pb::TerminalMultiplexer::HerdrCore => Some(TerminalMultiplexer::HerdrCore),
+        pb::TerminalMultiplexer::Unspecified => None,
     }
 }
 
@@ -565,6 +621,17 @@ mod tests {
             TerminalServerFrame::Hello {
                 reconnect_policy: TerminalReconnectPolicy::Automatic,
                 stream_state: TerminalStreamState::Fresh,
+                multiplexer: None,
+            },
+            TerminalServerFrame::Hello {
+                reconnect_policy: TerminalReconnectPolicy::Explicit,
+                stream_state: TerminalStreamState::Continued,
+                multiplexer: Some(TerminalMultiplexer::Tmux),
+            },
+            TerminalServerFrame::Hello {
+                reconnect_policy: TerminalReconnectPolicy::Automatic,
+                stream_state: TerminalStreamState::Fresh,
+                multiplexer: Some(TerminalMultiplexer::HerdrCore),
             },
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
             TerminalServerFrame::RecentFiles(TerminalRecentFilesUpdate::Replaced(
@@ -591,6 +658,8 @@ mod tests {
                 error: TerminalRejection::OpenFailed,
             },
             TerminalServerFrame::Ended,
+            TerminalServerFrame::Attached(AttachedTerminal::Scratch),
+            TerminalServerFrame::Attached(AttachedTerminal::Session),
         ];
         for frame in server_frames {
             assert_eq!(
@@ -635,6 +704,7 @@ mod tests {
                 pb::TerminalServerHello {
                     reconnect_policy: pb::TerminalReconnectPolicy::Unspecified.into(),
                     fresh_screen: false,
+                    multiplexer: pb::TerminalMultiplexer::Unspecified.into(),
                 },
             )),
         }
@@ -643,6 +713,28 @@ mod tests {
             decode_terminal_server_frame(unspecified_reconnect_policy.as_slice()),
             Err(DecodeTerminalFrameError::UnknownReconnectPolicy)
         ));
+    }
+
+    #[test]
+    fn a_multiplexer_this_client_does_not_know_reads_as_none() {
+        let hello = pb::TerminalServerFrame {
+            payload: Some(pb::terminal_server_frame::Payload::Hello(
+                pb::TerminalServerHello {
+                    reconnect_policy: pb::TerminalReconnectPolicy::Automatic.into(),
+                    fresh_screen: true,
+                    multiplexer: 99,
+                },
+            )),
+        }
+        .encode_to_vec();
+        assert_eq!(
+            decode_terminal_server_frame(hello.as_slice()).unwrap(),
+            TerminalServerFrame::Hello {
+                reconnect_policy: TerminalReconnectPolicy::Automatic,
+                stream_state: TerminalStreamState::Fresh,
+                multiplexer: None,
+            }
+        );
     }
 
     #[test]

@@ -263,7 +263,7 @@ fn row_breaks(text: &str, row_bytes_max: usize) -> Vec<usize> {
     let mut breaks = Vec::new();
     let mut line_start = 0;
     for line in text.split_inclusive('\n') {
-        let line_end = line_start + line.strip_suffix('\n').unwrap_or(line).len();
+        let line_end = line_start + line.trim_suffix('\n').len();
         let mut row_start = line_start;
         while line_end - row_start > row_bytes_max {
             row_start = text.floor_char_boundary(row_start + row_bytes_max);

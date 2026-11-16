@@ -12,30 +12,75 @@ use std::{
 use anyhow::Context as _;
 pub use directory_lock::OpenResourceMonitorStoreError;
 use mimux_application::ports::{ResourceReadError, ResourceReader};
-use mimux_models::resource_monitors::{
-    MonitorTime, ProcessId, ResourceMonitorId,
-    reading::{ResourceReading, SystemUsage, TmuxLayout},
+use mimux_models::{
+    resource_monitors::{
+        MonitorTime, ProcessId, ResourceMonitorId,
+        reading::{MultiplexerLayout, MultiplexerReading, ResourceReading, SystemUsage},
+    },
+    system_settings::TerminalMultiplexer,
 };
 pub use recording_files::JsonlResourceMonitorStore;
 
-use crate::tmux::Tmux;
+use crate::{herdr_core::HerdrCoreResources, tmux::Tmux};
 
-/// Reads `/proc` and, when the server drives tmux, the tmux server's panes and clients.
+/// The multiplexer whose server and sessions a reading attributes usage to.
+#[derive(Clone, Debug)]
+pub enum ResourceMultiplexer {
+    /// The tmux server's panes and clients.
+    Tmux(Tmux),
+    /// herdr-core's core, holders, and terminals.
+    HerdrCore(HerdrCoreResources),
+}
+
+/// Reads `/proc` and the server and sessions of the multiplexer the server drives.
 #[derive(Clone, Debug)]
 pub struct ProcResourceReader {
-    tmux: Option<Tmux>,
+    multiplexer: Option<ResourceMultiplexer>,
     proc_root: PathBuf,
     mimux_server_pid: ProcessId,
 }
 
 impl ProcResourceReader {
-    /// Attributes usage to `tmux`'s sessions, and to this process as mimux-server.
+    /// Attributes usage to `multiplexer`'s sessions, and to this process as mimux-server.
     #[must_use]
-    pub fn new(tmux: Option<Tmux>) -> Self {
+    pub fn new(multiplexer: Option<ResourceMultiplexer>) -> Self {
         Self {
-            tmux,
+            multiplexer,
             proc_root: PathBuf::from("/proc"),
             mimux_server_pid: ProcessId::new(std::process::id()),
+        }
+    }
+
+    async fn read_multiplexer(&self) -> MultiplexerLayout {
+        match &self.multiplexer {
+            Some(ResourceMultiplexer::Tmux(tmux)) => match tmux.read_resource_layout().await {
+                Ok(Some(layout)) => MultiplexerLayout::Read(MultiplexerReading::Tmux(layout)),
+                Ok(None) => MultiplexerLayout::Absent,
+                // The tmux run's own log records its failure; the reading keeps the rest.
+                Err(error) => {
+                    tracing::debug!(
+                        error = format!("{:#}", anyhow::Error::new(error)),
+                        "this resource reading holds no tmux figures"
+                    );
+                    MultiplexerLayout::Unread(TerminalMultiplexer::Tmux)
+                }
+            },
+            Some(ResourceMultiplexer::HerdrCore(herdr_core)) => {
+                match herdr_core.read_layout().await {
+                    Ok(Some(layout)) => {
+                        MultiplexerLayout::Read(MultiplexerReading::HerdrCore(layout))
+                    }
+                    Ok(None) => MultiplexerLayout::Absent,
+                    Err(error) => {
+                        tracing::warn!(
+                            error = format!("{:#}", anyhow::Error::new(error)),
+                            "this resource reading holds no herdr-core figures"
+                        );
+                        MultiplexerLayout::Unread(TerminalMultiplexer::HerdrCore)
+                    }
+                }
+            }
+            None => MultiplexerLayout::Absent,
         }
     }
 }
@@ -64,21 +109,7 @@ impl ResourceReader for ProcResourceReader {
             return Err(ResourceReadError::Unsupported);
         };
         // Listing panes first lets the process scan find every pane's process.
-        let tmux = match &self.tmux {
-            Some(tmux) => match tmux.read_resource_layout().await {
-                Ok(Some(layout)) => TmuxLayout::Read(layout),
-                Ok(None) => TmuxLayout::Absent,
-                // The tmux run's own log records its failure; the reading keeps the rest.
-                Err(error) => {
-                    tracing::debug!(
-                        error = format!("{:#}", anyhow::Error::new(error)),
-                        "this resource reading holds no tmux figures"
-                    );
-                    TmuxLayout::Unread
-                }
-            },
-            None => TmuxLayout::Absent,
-        };
+        let multiplexer = self.read_multiplexer().await;
         let read_at = monitor_time_now();
         let proc_root = self.proc_root.clone();
         let files = tokio::task::spawn_blocking(move || proc_files::read(&proc_root, kernel))
@@ -90,7 +121,7 @@ impl ResourceReader for ProcResourceReader {
             uptime: files.uptime,
             ticks_per_second: kernel.ticks_per_second,
             processes: files.processes,
-            tmux,
+            multiplexer,
             mimux_server_pid: self.mimux_server_pid,
             system: SystemUsage {
                 cpu_count: kernel.cpu_count,
@@ -111,11 +142,15 @@ mod tests {
         // The stub never answers, so the run times out before any socket matters.
         let (_fixture, executable) =
             crate::multiplexer::tests::fixture_executable("tmux", "sleep 2");
-        let reading = ProcResourceReader::new(Some(Tmux::at(executable)))
-            .read_resources()
-            .await
-            .unwrap();
-        assert_eq!(reading.tmux, TmuxLayout::Unread);
+        let reading =
+            ProcResourceReader::new(Some(ResourceMultiplexer::Tmux(Tmux::at(executable))))
+                .read_resources()
+                .await
+                .unwrap();
+        assert_eq!(
+            reading.multiplexer,
+            MultiplexerLayout::Unread(TerminalMultiplexer::Tmux)
+        );
         assert!(
             reading
                 .processes

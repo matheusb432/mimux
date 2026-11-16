@@ -265,10 +265,7 @@ impl TaskPicker {
         self.snippets = last.snippets;
         self.agent = last.agent;
         self.effort = last.effort;
-        self.model = last
-            .model
-            .map(|model| model.as_str().to_owned())
-            .unwrap_or_default();
+        self.model = last.model.map_or_default(|model| model.as_str().to_owned());
         self.retain_offered();
         self.new_task.forget_drafts();
         self.fetch()
@@ -394,17 +391,13 @@ impl TaskPicker {
     /// The rows: the listed tasks, then the New task row while the search has text.
     fn entries(&self, context: &TaskPickerContext<'_>) -> Entries<'_> {
         Entries {
-            tasks: self
-                .listing
-                .as_ref()
-                .map(|listing| {
-                    listing::listed(
-                        listing,
-                        context.current_project().map(|project| &project.id),
-                        &self.query,
-                    )
-                })
-                .unwrap_or_default(),
+            tasks: self.listing.as_ref().map_or_default(|listing| {
+                listing::listed(
+                    listing,
+                    context.current_project().map(|project| &project.id),
+                    &self.query,
+                )
+            }),
             new_task: self.shows_new_task(),
         }
     }

@@ -4,6 +4,7 @@ This directory is `crates/libghostty-vt-sys` from upstream [libghostty-rs](https
 The sibling [`libghostty-vt`](../libghostty-vt/MIMUX-PATCH.md) safe wrapper depends on it by path.
 `src/lib.rs` and `README.md` are upstream's; `src/bindings.rs` is regenerated for the pinned Ghostty commit.
 `LICENSE` is the crate's MIT license and `LICENSE-GHOSTTY` covers Ghostty's headers, from which `src/bindings.rs` is generated.
+`rustfmt.toml` turns formatting off here, so `cargo fmt --all` leaves upstream's sources as they are.
 
 ## Problem
 

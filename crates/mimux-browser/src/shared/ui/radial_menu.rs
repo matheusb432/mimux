@@ -590,29 +590,26 @@ fn RadialMenuActions(
 fn radial_menu_action_items(
     state: RadialMenuState,
 ) -> Vec<(RadialMenuKey, RadialMenuItem, RadialMenuActionLayout)> {
-    state
-        .current_wheel()
-        .map(|wheel| {
-            let positions = radial_menu_position_indices(wheel.items.0.len());
-            let wheel_key = wheel.key;
-            wheel
-                .items
-                .0
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    (
-                        wheel_key.clone(),
-                        item,
-                        RadialMenuActionLayout {
-                            position: RADIAL_MENU_ACTION_POSITIONS[positions[index]],
-                            delay: RADIAL_MENU_REVEAL_DELAYS[index],
-                        },
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    state.current_wheel().map_or_default(|wheel| {
+        let positions = radial_menu_position_indices(wheel.items.0.len());
+        let wheel_key = wheel.key;
+        wheel
+            .items
+            .0
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                (
+                    wheel_key.clone(),
+                    item,
+                    RadialMenuActionLayout {
+                        position: RADIAL_MENU_ACTION_POSITIONS[positions[index]],
+                        delay: RADIAL_MENU_REVEAL_DELAYS[index],
+                    },
+                )
+            })
+            .collect()
+    })
 }
 
 #[component]

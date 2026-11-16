@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
-use std::{convert::Infallible, path::Path};
+use std::{mem::DropGuard, path::Path};
 
 use axum::{
     body::Body,
@@ -19,22 +19,15 @@ use super::*;
 const SNAPSHOT: &str = "event: items\ndata: {\"items\":[{\"id\":\"a\",\"title\":\"Round a\",\
                         \"state\":\"needs_you\",\"link\":\"rounds/a/\"}]}\n\n";
 
-/// Tells the stub's test when its feed response closes.
-struct ClosedGuard(mpsc::UnboundedSender<&'static str>);
-
-impl Drop for ClosedGuard {
-    fn drop(&mut self) {
-        let _ = self.0.send("closed");
-    }
-}
-
 async fn items(State(events): State<mpsc::UnboundedSender<&'static str>>) -> Response {
     let _ = events.send("opened");
-    let guard = ClosedGuard(events);
-    let body = stream::once(async { Ok::<_, Infallible>(Bytes::from_static(SNAPSHOT.as_bytes())) })
+    let closed = DropGuard::new(events, |events| {
+        let _ = events.send("closed");
+    });
+    let body = stream::once(async { Ok::<_, !>(Bytes::from_static(SNAPSHOT.as_bytes())) })
         .chain(stream::pending())
         .map(move |chunk| {
-            let _ = &guard;
+            let _ = &closed;
             chunk
         });
     (

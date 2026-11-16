@@ -1,5 +1,5 @@
-//! `mimux terminal panes|capture|send|run`: the panes of this machine's or a host's tmux
-//! sessions, which agents and scripts read, type into, and run commands in.
+//! `mimux terminal panes|capture|send|run`: the panes of this machine's or a host's tmux or
+//! herdr-core sessions, which agents and scripts read, type into, and run commands in.
 
 use clap::Args;
 use mimux_client::host_request;
@@ -37,7 +37,8 @@ pub(super) struct PanesArguments {
 pub(super) struct CaptureArguments {
     #[arg(value_parser = parse_session_name)]
     session: SessionName,
-    /// A pane of the session, such as `%3`; defaults to the pane the session shows.
+    /// A pane of the session, such as `%3`, or a herdr-core terminal such as `t3`; defaults to
+    /// the pane the session shows.
     #[arg(long, value_parser = parse_pane)]
     pane: Option<TerminalPaneId>,
     /// Print the last N lines of the pane's history and screen instead of its screen.
@@ -66,7 +67,8 @@ pub(super) struct SendArguments {
     /// Press Enter after the text and keys.
     #[arg(long)]
     enter: bool,
-    /// A pane of the session, such as `%3`; defaults to the pane the session shows.
+    /// A pane of the session, such as `%3`, or a herdr-core terminal such as `t3`; defaults to
+    /// the pane the session shows.
     #[arg(long, value_parser = parse_pane)]
     pane: Option<TerminalPaneId>,
     /// A configured `[remote] hosts` alias that runs the session.
@@ -112,14 +114,20 @@ struct RunTarget {
 }
 
 fn parse_pane(value: &str) -> Result<TerminalPaneId, String> {
-    let digits = value.strip_prefix('%').unwrap_or(value);
+    let digits = value.trim_prefix('%');
     digits
         .bytes()
         .all(|byte| byte.is_ascii_digit())
         .then(|| digits.parse().ok())
         .flatten()
         .map(TerminalPaneId::new)
-        .ok_or_else(|| format!("a pane is a tmux pane id such as %3, not {value:?}"))
+        .or_else(|| TerminalPaneId::from_herdr_core_address(value))
+        .ok_or_else(|| {
+            format!(
+                "a pane is a tmux pane id such as %3 or a herdr-core terminal such as t3, not \
+                 {value:?}"
+            )
+        })
 }
 
 fn parse_line_count(value: &str) -> Result<TerminalCaptureLineCount, String> {
@@ -243,9 +251,7 @@ fn pane_line(pane: pb::TerminalPane) -> String {
             &pane.foreground_command
         },
         pane.current_directory.as_deref().unwrap_or("-"),
-        pane.title
-            .map(|title| format!(" \"{title}\""))
-            .unwrap_or_default(),
+        pane.title.map_or_default(|title| format!(" \"{title}\"")),
     )
 }
 
@@ -398,9 +404,7 @@ fn run_error(status: &tonic::Status, host: Option<&RemoteHost>) -> Error {
         .and_then(|detail| detail.session_name.as_deref())
     {
         Some(session) if error.reason() == Some(pb::ErrorReason::TerminalCommandNotTyped) => {
-            let host = host
-                .map(|host| format!(" --host {host}"))
-                .unwrap_or_default();
+            let host = host.map_or_default(|host| format!(" --host {host}"));
             Error::Conflict(format!(
                 "{}; read it with `mimux terminal capture {session}{host}` before running the \
                  command again",
@@ -462,6 +466,8 @@ mod tests {
             capture_arguments.lines.map(TerminalCaptureLineCount::get),
             Some(200)
         );
+        let terminal = capture(&["terminal", "capture", "work", "--pane", "t1b"]).unwrap();
+        assert_eq!(terminal.pane, Some(TerminalPaneId::new(20)));
         for invalid in [
             &["terminal", "capture", "work", "--lines", "0"][..],
             &["terminal", "capture", "work", "--lines", "2001"],

@@ -322,7 +322,7 @@ fn ExtensionOptions(
                     {move || {
                         td_string!(
                             i18n.get_locale(), project_form.quick_read.add,
-                                extension=normalized_query.get().map(|extension| format!(".{extension}")).unwrap_or_default()
+                                extension=normalized_query.get().map_or_default(|extension| format!(".{extension}"))
                         )
                     }}
                 </Button>

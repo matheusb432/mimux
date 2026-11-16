@@ -3,6 +3,8 @@
 //! opening one replaces the one shown on its side, and closing it gives the terminal its width
 //! again.
 
+use super::WindowShell;
+
 /// A panel a side shows.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SidePanel {
@@ -99,6 +101,36 @@ impl SidePanelSlot {
         if *shown == Some(panel) {
             *shown = None;
         }
+    }
+}
+
+impl WindowShell {
+    /// The panel `side` shows.
+    #[must_use]
+    pub const fn side_panel(&self, side: SidePanelSide) -> Option<SidePanel> {
+        self.side_panel.shown(side)
+    }
+
+    #[must_use]
+    pub fn shows_side_panel(&self, panel: SidePanel) -> bool {
+        self.side_panel.is_shown(panel)
+    }
+
+    /// Shows `panel` in place of the one shown on its side; false when the window does not offer
+    /// it or is closing.
+    pub fn open_side_panel(&mut self, panel: SidePanel) -> bool {
+        !self.closing && self.side_panel.open(panel)
+    }
+
+    /// Hides `panel` while it shows, and otherwise shows it on its side; false when the window
+    /// does not offer it or is closing.
+    pub fn toggle_side_panel(&mut self, panel: SidePanel) -> bool {
+        !self.closing && self.side_panel.toggle(panel)
+    }
+
+    /// Hides `panel` while it shows, giving the terminal its side's width.
+    pub fn close_side_panel(&mut self, panel: SidePanel) {
+        self.side_panel.close(panel);
     }
 }
 

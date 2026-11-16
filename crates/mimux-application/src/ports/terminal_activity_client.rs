@@ -16,6 +16,9 @@ pub enum TerminalOutputEvent {
     /// The session's host raised attention it counted itself, for an observer that follows the
     /// host's own Mimux.
     HostAttention,
+    /// The session's program reported a status that asks for its owner, such as an agent's
+    /// finished turn or permission request.
+    ProgramAttention(TerminalNotification),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,9 +51,10 @@ pub trait TerminalOutputObserver: Send + 'static {
     ) -> impl Future<Output = Result<TerminalOutputEvent, TerminalActivityInspectionError>> + Send;
     fn shutdown(self) -> impl Future<Output = ()> + Send;
 
-    /// Whether the session's host already counts every reason for attention, such as long
-    /// commands and agents, so this machine adds none of its own.
-    fn host_counts_attention(&self) -> bool {
+    /// Whether this observer's events already carry every reason for attention the session
+    /// raises, as another host's own Mimux or programs' status reports do, so the worker adds no
+    /// long commands or agent hooks' attention of its own.
+    fn counts_every_attention(&self) -> bool {
         false
     }
 }

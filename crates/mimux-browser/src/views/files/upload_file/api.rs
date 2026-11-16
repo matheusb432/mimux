@@ -5,6 +5,7 @@ use mimux_client::{
     resumable_upload::{self, ResumableUpload, ResumableUploadStep, UploadChunkRange},
     streamed_upload::{StreamedUpload, UploadProgress},
 };
+use mimux_models::UploadDirectoryPath;
 use mimux_wire::pb::{
     CommitUploadSessionRequest, CreateUploadSessionRequest, DeleteUploadSessionRequest,
     GetUploadSessionRequest, UploadSessionProjectDestination, create_upload_session_request,
@@ -44,8 +45,8 @@ pub(super) struct UploadTarget<'a> {
 }
 
 /// Sends the file through a resumable session, continuing `resume` when an earlier attempt left
-/// one, and returns the uploaded file's path. A server that predates sessions receives the file
-/// in one request.
+/// one, and returns the uploaded file's path. A server that predates sessions, and an upload into
+/// another host, which sessions do not reach, send the file in one request.
 pub(super) async fn upload_file(
     target: &UploadTarget<'_>,
     foreground: &ForegroundContext,
@@ -56,6 +57,9 @@ pub(super) async fn upload_file(
         impl Fn(Option<UploadSessionHandle>),
     >,
 ) -> Result<String, UploadAttemptError> {
+    let Some(session_destination) = session_destination(target.destination) else {
+        return upload_whole(target, observer.on_progress).await;
+    };
     let mut upload = resume.as_ref().map_or_else(
         || ResumableUpload::new(target.size_bytes),
         |session| ResumableUpload::resume(target.size_bytes, session.chunk_size_bytes_max),
@@ -64,18 +68,20 @@ pub(super) async fn upload_file(
     loop {
         let step = upload.next_step();
         let outcome = match step {
-            ResumableUploadStep::CreateSession => match create_session(target).await {
-                Ok(created) => {
-                    upload.record_session_created(created.chunk_size_bytes_max);
-                    (observer.on_session)(Some(created.clone()));
-                    session = Some(created);
-                    Ok(())
+            ResumableUploadStep::CreateSession => {
+                match create_session(target, session_destination.clone()).await {
+                    Ok(created) => {
+                        upload.record_session_created(created.chunk_size_bytes_max);
+                        (observer.on_session)(Some(created.clone()));
+                        session = Some(created);
+                        Ok(())
+                    }
+                    Err(error) if session.is_none() && resumable_upload::is_unsupported(&error) => {
+                        return upload_whole(target, observer.on_progress).await;
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) if session.is_none() && resumable_upload::is_unsupported(&error) => {
-                    return upload_whole(target, observer.on_progress).await;
-                }
-                Err(error) => Err(error),
-            },
+            }
             ResumableUploadStep::Wait(delay) => {
                 (observer.on_reconnecting)(true);
                 wait_or_foreground(foreground, delay).await;
@@ -190,24 +196,28 @@ fn session_id(session: Option<&UploadSessionHandle>) -> Result<String, UploadAtt
         .ok_or_else(|| RequestError::invalid_response().into())
 }
 
-async fn create_session(target: &UploadTarget<'_>) -> Result<UploadSessionHandle, RpcError> {
-    let directory_path = target
-        .destination
-        .path()
-        .as_path()
-        .to_string_lossy()
-        .into_owned();
-    let destination = match target.destination {
-        UploadDestination::Directory(_) => {
-            create_upload_session_request::Destination::DirectoryPath(directory_path)
-        }
-        UploadDestination::Project { project_id, .. } => {
+/// Where a session stores the file, absent for another host, which sessions do not reach.
+fn session_destination(
+    destination: &UploadDestination,
+) -> Option<create_upload_session_request::Destination> {
+    match destination {
+        UploadDestination::Directory(path) => Some(
+            create_upload_session_request::Destination::DirectoryPath(path_text(path)),
+        ),
+        UploadDestination::Project { project_id, path } => Some(
             create_upload_session_request::Destination::Project(UploadSessionProjectDestination {
                 project_id: project_id.to_string(),
-                directory_path: Some(directory_path),
-            })
-        }
-    };
+                directory_path: Some(path_text(path)),
+            }),
+        ),
+        UploadDestination::RemoteProject { .. } => None,
+    }
+}
+
+async fn create_session(
+    target: &UploadTarget<'_>,
+    destination: create_upload_session_request::Destination,
+) -> Result<UploadSessionHandle, RpcError> {
     let response = target
         .grpc_client
         .files()
@@ -241,37 +251,47 @@ async fn wait_or_foreground(foreground: &ForegroundContext, delay: std::time::Du
     future::select(TimeoutFuture::new(delay_ms), receiver.map(|_| ())).await;
 }
 
-/// Sends the file in one request, for a server without resumable uploads.
+/// Sends the file in one request, for a server without resumable uploads or another host's
+/// project.
 async fn upload_whole(
     target: &UploadTarget<'_>,
     on_progress: impl FnMut(UploadProgress) + 'static,
 ) -> Result<String, UploadAttemptError> {
-    let directory_path = target
-        .destination
-        .path()
-        .as_path()
-        .to_string_lossy()
-        .into_owned();
     let file_name = target.file_name.to_owned();
-    if let UploadDestination::Project { project_id, .. } = target.destination {
-        let upload = StreamedUpload::upload_project_file(
+    let size_bytes = target.size_bytes;
+    let project_upload = match target.destination {
+        UploadDestination::Directory(path) => {
+            let upload = StreamedUpload::upload_file(path_text(path), file_name, size_bytes)?;
+            let response = target
+                .grpc_client
+                .send_streamed_upload(&upload, target.file, on_progress)
+                .await
+                .map_err(RequestError::from)?;
+            return Ok(response.path);
+        }
+        UploadDestination::Project { project_id, path } => StreamedUpload::upload_project_file(
             project_id.to_string(),
-            directory_path,
+            path_text(path),
             file_name,
-            target.size_bytes,
-        )?;
-        let response = target
-            .grpc_client
-            .send_streamed_upload(&upload, target.file, on_progress)
-            .await
-            .map_err(RequestError::from)?;
-        return Ok(response.path);
-    }
-    let upload = StreamedUpload::upload_file(directory_path, file_name, target.size_bytes)?;
+            size_bytes,
+        )?,
+        UploadDestination::RemoteProject {
+            host, project_id, ..
+        } => StreamedUpload::upload_remote_project_file(
+            project_id.to_string(),
+            host.to_string(),
+            file_name,
+            size_bytes,
+        )?,
+    };
     let response = target
         .grpc_client
-        .send_streamed_upload(&upload, target.file, on_progress)
+        .send_streamed_upload(&project_upload, target.file, on_progress)
         .await
         .map_err(RequestError::from)?;
     Ok(response.path)
+}
+
+fn path_text(path: &UploadDirectoryPath) -> String {
+    path.as_path().to_string_lossy().into_owned()
 }

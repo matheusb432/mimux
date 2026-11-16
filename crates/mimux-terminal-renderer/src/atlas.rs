@@ -1,6 +1,6 @@
 //! Square glyph textures packed with a skyline allocator.
 //!
-//! The packing follows Ghostty 1.3.1's `src/font/Atlas.zig` (see `LICENSE-GHOSTTY`):
+//! The packing follows Ghostty 1.4.0's `src/font/Atlas.zig` (see `LICENSE-GHOSTTY`):
 //! a one-pixel empty border keeps sampling from bleeding across glyphs.
 
 use thiserror::Error;

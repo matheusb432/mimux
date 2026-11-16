@@ -36,6 +36,7 @@ mimux-terminal-renderer = { workspace = true }
 mimux-transport = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 pulldown-cmark = { workspace = true }
+reis = "0.7.1"
 rustix = { workspace = true, features = ["param", "process", "pty", "stdio", "termios", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

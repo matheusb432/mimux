@@ -1,9 +1,11 @@
 //! What the window offers for a file it names: opening it in the desktop's default application
-//! for it, opening a web link, and copying its path.
+//! for it, opening a web link, and copying its path to the desktop's clipboard.
 
 use std::path::Path;
 
 use gtk4::{gio, glib, prelude::*};
+
+use crate::desktop_clipboard::{self, DesktopSelection};
 
 /// Opens `path` in its default application, on behalf of `widget`'s window; `on_failure` receives
 /// why it did not open, unless the user dismissed the desktop's application chooser.
@@ -34,7 +36,7 @@ pub(crate) fn open_web_link(
 }
 
 pub(crate) fn copy_path(widget: &impl IsA<gtk4::Widget>, path: &str) {
-    widget.clipboard().set_text(path);
+    desktop_clipboard::write_text(widget, DesktopSelection::Clipboard, path.to_owned());
 }
 
 fn report_failure(result: Result<(), glib::Error>, on_failure: impl FnOnce(glib::Error)) {

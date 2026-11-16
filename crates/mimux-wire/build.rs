@@ -31,8 +31,7 @@ fn write_contract_fingerprint(protos: &[std::path::PathBuf]) -> std::io::Result<
     for proto in protos {
         let name = proto
             .file_name()
-            .map(std::ffi::OsStr::as_encoded_bytes)
-            .unwrap_or_default();
+            .map_or_default(std::ffi::OsStr::as_encoded_bytes);
         let source = std::fs::read(proto)?;
         for byte in name
             .iter()

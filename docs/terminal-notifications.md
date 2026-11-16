@@ -12,7 +12,17 @@ Other output never raises a notice. Mimux has no integration specific to any pro
 cargo test; printf '\033]777;notify;cargo;tests finished\007'
 ```
 
-Direct shell and zellij sessions raise no notices.
+Direct shell sessions raise no notices.
+
+## herdr-core sessions
+
+On the herdr-core lifecycle, only a program's own status reports through OSC 7501, herdr's Program Status Protocol, raise a notice: a turn that ends `done`, `blocked` (asking permission, a question, or a sign-in), or `error`, and a `blocked` or `error` status reached outside a turn. A turn interrupted back to `idle` raises nothing. Bells, OSC 9 and OSC 777 requests, and long commands raise no notice there.
+
+Codex reports this status on its own. Claude Code reports it only while it owns its terminal title, so `CLAUDE_CODE_DISABLE_TERMINAL_TITLE` turns its reports off.
+
+```sh
+printf '\033]7501;state=working:app=build\033\\'; make; printf '\033]7501;state=done:app=build\033\\'
+```
 
 ## Claude Code
 

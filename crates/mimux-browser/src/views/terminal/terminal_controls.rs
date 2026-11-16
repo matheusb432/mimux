@@ -83,14 +83,13 @@ pub(super) fn TerminalFloatingControls() -> impl IntoView {
                     each=move || {
                         projection
                             .get()
-                            .map(|projection| {
+                            .map_or_default(|projection| {
                                 projection
                                     .visible()
                                     .iter()
                                     .map(|placement| placement.target())
                                     .collect::<Vec<_>>()
                             })
-                            .unwrap_or_default()
                     }
                     key=|target| *target
                     let:target
@@ -252,10 +251,7 @@ fn OverflowControls(
             >
                 <For
                     each=move || {
-                        projection
-                            .get()
-                            .map(|projection| projection.overflow().to_vec())
-                            .unwrap_or_default()
+                        projection.get().map_or_default(|projection| projection.overflow().to_vec())
                     }
                     key=|target| *target
                     let:target

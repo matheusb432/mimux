@@ -17,6 +17,9 @@ Account visibility remains in the picker’s Usage section.
 [The pet recipes](../../just/pet.justfile) own installation, update, and the desktop test procedure; list them with `just --list pet`.
 `just pet install` installs `~/.local/bin/mimux-pet`, the path the desktop launcher runs.
 `just pet update` installs it and runs `mimux-pet restart`, which does nothing while no pet runs, on this box only; on Linux, `just update` installs and restarts the pet here, and its other-box step covers the pet there.
+[The restart](../../crates/mimux-pet/src/desk/restart.rs) succeeds with a one-line notice when the new build cannot show Clawd yet, so an update goes on: the pet reports to [its launch](../../crates/mimux-pet/src/desk/launch.rs) that it waits for a monitor or that no graphical session serves its display, and other startup failures still fail it.
+While it waits, the pet writes its process ID to the monitor-wait file [the pet control client](../../crates/mimux-client/src/local_server/pet_control.rs) names, which the GUI settings picker reads.
+The desktop tests stand for sleeping displays by turning off the private display's CRTCs, the circuits that drive its outputs; `XWayland` instead drops its outputs and shrinks the root window to nothing while every display sleeps, and [the window](../../crates/mimux-pet/src/desk/window.rs) reads either as no monitor on.
 [The workspace manifest](../../Cargo.toml) gives the pet its own release optimization level, since it rasterises every frame on the CPU.
 
 Unit tests run in `just test`.

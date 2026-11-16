@@ -5,7 +5,10 @@ use mimux_models::apps::items::{AppIcon, AppItemState};
 
 use crate::{
     shared::ui::{guided_tour::GuidedTourAnchor, list_row::ListRow, lucide_icon::LucideIcon},
-    views::apps::app_mark::AppMark,
+    views::{
+        agents::activity_since::{ActivitySince, ActivitySinceTone},
+        apps::app_mark::AppMark,
+    },
 };
 
 pub(crate) const ITEM_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("details-item");
@@ -38,7 +41,15 @@ pub(crate) fn AppItemRow(
                     {(!detail.is_empty())
                         .then(|| view! { <span class="app-item-row-detail">{detail}</span> })}
                 </span>
-                <span class="app-item-row-since">{move || since.get()}</span>
+                {move || {
+                    since
+                        .get()
+                        .map(|text| {
+                            view! {
+                                <ActivitySince tone=ActivitySinceTone::from_item(state) text />
+                            }
+                        })
+                }}
             </ListRow>
         </div>
     }

@@ -12,7 +12,6 @@
 
 use std::{
     cell::RefCell,
-    num::NonZeroU32,
     path::PathBuf,
     process::ExitCode,
     rc::{Rc, Weak},
@@ -35,14 +34,16 @@ use crate::{
     application,
     backend::{Backend, terminal_settings},
     config_reload::ConfigReload,
+    dev_pacing::{self, PacingCheckDuration, PacingVerdict},
     dev_scene,
     invocation::DevTerminalArguments,
     session_window,
     style::{self, ChromeColors},
+    surface_layout::{FramebufferScale, SurfacePixels},
     terminal_clipboard,
     terminal_config::{ConfigSource, TerminalConfig, TerminalConfigLoad},
     terminal_input::{BindingWindow, perform_toplevel_action},
-    terminal_surface::{self, ShownTerminal, TerminalSurface},
+    terminal_surface::{ShownTerminal, TerminalSurface},
     window_view::WINDOW_TITLE,
 };
 
@@ -64,8 +65,11 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         config,
         columns,
         rows,
+        pacing_check_seconds,
         command,
     } = arguments;
+    let pacing_check = pacing_check_seconds.map(PacingCheckDuration::new);
+    let pacing_verdict = PacingVerdict::default();
     let mut words = command.into_iter();
     let program = words
         .next()
@@ -98,8 +102,9 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
     terminal.set_settings(terminal_settings(&config));
     let terminal = Rc::new(terminal);
     let events = RefCell::new(Some(events));
-    let size = window_size(layout, application::expected_scale_factor());
+    let size = window_size(layout, application::expected_scale());
 
+    let shader_rate = config.ghostty.custom_shader_fps;
     let pending = RefCell::new(Some((config, source, config_files)));
     let window = Rc::new(RefCell::new(None));
     application.connect_activate(glib::clone!(
@@ -107,16 +112,22 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         terminal,
         #[strong]
         window,
+        #[strong]
+        pacing_verdict,
         move |application| {
             if let (Some((config, source, files)), Some(events)) = (pending.take(), events.take()) {
-                window.replace(Some(open_window(
+                let open = open_window(
                     application,
                     config,
                     (source, &files),
                     &terminal,
                     events,
                     size,
-                )));
+                );
+                if let Some(duration) = pacing_check {
+                    dev_pacing::check(&open.window, shader_rate, duration, &pacing_verdict);
+                }
+                window.replace(Some(open));
             }
         }
     ));
@@ -140,6 +151,7 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
             eprintln!("the terminal failed: {error}");
             ExitCode::FAILURE
         }
+        Ok(_) if pacing_check.is_some() && pacing_verdict.get() != Some(true) => ExitCode::FAILURE,
         Ok(_) if exit_code == glib::ExitCode::SUCCESS => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,
     })
@@ -218,8 +230,8 @@ fn open_window(
     surface.set_binding_window(bindings);
     let weak_surface = Rc::downgrade(&surface);
     let weak_terminal = Rc::downgrade(terminal);
-    surface.widget().connect_resize(move |area, width, height| {
-        follow_resize(&weak_surface, &weak_terminal, area, (width, height));
+    surface.widget().connect_resize(move |_, pixels| {
+        follow_resize(&weak_surface, &weak_terminal, pixels);
     });
     let weak_surface = Rc::downgrade(&surface);
     window.connect_is_active_notify(move |_| {
@@ -327,6 +339,7 @@ impl BindingWindow for DevBindings {
             | WindowAction::NextTab
             | WindowAction::LastTab
             | WindowAction::GotoTab(_)
+            | WindowAction::MoveTab(_)
             | WindowAction::Paste(_) => false,
         }
     }
@@ -334,8 +347,7 @@ impl BindingWindow for DevBindings {
     fn terminals(&self) -> Vec<UserInputSender> {
         self.terminal
             .upgrade()
-            .map(|terminal| vec![terminal.input()])
-            .unwrap_or_default()
+            .map_or_default(|terminal| vec![terminal.input()])
     }
 }
 
@@ -371,16 +383,13 @@ fn answer_clipboard_requests(
 fn follow_resize(
     surface: &Weak<TerminalSurface<()>>,
     terminal: &Weak<TabTerminal>,
-    area: &gtk4::GLArea,
-    (width, height): (i32, i32),
+    pixels: SurfacePixels,
 ) {
     let (Some(surface), Some(terminal)) = (surface.upgrade(), terminal.upgrade()) else {
         return;
     };
-    if let Some(pixels) = terminal_surface::physical_pixels(width, height, area.scale_factor()) {
-        let scale = session_window::gtk_content_scale(pixels.scale);
-        terminal.set_layout(surface.layout(pixels, scale));
-    }
+    let scale = session_window::gtk_content_scale(pixels.scale);
+    terminal.set_layout(surface.layout(pixels, scale));
 }
 
 /// Resolves with the name of the first of `SIGTERM`, `SIGINT`, or `SIGHUP` to arrive.
@@ -395,15 +404,14 @@ async fn wait_for_closing_signal() -> std::io::Result<&'static str> {
     })
 }
 
-/// The window's size in logical pixels at `scale_factor`: `layout`'s grid inside its padding.
-fn window_size(layout: SurfaceLayout, scale_factor: NonZeroU32) -> (i32, i32) {
+/// The window's size in logical pixels at `scale`: `layout`'s grid inside its padding.
+pub(crate) fn window_size(layout: SurfaceLayout, scale: FramebufferScale) -> (i32, i32) {
     let physical = |cells: u16, cell: u32, padding: u32| {
         u32::from(cells)
             .saturating_mul(cell)
             .saturating_add(padding)
     };
-    let logical =
-        |pixels: u32| i32::try_from(pixels.div_ceil(scale_factor.get())).unwrap_or(i32::MAX);
+    let logical = |pixels: u32| i32::try_from(scale.logical_ceil(pixels)).unwrap_or(i32::MAX);
     let padding = layout.padding;
     (
         logical(physical(
@@ -421,7 +429,7 @@ fn window_size(layout: SurfaceLayout, scale_factor: NonZeroU32) -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
+    use std::num::{NonZeroU16, NonZeroU32};
 
     use mimux_terminal_engine::{CellPixelSize, Padding};
 
@@ -439,7 +447,14 @@ mod tests {
                 left: 4,
             },
         };
-        assert_eq!(window_size(layout, NonZeroU32::MIN), (648, 415));
-        assert_eq!(window_size(layout, NonZeroU32::new(2).unwrap()), (324, 208));
+        assert_eq!(window_size(layout, FramebufferScale::UNSCALED), (648, 415));
+        assert_eq!(
+            window_size(layout, FramebufferScale::from_surface_scale(1.5).unwrap()),
+            (432, 277)
+        );
+        assert_eq!(
+            window_size(layout, FramebufferScale::from_surface_scale(2.0).unwrap()),
+            (324, 208)
+        );
     }
 }

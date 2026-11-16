@@ -7,9 +7,9 @@ use thiserror::Error;
 
 use super::{TerminalClientError, TerminalSession};
 
-/// Tmux sessions and the Mimux installation on other hosts.
+/// Sessions and the Mimux installation on other hosts, reached through each host's own Mimux.
 pub trait RemoteHostClient: Clone + Send + Sync + 'static {
-    /// Lists the host's tmux sessions; a host without a tmux server has none.
+    /// Lists the sessions the host's own Mimux runs.
     fn list_sessions(
         &self,
         host: &RemoteHost,
@@ -50,13 +50,16 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         file_name: &UploadFileName,
         file_bytes: &UploadFileBytes,
     ) -> impl Future<Output = Result<AbsoluteFilePath, RemoteProjectUploadError>> + Send;
+}
 
-    /// Attaches a terminal to the host's session; a `Hidden` attachment starts without sizing the
-    /// session's windows there.
+/// Terminals on other hosts, which their own Mimux shows.
+pub trait RemoteTerminalClient: Clone + Send + Sync + 'static {
+    /// Attaches a terminal to the host's session as the host's own Mimux attaches its clients; a
+    /// `Hidden` attachment starts without sizing the session there.
     ///
     /// # Errors
     ///
-    /// Returns an error when the attachment process cannot start.
+    /// Returns an error when the host or its Mimux does not open the terminal.
     fn open(
         &self,
         host: &RemoteHost,

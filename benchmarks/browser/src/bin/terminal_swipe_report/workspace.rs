@@ -105,7 +105,7 @@ pub(super) async fn measure(
         swipes.push(measurement);
         rss = rss.max(tree.rss_bytes()?);
         if index % 4 < 2 {
-            first_active = !first_active;
+            first_active.toggle();
         }
         let name = if first_active { "swipe-00" } else { "swipe-01" };
         expect(

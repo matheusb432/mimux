@@ -80,15 +80,30 @@ export function sizeFor(placement, connector) {
 }
 
 /** The monitor index a hidden quake shows on. */
-export function chooseMonitor({ policy, primary, pointer, focused }) {
+export function chooseMonitor({ policy, count, primary, pointer, focused }) {
+  const existing = (index) => existingMonitor(index, count);
   switch (policy) {
     case "pointer":
-      return pointer;
+      return usableMonitor(pointer, { count, primary });
     case "focus":
-      return focused ?? pointer;
+      return usableMonitor(existing(focused) ?? pointer, { count, primary });
     default:
-      return primary;
+      return usableMonitor(primary, { count, primary });
   }
+}
+
+/** `index` when it names one of Mutter's `count` monitors, else null. */
+export function existingMonitor(index, count) {
+  return Number.isInteger(index) && index >= 0 && index < count ? index : null;
+}
+
+/**
+ * `index` when it names one of the `count` monitors, else the primary when that does, else null,
+ * as while every monitor sleeps. Mutter aborts GNOME Shell when asked for the work area of a
+ * monitor it does not have, rather than throwing.
+ */
+export function usableMonitor(index, { count, primary }) {
+  return existingMonitor(index, count) ?? existingMonitor(primary, count);
 }
 
 /** The quake's frame in `workArea`, flush with `edge` and centered along it. */

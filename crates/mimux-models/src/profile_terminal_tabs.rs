@@ -63,6 +63,22 @@ impl ProfileTerminalTabs {
         Ok(Self { profile_id, tabs })
     }
 
+    /// The tabs as `gateway` names them, with its own sessions named by its name.
+    #[must_use]
+    pub fn named_from(mut self, gateway: &crate::GatewayMachine) -> Self {
+        let mut sessions = HashSet::with_capacity(self.tabs.len());
+        self.tabs = self
+            .tabs
+            .into_iter()
+            .map(|tab| ProfileTerminalTab {
+                session: gateway.absolute_session(tab.session),
+                project_id: tab.project_id,
+            })
+            .filter(|tab| sessions.insert(tab.session.clone()))
+            .collect();
+        self
+    }
+
     #[must_use]
     pub const fn profile_id(&self) -> ProfileId {
         self.profile_id
