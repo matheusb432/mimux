@@ -56,8 +56,8 @@ async fn a_profile_a_layout_deletion_changed_still_takes_the_peers_later_edit() 
     )
     .await;
 
-    let renamed_at = WorkspaceVersion {
-        hlc: WorkspaceHlc::new(deleted_at.hlc.get() + 1),
+    let renamed_at = ReplicaVersion {
+        hlc: ReplicaHlc::new(deleted_at.hlc.get() + 1),
         machine: deleted_at.machine,
     };
     apply(

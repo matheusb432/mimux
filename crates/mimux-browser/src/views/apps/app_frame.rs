@@ -58,6 +58,14 @@ impl AppGrantClock {
         }
     }
 
+    /// The clock of a grant a mount answered with now, issued `grant_age` ago.
+    fn mounted(now_ms: f64, grant_age: std::time::Duration) -> Self {
+        Self {
+            issued_at_ms: now_ms - grant_age.as_secs_f64() * 1000.0,
+            seen_at_ms: now_ms,
+        }
+    }
+
     /// Whether the grant may have lapsed by now: unseen for nearly its idle lifetime, or issued
     /// nearly its whole lifetime ago.
     fn may_have_lapsed(self, now_ms: f64) -> bool {
@@ -176,9 +184,11 @@ fn mount_callback(
                 Ok(grant) => {
                     frame
                         .clock
-                        .set_value(AppGrantClock::new(js_sys::Date::now()));
-                    frame.load(&grant, &link);
-                    frame.state.set(AppFrameState::Ready { grant });
+                        .set_value(AppGrantClock::mounted(js_sys::Date::now(), grant.age));
+                    frame.load(&grant.credential, &link);
+                    frame.state.set(AppFrameState::Ready {
+                        grant: grant.credential,
+                    });
                 }
                 Err(failure) => frame
                     .state
@@ -424,6 +434,14 @@ mod tests {
         assert!(
             seen.may_have_lapsed(23.95 * hour),
             "issued nearly a day ago however recently seen"
+        );
+
+        let mut reused = AppGrantClock::mounted(23.0 * hour, std::time::Duration::from_hours(20));
+        assert!(!reused.may_have_lapsed(24.0 * hour));
+        reused.seen_at_ms = 26.5 * hour;
+        assert!(
+            reused.may_have_lapsed(26.95 * hour),
+            "a reused grant lapses a day after its first mount"
         );
     }
 }

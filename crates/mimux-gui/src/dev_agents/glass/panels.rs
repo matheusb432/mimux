@@ -16,6 +16,8 @@ use std::{
 use anyhow::Context as _;
 use gtk4::{glib, prelude::*};
 use mimux_gui::{
+    appearance_choices::ShaderFiles,
+    appearance_panel::{AppearanceCommand, AppearanceRow},
     desktop::appearance::{AppearanceEditor, AppearancePreview, AppearanceState},
     tab_terminal::TabTerminal,
     window_shell::{
@@ -27,23 +29,26 @@ use mimux_gui::{
 };
 use mimux_models::{
     ProfileId, ProjectColor, TerminalTabTitleMode,
-    ghostty::{Appearance, DesktopWindow, InheritedAppearance},
+    ghostty::{Appearance, DesktopWindow, InheritedAppearance, shader_catalog::ShaderRole},
 };
 
 use super::{
     GlassScene, GlassWindow, SETTLE_DURATION, TERMINAL_WIDTH_MIN_PX, WINDOW_SIZE_PX,
     cards::{CardKind, SceneCard},
     column_follower, relayout,
+    shaders::ShaderScene,
 };
 use crate::{
     agents_column::AgentsColumn,
     agents_sidebar::AgentsSidebar,
     appearance_panel_widget::{AppearanceHooks, AppearanceLink, AppearancePanelWidget},
+    dev_glass_light,
     dev_scene::{self, SceneExit},
     dev_tab_menu,
     glass_look::{self, BandGlass, GlassLook},
     invocation::DevTabMenuScene,
     overlay_layer::{OverlayLayer, PanelBackdrop, PanelSide},
+    scratch_frame,
     side_panel_view::{SidePanelView, SlotPanel},
     style::{self, ChromeColors},
     tab_row::TabRow,
@@ -55,6 +60,10 @@ use crate::{
 
 /// Long enough for llvmpipe to draw the panel and the glass beneath it.
 const PANEL_SETTLE_DURATION: Duration = Duration::from_millis(1200);
+/// Long enough for the Appearance panel to read the invented catalog after it opens.
+const SHADER_CATALOG_SETTLE_DURATION: Duration = Duration::from_millis(800);
+/// Long enough for the shader workshop to start and draw the invented landscapes' pictures.
+const SHADERS_SETTLE_DURATION: Duration = Duration::from_secs(8);
 /// Long enough for llvmpipe to draw a card's first frame, which takes seconds over the whole
 /// stage, and then the glass beneath it.
 const CARD_SETTLE_DURATION: Duration = Duration::from_millis(5000);
@@ -74,8 +83,16 @@ pub(in crate::dev_agents) enum ScenePanel {
     TabMenu,
     /// The Appearance panel beside the terminal, with its Animation choices open.
     Appearance,
+    /// The Appearance panel beside the terminal, with its shader strip open on invented
+    /// landscapes.
+    Shaders,
     /// A card over the stage, with the Agents column closed.
     Card(CardKind),
+    /// No panel, with the Agents column closed, while the shown tab shows its session's scratch
+    /// companion, which the terminal's frame marks.
+    Scratch,
+    /// No panel, while [the tab glow scene](crate::dev_tab_glow) shows tab after tab.
+    TabGlow,
 }
 
 impl ScenePanel {
@@ -87,7 +104,10 @@ impl ScenePanel {
             | Self::Answers
             | Self::Profile
             | Self::TabMenu
-            | Self::Appearance => None,
+            | Self::Appearance
+            | Self::Shaders
+            | Self::Scratch
+            | Self::TabGlow => None,
         }
     }
 }
@@ -100,6 +120,7 @@ pub(super) struct PanelChrome {
     _sidebar: Rc<AgentsSidebar>,
     _appearance: Option<Rc<AppearancePanelWidget>>,
     _slot: Rc<SidePanelView>,
+    _shaders: Option<ShaderScene>,
 }
 
 pub(super) fn open_window(
@@ -140,19 +161,23 @@ pub(super) fn open_window(
         .map(|kind| SceneCard::new(kind, &stage, &surface))
         .transpose()?;
     let header = header(&layer, &scene.view)?;
-    let row = dev_tab_menu::invented_row(DevTabMenuScene::Agent)?;
-    let tab_row = Rc::new(TabRow::new(&layer, PanelSide::Below, row.hooks));
-    tab_row.show(&row.entries, &HostMonograms::default());
-    let appearance =
-        (panel == ScenePanel::Appearance).then(|| appearance_panel(&layer, inherited, runtime));
-    let (width, height) = WINDOW_SIZE_PX;
-    let slot = Rc::new(SidePanelView::new(&stage, SidePanelSide::End, width));
-    if let Some(appearance) = &appearance {
-        slot.add(
-            SidePanel::Appearance,
-            Rc::clone(appearance) as Rc<dyn SlotPanel>,
-        );
+    let mut row = scene_row(panel)?;
+    let shows_scratch = panel == ScenePanel::Scratch;
+    if shows_scratch {
+        show_scratch(&mut row, &stage);
     }
+    let tab_row = Rc::new(TabRow::new(&layer, PanelSide::Below, row.hooks));
+    tab_row.set_glow_look(scene.tab_glow);
+    tab_row.show(&row.entries, &HostMonograms::default());
+    let (shader_scene, appearance) = scene_appearance(
+        panel,
+        (&layer, &stage, &surface),
+        inherited,
+        runtime,
+        scene.column_width,
+    )?;
+    let (width, height) = WINDOW_SIZE_PX;
+    let slot = appearance_slot(&stage, appearance.as_ref());
     let content = top_bar::new(
         &[header.widget().upcast_ref(), tab_row.widget().upcast_ref()],
         slot.widget(),
@@ -171,9 +196,10 @@ pub(super) fn open_window(
     style::load(&display, colors);
     style::show_window_background(&window, colors);
     glass_look::load_tint(&display, scene.look);
+    dev_glass_light::load(&display, scene.light);
     show_terminal(&surface, terminal);
     window.present();
-    column.show(card.is_none());
+    column.show(card.is_none() && !shows_scratch);
     if appearance.is_some() {
         slot.show(Some(SidePanel::Appearance));
     }
@@ -181,11 +207,10 @@ pub(super) fn open_window(
         panel,
         header: Rc::clone(&header),
         tab_row: Rc::clone(&tab_row),
-        opened: row.opened,
+        entries: row.entries,
+        glow: scene.tab_glow,
         sidebar_root: SlotPanel::widget(&*sidebar),
-        appearance_root: appearance
-            .as_ref()
-            .map(|appearance| SlotPanel::widget(&**appearance)),
+        appearance: appearance.clone(),
         card,
     };
     take_picture(window, opener, scene.output, exit);
@@ -200,8 +225,29 @@ pub(super) fn open_window(
             _sidebar: sidebar,
             _appearance: appearance,
             _slot: slot,
+            _shaders: shader_scene,
         }),
     })
+}
+
+/// The tab row `panel` invents: the tab glow scene's holds a tab outside every project.
+fn scene_row(panel: ScenePanel) -> anyhow::Result<dev_tab_menu::InventedRow> {
+    if panel == ScenePanel::TabGlow {
+        dev_tab_menu::invented_row_outside_projects()
+    } else {
+        dev_tab_menu::invented_row(DevTabMenuScene::Agent)
+    }
+}
+
+/// Marks `row`'s shown tab as showing its session's scratch companion and frames the terminal on
+/// `stage`, as the session window does while the tab shows it.
+fn show_scratch(row: &mut dev_tab_menu::InventedRow, stage: &gtk4::Overlay) {
+    for entry in &mut row.entries {
+        entry.scratch = entry.id == row.opened;
+    }
+    let frame = scratch_frame::new();
+    frame.set_visible(true);
+    stage.add_overlay(&frame);
 }
 
 /// Follows the top bar's height as the session window does: the grid, the column, and the slot
@@ -296,9 +342,11 @@ struct PanelOpener {
     panel: ScenePanel,
     header: Rc<WindowHeader>,
     tab_row: Rc<TabRow>,
-    opened: mimux_gui::window_shell::tabs::NativeTabId,
+    /// The row's tabs, the shown one marked.
+    entries: Vec<mimux_gui::window_shell::row::TabRowEntry>,
+    glow: crate::tab_row::TabGlowLook,
     sidebar_root: gtk4::Widget,
-    appearance_root: Option<gtk4::Widget>,
+    appearance: Option<Rc<AppearancePanelWidget>>,
     card: Option<SceneCard>,
 }
 
@@ -310,7 +358,7 @@ impl PanelOpener {
                 .ok_or_else(|| anyhow::anyhow!("the sidebar has no {what}"))
         };
         match self.panel {
-            ScenePanel::Chrome => Ok(()),
+            ScenePanel::Chrome | ScenePanel::Scratch | ScenePanel::TabGlow => Ok(()),
             ScenePanel::Usage => click(
                 find_button(&self.sidebar_root, |button| button.has_css_class("usage")),
                 "usage line",
@@ -326,15 +374,37 @@ impl PanelOpener {
                 Ok(())
             }
             ScenePanel::TabMenu => {
-                self.tab_row.open_menu(self.opened);
+                let opened = self
+                    .entries
+                    .iter()
+                    .find(|entry| entry.selected)
+                    .context("the scene's row shows no tab")?;
+                self.tab_row.open_menu(opened.id);
                 Ok(())
             }
             ScenePanel::Appearance => click(
-                self.appearance_root.as_ref().and_then(|root| {
-                    find_button(root, |button| button.has_css_class("choice-button"))
+                self.appearance.as_ref().and_then(|appearance| {
+                    find_button(&SlotPanel::widget(&**appearance), |button| {
+                        button.has_css_class("choice-button")
+                    })
                 }),
                 "choice list",
             ),
+            ScenePanel::Shaders => {
+                let appearance = self
+                    .appearance
+                    .as_ref()
+                    .context("the scene made no Appearance panel")?;
+                let opened = Rc::clone(appearance);
+                // The panel reads the catalog once it opens, so the strip opens after it.
+                glib::timeout_add_local_once(SHADER_CATALOG_SETTLE_DURATION, move || {
+                    opened.command(AppearanceCommand::ToggleList(AppearanceRow::ShaderRole(
+                        ShaderRole::Landscape,
+                    )));
+                    opened.command(AppearanceCommand::Right);
+                });
+                Ok(())
+            }
             ScenePanel::Card(_) => {
                 let card = self.card.as_ref().context("the scene made no card")?;
                 card.open();
@@ -345,18 +415,32 @@ impl PanelOpener {
 }
 
 /// Opens the panel once the window settled, then writes the picture to `output` once the panel
-/// drew, failing the scene if either fails, and closes the window.
+/// drew, failing the scene if either fails, and closes the window; the tab glow scene plays its
+/// steps instead.
 fn take_picture(
     window: gtk4::ApplicationWindow,
     opener: PanelOpener,
     output: PathBuf,
     exit: SceneExit,
 ) {
+    if opener.panel == ScenePanel::TabGlow {
+        crate::dev_tab_glow::play(crate::dev_tab_glow::TabGlowScene {
+            window,
+            tab_row: opener.tab_row,
+            entries: opener.entries,
+            look: opener.glow,
+            output,
+            exit,
+        });
+        return;
+    }
     glib::spawn_future_local(async move {
         glib::timeout_future(SETTLE_DURATION).await;
         exit.report(opener.open());
         let settle = if opener.card.is_some() {
             CARD_SETTLE_DURATION
+        } else if opener.panel == ScenePanel::Shaders {
+            SHADERS_SETTLE_DURATION
         } else {
             PANEL_SETTLE_DURATION
         };
@@ -381,13 +465,58 @@ fn find_button(
         .find_map(|child| find_button(&child, matches))
 }
 
-/// The Appearance panel over a stand-in desktop that accepts its requests, showing the
-/// configuration's own values, its choice lists opening on `layer`.
-fn appearance_panel(
-    layer: &OverlayLayer,
+/// The window's side panel slot over `stage`, holding `appearance` when the scene shows it.
+fn appearance_slot(
+    stage: &gtk4::Overlay,
+    appearance: Option<&Rc<AppearancePanelWidget>>,
+) -> Rc<SidePanelView> {
+    let slot = Rc::new(SidePanelView::new(
+        stage,
+        SidePanelSide::End,
+        WINDOW_SIZE_PX.0,
+    ));
+    if let Some(appearance) = appearance {
+        slot.add(
+            SidePanel::Appearance,
+            Rc::clone(appearance) as Rc<dyn SlotPanel>,
+        );
+    }
+    slot
+}
+
+/// The Appearance panel `panel` shows over `layer`, and the shader scene whose strip it opens over
+/// `stage` and `surface`, clear of a column `column_width` wide.
+fn scene_appearance(
+    panel: ScenePanel,
+    (layer, stage, surface): (&OverlayLayer, &gtk4::Overlay, &Rc<TerminalSurface<()>>),
     inherited: InheritedAppearance,
     runtime: tokio::runtime::Handle,
-) -> Rc<AppearancePanelWidget> {
+    column_width: u32,
+) -> anyhow::Result<(Option<ShaderScene>, Option<Rc<AppearancePanelWidget>>)> {
+    let shader_scene = (panel == ScenePanel::Shaders)
+        .then(|| ShaderScene::new(stage, surface))
+        .transpose()?;
+    if let Some(shaders) = &shader_scene {
+        shaders.strip.set_start_inset(column_width);
+    }
+    let appearance = matches!(panel, ScenePanel::Appearance | ScenePanel::Shaders)
+        .then(|| appearance_panel(layer, inherited, runtime, shader_scene.as_ref()))
+        .transpose()?;
+    Ok((shader_scene, appearance))
+}
+
+/// The Appearance panel over a stand-in desktop that accepts its requests, showing the
+/// configuration's own values, its choice lists opening on `layer`; with `shaders`, it offers
+/// that scene's invented shaders on its strip, the configuration running the first landscape.
+fn appearance_panel(
+    layer: &OverlayLayer,
+    mut inherited: InheritedAppearance,
+    runtime: tokio::runtime::Handle,
+    shaders: Option<&ShaderScene>,
+) -> anyhow::Result<Rc<AppearancePanelWidget>> {
+    if let Some(shaders) = shaders {
+        inherited.shaders = shaders.inherited_shaders()?;
+    }
     let editor = AppearanceEditor::detached(
         AppearanceState {
             appearance: Appearance::default(),
@@ -398,20 +527,32 @@ fn appearance_panel(
         },
         &runtime,
     );
-    AppearancePanelWidget::new(
+    let (configuration, shader_files) = shaders.map_or_else(
+        || {
+            (
+                // No Mimux configuration names a shader catalog here.
+                PathBuf::from("/nonexistent/mimux-config.toml"),
+                ShaderFiles::Directory(PathBuf::from("/nonexistent/shaders")),
+            )
+        },
+        |shaders| (shaders.configuration(), shaders.shader_files()),
+    );
+    Ok(AppearancePanelWidget::new(
         layer,
         AppearanceLink {
             editor,
-            // No Mimux configuration names a shader catalog here.
-            configuration: PathBuf::from("/nonexistent/mimux-config.toml"),
+            configuration,
+            shader_files,
             runtime,
             window: DesktopWindow::Main,
         },
         AppearanceHooks {
             close: Box::new(|| {}),
             cursor_motion: Box::new(|_| {}),
+            strip: shaders.map(|shaders| Rc::clone(&shaders.strip)),
+            pictures: shaders.map(|shaders| Rc::clone(&shaders.pictures)),
         },
-    )
+    ))
 }
 
 /// An invented status line over the first row, which leaves the cursor where it was, as tmux

@@ -225,6 +225,9 @@ message Agent {
   // The absolute `CLAUDE_CONFIG_DIR` the agent runs under, absent for the default home.
   optional string claude_home = 20;
   AgentHarness harness = 21;
+  // When the agent last reported, while its open turn has gone without a report or a running call
+  // long enough to count as silent; earlier versions send none.
+  optional int64 silent_since_unix_micros = 23;
 }
 
 // A linked pwf task; its title and status are both present when the agent's machine resolved it.

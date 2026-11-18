@@ -16,16 +16,18 @@ use std::{
     ffi::c_void,
     fmt::Write as _,
     num::{NonZeroU16, NonZeroU32},
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 use glow::HasContext as _;
-use mimux_gui::terminal_cells::{CursorView, rebuild_cells};
+use mimux_gui::{
+    headless_gl::{HeadlessGl, OffscreenTarget},
+    terminal_cells::{CursorView, rebuild_cells},
+};
 use mimux_terminal_engine::{
     CellPixelSize, EngineOptions, GridSize, Padding, RenderFrame, SelectionShape, SurfaceLayout,
     TerminalEngine, ViewportPosition,
 };
-use mimux_terminal_oracle::offscreen::{HeadlessGl, OffscreenTarget};
 use mimux_terminal_renderer::{
     cells::{CellBuilder, CellSettings, Preedit, PreeditCell, TerminalCells},
     font::{FontGrid, FontGridConfig, FontSize},
@@ -103,17 +105,17 @@ impl FrameTraffic {
 
 mod counted {
     //! Function pointers glow calls in place of the driver's, which record and forward.
+    //!
+    //! Each thread counts its own calls: `cargo test` runs the tests on threads of one process,
+    //! each with its own context current.
 
-    use std::sync::Mutex;
+    use std::cell::RefCell;
 
-    use super::{AtomicU64, AtomicUsize, FrameTraffic, Ordering, c_void};
+    use super::{AtomicUsize, FrameTraffic, Ordering, c_void};
 
-    pub(super) static BUFFER_UPLOADS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-    pub(super) static BUFFER_ALLOCATED: AtomicU64 = AtomicU64::new(0);
-    pub(super) static TEXTURE_UPLOADS: AtomicU64 = AtomicU64::new(0);
-    pub(super) static DRAW_ARRAYS: AtomicU64 = AtomicU64::new(0);
-    pub(super) static DRAW_INSTANCED: AtomicU64 = AtomicU64::new(0);
-    pub(super) static DRAW_BASE_INSTANCE: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static TRAFFIC: RefCell<FrameTraffic> = RefCell::new(FrameTraffic::default());
+    }
 
     static REAL_BUFFER_SUB_DATA: AtomicUsize = AtomicUsize::new(0);
     static REAL_BUFFER_DATA: AtomicUsize = AtomicUsize::new(0);
@@ -123,16 +125,13 @@ mod counted {
     static REAL_DRAW_INSTANCED: AtomicUsize = AtomicUsize::new(0);
     static REAL_DRAW_BASE_INSTANCE: AtomicUsize = AtomicUsize::new(0);
 
-    /// Takes what the driver saw since the last call.
+    /// Takes what the driver saw on this thread since the last call.
     pub(super) fn take() -> FrameTraffic {
-        FrameTraffic {
-            buffer_uploads: std::mem::take(&mut BUFFER_UPLOADS.lock().unwrap()),
-            buffer_allocated_bytes: BUFFER_ALLOCATED.swap(0, Ordering::Relaxed),
-            texture_upload_bytes: TEXTURE_UPLOADS.swap(0, Ordering::Relaxed),
-            draw_arrays: DRAW_ARRAYS.swap(0, Ordering::Relaxed),
-            draw_arrays_instanced: DRAW_INSTANCED.swap(0, Ordering::Relaxed),
-            draw_arrays_instanced_base_instance: DRAW_BASE_INSTANCE.swap(0, Ordering::Relaxed),
-        }
+        TRAFFIC.with_borrow_mut(std::mem::take)
+    }
+
+    fn record(change: impl FnOnce(&mut FrameTraffic)) {
+        TRAFFIC.with_borrow_mut(change);
     }
 
     /// The pointer glow should call for `name`, given the driver's `real` function.
@@ -182,7 +181,7 @@ mod counted {
         length: isize,
         data: *const c_void,
     ) {
-        BUFFER_UPLOADS.lock().unwrap().push(bytes(length));
+        record(|traffic| traffic.buffer_uploads.push(bytes(length)));
         let real = real!(REAL_BUFFER_SUB_DATA: unsafe extern "system" fn(u32, isize, isize, *const c_void));
         // SAFETY: glow passes the arguments the driver expects.
         unsafe { real(target, offset, length, data) };
@@ -194,7 +193,7 @@ mod counted {
         data: *const c_void,
         usage: u32,
     ) {
-        BUFFER_ALLOCATED.fetch_add(bytes(length), Ordering::Relaxed);
+        record(|traffic| traffic.buffer_allocated_bytes += bytes(length));
         let real =
             real!(REAL_BUFFER_DATA: unsafe extern "system" fn(u32, isize, *const c_void, u32));
         // SAFETY: glow passes the arguments the driver expects.
@@ -212,7 +211,7 @@ mod counted {
         data_type: u32,
         data: *const c_void,
     ) {
-        TEXTURE_UPLOADS.fetch_add(pixels_bytes(width, height, format), Ordering::Relaxed);
+        record(|traffic| traffic.texture_upload_bytes += pixels_bytes(width, height, format));
         let real = real!(REAL_TEX_SUB_IMAGE: unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void));
         // SAFETY: glow passes the arguments the driver expects.
         unsafe { real(target, level, x, y, width, height, format, data_type, data) };
@@ -230,7 +229,7 @@ mod counted {
         data: *const c_void,
     ) {
         if !data.is_null() {
-            TEXTURE_UPLOADS.fetch_add(pixels_bytes(width, height, format), Ordering::Relaxed);
+            record(|traffic| traffic.texture_upload_bytes += pixels_bytes(width, height, format));
         }
         let real = real!(REAL_TEX_IMAGE: unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void));
         // SAFETY: glow passes the arguments the driver expects.
@@ -250,14 +249,14 @@ mod counted {
     }
 
     unsafe extern "system" fn draw_arrays(mode: u32, first: i32, count: i32) {
-        DRAW_ARRAYS.fetch_add(1, Ordering::Relaxed);
+        record(|traffic| traffic.draw_arrays += 1);
         let real = real!(REAL_DRAW_ARRAYS: unsafe extern "system" fn(u32, i32, i32));
         // SAFETY: glow passes the arguments the driver expects.
         unsafe { real(mode, first, count) };
     }
 
     unsafe extern "system" fn draw_instanced(mode: u32, first: i32, count: i32, instances: i32) {
-        DRAW_INSTANCED.fetch_add(1, Ordering::Relaxed);
+        record(|traffic| traffic.draw_arrays_instanced += 1);
         let real = real!(REAL_DRAW_INSTANCED: unsafe extern "system" fn(u32, i32, i32, i32));
         // SAFETY: glow passes the arguments the driver expects.
         unsafe { real(mode, first, count, instances) };
@@ -270,7 +269,7 @@ mod counted {
         instances: i32,
         base_instance: u32,
     ) {
-        DRAW_BASE_INSTANCE.fetch_add(1, Ordering::Relaxed);
+        record(|traffic| traffic.draw_arrays_instanced_base_instance += 1);
         let real =
             real!(REAL_DRAW_BASE_INSTANCE: unsafe extern "system" fn(u32, i32, i32, i32, u32));
         // SAFETY: glow passes the arguments the driver expects.
@@ -507,12 +506,12 @@ impl<'gl> Window<'gl> {
             let drawn_anew = self.target.read(self.gl).expect("the frame reads back");
             renderer.destroy(self.gl);
             assert!(
-                image.pixels() == drawn_anew.pixels(),
+                image.bytes == drawn_anew.bytes,
                 "{class} frame {frame} differs from the same cells drawn by a new renderer"
             );
         }
         let pixels_sha256 =
-            Sha256::digest(image.pixels())
+            Sha256::digest(&image.bytes)
                 .iter()
                 .fold(String::new(), |mut digest, byte| {
                     let _ = write!(digest, "{byte:02x}");

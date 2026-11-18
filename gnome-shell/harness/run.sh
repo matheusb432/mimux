@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the Mimux Shell checks in a private headless GNOME Shell: run.sh <output dir>.
-# MIMUX_GUI names a built mimux-gui, whose recovery window the checks also open.
+# MIMUX_GUI names a built mimux-gui, whose quake the checks also start without a server.
 set -euo pipefail
 harness="$(cd "$(dirname "$0")" && pwd)"
 output="$(realpath -m "$1")"

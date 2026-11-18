@@ -71,7 +71,17 @@ pub enum ShaderCatalogDecodeError {
 /// call it where blocking is allowed.
 #[must_use]
 pub fn load_shader_catalog(configuration: &Path) -> ShaderCatalogLoad {
-    let files = shader_files();
+    load_shader_catalog_from(configuration, shader_directory().as_deref())
+}
+
+/// Lists the shader files in `directory` as [`load_shader_catalog`] lists Ghostty's shader
+/// directory's, for scenes that offer invented shaders; none without a directory.
+#[must_use]
+pub fn load_shader_catalog_from(
+    configuration: &Path,
+    directory: Option<&Path>,
+) -> ShaderCatalogLoad {
+    let files = directory.map_or_else(Vec::new, shader_files_in);
     match read_configured_catalog(configuration, &files) {
         Ok(Some(catalog)) => ShaderCatalogLoad {
             catalog,
@@ -183,10 +193,9 @@ fn decode_catalog(
 
 /// The `.glsl` files of `ghostty/shaders` in the user configuration directory and its
 /// subdirectories, sorted.
-fn shader_files() -> Vec<PathBuf> {
-    BaseDirs::new()
-        .map(|directories| directories.config_dir().join("ghostty/shaders"))
-        .map_or_else(Vec::new, |directory| shader_files_in(&directory))
+/// Ghostty's shader directory.
+fn shader_directory() -> Option<PathBuf> {
+    BaseDirs::new().map(|directories| directories.config_dir().join("ghostty/shaders"))
 }
 
 fn shader_files_in(directory: &Path) -> Vec<PathBuf> {

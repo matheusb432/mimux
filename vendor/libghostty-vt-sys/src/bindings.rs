@@ -3607,6 +3607,8 @@ pub mod TerminalOption {
     pub const PROGRAM_STATUS: Type = 46;
     #[doc = " Callback invoked when the running program asks to resize the window,\n such as with CSI 8 ; rows ; columns t. Set to NULL to ignore resize\n requests.\n\n Input type: GhosttyTerminalResizeWindowFn"]
     pub const RESIZE_WINDOW: Type = 47;
+    #[doc = " Whether the terminal's view is potentially visible to the user, which\n visibility reports (CSI ? 998 n and mode 2033) describe. An embedder\n sets this as its surface is shown and hidden, as Ghostty's surface\n does from its occlusion state. Setting a different value while the\n program enabled mode 2033 sends the program a visibility report\n through write_pty.\n\n This is preserved across a full reset (RIS).\n\n A NULL value pointer resets to the built-in default of true.\n\n Input type: bool*"]
+    pub const VISIBLE: Type = 48;
     #[doc = " Callback invoked when the running program asks to resize the window,\n such as with CSI 8 ; rows ; columns t. Set to NULL to ignore resize\n requests.\n\n Input type: GhosttyTerminalResizeWindowFn"]
     pub const MAX_VALUE: Type = 2147483647;
 }

@@ -28,12 +28,23 @@
   border-bottom: 1px solid alpha(black, 0.25);
 }
 
+/* The glass family, the top bar, the Agents sidebar, the overlay panels, and the cards over the
+   stage, catches light after the MUX-0463 glass decisions: a hairline along its top edge, a sheen
+   fading down from it, the frost grain, and a lit edge toward the terminal, in the values
+   glass_light.rs defines as --glass-* custom properties. Where that stylesheet is not loaded, the
+   fallbacks leave the glass unlit. */
+
 /* The session window's top bar, after the Agents sidebar's glass: its header and tab row as one
-   band of smoked glass over the terminal's top edge, which glass_look.rs tints, edged as the
-   sidebar's column is, with a hairline and a shadow toward the terminal. */
+   band of smoked glass over the terminal's top edge, which glass_look.rs tints, lit along its top
+   and along its bottom edge, where a glow rises from the line above a shadow toward the
+   terminal. */
 .window-top-bar {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
+  border-bottom: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.12));
+  background-image:
+    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
+    linear-gradient(to top, var(--glass-edge-glow, transparent), alpha(white, 0) var(--glass-edge-glow-width, 0px)),
+    var(--glass-grain, image(transparent));
+  box-shadow: inset 0 1px 0 var(--glass-hairline, transparent), 0 1px 0 rgba(0, 0, 0, 0.3);
 }
 
 .window-top-bar > .window-header,
@@ -69,6 +80,7 @@
   color: #ffb3b3;
 }
 
+/* tab_row/tab_glow.rs clips the shown tab's glow, which it draws beneath the tab, to this radius. */
 .tab {
   min-height: 26px;
   padding: 0 4px 0 9px;
@@ -117,6 +129,14 @@
 
 .tab-scratch-glyph {
   color: #e5c07b;
+}
+
+/* Frames the terminal while its tab shows the session's scratch companion, in the pill's amber;
+   the PWA's terminal-view-body draws the same frame. */
+.scratch-frame {
+  box-shadow:
+    inset 0 0 0 3px #e5c07b,
+    inset 0 0 16px alpha(#e5c07b, 0.28);
 }
 
 /* A tab outside every project, whose glyph stands where a project tab's icon does. */
@@ -303,11 +323,11 @@
 }
 
 /* The session palette, after the MUX-0268 command palette mockup, in the panels' smoked glass
-   after the MUX-0379 pick: a deep violet card under a white hairline with a blue light at its
-   corner, over the Resume confirmation's scrim, since it holds the keyboard as that confirmation
-   does. While the terminal blurs beneath the card, the violet turns to a tint so the blurred
-   picture glows through; elsewhere it is opaque, so nothing beneath it reads through. Rows are
-   flat, and the selected one rises as raised glass with an inset highlight; hairlines set the
+   after the MUX-0379 pick: a deep violet card under the glass family's light with a blue light at
+   its corner, over the Resume confirmation's scrim, since it holds the keyboard as that
+   confirmation does. While the terminal blurs beneath the card, the violet turns to a tint so the
+   blurred picture glows through; elsewhere it is opaque, so nothing beneath it reads through. Rows
+   are flat, and the selected one rises as raised glass with an inset highlight; hairlines set the
    card's parts apart, and its text keeps the tab row's scale. The task picker shares these rules.
    stage_card_glass.rs's CARD_CORNER_RADIUS_PX follows the radius, and glass_look.rs's
    CARD_SCRIM_KEPT the scrim. */
@@ -317,12 +337,15 @@
 }
 
 .palette {
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.14));
   border-radius: 16px;
   color: white;
   background-color: rgb(22, 16, 38);
-  background-image: radial-gradient(circle 180px at 40px 28px, rgba(120, 174, 237, 0.14), transparent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 24px 48px rgba(0, 0, 0, 0.5);
+  background-image:
+    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
+    radial-gradient(circle 180px at 40px 28px, rgba(120, 174, 237, 0.14), transparent),
+    var(--glass-grain, image(transparent));
+  box-shadow: inset 0 1px 0 var(--glass-hairline, rgba(255, 255, 255, 0.16)), 0 24px 48px rgba(0, 0, 0, 0.5);
 }
 
 .palette.glass-backed {
@@ -846,6 +869,239 @@
   color: alpha(@mimux_text, 0.5);
 }
 
+/* The quake's needs-you inbox (agents_inbox_sheet.rs): an amber pill at the tab row's end, coral
+   once only failed turns remain, and a sheet of the overlay panels' deep violet across the window
+   over the bottom of the terminal, with the peek framed in the terminal's dark and each agent's row lit behind its icon as the Agents
+   sidebar's cards are. Every rule sits under an inbox- class, apart from the sidebar's look. */
+
+button.inbox-strip {
+  min-height: 26px;
+  margin: 0 2px 0 4px;
+  padding: 0 11px 0 9px;
+  border-radius: 999px;
+  font-size: 0.88em;
+  font-weight: 600;
+  color: #ffcb7a;
+  background-color: rgba(255, 181, 71, 0.15);
+  box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.45);
+}
+
+button.inbox-strip.open,
+button.inbox-strip:hover {
+  color: #ffe4b8;
+  background-color: rgba(255, 181, 71, 0.3);
+  box-shadow: inset 0 0 0 1px rgba(255, 181, 71, 0.75);
+}
+
+button.inbox-strip.failed {
+  color: #ff9d8f;
+  background-color: rgba(255, 107, 107, 0.15);
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.45);
+}
+
+button.inbox-strip.failed.open,
+button.inbox-strip.failed:hover {
+  color: #ffd2ca;
+  background-color: rgba(255, 107, 107, 0.3);
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.75);
+}
+
+.inbox-sheet {
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-bottom: none;
+  border-radius: 16px 16px 0 0;
+  color: white;
+  background-color: rgb(22, 16, 38);
+  background-image:
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.06), alpha(white, 0) 48px),
+    radial-gradient(circle 170px at 30px 24px, rgba(120, 174, 237, 0.14), transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 -18px 40px rgba(0, 0, 0, 0.45);
+}
+
+.inbox-head {
+  padding: 0 6px 9px 6px;
+}
+
+.inbox-title {
+  font-size: 0.85em;
+  font-weight: 600;
+  color: rgba(255, 214, 160, 0.85);
+}
+
+.inbox-peek-frame {
+  margin-bottom: 8px;
+  padding: 7px 10px 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 11px;
+  background-color: #1a1d22;
+  box-shadow: inset 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+.inbox-peek-caption {
+  margin-bottom: 5px;
+  font-size: 0.8em;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.inbox-peek-session {
+  font-weight: 600;
+  color: white;
+}
+
+.inbox-peek {
+  font-family: monospace;
+  font-size: 0.85em;
+  color: @mimux_text;
+}
+
+.inbox-peek.quiet {
+  font-family: inherit;
+  font-style: italic;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.inbox-row {
+  padding: 9px 10px 10px 8px;
+  border-radius: 12px;
+}
+
+.inbox-row:hover {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+
+.inbox-row.selected {
+  background-color: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.inbox-separator {
+  min-height: 1px;
+  margin: 1px 10px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.inbox-row-mark {
+  border-radius: 50%;
+}
+
+.inbox-row-mark.waiting {
+  background-image: radial-gradient(circle 15px at 15px 15px, rgba(255, 186, 84, 0.55), rgba(255, 186, 84, 0.16) 60%, transparent);
+}
+
+.inbox-row-mark.errored {
+  background-image: radial-gradient(circle 15px at 15px 15px, rgba(255, 106, 88, 0.6), rgba(255, 106, 88, 0.18) 60%, transparent);
+}
+
+.inbox-row-session {
+  font-weight: 600;
+  color: white;
+}
+
+.inbox-row-title {
+  font-size: 0.82em;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.inbox-elapsed {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.82em;
+  font-weight: 600;
+  color: #ffcb7a;
+  background-color: rgba(255, 186, 84, 0.22);
+}
+
+.inbox-elapsed.errored {
+  color: #ff9d8f;
+  background-color: rgba(255, 106, 88, 0.22);
+}
+
+.inbox-ask {
+  font-size: 0.92em;
+  color: white;
+}
+
+.inbox-ask.errored {
+  color: #ffd2ca;
+}
+
+.inbox-ask.command {
+  padding: 6px 9px;
+  border-radius: 8px;
+  font-family: monospace;
+  font-size: 0.85em;
+  background-color: rgba(0, 0, 0, 0.26);
+}
+
+.inbox-notice {
+  font-size: 0.85em;
+  color: #ffb3b3;
+}
+
+.inbox-answers.answering {
+  opacity: 0.55;
+}
+
+.inbox-in-session {
+  font-size: 0.85em;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+button.inbox-answer {
+  min-height: 28px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: white;
+  background-color: rgba(255, 255, 255, 0.15);
+}
+
+button.inbox-answer:hover {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+button.inbox-answer.primary {
+  color: #231c30;
+  background-color: rgba(255, 255, 255, 0.94);
+}
+
+button.inbox-answer.primary:hover {
+  background-color: white;
+}
+
+button.inbox-answer .keycap {
+  padding: 0 4px;
+  font-size: 0.8em;
+  color: rgba(255, 255, 255, 0.86);
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+button.inbox-answer.primary .keycap {
+  color: rgba(35, 28, 48, 0.75);
+  background-color: rgba(35, 28, 48, 0.12);
+  box-shadow: none;
+}
+
+.inbox-option-number {
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.inbox-footer {
+  margin-top: 8px;
+  padding: 8px 6px 0 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.82em;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.inbox-footer .keycap {
+  color: rgba(255, 255, 255, 0.86);
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
 /* The page behind the content area while no tab's terminal is there, in the terminal's
    background, with the quake's line saying why it is empty. */
 
@@ -1175,15 +1431,20 @@ button.lost-server-disclosure:hover {
 }
 
 /* The Agents sidebar, after the MUX-0340 Lamp pick and the MUX-0343 glass decisions: glass over
-   the terminal's blurred picture, which the glass look's stylesheet tints, with no shelf. Rows
+   the terminal's blurred picture, which the glass look's stylesheet tints, with no shelf, its sheen
+   fading down from the top bar and its edge toward the terminal lit as the top bar's is. Rows
    that need the owner are raised glass cards with an amber or coral light behind their icon,
-   working rows carry a faint blue light, rows to review are plain glass, and closed rows are dim
-   without light. Lights are radial gradients centered on the row's icon, since GTK has no
+   working rows carry a blue light, rows to review a green or coral one by how their turn ended,
+   and closed rows are dim without light. Lights are radial gradients centered on the row's icon, since GTK has no
    backdrop filter; sizes are relative to the system font where text sets them, so they follow its
    scale. The tuning audition picks the final strengths. */
 
 .agents-panel {
-  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  border-right: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.12));
+  background-image:
+    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
+    linear-gradient(to left, var(--glass-edge-glow, transparent), alpha(white, 0) var(--glass-edge-glow-width, 0px)),
+    var(--glass-grain, image(transparent));
   box-shadow: 1px 0 0 rgba(0, 0, 0, 0.3);
   color: #ffffff;
 }
@@ -1210,7 +1471,7 @@ button.lost-server-disclosure:hover {
 
 .agents-zone-heading {
   min-height: 0;
-  margin: 12px 8px 6px 8px;
+  margin: 4px 8px 4px 8px;
   padding: 0;
   font-size: 0.8em;
   font-weight: 600;
@@ -1220,10 +1481,6 @@ button.lost-server-disclosure:hover {
 
 .agents-zone-needs > .agents-zone-heading {
   color: rgba(255, 214, 160, 0.72);
-}
-
-.agents-rest {
-  margin-top: 14px;
 }
 
 .agents-zone-working-dot {
@@ -1244,6 +1501,86 @@ button.agents-closed-toggle:hover {
 
 .agents-closed-disclosure {
   color: rgba(255, 255, 255, 0.42);
+}
+
+/* The Branches zone: a project's branch and its marks on a quiet row, an agent's worktree branch
+   indented beneath, and Push all's confirmation as a raised card. */
+.agents-zone-branches {
+  margin-top: 6px;
+}
+
+button.branches-push-all,
+button.branch-push {
+  min-height: 0;
+  padding: 1px 8px;
+  border-radius: 8px;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: #9cc3ff;
+}
+
+button.branches-push-all:hover,
+button.branch-push:hover {
+  background-color: alpha(#9cc3ff, 0.14);
+}
+
+button.branches-push-all:disabled,
+button.branch-push:disabled {
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.agent-row.branch-row {
+  padding: 7px 10px;
+  background-color: alpha(white, 0.04);
+}
+
+.branch-name {
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.branch-marks {
+  margin-left: 22px;
+}
+
+.branch-mark {
+  font-size: 0.85em;
+  font-feature-settings: "tnum";
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.branch-worktree {
+  margin-left: 22px;
+  font-size: 0.85em;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.branch-row .agent-notice {
+  margin-left: 22px;
+  font-size: 0.85em;
+}
+
+.branches-up-to-date {
+  margin: 2px 10px 4px 10px;
+  font-size: 0.85em;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.branches-notice {
+  margin: 0 10px 4px 10px;
+  font-size: 0.85em;
+}
+
+.branches-confirm {
+  margin: 2px 0 6px 0;
+  padding: 10px;
+  border-radius: 15px;
+  background-color: alpha(#9cc3ff, 0.12);
+  box-shadow: inset 0 0 0 1px alpha(#9cc3ff, 0.3);
+}
+
+.branches-confirm-text {
+  font-size: 0.9em;
 }
 
 .agent-row {
@@ -1303,7 +1640,15 @@ button.agents-closed-toggle:hover {
 }
 
 .agent-row.zone-working {
-  background-image: radial-gradient(circle 44px at 18px 18px, rgba(120, 174, 237, 0.26), transparent);
+  background-image: radial-gradient(circle 48px at 18px 18px, rgba(120, 174, 237, 0.55), rgba(120, 174, 237, 0.16) 55%, transparent);
+}
+
+.agent-row.zone-review.done:not(.stopped) {
+  background-image: radial-gradient(circle 44px at 18px 18px, rgba(110, 206, 140, 0.42), rgba(110, 206, 140, 0.1) 55%, transparent);
+}
+
+.agent-row.zone-review.errored {
+  background-image: radial-gradient(circle 44px at 18px 18px, rgba(255, 106, 88, 0.42), rgba(255, 106, 88, 0.1) 55%, transparent);
 }
 
 .agent-row.zone-working.stale {
@@ -1369,6 +1714,55 @@ button.agents-closed-toggle:hover {
 
 .agent-row.zone-needs .agent-elapsed {
   color: rgba(255, 233, 196, 0.78);
+}
+
+/* The time as a pill tinted with the row's state, marked ▶ while working and ✓ once done, as the
+   browser client's rows show it. */
+.agent-elapsed-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.agent-row .agent-elapsed-pill.tone-plain {
+  padding: 0;
+}
+
+.agent-row .agent-elapsed-pill.tone-working {
+  background-color: rgba(127, 178, 236, 0.2);
+}
+
+.agent-row .agent-elapsed-pill.tone-waiting {
+  background-color: rgba(255, 186, 84, 0.22);
+}
+
+.agent-row .agent-elapsed-pill.tone-errored {
+  background-color: rgba(255, 106, 88, 0.22);
+}
+
+.agent-row .agent-elapsed-pill.tone-done {
+  background-color: rgba(110, 206, 140, 0.2);
+}
+
+.agent-row .agent-elapsed-pill.tone-working .agent-elapsed,
+.agent-row .agent-elapsed-pill.tone-working .agent-elapsed-icon {
+  font-weight: 600;
+  color: #9ccaf7;
+}
+
+.agent-row .agent-elapsed-pill.tone-waiting .agent-elapsed {
+  font-weight: 600;
+  color: #ffcb7a;
+}
+
+.agent-row .agent-elapsed-pill.tone-errored .agent-elapsed {
+  font-weight: 600;
+  color: #ff9d8f;
+}
+
+.agent-row .agent-elapsed-pill.tone-done .agent-elapsed,
+.agent-row .agent-elapsed-pill.tone-done .agent-elapsed-icon {
+  font-weight: 600;
+  color: #8fdca6;
 }
 
 button.agent-close {
@@ -1491,20 +1885,23 @@ button.agent-answer.primary:disabled {
 }
 
 /* Panels on the window's overlay layer, after the MUX-0369 Smoked glass pick: a deep violet
-   under a white hairline with a blue light at its corner, and text in the tab row's scale. Over
-   glass the terminal blurs beneath it, the violet turns to a tint so the blurred picture glows
-   through; elsewhere it is opaque, so nothing beneath it reads through.
+   under the glass family's light with a blue light at its corner, and text in the tab row's
+   scale. Over glass the terminal blurs beneath it, the violet turns to a tint so the blurred
+   picture glows through; elsewhere it is opaque, so nothing beneath it reads through.
    overlay_layer.rs's PANEL_CORNER_RADIUS_PX follows the radius. */
 
 .overlay-panel {
   min-width: 210px;
   padding: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.14));
   border-radius: 16px;
   color: white;
   background-color: rgb(22, 16, 38);
-  background-image: radial-gradient(circle 110px at 26px 20px, rgba(120, 174, 237, 0.14), transparent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 30px rgba(0, 0, 0, 0.5);
+  background-image:
+    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
+    radial-gradient(circle 110px at 26px 20px, rgba(120, 174, 237, 0.14), transparent),
+    var(--glass-grain, image(transparent));
+  box-shadow: inset 0 1px 0 var(--glass-hairline, rgba(255, 255, 255, 0.16)), 0 12px 30px rgba(0, 0, 0, 0.5);
 }
 
 .overlay-panel.glass-backed {
@@ -1834,9 +2231,7 @@ button.side-panel-close {
   background-color: alpha(white, 0.03);
 }
 
-.appearance-row.keyboard,
-.appearance-shader.keyboard,
-button.appearance-add-shader.keyboard {
+.appearance-row.keyboard {
   box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.55);
 }
 
@@ -2032,24 +2427,64 @@ row.appearance-choice.highlighted {
 }
 
 .appearance-shaders {
-  padding: 2px 10px 4px 10px;
+  padding: 0;
 }
 
-.appearance-shader {
-  min-height: 40px;
-  padding: 0 0 0 4px;
+/* The Shaders group's heading carries the stack's custom chip, and the roles' rows follow, after
+   the MUX-0387 Filmstrip pick. */
+
+.appearance-group-heading {
+  padding: 8px 4px 4px 4px;
+}
+
+.appearance-group-heading .appearance-unsaved-bar {
+  min-width: 0;
+  margin: 0;
+}
+
+.appearance-group-heading.keyboard {
   border-radius: 8px;
+  box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.55);
 }
 
-.appearance-shader-role {
-  font-size: 0.8em;
-  font-weight: 600;
+.appearance-role {
+  min-height: 54px;
+  padding: 6px 12px 6px 0;
+}
+
+.appearance-shaders > :not(:first-child),
+.appearance-shaders > box > .appearance-role {
+  border-top: 1px solid rgba(0, 0, 0, 0.28);
+}
+
+.appearance-role.expandable:hover {
+  background-color: alpha(white, 0.03);
+}
+
+.appearance-role.open {
+  background-color: rgba(120, 174, 237, 0.1);
+}
+
+.appearance-role.keyboard {
+  box-shadow: inset 0 0 0 2px rgba(120, 174, 237, 0.55);
+}
+
+.appearance-role.unsaved .appearance-unsaved-bar {
+  background-color: #ffb547;
+}
+
+.appearance-role-caption {
+  font-size: 0.82em;
   color: alpha(white, 0.5);
 }
 
-.appearance-shader-name {
-  font-family: monospace;
-  font-size: 0.9em;
+overlay.appearance-role-picture {
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px alpha(white, 0.1);
+}
+
+.appearance-value.none {
+  color: alpha(white, 0.38);
 }
 
 button.appearance-remove {
@@ -2067,37 +2502,118 @@ button.appearance-remove {
   background-color: #ffb547;
 }
 
-button.appearance-add-shader {
-  min-height: 36px;
-  padding: 0 6px;
-  font-size: 0.93em;
-  font-weight: 600;
-  color: #cfe2ff;
-  -gtk-icon-size: 12px;
+/* The shader strip over the bottom of the terminal, in the stage cards' smoked glass: role tabs,
+   picture cards, and the highlighted shader's words. stage_card_glass.rs's CARD_CORNER_RADIUS_PX
+   follows its radius. */
+
+.shader-strip {
+  padding: 12px 14px 14px 14px;
+  border: 1px solid var(--glass-edge, rgba(255, 255, 255, 0.14));
+  border-radius: 16px;
+  color: white;
+  background-color: rgb(22, 16, 38);
+  background-image:
+    linear-gradient(to bottom, var(--glass-sheen, transparent), alpha(white, 0) var(--glass-sheen-height, 0px)),
+    var(--glass-grain, image(transparent));
+  box-shadow: inset 0 1px 0 var(--glass-hairline, rgba(255, 255, 255, 0.16)), 0 24px 48px rgba(0, 0, 0, 0.5);
 }
 
-.appearance-catalog {
-  margin-bottom: 4px;
+.shader-strip.glass-backed {
+  background-color: rgba(22, 16, 38, 0.6);
 }
 
-row.appearance-catalog-heading {
-  padding: 10px 10px 2px 10px;
-}
-
-.appearance-catalog-role {
-  font-size: 0.85em;
-  font-weight: 700;
+button.shader-strip-tab {
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 14px;
   color: alpha(white, 0.72);
 }
 
-.appearance-catalog-rule,
-.appearance-catalog-description {
+button.shader-strip-tab.current {
+  color: white;
+  font-weight: 600;
+  background-color: alpha(white, 0.14);
+}
+
+.shader-strip-count,
+.shader-strip-hint {
   font-size: 0.85em;
   color: alpha(white, 0.5);
 }
 
-row.appearance-catalog-shader {
-  padding: 6px 10px;
+.shader-strip-notice {
+  font-size: 0.88em;
+  color: alpha(white, 0.5);
+}
+
+.shader-strip scrollbar {
+  background: none;
+  border: none;
+}
+
+.shader-strip scrollbar slider {
+  min-width: 14px;
+  min-height: 4px;
+  border-radius: 2px;
+  background-color: rgba(255, 255, 255, 0.28);
+}
+
+button.shader-strip-card {
+  padding: 0;
+  border-radius: 10px;
+  background-color: alpha(white, 0.05);
+  box-shadow: none;
+}
+
+button.shader-strip-card:hover {
+  background-color: alpha(white, 0.09);
+}
+
+button.shader-strip-card.kept {
+  box-shadow: inset 0 0 0 2px alpha(white, 0.55);
+}
+
+button.shader-strip-card.highlighted {
+  background-color: rgba(120, 174, 237, 0.18);
+  box-shadow: 0 0 0 2px #78aeed;
+}
+
+overlay.shader-strip-picture {
+  border-radius: 10px 10px 0 0;
+  background-color: rgba(0, 0, 0, 0.25);
+}
+
+.shader-strip-picture.waiting {
+  background-image: linear-gradient(110deg, alpha(white, 0.03), alpha(white, 0.08), alpha(white, 0.03));
+}
+
+.shader-strip-none {
+  color: alpha(white, 0.38);
+  -gtk-icon-size: 28px;
+}
+
+.shader-strip-kept {
+  margin: 6px;
+  padding: 4px;
+  border-radius: 50%;
+  color: white;
+  background-color: rgba(0, 0, 0, 0.55);
+  -gtk-icon-size: 12px;
+}
+
+button.shader-strip-card:not(.kept) .shader-strip-kept {
+  opacity: 0;
+}
+
+.shader-strip-title {
+  padding: 6px 9px 7px 9px;
+  font-size: 0.92em;
+  font-weight: 500;
+}
+
+.shader-strip-description {
+  font-size: 0.88em;
+  color: alpha(white, 0.72);
 }
 
 .appearance-footer {

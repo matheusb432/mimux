@@ -9,7 +9,7 @@ use mimux_application::ghostty::{
     ports::{NativeSessionTab, NativeTab, NativeTabCloseReason, NativeTabUpdate},
 };
 use mimux_models::{
-    HostSession, ProfileId, ProjectId, RemoteHost,
+    HostSession, ProfileId, ProjectId, ProjectPath, RemoteHost,
     agents::{AgentThreadHistory, AgentsSnapshot},
     apps::{AppId, AppName, items::AppFeed},
     claude_usage::ClaudeUsageSnapshot,
@@ -26,9 +26,23 @@ use super::{
     task_picker::{TaskPickerReply, TaskPickerRequest, TaskPickerState},
     uploads::{UploadReply, UploadRequest},
 };
-use crate::summon_context::SummonTab;
+use crate::{
+    pane_folder::ShownTerminal, summon_context::SummonTab, tab_terminal::TerminalStreamConnector,
+};
 
-/// What the desktop asks of the window, mirroring its renderer port.
+/// Where a new session outside every project starts on its machine.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ScratchFolder {
+    Home,
+    /// A folder the user chose, where the session starts or else fails to start.
+    Chosen(ProjectPath),
+    /// The folder of the pane this terminal shows, as `tab-inherit-working-directory` asks, or
+    /// else the home folder when that folder is unknown or its machine refuses it.
+    Inherited(ShownTerminal),
+}
+
+/// What the desktop asks of the window: its renderer port's requests, and what the port leaves
+/// out.
 pub enum RenderRequest {
     Tabs(Reply<Vec<NativeTab>>),
     UpdateTabs(NativeTabUpdate, Reply<()>),
@@ -37,6 +51,8 @@ pub enum RenderRequest {
     FocusTab(u64, Reply<()>),
     SetTabTitle(u64, String, Reply<()>),
     Reload(Reply<()>),
+    /// Whether the window shows a local shell tab, which the desktop's tabs leave out.
+    ShowsLocalShell(Reply<bool>),
 }
 
 pub type Reply<T> = oneshot::Sender<Result<T, RenderError>>;
@@ -62,6 +78,9 @@ pub enum ShellCommand {
     /// The sessions outside every project running on this machine and configured hosts, which a
     /// window that keeps its own sessions can attach.
     SessionsOutsideProjects(Vec<HostSession>),
+    /// The desktop started a session outside every project for a window that keeps no such
+    /// sessions, which the quake window shows instead.
+    OpenInQuake(HostSession),
     /// Answers [`ShellEvent::SummarizeProfiles`].
     ProfileSummaries(ProfileSummaries),
     /// Every agent the server knows, for the Agents panel and the tabs' marks.
@@ -74,6 +93,8 @@ pub enum ShellCommand {
     AppItems(Vec<Arc<AppFeed>>),
     /// The configured apps' names, for their items' rows.
     AppNames(Vec<(AppId, AppName)>),
+    /// Each project's branch state, for the Agents panel's Branches zone.
+    Branches(gtl_models::projects::branches::ProjectBranchesSnapshot),
     /// The desktop finished an Agents panel request.
     Agent(AgentReply),
     /// The desktop read an upload destination, or an upload batch moved on.
@@ -85,6 +106,9 @@ pub enum ShellCommand {
     /// What the task picker remembered at a previous launch, which the desktop read as it
     /// started.
     RestoreTaskPicker(TaskPickerState),
+    /// The server first answered a window that started without it; session tabs' streams open
+    /// through this connector from now on.
+    ServerConnected(Box<TerminalStreamConnector>),
 }
 
 /// The session tabs a window opens at launch, before it shows, in order, and the session it
@@ -101,6 +125,8 @@ pub enum ShellEvent {
     /// A session tab closed for a reason other than the desktop's own request.
     Closed {
         key: String,
+        /// The session the tab showed, which a task that keeps its own sessions goes by.
+        session: HostSession,
         reason: NativeTabCloseReason,
     },
     /// The user asked for the session picker.
@@ -111,10 +137,12 @@ pub enum ShellEvent {
     /// [`ShellCommand::MoveFailed`] answers when the move did not save.
     MoveTabs(MoveDesktopTabs),
     /// The user asked for a new session outside every project on this machine, or on a host,
-    /// whose tab goes right after `insert_after`'s, or else after its machine's last.
+    /// in `folder` there, whose tab goes right after `insert_after`'s, or else after its
+    /// machine's last.
     StartScratch {
         host: Option<RemoteHost>,
         insert_after: Option<HostSession>,
+        folder: ScratchFolder,
     },
     /// The user asked for the project's next free numbered session on this machine, or on a
     /// host, which a window that keeps its own sessions starts; its tab goes right after

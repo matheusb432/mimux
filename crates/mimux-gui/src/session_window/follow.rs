@@ -15,7 +15,7 @@ use mimux_gui::{
 };
 use tokio::sync::{mpsc, watch};
 
-use super::{Chrome, SessionWindow, batches};
+use super::{SessionWindow, batches};
 
 /// How often an open Agents panel redraws its elapsed times, which count minutes.
 const AGENTS_REDRAW_INTERVAL: Duration = Duration::from_secs(15);
@@ -33,7 +33,7 @@ impl SessionWindow {
         spawn_notice_loop(Rc::downgrade(self), notices);
         spawn_desktop_watch(Rc::downgrade(self), desktop);
         spawn_server_watch(Rc::downgrade(self), self.server_link.reach());
-        if matches!(self.chrome, Chrome::Main(_)) {
+        if self.agents.is_some() || self.inbox.is_some() {
             spawn_agents_redraw(Rc::downgrade(self));
         }
     }
@@ -111,8 +111,8 @@ fn spawn_server_watch(session: Weak<SessionWindow>, mut reach: watch::Receiver<S
     });
 }
 
-/// Redraws an open Agents panel's elapsed times while the window lives, and reads the usage
-/// account choices again in case their file monitor missed a change.
+/// Redraws an open Agents panel's and needs-you sheet's elapsed times while the window lives, and
+/// reads the usage account choices again in case their file monitor missed a change.
 fn spawn_agents_redraw(session: Weak<SessionWindow>) {
     glib::timeout_add_local(AGENTS_REDRAW_INTERVAL, move || {
         let Some(session) = session.upgrade() else {

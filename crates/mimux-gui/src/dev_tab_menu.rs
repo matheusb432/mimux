@@ -12,8 +12,8 @@ use gtk4::{gdk, glib, prelude::*};
 use mimux_application::ghostty::ports::{NativeSessionTab, NativeTabProject, NativeTabUpdate};
 use mimux_gui::{
     quake::list::{QuakeContext, QuakeList, QuakeListCommand, QuakeListView, QuakeTab},
+    window_capabilities::{WindowCapabilities, WindowLayout},
     window_shell::{
-        WindowSessions,
         host_monogram::HostMonograms,
         row::{HostBadge, TabLabel, TabRowEntry, TabRowKey},
         status_card::StatusCardAction,
@@ -30,13 +30,15 @@ use mimux_models::{
 };
 
 use crate::{
+    dev_glass_light,
     dev_scene::{self, SceneExit},
+    dev_tab_glow::TabGlowPreset,
     invocation::{DevTabMenuArguments, DevTabMenuScene},
     motion,
     overlay_layer::{OverlayLayer, PanelSide},
     quake_overlay::QuakeOverlay,
     style::{self, ChromeColors},
-    tab_row::{TabRow, tab_menu::TabMenuHooks},
+    tab_row::{TabGlowLook, TabRow, tab_menu::TabMenuHooks},
 };
 
 const APPLICATION_ID: &str = "io.github.mimux.Gui.DevTabMenu";
@@ -105,7 +107,7 @@ fn row_of(scene: Scene) -> anyhow::Result<InventedRow> {
 
 /// The invented window: its tabs, which the menu opens on, and the catalog its menus read.
 struct Scene {
-    window: WindowSessions,
+    window: WindowCapabilities,
     tabs: Vec<InventedTab>,
     opened: usize,
     /// Clicks the menu's Kill once, or asks the quake list to kill the selected session.
@@ -121,15 +123,20 @@ struct Scene {
 pub(crate) fn run(arguments: &DevTabMenuArguments) -> anyhow::Result<ExitCode> {
     let scene = Rc::new(scene(arguments.scene).context("inventing the tab row's sessions")?);
     let output = arguments.output.clone();
+    let light = arguments.glass_light;
+    let glow = arguments
+        .tab_glow
+        .map_or(TabGlowLook::WINDOW, TabGlowPreset::look);
     dev_scene::run(APPLICATION_ID, move |application, exit| {
-        open_window(application, &scene, output, exit)
+        dev_glass_light::load_on_default_display(light);
+        open_window(application, &scene, (output, glow), exit)
     })
 }
 
 fn open_window(
     application: &libadwaita::Application,
     scene: &Rc<Scene>,
-    output: PathBuf,
+    (output, glow): (PathBuf, TabGlowLook),
     exit: &SceneExit,
 ) -> anyhow::Result<()> {
     if let Some(display) = gdk::Display::default() {
@@ -148,7 +155,7 @@ fn open_window(
         .opens_list
         .then(|| quake_list_view(scene, &ids))
         .transpose()?;
-    let quake = scene.window == WindowSessions::Own;
+    let quake = scene.window.layout == WindowLayout::BottomTabs;
     let hooks = hooks(scene, &ids, &entries);
     let layer = OverlayLayer::new();
     let tab_row = TabRow::new(
@@ -160,6 +167,7 @@ fn open_window(
         },
         hooks,
     );
+    tab_row.set_glow_look(glow);
     let terminal = invented_terminal(quake);
     let stage = gtk4::Overlay::builder().child(&terminal).build();
     let list = list_view.map(|view| {
@@ -220,6 +228,7 @@ fn open_window(
 /// asking to kill its session when the scene kills.
 fn quake_list_view(scene: &Scene, ids: &[NativeTabId]) -> anyhow::Result<QuakeListView> {
     let context = QuakeContext {
+        holds_local_shells: false,
         tabs: scene
             .tabs
             .iter()
@@ -227,10 +236,12 @@ fn quake_list_view(scene: &Scene, ids: &[NativeTabId]) -> anyhow::Result<QuakeLi
             .enumerate()
             .map(|(index, (tab, id))| QuakeTab {
                 id: *id,
-                session: &tab.session,
+                session: tab.session.clone(),
                 mark: None,
                 selected: index == scene.opened,
                 stopped: tab.card == Some(StatusCardAction::Reopen),
+                attached: mimux_models::terminal::AttachedTerminal::Session,
+                project: tab.project.clone(),
             })
             .collect(),
         catalog: Some(&scene.catalog),
@@ -548,7 +559,7 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
         DevTabMenuScene::Offline => 3,
     };
     Ok(Scene {
-        window: WindowSessions::ProfileTabs,
+        window: WindowCapabilities::MAIN,
         tabs: vec![editing, agents, stopped, offline],
         opened,
         clicks_kill: matches!(scene, DevTabMenuScene::Kill | DevTabMenuScene::AgentKill),
@@ -564,7 +575,7 @@ fn scene(scene: DevTabMenuScene) -> anyhow::Result<Scene> {
 fn quake_scene(scene: DevTabMenuScene, catalog: &TerminalCatalog) -> anyhow::Result<Option<Scene>> {
     let local = |session: &str| name(session).map(HostSession::local);
     let quake = |tabs, opened| Scene {
-        window: WindowSessions::Own,
+        window: WindowCapabilities::QUAKE,
         tabs,
         opened,
         clicks_kill: false,

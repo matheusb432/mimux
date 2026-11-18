@@ -1,7 +1,9 @@
 // A stand-in for the quake, for the headless shell checks: a GTK 4 application named as the quake
 // for MIMUX_STANDIN_PORT that serves `io.github.mimux.Quake1` as mimux-gui does, records the
-// extension's calls, and takes the checks' requests on `io.github.mimux.QuakeStandIn`. With
-// MIMUX_STANDIN_RECOVERY=1 it shows a window it never names, as mimux-gui's recovery window.
+// extension's calls, and takes the checks' requests on `io.github.mimux.QuakeStandIn`, which also
+// sets the agents its `Attention` lists, whether it says what waits, and refuses an answer; an
+// answer removes its agent, as the server's next report would. With MIMUX_STANDIN_RECOVERY=1 it
+// shows a window it never names, as mimux-gui's recovery window.
 
 import Gdk from "gi://Gdk?version=4.0";
 import Gio from "gi://Gio";
@@ -20,13 +22,19 @@ const QUAKE_XML = `<node><interface name="io.github.mimux.Quake1">
   <property name="WindowPath" type="o" access="read"/>
   <property name="Placement" type="a{sv}" access="read"/>
   <property name="Pinned" type="b" access="read"/>
+  <property name="Attention" type="a{sv}" access="read"/>
   <method name="ResizedTo"><arg type="a{sv}" direction="in"/></method>
   <method name="Summoned"><arg type="a{sv}" direction="in"/></method>
+  <method name="AnswerAgent"><arg type="a{sv}" direction="in"/></method>
+  <method name="ShowAgent"><arg type="a{sv}" direction="in"/></method>
 </interface></node>`;
 const CONTROL_XML = `<node><interface name="io.github.mimux.QuakeStandIn">
   <method name="Calls"><arg type="s" direction="out"/></method>
   <method name="SetAutohide"><arg type="b" direction="in"/></method>
   <method name="SetPinned"><arg type="b" direction="in"/></method>
+  <method name="SetAttention"><arg type="s" direction="in"/></method>
+  <method name="SetAvailable"><arg type="b" direction="in"/></method>
+  <method name="RefuseNextAnswer"/>
   <method name="OpenDialog"/>
   <method name="CloseDialog"/>
   <method name="Quit"/>
@@ -36,6 +44,11 @@ const calls = [{ method: "Started", background }];
 let windowPath = "/";
 let autohide = false;
 let pinned = false;
+/** The agents `Attention` lists, as the checks set them: `id`, `revision`, `session`, and so on. */
+let agents = [];
+/** Whether `Attention` says what waits, as the quake does while it reaches its server. */
+let available = true;
+let refuseNextAnswer = false;
 const sizes = {};
 // The exported objects stay referenced: a collected wrapper unexports its interface.
 let quakeObject = null;
@@ -65,6 +78,32 @@ function placement() {
   });
 }
 
+function attention() {
+  const listed = available ? agents : [];
+  const entries = listed.map((agent) => ({
+    id: new GLib.Variant("s", agent.id),
+    revision: new GLib.Variant("t", agent.revision ?? 1),
+    session: new GLib.Variant("s", agent.session ?? agent.id),
+    host: new GLib.Variant("s", agent.host ?? ""),
+    maker: new GLib.Variant("s", agent.maker ?? "Claude"),
+    title: new GLib.Variant("s", agent.title ?? ""),
+    kind: new GLib.Variant("s", agent.kind ?? "permission"),
+    detail: new GLib.Variant("s", agent.detail ?? ""),
+    "since-ms": new GLib.Variant("x", agent.sinceMs ?? 0),
+    answers: new GLib.Variant("a(ss)", agent.answers ?? []),
+    shown: new GLib.Variant("b", agent.shown ?? false),
+  }));
+  const failedOnly = listed.every((agent) => agent.kind === "failed");
+  return new GLib.Variant("a{sv}", {
+    mark: new GLib.Variant(
+      "s",
+      listed.length === 0 ? "" : failedOnly ? "failed" : "needs-owner",
+    ),
+    entries: new GLib.Variant("aa{sv}", entries),
+    available: new GLib.Variant("b", available),
+  });
+}
+
 function changed(name, value) {
   quakeObject.emit_property_changed(name, value);
   quakeObject.flush();
@@ -82,6 +121,37 @@ const quake = {
   },
   get Pinned() {
     return pinned;
+  },
+  get Attention() {
+    return attention().deepUnpack();
+  },
+  AnswerAgent(answer) {
+    const id = answer.id.unpack();
+    const revision = Number(answer.revision.unpack());
+    calls.push({
+      method: "AnswerAgent",
+      id,
+      revision,
+      answer: answer.answer.unpack(),
+    });
+    if (refuseNextAnswer) {
+      refuseNextAnswer = false;
+      throw new GLib.Error(
+        Gio.DBusError,
+        Gio.DBusError.FAILED,
+        "the agent's wait changed since that request was made",
+      );
+    }
+    const before = agents.length;
+    agents = agents.filter(
+      (agent) => agent.id !== id || (agent.revision ?? 1) !== revision,
+    );
+    if (agents.length !== before) {
+      changed("Attention", attention());
+    }
+  },
+  ShowAgent(entry) {
+    calls.push({ method: "ShowAgent", id: entry.id.unpack() });
   },
   ResizedTo(size) {
     const connector = size.connector.unpack();
@@ -113,6 +183,17 @@ application.connect("startup", () => {
     SetPinned(enabled) {
       pinned = enabled;
       changed("Pinned", new GLib.Variant("b", pinned));
+    },
+    SetAttention(json) {
+      agents = JSON.parse(json);
+      changed("Attention", attention());
+    },
+    SetAvailable(value) {
+      available = value;
+      changed("Attention", attention());
+    },
+    RefuseNextAnswer() {
+      refuseNextAnswer = true;
     },
     OpenDialog() {
       dialog = new Gtk.Window({

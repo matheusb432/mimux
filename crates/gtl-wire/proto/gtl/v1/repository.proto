@@ -1,0 +1,201 @@
+syntax = "proto3";
+
+package gtl.v1;
+
+import "gtl/v1/common.proto";
+import "gtl/v1/repository_status.proto";
+import "gtl/v1/repository_sync.proto";
+
+service RepositoryService {
+  rpc PlanRepositoryPush(PlanRepositoryPushRequest) returns (PlanRepositoryPushResponse);
+  rpc ExecuteRepositoryPush(ExecuteRepositoryPushRequest) returns (ExecuteRepositoryPushResponse);
+  rpc PlanRecursiveRepositoryPush(PlanRecursiveRepositoryPushRequest) returns (PlanRecursiveRepositoryPushResponse);
+  rpc ExecuteRecursiveRepositoryPush(ExecuteRecursiveRepositoryPushRequest) returns (ExecuteRecursiveRepositoryPushResponse);
+  rpc PullRepository(PullRepositoryRequest) returns (PullRepositoryResponse);
+  rpc GetRepositoryStatus(GetRepositoryStatusRequest) returns (GetRepositoryStatusResponse);
+  rpc GetRecursiveRepositoryStatuses(GetRecursiveRepositoryStatusesRequest) returns (GetRecursiveRepositoryStatusesResponse);
+  rpc GetWorktreeStatuses(GetWorktreeStatusesRequest) returns (GetWorktreeStatusesResponse);
+}
+
+message PullRepositoryRequest {
+  string repository_path = 1;
+  bool dry_run = 2;
+}
+
+message PullRepositoryResponse {
+  RepositorySyncResult result = 1;
+}
+
+message OperationDetail {
+  string detail = 1;
+}
+
+message PendingChanges {
+  uint64 changed_paths = 1;
+  uint64 staged_paths = 2;
+  uint64 unprepared_paths = 3;
+  uint64 commits_ahead = 4;
+}
+
+message RepositoryPushTarget {
+  string project_name = 1;
+  string repository_root = 2;
+  string branch = 3;
+  string remote = 4;
+  reserved 5;
+  reserved "remote_url";
+  repeated string remote_urls = 7;
+  PendingChanges pending = 6;
+}
+
+message PlanRepositoryPushRequest {
+  string repository_path = 1;
+}
+
+message PlanRepositoryPushResponse {
+  oneof outcome {
+    RepositoryPushTarget ready = 1;
+    OperationDetail refused = 2;
+  }
+}
+
+enum RepositoryPushMode {
+  REPOSITORY_PUSH_MODE_UNSPECIFIED = 0;
+  REPOSITORY_PUSH_MODE_EXISTING_COMMITS = 1;
+  REPOSITORY_PUSH_MODE_COMMIT_CHANGES = 2;
+}
+
+message ExecuteRepositoryPushRequest {
+  RepositoryPushTarget target = 1;
+  RepositoryPushMode mode = 2;
+  optional string message = 3;
+}
+
+enum RepositoryPushStatus {
+  REPOSITORY_PUSH_STATUS_UNSPECIFIED = 0;
+  REPOSITORY_PUSH_STATUS_NO_OP = 1;
+  REPOSITORY_PUSH_STATUS_COMPLETED = 2;
+  REPOSITORY_PUSH_STATUS_REFUSED = 3;
+  REPOSITORY_PUSH_STATUS_FAILED = 4;
+}
+
+message RepositoryPushAttempt {
+  optional string created_commit_id = 1;
+}
+
+message RepositoryMutationProgress {
+  oneof state {
+    Empty unchanged = 1;
+    Empty staged = 2;
+    string created_commit_id = 3;
+    RepositoryPushAttempt push_attempted = 4;
+  }
+}
+
+message ExecuteRepositoryPushResponse {
+  RepositoryPushStatus status = 1;
+  string detail = 2;
+  RepositoryMutationProgress progress = 3;
+}
+
+message PushDestination {
+  string branch = 1;
+  string remote = 2;
+}
+
+message RecursivePushTarget {
+  string repository_root = 1;
+  string label = 2;
+  oneof destination {
+    PushDestination push = 3;
+    PushDestination synced = 4;
+    OperationDetail skip = 5;
+  }
+}
+
+message PlanRecursiveRepositoryPushRequest {
+  string root = 1;
+}
+
+message RecursivePushPlan {
+  repeated RecursivePushTarget targets = 1;
+}
+
+message PlanRecursiveRepositoryPushResponse {
+  oneof outcome {
+    RecursivePushPlan ready = 1;
+    OperationDetail refused = 2;
+  }
+}
+
+message ExecuteRecursiveRepositoryPushRequest {
+  repeated RecursivePushTarget targets = 1;
+}
+
+enum RecursivePushStatus {
+  RECURSIVE_PUSH_STATUS_UNSPECIFIED = 0;
+  RECURSIVE_PUSH_STATUS_OK = 1;
+  RECURSIVE_PUSH_STATUS_PARTIAL = 2;
+  RECURSIVE_PUSH_STATUS_FAILED = 3;
+}
+
+enum RecursivePushRepositoryStatus {
+  RECURSIVE_PUSH_REPOSITORY_STATUS_UNSPECIFIED = 0;
+  RECURSIVE_PUSH_REPOSITORY_STATUS_PUSHED = 1;
+  RECURSIVE_PUSH_REPOSITORY_STATUS_UP_TO_DATE = 2;
+  RECURSIVE_PUSH_REPOSITORY_STATUS_SKIPPED = 3;
+  RECURSIVE_PUSH_REPOSITORY_STATUS_FAILED = 4;
+}
+
+message RecursivePushRepositoryResult {
+  string label = 1;
+  RecursivePushRepositoryStatus status = 2;
+  optional string detail = 3;
+}
+
+message ExecuteRecursiveRepositoryPushResponse {
+  RecursivePushStatus status = 1;
+  repeated RecursivePushRepositoryResult results = 2;
+}
+
+message GetRepositoryStatusRequest {
+  string repository_path = 1;
+}
+
+message GetRecursiveRepositoryStatusesRequest {
+  string root = 1;
+}
+
+message GetRepositoryStatusResponse {
+  repeated RepositoryStatusResult results = 1;
+}
+
+message GetRecursiveRepositoryStatusesResponse {
+  repeated RepositoryStatusResult results = 1;
+}
+
+message GetWorktreeStatusesRequest {
+  string repository_path = 1;
+  // Also include clean worktrees that are only behind the local comparison branch.
+  bool include_inactive = 2;
+}
+
+message GetWorktreeStatusesResponse {
+  // Local branch name, or HEAD when an unregistered invocation is detached.
+  string comparison = 1;
+  repeated WorktreeStatus worktrees = 2;
+}
+
+message WorktreeStatus {
+  string path = 1;
+  // Branch name or HEAD for a detached worktree; absent when unreadable.
+  optional string head = 2;
+  // Absent when the local comparison could not be read.
+  WorktreeDivergence divergence = 3;
+  RepositoryStatusChanges changes = 4;
+}
+
+message WorktreeDivergence {
+  uint64 ahead = 1;
+  uint64 behind = 2;
+}

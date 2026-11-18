@@ -26,6 +26,7 @@ pub(crate) const fn harness_name(harness: AgentHarness) -> &'static str {
 /// What an agent is doing, in one word.
 pub(crate) const fn agent_state(agent: &AgentStatus) -> &'static str {
     match &agent.activity {
+        _ if agent.silent_since.is_some() => "silent",
         AgentActivity::Working => "working",
         AgentActivity::Waiting(_) => "waiting",
         AgentActivity::Done(_) if agent.live_subagents > 0 => "delegating",

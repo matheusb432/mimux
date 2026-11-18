@@ -19,6 +19,13 @@ pub enum ServerReach {
         cause: String,
         retry_at: Instant,
     },
+    /// The server answered but refused the window, which tries again only when asked.
+    Refused {
+        /// Why, in a few words: the failure's innermost error.
+        reason: String,
+        /// The whole failure.
+        cause: String,
+    },
 }
 
 /// One server's reach, retry requests, and configured hosts; clones share them.
@@ -51,6 +58,13 @@ impl ServerLink {
     pub fn lost(&self, cause: String, retry_at: Instant) {
         self.reach
             .send_replace(ServerReach::Lost { cause, retry_at });
+    }
+
+    /// Reports that the server answered but refused the window for `reason`, the innermost error
+    /// of `cause`.
+    pub fn refused(&self, reason: String, cause: String) {
+        self.reach
+            .send_replace(ServerReach::Refused { reason, cause });
     }
 
     #[must_use]

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use mimux_client::{MimuxClient, mount_app_request};
 use mimux_models::{
     ProjectId,
@@ -41,6 +43,13 @@ impl From<RequestError> for AppMountFailure {
     }
 }
 
+/// The grant a frame loads through.
+pub(crate) struct AppMountGrant {
+    pub(crate) credential: ConnectionCredential,
+    /// How long ago the server issued it: a mount may answer with a grant an earlier one got.
+    pub(crate) age: Duration,
+}
+
 /// Opens `app` at `link` for this device, scoped to `project` when given, and returns the grant
 /// its frame loads through. The server starts the app first when its socket does not answer.
 pub(crate) async fn mount_app(
@@ -48,8 +57,8 @@ pub(crate) async fn mount_app(
     app: &AppId,
     link: &AppLink,
     project: Option<&ProjectId>,
-) -> Result<ConnectionCredential, AppMountFailure> {
-    let url = grpc_client
+) -> Result<AppMountGrant, AppMountFailure> {
+    let response = grpc_client
         .apps()
         .mount_app(mount_app_request(pb::MountAppRequest {
             app_id: app.to_string(),
@@ -58,10 +67,12 @@ pub(crate) async fn mount_app(
         }))
         .await
         .map_err(|status| AppMountFailure::from(RequestError::from(status)))?
-        .into_inner()
-        .url;
-    mimux_wire::apps::decode_mounted_url(&url)
-        .map(|(grant, _)| grant)
+        .into_inner();
+    mimux_wire::apps::decode_mounted_url(&response.url)
+        .map(|(credential, _)| AppMountGrant {
+            credential,
+            age: Duration::from_millis(response.grant_age_ms),
+        })
         .ok_or_else(|| AppMountFailure::Request(RequestError::invalid_response()))
 }
 

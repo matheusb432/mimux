@@ -20,3 +20,12 @@ priority = 50
 [[profile.default.overrides]]
 filter = 'test(=frame_rig::hold_generated_server) | test(=appearance_traffic::report_appearance_traffic) | test(=frame_traffic::report_frame_traffic)'
 slow-timeout = { period = "60s" }
+
+# gtl's CLI tests each start the git module and drive the CLI as a child process, the pager ones in
+# a PTY against deadlines; one at a time, they do not contend with each other.
+[test-groups.gtl-cli-process]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'package(gtl-tests) & (test(/^diff::/) | test(/^diff_settings::/) | test(/^diff_tui::/) | test(/^push::/) | test(/^server_error::/))'
+test-group = "gtl-cli-process"

@@ -174,12 +174,23 @@ pub(super) async fn run(
         .map(|directory| ProjectPath::try_new(directory.into()))
         .transpose()
         .map_err(|_| invalid_argument("directory"))?;
+    let idle_session = request
+        .idle_session_name
+        .map(SessionName::try_new)
+        .transpose()
+        .map_err(|_| invalid_argument("idle_session_name"))?;
     let target = match request.target {
         Some(run_terminal_command_request::Target::ProjectId(project)) => {
             RunTerminalCommandTarget::Project {
                 project: ProjectId::try_new(project).map_err(|_| invalid_argument("project_id"))?,
                 directory,
+                idle_session,
             }
+        }
+        _ if idle_session.is_some() => {
+            return Err(rejected(
+                &"an idle session applies only to a project's command",
+            ));
         }
         Some(run_terminal_command_request::Target::ScratchNameBase(base)) => {
             RunTerminalCommandTarget::Scratch {

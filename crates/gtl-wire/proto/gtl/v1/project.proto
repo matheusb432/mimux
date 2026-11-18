@@ -1,0 +1,329 @@
+syntax = "proto3";
+
+package gtl.v1;
+
+import "gtl/v1/common.proto";
+import "gtl/v1/repository.proto";
+import "gtl/v1/repository_status.proto";
+import "gtl/v1/repository_sync.proto";
+
+service ProjectService {
+  // Creates one active managed project and returns its ID.
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
+
+  // Gets a managed project, including a paused project.
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
+  rpc UpdateProjectFavorite(UpdateProjectFavoriteRequest) returns (UpdateProjectFavoriteResponse);
+  // Resolves the directory source of a managed project, including a paused project.
+  rpc GetProjectRepository(GetProjectRepositoryRequest) returns (GetProjectRepositoryResponse);
+
+  // Lists active projects in ascending project ID order.
+  rpc ListActiveProjects(ListActiveProjectsRequest) returns (ListActiveProjectsResponse);
+
+  // Pauses one managed project.
+  rpc PauseProject(PauseProjectRequest) returns (PauseProjectResponse);
+
+  // Resumes one managed project.
+  rpc ResumeProject(ResumeProjectRequest) returns (ResumeProjectResponse);
+
+  // Restores projects to the managed catalogue.
+  rpc ManageProjects(ManageProjectsRequest) returns (ManageProjectsResponse);
+
+  // Removes projects from the managed catalogue without changing their trees.
+  rpc UnmanageProjects(UnmanageProjectsRequest) returns (UnmanageProjectsResponse);
+  rpc PushProjectRepositories(PushProjectRepositoriesRequest) returns (PushProjectRepositoriesResponse);
+  rpc PullProjectRepositories(PullProjectRepositoriesRequest) returns (PullProjectRepositoriesResponse);
+  rpc GetProjectRepositoryStatuses(GetProjectRepositoryStatusesRequest) returns (GetProjectRepositoryStatusesResponse);
+
+  // Reads this machine's default project scope.
+  rpc GetProjectScope(GetProjectScopeRequest) returns (GetProjectScopeResponse);
+
+  // Sets or clears this machine's default project scope; later reads and defaults observe it.
+  rpc UpdateProjectScope(UpdateProjectScopeRequest) returns (UpdateProjectScopeResponse);
+
+  // Streams the branch state of the default scope's active projects: all of it first, then all of
+  // it again whenever it changes.
+  rpc WatchProjectBranches(WatchProjectBranchesRequest) returns (stream WatchProjectBranchesResponse);
+
+  // Pushes one active project's checked-out branch to origin, whatever push-all exclusions say.
+  rpc PushProjectBranch(PushProjectBranchRequest) returns (PushProjectBranchResponse);
+}
+
+message WatchProjectBranchesRequest {}
+
+message WatchProjectBranchesResponse {
+  // In ascending project ID order.
+  repeated ProjectBranches projects = 1;
+}
+
+message ProjectBranches {
+  string project_id = 1;
+  string project_name = 2;
+  oneof checkout {
+    RepositoryAbsentStatus absent = 3;
+    ProjectCheckout present = 4;
+  }
+}
+
+message ProjectCheckout {
+  oneof head {
+    RepositoryStatusUnavailable unavailable = 1;
+    RepositoryStatusDetached detached = 2;
+    CheckoutBranch branch = 3;
+  }
+  RepositoryStatusChanges changes = 4;
+  // Absent while no linked worktree has work in it.
+  LinkedWorktrees linked = 5;
+}
+
+message CheckoutBranch {
+  string name = 1;
+  // origin, then the remotes named after the other boxes, each only when the checkout has it.
+  repeated RemoteBranch remotes = 2;
+}
+
+// The branch compared with the remote's copy of it, as that remote's last fetch recorded it.
+message RemoteBranch {
+  string remote = 1;
+  oneof divergence {
+    // The remote held no branch of this name.
+    Empty missing = 2;
+    WorktreeDivergence counted = 3;
+    Empty unavailable = 4;
+  }
+}
+
+message LinkedWorktrees {
+  // The local branch the worktrees are compared with.
+  string comparison = 1;
+  repeated WorktreeStatus worktrees = 2;
+}
+
+message PushProjectBranchRequest {
+  string project_id = 1;
+}
+
+message PushProjectBranchResponse {
+  RepositorySyncResult result = 1;
+}
+
+// Projects that batch operations and the terminal UI cover by default on this machine.
+message ProjectScope {
+  // Canonical project IDs without duplicates, in ascending order in responses; never empty.
+  // IDs need not belong to this machine's catalogue.
+  repeated string project_ids = 1;
+}
+
+message GetProjectScopeRequest {}
+
+message GetProjectScopeResponse {
+  // Absent when no scope is set, so defaults cover every project.
+  ProjectScope scope = 1;
+}
+
+message UpdateProjectScopeRequest {
+  oneof update {
+    // Replaces the scope.
+    ProjectScope scope = 1;
+    // Removes the scope so defaults cover every project; succeeds when none is set.
+    Empty clear = 2;
+  }
+}
+
+message UpdateProjectScopeResponse {}
+
+// Whether a project query applies this machine's default project scope.
+enum ProjectScopeFilter {
+  PROJECT_SCOPE_FILTER_UNSPECIFIED = 0;
+  // The scope's projects, or every project when no scope is set.
+  PROJECT_SCOPE_FILTER_DEFAULT_SCOPE = 1;
+  // Every project, ignoring the scope.
+  PROJECT_SCOPE_FILTER_ALL = 2;
+  // Only the scope's projects; fails with ProjectFailureScopeUnset when no scope is set.
+  PROJECT_SCOPE_FILTER_DEFAULT_SCOPE_ONLY = 3;
+}
+
+message PushProjectRepositoriesRequest {
+  bool dry_run = 1;
+  ProjectScopeFilter scope_filter = 2;
+}
+
+message PullProjectRepositoriesRequest {
+  bool dry_run = 1;
+  ProjectScopeFilter scope_filter = 2;
+}
+
+enum ProjectSyncExit {
+  PROJECT_SYNC_EXIT_UNSPECIFIED = 0;
+  PROJECT_SYNC_EXIT_CLEAN = 1;
+  PROJECT_SYNC_EXIT_WARNING = 2;
+  PROJECT_SYNC_EXIT_FAILED = 3;
+}
+
+message PushProjectRepositoriesResponse {
+  repeated RepositorySyncResult selected = 1;
+  ProjectSyncExit exit = 2;
+  repeated string excluded_project_names = 3;
+}
+
+message PullProjectRepositoriesResponse {
+  repeated RepositorySyncResult results = 1;
+  ProjectSyncExit exit = 2;
+}
+
+message GetProjectRepositoryStatusesRequest {
+  ProjectScopeFilter scope_filter = 1;
+}
+
+message GetProjectRepositoryStatusesResponse {
+  repeated RepositoryStatusResult results = 1;
+}
+
+message CreateProjectRequest {
+  // The caller-generated canonical 2 to 4 character uppercase project ID.
+  string project_id = 1;
+  ProjectCreation project = 2;
+}
+
+message CreateProjectResponse {
+  string project_id = 1;
+}
+
+message ProjectCreation {
+  reserved 4, 5;
+  reserved "mux_session_name", "affiliation";
+
+  string title = 1;
+  ProjectSource source = 2;
+  optional string git_remote = 3;
+  optional string color = 6;
+  repeated string groups = 7;
+  // Defaults to true when omitted.
+  optional bool include_in_full_export = 8;
+}
+
+message GetProjectRepositoryRequest {
+  string project_id = 1;
+}
+
+message GetProjectRepositoryResponse {
+  string repository_root = 1;
+}
+
+message GetProjectRequest {
+  // The canonical 2 to 4 character uppercase project ID.
+  string project_id = 1;
+}
+
+message UpdateProjectFavoriteRequest {
+  string project_id = 1;
+  optional bool favorite = 2;
+}
+
+message UpdateProjectFavoriteResponse {}
+
+message GetProjectResponse {
+  reserved 5, 7;
+  reserved "mux_session_name", "affiliation";
+
+  string id = 1;
+  string title = 2;
+  ProjectSource source = 3;
+  optional string git_remote = 4;
+  ProjectStatus status = 6;
+  optional string color = 8;
+  repeated string groups = 9;
+}
+
+message ListActiveProjectsRequest {}
+
+message ListActiveProjectsResponse {
+  repeated Project projects = 1;
+}
+
+enum ProjectOperationMode {
+  PROJECT_OPERATION_MODE_UNSPECIFIED = 0;
+  PROJECT_OPERATION_MODE_PREVIEW = 1;
+  PROJECT_OPERATION_MODE_APPLY = 2;
+}
+
+enum ProjectMutationOutcome {
+  PROJECT_MUTATION_OUTCOME_UNSPECIFIED = 0;
+  PROJECT_MUTATION_OUTCOME_CHANGED = 1;
+  PROJECT_MUTATION_OUTCOME_UNCHANGED = 2;
+}
+
+message PauseProjectRequest {
+  string project_id = 1;
+  ProjectOperationMode mode = 2;
+}
+
+message PauseProjectResponse {
+  ProjectMutationOutcome outcome = 1;
+  // The resulting status for apply, or the prospective status for preview.
+  ProjectStatus target_status = 2;
+}
+
+message ResumeProjectRequest {
+  string project_id = 1;
+  ProjectOperationMode mode = 2;
+}
+
+message ResumeProjectResponse {
+  ProjectMutationOutcome outcome = 1;
+  // The resulting status for apply, or the prospective status for preview.
+  ProjectStatus target_status = 2;
+}
+
+message ManageProjectsRequest {
+  repeated string project_ids = 1;
+  ProjectOperationMode mode = 2;
+}
+
+message ManageProjectsResponse {
+  repeated ProjectMutation mutations = 1;
+}
+
+message UnmanageProjectsRequest {
+  repeated string project_ids = 1;
+  ProjectOperationMode mode = 2;
+}
+
+message UnmanageProjectsResponse {
+  repeated ProjectMutation mutations = 1;
+}
+
+message ProjectMutation {
+  string project_id = 1;
+  ProjectMutationOutcome outcome = 2;
+}
+
+message Project {
+  reserved 5, 7;
+  reserved "mux_session_name", "affiliation";
+
+  string id = 1;
+  string title = 2;
+  ProjectSource source = 3;
+  optional string git_remote = 4;
+  ProjectStatus status = 6;
+  optional string color = 8;
+  repeated string groups = 9;
+}
+
+message ProjectSource {
+  oneof source {
+    DirectorySource directory = 1;
+  }
+}
+
+message DirectorySource {
+  // Absolute native filesystem path. Repositories may be outside the user's home.
+  string path = 1;
+}
+
+enum ProjectStatus {
+  PROJECT_STATUS_UNSPECIFIED = 0;
+  PROJECT_STATUS_ACTIVE = 1;
+  PROJECT_STATUS_PAUSED = 2;
+}

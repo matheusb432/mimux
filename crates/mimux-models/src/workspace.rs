@@ -1,14 +1,10 @@
-//! The workspace both boxes replicate: its records, their identities and versions, and the
-//! cursors that follow a peer's changes.
+//! Core's records in the replica module: the aggregates both boxes replicate, the identities they
+//! share, and how a join matches them by name.
 
-mod peer;
 mod record;
 mod replacement;
 mod shared_id;
-mod sync;
-mod version;
 
-pub use peer::WorkspacePeerState;
 pub use record::{
     CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue, PairedDeviceValue,
     ProfileOrderValue, ProfileProjectsValue, ProfileValue, ProjectTabValue, ProjectTabsValue,
@@ -20,14 +16,7 @@ pub use record::{
     WorkspaceRecordValue,
 };
 pub use replacement::{
-    WorkspaceIdentities, WorkspaceLiveRecord, WorkspaceReplacement, WorkspaceReplacementKind,
-    copy_only_records, match_identities, match_live_identities, replace_workspace, translate_id,
-    translate_value,
+    WorkspaceIdentities, WorkspaceJoinMatch, WorkspaceLiveRecord, match_identities,
+    match_live_identities, match_workspace, translate_id, translate_value,
 };
 pub use shared_id::{ProfileSharedId, SharedId, SharedIdError};
-pub use sync::{
-    EncodedWorkspaceRecord, UnreadWorkspaceRecord, WorkspaceAnnouncement, WorkspaceCursor,
-    WorkspaceRecordPage, WorkspaceRecordPageError, WorkspaceStoreIncarnation,
-    WorkspaceSyncRevision,
-};
-pub use version::{WORKSPACE_CLOCK_LEAD_MAX, WorkspaceHlc, WorkspaceVersion};

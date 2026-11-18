@@ -4,15 +4,20 @@
 
 use std::collections::HashSet;
 
-use mimux_application::workspace::{
-    list_workspace_records::{self, ListWorkspaceRecords},
-    open_workspace_store::{self, OpenWorkspaceStore},
+use mimux_application::{
+    ports::app_db::AppDb as _,
+    workspace::kinds::{CoreRecordKinds, core_records},
 };
+use mimux_infra::app_db::SqliteAppDb;
 use mimux_models::workspace::{
     ProjectTabValue, TerminalActionReference, TerminalControlReference, WorkspaceRecord,
-    WorkspaceRecordId, WorkspaceRecordKind, WorkspaceRecordValue, WorkspaceStoreIncarnation,
-    WorkspaceSyncRevision,
+    WorkspaceRecordId, WorkspaceRecordKind, WorkspaceRecordValue,
 };
+use mimux_replica_application::{
+    list_replica_records::{self, ListReplicaRecords},
+    open_replica_store::{self, OpenReplicaStore},
+};
+use mimux_replica_models::{ReplicaStoreIncarnation, ReplicaSyncRevision};
 
 async fn seeded_pool(root: &std::path::Path) -> sqlx::SqlitePool {
     let pool = mimux_infra::db::build_runtime_pool(&mimux_infra::db::database_path_in(root))
@@ -39,25 +44,28 @@ async fn seeded_pool(root: &std::path::Path) -> sqlx::SqlitePool {
 async fn every_live_aggregate_reads_as_a_record_whose_references_name_other_records() {
     let directory = tempfile::tempdir().unwrap();
     let pool = seeded_pool(directory.path()).await;
-    let mut connection = pool.acquire().await.unwrap();
-    let opened = open_workspace_store::execute(
-        OpenWorkspaceStore {
-            fresh_incarnation: WorkspaceStoreIncarnation::new(1),
+    let db = SqliteAppDb::new(pool.clone());
+    let kinds = CoreRecordKinds::new(db.workspace()).unwrap();
+    let opened = open_replica_store::execute(
+        OpenReplicaStore {
+            fresh_incarnation: ReplicaStoreIncarnation::new(1),
         },
-        &mut connection,
+        &db,
+        &kinds,
     )
     .await
     .unwrap();
 
     let mut records = Vec::new();
-    let mut after = WorkspaceSyncRevision::default();
+    let mut after = ReplicaSyncRevision::default();
     loop {
-        let page = list_workspace_records::execute(
-            ListWorkspaceRecords {
+        let page = list_replica_records::execute(
+            ListReplicaRecords {
                 after,
                 through: opened.identity.sync_rev,
             },
-            &mut connection,
+            &db,
+            &kinds,
         )
         .await
         .unwrap();
@@ -69,6 +77,7 @@ async fn every_live_aggregate_reads_as_a_record_whose_references_name_other_reco
         }
     }
 
+    let records = core_records(&records).unwrap();
     let kinds: HashSet<WorkspaceRecordKind> =
         records.iter().map(|record| record.id().kind()).collect();
     assert_eq!(

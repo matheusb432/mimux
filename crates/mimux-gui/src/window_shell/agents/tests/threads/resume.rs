@@ -48,6 +48,28 @@ fn an_ended_thread_offers_resume_even_while_its_last_session_runs() {
 }
 
 #[test]
+fn a_thread_row_names_its_working_directory_for_a_shell_there() {
+    let orbit = || thread("orbit", "tower", AgentActivity::Done(None), 5, 10);
+    let directory = |panel: &AgentsPanel| {
+        view(panel, 20)
+            .to_review
+            .into_iter()
+            .find(|row| row.key == local_key("orbit"))
+            .unwrap()
+            .working_directory
+            .map(|directory| directory.to_string())
+    };
+    let mut panel = panel(Vec::new(), Vec::new());
+    panel.observe_threads(history(vec![awaiting(orbit())], Vec::new()));
+    assert_eq!(directory(&panel).as_deref(), Some("/work/orbit"));
+
+    let mut without_directory = orbit();
+    without_directory.working_directory = None;
+    panel.observe_threads(history(vec![awaiting(without_directory)], Vec::new()));
+    assert_eq!(directory(&panel), None);
+}
+
+#[test]
 fn a_closed_thread_that_ended_offers_resume_from_its_menu() {
     let exited = ended(
         thread(

@@ -18,6 +18,7 @@ impl SessionWindow {
                 self.content.show_server_start(&StartState::Starting);
                 glib::spawn_future_local(start_server(Rc::downgrade(self)));
             }
+            LostServerCommand::OpenLocalShell => self.open_local_shell(),
         }
     }
 
@@ -26,6 +27,16 @@ impl SessionWindow {
             .show_server_start(&StartState::Ended(start.notice()));
         if start.retries() {
             self.retry_server();
+        }
+    }
+
+    /// Shows a local shell tab, opening one first, and gives it the keyboard; the quake's list
+    /// steps aside for it.
+    pub(super) fn open_local_shell(&self) {
+        if self.shell.borrow_mut().open_local_shell() {
+            self.close_quake_list();
+            self.refresh();
+            self.content.focus_terminal();
         }
     }
 

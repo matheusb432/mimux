@@ -6,8 +6,11 @@ use super::{
     PaletteView, SessionsScope, SettingsOffer, TabContext,
 };
 use crate::window_shell::{
-    RequestedProfile, ShellEvent, WindowSessions, WindowShell, row::TabLabel,
-    side_panel::SidePanel, tabs::SessionTab, uploads,
+    RequestedProfile, ShellEvent, WindowShell,
+    row::TabLabel,
+    side_panel::SidePanel,
+    tabs::{PickerKind, Selection, SessionTab},
+    uploads,
 };
 
 impl WindowShell {
@@ -71,9 +74,16 @@ impl WindowShell {
         self.send(ShellEvent::NewTab);
     }
 
+    /// Whether the palette shows: while the picker is selected, except while the lost-server
+    /// panel takes the place of the startup picker, which waits for the server.
     #[must_use]
-    pub const fn palette_shown(&self) -> bool {
-        self.palette_shown && !self.closing
+    pub fn palette_shown(&self) -> bool {
+        self.palette_shown
+            && !self.closing
+            && !(matches!(
+                self.tabs.selection(),
+                Selection::Picker(PickerKind::Startup)
+            ) && self.lost_server_covers())
     }
 
     /// What the palette shows; `None` while it is hidden.
@@ -109,7 +119,7 @@ impl WindowShell {
             remote_agents: self.agents.remote_agents(),
             catalog: self.catalog.as_ref(),
             profile_id: self.status.profile_id,
-            profile_bound: self.sessions == WindowSessions::ProfileTabs,
+            profile_bound: self.capabilities.profile_tabs,
             tabs: self
                 .tabs
                 .sessions()

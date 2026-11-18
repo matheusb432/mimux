@@ -18,6 +18,9 @@ anyhow = { workspace = true }
 getrandom = { workspace = true }
 sha2 = { workspace = true }
 mimux-application = { workspace = true }
+mimux-replica-application = { workspace = true }
+mimux-replica-infra = { workspace = true }
+mimux-replica-models = { workspace = true }
 dirs = "6.0.0"
 dunce = "1.0.5"
 ignore = { workspace = true }

@@ -673,3 +673,104 @@ async fn push_reaches_indexed_sessions_discovered_from_tmux() {
     assert_eq!(payload["notification"]["title"], "Work \u{b7} work-7");
     assert_eq!(payload["notification"]["tag"], "work-7");
 }
+
+async fn report_desk_presence(port: u16, presence: mimux_wire::pb::DeskPresence) {
+    use mimux_wire::pb::{
+        ReportDeskPresenceRequest, push_notification_service_client::PushNotificationServiceClient,
+    };
+    PushNotificationServiceClient::new(support::connect(port).await)
+        .report_desk_presence(ReportDeskPresenceRequest {
+            presence: presence.into(),
+        })
+        .await
+        .unwrap();
+}
+
+/// Reports that the agent in pane `%0`, session `work`, asks permission, as its hooks do.
+async fn stage_agent_wait(port: u16, root: &Path) {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use mimux_models::{
+        agents::{
+            AgentConversationId, AgentEvent, AgentHarness, AgentReport, AgentSessionStartSource,
+            AgentStep, AgentTaskIds, AgentText, AgentThreadKey, AgentTime, AgentToolName,
+        },
+        terminal_activity::TerminalPaneId,
+    };
+    use mimux_wire::{
+        agents::session_environment::AgentReportPanes,
+        pb::{self, agent_service_client::AgentServiceClient},
+    };
+    let socket = std::fs::canonicalize(root.join("tmux-tmpdir"))
+        .unwrap()
+        .join(format!("tmux-{}", std::fs::metadata(root).unwrap().uid()))
+        .join("default");
+    let mut agents = AgentServiceClient::new(support::connect(port).await);
+    let events = [
+        AgentEvent::SessionStarted(AgentSessionStartSource::Other),
+        AgentEvent::PromptSubmitted,
+        AgentEvent::PermissionRequested(AgentStep {
+            tool: AgentToolName::from_text("Bash").unwrap(),
+            summary: AgentText::from_text("just test"),
+        }),
+    ];
+    for (at, event) in (1..).zip(events) {
+        let report = AgentReport {
+            thread: AgentThreadKey {
+                harness: AgentHarness::ClaudeCode,
+                conversation: AgentConversationId::try_new("conversation-1".to_owned()).unwrap(),
+            },
+            pane: AgentReportPanes::tmux(
+                socket.to_string_lossy().into_owned(),
+                TerminalPaneId::new(0),
+            ),
+            observed_at: AgentTime::from_unix_micros(at),
+            tasks: AgentTaskIds::try_new(Vec::new()).unwrap(),
+            claude_home: None,
+            working_directory: None,
+            event,
+        };
+        agents
+            .report_agent_event(pb::ReportAgentEventRequest::from(&report))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_active_desk_holds_an_agents_wait_until_the_screen_locks() {
+    use mimux_wire::pb::DeskPresence;
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    let push_service = FakePushService::start().await;
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    register_device(server.port(), push_service.port).await;
+    enable_project_push(server.port(), root.path()).await;
+    wait_for_observer_starts(fixture.path(), "work", 1).await;
+    wait_for_observer_starts(fixture.path(), "work-1", 1).await;
+
+    report_desk_presence(server.port(), DeskPresence::Active).await;
+    emit_output(fixture.path(), "work-1", "%output %2 ring\\007");
+    assert!(
+        push_service.wait_for(1, Duration::from_secs(4)).await,
+        "a bell without a waiting agent is not held"
+    );
+    stage_agent_wait(server.port(), root.path()).await;
+    assert!(
+        !push_service.wait_for(2, Duration::from_secs(3)).await,
+        "the desk alerts the owner to the agent first"
+    );
+    report_desk_presence(server.port(), DeskPresence::Away).await;
+    assert!(
+        push_service.wait_for(2, Duration::from_secs(4)).await,
+        "locking the screen sends the held push"
+    );
+    let invalid =
+        mimux_wire::pb::push_notification_service_client::PushNotificationServiceClient::new(
+            support::connect(server.port()).await,
+        )
+        .report_desk_presence(mimux_wire::pb::ReportDeskPresenceRequest { presence: 0 })
+        .await;
+    assert_eq!(invalid.unwrap_err().code(), tonic::Code::InvalidArgument);
+}

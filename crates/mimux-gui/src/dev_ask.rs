@@ -10,6 +10,7 @@ use mimux_models::ghostty::config::GhosttyConfig;
 
 use crate::{
     ask_header::AskHeaderBar,
+    dev_glass_light,
     dev_scene::{self, SceneExit},
     dev_tab_menu,
     invocation::DevAskArguments,
@@ -40,7 +41,9 @@ const SETTLE_DURATION: Duration = Duration::from_millis(600);
 pub(crate) fn run(arguments: &DevAskArguments) -> anyhow::Result<ExitCode> {
     let output = arguments.output.clone();
     let starting = arguments.starting;
+    let light = arguments.glass_light;
     dev_scene::run(APPLICATION_ID, move |application, exit| {
+        dev_glass_light::load_on_default_display(light);
         open_window(application, output, starting, exit);
         Ok(())
     })

@@ -138,6 +138,7 @@ impl ListedThread {
                             context_tokens: thread.context_tokens,
                             title: thread.title.clone(),
                             claude_home: thread.claude_home.clone(),
+                            silent_since: None,
                         },
                     },
                     zone,

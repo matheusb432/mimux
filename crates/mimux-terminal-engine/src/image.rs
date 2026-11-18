@@ -113,11 +113,16 @@ impl FrameImages {
     /// Reads the placements again when they or the stored images changed, copying the pixels of
     /// placed images whose generation the frame lacks and dropping those no longer placed;
     /// returns whether anything changed.
+    ///
+    /// A `captured` snapshot is older than the terminal's storage, as a render hold's capture is:
+    /// an image the storage replaced or deleted since keeps the pixels the frame showed, and the
+    /// next update reads the placements again.
     pub(crate) fn update<'alloc>(
         &mut self,
         snapshot: &Snapshot<'alloc, '_>,
         terminal: &Terminal<'_, '_>,
         iterator: &mut ImageIterator<'alloc>,
+        captured: bool,
     ) -> Result<bool, EngineError> {
         let graphics = terminal
             .kitty_graphics()
@@ -142,13 +147,13 @@ impl FrameImages {
             .during("iterate the image placements")?;
         while let Some(entry) = iteration.next() {
             if let Some(placement) =
-                read_placement(entry, &graphics, &mut self.pixels, &mut placed)?
+                read_placement(entry, &graphics, &mut self.pixels, &mut placed, captured)?
             {
                 self.placements.push(placement);
             }
         }
         self.pixels = placed;
-        self.read_at = Some(read_at);
+        self.read_at = (!captured).then_some(read_at);
         self.placements
             .sort_by_key(|placement| (placement.layer, placement.z, placement.image));
         Ok(true)
@@ -157,12 +162,14 @@ impl FrameImages {
 
 /// The entry's kitty placement, with its image's pixels in `placed`: the copy in `previous` while
 /// it is current, or a new one. `None` for another protocol, or an image the storage no longer
-/// holds whole, which Ghostty skips too.
+/// holds whole, which Ghostty skips too. For a `captured` entry, an image the storage no longer
+/// holds at the entry's generation keeps the copy in `previous`.
 fn read_placement(
     entry: &render::ImageIteration<'_, '_>,
     graphics: &Graphics<'_>,
     previous: &mut HashMap<ImageId, ImagePixels>,
     placed: &mut HashMap<ImageId, ImagePixels>,
+    captured: bool,
 ) -> Result<Option<ImagePlacement>, EngineError> {
     if entry.protocol().during("read an image protocol")? != ImageProtocol::Kitty {
         return Ok(None);
@@ -172,12 +179,10 @@ fn read_placement(
         let generation = entry
             .image_generation()
             .during("read an image generation")?;
-        let pixels = match previous
-            .remove(&image)
-            .filter(|pixels| pixels.generation == generation)
-        {
-            Some(pixels) => Some(pixels),
-            None => copy_pixels(graphics, image, generation)?,
+        let pixels = match previous.remove(&image) {
+            Some(pixels) if pixels.generation == generation => Some(pixels),
+            shown if captured && stored_generation(graphics, image)? != Some(generation) => shown,
+            _ => copy_pixels(graphics, image, generation)?,
         };
         let Some(pixels) = pixels else {
             return Ok(None);
@@ -216,6 +221,14 @@ fn placement(
             entry.source_height().during("read an image source")?,
         ],
     })
+}
+
+fn stored_generation(graphics: &Graphics<'_>, image: ImageId) -> Result<Option<u64>, EngineError> {
+    graphics
+        .image(image.0)
+        .map(|stored| stored.generation())
+        .transpose()
+        .during("read an image's generation")
 }
 
 /// The image's pixels converted to RGBA, or `None` when the storage no longer holds them whole.

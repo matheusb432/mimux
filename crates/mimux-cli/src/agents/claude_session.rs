@@ -197,6 +197,7 @@ mod tests {
             .args(["-c", "sleep 30 & echo $!; wait"])
             .env("CLAUDE_CODE_SESSION_ID", "outer")
             .env("TMUX_PANE", "%9")
+            .env_remove("HC_TERMINAL_ID")
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();

@@ -28,7 +28,7 @@ use mimux_application::ghostty::{
 };
 use mimux_client::local_server::ask::{AskSettingsReadError, read_ask_settings};
 use mimux_models::{
-    HostSession, ProjectPath, ScratchSessionBase, SessionName,
+    HostSession, ProjectPath, ScratchSessionBase, SessionName, TerminalTabTitleMode,
     ask::{AskConversation, AskLaunchCommand, AskSettings},
     connections::ConfiguredServerPort,
     terminal_activity::TerminalActivitySubscriptions,
@@ -43,8 +43,8 @@ use self::sessions::{AskSessions, AskSessionsFile};
 use crate::{
     atomic_write::write_if_changed,
     controller::{
-        PublishedOnce, ServerConnection, ServerFollower, SessionTabKeys, close_pickers,
-        focus_session, replace_if_changed,
+        PublishedOnce, ServerConnection, ServerFollower, close_pickers, focus_session,
+        replace_if_changed, session_tab_key,
     },
     desktop::{
         client::{RpcDesktopClient, ScratchCommandError},
@@ -58,7 +58,6 @@ use crate::{
     window_shell::{DesktopStatus, ShellCommand, ShellEvent},
 };
 
-const TAB_KEYS: SessionTabKeys = SessionTabKeys::new("ask:");
 /// What the window's header says while a conversation it started has not reported its agent.
 pub const ASK_STARTING_ACTIVITY: &str = "Starting Claude Code…";
 /// Bounds how long the header says the conversation is starting when its agent never reports,
@@ -68,6 +67,8 @@ const ASK_STARTING_DURATION_MAX: Duration = Duration::from_secs(15);
 /// What the Ask task needs from the composition root.
 pub struct AskOptions {
     pub access: ServerAccess,
+    /// The window's client, which its appearance editor shares.
+    pub client: RpcDesktopClient,
     pub port: ConfiguredServerPort,
     /// Mimux's configuration file, which names the conversations' launcher and model; the task
     /// keeps its state beside it under `gui/<port>/`.
@@ -95,6 +96,8 @@ pub struct AskTask {
     settings_error: Option<String>,
     /// The conversation this task started whose agent has not reported yet.
     starting: Option<StartingConversation>,
+    /// The shared tab title setting, which the window's appearance editor follows from here.
+    tab_title_mode: watch::Sender<TerminalTabTitleMode>,
 }
 
 /// A conversation's session whose agent has not reported yet, until `deadline`.
@@ -116,15 +119,13 @@ impl AskTask {
     pub async fn start(options: AskOptions) -> anyhow::Result<Self> {
         let AskOptions {
             access,
+            client,
             port,
             configuration,
             home,
         } = options;
         let home = ProjectPath::try_new(std::path::absolute(&home)?)?;
         let pointers = std::path::absolute(port_directory::path(&configuration, port).join("ask"))?;
-        let client = RpcDesktopClient::connect(access.clone())
-            .await
-            .with_context(|| format!("connecting to the Mimux server on port {port}"))?;
         require_persistent_sessions::execute((), &client).await?;
         let saved = AskSessionsFile::new(&configuration, port);
         let local_sessions = client.local_sessions().await?;
@@ -149,9 +150,16 @@ impl AskTask {
             connection: ServerConnection::new(String::new()),
             settings_error,
             starting: None,
+            tab_title_mode: watch::Sender::new(TerminalTabTitleMode::default()),
         };
         task.save()?;
         Ok(task)
+    }
+
+    /// The shared tab title setting as the task follows it.
+    #[must_use]
+    pub fn tab_title_modes(&self) -> watch::Receiver<TerminalTabTitleMode> {
+        self.tab_title_mode.subscribe()
     }
 
     /// Runs until the window reports [`ShellEvent::WindowClosing`] or drops its event sender,
@@ -174,10 +182,11 @@ impl AskTask {
                 agents: AgentsInterest::Agents,
                 usage: false,
                 app_items: false,
+                branches: false,
             },
         );
         // The Ask window shows no picker.
-        let closed = close_pickers(&renderer, TAB_KEYS).await;
+        let closed = close_pickers(&renderer).await;
         self.report(closed);
         let mut status = PublishedOnce::default();
         loop {
@@ -232,7 +241,9 @@ impl AskTask {
     ) -> anyhow::Result<()> {
         match event {
             ShellEvent::Summon(tab) => self.summon(tab.as_ref(), renderer).await,
-            ShellEvent::Closed { key, reason } => self.closed(&key, reason, renderer).await,
+            ShellEvent::Closed {
+                session, reason, ..
+            } => self.closed(session, reason, renderer).await,
             ShellEvent::Open(open) => self.reopen(&open.session, renderer).await,
             // The Ask window has no tab row, palette, session list, profile, Agents panel, or task
             // picker; the run loop answers the rest.
@@ -287,7 +298,7 @@ impl AskTask {
         let session = HostSession::local(session);
         // A conversation that ended just before this summon can still hold a tab under the new
         // session's name, whose ended terminal would cover the new conversation.
-        let replaced = started.then(|| TAB_KEYS.key(&session));
+        let replaced = started.then(|| session_tab_key(&session));
         self.shown = Some(ShownConversation {
             session,
             label: conversation.label(),
@@ -383,13 +394,10 @@ impl AskTask {
     /// whose session ended is forgotten, and its tab closes.
     async fn closed(
         &mut self,
-        key: &str,
+        session: HostSession,
         reason: NativeTabCloseReason,
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
-        let Some(session) = TAB_KEYS.session(key) else {
-            return Ok(());
-        };
         match reason {
             NativeTabCloseReason::Controller => return Ok(()),
             // The window offers no close, but a closed conversation stays closed until summoned.
@@ -417,7 +425,7 @@ impl AskTask {
     ) -> anyhow::Result<()> {
         self.refresh_local_sessions().await?;
         self.forget_ended()?;
-        self.reconcile(renderer, Some(&TAB_KEYS.key(session)))
+        self.reconcile(renderer, Some(&session_tab_key(session)))
             .await?;
         self.focus_shown(renderer).await
     }
@@ -460,11 +468,11 @@ impl AskTask {
         let expected = self
             .shown
             .as_ref()
-            .map(|shown| (TAB_KEYS.key(&shown.session), shown));
+            .map(|shown| (session_tab_key(&shown.session), shown));
         let close: Vec<u64> = inventory
             .iter()
             .filter(|tab| {
-                TAB_KEYS.is_session(&tab.key)
+                tab.session.is_some()
                     && (replaced == Some(tab.key.as_str())
                         || expected.as_ref().is_none_or(|(key, _)| &tab.key != key))
             })
@@ -503,7 +511,7 @@ impl AskTask {
 
     async fn focus_shown(&self, renderer: &ShellRenderer) -> anyhow::Result<()> {
         match &self.shown {
-            Some(shown) => focus_session(renderer, TAB_KEYS, &shown.session).await,
+            Some(shown) => focus_session(renderer, &shown.session).await,
             None => Ok(()),
         }
     }
@@ -513,8 +521,13 @@ impl AskTask {
             ServerUpdate::Desktop(DesktopEvent::Disconnected { message, .. }) => {
                 self.connection.lost(message);
             }
-            ServerUpdate::Desktop(_) if !self.connection.connected() => {
-                self.reconnect().await;
+            ServerUpdate::Desktop(event) => {
+                if !self.connection.connected() {
+                    self.reconnect().await;
+                }
+                if let DesktopEvent::TabTitleMode(mode) = event {
+                    replace_if_changed(&self.tab_title_mode, mode);
+                }
             }
             ServerUpdate::Agents(snapshot) => {
                 if self.starting.as_ref().is_some_and(|starting| {
@@ -528,12 +541,12 @@ impl AskTask {
                 }
             }
             // The window shows no tab row, so neither titles nor attention mark anything.
-            ServerUpdate::Desktop(_)
-            | ServerUpdate::Activity(_)
+            ServerUpdate::Activity(_)
             | ServerUpdate::AgentThreads(_)
             | ServerUpdate::Usage(_)
             | ServerUpdate::AppItems(_)
-            | ServerUpdate::AppNames(_) => {}
+            | ServerUpdate::AppNames(_)
+            | ServerUpdate::Branches(_) => {}
         }
     }
 

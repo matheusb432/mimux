@@ -4,7 +4,7 @@ use mimux_application::apps::{
 };
 use mimux_models::{
     ProjectId,
-    apps::{AppId, AppLink},
+    apps::{AppActivationToken, AppId, AppLink},
 };
 use mimux_wire::pb::{self, ErrorDetail, ErrorReason, app_service_server::AppService};
 use tonic::{Code, Request, Response, Status};
@@ -106,7 +106,8 @@ impl AppService for AppApi {
         )
         .await
         .map_err(|error| mount_app_status(&error))?;
-        let url = security
+        let link = mounted.link.clone();
+        let issued = security
             .issue_app_grant(mounted, origin, access)
             .await
             .map_err(|error| {
@@ -118,7 +119,10 @@ impl AppService for AppApi {
                     error_detail(ErrorReason::Unexpected),
                 )
             })?;
-        Ok(Response::new(pb::MountAppResponse { url }))
+        Ok(Response::new(pb::MountAppResponse {
+            url: mimux_wire::apps::mounted_url(&issued.credential, &link),
+            grant_age_ms: u64::try_from(issued.age.as_millis()).unwrap_or(u64::MAX),
+        }))
     }
 
     async fn reveal_app(
@@ -128,8 +132,13 @@ impl AppService for AppApi {
         let request = request.into_inner();
         let id = AppId::try_new(request.app_id).map_err(|_| invalid_argument("app_id"))?;
         let link = AppLink::try_new(request.link).map_err(|_| invalid_argument("link"))?;
+        let activation_token = request
+            .activation_token
+            .map(AppActivationToken::try_new)
+            .transpose()
+            .map_err(|_| invalid_argument("activation_token"))?;
         let app = self.state.apps.get(&id).ok_or_else(app_not_found)?;
-        match socket::reveal(&app.socket, &link).await {
+        match socket::reveal(&app.socket, &link, activation_token.as_ref()).await {
             Ok(RevealAnswer::Revealed) => Ok(Response::new(pb::RevealAppResponse {})),
             Ok(RevealAnswer::LinkNotFound) => Err(status(
                 Code::NotFound,

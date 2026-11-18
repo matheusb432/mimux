@@ -1,5 +1,5 @@
 use clap::{Args, Subcommand};
-use mimux_models::{RemoteHost, SessionName, connections::ConfiguredServerPort};
+use mimux_models::{ProjectPath, RemoteHost, SessionName, connections::ConfiguredServerPort};
 
 use crate::{error::Error, output::Outcome};
 
@@ -55,14 +55,22 @@ enum TerminalCommand {
         #[arg(long, value_parser = parse_remote_host)]
         host: Option<RemoteHost>,
     },
-    /// Start a session outside every project in the home directory, named BASE or the first
-    /// free BASE-<n>, and print its name.
+    /// Start a session outside every project, named BASE or the first free BASE-<n>, and print
+    /// its name; a command after `--` is typed into its shell once the shell answers.
     Scratch {
         #[arg(value_parser = parse_session_name)]
         base: SessionName,
+        /// An existing absolute directory on the session's machine; defaults to the home
+        /// directory there.
+        #[arg(long = "dir", value_parser = parse_directory)]
+        directory: Option<ProjectPath>,
         /// A configured `[remote] hosts` alias whose own Mimux starts the session there.
         #[arg(long, value_parser = parse_remote_host)]
         host: Option<RemoteHost>,
+        /// The command line after `--`: its words, joined with spaces, are typed into the shell
+        /// as written, so the shell expands and splits them again.
+        #[arg(last = true, num_args = 1.., value_name = "COMMAND")]
+        command: Vec<String>,
     },
     /// Terminate a session process; use profile tabs close to close only saved tabs.
     Delete {
@@ -103,30 +111,66 @@ pub(crate) fn parse_remote_host(value: &str) -> Result<RemoteHost, String> {
     RemoteHost::try_new(value.to_owned()).map_err(|error| error.to_string())
 }
 
-/// Starts a session outside every project on this machine or `host` and prints the name it
-/// took, which a remote server reads through `ssh` from the last line.
+fn parse_directory(value: &str) -> Result<ProjectPath, String> {
+    ProjectPath::try_new(value.into()).map_err(|_| "the directory must be absolute".to_owned())
+}
+
+/// Starts a session outside every project on this machine or `host`, in `directory` there or
+/// else the home directory there, types `command` into its shell when one is given, and prints
+/// the name it took, which a remote server reads through `ssh` from the last line.
 async fn start_scratch(
     port: ConfiguredServerPort,
     base: SessionName,
+    directory: Option<ProjectPath>,
     host: Option<RemoteHost>,
+    command: Vec<String>,
 ) -> Result<Outcome, Error> {
     use mimux_client::host_request;
-    use mimux_wire::pb;
+    use mimux_models::terminal::TerminalCommandLine;
+    use mimux_wire::pb::{self, run_terminal_command_request::Target};
 
     use crate::{output::ExitCode, rpc};
 
+    let command = (!command.is_empty())
+        .then(|| TerminalCommandLine::try_new(command.join(" ")))
+        .transpose()
+        .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
+    let directory = directory.map(|directory| directory.to_string());
     let client = rpc::connect(port).await?;
-    let session_name = client
-        .terminal_sessions()
-        .start_scratch_terminal_session(host_request(pb::StartScratchTerminalSessionRequest {
-            name_base: base.into_inner(),
-            host: host.as_ref().map(ToString::to_string),
-            directory: None,
-        }))
-        .await
-        .map_err(|status| rpc::error(&status))?
-        .into_inner()
-        .session_name;
+    let session_name = match command {
+        None => {
+            client
+                .terminal_sessions()
+                .start_scratch_terminal_session(host_request(
+                    pb::StartScratchTerminalSessionRequest {
+                        name_base: base.into_inner(),
+                        host: host.as_ref().map(ToString::to_string),
+                        directory,
+                    },
+                ))
+                .await
+                .map_err(|status| rpc::error(&status))?
+                .into_inner()
+                .session_name
+        }
+        Some(command) => {
+            client
+                .terminal_sessions()
+                .run_terminal_command(host_request(pb::RunTerminalCommandRequest {
+                    host: host.as_ref().map(ToString::to_string),
+                    target: Some(Target::ScratchNameBase(base.into_inner())),
+                    directory,
+                    command: command.as_ref().to_owned(),
+                    busy_allowed: false,
+                    posix_shell_required: false,
+                    idle_session_name: None,
+                }))
+                .await
+                .map_err(|status| panes::run_error(&status, host.as_ref()))?
+                .into_inner()
+                .session_name
+        }
+    };
     Ok(Outcome {
         code: ExitCode::Success,
         stdout: format!("{session_name}\n"),
@@ -227,7 +271,12 @@ pub(crate) async fn run(
                 &serde_json::json!({"session_name": session.to_string(), "live": live}),
             )
         }
-        TerminalCommand::Scratch { base, host } => Box::pin(start_scratch(port, base, host)).await,
+        TerminalCommand::Scratch {
+            base,
+            directory,
+            host,
+            command,
+        } => Box::pin(start_scratch(port, base, directory, host, command)).await,
         TerminalCommand::Delete {
             session,
             host,

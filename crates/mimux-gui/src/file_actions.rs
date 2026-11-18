@@ -1,5 +1,6 @@
 //! What the window offers for a file it names: opening it in the desktop's default application
-//! for it, opening a web link, and copying its path to the desktop's clipboard.
+//! for it, showing it in its folder, opening a web link, and copying its path to the desktop's
+//! clipboard.
 
 use std::path::Path;
 
@@ -16,6 +17,21 @@ pub(crate) fn open_in_app(
 ) {
     let window = widget.root().and_downcast::<gtk4::Window>();
     gtk4::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
+        window.as_ref(),
+        None::<&gio::Cancellable>,
+        move |result| report_failure(result, on_failure),
+    );
+}
+
+/// Opens the desktop's file manager on the folder holding `path` with `path` selected, on behalf of
+/// `widget`'s window; `on_failure` receives why it did not open.
+pub(crate) fn open_containing_folder(
+    widget: &impl IsA<gtk4::Widget>,
+    path: &Path,
+    on_failure: impl FnOnce(glib::Error) + 'static,
+) {
+    let window = widget.root().and_downcast::<gtk4::Window>();
+    gtk4::FileLauncher::new(Some(&gio::File::for_path(path))).open_containing_folder(
         window.as_ref(),
         None::<&gio::Cancellable>,
         move |result| report_failure(result, on_failure),

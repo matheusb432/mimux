@@ -3,6 +3,7 @@
 mod agent_threads;
 mod database;
 mod directory_listing;
+mod replica_upgrade;
 mod snapshot;
 mod workspace_apply;
 mod workspace_backup;

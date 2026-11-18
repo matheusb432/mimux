@@ -1,0 +1,453 @@
+//! The branch state of the default scope's active projects, which every `WatchProjectBranches`
+//! stream shares, and the background fetch that keeps their behind counts current.
+//!
+//! One worker keeps the state while anything watches it. Each project's status comes from the
+//! status monitor's updates; a project whose status changed, or every project after a fetch
+//! round, has its branch compared with its remotes again, and linked worktrees are read again on
+//! a short interval, since the monitor does not watch them. The fetcher fetches each project's
+//! compared remotes every few minutes, whether or not anything watches.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+
+use futures_util::{StreamExt as _, stream};
+use gtl_application::{
+    ports::GitClient as _,
+    projects::{
+        branches::{self, BranchRemotes, RemoteFetch},
+        get_project_scope::{self, GetProjectScope},
+        list_viewer_projects,
+    },
+    repositories::get_worktree_statuses::GetWorktreeStatuses,
+};
+use gtl_infra::git_client::HybridGitClient;
+use gtl_models::{
+    git::{GitHead, RemoteName},
+    projects::{
+        branches::{
+            CheckoutHead, LinkedWorktrees, ProjectBranches, ProjectBranchesSnapshot,
+            ProjectCheckout,
+        },
+        catalogue::{ProjectId, ProjectStatusFilter},
+    },
+    repository::{status::RepositoryStatus, worktree_status::WorktreeStatusFilter},
+};
+use gtl_wire::viewer::projects::{ViewerProject, ViewerProjectStatusUpdate};
+use tokio::sync::{Notify, mpsc, watch};
+
+use crate::state::AppState;
+
+/// How often the fetcher fetches every project's compared remotes.
+const FETCH_INTERVAL: Duration = Duration::from_mins(5);
+/// The first round waits for the server's start to settle.
+const FETCH_FIRST_DELAY: Duration = Duration::from_secs(30);
+const FETCHES_CONCURRENT_MAX: usize = 4;
+/// How often linked worktrees, and the catalogue and scope, are read again while watched.
+const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const READS_CONCURRENT_MAX: usize = 8;
+/// Status updates that arrive this close together are read as one change.
+const STATUS_SETTLE: Duration = Duration::from_millis(200);
+const STATUS_UPDATES_PER_PROJECT: usize = 2;
+
+pub(crate) type SharedSnapshot = Option<Arc<ProjectBranchesSnapshot>>;
+
+/// The remote names of the other boxes, which name their peer remotes in each checkout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitPeers(Vec<RemoteName>);
+
+impl GitPeers {
+    /// Takes each box name that is a valid remote name, and leaves out the rest.
+    pub fn from_box_names<Name: Into<String>>(names: impl IntoIterator<Item = Name>) -> Self {
+        Self(
+            names
+                .into_iter()
+                .filter_map(|name| RemoteName::try_new(name.into()).ok())
+                .collect(),
+        )
+    }
+}
+
+/// What watchers and the services share with the worker and the fetcher.
+#[derive(Clone)]
+pub(crate) struct ProjectBranchesHub {
+    snapshot: watch::Sender<SharedSnapshot>,
+    remotes: BranchRemotes,
+    /// Wakes the worker when a watcher joins, a push finished, or a fetch round ended.
+    wake: Arc<Notify>,
+    /// Counts finished fetch rounds, so the worker compares every branch again after one.
+    fetch_rounds: watch::Sender<u64>,
+}
+
+impl ProjectBranchesHub {
+    pub(crate) fn new(peers: GitPeers) -> Self {
+        Self {
+            snapshot: watch::Sender::new(None),
+            remotes: BranchRemotes::new(peers.0),
+            wake: Arc::new(Notify::new()),
+            fetch_rounds: watch::Sender::new(0),
+        }
+    }
+
+    /// Follows the state, which is `None` until the worker read it.
+    pub(crate) fn subscribe(&self) -> watch::Receiver<SharedSnapshot> {
+        let receiver = self.snapshot.subscribe();
+        self.wake.notify_one();
+        receiver
+    }
+
+    /// Asks the worker to read the state again, as after a push.
+    pub(crate) fn refresh(&self) {
+        self.wake.notify_one();
+    }
+}
+
+/// The worker's and fetcher's tasks, which end when the module stops.
+pub(crate) struct ProjectBranchesTasks(Vec<tokio::task::JoinHandle<()>>);
+
+impl ProjectBranchesTasks {
+    pub(crate) fn start(state: &AppState) -> Self {
+        Self(vec![
+            tokio::spawn(follow(state.clone())),
+            tokio::spawn(fetch_periodically(state.clone())),
+        ])
+    }
+
+    pub(crate) fn stop(self) {
+        for task in self.0 {
+            task.abort();
+        }
+    }
+}
+
+/// The scoped active projects; none when the catalogue or scope cannot be read.
+async fn scoped_projects(state: &AppState) -> Vec<ViewerProject> {
+    let store = state.project_scope.clone();
+    let scope = tokio::task::spawn_blocking(move || {
+        get_project_scope::execute(GetProjectScope, &store).map_err(anyhow::Error::from)
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|scope| scope);
+    let scope = match scope {
+        Ok(scope) => scope,
+        Err(error) => {
+            tracing::warn!(error = ?error, "project scope unavailable for branch state");
+            return Vec::new();
+        }
+    };
+    let projects = async {
+        let mut connection = state.database.connection().await?;
+        list_viewer_projects::by_status(
+            ProjectStatusFilter::Active,
+            scope.as_ref(),
+            &mut connection,
+        )
+        .await
+        .map_err(anyhow::Error::from)
+    }
+    .await;
+    projects.unwrap_or_else(|error| {
+        tracing::warn!(error = ?error, "project catalogue unavailable for branch state");
+        Vec::new()
+    })
+}
+
+async fn fetch_periodically(state: AppState) {
+    tokio::time::sleep(FETCH_FIRST_DELAY).await;
+    loop {
+        fetch_round(&state).await;
+        state
+            .project_branches
+            .fetch_rounds
+            .send_modify(|rounds| *rounds += 1);
+        state.project_branches.wake.notify_one();
+        tokio::time::sleep(FETCH_INTERVAL).await;
+    }
+}
+
+async fn fetch_round(state: &AppState) {
+    let projects = scoped_projects(state).await;
+    stream::iter(projects)
+        .map(|project| {
+            let git = state.git;
+            let remotes = state.project_branches.remotes.clone();
+            tokio::task::spawn_blocking(move || fetch_project(git, &project, &remotes))
+        })
+        .buffer_unordered(FETCHES_CONCURRENT_MAX)
+        .for_each(|_| async {})
+        .await;
+}
+
+fn fetch_project(git: HybridGitClient, project: &ViewerProject, remotes: &BranchRemotes) {
+    if !git.repo_present(&project.path) {
+        return;
+    }
+    let failures = branches::fetch_remotes(&git, &project.path, remotes)
+        .into_iter()
+        .filter_map(|(remote, fetched)| match fetched {
+            RemoteFetch::Failed(detail) => Some((remote, detail)),
+            RemoteFetch::Fetched => None,
+        });
+    for (remote, detail) in failures {
+        tracing::debug!(
+            project = %project.id,
+            %remote,
+            detail,
+            "fetching a compared remote failed"
+        );
+    }
+}
+
+/// Follows `project`, reading its branch again when its catalogue entry changed.
+fn track_project(followed: &mut BTreeMap<ProjectId, Followed>, project: ViewerProject) {
+    match followed.get_mut(&project.id) {
+        Some(entry) if entry.project == project => {}
+        Some(entry) => {
+            entry.status_changed = true;
+            entry.project = project;
+        }
+        None => {
+            followed.insert(
+                project.id.clone(),
+                Followed {
+                    project,
+                    status: None,
+                    status_changed: true,
+                    head: None,
+                    linked: None,
+                },
+            );
+        }
+    }
+}
+
+/// One project's last status and its branch state read from it.
+struct Followed {
+    project: ViewerProject,
+    status: Option<RepositoryStatus>,
+    /// Whether the status changed since its remotes were compared.
+    status_changed: bool,
+    head: Option<CheckoutHead>,
+    linked: Option<LinkedWorktrees>,
+}
+
+async fn follow(state: AppState) {
+    let hub = state.project_branches.clone();
+    let mut fetch_rounds = hub.fetch_rounds.subscribe();
+    let mut followed = BTreeMap::<ProjectId, Followed>::new();
+    let mut status_updates: Option<mpsc::Receiver<ViewerProjectStatusUpdate>> = None;
+    loop {
+        if hub.snapshot.receiver_count() == 0 {
+            followed.clear();
+            status_updates = None;
+            hub.snapshot.send_replace(None);
+            hub.wake.notified().await;
+            continue;
+        }
+        let projects = scoped_projects(&state).await;
+        let ids = projects
+            .iter()
+            .map(|project| project.id.clone())
+            .collect::<BTreeSet<_>>();
+        if status_updates.is_none() || !followed.keys().eq(ids.iter()) {
+            followed.retain(|id, _| ids.contains(id));
+            status_updates = subscribe_statuses(&state, &ids);
+        }
+        for project in projects {
+            track_project(&mut followed, project);
+        }
+        if let Some(updates) = status_updates.as_mut() {
+            drain_statuses(updates, &mut followed).await;
+        }
+        read_branches(&state, &mut followed).await;
+        let snapshot =
+            ProjectBranchesSnapshot::new(followed.values().filter_map(branches_of).collect());
+        hub.snapshot.send_if_modified(|current| {
+            if current.as_deref() == Some(&snapshot) {
+                return false;
+            }
+            *current = Some(Arc::new(snapshot));
+            true
+        });
+        tokio::select! {
+            () = tokio::time::sleep(REFRESH_INTERVAL) => {}
+            () = hub.wake.notified() => {}
+            changed = fetch_rounds.changed() => {
+                if changed.is_ok() {
+                    for entry in followed.values_mut() {
+                        entry.status_changed = true;
+                    }
+                }
+            }
+            update = next_status(&mut status_updates) => match update {
+                Some(update) => record_status(&mut followed, update),
+                None => status_updates = None,
+            },
+        }
+    }
+}
+
+fn subscribe_statuses(
+    state: &AppState,
+    ids: &BTreeSet<ProjectId>,
+) -> Option<mpsc::Receiver<ViewerProjectStatusUpdate>> {
+    if ids.is_empty() {
+        return None;
+    }
+    let (updates, received) = mpsc::channel(ids.len().saturating_mul(STATUS_UPDATES_PER_PROJECT));
+    match state
+        .project_statuses
+        .subscribe(ids.iter().cloned().collect(), updates)
+    {
+        Ok(()) => Some(received),
+        Err(error) => {
+            tracing::warn!(error = ?error, "project statuses unavailable for branch state");
+            None
+        }
+    }
+}
+
+async fn next_status(
+    updates: &mut Option<mpsc::Receiver<ViewerProjectStatusUpdate>>,
+) -> Option<ViewerProjectStatusUpdate> {
+    match updates.as_mut() {
+        Some(updates) => updates.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Takes the updates that arrive until none follows within [`STATUS_SETTLE`].
+async fn drain_statuses(
+    updates: &mut mpsc::Receiver<ViewerProjectStatusUpdate>,
+    followed: &mut BTreeMap<ProjectId, Followed>,
+) {
+    while let Ok(Some(update)) = tokio::time::timeout(STATUS_SETTLE, updates.recv()).await {
+        record_status(followed, update);
+    }
+}
+
+fn record_status(followed: &mut BTreeMap<ProjectId, Followed>, update: ViewerProjectStatusUpdate) {
+    let (id, status) = match update {
+        ViewerProjectStatusUpdate::Status(status) => (status.project_id, Some(status.status)),
+        ViewerProjectStatusUpdate::Unavailable(id) => (id, None),
+    };
+    if let Some(entry) = followed.get_mut(&id)
+        && entry.status != status
+    {
+        entry.status = status;
+        entry.status_changed = true;
+    }
+}
+
+/// Compares the branches whose status changed with their remotes, and reads every present
+/// checkout's linked worktrees.
+async fn read_branches(state: &AppState, followed: &mut BTreeMap<ProjectId, Followed>) {
+    let reads = followed
+        .iter()
+        .filter_map(|(id, entry)| {
+            let RepositoryStatus::Present { head, .. } = entry.status.as_ref()? else {
+                return None;
+            };
+            Some((
+                id.clone(),
+                entry.project.path.clone(),
+                entry.status_changed.then(|| head.clone()),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let results = stream::iter(reads)
+        .map(|(id, path, changed_head)| {
+            let state = state.clone();
+            async move {
+                let read =
+                    tokio::task::spawn_blocking(move || read_project(&state, &path, changed_head))
+                        .await;
+                (id, read)
+            }
+        })
+        .buffer_unordered(READS_CONCURRENT_MAX)
+        .collect::<Vec<_>>()
+        .await;
+    for (id, read) in results {
+        let Some(entry) = followed.get_mut(&id) else {
+            continue;
+        };
+        match read {
+            Ok((head, linked)) => {
+                if let Some(head) = head {
+                    entry.head = Some(head);
+                    entry.status_changed = false;
+                }
+                entry.linked = linked;
+            }
+            Err(error) => {
+                tracing::warn!(error = ?error, project = %id, "reading branch state failed");
+            }
+        }
+    }
+}
+
+/// The checkout's head compared with its remotes when `changed_head` says its status changed,
+/// and its linked worktrees.
+fn read_project(
+    state: &AppState,
+    path: &gtl_models::paths::RepositoryRoot,
+    changed_head: Option<gtl_models::repository::status::StatusHead>,
+) -> (Option<CheckoutHead>, Option<LinkedWorktrees>) {
+    let head = changed_head.map(|head| {
+        branches::read_checkout_head(&state.git, path, &head, &state.project_branches.remotes)
+    });
+    (head, read_linked(state, path))
+}
+
+/// The linked worktrees with work in them, without the primary checkout.
+fn read_linked(
+    state: &AppState,
+    path: &gtl_models::paths::RepositoryRoot,
+) -> Option<LinkedWorktrees> {
+    if !state.git.may_have_linked_worktrees(path) {
+        return None;
+    }
+    let statuses = state
+        .worktree_statuses
+        .read(
+            GetWorktreeStatuses {
+                repository_path: path.as_ref().to_path_buf(),
+                filter: WorktreeStatusFilter::Active,
+            },
+            &state.database,
+        )
+        .inspect_err(|error| tracing::debug!(error = ?error, "linked worktrees unavailable"))
+        .ok()?;
+    let GitHead::Branch(comparison) = statuses.comparison().clone() else {
+        return None;
+    };
+    let worktrees = statuses
+        .into_worktrees()
+        .into_iter()
+        .filter(|worktree| worktree.path != *path)
+        .collect::<Vec<_>>();
+    (!worktrees.is_empty()).then_some(LinkedWorktrees {
+        comparison,
+        worktrees,
+    })
+}
+
+fn branches_of(entry: &Followed) -> Option<ProjectBranches> {
+    let checkout = match entry.status.as_ref()? {
+        RepositoryStatus::Absent => ProjectCheckout::Absent,
+        RepositoryStatus::Present { changes, .. } => ProjectCheckout::Present {
+            head: entry.head.clone()?,
+            changes: *changes,
+            linked: entry.linked.clone(),
+        },
+    };
+    Some(ProjectBranches {
+        id: entry.project.id.clone(),
+        name: entry.project.name.clone(),
+        checkout,
+    })
+}

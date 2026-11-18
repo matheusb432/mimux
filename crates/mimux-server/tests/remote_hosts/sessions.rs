@@ -231,12 +231,14 @@ async fn ensuring_a_remote_session_is_idempotent_and_preserves_tab_intent() {
 async fn scratch_sessions_start_through_the_hosts_mimux_and_publish_its_listing() {
     let fixture = remote_fixture(&["quake"]).await;
     fixture.wait_for_listing(&["quake"]).await;
-    let started = TerminalSessionServiceClient::new(fixture.channel.clone())
-        .start_scratch_terminal_session(pb::StartScratchTerminalSessionRequest {
-            name_base: "quake".to_owned(),
-            host: Some("notebook".to_owned()),
-            directory: None,
-        })
+    let start = |directory: Option<&str>| pb::StartScratchTerminalSessionRequest {
+        name_base: "quake".to_owned(),
+        host: Some("notebook".to_owned()),
+        directory: directory.map(str::to_owned),
+    };
+    let mut terminal = TerminalSessionServiceClient::new(fixture.channel.clone());
+    let started = terminal
+        .start_scratch_terminal_session(start(None))
         .await
         .unwrap()
         .into_inner();
@@ -244,6 +246,45 @@ async fn scratch_sessions_start_through_the_hosts_mimux_and_publish_its_listing(
     assert_eq!(
         fixture.listed_sessions().await.unwrap(),
         ["quake", "quake-x"]
+    );
+    let started = terminal
+        .start_scratch_terminal_session(start(Some("/srv/notebook work")))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(started.session_name, "quake-x-x");
+    let directories = fixture.sessions.with_extension("scratch-directories");
+    assert_eq!(
+        std::fs::read_to_string(&directories).unwrap(),
+        "/srv/notebook work\n"
+    );
+    let relative = terminal
+        .start_scratch_terminal_session(start(Some("work")))
+        .await
+        .unwrap_err();
+    assert_eq!(relative.code(), tonic::Code::InvalidArgument);
+
+    std::fs::write(
+        fixture.sessions.with_file_name("ssh"),
+        "#!/bin/sh\necho \"error: unexpected argument '--dir' found\" >&2\nexit 2\n",
+    )
+    .unwrap();
+    let predates = terminal
+        .start_scratch_terminal_session(start(Some("/srv/notebook work")))
+        .await
+        .unwrap_err();
+    assert_eq!(predates.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        <pb::ErrorDetail as prost::Message>::decode(predates.details())
+            .unwrap()
+            .reason(),
+        pb::ErrorReason::HostMimuxUnsupported
+    );
+    assert!(
+        predates
+            .message()
+            .contains("the Mimux on notebook predates starting sessions in a directory"),
+        "{predates:?}"
     );
 
     std::fs::write(

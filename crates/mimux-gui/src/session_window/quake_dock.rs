@@ -2,41 +2,71 @@
 //! the inner edge that resizes the window, whose new size the extension remembers per monitor.
 //! [Presenting](super::lifecycle) goes through the extension.
 
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4::{gdk, prelude::*};
-use mimux_gui::quake::{
-    dock::SummonReason,
-    dock_bus::{QuakeDockBus, QuakeWindowLink},
+use mimux_gui::{
+    quake::{
+        attention::AttentionAnswer,
+        dock::SummonReason,
+        dock_bus::{QuakeDockBus, QuakeWindowLink},
+    },
+    window_shell::agents::desk_attention::{DeskAttentionId, DeskAttentionRefusal},
 };
 use mimux_models::quake::placement::QuakeEdge;
 
-use super::{Chrome, SessionWindow};
+use super::SessionWindow;
 
 /// How far into the window the resize handle on its inner edge reaches.
 const RESIZE_HANDLE_PX: i32 = 6;
 
 /// Answers the extension's calls for the quake window.
-struct DockedWindow;
+struct DockedWindow(Weak<SessionWindow>);
 
 impl QuakeWindowLink for DockedWindow {
+    /// The waiting-agent shortcut lands on the agent that waited longest, as the window's own
+    /// chord does; any other summon shows where the quake was.
     fn summoned(&self, reason: SummonReason) {
-        if reason == SummonReason::WaitingAgent {
-            tracing::info!(
-                "summoned onto the agent that waited longest, which the quake does not find yet, so it shows where it was"
-            );
+        if reason == SummonReason::WaitingAgent
+            && let Some(session) = self.0.upgrade()
+        {
+            session.jump_to_waiting_agent();
         }
+    }
+
+    fn answer_agent(&self, answer: AttentionAnswer) -> Result<(), DeskAttentionRefusal> {
+        let session = self.0.upgrade().ok_or(DeskAttentionRefusal::Unavailable)?;
+        let answered = session.shell.borrow_mut().answer_desk_attention(
+            &answer.id,
+            answer.revision,
+            answer.answer,
+        );
+        session.refresh();
+        answered
+    }
+
+    fn show_agent(&self, id: &DeskAttentionId) -> Result<(), DeskAttentionRefusal> {
+        let session = self.0.upgrade().ok_or(DeskAttentionRefusal::Unavailable)?;
+        let shown = session.shell.borrow_mut().show_desk_attention(id);
+        session.refresh();
+        shown
     }
 }
 
 impl SessionWindow {
     /// Serves the quake's dock for this window and adds the resize handle on its inner edge.
     pub(crate) fn attach_quake_bus(self: &Rc<Self>, bus: Rc<QuakeDockBus>) {
-        bus.set_window(self.window.id(), Rc::new(DockedWindow));
-        if let Chrome::Quake(quake) = &self.chrome {
-            quake.stage.add_overlay(&resize_handle(bus.edge()));
-        }
+        bus.set_window(self.window.id(), Rc::new(DockedWindow(Rc::downgrade(self))));
+        self.stage.add_overlay(&resize_handle(bus.edge()));
         self.quake_bus.replace(Some(bus));
+    }
+
+    /// Announces the agents in the quake's inbox to Mimux Shell; other windows publish none.
+    pub(super) fn publish_attention(&self) {
+        let bus = self.quake_bus.borrow().clone();
+        if let Some(bus) = bus {
+            bus.publish_attention(&self.shell.borrow().desk_attention());
+        }
     }
 
     /// Ghostty's `toggle_window_float_on_top` pins or unpins the quake; other windows have no pin.

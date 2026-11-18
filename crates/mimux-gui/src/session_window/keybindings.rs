@@ -31,6 +31,12 @@ impl BindingWindow for SessionBindings {
             .is_some_and(|session| session.perform_binding(action))
     }
 
+    fn swipe_tab(&self, step: TabStep) {
+        if let Some(session) = self.0.upgrade() {
+            session.change_tabs(|shell| shell.swipe_tab(step));
+        }
+    }
+
     fn terminals(&self) -> Vec<UserInputSender> {
         let Some(session) = self.0.upgrade() else {
             return Vec::new();
@@ -50,9 +56,8 @@ impl SessionWindow {
     /// tab switch that changed the selected tab.
     fn perform_binding(&self, action: WindowAction) -> bool {
         match action {
-            // The Ask window shows its one conversation without a palette or tabs to close.
             WindowAction::OpenPalette | WindowAction::TogglePalette | WindowAction::CloseTab(_)
-                if self.is_ask() =>
+                if !self.capabilities.session_palette =>
             {
                 false
             }
@@ -70,7 +75,7 @@ impl SessionWindow {
                 self.config_reload.reload();
                 true
             }
-            WindowAction::OpenSettings if self.is_quake() || self.is_ask() => {
+            WindowAction::OpenSettings if !self.capabilities.settings_tab => {
                 self.toggle_side_panel(SidePanel::Appearance)
             }
             WindowAction::OpenSettings => self.change_tabs(WindowShell::open_settings),
@@ -82,7 +87,7 @@ impl SessionWindow {
             // The terminal surface pastes into the terminal that received the key.
             WindowAction::Paste(_) => false,
             WindowAction::ToggleAgentsPanel => self.toggle_side_panel(SidePanel::Agents),
-            // Only the session window has a task picker; the quake and Ask windows ignore it.
+            // A window without a task picker ignores it.
             WindowAction::ToggleTaskPicker => self.change_tabs(WindowShell::toggle_task_picker),
             WindowAction::TogglePin => self.toggle_quake_pin(),
             WindowAction::ToggleFullscreen
@@ -104,9 +109,14 @@ impl SessionWindow {
 
     /// Shows the session palette's sessions without a tab through the window's `new-tab` action,
     /// which owns opening it; the quake starts a session beside the shown one instead, or opens
-    /// its session list while no tab shows.
+    /// its session list while no tab shows, and opens a local shell while its server does not
+    /// answer.
     fn open_palette(&self) -> bool {
-        if self.is_quake() {
+        if self.shell.borrow().new_tab_opens_local_shell() {
+            self.open_local_shell();
+            return true;
+        }
+        if self.session_list.is_some() {
             self.quake_command(QuakeListCommand::NewTab);
             return true;
         }
@@ -117,7 +127,7 @@ impl SessionWindow {
     /// when a tab can take its place. The quake toggles its session list, under any picker it
     /// opened.
     fn toggle_palette(&self) -> bool {
-        if self.is_quake() && !self.shell.borrow().palette_shown() {
+        if self.session_list.is_some() && !self.shell.borrow().palette_shown() {
             self.quake_command(QuakeListCommand::Toggle);
             return true;
         }
@@ -135,12 +145,15 @@ impl SessionWindow {
     /// input settings, and the surface's font, padding, shaders, and keybindings.
     pub(super) fn apply_config(&self, load: TerminalConfigLoad) {
         let config = load.config;
+        self.shader_pictures.set_style(&config.ghostty);
         let colors = ChromeColors::from_config(&config.ghostty);
         style::set_colors(&self.style, colors);
         style::show_window_background(&self.window, colors);
-        self.shell
-            .borrow_mut()
-            .set_terminal_settings(terminal_settings(&config));
+        {
+            let mut shell = self.shell.borrow_mut();
+            shell.set_terminal_settings(terminal_settings(&config));
+            shell.set_tab_inherit_working_directory(config.ghostty.tab_inherit_working_directory);
+        }
         self.content.apply_config(config);
         self.relayout();
     }

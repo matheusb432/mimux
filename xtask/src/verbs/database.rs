@@ -9,6 +9,32 @@ use crate::{process, sqlx_cli};
 
 const DEVELOPMENT_DATABASE: &str = ".run/dev-state/data/mimux/mimux.db";
 
+/// A module's migration catalog and the ledger table its migrations record in; mimux-migrator
+/// applies the same catalogs in this order.
+pub(crate) struct Catalog {
+    pub(crate) directory: &'static str,
+    ledger: &'static str,
+    /// Where the catalog's schema snapshot lives, beside the module's database adapters.
+    pub(crate) schema_snapshot: &'static str,
+    /// The table and index names the catalog owns, as a SQLite GLOB pattern.
+    pub(crate) objects: Option<&'static str>,
+}
+
+pub(crate) const CATALOGS: [Catalog; 2] = [
+    Catalog {
+        directory: "crates/mimux-migrator/migrations",
+        ledger: "_sqlx_migrations",
+        schema_snapshot: "crates/mimux-infra/schema.sql",
+        objects: None,
+    },
+    Catalog {
+        directory: "crates/mimux-migrator/migrations_git",
+        ledger: "_sqlx_migrations_git",
+        schema_snapshot: "crates/gtl-infra/schema.sql",
+        objects: Some("git_*"),
+    },
+];
+
 pub(crate) fn development_database(root: &Path) -> PathBuf {
     root.join(DEVELOPMENT_DATABASE)
 }
@@ -24,7 +50,9 @@ pub fn setup_development(root: &Path) -> Result<()> {
 }
 
 pub(super) fn setup(root: &Path, database_path: &Path) -> Result<()> {
-    validate_migration_catalog(root)?;
+    for catalog in &CATALOGS {
+        validate_migration_catalog(&root.join(catalog.directory))?;
+    }
     let parent = database_path
         .parent()
         .context("database path must have a parent directory")?;
@@ -37,20 +65,32 @@ pub(super) fn setup(root: &Path, database_path: &Path) -> Result<()> {
         .context("database path must have a file name")?;
     let database_url = sqlx_cli::sqlite_url(&parent.join(file_name));
     let sqlx = sqlx_cli::find()?;
-    process::run_path(
-        "development database migration",
-        &sqlx,
-        &setup_arguments(root, &database_url),
-    )
+    let configuration = tempfile::tempdir().context("creating the sqlx configuration directory")?;
+    for catalog in &CATALOGS {
+        let configuration_path = configuration
+            .path()
+            .join(format!("{}.toml", catalog.ledger));
+        std::fs::write(&configuration_path, ledger_configuration(catalog.ledger))
+            .with_context(|| format!("writing {}", configuration_path.display()))?;
+        process::run_path(
+            "development database migration",
+            &sqlx,
+            &setup_arguments(
+                &root.join(catalog.directory),
+                &configuration_path,
+                &database_url,
+            ),
+        )?;
+    }
+    Ok(())
 }
 
-fn migration_directory(root: &Path) -> PathBuf {
-    root.join("crates/mimux-migrator/migrations")
+fn ledger_configuration(ledger: &str) -> String {
+    format!("[migrate]\ntable-name = \"{ledger}\"\n")
 }
 
-fn validate_migration_catalog(root: &Path) -> Result<()> {
-    let directory = migration_directory(root);
-    let mut names = std::fs::read_dir(&directory)
+fn validate_migration_catalog(directory: &Path) -> Result<()> {
+    let mut names = std::fs::read_dir(directory)
         .with_context(|| format!("reading migration catalog {}", directory.display()))?
         .filter_map(|entry| match entry {
             Ok(entry)
@@ -86,12 +126,15 @@ fn validate_migration_names(names: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn setup_arguments(root: &Path, database_url: &str) -> Vec<OsString> {
+/// Creates the database when it is missing and applies one catalog's pending migrations.
+fn setup_arguments(directory: &Path, configuration: &Path, database_url: &str) -> Vec<OsString> {
     vec![
         OsString::from("database"),
         OsString::from("setup"),
         OsString::from("--source"),
-        migration_directory(root).into_os_string(),
+        directory.as_os_str().to_owned(),
+        OsString::from("--config"),
+        configuration.as_os_str().to_owned(),
         OsString::from("--no-dotenv"),
         OsString::from("--database-url"),
         OsString::from(database_url),
@@ -103,20 +146,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn setup_uses_the_canonical_migration_catalog() {
+    fn setup_applies_each_catalog_with_its_own_ledger() {
         assert_eq!(
-            setup_arguments(Path::new("/repo"), "sqlite:///tmp/mimux.db"),
+            setup_arguments(
+                Path::new("/repo/migrations_git"),
+                Path::new("/tmp/git.toml"),
+                "sqlite:///tmp/mimux.db"
+            ),
             [
                 OsString::from("database"),
                 OsString::from("setup"),
                 OsString::from("--source"),
-                Path::new("/repo")
-                    .join("crates/mimux-migrator/migrations")
-                    .into_os_string(),
+                OsString::from("/repo/migrations_git"),
+                OsString::from("--config"),
+                OsString::from("/tmp/git.toml"),
                 OsString::from("--no-dotenv"),
                 OsString::from("--database-url"),
                 OsString::from("sqlite:///tmp/mimux.db"),
             ]
+        );
+        assert_eq!(
+            ledger_configuration("_sqlx_migrations_git"),
+            "[migrate]\ntable-name = \"_sqlx_migrations_git\"\n"
+        );
+        assert_eq!(
+            CATALOGS.map(|catalog| catalog.ledger),
+            ["_sqlx_migrations", "_sqlx_migrations_git"]
         );
     }
 

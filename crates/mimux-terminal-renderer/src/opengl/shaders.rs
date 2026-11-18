@@ -239,7 +239,7 @@ fn link(
             return Err(error);
         }
     };
-    link_stages(gl, vertex_shader, fragment_shader)
+    link_stages(gl, vertex_shader, fragment_shader, false)
         .map_err(|failure| failure.into_error(|log| CellRendererError::Link { name, log }))
 }
 
@@ -253,11 +253,13 @@ fn compile(gl: &glow::Context, stage: &Stage) -> Result<glow::Shader, CellRender
 }
 
 /// Links a translated custom shader with the full-screen vertex stage, as Ghostty's
-/// `initPostPipeline` does; `position` counts the configured shaders from 1.
+/// `initPostPipeline` does, waiting for the driver; `position` counts the configured shaders from
+/// 1, and `retrievable` lets the driver hand the linked program out as a binary.
 pub(super) fn link_custom(
     gl: &glow::Context,
     position: usize,
     glsl: &str,
+    retrievable: bool,
 ) -> Result<glow::Program, CellRendererError> {
     let rejected = |log| CellRendererError::CustomShader { position, log };
     let vertex_shader = compile_source(gl, FULL_SCREEN.kind, FULL_SCREEN.body)
@@ -270,7 +272,8 @@ pub(super) fn link_custom(
             return Err(failure.into_error(rejected));
         }
     };
-    link_stages(gl, vertex_shader, fragment_shader).map_err(|failure| failure.into_error(rejected))
+    link_stages(gl, vertex_shader, fragment_shader, retrievable)
+        .map_err(|failure| failure.into_error(rejected))
 }
 
 /// Why the driver produced no shader or program.
@@ -295,12 +298,16 @@ fn link_stages(
     gl: &glow::Context,
     vertex_shader: glow::Shader,
     fragment_shader: glow::Shader,
+    retrievable: bool,
 ) -> Result<glow::Program, DriverFailure> {
     // SAFETY: the shaders were compiled in the current context; they are detached and deleted
     // once the program links or fails.
     unsafe {
         let program = gl.create_program();
         let result = program.map_err(DriverFailure::Create).and_then(|program| {
+            if retrievable {
+                gl.program_binary_retrievable_hint(program, true);
+            }
             gl.attach_shader(program, vertex_shader);
             gl.attach_shader(program, fragment_shader);
             gl.link_program(program);

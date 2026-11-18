@@ -65,6 +65,9 @@ use terminal_sessions::TerminalSessionApi;
 use usage::UsageApi;
 
 const MAX_CONCURRENT_REQUESTS: usize = 16;
+/// The git module's streams outlive a request, as gtl's status watchers do, so its routes admit
+/// requests apart from the application's.
+const GIT_MODULE_CONCURRENT_REQUESTS_MAX: usize = 64;
 const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
 const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const MAX_FILE_MESSAGE_SIZE: usize = UploadFileBytes::SIZE_BYTES_MAX + 1024 * 1024;
@@ -76,11 +79,16 @@ pub(crate) struct GrpcApi {
     router: Router,
     health_reporter: HealthReporter,
     state: AppState,
+    git_module: bool,
 }
 
 impl GrpcApi {
-    /// Builds same-origin native gRPC and gRPC-Web routes for the Axum listener.
-    pub(crate) async fn build(state: AppState) -> anyhow::Result<Self> {
+    /// Builds same-origin native gRPC and gRPC-Web routes for the Axum listener, with the git
+    /// module's when it started.
+    pub(crate) async fn build(
+        state: AppState,
+        git_routes: Option<tonic::service::Routes>,
+    ) -> anyhow::Result<Self> {
         let workspace_state = state.clone();
         let agent_server = AgentServiceServer::new(AgentApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -136,9 +144,7 @@ impl GrpcApi {
         let health_server = health_server
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
-        let reflection_server = tonic_reflection::server::Builder::configure()
-            .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
-            .register_encoded_file_descriptor_set(tonic_health::pb::FILE_DESCRIPTOR_SET)
+        let reflection_server = reflection_builder(git_routes.is_some())
             .build_v1()
             .context("building the gRPC reflection service")?
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -173,11 +179,40 @@ impl GrpcApi {
                         .concurrency_limit(MAX_CONCURRENT_REQUESTS),
                 );
 
-        Ok(Self {
+        let mut api = Self {
             router,
             health_reporter,
             state: workspace_state,
-        })
+            git_module: false,
+        };
+        if let Some(routes) = git_routes {
+            api.add_git_module(routes).await;
+        }
+        Ok(api)
+    }
+
+    /// Reports the git module's services as serving and serves them with gRPC-Web, admitted
+    /// apart from the application's.
+    async fn add_git_module(&mut self, routes: tonic::service::Routes) {
+        for service_name in gtl_server::SERVICE_NAMES {
+            self.health_reporter
+                .set_service_status(service_name, tonic_health::ServingStatus::Serving)
+                .await;
+        }
+        let git_module = routes
+            .into_axum_router()
+            .reset_fallback()
+            .layer(tonic_web::GrpcWebLayer::new())
+            .layer(
+                ServiceBuilder::new()
+                    .layer(HandleErrorLayer::new(|_: BoxError| async {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }))
+                    .load_shed()
+                    .concurrency_limit(GIT_MODULE_CONCURRENT_REQUESTS_MAX),
+            );
+        self.router = std::mem::take(&mut self.router).merge(git_module);
+        self.git_module = true;
     }
 
     pub(crate) async fn with_connections(
@@ -230,6 +265,7 @@ impl GrpcApi {
                 .layer(tower_http::compression::CompressionLayer::new()),
             GrpcHealth {
                 reporter: self.health_reporter,
+                git_module: self.git_module,
             },
         )
     }
@@ -238,6 +274,7 @@ impl GrpcApi {
 #[derive(Clone)]
 pub(crate) struct GrpcHealth {
     reporter: HealthReporter,
+    git_module: bool,
 }
 
 impl GrpcHealth {
@@ -286,9 +323,28 @@ impl GrpcHealth {
         self.reporter
             .set_not_serving::<UsageServiceServer<UsageApi>>()
             .await;
+        if self.git_module {
+            for service_name in gtl_server::SERVICE_NAMES {
+                self.reporter
+                    .set_service_status(service_name, tonic_health::ServingStatus::NotServing)
+                    .await;
+            }
+        }
         self.reporter
             .set_service_status("", tonic_health::ServingStatus::NotServing)
             .await;
+    }
+}
+
+/// Reflection over the application's services, and the git module's when it started.
+fn reflection_builder(git_module: bool) -> tonic_reflection::server::Builder<'static> {
+    let builder = tonic_reflection::server::Builder::configure()
+        .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
+        .register_encoded_file_descriptor_set(tonic_health::pb::FILE_DESCRIPTOR_SET);
+    if git_module {
+        builder.register_encoded_file_descriptor_set(gtl_wire::FILE_DESCRIPTOR_SET)
+    } else {
+        builder
     }
 }
 
@@ -325,6 +381,21 @@ async fn report_serving(reporter: &HealthReporter) {
         .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
         .await;
     reporter.set_serving::<UsageServiceServer<UsageApi>>().await;
+}
+
+/// Refuses a request that a paired device's credential made rather than this computer's own,
+/// saying `denial`.
+pub(super) fn require_host<T>(
+    request: &tonic::Request<T>,
+    denial: &'static str,
+) -> Result<(), Status> {
+    match request
+        .extensions()
+        .get::<crate::connections::ConnectionAccess>()
+    {
+        Some(access) if access.device.is_none() => Ok(()),
+        _ => Err(Status::permission_denied(denial)),
+    }
 }
 
 pub(super) fn error_detail(reason: ErrorReason) -> ErrorDetail {

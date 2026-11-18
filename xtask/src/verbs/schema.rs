@@ -2,15 +2,28 @@ use std::{ffi::OsString, path::Path};
 
 use anyhow::{Context as _, Result, bail};
 
-use super::database;
+use super::database::{self, CATALOGS, Catalog};
 use crate::process;
 
-const SCHEMA_QUERY: &str = "
+/// Selects the schema objects of one catalog, leaving out SQLite's own and every ledger.
+fn schema_query(catalog: &Catalog) -> String {
+    let owned = match catalog.objects {
+        Some(pattern) => format!("name GLOB '{pattern}'"),
+        None => CATALOGS
+            .iter()
+            .filter_map(|other| other.objects)
+            .map(|pattern| format!("name NOT GLOB '{pattern}'"))
+            .collect::<Vec<_>>()
+            .join(" AND "),
+    };
+    format!(
+        "
 SELECT trim(sql) || ';'
 FROM sqlite_schema
 WHERE sql IS NOT NULL
-  AND name <> '_sqlx_migrations'
+  AND name NOT GLOB '_sqlx_migrations*'
   AND name NOT LIKE 'sqlite_%'
+  AND {owned}
 ORDER BY
     CASE type
         WHEN 'table' THEN 0
@@ -20,31 +33,11 @@ ORDER BY
         ELSE 4
     END,
     name
-";
-
-pub fn exec(root: &Path, check: bool) -> Result<()> {
-    let generated = generate(root)?;
-    let snapshot_path = root.join("crates/mimux-infra/schema.sql");
-    if check {
-        let current = std::fs::read_to_string(&snapshot_path)
-            .with_context(|| format!("reading schema snapshot {}", snapshot_path.display()))?;
-        if current != generated {
-            bail!(
-                "schema snapshot is stale: {}\nrun `just infra schema`",
-                snapshot_path.display()
-            );
-        }
-        println!("OK: schema snapshot matches the migration catalog");
-        return Ok(());
-    }
-
-    std::fs::write(&snapshot_path, generated)
-        .with_context(|| format!("writing schema snapshot {}", snapshot_path.display()))?;
-    println!("Updated schema snapshot: {}", snapshot_path.display());
-    Ok(())
+"
+    )
 }
 
-fn generate(root: &Path) -> Result<String> {
+pub fn exec(root: &Path, check: bool) -> Result<()> {
     let database_directory = tempfile::tempdir()?;
     let database_path = database_directory
         .path()
@@ -52,11 +45,35 @@ fn generate(root: &Path) -> Result<String> {
         .context("resolving schema database directory")?
         .join("schema.db");
     database::setup(root, &database_path)?;
+    for catalog in &CATALOGS {
+        let generated = generate(&database_path, catalog)?;
+        let snapshot_path = root.join(catalog.schema_snapshot);
+        if check {
+            let current = std::fs::read_to_string(&snapshot_path)
+                .with_context(|| format!("reading schema snapshot {}", snapshot_path.display()))?;
+            if current != generated {
+                bail!(
+                    "schema snapshot is stale: {}\nrun `just infra schema`",
+                    snapshot_path.display()
+                );
+            }
+            continue;
+        }
+        std::fs::write(&snapshot_path, generated)
+            .with_context(|| format!("writing schema snapshot {}", snapshot_path.display()))?;
+        println!("Updated schema snapshot: {}", snapshot_path.display());
+    }
+    if check {
+        println!("OK: schema snapshots match the migration catalogs");
+    }
+    Ok(())
+}
 
+fn generate(database_path: &Path, catalog: &Catalog) -> Result<String> {
     let output = process::output_path(
         "SQLite schema extraction",
         Path::new("sqlite3"),
-        &schema_arguments(&database_path),
+        &schema_arguments(database_path, &schema_query(catalog)),
     )?;
     if !output.status.success() {
         let diagnostic = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -66,7 +83,7 @@ fn generate(root: &Path) -> Result<String> {
     Ok(format!("{}\n", snapshot.trim_end()))
 }
 
-fn schema_arguments(database_path: &Path) -> Vec<OsString> {
+fn schema_arguments(database_path: &Path, query: &str) -> Vec<OsString> {
     vec![
         OsString::from("-batch"),
         OsString::from("-noheader"),
@@ -74,7 +91,7 @@ fn schema_arguments(database_path: &Path) -> Vec<OsString> {
         OsString::from("-newline"),
         OsString::from("\n\n"),
         database_path.as_os_str().to_owned(),
-        OsString::from(SCHEMA_QUERY),
+        OsString::from(query),
     ]
 }
 
@@ -83,9 +100,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extraction_excludes_the_migration_ledger_and_orders_schema_objects() {
-        assert!(SCHEMA_QUERY.contains("name <> '_sqlx_migrations'"));
-        assert!(SCHEMA_QUERY.contains("CASE type"));
-        assert!(SCHEMA_QUERY.contains("name NOT LIKE 'sqlite_%'"));
+    fn each_catalog_extracts_its_own_objects_without_ledgers() {
+        let [core, git] = &CATALOGS;
+        let core_query = schema_query(core);
+        let git_query = schema_query(git);
+
+        for query in [&core_query, &git_query] {
+            assert!(query.contains("name NOT GLOB '_sqlx_migrations*'"));
+            assert!(query.contains("name NOT LIKE 'sqlite_%'"));
+            assert!(query.contains("CASE type"));
+        }
+        assert!(core_query.contains("name NOT GLOB 'git_*'"));
+        assert!(git_query.contains("AND name GLOB 'git_*'"));
     }
 }

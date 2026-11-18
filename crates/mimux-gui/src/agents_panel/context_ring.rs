@@ -48,13 +48,13 @@ impl RingShare {
 }
 
 /// The icon and its ring, which redraws only when its share or icon changes.
-pub(super) struct ContextRing {
+pub(crate) struct ContextRing {
     ring: RingedIcon,
     icon: ProjectIconImage,
 }
 
 impl ContextRing {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let icon = ProjectIconImage::new(PROJECT_ICON_PX);
         let ring: RingedIcon = glib::Object::new();
         ring.add_css_class("context-ring");
@@ -62,11 +62,11 @@ impl ContextRing {
         Self { ring, icon }
     }
 
-    pub(super) fn widget(&self) -> &gtk4::Widget {
+    pub(crate) fn widget(&self) -> &gtk4::Widget {
         self.ring.upcast_ref()
     }
 
-    pub(super) fn show(&self, icon: &ProjectIcon, color: ProjectColor, percent: Option<u8>) {
+    pub(crate) fn show(&self, icon: &ProjectIcon, color: ProjectColor, percent: Option<u8>) {
         self.icon.show(icon, color);
         let share = RingShare::from_percent(percent);
         if self.ring.imp().share.replace(share) == share {

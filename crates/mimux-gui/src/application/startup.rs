@@ -7,7 +7,10 @@ use std::{
 };
 
 use gtk4::{gio, glib, prelude::*};
-use mimux_gui::window_shell::lost_server::LostServerView;
+use mimux_gui::{
+    server_access::can_retry,
+    window_shell::lost_server::{LOST_SERVER_TITLE, LostServerView},
+};
 use mimux_models::{connections::ConfiguredServerPort, ghostty::config::GhosttyConfig};
 
 use crate::{
@@ -28,7 +31,7 @@ pub(super) fn check(
 ) -> anyhow::Result<bool> {
     let error = match server_check::check(port, profile) {
         Ok(()) => return Ok(true),
-        Err(error) if server_check::can_retry(&error) => error,
+        Err(error) if can_retry(&error) => error,
         Err(error) => return Err(error),
     };
     let recovery = Recovery::new(application, port, profile.map(str::to_owned));
@@ -83,9 +86,11 @@ impl Recovery {
                 port,
                 profile,
                 view: RefCell::new(LostServerView {
+                    title: LOST_SERVER_TITLE,
                     cause: String::new(),
-                    retry_at: Instant::now(),
+                    retry_at: Some(Instant::now()),
                     explanation: "This window opens your workspace as soon as the server answers. Your sessions keep running.".to_owned(),
+                    local_shell: false,
                 }),
                 checking: Cell::new(false),
                 retry: OnceTimer::default(),
@@ -108,7 +113,7 @@ impl Recovery {
     fn failed(self: &Rc<Self>, error: &anyhow::Error) {
         let mut view = self.view.borrow_mut();
         view.cause = format!("{error:#}");
-        view.retry_at = Instant::now() + RETRY_DELAY;
+        view.retry_at = Some(Instant::now() + RETRY_DELAY);
         self.panel.show(Some(&view));
         let weak = Rc::downgrade(self);
         self.retry.start(RETRY_DELAY, move || {
@@ -123,7 +128,7 @@ impl Recovery {
             return;
         }
         self.retry.cancel();
-        self.view.borrow_mut().retry_at = Instant::now();
+        self.view.borrow_mut().retry_at = Some(Instant::now());
         self.panel.show(Some(&self.view.borrow()));
         let (port, profile) = (self.port, self.profile.clone());
         let weak = Rc::downgrade(self);
@@ -136,7 +141,7 @@ impl Recovery {
             };
             recovery.checking.set(false);
             match result {
-                Err(error) if server_check::can_retry(&error) => recovery.failed(&error),
+                Err(error) if can_retry(&error) => recovery.failed(&error),
                 result => {
                     recovery.result.replace(Some(result));
                     recovery.window.close();
@@ -149,6 +154,8 @@ impl Recovery {
         match command {
             LostServerCommand::RetryNow => self.check(),
             LostServerCommand::StartServer => self.start_server(),
+            // The recovery window offers no local shell.
+            LostServerCommand::OpenLocalShell => {}
         }
     }
 

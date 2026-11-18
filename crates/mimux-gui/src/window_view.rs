@@ -1,15 +1,20 @@
-//! What the session window draws, its role's chrome included, read from the [`WindowShell`] in one
-//! borrow, so widget updates never hold the shell while GTK emits signals that change it.
+//! What the session window draws, its frame and the features it offers included, read from the
+//! [`WindowShell`] in one borrow, so widget updates never hold the shell while GTK emits signals
+//! that change it.
 
 use gtk4::glib;
 use mimux_gui::{
     quake::list::{QuakeContext, QuakeList, QuakeListView},
     tab_terminal::{AttachmentState, TabTerminal},
+    window_capabilities::WindowLayout,
     window_shell::{
         DesktopStatus, TabStop, WindowShell,
-        agents::{AgentResumePromptView, AgentsPanelView, current_agent_time},
+        agents::{
+            AgentResumePromptView, AgentsPanelView, current_agent_time,
+            inbox::{InboxStripView, InboxView},
+        },
         host_monogram::HostMonograms,
-        lost_server::{LostServerView, SERVER_UNREACHABLE},
+        lost_server::LostServerView,
         palette::PaletteView,
         profile_selector::ProfileSelectorRow,
         row::TabRowEntry,
@@ -50,12 +55,17 @@ pub(crate) struct WindowView {
     pub(crate) tabs: Vec<TabRowEntry>,
     pub(crate) surfaces: Vec<SurfaceView>,
     pub(crate) page: Page,
+    /// The shown tab's terminal shows its session's scratch companion, which the content area
+    /// frames.
+    pub(crate) scratch_frame: bool,
     /// Absent without a shown tab, while the window closes, or when its terminal never
     /// started.
     pub(crate) terminal: Option<ShownTerminal<NativeTabId>>,
-    /// What the header says about the connection: [`SERVER_UNREACHABLE`] while the server is
-    /// lost, or the desktop's message while it is disconnected.
+    /// What the header says about the connection: [`WindowShell::server_notice`] while the
+    /// window cannot use its server, or the desktop's message while it is disconnected.
     pub(crate) connection_notice: Option<String>,
+    /// The window cannot use its server, whether or not the lost-server panel shows.
+    pub(crate) server_lost: bool,
     pub(crate) profile_selector: Vec<ProfileSelectorRow>,
     pub(crate) profile_id: Option<ProfileId>,
     pub(crate) profile_name: Option<String>,
@@ -76,48 +86,49 @@ pub(crate) struct WindowView {
     pub(crate) end_panel: Option<SidePanel>,
     /// The window tears its shell down.
     pub(crate) closing: bool,
-    pub(crate) chrome: ChromeView,
-}
-
-/// What the window reads for its role's chrome beside the shell.
-#[derive(Clone, Copy)]
-pub(crate) enum ChromeSource<'a> {
-    Tabs {
-        usage_choices: &'a UsageDisplayChoices,
-    },
-    Quake(&'a QuakeList),
-    Ask,
-}
-
-/// What the role's chrome around the terminal draws.
-pub(crate) enum ChromeView {
-    Tabs(Box<TabsChromeView>),
-    Quake(QuakeChromeView),
-    Ask(AskChromeView),
-}
-
-/// What the session window's header, Agents sidebar, path hover, file viewer, and Resume
-/// confirmation draw.
-pub(crate) struct TabsChromeView {
-    pub(crate) agents_needing_owner: usize,
-    pub(crate) agents_to_review: usize,
-    /// Absent while the Agents sidebar is closed.
-    pub(crate) agents_panel: Option<AgentsPanelView>,
-    pub(crate) tab_move_failure: Option<TabMoveFailure>,
-    /// The shown tab and the session it shows, whose paths the window offers.
+    /// The shown tab and the session whose terminal it shows, whose paths the window offers.
     pub(crate) shown_session: Option<(NativeTabId, HostSession)>,
-    pub(crate) resume_prompt: Option<AgentResumePromptView>,
+    /// Absent when the window offers no Agents panel.
+    pub(crate) agents: Option<AgentsView>,
+    /// Absent while the session list is closed, or when the window offers none.
+    pub(crate) session_list: Option<QuakeListView>,
+    /// The needs-you sheet; absent while it is closed, or when the window offers no inbox.
+    pub(crate) inbox: Option<InboxView>,
+    pub(crate) frame: FrameView,
 }
 
-/// What the quake's notice and session list draw.
-pub(crate) struct QuakeChromeView {
+/// What the window reads beside the shell for its frame and the features it offers.
+#[derive(Clone, Copy)]
+pub(crate) struct ViewSources<'a> {
+    pub(crate) layout: WindowLayout,
+    /// The usage account choices the Agents sidebar's foot follows; absent when the window offers
+    /// no Agents panel.
+    pub(crate) usage_choices: Option<&'a UsageDisplayChoices>,
+    /// Absent when the window offers no session list.
+    pub(crate) session_list: Option<&'a QuakeList>,
+}
+
+/// What the window's frame around the terminal draws.
+pub(crate) enum FrameView {
+    TopBar(TopBarView),
+    BottomTabs(BottomTabsView),
+    ConversationHeader(ConversationView),
+}
+
+/// What the session window's header and tab row draw beside the tabs.
+pub(crate) struct TopBarView {
+    pub(crate) tab_move_failure: Option<TabMoveFailure>,
+}
+
+/// What the quake's notice and needs-you strip draw.
+pub(crate) struct BottomTabsView {
     pub(crate) status_message: String,
-    /// Absent while the list is closed.
-    pub(crate) list: Option<QuakeListView>,
+    /// Absent while nothing needs the owner, or when the window offers no inbox.
+    pub(crate) inbox_strip: Option<InboxStripView>,
 }
 
 /// What the Ask window's header bar and notice draw.
-pub(crate) struct AskChromeView {
+pub(crate) struct ConversationView {
     /// The shown conversation's title; empty while none shows.
     pub(crate) label: String,
     /// What the window waits on, such as the conversation's start; empty otherwise.
@@ -126,8 +137,17 @@ pub(crate) struct AskChromeView {
     pub(crate) has_conversation: bool,
 }
 
+/// What the Agents sidebar, its counts in the header, and the Resume confirmation draw.
+pub(crate) struct AgentsView {
+    pub(crate) needing_owner: usize,
+    pub(crate) to_review: usize,
+    /// Absent while the Agents sidebar is closed.
+    pub(crate) panel: Option<AgentsPanelView>,
+    pub(crate) resume_prompt: Option<AgentResumePromptView>,
+}
+
 impl WindowView {
-    pub(crate) fn new(shell: &WindowShell, chrome: ChromeSource<'_>) -> Self {
+    pub(crate) fn new(shell: &WindowShell, sources: ViewSources<'_>) -> Self {
         let status = shell.status();
         let tabs = shell.tab_row();
         let surfaces: Vec<_> = shell
@@ -152,18 +172,26 @@ impl WindowView {
             }),
             Page::Empty => None,
         };
+        let scratch_frame = matches!(page, Page::Terminal(id) if shell.shows_scratch(id));
         let lost_server = shell.lost_server(&glib::host_name());
-        let connection_notice = if lost_server.is_some() {
-            Some(SERVER_UNREACHABLE.to_owned())
-        } else {
-            connection_problem(status)
-        };
+        let server_lost = shell.server_lost();
+        // The quake's sessions and their list wait for the server.
+        let session_list = sources
+            .session_list
+            .filter(|_| !server_lost)
+            .and_then(|list| list.view(&QuakeContext::from_shell(shell)));
+        let connection_notice = shell
+            .server_notice()
+            .map(str::to_owned)
+            .or_else(|| connection_problem(status));
         Self {
             tabs,
             surfaces,
             page,
+            scratch_frame,
             terminal,
             connection_notice,
+            server_lost,
             profile_selector: shell.profile_selector(),
             profile_id: status.profile_id,
             profile_name: status.profile_name().map(str::to_owned),
@@ -176,35 +204,30 @@ impl WindowView {
             start_panel: shell.side_panel(SidePanelSide::Start),
             end_panel: shell.side_panel(SidePanelSide::End),
             closing: shell.is_closing(),
-            chrome: ChromeView::new(shell, chrome),
+            shown_session: shell.shown_terminal_session(),
+            agents: sources
+                .usage_choices
+                .map(|usage_choices| AgentsView::new(shell, usage_choices)),
+            session_list,
+            inbox: shell.agents_inbox_view(current_agent_time()),
+            frame: FrameView::new(shell, sources.layout),
         }
-    }
-
-    pub(crate) const fn server_lost(&self) -> bool {
-        self.lost_server.is_some()
     }
 }
 
-impl ChromeView {
-    fn new(shell: &WindowShell, source: ChromeSource<'_>) -> Self {
-        match source {
-            ChromeSource::Tabs { usage_choices } => Self::Tabs(Box::new(TabsChromeView {
-                agents_needing_owner: shell.agents_needing_owner(),
-                agents_to_review: shell.agents_to_review(),
-                agents_panel: shell
-                    .shows_side_panel(SidePanel::Agents)
-                    .then(|| shell.agents_panel(current_agent_time(), usage_choices)),
+impl FrameView {
+    fn new(shell: &WindowShell, layout: WindowLayout) -> Self {
+        match layout {
+            WindowLayout::TopBar => Self::TopBar(TopBarView {
                 tab_move_failure: shell.tab_move_failure().cloned(),
-                shown_session: shown_session(shell),
-                resume_prompt: shell.agent_resume_prompt(),
-            })),
-            ChromeSource::Quake(list) => Self::Quake(QuakeChromeView {
-                status_message: shell.status().message.clone(),
-                list: list.view(&QuakeContext::from_shell(shell)),
             }),
-            ChromeSource::Ask => {
+            WindowLayout::BottomTabs => Self::BottomTabs(BottomTabsView {
+                status_message: shell.status().message.clone(),
+                inbox_strip: shell.agents_inbox_strip(),
+            }),
+            WindowLayout::ConversationHeader => {
                 let tabs = shell.tabs();
-                Self::Ask(AskChromeView {
+                Self::ConversationHeader(ConversationView {
                     label: tabs
                         .shown_in_row()
                         .and_then(|id| tabs.session(id))
@@ -218,13 +241,17 @@ impl ChromeView {
     }
 }
 
-/// The shown tab and the session it shows, while the tab has a terminal.
-fn shown_session(shell: &WindowShell) -> Option<(NativeTabId, HostSession)> {
-    let id = shell.tabs().shown_in_row()?;
-    shell
-        .terminal(id)
-        .and(shell.tabs().session(id))
-        .map(|tab| (id, tab.session().clone()))
+impl AgentsView {
+    fn new(shell: &WindowShell, usage_choices: &UsageDisplayChoices) -> Self {
+        Self {
+            needing_owner: shell.agents_needing_owner(),
+            to_review: shell.agents_to_review(),
+            panel: shell
+                .shows_side_panel(SidePanel::Agents)
+                .then(|| shell.agents_panel(current_agent_time(), usage_choices)),
+            resume_prompt: shell.agent_resume_prompt(),
+        }
+    }
 }
 
 fn host_monograms(shell: &WindowShell) -> HostMonograms {

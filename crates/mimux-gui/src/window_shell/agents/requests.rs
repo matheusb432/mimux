@@ -10,7 +10,8 @@ use mimux_models::{
         AgentThreadKey, AgentTime,
         thread_zones::{LocalReview, LocalReviews},
     },
-    apps::{AppId, AppLink},
+    apps::{AppActivationToken, AppId, AppLink},
+    terminal_activity::TerminalPaneId,
 };
 use mimux_wire::agents::{AgentAnswerRequest, AgentResumeRequest};
 
@@ -35,16 +36,29 @@ pub enum AgentRequestKind {
     /// Opens the agent's session in a tab, adding its project to the profile when needed.
     Open(HostSession),
     Answer(AgentAnswerRequest),
-    /// Asks the app to show one of its items in its own window.
+    /// Asks the app to show one of its items in its own window, which the click's activation
+    /// token lets come forward.
     Reveal {
         app: AppId,
         link: AppLink,
+        activation_token: Option<AppActivationToken>,
     },
     /// Closes the thread with this host's review, at the version the server holds.
     Close(AgentThreadKey),
     Reopen(AgentThreadKey),
     /// Resumes the thread in a new session on the host that owns it.
     Resume(AgentResumeRequest),
+    /// Reads the last lines of the agent's pane, without attaching its session.
+    Peek {
+        session: HostSession,
+        pane: TerminalPaneId,
+    },
+    /// Pushes the project's checked-out branch to GitHub.
+    PushBranch(gtl_models::projects::catalogue::ProjectId),
+    /// Asks what Push all would push, without pushing.
+    PlanPushAll,
+    /// Pushes every project's branch push-all exclusions leave in.
+    PushAll,
 }
 
 #[derive(Debug)]
@@ -62,6 +76,14 @@ pub enum AgentOutcome {
     Failed(String),
     /// The app did not show the item.
     RevealFailed(AppRevealFailure),
+    /// The session runs outside every active project, so no profile tab opened for it.
+    OutsideEveryProject,
+    /// The last lines of a peeked pane, each ending in a newline.
+    Peeked(String),
+    /// How pushing one branch ended.
+    Pushed(super::BranchPushResult),
+    /// What Push all did, or would do in its dry run.
+    PushedAll(super::PushAllResults),
 }
 
 /// What the window does once a reply landed.
@@ -76,13 +98,16 @@ pub enum AgentReplyEffect {
         session: HostSession,
         kind: AgentResumedSessionKind,
     },
+    /// The session runs outside every active project, which the quake window keeps, so it shows
+    /// there.
+    OpenInQuake(HostSession),
 }
 
 /// What a request was for, so its reply lands on the right row or panel.
 #[derive(Clone, Debug)]
 pub(super) enum Pending {
     Answer(AgentKey),
-    Open,
+    Open(HostSession),
     Reveal(AppItemKey),
     /// The review shown while the server saves it.
     Review {
@@ -90,6 +115,10 @@ pub(super) enum Pending {
         review: LocalReview,
     },
     Resume(AgentKey),
+    Peek(AgentKey),
+    PushBranch(gtl_models::projects::catalogue::ProjectId),
+    PlanPushAll,
+    PushAll,
 }
 
 impl AgentsPanel {
@@ -160,7 +189,10 @@ impl AgentsPanel {
     }
 
     pub fn open(&mut self, session: HostSession) -> AgentRequest {
-        self.request(Pending::Open, AgentRequestKind::Open(session))
+        self.request(
+            Pending::Open(session.clone()),
+            AgentRequestKind::Open(session),
+        )
     }
 
     /// Says on the panel's own line, from `now`, why the window could not show a session.
@@ -168,13 +200,20 @@ impl AgentsPanel {
         self.show_notice(NoticeTarget::Panel, message, now);
     }
 
-    /// Asks the app to show the item at `link` in its own window.
-    pub fn reveal(&mut self, item: &AppItemKey, link: AppLink) -> AgentRequest {
+    /// Asks the app to show the item at `link` in its own window, raising it with
+    /// `activation_token`.
+    pub fn reveal(
+        &mut self,
+        item: &AppItemKey,
+        link: AppLink,
+        activation_token: Option<AppActivationToken>,
+    ) -> AgentRequest {
         self.request(
             Pending::Reveal(item.clone()),
             AgentRequestKind::Reveal {
                 app: item.app.clone(),
                 link,
+                activation_token,
             },
         )
     }
@@ -193,10 +232,18 @@ impl AgentsPanel {
             (Pending::Answer(key), AgentOutcome::Failed(message)) => {
                 self.show_notice(NoticeTarget::Agent(key), message, now);
             }
-            (Pending::Open, AgentOutcome::Failed(message)) => {
+            (Pending::Open(_), AgentOutcome::Failed(message)) => {
                 self.show_notice(NoticeTarget::Panel, message, now);
                 return AgentReplyEffect::OpenFailed;
             }
+            (Pending::Open(session), AgentOutcome::OutsideEveryProject) => {
+                return AgentReplyEffect::OpenInQuake(session);
+            }
+            (Pending::Peek(key), outcome) => self.land_peek(&key, outcome),
+            (
+                pending @ (Pending::PushBranch(_) | Pending::PlanPushAll | Pending::PushAll),
+                outcome,
+            ) => self.land_push(pending, outcome, now),
             (Pending::Reveal(item), AgentOutcome::RevealFailed(failure)) => {
                 let message = failure.message(&self.app_items.name(&item.app));
                 self.show_notice(NoticeTarget::Item(item), message, now);
@@ -221,8 +268,14 @@ impl AgentsPanel {
             }
             (Pending::Resume(key), outcome) => self.resume_failed(key, outcome, now),
             (
-                Pending::Answer(_) | Pending::Open,
-                AgentOutcome::Done | AgentOutcome::Resumed(_) | AgentOutcome::RevealFailed(_),
+                Pending::Answer(_) | Pending::Open(_),
+                AgentOutcome::Done
+                | AgentOutcome::Resumed(_)
+                | AgentOutcome::RevealFailed(_)
+                | AgentOutcome::OutsideEveryProject
+                | AgentOutcome::Peeked(_)
+                | AgentOutcome::Pushed(_)
+                | AgentOutcome::PushedAll(_),
             ) => {}
         }
         AgentReplyEffect::Nothing

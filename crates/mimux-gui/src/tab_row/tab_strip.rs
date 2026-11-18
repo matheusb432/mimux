@@ -1,11 +1,14 @@
 //! The tab row's tabs, those leaving among them: lays each tab's content out where
 //! [`TabMotions`] says it stands, fades and clips it while it moves, and draws each project run's
 //! underline beneath, as [`strip_layout`](super::strip_layout) places them, held while the pointer
-//! that saw a tab leave stays over the strip, as [`StripHold`] decides. One tick callback runs
-//! while a tab moves, the tabs widen, or the row scrolls to a newly shown tab, and none while the
+//! that saw a tab leave stays over the strip, as [`StripHold`] decides, and the shown tab's glow
+//! beneath its content, as [`TabGlows`] decides. One tick callback runs while a tab moves, the tabs
+//! widen, a glow rises, fades, or dims, or the row scrolls to a newly shown tab, and none while the
 //! row rests.
 
 mod drag;
+#[cfg(test)]
+mod tests;
 
 use gtk4::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 use mimux_gui::window_shell::row::{ProjectRun, TabRowKey, project_runs};
@@ -16,7 +19,8 @@ use super::{
     strip_layout::{self, RunUnderline, StripTab, TabPlace},
     tab_content::{TabContent, snapshot_with_faded_end},
     tab_drag::Slide,
-    tab_motion::{MotionClock, StandingTab, TabMotions},
+    tab_glow::{GlowColor, GlowPaint, TabGlowLook, TabGlows},
+    tab_motion::{MotionClock, Presence, StandingTab, TabMotions},
 };
 use crate::motion::{self, FrameTime};
 
@@ -31,6 +35,8 @@ pub(super) struct StripEntry {
     pub(super) key: TabRowKey,
     pub(super) content: TabContent,
     pub(super) project: Option<ProjectUnderline>,
+    /// Whether the tab is the row's shown tab, which glows.
+    pub(super) selected: bool,
 }
 
 /// The project whose run a tab joins, and the run's underline color.
@@ -132,9 +138,15 @@ impl TabStrip {
     pub(super) fn show(&self, entries: Vec<StripEntry>) {
         let imp = self.imp();
         let keys: Vec<TabRowKey> = entries.iter().map(|entry| entry.key.clone()).collect();
+        let focused = entries
+            .iter()
+            .find(|entry| entry.selected)
+            .map(|entry| entry.key.clone());
         self.follow_row_while_dragging(&keys);
         self.follow_hold(&keys);
-        let change = imp.motions.borrow_mut().follow(&keys, self.motion_clock());
+        let clock = self.motion_clock();
+        let focused_came = focused.as_ref().is_some_and(|key| !self.is_live(key));
+        let change = imp.motions.borrow_mut().follow(&keys, clock);
         let mut relaid = change.changed;
         let mut redrawn = false;
         for entry in entries {
@@ -151,8 +163,61 @@ impl TabStrip {
         } else if redrawn {
             self.queue_draw();
         }
-        if imp.motions.borrow().is_moving() {
+        self.follow_focus(focused.as_ref(), focused_came, clock);
+        if imp.motions.borrow().is_moving() || imp.glows.borrow().is_moving(self.now()) {
             self.tick_while_needed();
+        }
+    }
+
+    /// Whether the tab showing `key` stands in the row and is not leaving it.
+    fn is_live(&self, key: &TabRowKey) -> bool {
+        self.imp()
+            .motions
+            .borrow()
+            .standing(self.now())
+            .any(|tab| tab.key == key && !tab.leaving)
+    }
+
+    /// Glows the focused tab, the one showing `focused`, and fades the others' glows on `clock`;
+    /// a focused tab that `came` into the row and stands there whole already, as a window's first
+    /// or restored tabs come at once, glows at once.
+    fn follow_focus(&self, focused: Option<&TabRowKey>, came: bool, clock: MotionClock) {
+        let imp = self.imp();
+        let at_once = came
+            && focused.is_some_and(|key| {
+                imp.motions
+                    .borrow()
+                    .standing(self.now())
+                    .any(|tab| tab.key == key && tab.presence == Presence::SHOWN)
+            });
+        let clock = if at_once { MotionClock::Instant } else { clock };
+        if imp.glows.borrow_mut().focus(focused, clock) {
+            self.queue_draw();
+        }
+    }
+
+    /// Dims every glow while the window is in the background, as GTK's backdrop state marks it,
+    /// and raises them again once it is active.
+    fn follow_window_activity(&self) {
+        let imp = self.imp();
+        let active = !self.state_flags().contains(gtk4::StateFlags::BACKDROP);
+        if !imp
+            .glows
+            .borrow_mut()
+            .follow_window(active, self.motion_clock())
+        {
+            return;
+        }
+        self.queue_draw();
+        if imp.glows.borrow().is_moving(self.now()) {
+            self.tick_while_needed();
+        }
+    }
+
+    /// Draws the shown tab's glow in `look`, as a development scene compares looks.
+    pub(super) fn set_glow_look(&self, look: TabGlowLook) {
+        if self.imp().glow_look.replace(look) != look {
+            self.queue_draw();
         }
     }
 
@@ -226,6 +291,7 @@ impl TabStrip {
         if reaped.is_empty() {
             return;
         }
+        self.imp().glows.borrow_mut().forget(reaped);
         self.imp().slots.borrow_mut().retain(|slot| {
             let gone = reaped.contains(&slot.key);
             if gone {
@@ -279,10 +345,17 @@ impl TabStrip {
         if sliding || imp.slid.replace(sliding) {
             self.queue_draw();
         }
+        let glowing = imp.glows.borrow().is_moving(now);
+        imp.glows.borrow_mut().advance(now);
+        // As for slides, the frame after the last glow's motion draws it at rest.
+        if glowing || imp.glowed.replace(glowing) {
+            self.queue_draw();
+        }
         if imp.motions.borrow().is_moving()
             || imp.hold.get().is_widening()
             || keeping_in_view
             || sliding
+            || glowing
             || self.is_dragging()
             || imp.settle.borrow().is_some()
         {
@@ -451,8 +524,9 @@ impl TabStrip {
         let shifts: Vec<(f64, f64)> = (0..imp.slots.borrow().len())
             .map(|index| self.shift_px(index, now))
             .collect();
+        let lifted = |index: &usize| on_top.as_ref().is_some_and(|top| top.contains(index));
         let draw_order = (0..shifts.len())
-            .filter(|index| !on_top.as_ref().is_some_and(|top| top.contains(index)))
+            .filter(|index| !lifted(index))
             .chain(on_top.clone().into_iter().flatten());
         for index in draw_order {
             let slots = imp.slots.borrow();
@@ -461,7 +535,13 @@ impl TabStrip {
                 continue;
             };
             let (run_px, tab_px) = shifts[index];
-            self.snapshot_tab(snapshot, &slot.content, *place, run_px + tab_px);
+            let drawn = if lifted(&index) {
+                DrawnGlow::OverLifted
+            } else {
+                DrawnGlow::Beneath
+            };
+            let glow = self.glow_paint(slot, now).map(drawn);
+            self.snapshot_tab(snapshot, &slot.content, *place, run_px + tab_px, glow);
         }
         #[expect(
             clippy::cast_precision_loss,
@@ -499,14 +579,42 @@ impl TabStrip {
         }
     }
 
+    /// Draws a tab's content, clipped to `bounds` with a faded end when `cut`.
+    fn snapshot_content(
+        &self,
+        snapshot: &gtk4::Snapshot,
+        content: &TabContent,
+        bounds: &graphene::Rect,
+        cut: bool,
+    ) {
+        if cut {
+            snapshot_with_faded_end(snapshot, bounds, || self.snapshot_child(content, snapshot));
+        } else {
+            self.snapshot_child(content, snapshot);
+        }
+    }
+
+    /// What `slot`'s tab glow draws at `now`, if it glows.
+    fn glow_paint(&self, slot: &Slot, now: FrameTime) -> Option<GlowPaint> {
+        let imp = self.imp();
+        let glows = imp.glows.borrow();
+        let color = slot.project.as_ref().map_or(GlowColor::Neutral, |project| {
+            GlowColor::Project(project.rgb)
+        });
+        imp.glow_look
+            .get()
+            .paint(color, glows.level(&slot.key, now)?, glows.window_level(now))
+    }
+
     /// Draws a tab's content `shift_px` from its place, faded, and clipped with a faded end below
-    /// its minimum.
+    /// its minimum, over its glow.
     fn snapshot_tab(
         &self,
         snapshot: &gtk4::Snapshot,
         content: &TabContent,
         place: TabPlace,
         shift_px: f64,
+        glow: Option<DrawnGlow>,
     ) {
         let TabPlace {
             x_px,
@@ -530,20 +638,32 @@ impl TabStrip {
         if faded {
             snapshot.push_opacity(opacity);
         }
-        if shown_px < width_px {
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "widget sizes are far below f32's exact integer range"
-            )]
-            let bounds = graphene::Rect::new(
-                x_px as f32,
-                0.0,
-                shown_px as f32,
-                (self.height() - UNDERLINE_ROOM_PX) as f32,
-            );
-            snapshot_with_faded_end(snapshot, &bounds, || self.snapshot_child(content, snapshot));
-        } else {
-            self.snapshot_child(content, snapshot);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "widget sizes are far below f32's exact integer range"
+        )]
+        let bounds = graphene::Rect::new(
+            x_px as f32,
+            0.0,
+            shown_px as f32,
+            (self.height() - UNDERLINE_ROOM_PX) as f32,
+        );
+        let draw_content =
+            || self.snapshot_content(snapshot, content, &bounds, shown_px < width_px);
+        match glow {
+            None => draw_content(),
+            Some(DrawnGlow::Beneath(paint)) => {
+                paint.snapshot(snapshot, &bounds);
+                draw_content();
+            }
+            // Lightening the tab from above leaves its light text as it is.
+            Some(DrawnGlow::OverLifted(paint)) => {
+                snapshot.push_blend(gsk::BlendMode::Screen);
+                draw_content();
+                snapshot.pop();
+                paint.snapshot(snapshot, &bounds);
+                snapshot.pop();
+            }
         }
         if faded {
             snapshot.pop();
@@ -552,6 +672,15 @@ impl TabStrip {
             snapshot.restore();
         }
     }
+}
+
+/// Where the strip draws a tab's glow.
+#[derive(Clone, Copy)]
+enum DrawnGlow {
+    /// Beneath the tab's fills and content.
+    Beneath(GlowPaint),
+    /// Over a tab a drag lifted, whose opaque fill would hide a glow beneath it.
+    OverLifted(GlowPaint),
 }
 
 /// What showing one entry changed in its slot.
@@ -600,8 +729,8 @@ mod imp {
     use mimux_gui::window_shell::row::TabRowKey;
 
     use super::{
-        super::tab_drag::SettleFrom, DrawnUnderline, KeptInView, Slot, StripHold, TabMotions,
-        TabPlace, drag::StripDrag,
+        super::tab_drag::SettleFrom, DrawnUnderline, KeptInView, Slot, StripHold, TabGlowLook,
+        TabGlows, TabMotions, TabPlace, drag::StripDrag,
     };
 
     #[derive(Default)]
@@ -626,6 +755,10 @@ mod imp {
         /// Whether the pointer moved over the strip since it last left.
         pub(super) hovered: Cell<bool>,
         pub(super) hold: Cell<StripHold>,
+        pub(super) glows: RefCell<TabGlows<TabRowKey>>,
+        pub(super) glow_look: Cell<TabGlowLook>,
+        /// Whether a glow moved in the last frame.
+        pub(super) glowed: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -654,6 +787,11 @@ mod imp {
 
         fn snapshot(&self, snapshot: &gtk4::Snapshot) {
             self.obj().snapshot_tabs(snapshot);
+        }
+
+        fn state_flags_changed(&self, previous: &gtk4::StateFlags) {
+            self.parent_state_flags_changed(previous);
+            self.obj().follow_window_activity();
         }
     }
 }

@@ -52,11 +52,13 @@ fn each_enter_names_where_its_command_runs() {
     assert_eq!(new_tab.session.shell_line(), "pwf session ALP-0012 -y");
     assert_eq!(
         new_tab.target,
-        TaskPickerTarget::NewSession {
+        TaskPickerTarget::ProjectSession {
             project: project_id("ALP"),
             show: true,
             insert_after: Some(local("alpha")),
-        }
+            idle_session: Some(session_name("alpha")),
+        },
+        "the shown tab's session of the task's project takes it when nothing runs in it"
     );
     assert!(fixture.view().pending);
     fixture.answer(
@@ -67,11 +69,13 @@ fn each_enter_names_where_its_command_runs() {
     let background = fixture.dispatch(TaskPickerTab::NewInBackground).unwrap();
     assert_eq!(
         background.target,
-        TaskPickerTarget::NewSession {
+        TaskPickerTarget::ProjectSession {
             project: project_id("ALP"),
             show: false,
             insert_after: Some(local("alpha")),
-        }
+            idle_session: None,
+        },
+        "a background dispatch leaves the shown tab to the person"
     );
     fixture.answer(
         background.id,
@@ -121,10 +125,11 @@ fn the_tab_behind_runs_the_command_only_when_it_shows_a_session_on_this_machine(
         fixture
             .dispatch(TaskPickerTab::New)
             .map(|dispatch| dispatch.target),
-        Some(TaskPickerTarget::NewSession {
+        Some(TaskPickerTarget::ProjectSession {
             project: project_id("ALP"),
             show: true,
             insert_after: Some(fixture.tab.clone().unwrap().0),
+            idle_session: None,
         }),
         "a new tab still runs on this machine"
     );
@@ -219,10 +224,11 @@ fn a_new_tab_follows_the_tab_behind_only_within_its_project() {
     let dispatch = fixture.dispatch(TaskPickerTab::New).unwrap();
     assert_eq!(
         dispatch.target,
-        TaskPickerTarget::NewSession {
+        TaskPickerTarget::ProjectSession {
             project: project_id("BET"),
             show: true,
             insert_after: None,
+            idle_session: None,
         },
         "alpha's tab is ALP's, and tabs keep together by project"
     );

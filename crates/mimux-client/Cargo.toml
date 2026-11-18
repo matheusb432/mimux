@@ -33,6 +33,7 @@ web-sys = { workspace = true, optional = true, features = [
 bytes = { workspace = true, optional = true }
 directories = { workspace = true, optional = true }
 futures-util = { version = "0.3.34", features = ["sink"], optional = true }
+gtl-wire = { workspace = true, features = ["grpc"] }
 tokio = { workspace = true, features = ["time", "io-util"], optional = true }
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 tonic = { workspace = true, features = ["transport"] }

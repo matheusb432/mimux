@@ -1,6 +1,7 @@
 //! The main window's path marks, after the MUX-0294 Cell highlight pick: while Ctrl is held, the
 //! path under the pointer that the shown session's machine confirms gets a soft blue box over
-//! its cells and the hand pointer, and Ctrl+click opens it instead of reaching the terminal.
+//! its cells and the hand pointer, and Ctrl+click opens it, and Ctrl+right-click its folder,
+//! instead of reaching the terminal.
 //! [`PathHover`] owns the decisions; this widget waits a moment before asking, so sweeping the
 //! pointer across output asks only where it rests.
 
@@ -12,7 +13,7 @@ use std::{
 
 use gtk4::{glib, prelude::*};
 use mimux_gui::{
-    path_hover::{HoverChange, MarkedPath, PathHover, PathQuery},
+    path_hover::{HoverChange, MarkedPath, PathClick, PathHover, PathQuery},
     session_files::SessionFiles,
     window_shell::tabs::NativeTabId,
 };
@@ -29,8 +30,8 @@ const MARKED_CURSOR: &str = "pointer";
 /// The terminal's own pointer shape, which [`crate::terminal_input`] sets.
 const TERMINAL_CURSOR: &str = "text";
 
-/// Receives a path Ctrl+clicked in `tab`, which shows `session`.
-pub(crate) type PathOpened = Rc<dyn Fn(NativeTabId, HostSession, MarkedPath)>;
+/// Receives a path clicked with Ctrl held in `tab`, which shows `session`, and what the click asks.
+pub(crate) type PathOpened = Rc<dyn Fn(NativeTabId, HostSession, MarkedPath, PathClick)>;
 
 pub(crate) struct TerminalPathHover {
     this: Weak<Self>,
@@ -175,7 +176,7 @@ impl PathPointer for TerminalPathHover {
         }
     }
 
-    fn click(&self, position: SurfacePoint) -> bool {
+    fn click(&self, position: SurfacePoint, click: PathClick) -> bool {
         let Some(pointed) = self.cells.pointed_cell(position) else {
             return false;
         };
@@ -187,7 +188,7 @@ impl PathPointer for TerminalPathHover {
         };
         self.state.borrow_mut().point(None);
         self.unmark();
-        (self.on_open)(tab, session, marked);
+        (self.on_open)(tab, session, marked, click);
         true
     }
 }

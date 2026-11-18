@@ -11,9 +11,9 @@ use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     HostSession, RemoteHost,
     agents::{
-        AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices, AgentContextUse,
-        AgentElapsed, AgentHarness, AgentKey, AgentPending, AgentStatus, AgentTask, AgentTime,
-        AgentTurnEnding, HostedAgent,
+        AGENT_SILENCE_AFTER, AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices,
+        AgentContextUse, AgentElapsed, AgentHarness, AgentKey, AgentPending, AgentStatus,
+        AgentTask, AgentTime, AgentTurnEnding, HostedAgent,
     },
 };
 use wasm_bindgen::JsCast as _;
@@ -222,6 +222,11 @@ fn AgentRowMeta(
 /// What a row says under the session: the step, what it asks, or its running subagents.
 fn detail_text(locale: Locale, status: &AgentStatus, activity: &AgentActivity) -> Option<String> {
     match activity {
+        _ if status.silent_since.is_some() => Some(td_string!(
+            locale,
+            agents.silent,
+            minutes = AGENT_SILENCE_AFTER.as_secs() / 60
+        )),
         AgentActivity::Working if status.is_delegating() => Some(td_string!(
             locale,
             agents.subagents_running,
@@ -436,6 +441,7 @@ pub(crate) fn test_agent(session: &str, activity: AgentActivity) -> AgentStatus 
         context_tokens: None,
         title: None,
         claude_home: None,
+        silent_since: None,
     }
 }
 

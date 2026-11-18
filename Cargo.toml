@@ -9,6 +9,9 @@ members = [
     "crates/mimux-ast-parser",
     "crates/mimux-application",
     "crates/mimux-infra",
+    "crates/mimux-replica-models",
+    "crates/mimux-replica-application",
+    "crates/mimux-replica-infra",
     "crates/mimux-native-service",
     "crates/mimux-migrator",
     "crates/mimux-cli",
@@ -25,9 +28,26 @@ members = [
     "crates/mimux-terminal-engine",
     "crates/mimux-terminal-renderer",
     "crates/mimux-terminal-oracle",
+    "crates/gtl-models",
+    "crates/gtl-wire",
+    "crates/gtl-parser",
+    "crates/gtl-stage-trace",
+    "crates/gtl-application",
+    "crates/gtl-infra",
+    "crates/gtl-local-transport",
+    "crates/gtl-client",
+    "crates/gtl-server",
+    "crates/gtl-tui",
+    "crates/gtl-cli",
+    "crates/gtl-tests",
     "xtask",
 ]
-exclude = ["vendor/libghostty-vt", "vendor/libghostty-vt-sys", "vendor/wtransport"]
+exclude = [
+    "vendor/error-meta",
+    "vendor/libghostty-vt",
+    "vendor/libghostty-vt-sys",
+    "vendor/wtransport",
+]
 default-members = [
     "crates/mimux",
     "crates/mimux-wire",
@@ -35,6 +55,9 @@ default-members = [
     "crates/mimux-ast-parser",
     "crates/mimux-application",
     "crates/mimux-infra",
+    "crates/mimux-replica-models",
+    "crates/mimux-replica-application",
+    "crates/mimux-replica-infra",
     "crates/mimux-native-service",
     "crates/mimux-cli",
     "crates/mimux-server",
@@ -44,6 +67,17 @@ default-members = [
     "crates/mimux-transport",
     "crates/mimux-gui",
     "crates/mimux-terminal-renderer",
+    "crates/gtl-models",
+    "crates/gtl-wire",
+    "crates/gtl-parser",
+    "crates/gtl-stage-trace",
+    "crates/gtl-application",
+    "crates/gtl-infra",
+    "crates/gtl-local-transport",
+    "crates/gtl-client",
+    "crates/gtl-server",
+    "crates/gtl-tui",
+    "crates/gtl-cli",
     "xtask",
 ]
 
@@ -146,6 +180,9 @@ mimux-ast-parser = { version = "=0.1.0", path = "crates/mimux-ast-parser" }
 mimux-i18n = { version = "=0.1.0", path = "crates/mimux-i18n" }
 mimux-application = { version = "=0.1.0", path = "crates/mimux-application" }
 mimux-infra = { version = "=0.1.0", path = "crates/mimux-infra" }
+mimux-replica-models = { version = "=0.1.0", path = "crates/mimux-replica-models" }
+mimux-replica-application = { version = "=0.1.0", path = "crates/mimux-replica-application" }
+mimux-replica-infra = { version = "=0.1.0", path = "crates/mimux-replica-infra" }
 mimux-native-service = { version = "=0.1.0", path = "crates/mimux-native-service" }
 mimux-migrator = { version = "=0.1.0", path = "crates/mimux-migrator" }
 mimux-server = { version = "=0.1.0", path = "crates/mimux-server" }
@@ -158,6 +195,67 @@ mimux-ui-contracts = { version = "=0.1.0", path = "crates/mimux-ui-contracts" }
 mimux-terminal-renderer = { version = "=0.1.0", path = "crates/mimux-terminal-renderer" }
 mimux-terminal-oracle = { version = "=0.1.0", path = "crates/mimux-terminal-oracle" }
 mimux-benchmarks = { version = "=0.1.0", path = "benchmarks" }
+assert_cmd = "2"
+base64 = "0.22.1"
+blake3 = "1.8.7"
+clap-cargo = "0.18.3"
+dialoguer = { version = "0.12.0", default-features = false }
+dunce = "1.0.5"
+expectrl = "0.9.0"
+filetime = "0.2.29"
+flate2 = { version = "1.1.9", default-features = false, features = ["rust_backend"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+gix = { version = "0.89.0", default-features = false, features = ["revision", "sha1", "status"] }
+hyper-util = { version = "0.1.20", default-features = false }
+lru = "0.18.1"
+natord = "1.0.9"
+notify = { version = "8.2.0", default-features = false }
+parking_lot = "0.12.5"
+predicates = "3"
+serde_with = { version = "3", default-features = false, features = ["macros"] }
+serial_test = { version = "4.0.1", default-features = false, features = ["async"] }
+shlex = "2.0.1"
+similar = { version = "3.1.1", default-features = false, features = ["text"] }
+strum = { version = "0.28.0", default-features = false, features = ["derive"] }
+tokio-stream = "0.1.18"
+toml = "1.1.2"
+toml_edit = "0.25.12"
+tonic-types = "0.14.6"
+tower-http = { version = "0.6.11", default-features = false }
+tree-sitter = "0.27.0"
+tree-sitter-c = "0.24.2"
+tree-sitter-c-sharp = "0.23.5"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-highlight = "0.27.0"
+tree-sitter-html = "0.23.2"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-md = "0.5.3"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-swift = "0.7.3"
+tree-sitter-toml-ng = "0.7.0"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-yaml = "0.7.2"
+unicase = "2.9.0"
+unicode-linebreak = "0.1.5"
+unicode-segmentation = "1.13.3"
+unicode-width = "0.2.2"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2.5.0"
+windows-sys = "0.61.2"
+error-meta = { path = "vendor/error-meta" }
+gtl-application = { path = "crates/gtl-application" }
+gtl-cli = { path = "crates/gtl-cli" }
+gtl-client = { path = "crates/gtl-client" }
+gtl-infra = { path = "crates/gtl-infra" }
+gtl-local-transport = { path = "crates/gtl-local-transport" }
+gtl-models = { path = "crates/gtl-models" }
+gtl-parser = { path = "crates/gtl-parser", default-features = false }
+gtl-server = { path = "crates/gtl-server" }
+gtl-stage-trace = { path = "crates/gtl-stage-trace" }
+gtl-tui = { path = "crates/gtl-tui" }
+gtl-wire = { path = "crates/gtl-wire", default-features = false }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -2 }
@@ -210,6 +308,239 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.zune-jpeg]
+opt-level = 3
+
+# The git module walks repository status and renders highlighted diffs inside the server, which
+# size optimization slows.
+[profile.release.package.gtl-application]
+opt-level = 3
+
+[profile.release.package.gtl-infra]
+opt-level = 3
+
+[profile.release.package.gtl-models]
+opt-level = 3
+
+[profile.release.package.gtl-parser]
+opt-level = 3
+
+[profile.release.package.gtl-server]
+opt-level = 3
+
+[profile.release.package.gtl-wire]
+opt-level = 3
+
+[profile.release.package.gix]
+opt-level = 3
+
+[profile.release.package.gix-actor]
+opt-level = 3
+
+[profile.release.package.gix-attributes]
+opt-level = 3
+
+[profile.release.package.gix-bitmap]
+opt-level = 3
+
+[profile.release.package.gix-chunk]
+opt-level = 3
+
+[profile.release.package.gix-command]
+opt-level = 3
+
+[profile.release.package.gix-commitgraph]
+opt-level = 3
+
+[profile.release.package.gix-config]
+opt-level = 3
+
+[profile.release.package.gix-config-value]
+opt-level = 3
+
+[profile.release.package.gix-date]
+opt-level = 3
+
+[profile.release.package.gix-diff]
+opt-level = 3
+
+[profile.release.package.gix-dir]
+opt-level = 3
+
+[profile.release.package.gix-discover]
+opt-level = 3
+
+[profile.release.package.gix-error]
+opt-level = 3
+
+[profile.release.package.gix-filter]
+opt-level = 3
+
+[profile.release.package.gix-fs]
+opt-level = 3
+
+[profile.release.package.gix-glob]
+opt-level = 3
+
+[profile.release.package.gix-hash]
+opt-level = 3
+
+[profile.release.package.gix-hashtable]
+opt-level = 3
+
+[profile.release.package.gix-ignore]
+opt-level = 3
+
+[profile.release.package.gix-imara-diff]
+opt-level = 3
+
+[profile.release.package.gix-index]
+opt-level = 3
+
+[profile.release.package.gix-lock]
+opt-level = 3
+
+[profile.release.package.gix-macros]
+opt-level = 3
+
+[profile.release.package.gix-note]
+opt-level = 3
+
+[profile.release.package.gix-object]
+opt-level = 3
+
+[profile.release.package.gix-odb]
+opt-level = 3
+
+[profile.release.package.gix-pack]
+opt-level = 3
+
+[profile.release.package.gix-packetline]
+opt-level = 3
+
+[profile.release.package.gix-parallel]
+opt-level = 3
+
+[profile.release.package.gix-path]
+opt-level = 3
+
+[profile.release.package.gix-pathspec]
+opt-level = 3
+
+[profile.release.package.gix-protocol]
+opt-level = 3
+
+[profile.release.package.gix-quote]
+opt-level = 3
+
+[profile.release.package.gix-ref]
+opt-level = 3
+
+[profile.release.package.gix-refspec]
+opt-level = 3
+
+[profile.release.package.gix-revision]
+opt-level = 3
+
+[profile.release.package.gix-revwalk]
+opt-level = 3
+
+[profile.release.package.gix-sec]
+opt-level = 3
+
+[profile.release.package.gix-shallow]
+opt-level = 3
+
+[profile.release.package.gix-status]
+opt-level = 3
+
+[profile.release.package.gix-submodule]
+opt-level = 3
+
+[profile.release.package.gix-tempfile]
+opt-level = 3
+
+[profile.release.package.gix-trace]
+opt-level = 3
+
+[profile.release.package.gix-transport]
+opt-level = 3
+
+[profile.release.package.gix-traverse]
+opt-level = 3
+
+[profile.release.package.gix-url]
+opt-level = 3
+
+[profile.release.package.gix-utils]
+opt-level = 3
+
+[profile.release.package.gix-validate]
+opt-level = 3
+
+[profile.release.package.gix-worktree]
+opt-level = 3
+
+[profile.release.package.gix-worktree-stream]
+opt-level = 3
+
+[profile.release.package.gix-zlib]
+opt-level = 3
+
+[profile.release.package.tree-sitter]
+opt-level = 3
+
+[profile.release.package.tree-sitter-bash]
+opt-level = 3
+
+[profile.release.package.tree-sitter-c]
+opt-level = 3
+
+[profile.release.package.tree-sitter-c-sharp]
+opt-level = 3
+
+[profile.release.package.tree-sitter-cpp]
+opt-level = 3
+
+[profile.release.package.tree-sitter-css]
+opt-level = 3
+
+[profile.release.package.tree-sitter-highlight]
+opt-level = 3
+
+[profile.release.package.tree-sitter-html]
+opt-level = 3
+
+[profile.release.package.tree-sitter-javascript]
+opt-level = 3
+
+[profile.release.package.tree-sitter-json]
+opt-level = 3
+
+[profile.release.package.tree-sitter-language]
+opt-level = 3
+
+[profile.release.package.tree-sitter-md]
+opt-level = 3
+
+[profile.release.package.tree-sitter-python]
+opt-level = 3
+
+[profile.release.package.tree-sitter-rust]
+opt-level = 3
+
+[profile.release.package.tree-sitter-sqlite3]
+opt-level = 3
+
+[profile.release.package.tree-sitter-swift]
+opt-level = 3
+
+[profile.release.package.tree-sitter-toml-ng]
+opt-level = 3
+
+[profile.release.package.tree-sitter-typescript]
+opt-level = 3
+
+[profile.release.package.tree-sitter-yaml]
 opt-level = 3
 
 [patch.crates-io]

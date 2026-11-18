@@ -3,16 +3,17 @@
 use super::*;
 
 async fn parked_reasons(database: &Database) -> Vec<(String, String)> {
-    sqlx::query_as("SELECT kind, reason FROM workspace_parked ORDER BY kind")
+    sqlx::query_as("SELECT kind, reason FROM replica_parked ORDER BY kind")
         .fetch_all(&database.pool)
         .await
         .unwrap()
 }
 
 async fn retry(database: &Database, now_unix_millis: i64) -> usize {
-    retry_parked_workspace_records::execute(
-        RetryParkedWorkspaceRecords { now_unix_millis },
+    retry_parked_replica_records::execute(
+        RetryParkedReplicaRecords { now_unix_millis },
         &database.db,
+        &kinds(&database.db),
     )
     .await
     .unwrap()
@@ -20,23 +21,21 @@ async fn retry(database: &Database, now_unix_millis: i64) -> usize {
     .len()
 }
 
-/// A record whose version runs further ahead than a clock may, or that this build cannot read,
+/// A record whose version runs further ahead than a clock may, or of a kind this build does not
+/// know,
 /// waits parked alone; the rest of its page, such as a revocation, applies.
 #[tokio::test]
 async fn a_record_ahead_of_the_clock_or_unreadable_waits_alone_while_its_page_applies() {
     let database = database().await;
-    let ahead = WorkspaceVersion {
-        hlc: WorkspaceHlc::default().tick(NOW + 10 * 60 * 1000),
+    let ahead = ReplicaVersion {
+        hlc: ReplicaHlc::default().tick(NOW + 10 * 60 * 1000),
         machine: MachineName::try_new("gus".to_owned()).unwrap(),
     };
-    let unread = UnreadWorkspaceRecord {
-        record: EncodedWorkspaceRecord {
-            kind: "terminal_theme".to_owned(),
-            key: "dusk".to_owned(),
-            version: version(2),
-            encoded: vec![1, 2, 3],
-        },
-        reason: "a newer Mimux sent it".to_owned(),
+    let unknown = RecordEnvelope {
+        name: RecordName::try_from_parts("tasks.task".to_owned(), "MUX-0001".to_owned()).unwrap(),
+        version: version(2),
+        sync_rev: ReplicaSyncRevision::new(3),
+        value: Some(EncodedRecordValue::new(vec![1, 2, 3])),
     };
     let records = vec![
         project_record(1, "ALP", 1, false),
@@ -49,26 +48,16 @@ async fn a_record_ahead_of_the_clock_or_unreadable_waits_alone_while_its_page_ap
             )))),
         ),
     ];
-    let applied = apply_workspace_records::execute(
-        ApplyWorkspaceRecords {
-            peer: MachineName::try_new("gus".to_owned()).unwrap(),
-            incarnation: WorkspaceStoreIncarnation::new(9),
-            page: WorkspaceRecordPage::try_new(records, WorkspaceSyncRevision::new(3)).unwrap(),
-            unread: vec![unread],
-            caught_up: true,
-            now_unix_millis: NOW,
-        },
-        &database.db,
-    )
-    .await
-    .unwrap();
+    let mut envelopes = core_envelopes(&records).unwrap();
+    envelopes.push(unknown);
+    let applied = apply_envelopes(&database, envelopes, ReplicaSyncRevision::new(3), true).await;
 
     assert_eq!(applied.applied.len(), 1, "{applied:?}");
     assert!(matches!(
         applied.parked.as_slice(),
         [(
             WorkspaceRecordId::Project(_),
-            WorkspaceApplyRefusal::ClockAhead
+            ReplicaApplyRefusal::ClockAhead
         )]
     ));
     let reasons = parked_reasons(&database).await;
@@ -77,14 +66,14 @@ async fn a_record_ahead_of_the_clock_or_unreadable_waits_alone_while_its_page_ap
             .iter()
             .map(|(kind, _)| kind.as_str())
             .collect::<Vec<_>>(),
-        ["project", "terminal_theme"]
+        ["core.project", "tasks.task"]
     );
-    let clock: i64 = sqlx::query_scalar("SELECT clock_hlc FROM workspace_store")
+    let clock: i64 = sqlx::query_scalar("SELECT clock_hlc FROM replica_store")
         .fetch_one(&database.pool)
         .await
         .unwrap();
     assert!(
-        clock < WorkspaceHlc::default().tick(NOW + 60 * 1000).get(),
+        clock < ReplicaHlc::default().tick(NOW + 60 * 1000).get(),
         "the clock stays near now"
     );
 
@@ -100,7 +89,7 @@ async fn a_record_ahead_of_the_clock_or_unreadable_waits_alone_while_its_page_ap
             .into_iter()
             .map(|(kind, _)| kind)
             .collect::<Vec<_>>(),
-        ["terminal_theme"],
+        ["tasks.task"],
         "an unreadable record waits for an upgrade"
     );
 }

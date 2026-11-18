@@ -7,11 +7,11 @@ fn values_belong_to_the_window_the_window_row_selects_starting_with_the_panels_o
     let mut panel = AppearancePanel::new(state(), DesktopWindow::Quake);
     panel.set_choices(choices());
     assert_eq!(panel.view().edited_window.value, DesktopWindow::Quake);
-    panel.command(AppearanceCommand::AddShader(index(&panel, "scanlines")));
+    keep(&mut panel, "scanlines");
     panel.command(AppearanceCommand::SetAnimation(
         CustomShaderAnimation::Disabled,
     ));
-    assert_eq!(stack(&panel), ["trail comet", "overlay scanlines+"]);
+    assert_eq!(shaders(&panel), ["trail Comet", "overlay Scanlines+"]);
     panel.command(AppearanceCommand::Step {
         row: AppearanceRow::Size,
         forward: false,
@@ -26,11 +26,10 @@ fn values_belong_to_the_window_the_window_row_selects_starting_with_the_panels_o
     assert_eq!(panel.draft().main, state().saved.main);
     assert_eq!(panel.unsaved(), 3);
 
-    // Moving to another window closes the catalog, so its highlight stops previewing there.
-    panel.command(AppearanceCommand::HighlightShader(index(
-        &panel,
-        "ink-smear",
-    )));
+    // Moving to another window closes the strip, so its highlight stops previewing there.
+    panel.command(AppearanceCommand::ShowStripRole(ShaderRole::Trail));
+    panel.command(AppearanceCommand::Right);
+    assert_eq!(highlighted(&panel).as_deref(), Some("Ink smear"));
     panel.command(AppearanceCommand::Step {
         row: AppearanceRow::EditedWindow,
         forward: true,
@@ -42,7 +41,7 @@ fn values_belong_to_the_window_the_window_row_selects_starting_with_the_panels_o
     assert!(!view.shaders.marks.custom && !view.animation.marks.custom);
     assert!(!view.size.marks.custom);
     assert_eq!(view.size.value, 13);
-    assert_eq!(stack(&panel), ["trail comet"]);
+    assert_eq!(shaders(&panel), ["trail Comet"]);
     assert_eq!(panel.preview_appearance(), *panel.draft());
 
     panel.command(AppearanceCommand::SetShaderFps(ShaderFrameRate::Uncapped));

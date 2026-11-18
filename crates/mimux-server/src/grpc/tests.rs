@@ -114,7 +114,7 @@ impl TestServer {
             0,
         )))?;
         let db = state.db.clone();
-        let grpc_api = GrpcApi::build(state.clone())
+        let grpc_api = GrpcApi::build(state.clone(), None)
             .await?
             .with_connections(security, lan, transport, state.local_machine.clone())
             .await;

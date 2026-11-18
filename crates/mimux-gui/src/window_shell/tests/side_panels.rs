@@ -5,7 +5,7 @@ use crate::window_shell::side_panel::SidePanelSide;
 
 #[test]
 fn the_palettes_appearance_row_shows_the_panel_beside_agents_and_hides_itself() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     window.update(&[], &["alpha"], &["alpha"]);
     assert!(window.shell.open_side_panel(SidePanel::Agents));
     window.shell.request_picker();
@@ -40,7 +40,7 @@ fn the_palettes_appearance_row_shows_the_panel_beside_agents_and_hides_itself() 
 
 #[test]
 fn a_window_keeping_its_own_sessions_offers_only_the_appearance_panel() {
-    let mut window = window(None, WindowSessions::Own);
+    let mut window = window(None, WindowCapabilities::QUAKE);
     assert!(!window.shell.toggle_side_panel(SidePanel::Agents));
     assert_eq!(window.shell.side_panel(SidePanelSide::End), None);
     assert!(window.shell.toggle_side_panel(SidePanel::Appearance));
@@ -59,7 +59,7 @@ fn a_window_keeping_its_own_sessions_offers_only_the_appearance_panel() {
 
 #[test]
 fn the_ask_window_offers_the_appearance_panel_alone() {
-    let mut window = window(None, WindowSessions::Conversations);
+    let mut window = window(None, WindowCapabilities::ASK);
     assert!(!window.shell.open_side_panel(SidePanel::Agents));
     assert_eq!(window.shell.side_panel(SidePanelSide::Start), None);
     assert!(window.shell.toggle_side_panel(SidePanel::Appearance));
@@ -71,7 +71,7 @@ fn the_ask_window_offers_the_appearance_panel_alone() {
 
 #[test]
 fn a_closing_window_opens_no_panel() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     window.shell.teardown();
     assert!(!window.shell.toggle_side_panel(SidePanel::Appearance));
     assert!(!window.shell.open_side_panel(SidePanel::Agents));

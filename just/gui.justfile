@@ -2,6 +2,10 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set working-directory := '..'
 set positional-arguments
 
+# Scene recipes draw at scale 2 unless `MIMUX_SCENE_SCALE=1` asks for scale 1, whose pictures hold a quarter of the pixels; the monitor keeps 1600x1000 logical pixels at either scale.
+scene_scale := env('MIMUX_SCENE_SCALE', '2')
+scene_monitor := if scene_scale == '2' { '3200x2000' } else if scene_scale == '1' { '1600x1000' } else { error('MIMUX_SCENE_SCALE takes 1 or 2, not ' + scene_scale) }
+
 _default:
     @just --list gui
 
@@ -47,7 +51,28 @@ gtk-tests *args:
     gnome-shell/harness/session.sh --monitor 1360x860 --runtime-max 600 \
       -- env GIO_USE_VFS=local bash -c "$session" bash "$state/tests"
 
-# Draw the Agents sidebar with invented agents in a private headless GNOME Shell at scale 2, into `.artifacts/agents-sidebar/`, failing if a scene panics or the arrival scene finds a row or zone spilling out of its box; the `glass-` scenes draw its column over a terminal running an invented shader, and arguments such as `--blur-radius 24 --tint 'rgba(10, 8, 20, 0.3)'` tune their glass (`mimux-gui dev-agents --help` lists them).
+# Tile the pictures a scene recipe wrote into `output` since `started`, in seconds since the epoch, in the order it wrote them, into contact sheets of at most six, `output/contact-sheet-N.png`, replacing the sheets an earlier run left there, and print their paths.
+[script('bash')]
+_contact-sheets output started:
+    set -Eeuo pipefail
+    rm -f "$1"/contact-sheet-*.png
+    since=$(mktemp -t mimux-gui-contact-sheets.XXXXXX)
+    trap 'rm -f "$since"' EXIT
+    touch -d "@$2" "$since"
+    pictures=()
+    for picture in "$1"/*.png; do
+      if [[ $picture -nt $since ]]; then pictures+=("$picture"); fi
+    done
+    (( ${#pictures[@]} )) || exit 0
+    mapfile -t pictures < <(ls -1 --sort=time --reverse -- "${pictures[@]}")
+    # Pages share the pictures evenly, so seven make two sheets of four and three rather than six and one.
+    pages=$(( (${#pictures[@]} + 5) / 6 ))
+    per_page=$(( (${#pictures[@]} + pages - 1) / pages ))
+    for ((page = 0; page < pages; page++)); do
+      just contact-sheet "$1/contact-sheet-$((page + 1)).png" "${pictures[@]:page * per_page:per_page}"
+    done
+
+# Draw the Agents sidebar with invented agents in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, into `.artifacts/agents-sidebar/` with contact sheets of the pictures, failing if a scene panics or the arrival scene finds a row or zone spilling out of its box; the `glass-` scenes draw its column over a terminal running an invented shader, and arguments such as `--blur-radius 24 --tint 'rgba(10, 8, 20, 0.3)'` tune their glass (`mimux-gui dev-agents --help` lists them). The `session-window` scene draws the column in the session window's own frame below its top bar. The `inbox-` scenes draw the quake's needs-you strip and sheet at 640 and 1000 pixels wide.
 [linux]
 [script('bash')]
 agents-preview *args:
@@ -57,18 +82,28 @@ agents-preview *args:
     output=$(realpath -m .artifacts/agents-sidebar)
     mkdir -p "$output"
     scenes='status=0
-    for scene in triage calm compact review stale resume busy empty reopen arrival restart restart-limit glass-triage glass-calm glass-compact glass-resume glass-plain; do
+    for scene in triage calm branches compact review stale resume busy empty reopen arrival restart restart-limit glass-triage glass-calm glass-compact glass-resume glass-plain glass-long session-window; do
       "$1" dev-agents --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
       echo "$2/$scene.png"
     done
+    for width in 640 1000; do
+      for scene in inbox-strip inbox-strip-failed inbox-permission inbox-question inbox-failed; do
+        "$1" dev-agents --scene "$scene" --width "$width" --output "$2/$scene-$width.png" "${@:3}" || status=1
+        echo "$2/$scene-$width.png"
+      done
+    done
     exit "$status"'
-    gnome-shell/harness/session.sh --monitor 3200x2000 --scale 2 --runtime-max 600 \
-      -- bash -c "$scenes" bash "$gui" "$output" "$@"
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 600 \
+      -- bash -c "$scenes" bash "$gui" "$output" "$@" || status=$?
+    just gui _contact-sheets "$output" "$started"
+    exit "$status"
 
-# Open the tab menu on invented tabs in a private headless GNOME Shell at scale 2 and write the window with its menu into `output`, one picture per scene: a live tab, a stopped tab, a tab with agents, Kill asking to confirm on the live and the agents tab, a tab on an offline host, the quake's, and a quake too short for its menu; then the quake's session list, and the list asking to confirm a kill.
+# Open the tab menu on invented tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window with its menu into `output`, one picture per scene, with contact sheets of them: a live tab, a stopped tab, a tab with agents, Kill asking to confirm on the live and the agents tab, a tab on an offline host, the quake's, and a quake too short for its menu; then the quake's session list, and the list asking to confirm a kill. Arguments after `output`, such as `--glass-light bold`, reach each scene.
 [linux]
 [script('bash')]
-tab-menu output='.artifacts/tab-menu':
+tab-menu output='.artifacts/tab-menu' *args:
     set -Eeuo pipefail
     cargo build --quiet -p mimux-gui
     gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
@@ -76,17 +111,21 @@ tab-menu output='.artifacts/tab-menu':
     mkdir -p "$output"
     scenes='status=0
     for scene in live stopped agent kill agent-kill offline quake quake-short quake-list quake-list-kill; do
-      "$1" dev-tab-menu --scene "$scene" --output "$2/$scene.png" || status=1
+      "$1" dev-tab-menu --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
       echo "$2/$scene.png"
     done
     exit "$status"'
-    gnome-shell/harness/session.sh --monitor 3200x2000 --scale 2 --runtime-max 300 \
-      -- bash -c "$scenes" bash "$gui" "$output"
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 300 \
+      -- bash -c "$scenes" bash "$gui" "$output" "${@:2}" || status=$?
+    just gui _contact-sheets "$output" "$started"
+    exit "$status"
 
-# Open the task picker on invented pwf tasks over invented tabs and terminal text in a private headless GNOME Shell at scale 2 and write the window into `output`, one picture per scene: the tasks beside the highlighted task's preview, two tasks marked with snippets, an agent, an effort, a model, and a prompt chosen and a mark refused, a fetch that failed, a window too narrow for the preview, a window shorter than the picker, and the New task row: after Page Down past matching tasks, alone for shorthand no task matches, blocked on a tab outside every project, joining marked tasks, after Alt+Enter added it, and after an add pwf never answered.
+# Open the task picker on invented pwf tasks over invented tabs and terminal text in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window into `output`, one picture per scene, with contact sheets of them: the tasks beside the highlighted task's preview, two tasks marked with snippets, an agent, an effort, a model, and a prompt chosen and a mark refused, a fetch that failed, a window too narrow for the preview, a window shorter than the picker, and the New task row: after Page Down past matching tasks, alone for shorthand no task matches, blocked on a tab outside every project, joining marked tasks, after Alt+Enter added it, and after an add pwf never answered. Arguments after `output`, such as `--glass-light bold`, reach each scene.
 [linux]
 [script('bash')]
-task-picker output='.artifacts/task-picker':
+task-picker output='.artifacts/task-picker' *args:
     set -Eeuo pipefail
     cargo build --quiet -p mimux-gui
     gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
@@ -94,50 +133,80 @@ task-picker output='.artifacts/task-picker':
     mkdir -p "$output"
     scenes='status=0
     for scene in default options failed narrow small new-title new-shorthand new-outside new-marked new-added new-failed; do
-      "$1" dev-task-picker --scene "$scene" --output "$2/$scene.png" || status=1
+      "$1" dev-task-picker --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
       echo "$2/$scene.png"
     done
     exit "$status"'
-    gnome-shell/harness/session.sh --monitor 3200x2000 --scale 2 --runtime-max 300 \
-      -- bash -c "$scenes" bash "$gui" "$output"
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 300 \
+      -- bash -c "$scenes" bash "$gui" "$output" "${@:2}" || status=$?
+    just gui _contact-sheets "$output" "$started"
+    exit "$status"
 
-# Draw the Ask window's header bar over invented conversation text, and saying a conversation is starting over an empty terminal, in a private headless GNOME Shell at scale 2 into `output`.
+# Draw the Ask window's header bar over invented conversation text, and saying a conversation is starting over an empty terminal, in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, into `output` with a contact sheet of both. Arguments after `output`, such as `--glass-light bold`, reach each scene.
 [linux]
 [script('bash')]
-ask-chrome output='.artifacts/ask-chrome':
+ask-chrome output='.artifacts/ask-chrome' *args:
     set -Eeuo pipefail
     cargo build --quiet -p mimux-gui
     gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
-    gnome-shell/harness/session.sh --monitor 3200x2000 --scale 2 --runtime-max 120 \
-      -- "$gui" dev-ask --output "$output/ask-chrome.png"
-    gnome-shell/harness/session.sh --monitor 3200x2000 --scale 2 --runtime-max 120 \
-      -- "$gui" dev-ask --starting --output "$output/ask-chrome-starting.png"
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 120 \
+      -- "$gui" dev-ask --output "$output/ask-chrome.png" "${@:2}" || status=$?
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 120 \
+      -- "$gui" dev-ask --starting --output "$output/ask-chrome-starting.png" "${@:2}" || status=$?
     echo "$output/ask-chrome.png"
     echo "$output/ask-chrome-starting.png"
+    just gui _contact-sheets "$output" "$started"
+    exit "$status"
 
-# Open each of the window's panels over invented agents and tabs in a private headless GNOME Shell at scale 2 and write the window into `output`, one picture per panel: none, so its header and tab row show over the terminal, the usage details, a question's options, the profile selector, a tab's menu with agents, the Appearance panel's Animation choices, the session palette, and the task picker, each over a terminal running an animated shader that blurs beneath the panel, and the window without a panel, the palette, and the picker again over a terminal without one, as `-plain` pictures; then the tab menu's scenes from `tab-menu`, over invented terminal text, into `output/tab-menu`.
+# Run the git window's scene in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, against an isolated mimux-server holding two invented projects, after `gtl diff` asked for the window, and write a picture of each step into `output`/scene, with contact sheets of them: the dashboard, a project's diff, the side-by-side layout, one commit's diff, the find bar's matches, the push confirmation, the dashboard again, the commit finder, and the project editor; failing when a step does not come.
 [linux]
 [script('bash')]
-panels output='.artifacts/panels':
+git-window output='.artifacts/git-window':
+    set -Eeuo pipefail
+    cargo build --quiet -p mimux-gui -p mimux-server -p gtl-cli
+    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    output=$(realpath -m "{{ output }}")
+    rm -rf "$output"
+    mkdir -p "$output"
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 300 \
+      -- "$PWD/gnome-shell/harness/git-window.sh" "$(dirname "$gui")" "$output" || status=$?
+    ls "$output"/scene/*.png
+    just gui _contact-sheets "$output/scene" "$started"
+    exit "$status"
+
+# Open each of the window's panels over invented agents and tabs in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, and write the window into `output`, one picture per panel, with contact sheets of them: none, so its header and tab row show over the terminal, the usage details, a question's options, the profile selector, a tab's menu with agents, the Appearance panel's Animation choices, its shader strip over invented shaders with their pictures, the session palette, and the task picker, each over a terminal running an animated shader that blurs beneath the panel, then the terminal framed while the shown tab shows its scratch, and the window without a panel, the palette, the picker, and the scratch frame again over a terminal without one, as `-plain` pictures; then the tab menu's scenes from `tab-menu`, over invented terminal text, into `output/tab-menu`. Arguments after `output`, such as `--glass-light bold`, reach each scene.
+[linux]
+[script('bash')]
+panels output='.artifacts/panels' *args:
     set -Eeuo pipefail
     cargo build --quiet -p mimux-gui
     gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
     scenes='status=0
-    for picture in chrome usage answers profile tab-menu appearance palette task-picker chrome-plain palette-plain task-picker-plain; do
+    for picture in chrome usage answers profile tab-menu appearance shaders palette task-picker scratch chrome-plain palette-plain task-picker-plain scratch-plain; do
       panel=${picture%-plain}
       plain=()
       [[ $picture == "$panel" ]] || plain=(--plain)
-      "$1" dev-agents --scene "panel-$panel" "${plain[@]}" --output "$2/$picture.png" || status=1
+      "$1" dev-agents --scene "panel-$panel" "${plain[@]}" --output "$2/$picture.png" "${@:3}" || status=1
       echo "$2/$picture.png"
     done
     exit "$status"'
-    gnome-shell/harness/session.sh --monitor 3200x2000 --scale 2 --runtime-max 600 \
-      -- bash -c "$scenes" bash "$gui" "$output"
-    just gui tab-menu "$output/tab-menu"
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 600 \
+      -- bash -c "$scenes" bash "$gui" "$output" "${@:2}" || status=$?
+    just gui _contact-sheets "$output" "$started"
+    [[ $status == 0 ]] || exit "$status"
+    just gui tab-menu "$output/tab-menu" "${@:2}"
 
 # Draw invented terminal text in a private headless GNOME Shell at 100%, 125%, 150%, and 200%, in a window with GTK's title bar and shadow at 125% and 150%, and at 125% switched to 150% with the window open, and fail unless each screenshot shows the terminal's frame pixel for pixel, writing each run's screen, frame, and differences into a directory of `output` named after it.
 [linux]
@@ -164,7 +233,7 @@ scale-check output='.artifacts/scale-check':
     check 1.25 1.25-to-1.5 --rescale 1.5
     exit "$status"
 
-# Drag invented project tabs with input emulated through libei in a private headless GNOME Shell, then close a tab that is not shown with the close button it shows while hovered, move the pointer off the row, and click another tab that is not shown, writing the window mid-drag in tab mode, after the tab's drop, mid-drag in rail mode, after the run's drop, after Esc cancelled a drag, with the hovered tab's close button, with the closed tab's neighbors held, and with them widened into `output`, failing if a drop leaves another order than the drag asked for, a drag selects a tab, the hovered tab shows no close button or its click selects it, the next tab does not slide under the pointer, the tabs do not fill the row once the pointer leaves, or a click on a tab that is not shown does not select it.
+# Drag invented project tabs with input emulated through libei in a private headless GNOME Shell, then close a tab that is not shown with the close button it shows while hovered, move the pointer off the row, and click another tab that is not shown, writing the window mid-drag in tab mode, after the tab's drop, mid-drag in rail mode, after the run's drop, after Esc cancelled a drag, with the hovered tab's close button, with the closed tab's neighbors held, and with them widened into `output`, with contact sheets of them, failing if a drop leaves another order than the drag asked for, a drag selects a tab, the hovered tab shows no close button or its click selects it, the next tab does not slide under the pointer, the tabs do not fill the row once the pointer leaves, or a click on a tab that is not shown does not select it.
 [linux]
 [script('bash')]
 tab-drag output='.artifacts/tab-drag':
@@ -173,8 +242,29 @@ tab-drag output='.artifacts/tab-drag':
     gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
     output=$(realpath -m "{{ output }}")
     mkdir -p "$output"
+    started=$(date +%s.%N)
+    status=0
     gnome-shell/harness/session.sh --monitor 1360x860 --runtime-max 120 \
-      -- "$gui" dev-tab-drag --output "$output"
+      -- "$gui" dev-tab-drag --output "$output" || status=$?
+    just gui _contact-sheets "$output" "$started"
+    exit "$status"
+
+# Record the shown tab's glow in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`: the session window, over a terminal running an animated shader, shows in turn invented project tabs and a tab outside every project, goes into the background behind another window and comes back, then a quake window shows a project tab and the tab outside every project; `dev-record` writes the video to `output/tab-glow.webm` and the scene its pictures of the rested glows beside it, with contact sheets of them. Arguments reach `mimux-gui dev-agents`, such as `--tab-glow bold` for a named look.
+[linux]
+[script('bash')]
+tab-glow output='.artifacts/tab-glow' *args:
+    set -Eeuo pipefail
+    cargo build --quiet -p mimux-gui
+    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    output=$(realpath -m "{{ output }}")
+    shift
+    mkdir -p "$output"
+    started=$(date +%s.%N)
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 180 --media \
+      -- "$gui" dev-record --output "$output/tab-glow.webm" \
+      -- "$gui" dev-agents --scene panel-tab-glow --output "$output/tab-glow.png" "$@"
+    ls "$output"/tab-glow*
+    just gui _contact-sheets "$output" "$started"
 
 # Drag the Agents column's edge with input emulated through libei in a private headless GNOME Shell, writing each drawn frame's pointer and edge positions, the final picture, and a video of the drag into `.artifacts/agents-sidebar-resize/`, failing if the edge strays from the pointer or the grid reflows other than once; arguments reach `mimux-gui dev-agents`.
 [linux]
@@ -193,7 +283,7 @@ agents-drag *args:
     echo "$output/drag-end.png"
     echo "$output/drag.webm"
 
-# Run an animated custom shader capped by `custom-shader-fps` in a private headless GNOME Shell at 60 Hz and at 144 Hz, failing when its presented frames miss the rate and spacing the cap allows on that refresh; each run's report goes into `.artifacts/shader-pacing/`.
+# Run an animated custom shader paced by `custom-shader-fps` in a private headless GNOME Shell at 60 Hz and at 144 Hz, failing when its presented frames miss the rate and spacing its target gives on that refresh; each run's report goes into `.artifacts/shader-pacing/`.
 [linux]
 [script('bash')]
 shader-pacing seconds='5':
@@ -213,8 +303,8 @@ shader-pacing seconds='5':
     }
     GLSL
     status=0
-    # Each run is a monitor and the cap that draws on every second or third of its refreshes.
-    for run in 1920x1080@60:30 1920x1080@144:48; do
+    # Each run is a monitor and the target that draws on every second or third of its refreshes.
+    for run in 1920x1080@60:30 1920x1080@144:48 1920x1080@144:60; do
       monitor=${run%%:*}
       cap=${run##*:}
       name="${monitor//@/-}hz-cap$cap"

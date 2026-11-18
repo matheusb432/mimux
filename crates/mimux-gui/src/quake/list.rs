@@ -3,7 +3,8 @@
 //! The list leads with a new shell in each of the profile's projects, then holds the quake's
 //! sessions grouped by machine, the running sessions outside every project that the quake does
 //! not show, a new session on each machine that answers, and the session picker. It takes the
-//! keyboard while it shows, and while the quake holds no session it stays open. Left and Right
+//! keyboard while it shows, and while the quake holds no tab, session or local shell, it stays
+//! open. Left and Right
 //! move a project shell row between machines, which the quake keeps, and a session row's host
 //! marker to another machine, which Enter then goes to, until the selection leaves the row.
 
@@ -18,7 +19,10 @@ use mimux_models::{
 
 pub use self::context::{QuakeContext, QuakeTab};
 use super::project_hosts::{ProjectHosts, cycle_host};
-use crate::window_shell::{WindowShell, palette::FooterHint, tabs::NativeTabId};
+use crate::{
+    pane_folder::ShownTerminal,
+    window_shell::{ScratchFolder, WindowShell, palette::FooterHint, tabs::NativeTabId},
+};
 
 /// The machine a session runs on.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -111,7 +115,7 @@ pub struct QuakeRow {
 pub struct QuakeListView {
     pub rows: Vec<QuakeRow>,
     pub selected: Option<usize>,
-    /// The quake holds no session, so the list cannot close.
+    /// The quake holds no tab, so the list cannot close.
     pub pinned: bool,
     /// Asks to confirm killing the selected session.
     pub notice: Option<String>,
@@ -159,11 +163,12 @@ pub enum QuakeListEffect {
     CloseTab(NativeTabId),
     /// Shows a running session in the quake.
     Attach(HostSession),
-    /// Starts a scratch session on this machine, or on a host, right after `insert_after`'s tab,
-    /// or else after its machine's last.
+    /// Starts a scratch session on this machine, or on a host, in `folder` there, right after
+    /// `insert_after`'s tab, or else after its machine's last.
     Start {
         host: Option<RemoteHost>,
         insert_after: Option<HostSession>,
+        folder: ScratchFolder,
     },
     /// Starts the project's next free numbered session on this machine, or on a host, right
     /// after `insert_after`'s tab, or else after its machine's last.
@@ -192,7 +197,11 @@ impl QuakeListEffect {
             Self::SelectTab(id) => shell.select(id),
             Self::CloseTab(id) => shell.close_by_user(id),
             Self::Attach(session) => shell.open_session(session),
-            Self::Start { host, insert_after } => shell.start_scratch(host, insert_after),
+            Self::Start {
+                host,
+                insert_after,
+                folder,
+            } => shell.start_scratch(host, insert_after, folder),
             Self::StartProjectShell {
                 project,
                 host,
@@ -247,7 +256,7 @@ impl QuakeList {
     /// The list, absent while it is closed.
     #[must_use]
     pub fn view(&self, context: &QuakeContext<'_>) -> Option<QuakeListView> {
-        let pinned = context.tabs.is_empty();
+        let pinned = context.pins_list();
         (pinned || self.open).then(|| {
             let rows = self.rows(context);
             let selected = self.selected_index(&rows, context);
@@ -273,7 +282,7 @@ impl QuakeList {
         command: QuakeListCommand,
         context: &QuakeContext<'_>,
     ) -> Option<QuakeListEffect> {
-        let pinned = context.tabs.is_empty();
+        let pinned = context.pins_list();
         let confirming = self.confirming_kill.take();
         match command {
             QuakeListCommand::Close if confirming.is_some() => {}
@@ -418,8 +427,9 @@ impl QuakeList {
         self.selected = Some(row.key.clone());
     }
 
-    /// Starts a session right after the shown one, in its project or as a scratch session, on
-    /// its machine; opens the list while no tab shows.
+    /// Starts a session right after the shown one, in its project, or else as a scratch session
+    /// in the folder of the pane the shown tab shows, on its machine; opens the list while no tab
+    /// shows.
     fn new_tab(&mut self, context: &QuakeContext<'_>) -> Option<QuakeListEffect> {
         let Some(shown) = context.tabs.iter().find(|tab| tab.selected) else {
             return self.open(context);
@@ -427,13 +437,20 @@ impl QuakeList {
         self.close();
         let host = shown.session.host().cloned();
         let insert_after = Some(shown.session.clone());
-        Some(match context.project(shown.session) {
+        Some(match context.project(&shown.session) {
             Some(project) => QuakeListEffect::StartProjectShell {
                 project: project.id,
                 host,
                 insert_after,
             },
-            None => QuakeListEffect::Start { host, insert_after },
+            None => QuakeListEffect::Start {
+                host,
+                insert_after,
+                folder: ScratchFolder::Inherited(ShownTerminal {
+                    session: shown.session.clone(),
+                    attached: shown.attached,
+                }),
+            },
         })
     }
 
@@ -478,6 +495,7 @@ impl QuakeList {
             QuakeRowAction::Start(host) => QuakeListEffect::Start {
                 host: host.clone(),
                 insert_after: None,
+                folder: ScratchFolder::Home,
             },
             QuakeRowAction::StartProjectShell { project, host } => {
                 QuakeListEffect::StartProjectShell {

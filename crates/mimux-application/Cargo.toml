@@ -13,6 +13,8 @@ cqrsy = { workspace = true }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 mimux-ast-parser = { workspace = true }
 mimux-models = { workspace = true }
+mimux-replica-application = { workspace = true }
+mimux-replica-models = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 mime_guess = "2"
 serde_json = { workspace = true }

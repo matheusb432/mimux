@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use super::{
-    DropCardView, DropPlan, DropTab, TerminalReadiness, UnpastedTab, UploadBatchId, UploadReply,
-    UploadStatusView, drop_plan, paste_blocker, pasted_paths,
+    DropCardView, DropPlan, DropRefusal, DropTab, TerminalReadiness, UnpastedTab, UploadBatchId,
+    UploadReply, UploadStatusView, drop_plan, paste_blocker, pasted_paths,
 };
 use crate::{
     tab_terminal::{AttachmentState, UserInput},
@@ -49,6 +49,9 @@ impl WindowShell {
         tab: Option<NativeTabId>,
         files: Option<usize>,
     ) -> DropPlan {
+        if tab.is_some_and(|id| self.tabs.is_local_shell(id)) {
+            return DropPlan::Refuse(DropRefusal::LocalShell);
+        }
         drop_plan(self.drop_tab(tab), files, self.uploads.running())
     }
 

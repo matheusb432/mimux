@@ -6,15 +6,15 @@ use super::{records, store};
 
 /// The live records that carry a shared ID, which a join or an import matches by name.
 const SHARED_RECORDS: &str = "\
-    SELECT 'terminal_action' AS kind, shared_id AS key FROM terminal_action \
+    SELECT 'core.terminal_action' AS kind, shared_id AS key FROM terminal_action \
         WHERE shared_id IS NOT NULL \
-    UNION ALL SELECT 'terminal_keybar', shared_id FROM terminal_keybar WHERE shared_id IS NOT NULL \
-    UNION ALL SELECT 'cmd_palette_menu', shared_id FROM cmd_palette_menu \
+    UNION ALL SELECT 'core.terminal_keybar', shared_id FROM terminal_keybar WHERE shared_id IS NOT NULL \
+    UNION ALL SELECT 'core.cmd_palette_menu', shared_id FROM cmd_palette_menu \
         WHERE shared_id IS NOT NULL \
-    UNION ALL SELECT 'terminal_controls', shared_id FROM terminal_controls \
+    UNION ALL SELECT 'core.terminal_controls', shared_id FROM terminal_controls \
         WHERE shared_id IS NOT NULL \
-    UNION ALL SELECT 'terminal_layout', shared_id FROM terminal_layout WHERE shared_id IS NOT NULL \
-    UNION ALL SELECT 'profile', shared_id FROM profile WHERE shared_id IS NOT NULL";
+    UNION ALL SELECT 'core.terminal_layout', shared_id FROM terminal_layout WHERE shared_id IS NOT NULL \
+    UNION ALL SELECT 'core.profile', shared_id FROM profile WHERE shared_id IS NOT NULL";
 
 #[derive(Debug)]
 pub struct ListSharedWorkspaceRecords;

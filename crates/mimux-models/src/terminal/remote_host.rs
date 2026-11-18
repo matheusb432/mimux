@@ -1,102 +1,11 @@
 //! Hosts reached over SSH and the sessions identified by the host that runs them.
 
-use std::{
-    fmt::{self, Display, Formatter},
-    str::FromStr,
-};
+use std::fmt::{self, Display, Formatter};
 
+pub use mimux_replica_models::{MachineName, RemoteHost, RemoteHostError};
 use thiserror::Error;
 
-use super::SessionName;
-
-/// DNS names stop at 253 bytes, and SSH aliases are rarely longer than host names.
-const REMOTE_HOST_BYTES_MAX: usize = 253;
-
-/// An SSH destination, normally a `Host` alias from this machine's SSH configuration.
-///
-/// It holds only ASCII letters, digits, `.`, `_`, `-`, and `@`, and never starts with `-`, so
-/// `ssh` cannot read it as an option and it cannot contain the `:` that separates it from a
-/// session in labels and keys.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct RemoteHost(String);
-
-impl RemoteHost {
-    pub fn try_new(value: String) -> Result<Self, RemoteHostError> {
-        let is_valid = !value.is_empty()
-            && value.len() <= REMOTE_HOST_BYTES_MAX
-            && !value.starts_with('-')
-            && value.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'@')
-            });
-        if !is_valid {
-            return Err(RemoteHostError);
-        }
-        Ok(Self(value))
-    }
-}
-
-impl AsRef<str> for RemoteHost {
-    fn as_ref(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for RemoteHost {
-    type Err = RemoteHostError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::try_new(value.to_owned())
-    }
-}
-
-impl Display for RemoteHost {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-#[derive(Debug, Error)]
-#[error(
-    "a remote host is an SSH alias of up to 253 ASCII letters, digits, `.`, `_`, `-`, or `@` that does not start with `-`"
-)]
-pub struct RemoteHostError;
-
-/// A machine by the name its `[remote] name` gives it, such as `tower`, which every other
-/// machine's SSH alias for it repeats, so it names the same machine on every machine.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct MachineName(RemoteHost);
-
-impl MachineName {
-    pub fn try_new(value: String) -> Result<Self, RemoteHostError> {
-        RemoteHost::try_new(value).map(Self)
-    }
-
-    /// The alias other machines reach this machine by.
-    #[must_use]
-    pub const fn as_remote_host(&self) -> &RemoteHost {
-        &self.0
-    }
-}
-
-impl AsRef<str> for MachineName {
-    fn as_ref(&self) -> &str {
-        self.0.as_ref()
-    }
-}
-
-impl FromStr for MachineName {
-    type Err = RemoteHostError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::try_new(value.to_owned())
-    }
-}
-
-impl Display for MachineName {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
+use super::{SessionName, scratch_companion_base_name, scratch_companion_name};
 
 /// A multiplexer session together with the host that runs it; no host means this machine.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -152,6 +61,25 @@ impl HostSession {
             Some(host) => format!("{host}:{}", self.name),
             None => self.name.to_string(),
         }
+    }
+
+    /// The session's scratch companion on the same host, or none when the session is itself one.
+    #[must_use]
+    pub fn scratch_companion(&self) -> Option<Self> {
+        Some(Self {
+            host: self.host.clone(),
+            name: scratch_companion_name(&self.name)?,
+        })
+    }
+
+    /// The session on the same host that this scratch companion accompanies, or none when it is no
+    /// companion.
+    #[must_use]
+    pub fn scratch_companion_base(&self) -> Option<Self> {
+        Some(Self {
+            host: self.host.clone(),
+            name: scratch_companion_base_name(&self.name)?,
+        })
     }
 
     /// Decodes a [`Self::key`].
@@ -559,5 +487,31 @@ mod tests {
             );
         }
         assert!(MachineName::try_new("host:22".to_owned()).is_err());
+    }
+
+    #[test]
+    fn a_scratch_companion_stays_on_its_sessions_host() {
+        let gus = RemoteHost::try_new("gus".to_owned()).unwrap();
+        let name = |text: &str| SessionName::try_new(text.to_owned()).unwrap();
+        assert_eq!(
+            HostSession::local(name("work")).scratch_companion(),
+            Some(HostSession::local(name("scratch-work")))
+        );
+        assert_eq!(
+            HostSession::remote(gus.clone(), name("work")).scratch_companion(),
+            Some(HostSession::remote(gus.clone(), name("scratch-work")))
+        );
+        assert_eq!(
+            HostSession::local(name("scratch-work")).scratch_companion(),
+            None
+        );
+        assert_eq!(
+            HostSession::remote(gus.clone(), name("scratch-work")).scratch_companion_base(),
+            Some(HostSession::remote(gus, name("work")))
+        );
+        assert_eq!(
+            HostSession::local(name("work")).scratch_companion_base(),
+            None
+        );
     }
 }

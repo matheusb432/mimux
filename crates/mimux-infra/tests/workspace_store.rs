@@ -1,9 +1,11 @@
 #![cfg(test)]
 
-//! Opening the workspace store versions what the triggers could not.
+//! Opening the replica store versions core's records the triggers could not.
 
-use mimux_application::workspace::open_workspace_store::{self, OpenWorkspaceStore};
-use mimux_models::workspace::WorkspaceStoreIncarnation;
+use mimux_application::{ports::app_db::AppDb as _, workspace::kinds::CoreRecordKinds};
+use mimux_infra::app_db::SqliteAppDb;
+use mimux_replica_application::open_replica_store::{self, OpenReplicaStore, OpenedReplicaStore};
+use mimux_replica_models::ReplicaStoreIncarnation;
 
 async fn named_pool(root: &std::path::Path) -> sqlx::SqlitePool {
     let pool = mimux_infra::db::build_runtime_pool(&mimux_infra::db::database_path_in(root))
@@ -16,23 +18,25 @@ async fn named_pool(root: &std::path::Path) -> sqlx::SqlitePool {
     pool
 }
 
-async fn open(pool: &sqlx::SqlitePool) -> open_workspace_store::OpenedWorkspaceStore {
-    let mut connection = pool.acquire().await.unwrap();
-    open_workspace_store::execute(
-        OpenWorkspaceStore {
-            fresh_incarnation: WorkspaceStoreIncarnation::new(u64::MAX),
+async fn open(pool: &sqlx::SqlitePool) -> OpenedReplicaStore {
+    let db = SqliteAppDb::new(pool.clone());
+    open_replica_store::execute(
+        OpenReplicaStore {
+            fresh_incarnation: ReplicaStoreIncarnation::new(u64::MAX),
         },
-        &mut connection,
+        &db,
+        &CoreRecordKinds::new(db.workspace()).unwrap(),
     )
     .await
     .unwrap()
 }
 
-async fn live_record_count(pool: &sqlx::SqlitePool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM workspace_record WHERE deleted = 0")
+async fn live_record_count(pool: &sqlx::SqlitePool) -> usize {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM replica_record WHERE deleted = 0")
         .fetch_one(pool)
         .await
-        .unwrap()
+        .unwrap();
+    usize::try_from(count).unwrap()
 }
 
 #[tokio::test]
@@ -52,7 +56,7 @@ async fn opening_a_new_store_versions_every_live_record_once() {
     assert_eq!(opened.identity.machine.as_ref(), "tower");
     assert_eq!(
         opened.identity.incarnation,
-        WorkspaceStoreIncarnation::new(u64::MAX)
+        ReplicaStoreIncarnation::new(u64::MAX)
     );
     assert!(opened.records_stamped > 0);
     assert_eq!(live_record_count(&pool).await, opened.records_stamped);
@@ -66,9 +70,9 @@ async fn opening_a_new_store_versions_every_live_record_once() {
         ("system_settings", ""),
     ] {
         let held: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM workspace_record WHERE kind = ?1 AND key = ?2)",
+            "SELECT EXISTS(SELECT 1 FROM replica_record WHERE kind = ?1 AND key = ?2)",
         )
-        .bind(kind)
+        .bind(format!("core.{kind}"))
         .bind(key)
         .fetch_one(&pool)
         .await
@@ -90,13 +94,13 @@ async fn opening_tombstones_gone_aggregates_and_restamps_an_imported_workspace()
     let pool = named_pool(directory.path()).await;
     let opened = open(&pool).await;
     sqlx::query(
-        "INSERT INTO workspace_record (kind, key, version_hlc, version_machine, sync_rev, deleted) \
-         SELECT 'project', 'GON', 1, 'gus', sync_rev + 1, 0 FROM workspace_store",
+        "INSERT INTO replica_record (kind, key, version_hlc, version_machine, sync_rev, deleted) \
+         SELECT 'core.project', 'GON', 1, 'gus', sync_rev + 1, 0 FROM replica_store",
     )
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query("UPDATE workspace_store SET restamp = 1, sync_rev = sync_rev + 1")
+    sqlx::query("UPDATE replica_store SET restamp = 1, sync_rev = sync_rev + 1")
         .execute(&pool)
         .await
         .unwrap();
@@ -106,14 +110,14 @@ async fn opening_tombstones_gone_aggregates_and_restamps_an_imported_workspace()
     assert_eq!(reopened.records_tombstoned, 1);
     assert_eq!(reopened.records_stamped, opened.records_stamped);
     let gone: (bool, String) = sqlx::query_as(
-        "SELECT deleted, version_machine FROM workspace_record \
-         WHERE kind = 'project' AND key = 'GON'",
+        "SELECT deleted, version_machine FROM replica_record \
+         WHERE kind = 'core.project' AND key = 'GON'",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(gone, (true, "tower".to_owned()));
-    let restamp: bool = sqlx::query_scalar("SELECT restamp FROM workspace_store")
+    let restamp: bool = sqlx::query_scalar("SELECT restamp FROM replica_store")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -143,15 +147,15 @@ async fn an_imports_restamp_leaves_each_paired_devices_version_as_it_was() {
     open(&pool).await;
     let versions = || async {
         sqlx::query_as::<_, (String, i64)>(
-            "SELECT kind, version_hlc FROM workspace_record \
-             WHERE kind IN ('paired_device', 'system_settings') ORDER BY kind",
+            "SELECT kind, version_hlc FROM replica_record \
+             WHERE kind IN ('core.paired_device', 'core.system_settings') ORDER BY kind",
         )
         .fetch_all(&pool)
         .await
         .unwrap()
     };
     let before = versions().await;
-    sqlx::query("UPDATE workspace_store SET restamp = 1, clock_hlc = clock_hlc + 1000")
+    sqlx::query("UPDATE replica_store SET restamp = 1, clock_hlc = clock_hlc + 1000")
         .execute(&pool)
         .await
         .unwrap();

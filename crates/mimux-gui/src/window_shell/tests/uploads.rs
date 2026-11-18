@@ -5,7 +5,7 @@ use crate::window_shell::uploads::{self, UploadReply, UploadRequest};
 
 #[test]
 fn a_finished_upload_pastes_nothing_into_a_terminal_that_is_not_attached() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     let update = NativeTabUpdate {
         close: Vec::new(),
         create: vec![session_tab("atlas", Some("ATL"))],
@@ -56,7 +56,7 @@ fn a_finished_upload_pastes_nothing_into_a_terminal_that_is_not_attached() {
 
 #[test]
 fn closing_the_tab_an_upload_lands_on_cancels_it_and_closing_another_does_not() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     let update = NativeTabUpdate {
         close: Vec::new(),
         create: vec![

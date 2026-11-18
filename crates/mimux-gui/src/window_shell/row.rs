@@ -6,7 +6,7 @@ use mimux_models::{HostSession, ProjectId, RemoteHost, agents::SessionMark};
 
 use super::{
     WindowShell,
-    tabs::{NativeTabId, SETTINGS_TITLE, SessionTab},
+    tabs::{LOCAL_SHELL_TITLE, NativeTabId, SETTINGS_TITLE, SessionTab},
 };
 
 /// A session tab's text: the session's own name and, when the tab title mode includes it, the
@@ -93,10 +93,12 @@ pub struct ProjectRun {
 }
 
 /// What a tab shows, which outlasts its native tab: reopening a stopped session or the Settings
-/// tab replaces its native tab with a new one, which the row keeps in the same place.
+/// tab replaces its native tab with a new one, which the row keeps in the same place. A local
+/// shell is its tab's own.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum TabRowKey {
     Session(HostSession),
+    LocalShell(NativeTabId),
     Settings,
 }
 
@@ -136,16 +138,16 @@ pub fn project_runs(projects: &[Option<&ProjectId>]) -> Vec<ProjectRun> {
 }
 
 impl WindowShell {
-    /// The tab row's entries in tab order: the session tabs, then the Settings tab, which names no
-    /// host or project.
+    /// The tab row's entries in tab order: the session tabs, then the local shell tabs and the
+    /// Settings tab, which name no host or project.
     #[must_use]
     pub fn tab_row(&self) -> Vec<TabRowEntry> {
         let selected = self.tabs.shown_in_row();
-        let settings = self.tabs.settings().map(|id| TabRowEntry {
+        let own = |id: NativeTabId, key: TabRowKey, title: &str| TabRowEntry {
             id,
-            key: TabRowKey::Settings,
+            key,
             label: TabLabel {
-                primary: SETTINGS_TITLE.to_owned(),
+                primary: title.to_owned(),
                 program: None,
             },
             host: None,
@@ -154,7 +156,16 @@ impl WindowShell {
             selected: selected == Some(id),
             stopped: self.stop(id).is_some(),
             scratch: false,
-        });
+        };
+        let local_shells = self
+            .tabs
+            .local_shells()
+            .iter()
+            .map(|id| own(*id, TabRowKey::LocalShell(*id), LOCAL_SHELL_TITLE));
+        let settings = self
+            .tabs
+            .settings()
+            .map(|id| own(id, TabRowKey::Settings, SETTINGS_TITLE));
         self.tabs
             .sessions()
             .iter()
@@ -176,6 +187,7 @@ impl WindowShell {
                     scratch: self.scratch_shown.contains(&tab.id()),
                 }
             })
+            .chain(local_shells)
             .chain(settings)
             .collect()
     }

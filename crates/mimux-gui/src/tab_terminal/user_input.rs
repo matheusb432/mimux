@@ -1,8 +1,10 @@
 //! What the person at the window does to a tab's terminal, and how the terminal thread answers
-//! it against the engine, after the input handling of Ghostty 1.3.1's `src/Surface.zig`: keys
+//! it against the engine, after the input handling of Ghostty 1.4.0's `src/Surface.zig`: keys
 //! and pastes become program input, the pointer either reports to a program that tracks the
-//! mouse or selects text, the wheel reports, moves cursor keys, or scrolls the viewport, and key
-//! bindings write, copy, select, scroll, or reset.
+//! mouse or selects text, the wheel reports, moves cursor keys, or scrolls the viewport, a
+//! horizontal scroll reports to a program that tracks the mouse, and key bindings write, copy,
+//! select, scroll, or reset. A paste reaches the program as text even when it enabled Kitty
+//! paste events (mode 5522), for the reasons `docs/gui/input.md` gives.
 //!
 //! [`InputSettings`] carries the configured `copy-on-select`, `click-repeat-interval`,
 //! `mouse-scroll-multiplier`, `clipboard-paste-protection`, and `mouse-shift-capture`. Ghostty's
@@ -156,14 +158,22 @@ pub enum PointerAction {
     Motion,
 }
 
-/// A vertical scroll.
+/// A wheel or touchpad scroll along one axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollInput {
+    pub axis: ScrollAxis,
     pub distance: ScrollDistance,
     pub modifiers: Modifiers,
 }
 
-/// How far a scroll moves, in its device's unit; positive values move toward older output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScrollAxis {
+    Vertical,
+    Horizontal,
+}
+
+/// How far a scroll moves, in its device's unit; positive values move up, toward older output,
+/// or left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollDistance {
     /// Wheel notches; a high-resolution wheel reports fractions of one.
@@ -202,8 +212,10 @@ pub(super) struct SurfaceInput {
     /// The last pointer position inside the surface, which wheel reports and autoscroll use.
     pointer: Option<SurfacePoint>,
     left_pressed_at: Option<Instant>,
-    /// Scroll that has not added up to a row yet.
-    scroll_remainder: f64,
+    /// Vertical scroll that has not added up to a row yet.
+    scroll_remainder_rows: f64,
+    /// Horizontal scroll that has not added up to a column yet.
+    scroll_remainder_columns: f64,
     /// The last key that produced a press, with its modifiers, to release when focus leaves.
     pressed_key: Option<KeyInput>,
     /// A key whose press a `performable:` binding consumed here, so its releases are swallowed.
@@ -638,11 +650,23 @@ impl SurfaceInput {
         effects: &mut InputEffects,
     ) -> Result<(), EngineError> {
         self.modifiers = scroll.modifiers;
+        match scroll.axis {
+            ScrollAxis::Vertical => self.scroll_vertical(engine, scroll.distance, effects),
+            ScrollAxis::Horizontal => self.scroll_horizontal(engine, scroll.distance, effects),
+        }
+    }
+
+    fn scroll_vertical(
+        &mut self,
+        engine: &mut TerminalEngine,
+        distance: ScrollDistance,
+        effects: &mut InputEffects,
+    ) -> Result<(), EngineError> {
         let cell_height = f64::from(engine.layout().cell.height());
         let multiplier = self.settings.scroll_multiplier;
         let Some(rows) = scroll_rows(
-            &mut self.scroll_remainder,
-            scroll.distance,
+            &mut self.scroll_remainder_rows,
+            distance,
             cell_height,
             multiplier,
         ) else {
@@ -658,17 +682,7 @@ impl SurfaceInput {
                 } else {
                     MouseButton::WheelDown
                 };
-                let input = MouseInput {
-                    action: MouseAction::Press,
-                    button: Some(button),
-                    modifiers: self.modifiers,
-                    position: self.pointer.unwrap_or(POINTER_OUTSIDE),
-                };
-                for _ in 0..steps {
-                    effects
-                        .program
-                        .extend_from_slice(&engine.encode_mouse(&input)?);
-                }
+                self.report_wheel(engine, button, steps, effects)?;
             }
             WheelTarget::CursorKeys { application } => {
                 engine.clear_selection()?;
@@ -683,6 +697,54 @@ impl SurfaceInput {
                 }
             }
             WheelTarget::Viewport => engine.scroll_viewport_by(-rows),
+        }
+        Ok(())
+    }
+
+    /// Reports a horizontal scroll to a program that tracks the mouse; like Ghostty, neither the
+    /// alternate screen's cursor keys nor the viewport take one.
+    fn scroll_horizontal(
+        &mut self,
+        engine: &mut TerminalEngine,
+        distance: ScrollDistance,
+        effects: &mut InputEffects,
+    ) -> Result<(), EngineError> {
+        let cell_width = f64::from(engine.layout().cell.width());
+        let Some(columns) =
+            scroll_columns(&mut self.scroll_remainder_columns, distance, cell_width)
+        else {
+            return Ok(());
+        };
+        if !matches!(engine.wheel_target()?, WheelTarget::Program) {
+            return Ok(());
+        }
+        engine.clear_selection()?;
+        let button = if columns > 0 {
+            MouseButton::WheelLeft
+        } else {
+            MouseButton::WheelRight
+        };
+        self.report_wheel(engine, button, columns.unsigned_abs(), effects)
+    }
+
+    /// Reports `steps` presses of a wheel `button` at the pointer.
+    fn report_wheel(
+        &self,
+        engine: &mut TerminalEngine,
+        button: MouseButton,
+        steps: usize,
+        effects: &mut InputEffects,
+    ) -> Result<(), EngineError> {
+        let input = MouseInput {
+            action: MouseAction::Press,
+            button: Some(button),
+            modifiers: self.modifiers,
+            position: self.pointer.unwrap_or(POINTER_OUTSIDE),
+        };
+        for _ in 0..steps {
+            effects
+                .program
+                .extend_from_slice(&engine.encode_mouse(&input)?);
         }
         Ok(())
     }
@@ -701,27 +763,49 @@ fn scroll_rows(
         ScrollDistance::Notches(notches) => notches * cell_height * multiplier.discrete.value(),
         ScrollDistance::Pixels(pixels) => pixels * multiplier.precision.value(),
     };
+    whole_cells(remainder, distance, pixels, cell_height)
+}
+
+/// Columns a horizontal scroll moves, positive toward the left: a notch, or its fraction, moves
+/// one column, or that fraction of one, and a touchpad a column per cell width it travels, as
+/// Ghostty's `scrollCallback` counts a precision horizontal scroll; anything short of a column
+/// waits in `remainder` for the next scroll.
+fn scroll_columns(remainder: &mut f64, distance: ScrollDistance, cell_width: f64) -> Option<isize> {
+    let pixels = match distance {
+        ScrollDistance::Notches(notches) => notches * cell_width,
+        ScrollDistance::Pixels(pixels) => pixels,
+    };
+    whole_cells(remainder, distance, pixels, cell_width)
+}
+
+/// The whole cells `pixels` and `remainder` add up to, keeping what is left in `remainder`.
+fn whole_cells(
+    remainder: &mut f64,
+    distance: ScrollDistance,
+    pixels: f64,
+    cell_size: f64,
+) -> Option<isize> {
     if pixels == 0.0 {
         return None;
     }
     let pending = *remainder + pixels;
-    if pending.abs() < cell_height {
+    if pending.abs() < cell_size {
         *remainder = pending;
         return None;
     }
-    let rows = (pending / cell_height).trunc();
+    let cells = (pending / cell_size).trunc();
     *remainder = match distance {
-        // A notch's fractions add up to exactly its rows.
-        ScrollDistance::Notches(_) => pending - rows * cell_height,
-        // Ghostty keeps `pending - (pending / cell_height) * cell_height`, dropping the fraction
-        // of a row once a touchpad scroll moves.
+        // A notch's fractions add up to exactly its cells.
+        ScrollDistance::Notches(_) => pending - cells * cell_size,
+        // Ghostty keeps `pending - (pending / cell_size) * cell_size`, dropping the fraction of a
+        // cell once a touchpad scroll moves.
         ScrollDistance::Pixels(_) => 0.0,
     };
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "a scroll moves far fewer rows than isize holds"
+        reason = "a scroll moves far fewer cells than isize holds"
     )]
-    Some(rows as isize)
+    Some(cells as isize)
 }
 
 /// Ghostty selects a rectangle while Control or Super and Alt are held.
@@ -886,7 +970,12 @@ mod tests {
         }
 
         fn wheel(&mut self, distance: ScrollDistance) -> InputEffects {
+            self.scroll(ScrollAxis::Vertical, distance)
+        }
+
+        fn scroll(&mut self, axis: ScrollAxis, distance: ScrollDistance) -> InputEffects {
             self.apply(UserInput::Scroll(ScrollInput {
+                axis,
                 distance,
                 modifiers: Modifiers::empty(),
             }))
@@ -1158,6 +1247,39 @@ mod tests {
             .collect();
         assert_eq!(eighths[0], b"");
         assert_eq!(eighths.concat(), b"\x1b[A".repeat(3));
+    }
+
+    #[test]
+    fn horizontal_scrolls_reach_only_a_program_that_tracks_the_mouse() {
+        let mut surface = Surface::new(40, 6);
+        let sideways = |surface: &mut Surface, distance| {
+            surface.scroll(ScrollAxis::Horizontal, distance).program
+        };
+        surface.engine.feed(b"[?1049h");
+        assert_eq!(sideways(&mut surface, ScrollDistance::Notches(1.0)), b"");
+
+        surface.engine.feed(TMUX_MOUSE_MODE);
+        surface.pointer(PointerAction::Motion, (3, 2), Modifiers::empty());
+        assert_eq!(
+            sideways(&mut surface, ScrollDistance::Notches(1.0)),
+            b"[<66;4;3M"
+        );
+        assert_eq!(
+            sideways(&mut surface, ScrollDistance::Notches(-2.0)),
+            b"[<67;4;3M".repeat(2)
+        );
+        // A high-resolution wheel's fractions add up to a column; a touchpad moves a column per
+        // cell width.
+        assert_eq!(sideways(&mut surface, ScrollDistance::Notches(0.5)), b"");
+        assert_eq!(
+            sideways(&mut surface, ScrollDistance::Notches(0.5)),
+            b"[<66;4;3M"
+        );
+        assert_eq!(sideways(&mut surface, ScrollDistance::Pixels(-6.0)), b"");
+        assert_eq!(
+            sideways(&mut surface, ScrollDistance::Pixels(-6.0)),
+            b"[<67;4;3M"
+        );
     }
 
     #[test]

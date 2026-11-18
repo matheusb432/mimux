@@ -30,6 +30,7 @@ mod geometry;
 mod image;
 mod input;
 mod keycodes;
+mod render_hold;
 mod search;
 mod selection;
 mod selection_gesture;

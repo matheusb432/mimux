@@ -12,7 +12,7 @@ use std::{
 };
 
 use mimux_gui::window_shell::{WindowShell, agents::app_items::AppItemRowView};
-use mimux_models::apps::AppLink;
+use mimux_models::apps::{AppActivationToken, AppLink};
 use support::desktop::{Fixture, agents_panel};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -168,16 +168,20 @@ async fn waiting_items_join_the_needs_you_zone_and_ask_their_app_to_reveal_them(
     );
     assert_eq!(fixture.window.shell.agents_needing_owner(), 1);
 
+    let token = AppActivationToken::try_new("mutter/1".to_owned()).unwrap();
     fixture
         .window
         .shell
-        .reveal_app_item(&item.key, item.link.clone());
+        .reveal_app_item(&item.key, item.link.clone(), Some(token));
     let reveals = fixture.window.during(app.reveals(1)).await;
     let body: serde_json::Value = serde_json::from_str(&reveals[0]).unwrap();
-    assert_eq!(body, serde_json::json!({"link": "rounds/dusk/1/"}));
+    assert_eq!(
+        body,
+        serde_json::json!({"link": "rounds/dusk/1/", "activation_token": "mutter/1"})
+    );
 
     let gone = AppLink::try_new("gone/dusk/1/".to_owned()).unwrap();
-    fixture.window.shell.reveal_app_item(&item.key, gone);
+    fixture.window.shell.reveal_app_item(&item.key, gone, None);
     fixture
         .window
         .until("said on the row that the app has nothing there", |shell| {

@@ -11,7 +11,10 @@ use std::{
 use mimux_application::ports::{
     TerminalInput, TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
-use mimux_models::{files::AbsolutePath, terminal::dimensions::TerminalDimensions};
+use mimux_models::{
+    caller_session_environment::NESTED_MULTIPLEXER_VARIABLES, files::AbsolutePath,
+    terminal::dimensions::TerminalDimensions,
+};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::Receiver;
 
@@ -26,13 +29,9 @@ pub struct ChildSpec {
     pub args: Vec<String>,
 }
 
-/// Names the variables a multiplexer exports to identify its own panes.
-pub(crate) const NESTED_MULTIPLEXER_ENVIRONMENT: [&str; 4] =
-    ["TMUX", "TMUX_PANE", "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET"];
-
 fn clear_nested_multiplexer(cmd: &mut CommandBuilder) {
     // Prevent a multiplexer from treating the child as a nested client.
-    for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+    for name in NESTED_MULTIPLEXER_VARIABLES {
         cmd.env_remove(name);
     }
 }
@@ -481,7 +480,7 @@ mod tests {
 
         clear_nested_multiplexer(&mut cmd);
 
-        for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+        for name in NESTED_MULTIPLEXER_VARIABLES {
             assert!(cmd.get_env(name).is_none(), "{name} survived");
         }
         assert_eq!(

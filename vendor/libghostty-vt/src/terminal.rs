@@ -1086,6 +1086,20 @@ impl<'alloc: 'cb, 'cb> Terminal<'alloc, 'cb> {
         Ok(self)
     }
 
+    /// Set whether the terminal's view is potentially visible to the user,
+    /// which visibility reports (`CSI ? 998 n` and mode 2033) describe.
+    ///
+    /// A change while the program enabled mode 2033 sends it a visibility
+    /// report through the [pty write callback](Self::on_pty_write).
+    ///
+    /// This is preserved across a full reset (RIS).
+    ///
+    /// Passing `None` resets to the built-in default of `true`.
+    pub fn set_visible(&mut self, v: Option<bool>) -> Result<&mut Self> {
+        self.set_optional(Opt::VISIBLE, v.as_ref())?;
+        Ok(self)
+    }
+
     /// The current 256-color palette.
     pub fn color_palette(&self) -> Result<Palette> {
         self.get::<RawPalette>(Data::COLOR_PALETTE)

@@ -25,9 +25,10 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     tab_terminal::TerminalStreamConnector,
     terminal_cells::terminal_defaults,
+    window_capabilities::WindowCapabilities,
     window_shell::{
         RenderRequest, Reply, ShellCommand, ShellEvent, TerminalLauncher, TerminalNotices,
-        WindowSessions, WindowShell, settings_program::SettingsProgram,
+        WindowShell, local_shell::LocalShellProgram, settings_program::SettingsProgram,
     },
 };
 
@@ -94,6 +95,7 @@ pub fn agent_status(session: &str) -> AgentStatus {
         context_tokens: None,
         title: None,
         claude_home: None,
+        silent_since: None,
     }
 }
 
@@ -146,12 +148,22 @@ pub struct HeadlessWindow {
 
 impl HeadlessWindow {
     /// A window without a Settings tab.
-    pub fn new(sessions: WindowSessions) -> Self {
+    pub fn new(sessions: WindowCapabilities) -> Self {
         Self::with_settings(sessions, None)
     }
 
     /// A window whose Settings tab runs `settings`, when given.
-    pub fn with_settings(sessions: WindowSessions, settings: Option<SettingsProgram>) -> Self {
+    pub fn with_settings(sessions: WindowCapabilities, settings: Option<SettingsProgram>) -> Self {
+        Self::with_programs(sessions, settings, None)
+    }
+
+    /// A window whose Settings tab runs `settings` and whose local shell tabs run `local_shell`,
+    /// when given.
+    pub fn with_programs(
+        sessions: WindowCapabilities,
+        settings: Option<SettingsProgram>,
+        local_shell: Option<LocalShellProgram>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -166,7 +178,7 @@ impl HeadlessWindow {
         };
         let launcher = TerminalLauncher {
             runtime: runtime.handle().clone(),
-            connector,
+            connector: Some(connector),
             engine: EngineOptions {
                 layout: SurfaceLayout {
                     grid: GridSize::new(NonZeroU16::new(80).unwrap(), NonZeroU16::new(24).unwrap()),
@@ -180,6 +192,7 @@ impl HeadlessWindow {
             },
             defaults: terminal_defaults(&GhosttyConfig::default()),
             settings,
+            local_shell,
         };
         let (events_sender, events) = mpsc::unbounded_channel();
         let (mut shell, notices) = WindowShell::new(launcher, events_sender, sessions);

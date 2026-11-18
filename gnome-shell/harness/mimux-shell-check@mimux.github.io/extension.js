@@ -229,6 +229,18 @@ function clipboardText(type) {
   );
 }
 
+/** Types `text` a character at a time, a line break as Return. */
+async function typeText(device, text) {
+  for (const character of text) {
+    await tap(
+      device,
+      character === "\n"
+        ? Clutter.KEY_Return
+        : Clutter.unicode_to_keysym(character.codePointAt(0)),
+    );
+  }
+}
+
 async function chord(device) {
   await key(device, Clutter.KEY_Control_L, true);
   await tap(device, Clutter.KEY_space);
@@ -614,6 +626,8 @@ async function checks(record) {
     expect((await calls("Summoned")).length === 0, "nothing summoned it");
   });
 
+  await attentionChecks(record, quakeWindow);
+
   await record("lists the Ask window only while it shows", async () => {
     launch(`gjs -m ${harness}/other-window.js`, { MIMUX_CHECK_ASK: "1" });
     const window = await waitFor("the stand-in Ask window", () =>
@@ -702,29 +716,584 @@ async function checks(record) {
   });
 
   if (realGui !== "") {
-    await record("never docks mimux-gui's recovery window", async () => {
-      launch(`${realGui} --port 7996 quake`, {
-        MIMUX_CONFIG: `${output}/config.toml`,
-      });
-      const window = await waitFor(
-        "mimux-gui's recovery window",
-        () => windowTitled("Mimux — Server unreachable"),
-        20_000,
-      );
-      await sleep(2000);
-      expect(
-        window.get_compositor_private().opacity === 255,
-        "the window shows",
-      );
-      expect(!window.is_on_all_workspaces(), "not stuck to every workspace");
-      expect(window.skip_taskbar !== true, "still in the window lists");
-      await shoot("recovery");
-      window.delete(global.get_current_time());
-    });
+    await record(
+      "docks mimux-gui's quake while no server answers, and opens a local shell",
+      async () => {
+        launch(`${realGui} --port 7996 quake`, {
+          MIMUX_CONFIG: `${output}/config.toml`,
+          SHELL: "/bin/bash",
+        });
+        const quake = await waitFor(
+          "mimux-gui's quake",
+          () =>
+            global.display
+              .list_all_windows()
+              .find(
+                (window) =>
+                  window.get_gtk_application_id() ===
+                  "io.github.mimux.Gui.Quake.p7996",
+              ),
+          20_000,
+        );
+        await waitFor("the docked quake", () =>
+          sameRect(frameOf(quake), dockRect(quake)),
+        );
+        expect(
+          windowTitled("Mimux — Server unreachable") === undefined,
+          "no recovery window opens",
+        );
+        // The panel rises over the terminal after the window maps.
+        await sleep(2000);
+        await shoot("quake-without-server");
+        Main.activateWindow(quake, global.get_current_time());
+        await waitFor(
+          "the quake's focus",
+          () => global.display.focus_window === quake,
+        );
+        await combo(
+          keys,
+          Clutter.KEY_Control_L,
+          Clutter.KEY_Shift_L,
+          Clutter.KEY_t,
+        );
+        await sleep(1500);
+        await typeText(keys, "echo local shell $((6*7))\n");
+        await sleep(1500);
+        await shoot("quake-local-shell");
+        quake.delete(global.get_current_time());
+        await waitFor(
+          "the quake to close",
+          () => !global.display.list_all_windows().includes(quake),
+        );
+      },
+    );
 
     await copyChecks(record, keys);
     await scrollChecks(record);
   }
+}
+
+const ATLAS = {
+  id: "/claude/c-atlas",
+  revision: 1,
+  session: "atlas",
+  host: "gus",
+  kind: "permission",
+  detail: "just test",
+  answers: [
+    ["allow-once", "Allow once"],
+    ["deny", "Deny"],
+  ],
+};
+const QUILL = {
+  id: "/claude/c-quill",
+  revision: 2,
+  session: "quill",
+  kind: "question",
+  detail: "How should pipelines move?",
+  answers: [
+    ["option-0", "Shim"],
+    ["option-1", "Rewrite"],
+  ],
+};
+const LUMEN = {
+  id: "/codex/c-lumen",
+  revision: 4,
+  session: "lumen",
+  maker: "Codex",
+  kind: "failed",
+  detail: "overloaded",
+  answers: [["retry", "Retry turn"]],
+};
+
+const setAgents = (agents) =>
+  standIn("SetAttention", new GLib.Variant("(s)", [JSON.stringify(agents)]));
+
+const setAvailable = (available) =>
+  standIn("SetAvailable", new GLib.Variant("(b)", [available]));
+
+const indicator = () => Main.panel.statusArea[`${SHELL_UUID}-attention`];
+
+function mimuxNotifications() {
+  const source = Main.messageTray
+    .getSources()
+    .find((candidate) => candidate.title === "Mimux");
+  return source?.notifications ?? [];
+}
+
+function actionsOf(notification) {
+  return notification.actions ?? notification._actions ?? [];
+}
+
+function invoke(notification, label) {
+  const action = actionsOf(notification).find(
+    (candidate) => candidate.label === label,
+  );
+  expect(action !== undefined, `the notification offers ${label}`);
+  // GNOME 47 wraps each action in an object that runs it as GNOME's button does.
+  if (typeof action.activate === "function") {
+    action.activate();
+  } else {
+    action.callback();
+  }
+}
+
+function glow() {
+  return Main.layoutManager.uiGroup
+    .get_children()
+    .find((actor) => actor.has_style_class_name?.("mimux-attention-glow"));
+}
+
+/**
+ * The top bar's count and menu, the notifications' answers and withdrawals, and the hidden
+ * quake's edge glow, for agents the stand-in quake lists as waiting; the checks change that list
+ * as an answer from the phone or the CLI would. Starts and ends with the quake hidden.
+ */
+async function attentionChecks(record, quakeWindow) {
+  const hidden = async () => (await shellState()) === "hidden";
+  const shown = async () => (await shellState()) === "shown";
+
+  await record(
+    "Shell1 names the quake whose attention it shows, and follows the port",
+    async () => {
+      const attentionQuake = async () => {
+        const [id] = await call(
+          "org.gnome.Shell",
+          "/io/github/mimux/Shell",
+          "org.freedesktop.DBus.Properties",
+          "Get",
+          new GLib.Variant("(ss)", [
+            "io.github.mimux.Shell1",
+            "AttentionQuake",
+          ]),
+        );
+        return id;
+      };
+      const standInId = `io.github.mimux.Gui.Quake.p${PORT}`;
+      const otherId = `io.github.mimux.Gui.Quake.p${PORT + 1}`;
+      expect(
+        (await attentionQuake()) === standInId,
+        `names the stand-in: ${await attentionQuake()}`,
+      );
+      const announced = [];
+      const subscription = Gio.DBus.session.signal_subscribe(
+        "org.gnome.Shell",
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        "/io/github/mimux/Shell",
+        "io.github.mimux.Shell1",
+        Gio.DBusSignalFlags.NONE,
+        (_connection, _sender, _path, _interface, _signal, parameters) => {
+          const [, changed] = parameters.recursiveUnpack();
+          if (typeof changed.AttentionQuake === "string") {
+            announced.push(changed.AttentionQuake);
+          }
+        },
+      );
+      const settings = Main.extensionManager
+        .lookup(SHELL_UUID)
+        .stateObj.getSettings();
+      const port = settings.get_uint("port");
+      try {
+        settings.set_uint("port", PORT + 1);
+        await waitFor(
+          "the other port's quake announced",
+          async () =>
+            announced.includes(otherId) && (await attentionQuake()) === otherId,
+        );
+      } finally {
+        settings.set_uint("port", port);
+      }
+      try {
+        await waitFor(
+          "the stand-in announced again",
+          async () =>
+            announced.at(-1) === standInId &&
+            (await attentionQuake()) === standInId,
+        );
+      } finally {
+        Gio.DBus.session.signal_unsubscribe(subscription);
+      }
+    },
+  );
+
+  await record(
+    "the top bar counts waiting agents, tinted, and its menu shows one",
+    async () => {
+      await setAgents([]);
+      await sleep(300);
+      expect(!indicator().visible, "hidden while nothing needs the owner");
+      await setAgents([ATLAS, QUILL, LUMEN]);
+      await waitFor(
+        "the indicator's count",
+        () =>
+          indicator().visible && indicator().accessible_name === "3 need you",
+      );
+      expect(
+        indicator().has_style_class_name("mimux-attention-waiting"),
+        "tinted amber while an agent waits",
+      );
+      await shoot("attention-indicator");
+      indicator().menu.open();
+      await sleep(500);
+      await shoot("attention-menu");
+      const items = indicator().menu._getMenuItems();
+      expect(items.length === 4, `a header and three rows: ${items.length}`);
+      items[2].activate(null);
+      await waitFor("the quake on quill", async () =>
+        (await calls("ShowAgent")).some((call) => call.id === QUILL.id),
+      );
+      await waitFor("the quake to show", shown);
+      indicator().menu.close();
+      await shell("Hide");
+      await waitFor("the quake to hide", hidden);
+
+      await setAgents([LUMEN]);
+      await waitFor("the failed tint", () =>
+        indicator().has_style_class_name("mimux-attention-failed"),
+      );
+      for (const notification of mimuxNotifications()) {
+        notification.destroy();
+      }
+      await setAgents([]);
+      await waitFor("the indicator to hide", () => !indicator().visible);
+      const settings = Main.extensionManager
+        .lookup(SHELL_UUID)
+        .stateObj.getSettings();
+      settings.set_boolean("indicator-always-visible", true);
+      await waitFor("the kept indicator", () => indicator().visible);
+      expect(indicator().accessible_name === "0 need you", "counts none");
+      settings.set_boolean("indicator-always-visible", false);
+      await waitFor("the indicator to hide again", () => !indicator().visible);
+    },
+  );
+
+  await record(
+    "a permission's notification allows once without raising the quake, and leaves once answered",
+    async () => {
+      // Each wait notifies once, so each check lists waits the earlier ones did not.
+      const atlas = { ...ATLAS, revision: 11 };
+      await setAgents([atlas]);
+      const [notification] = await waitFor("the notification", () => {
+        const posted = mimuxNotifications();
+        return posted.length === 1 ? posted : null;
+      });
+      expect(
+        notification.title === "Claude · atlas on gus",
+        `titled: ${notification.title}`,
+      );
+      expect(
+        notification.body === "Asks to run just test",
+        `body: ${notification.body}`,
+      );
+      const labels = actionsOf(notification).map((action) => action.label);
+      expect(
+        JSON.stringify(labels) === '["Allow once","Deny","Open"]',
+        `buttons: ${labels}`,
+      );
+      await sleep(300);
+      await shoot("attention-notification");
+      expect(await hidden(), "a notification raises nothing");
+      expect(
+        global.display.focus_window !== quakeWindow(),
+        "a notification takes no focus",
+      );
+      invoke(notification, "Allow once");
+      await waitFor("the answer", async () =>
+        (await calls("AnswerAgent")).some(
+          (call) =>
+            call.id === ATLAS.id &&
+            call.revision === atlas.revision &&
+            call.answer === "allow-once",
+        ),
+      );
+      await waitFor(
+        "the answered notification to leave",
+        () => mimuxNotifications().length === 0,
+      );
+      expect(await hidden(), "answering raises nothing");
+    },
+  );
+
+  await record(
+    "a failed turn's notification retries, and one answered elsewhere leaves",
+    async () => {
+      await setAgents([
+        { ...LUMEN, revision: 12 },
+        { ...QUILL, revision: 13 },
+      ]);
+      const posted = await waitFor("both notifications", () => {
+        const all = mimuxNotifications();
+        return all.length === 2 ? all : null;
+      });
+      const lumen = posted.find((notification) =>
+        notification.title.includes("lumen"),
+      );
+      const quill = posted.find((notification) =>
+        notification.title.includes("quill"),
+      );
+      expect(
+        JSON.stringify(actionsOf(lumen).map((action) => action.label)) ===
+          '["Retry turn","Open"]',
+        "a failed turn offers Retry and Open",
+      );
+      expect(
+        JSON.stringify(actionsOf(quill).map((action) => action.label)) ===
+          '["Open"]',
+        "a question offers Open",
+      );
+      invoke(lumen, "Retry turn");
+      await waitFor("the retry", async () =>
+        (await calls("AnswerAgent")).some(
+          (call) => call.id === LUMEN.id && call.answer === "retry",
+        ),
+      );
+      await waitFor(
+        "the retried notification to leave",
+        () =>
+          mimuxNotifications().length === 1 &&
+          mimuxNotifications()[0] === quill,
+      );
+      // The phone or `mimux agents` answered quill: the quake no longer lists it.
+      await setAgents([]);
+      await waitFor(
+        "the notification answered elsewhere to leave",
+        () => mimuxNotifications().length === 0,
+      );
+    },
+  );
+
+  await record(
+    "Open shows the quake on the agent, and a wait whose session shows is not notified",
+    async () => {
+      const quill = { ...QUILL, revision: 14 };
+      await setAgents([quill]);
+      const [notification] = await waitFor("the notification", () => {
+        const posted = mimuxNotifications();
+        return posted.length === 1 ? posted : null;
+      });
+      const asked = (await calls("ShowAgent")).length;
+      invoke(notification, "Open");
+      await waitFor("the quake on quill", async () => {
+        const shows = await calls("ShowAgent");
+        return shows.length > asked && shows.at(-1).id === QUILL.id;
+      });
+      await waitFor("the quake to show", shown);
+      await setAgents([{ ...quill, shown: true }]);
+      await waitFor(
+        "the shown session's notification to leave",
+        () => mimuxNotifications().length === 0,
+      );
+      await setAgents([
+        { ...quill, shown: true },
+        { ...ATLAS, revision: 5, shown: true },
+      ]);
+      await sleep(500);
+      expect(
+        mimuxNotifications().length === 0,
+        "no notification for a wait that shows",
+      );
+      await shell("Hide");
+      await waitFor("the quake to hide", hidden);
+      await setAgents([quill, { ...ATLAS, revision: 5 }]);
+      await sleep(500);
+      expect(
+        mimuxNotifications().length === 0,
+        "a wait seen while it showed is not notified after",
+      );
+      await setAgents([]);
+    },
+  );
+
+  await record(
+    "a quake without its server keeps its notifications and does not repeat them",
+    async () => {
+      await setAgents([{ ...ATLAS, revision: 20 }]);
+      const [notification] = await waitFor("the notification", () => {
+        const posted = mimuxNotifications();
+        return posted.length === 1 ? posted : null;
+      });
+      await setAvailable(false);
+      await waitFor("the indicator to hide", () => !indicator().visible);
+      expect(
+        mimuxNotifications().length === 1 &&
+          mimuxNotifications()[0] === notification,
+        "the notification stays while the quake cannot say",
+      );
+      await setAvailable(true);
+      await waitFor("the indicator again", () => indicator().visible);
+      await sleep(300);
+      expect(
+        mimuxNotifications().length === 1 &&
+          mimuxNotifications()[0] === notification,
+        "the same wait is not notified again",
+      );
+      notification.destroy();
+      await setAvailable(false);
+      await setAvailable(true);
+      await sleep(300);
+      expect(
+        mimuxNotifications().length === 0,
+        "a dismissed wait is not notified again after the quake comes back",
+      );
+      await setAgents([]);
+    },
+  );
+
+  await record(
+    "a refused answer says so and lets its wait notify again",
+    async () => {
+      const atlas = { ...ATLAS, revision: 6 };
+      await setAgents([atlas]);
+      const [notification] = await waitFor("the notification", () => {
+        const posted = mimuxNotifications();
+        return posted.length === 1 ? posted : null;
+      });
+      await standIn("RefuseNextAnswer");
+      invoke(notification, "Allow once");
+      const refusal = await waitFor("the refusal", () =>
+        mimuxNotifications().find(
+          (posted) => posted.title === "Couldn't answer",
+        ),
+      );
+      expect(
+        refusal.body ===
+          "atlas on gus: the agent's wait changed since that request was made",
+        `names the session and why: ${refusal.body}`,
+      );
+      await sleep(300);
+      await shoot("attention-refused");
+      expect(await hidden(), "a refusal raises nothing");
+      refusal.destroy();
+      await setAgents([atlas, QUILL]);
+      await waitFor("the wait notified again", () =>
+        mimuxNotifications().some((posted) => posted.title.includes("atlas")),
+      );
+      for (const posted of mimuxNotifications()) {
+        posted.destroy();
+      }
+      await setAgents([]);
+    },
+  );
+
+  await record(
+    "the edge glow lines the hidden quake's edge, pulses a few times, and lets input through",
+    async () => {
+      await setAgents([ATLAS, QUILL]);
+      const strip = await waitFor("the glow", () =>
+        glow()?.visible ? glow() : null,
+      );
+      const monitor = global.display.get_primary_monitor();
+      const area = Main.layoutManager.getWorkAreaForMonitor(monitor);
+      const [x, y] = strip.get_transformed_position();
+      const [width, height] = strip.get_transformed_size();
+      expect(
+        Math.round(x + width) === area.x + area.width &&
+          Math.round(y) === area.y &&
+          Math.round(height) === area.height &&
+          width <= 8,
+        `along the right edge: ${[x, y, width, height]}`,
+      );
+      for (const notification of mimuxNotifications()) {
+        notification.destroy();
+      }
+      await sleep(200);
+      await shoot("attention-glow");
+      expect(!strip.reactive, "the glow takes no input");
+      const centerX = x + width / 2;
+      const centerY = y + height / 2;
+      expect(
+        global.stage.get_actor_at_pos(
+          Clutter.PickMode.REACTIVE,
+          centerX,
+          centerY,
+        ) !== strip,
+        "a click on the glow reaches what lies beneath",
+      );
+      const asked = (await calls("ShowAgent")).length;
+      const mouse = pointer();
+      mouse.notify_absolute_motion(now(), centerX, centerY);
+      mouse.notify_button(
+        now(),
+        Clutter.BUTTON_PRIMARY,
+        Clutter.ButtonState.PRESSED,
+      );
+      mouse.notify_button(
+        now(),
+        Clutter.BUTTON_PRIMARY,
+        Clutter.ButtonState.RELEASED,
+      );
+      await sleep(500);
+      expect(
+        (await calls("ShowAgent")).length === asked && (await hidden()),
+        "clicking the glow summons nothing",
+      );
+      mouse.notify_absolute_motion(now(), area.x + 40, area.y + 40);
+      await shell("Show");
+      await waitFor("the quake to show", shown);
+      expect(!glow().visible, "no glow while the quake shows");
+      await shell("Hide");
+      await waitFor("the quake to hide", hidden);
+      await waitFor("the glow again", () => glow().visible);
+
+      if (!windowTitled("Other window")) {
+        launch(`gjs -m ${harness}/other-window.js`);
+      }
+      const other = await waitFor("the other window", () =>
+        windowTitled("Other window"),
+      );
+      other.make_fullscreen();
+      Main.activateWindow(other, global.get_current_time());
+      await waitFor("no glow over a fullscreen window", () => !glow().visible);
+      let dimmest = 255;
+      const dimming = glow().connect("notify::opacity", (actor) => {
+        dimmest = Math.min(dimmest, actor.opacity);
+      });
+      try {
+        other.unmake_fullscreen();
+        await waitFor("the glow after fullscreen", () => glow().visible);
+        await waitFor(
+          "a solid glow after a few pulses",
+          () =>
+            glow().get_transition("opacity") === null && glow().opacity === 255,
+          15_000,
+        );
+      } finally {
+        glow().disconnect(dimming);
+      }
+      expect(dimmest < 200, `the glow pulsed as it came back: ${dimmest}`);
+
+      const interfaceSettings = new Gio.Settings({
+        schema_id: "org.gnome.desktop.interface",
+      });
+      interfaceSettings.set_boolean("enable-animations", false);
+      try {
+        await waitFor(
+          "animations off",
+          () => !St.Settings.get().enable_animations,
+        );
+        await setAgents([ATLAS, QUILL, LUMEN]);
+        await sleep(300);
+        expect(
+          glow().visible &&
+            glow().get_transition("opacity") === null &&
+            glow().opacity === 255,
+          "a new wait leaves the glow still with reduced motion",
+        );
+      } finally {
+        interfaceSettings.set_boolean("enable-animations", true);
+        await waitFor(
+          "animations on",
+          () => St.Settings.get().enable_animations,
+        );
+      }
+      await setAgents([]);
+      await waitFor("the glow to leave", () => !glow().visible);
+      for (const notification of mimuxNotifications()) {
+        notification.destroy();
+      }
+    },
+  );
 }
 
 /**

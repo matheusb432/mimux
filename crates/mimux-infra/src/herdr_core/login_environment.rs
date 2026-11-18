@@ -6,41 +6,10 @@ use std::{
     ffi::{OsStr, OsString},
 };
 
-use crate::pty::NESTED_MULTIPLEXER_ENVIRONMENT;
-
-/// Names the variables a coding agent exports to the commands it runs, which identify its own
-/// session.
-const AGENT_SESSION_ENVIRONMENT: [&str; 18] = [
-    "AI_AGENT",
-    "CLAUDECODE",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_EXECPATH",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    "CLAUDE_CODE_SESSION_ATTENDED",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_SHELL",
-    "CLAUDE_CODE_SHELL_PREFIX",
-    "CLAUDE_EFFORT",
-    "CLAUDE_PID",
-    "CODEX_SANDBOX",
-    "CODEX_SANDBOX_NETWORK_DISABLED",
-    "CODEX_THREAD_ID",
-    "PWF_SESSION",
-];
+use mimux_models::caller_session_environment::names_caller_session;
+pub(super) use mimux_native_service::account::login_shell;
 
 const SHELL: &str = "SHELL";
-
-/// Whether `name` marks the session of the process that set it: a multiplexer pane or a coding
-/// agent's command.
-fn names_caller_session(name: &OsStr) -> bool {
-    NESTED_MULTIPLEXER_ENVIRONMENT
-        .iter()
-        .chain(&AGENT_SESSION_ENVIRONMENT)
-        .any(|caller| name == *caller)
-}
 
 /// Variables of a program's environment, as `env -0` prints them.
 #[derive(Debug, Default, Eq, PartialEq)]
@@ -112,34 +81,6 @@ impl LoginEnvironment {
             .any(|name| names_caller_session(name))
             && program.variables.get(OsStr::new(SHELL)) == self.variables.get(OsStr::new(SHELL))
     }
-}
-
-/// The shell the user's account entry names, which a login starts.
-pub(super) fn login_shell() -> Option<OsString> {
-    use std::os::unix::ffi::OsStrExt as _;
-
-    // Account entries are short; a larger one reads as unknown.
-    let mut buffer = vec![0_u8; 16 * 1024];
-    let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
-    let mut found = std::ptr::null_mut();
-    // `getuid` has no preconditions; `getpwuid_r` writes the entry and the strings it points to
-    // only into the buffers passed with their lengths, and sets `found` to the entry or null.
-    let status = unsafe {
-        libc::getpwuid_r(
-            libc::getuid(),
-            entry.as_mut_ptr(),
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            &raw mut found,
-        )
-    };
-    if status != 0 || found.is_null() {
-        return None;
-    }
-    // A found entry is initialized, and its shell points into `buffer`, which is still alive.
-    let shell = unsafe { std::ffi::CStr::from_ptr((*found).pw_shell) };
-    let shell = OsStr::from_bytes(shell.to_bytes());
-    (!shell.is_empty()).then(|| shell.to_owned())
 }
 
 #[cfg(test)]

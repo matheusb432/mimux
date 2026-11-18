@@ -14,6 +14,8 @@ import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
 
 import { AskWindows } from "./ask.js";
+import { AttentionPresenter } from "./attention.js";
+import { UNAVAILABLE_ATTENTION } from "./policy/attention.js";
 import { delay, MonitorConnectors } from "./monitors.js";
 import { CopySelection, copyRequest } from "./policy/copy.js";
 import {
@@ -34,6 +36,7 @@ const SHELL_INTERFACE_XML = `<node>
     <property name="Version" type="u" access="read"/>
     <property name="Build" type="s" access="read"/>
     <property name="State" type="s" access="read"/>
+    <property name="AttentionQuake" type="s" access="read"/>
     <method name="Toggle"><arg type="a{sv}" direction="in" name="options"/></method>
     <method name="Show"><arg type="a{sv}" direction="in" name="options"/></method>
     <method name="Hide"><arg type="a{sv}" direction="in" name="options"/></method>
@@ -73,6 +76,29 @@ export default class MimuxShell extends Extension {
     this._identities = new Map();
     this._prelaunchTimer = 0;
     this._startupSignal = 0;
+    this._service = null;
+    this._defaultId = this._readDefaultQuakeId();
+    this._attention = new AttentionPresenter({
+      settings: this._settings,
+      uuid: this.uuid,
+      showEntry: (id) => this._defaultQuake()?.showAgent(id),
+      answer: (entry, key, refused) =>
+        this._defaultQuake()?.answerAgent(entry, key, refused),
+    });
+    this._defaultIdSignals = [
+      [
+        this._settings,
+        this._settings.connect("changed::port", () =>
+          this._defaultQuakeMayHaveChanged(),
+        ),
+      ],
+      [
+        Shell.AppSystem.get_default(),
+        Shell.AppSystem.get_default().connect("installed-changed", () =>
+          this._defaultQuakeMayHaveChanged(),
+        ),
+      ],
+    ];
 
     this._displaySignals = [
       global.display.connect("window-created", (_display, window) =>
@@ -132,6 +158,7 @@ export default class MimuxShell extends Extension {
       this._serviceImplementation(),
     );
     this._service.export(Gio.DBus.session, SHELL_PATH);
+    this._announceAttentionQuake();
 
     if (Main.layoutManager._startingUp) {
       this._startupSignal = Main.layoutManager.connect(
@@ -150,6 +177,15 @@ export default class MimuxShell extends Extension {
   disable() {
     Main.wm.removeKeybinding("toggle-shortcut");
     Main.wm.removeKeybinding("waiting-agent-shortcut");
+    for (const [object, signal] of this._defaultIdSignals) {
+      object.disconnect(signal);
+    }
+    // The quake holds the phone's pushes only while this shows its attention.
+    this._service.emit_property_changed(
+      "AttentionQuake",
+      new GLib.Variant("s", ""),
+    );
+    this._service.flush();
     this._service.unexport();
     this._service = null;
     if (this._startupSignal) {
@@ -171,6 +207,8 @@ export default class MimuxShell extends Extension {
     this._quakes.clear();
     this._askWindows.destroy();
     this._askWindows = null;
+    this._attention.destroy();
+    this._attention = null;
     this._monitors.destroy();
     this._monitors = null;
     this._settings = null;
@@ -186,13 +224,19 @@ export default class MimuxShell extends Extension {
         monitors: this._monitors,
         isDefault: (id) => id === this._defaultQuakeId(),
         onStateChanged: (changed) => this._stateChanged(changed),
+        onAttentionChanged: (changed) => this._attentionChanged(changed),
       });
       this._quakes.set(applicationId, quake);
     }
     return quake;
   }
 
+  /** The quake the shortcuts summon and whose attention shows, or null while none is installed. */
   _defaultQuakeId() {
+    return this._defaultId;
+  }
+
+  _readDefaultQuakeId() {
     const installedIds = Gio.AppInfo.get_all().map(
       (info) => info.get_id() ?? "",
     );
@@ -200,6 +244,38 @@ export default class MimuxShell extends Extension {
       configuredPort: this._settings.get_uint("port"),
       installedIds,
     });
+  }
+
+  /** Follows the default quake to another port or entry, with its state and attention. */
+  _defaultQuakeMayHaveChanged() {
+    const id = this._readDefaultQuakeId();
+    if (id === this._defaultId) {
+      return;
+    }
+    this._defaultId = id;
+    this._announceAttentionQuake();
+    if (id === null) {
+      this._attention?.setAttention(UNAVAILABLE_ATTENTION);
+      this._attention?.setQuake({
+        hidden: false,
+        edge: "right",
+        monitor: null,
+      });
+      return;
+    }
+    const quake = this._quake(id);
+    this._attentionChanged(quake);
+    this._stateChanged(quake);
+  }
+
+  _announceAttentionQuake() {
+    if (this._service === null) {
+      return;
+    }
+    this._service.emit_property_changed(
+      "AttentionQuake",
+      new GLib.Variant("s", this._defaultId ?? ""),
+    );
   }
 
   /** The quake the shortcuts summon, or null while no quake entry is installed. */
@@ -347,9 +423,36 @@ export default class MimuxShell extends Extension {
     }
   }
 
+  // The default quake's agents that need the owner.
+
+  _attentionChanged(quake) {
+    if (quake.applicationId !== this._defaultQuakeId()) {
+      return;
+    }
+    this._attention?.setAttention(
+      quake.state === QuakeState.ABSENT
+        ? UNAVAILABLE_ATTENTION
+        : quake.attention,
+    );
+    this._dockChanged(quake);
+  }
+
+  _dockChanged(quake) {
+    if (quake.applicationId !== this._defaultQuakeId()) {
+      return;
+    }
+    const { edge, monitor } = quake.dock;
+    this._attention?.setQuake({
+      hidden: quake.state === QuakeState.HIDDEN,
+      edge,
+      monitor,
+    });
+  }
+
   // io.github.mimux.Shell1
 
   _stateChanged(quake) {
+    this._dockChanged(quake);
     if (this._service === null || this._service === undefined) {
       return;
     }
@@ -384,6 +487,9 @@ export default class MimuxShell extends Extension {
       },
       get Build() {
         return extension.metadata["mimux-build"] ?? "source";
+      },
+      get AttentionQuake() {
+        return extension._defaultQuakeId() ?? "";
       },
       get State() {
         const id = extension._defaultQuakeId();

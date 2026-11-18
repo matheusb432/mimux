@@ -54,20 +54,21 @@ message EnsureTerminalSessionRequest {
 
 message EnsureTerminalSessionResponse {}
 
-// Starts a new session outside every project, on this machine in `directory` or else its home
-// directory, or, through its own Mimux, in the home directory of a configured host. The session
-// takes the first of `name_base`, then `name_base-1`, `name_base-2`, and so on that is neither
-// running there nor an active project's session name. Saved tabs are unaffected. A base that
-// would name tmux scratch companions (`scratch` or `scratch-*`), an invalid name, a relative
-// `directory`, or a `directory` beside `host` returns INVALID_ARGUMENT; a base an active project
-// owns returns FAILED_PRECONDITION, as do a `directory` that is not an existing directory, with
-// reason NOT_DIRECTORY, and local direct-shell lifecycles; unavailable hosts or multiplexers
-// return UNAVAILABLE.
+// Starts a new session outside every project, on this machine or, through its own Mimux, on a
+// configured host, in `directory` there or else the home directory there. The session takes the
+// first of `name_base`, then `name_base-1`, `name_base-2`, and so on that is neither running
+// there nor an active project's session name. Saved tabs are unaffected. A base that would name
+// tmux scratch companions (`scratch` or `scratch-*`), an invalid name, or a relative
+// `directory` returns INVALID_ARGUMENT; a base an active project owns returns
+// FAILED_PRECONDITION, as do a `directory` that is not an existing directory, with reason
+// NOT_DIRECTORY on this machine, a host's refusal, a host without a Mimux that starts it, with
+// reason HOST_MIMUX_UNSUPPORTED, such as one that predates `directory`, and local direct-shell
+// lifecycles; unavailable hosts or multiplexers return UNAVAILABLE.
 message StartScratchTerminalSessionRequest {
   string name_base = 1;
   // A configured SSH host, absent for this machine.
   optional string host = 2;
-  // An existing absolute directory on this machine for the new session.
+  // An existing absolute directory on the session's machine for the new session.
   optional string directory = 3;
 }
 
@@ -266,13 +267,14 @@ message SendTerminalInputResponse {
 }
 
 // Types `command` and Enter into a shell, on this machine or through a configured host's own
-// Mimux: a new session of a project or outside every project, or the pane an existing session
-// shows. A new project session takes the project's first free session name, and a new session
+// Mimux: a new session of a project or outside every project, a session of the project that
+// nothing runs in when `idle_session_name` names one, or the pane an existing session shows. A
+// new project session takes the project's first free session name, and a new session
 // outside every project the first free name of `scratch_name_base`, as
 // StartScratchTerminalSession names them; the command is typed once its shell prints something
 // or a few seconds pass. Saved tabs are unaffected. A blank or multi-line command or one beyond
-// the server's bound, a missing target, a relative directory, or a directory for an existing
-// session returns INVALID_ARGUMENT. An unknown project (reason PROJECT_NOT_FOUND) or a session
+// the server's bound, a missing target, a relative directory, a directory for an existing
+// session, or `idle_session_name` without `project_id` returns INVALID_ARGUMENT. An unknown project (reason PROJECT_NOT_FOUND) or a session
 // that is not running returns NOT_FOUND. A paused project, a base a project owns, a directory
 // that does not exist or a missing home directory (reason NOT_DIRECTORY), an existing session
 // whose pane runs something other than a shell without `busy_allowed` (reason
@@ -302,6 +304,10 @@ message RunTerminalCommandRequest {
   // Types only when the shell that reads the command is of the POSIX family (sh, ash, dash,
   // bash, zsh, ksh, mksh, oksh): the one the pane waits at, else the session's default shell.
   bool posix_shell_required = 8;
+  // With `project_id`: one of the project's sessions on this machine, which receives the command
+  // instead of a new session when its only pane waits idle at a shell; a new session starts when it
+  // does not run, runs something, or has other panes.
+  optional string idle_session_name = 9;
 }
 
 message RunTerminalCommandResponse {

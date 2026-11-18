@@ -1,17 +1,20 @@
 //! OpenGL drawing of [`TerminalCells`] through `glow`.
 //!
-//! Ported from Ghostty 1.3.1's `src/renderer/OpenGL.zig`, `src/renderer/opengl/`, and the
-//! render passes of `drawFrame` in `src/renderer/generic.zig` (see `LICENSE-GHOSTTY`); the
-//! shaders are Ghostty's GLSL. Like Ghostty, a frame draws the surface color, the cell
-//! backgrounds, and the instanced text pass into an offscreen target with premultiplied
-//! blending, then copies it into the framebuffer the caller bound. With
-//! [custom shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and
-//! the shaders draw into the target in turn, and a frame's [glass strip](GlassStrip) and its
-//! [glass panes](GlassPane) are blurred there after them; Mimux adds the glass, which Ghostty
-//! lacks, and frames without it draw as Ghostty's do. Kitty graphics images draw between those
-//! passes by layer, as Ghostty 1.4.0 draws them; background images are not drawn. The cell
-//! passes' output stays until something they read changes, so a frame that changes only what the
-//! shaders read runs only the shaders, and a frame without shaders only copies the target.
+//! Ported from Ghostty 1.4.0's `src/renderer/OpenGL.zig`, `src/renderer/opengl/`, and the render
+//! passes of `drawFrame` in `src/renderer/generic.zig` (see `LICENSE-GHOSTTY`); the shaders are
+//! Ghostty's GLSL. Like Ghostty, a frame draws the surface color, the cell backgrounds, and the
+//! instanced text pass into an offscreen target with premultiplied blending, then copies it into
+//! the framebuffer the caller bound, where Ghostty exports it for GTK to show. With [custom
+//! shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and the shaders
+//! draw in turn, the last one into the frame's picture, and a frame's [glass strip](GlassStrip) and
+//! its [glass panes](GlassPane) are blurred there after them; Mimux adds the glass, which Ghostty
+//! lacks, and frames without it draw as Ghostty's do. The picture is the caller's framebuffer,
+//! which takes the shaders' values as Ghostty's copy of its target would, unless the cells blend
+//! linearly: then it is the offscreen target, which encodes its colors to sRGB, copied afterwards.
+//! Kitty graphics images draw between those passes by layer, as Ghostty draws them; background
+//! images are not drawn. The cell passes' output stays until something they read changes, so a
+//! frame that changes only what the shaders read runs only the shaders, and a frame without shaders
+//! only copies the target.
 //!
 //! # Context and lifetime
 //!
@@ -24,16 +27,22 @@
 //! whichever tab it draws. It keeps each tab's image textures while that tab's last drawn frame
 //! places them, until [`CellRenderer::retain_images`] drops the tab.
 
+mod custom_programs;
 mod custom_shaders;
 mod glass;
 mod images;
 mod shaders;
 
+use std::time::Instant;
+
 use bytemuck::{Pod, Zeroable};
 use glow::HasContext as _;
 use thiserror::Error;
 
-pub use self::glass::{GLASS_PANES_MAX, GlassFilter, GlassPane, GlassRect, GlassStrip};
+pub use self::{
+    custom_programs::{CustomProgramBinary, link_custom_program_binary},
+    glass::{GLASS_PANES_MAX, GlassFilter, GlassPane, GlassRect, GlassStrip},
+};
 use crate::{
     cells::{CellSettings, CellText, TerminalCells},
     font::{AtlasKind, FontGrid, FontGridId},
@@ -107,6 +116,16 @@ pub enum CellRendererError {
         /// `glGetError` result.
         code: u32,
     },
+}
+
+/// Whether the asked custom shaders run after [`CellRenderer::advance_custom_shaders`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CustomShaderProgress {
+    /// The asked shaders run.
+    Running,
+    /// The renderer lacks a program of the asked shaders, so frames keep the shaders that ran
+    /// before.
+    Waiting,
 }
 
 /// Space between the surface edges and the grid, in physical pixels.
@@ -206,6 +225,10 @@ pub struct CellRenderer {
     /// shows.
     cell_passes_drawn: Option<CellPassInputs>,
     custom_shaders: Option<custom_shaders::CustomShaderPasses>,
+    custom_programs: custom_programs::CustomPrograms,
+    /// The shaders asked to run once the renderer holds their programs, which replace
+    /// `custom_shaders` then.
+    custom_shaders_asked: Option<Vec<CustomShader>>,
     cursor_motion: Option<CursorMotion>,
     images: images::ImagePass,
     glass: GlassState,
@@ -258,6 +281,8 @@ impl CellRenderer {
                 uploaded: None,
                 cell_passes_drawn: None,
                 custom_shaders: None,
+                custom_programs: custom_programs::CustomPrograms::new(),
+                custom_shaders_asked: None,
                 cursor_motion: None,
                 images,
                 glass: GlassState::Absent,
@@ -325,7 +350,8 @@ impl CellRenderer {
     }
 
     /// Runs `shaders` in order over every later frame, each reading the previous one's output,
-    /// or none when empty; replaces the shaders set before.
+    /// or none when empty; replaces the shaders set before, linking any program the renderer
+    /// does not hold and waiting for the driver.
     ///
     /// When the driver rejects one of them, no custom shader runs and frames draw the cells
     /// directly, as without any.
@@ -334,18 +360,114 @@ impl CellRenderer {
         gl: &glow::Context,
         shaders: &[CustomShader],
     ) -> Result<(), CellRendererError> {
+        self.ask_custom_shaders(gl, shaders)?;
+        self.link_custom_programs(gl)?;
+        self.advance_custom_shaders(gl).map(|_| ())
+    }
+
+    /// Asks for `shaders` to run as [`Self::set_custom_shaders`] does once the renderer holds
+    /// every program, running them at once when it does; until then frames keep the shaders that
+    /// ran before. Returns the shaders whose programs it lacks, which
+    /// [`Self::add_custom_program_binary`] or [`Self::link_custom_programs`] supply.
+    pub fn ask_custom_shaders(
+        &mut self,
+        gl: &glow::Context,
+        shaders: &[CustomShader],
+    ) -> Result<Vec<CustomShader>, CellRendererError> {
+        let missing: Vec<CustomShader> = shaders
+            .iter()
+            .filter(|shader| self.custom_programs.get(shader.glsl()).is_none())
+            .cloned()
+            .collect();
+        self.custom_shaders_asked = Some(shaders.to_vec());
+        self.advance_custom_shaders(gl)?;
+        Ok(missing)
+    }
+
+    /// Takes `shader`'s program as `binary`, which [`link_custom_program_binary`] made in
+    /// another context of the same driver; false when the driver refuses it, as after a driver
+    /// update, which leaves the program to [`Self::link_custom_programs`].
+    pub fn add_custom_program_binary(
+        &mut self,
+        gl: &glow::Context,
+        shader: &CustomShader,
+        binary: &CustomProgramBinary,
+    ) -> Result<bool, CellRendererError> {
+        self.custom_programs.load(gl, shader.glsl(), binary)
+    }
+
+    /// Records that the driver rejected `shader` with `log` in another context.
+    pub fn add_rejected_custom_shader(&mut self, shader: &CustomShader, log: String) {
+        self.custom_programs.reject(shader.glsl(), log);
+    }
+
+    /// Links every asked shader's program the renderer lacks here, waiting for the driver.
+    pub fn link_custom_programs(&mut self, gl: &glow::Context) -> Result<(), CellRendererError> {
+        let Some(asked) = self.custom_shaders_asked.as_ref() else {
+            return Ok(());
+        };
+        for shader in asked {
+            self.custom_programs.link(gl, shader.glsl())?;
+        }
+        Ok(())
+    }
+
+    /// Runs the asked shaders once the renderer holds every program; a rejected shader leaves no
+    /// custom shader running, as [`Self::set_custom_shaders`] does.
+    pub fn advance_custom_shaders(
+        &mut self,
+        gl: &glow::Context,
+    ) -> Result<CustomShaderProgress, CellRendererError> {
+        let Some(asked) = self.custom_shaders_asked.take() else {
+            return Ok(CustomShaderProgress::Running);
+        };
+        let mut programs = Vec::with_capacity(asked.len());
+        for (index, shader) in asked.iter().enumerate() {
+            match self.custom_programs.get(shader.glsl()) {
+                Some(custom_programs::ProgramState::Ready(program)) => programs.push(program),
+                Some(custom_programs::ProgramState::Rejected(log)) => {
+                    self.replace_custom_shaders(gl, None);
+                    return Err(CellRendererError::CustomShader {
+                        position: index + 1,
+                        log,
+                    });
+                }
+                None => {
+                    self.custom_shaders_asked = Some(asked);
+                    return Ok(CustomShaderProgress::Waiting);
+                }
+            }
+        }
+        let passes = if asked.is_empty() {
+            None
+        } else {
+            match custom_shaders::CustomShaderPasses::new(gl, programs, &asked) {
+                Ok(passes) => Some(passes),
+                Err(error) => {
+                    self.replace_custom_shaders(gl, None);
+                    return Err(error);
+                }
+            }
+        };
+        self.replace_custom_shaders(gl, passes);
+        let in_use: Vec<&str> = asked.iter().map(CustomShader::glsl).collect();
+        self.custom_programs.evict(gl, &in_use);
+        Ok(CustomShaderProgress::Running)
+    }
+
+    /// Runs `passes` from the next frame on, or no custom shader.
+    fn replace_custom_shaders(
+        &mut self,
+        gl: &glow::Context,
+        passes: Option<custom_shaders::CustomShaderPasses>,
+    ) {
         self.cell_passes_drawn = None;
-        if let Some(passes) = self.custom_shaders.take() {
+        if let Some(passes) = std::mem::replace(&mut self.custom_shaders, passes) {
             passes.destroy(gl);
         }
         if matches!(self.glass, GlassState::Failed) {
             self.glass = GlassState::Absent;
         }
-        if shaders.is_empty() {
-            return Ok(());
-        }
-        self.custom_shaders = Some(custom_shaders::CustomShaderPasses::new(gl, shaders)?);
-        Ok(())
     }
 
     /// Has custom shaders read the cursor `motion` moves in place of the drawn one from the next
@@ -384,11 +506,24 @@ impl CellRenderer {
     }
 
     /// Draws `frame` into the framebuffer bound for drawing when called, covering its
-    /// `frame.surface` rectangle from the origin, and restores the bindings it changed.
+    /// `frame.surface` rectangle from the origin, and restores the bindings it changed. Glass
+    /// reads that framebuffer back, so it is the default framebuffer or one with a color
+    /// attachment.
     pub fn draw(
         &mut self,
         gl: &glow::Context,
         frame: &CellFrame<'_>,
+    ) -> Result<(), CellRendererError> {
+        self.draw_at(gl, frame, Instant::now())
+    }
+
+    /// Draws `frame` as [`Self::draw`] does, with the custom shaders' clock and the cursor's
+    /// motion at `now` instead of the current time, as a picture of a shader's moment needs.
+    pub fn draw_at(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CellFrame<'_>,
+        now: Instant,
     ) -> Result<(), CellRendererError> {
         let SurfaceGeometry { width, height, .. } = frame.surface;
         if width == 0 || height == 0 {
@@ -399,7 +534,7 @@ impl CellRenderer {
         // every object used below was created in it, and sizes come from the uploaded data.
         unsafe {
             let saved = SavedState::read(gl);
-            let result = self.draw_current(gl, frame, linear, saved.draw_framebuffer);
+            let result = self.draw_current(gl, frame, linear, saved.draw_framebuffer, now);
             saved.restore(gl);
             let result = result.and_then(|()| first_gl_error(gl));
             if result.is_err() {
@@ -418,11 +553,28 @@ impl CellRenderer {
         frame: &CellFrame<'_>,
         linear: bool,
         destination: Option<glow::Framebuffer>,
+        now: Instant,
     ) -> Result<(), CellRendererError> {
         let SurfaceGeometry { width, height, .. } = frame.surface;
         // SAFETY: guaranteed by the caller.
         unsafe {
-            let target = self.target_for(gl, width, height, linear)?;
+            // Without custom shaders the target keeps the cell passes' picture between frames;
+            // with them it holds the sRGB-encoded picture of cells that blend linearly.
+            let target = if self.custom_shaders.is_some() && !linear {
+                self.drop_target(gl);
+                None
+            } else {
+                Some(self.target_for(gl, width, height, linear)?)
+            };
+            let picture = target.map_or(
+                Picture {
+                    framebuffer: destination,
+                    width,
+                    height,
+                    linear,
+                },
+                Target::picture,
+            );
             self.grayscale.sync(gl, frame.grid);
             self.color.sync(gl, frame.grid);
             let foreground_count = self.upload_cells(gl, frame.cells);
@@ -432,13 +584,16 @@ impl CellRenderer {
                 globals: globals(frame, linear),
             };
             gl.viewport(0, 0, gl_length(width), gl_length(height));
+            // Clears keep to the surface within a larger destination.
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(0, 0, gl_length(width), gl_length(height));
             if self.cell_passes_drawn != Some(inputs) {
                 self.cell_passes_drawn = None;
                 self.draw_cell_passes(
                     gl,
                     frame,
                     &inputs.globals,
-                    target,
+                    picture,
                     linear,
                     foreground_count,
                 )?;
@@ -451,47 +606,50 @@ impl CellRenderer {
                     gl,
                     frame,
                     self.cursor_motion.as_mut(),
-                    target.framebuffer,
+                    picture,
                     self.full_screen_vertices,
+                    now,
                 );
                 if frame.glass.is_some() || frame.glass_panes.iter().any(Option::is_some) {
-                    glass = self.draw_glass(gl, frame.glass, frame.glass_panes, target);
+                    glass = self.draw_glass(gl, frame.glass, frame.glass_panes, picture);
                 }
             }
 
-            // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
-            gl.disable(glow::FRAMEBUFFER_SRGB);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
-            let (width, height) = (gl_length(width), gl_length(height));
-            gl.blit_framebuffer(
-                0,
-                0,
-                width,
-                height,
-                0,
-                0,
-                width,
-                height,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
+            if let Some(target) = target {
+                // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
+                gl.disable(glow::FRAMEBUFFER_SRGB);
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
+                let (width, height) = (gl_length(width), gl_length(height));
+                gl.blit_framebuffer(
+                    0,
+                    0,
+                    width,
+                    height,
+                    0,
+                    0,
+                    width,
+                    height,
+                    glow::COLOR_BUFFER_BIT,
+                    glow::NEAREST,
+                );
+            }
             glass
         }
     }
 
-    /// Blurs `strip` and `panes` of the shaders' output in `target`, creating the glass
+    /// Blurs `strip` and `panes` of the shaders' output in `picture`, creating the glass
     /// passes the first time. A failure is returned once; later frames draw without glass.
     ///
     /// # Safety
     ///
-    /// The renderer's context must be current, with the custom shaders drawn into `target`.
+    /// The renderer's context must be current, with the custom shaders drawn into `picture`.
     unsafe fn draw_glass(
         &mut self,
         gl: &glow::Context,
         strip: Option<GlassStrip>,
         panes: [Option<GlassPane>; GLASS_PANES_MAX],
-        target: Target,
+        picture: Picture,
     ) -> Result<(), CellRendererError> {
         if matches!(self.glass, GlassState::Absent) {
             self.glass = match glass::GlassPasses::new(gl) {
@@ -506,7 +664,7 @@ impl CellRenderer {
             return Ok(());
         };
         // SAFETY: guaranteed by the caller.
-        let drawn = unsafe { passes.draw(gl, strip, panes, target, self.full_screen_vertices) };
+        let drawn = unsafe { passes.draw(gl, strip, panes, picture, self.full_screen_vertices) };
         if drawn.is_err()
             && let GlassState::Ready(passes) =
                 std::mem::replace(&mut self.glass, GlassState::Failed)
@@ -517,7 +675,7 @@ impl CellRenderer {
     }
 
     /// Draws the surface color, images, backgrounds, and text into the custom shaders' cells
-    /// texture, or into `target` without shaders.
+    /// texture, or into `picture` without shaders.
     ///
     /// # Safety
     ///
@@ -527,7 +685,7 @@ impl CellRenderer {
         gl: &glow::Context,
         frame: &CellFrame<'_>,
         globals: &Globals,
-        target: Target,
+        picture: Picture,
         linear: bool,
         foreground_count: usize,
     ) -> Result<(), CellRendererError> {
@@ -540,10 +698,10 @@ impl CellRenderer {
 
             match self.custom_shaders.as_mut() {
                 Some(passes) => passes.bind_cell_target(gl, width, height)?,
-                None => gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer)),
+                None => gl.bind_framebuffer(glow::FRAMEBUFFER, picture.framebuffer),
             }
-            // Ghostty keeps sRGB writes enabled throughout; only sRGB attachments, the linear
-            // target and the custom shaders' textures, encode.
+            // Ghostty keeps sRGB writes enabled throughout; here they are enabled only for the
+            // sRGB attachments, the linear target and the custom shaders' textures.
             if linear || self.custom_shaders.is_some() {
                 gl.enable(glow::FRAMEBUFFER_SRGB);
             } else {
@@ -623,7 +781,20 @@ impl CellRenderer {
             }
             let target = Target::new(gl, width, height, linear)?;
             self.target = Some(target);
+            self.cell_passes_drawn = None;
             Ok(target)
+        }
+    }
+
+    /// Frees the offscreen target while frames draw without it.
+    ///
+    /// # Safety
+    ///
+    /// The renderer's context must be current.
+    unsafe fn drop_target(&mut self, gl: &glow::Context) {
+        if let Some(target) = self.target.take() {
+            // SAFETY: guaranteed by the caller.
+            unsafe { target.destroy(gl) };
         }
     }
 
@@ -682,6 +853,7 @@ impl CellRenderer {
         if let Some(passes) = self.custom_shaders {
             passes.destroy(gl);
         }
+        self.custom_programs.destroy(gl);
         if let GlassState::Ready(passes) = self.glass {
             passes.destroy(gl);
         }
@@ -899,6 +1071,10 @@ impl AtlasTexture {
 }
 
 /// The offscreen render target: a renderbuffer-backed framebuffer the size of the surface.
+///
+/// Its storage is sRGB only when the cells blend linearly. Ghostty 1.4.0's is sRGB for every
+/// blending, which encodes native blending's gamma-encoded colors a second time; Mimux's
+/// configuration does not select native blending.
 #[derive(Clone, Copy, Debug)]
 struct Target {
     framebuffer: glow::Framebuffer,
@@ -975,6 +1151,47 @@ impl Target {
             gl.delete_renderbuffer(self.renderbuffer);
         }
     }
+
+    const fn picture(self) -> Picture {
+        Picture {
+            framebuffer: Some(self.framebuffer),
+            width: self.width,
+            height: self.height,
+            linear: self.linear,
+        }
+    }
+}
+
+/// The framebuffer a frame's custom shaders draw their picture into and its glass blurs, covering
+/// the surface from its origin.
+#[derive(Clone, Copy, Debug)]
+struct Picture {
+    framebuffer: Option<glow::Framebuffer>,
+    width: u32,
+    height: u32,
+    /// Whether the cells blend linearly, so the picture's colors are linear and stored
+    /// sRGB-encoded.
+    linear: bool,
+}
+
+impl Picture {
+    /// Binds the picture for drawing, with writes encoded to sRGB when its colors are linear and
+    /// stored unchanged otherwise, whatever encoding the framebuffer declares.
+    ///
+    /// # Safety
+    ///
+    /// The picture's context must be current.
+    unsafe fn bind_for_drawing(self, gl: &glow::Context) {
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.framebuffer);
+            if self.linear {
+                gl.enable(glow::FRAMEBUFFER_SRGB);
+            } else {
+                gl.disable(glow::FRAMEBUFFER_SRGB);
+            }
+        }
+    }
 }
 
 /// Bindings a frame changes, restored afterwards so the caller's state survives.
@@ -1012,6 +1229,7 @@ impl SavedState {
         unsafe {
             gl.disable(glow::FRAMEBUFFER_SRGB);
             gl.disable(glow::BLEND);
+            gl.disable(glow::SCISSOR_TEST);
             gl.use_program(None);
             gl.bind_vertex_array(None);
             gl.active_texture(glow::TEXTURE1);

@@ -1,0 +1,54 @@
+[package]
+name = "gtl-tests"
+version.workspace = true
+edition.workspace = true
+description = "Integration tests that drive gtl's CLI and client against the git module."
+license.workspace = true
+publish = false
+autotests = false
+
+# Integration tests start gtl's CLI by path, which Cargo exposes only for the package's own
+# binaries.
+[[bin]]
+name = "gtl-tests-git-tools"
+path = "src/git_tools.rs"
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+[dependencies]
+gtl-cli.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+assert_cmd.workspace = true
+gtl-application.workspace = true
+gtl-client.workspace = true
+gtl-infra = { workspace = true, features = ["testing"] }
+gtl-local-transport.workspace = true
+gtl-models.workspace = true
+gtl-server = { workspace = true, features = ["testing"] }
+gtl-wire = { workspace = true, features = ["grpc"] }
+predicates.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+strum.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-stream.workspace = true
+toml.workspace = true
+tonic.workspace = true
+unicode-width.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+expectrl.workspace = true
+libc.workspace = true
+vt100 = "0.16.2"
+
+# Without `close-range`, every spawn closes each possible descriptor one by one before exec.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ptyprocess = { version = "0.5.0", features = ["close-range"] }
+
+[lints]
+workspace = true

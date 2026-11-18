@@ -1,10 +1,11 @@
-//! The window's native tab inventory: identities, order, titles, the picker, the Settings tab,
-//! and selection.
+//! The window's native tab inventory: identities, order, titles, the picker, the local shell
+//! tabs, the Settings tab, and selection.
 //!
 //! A tab batch is validated whole, including the surfaces still retiring, before any tab
-//! changes, so a rejected batch leaves the window as it was. The Settings tab is the window's own:
-//! it follows the session tabs in the tab row and stays out of the desktop's inventory, so desktop
-//! batches, reconciliation, and picker dismissal never see it.
+//! changes, so a rejected batch leaves the window as it was. The local shell tabs and the Settings
+//! tab are the window's own: they follow the session tabs in the tab row, in that order, and stay
+//! out of the desktop's inventory, so desktop batches, reconciliation, and picker dismissal never
+//! see them.
 
 use mimux_application::ghostty::ports::{
     NativeSessionTab, NativeTab, NativeTabProject, NativeTabUpdate,
@@ -19,6 +20,8 @@ pub const SURFACES_MAX: usize = 2 * TABS_MAX;
 const KEY_BYTES_MAX: usize = 512;
 /// Fits a host, a session name, and a program title together.
 const TITLE_BYTES_MAX: usize = 2048;
+/// Local shell tabs one window holds; opening another while this many are open shows the last.
+pub const LOCAL_SHELLS_MAX: usize = 4;
 /// The picker the window opens on, which the first restored tabs replace.
 const STARTUP_PICKER_KEY: &str = "";
 const PICKER_KEY: &str = "settings";
@@ -78,6 +81,8 @@ impl SessionTab {
 
 /// The Settings tab's title in the tab row.
 pub const SETTINGS_TITLE: &str = "Settings";
+/// A local shell tab's title in the tab row.
+pub const LOCAL_SHELL_TITLE: &str = "Local shell";
 /// What the settings picker covers, which the palette and the window title name.
 pub const SETTINGS_SUMMARY: &str = "Appearance, sessions, and profiles";
 
@@ -109,6 +114,7 @@ impl PickerTab {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Selection<'a> {
     Session(&'a SessionTab),
+    LocalShell(NativeTabId),
     Settings(NativeTabId),
     Picker(PickerKind),
     Nothing,
@@ -148,6 +154,7 @@ pub struct AppliedUpdate {
 #[derive(Debug, Eq, PartialEq)]
 pub enum ClosedTab {
     Session(SessionTab),
+    LocalShell,
     Settings,
     Picker,
 }
@@ -155,7 +162,9 @@ pub enum ClosedTab {
 #[derive(Debug)]
 pub struct WindowTabs {
     sessions: Vec<SessionTab>,
-    /// The window's own Settings tab, after the session tabs.
+    /// The window's own local shell tabs, after the session tabs, in the order they opened.
+    local_shells: Vec<NativeTabId>,
+    /// The window's own Settings tab, after the local shell tabs.
     settings: Option<NativeTabId>,
     picker: Option<PickerTab>,
     selected: Option<NativeTabId>,
@@ -172,6 +181,7 @@ impl WindowTabs {
     pub fn with_startup_picker() -> Self {
         let mut tabs = Self {
             sessions: Vec::new(),
+            local_shells: Vec::new(),
             settings: None,
             picker: None,
             selected: None,
@@ -183,8 +193,8 @@ impl WindowTabs {
         tabs
     }
 
-    /// Session tabs in their order, then the picker, as the desktop's inventory; the Settings tab
-    /// is the window's own.
+    /// Session tabs in their order, then the picker, as the desktop's inventory; the local shell
+    /// tabs and the Settings tab are the window's own.
     #[must_use]
     pub fn inventory(&self) -> Vec<NativeTab> {
         self.sessions
@@ -192,11 +202,13 @@ impl WindowTabs {
             .map(|tab| NativeTab {
                 id: tab.id.get(),
                 key: tab.key.clone(),
+                session: Some(tab.session.clone()),
                 title: tab.title.clone(),
             })
             .chain(self.picker.map(|picker| NativeTab {
                 id: picker.id.get(),
                 key: picker.key().to_owned(),
+                session: None,
                 title: "Mimux".to_owned(),
             }))
             .collect()
@@ -212,7 +224,8 @@ impl WindowTabs {
         self.sessions.iter().find(|tab| tab.id == id)
     }
 
-    /// Finds a tab the desktop names by its wire id, which is never the Settings tab's.
+    /// Finds a tab the desktop names by its wire id, which is never a local shell tab's or the
+    /// Settings tab's.
     #[must_use]
     pub fn find(&self, id: u64) -> Option<NativeTabId> {
         self.sessions
@@ -230,20 +243,32 @@ impl WindowTabs {
             .find(|candidate| candidate.get() == id)
     }
 
-    /// The tab row's tabs in order: the session tabs, then the Settings tab.
+    /// The tab row's tabs in order: the session tabs, the local shell tabs, then the Settings tab.
     #[must_use]
     pub fn row(&self) -> Vec<NativeTabId> {
         self.sessions
             .iter()
             .map(|tab| tab.id)
+            .chain(self.local_shells.iter().copied())
             .chain(self.settings)
             .collect()
     }
 
-    /// Whether the tab row shows `id`: a session tab or the Settings tab.
+    /// Whether the tab row shows `id`: a session tab, a local shell tab, or the Settings tab.
     #[must_use]
     pub fn in_row(&self, id: NativeTabId) -> bool {
-        self.settings == Some(id) || self.session(id).is_some()
+        self.settings == Some(id) || self.is_local_shell(id) || self.session(id).is_some()
+    }
+
+    /// The local shell tabs in the order they opened.
+    #[must_use]
+    pub fn local_shells(&self) -> &[NativeTabId] {
+        &self.local_shells
+    }
+
+    #[must_use]
+    pub fn is_local_shell(&self, id: NativeTabId) -> bool {
+        self.local_shells.contains(&id)
     }
 
     #[must_use]
@@ -260,27 +285,28 @@ impl WindowTabs {
         }
         match self.selected {
             Some(id) if self.settings == Some(id) => Selection::Settings(id),
+            Some(id) if self.is_local_shell(id) => Selection::LocalShell(id),
             selected => selected
                 .and_then(|id| self.session(id))
                 .map_or(Selection::Nothing, Selection::Session),
         }
     }
 
-    /// The selected session or Settings tab; none while the picker is selected.
+    /// The selected tab of the tab row; none while the picker is selected.
     #[must_use]
     pub fn selected_in_row(&self) -> Option<NativeTabId> {
         self.selected.filter(|id| self.in_row(*id))
     }
 
-    /// The tab whose terminal the window shows: the selected session or Settings tab, or the one
-    /// the selected picker opened over.
+    /// The tab whose terminal the window shows: the selected tab of the tab row, or the one the
+    /// selected picker opened over.
     #[must_use]
     pub fn shown_in_row(&self) -> Option<NativeTabId> {
         self.selected_in_row().or_else(|| self.behind_picker())
     }
 
-    /// Checks the whole batch, including the Settings tab and the surfaces still retiring, before
-    /// anything changes.
+    /// Checks the whole batch, including the window's own tabs and the surfaces still retiring,
+    /// before anything changes.
     pub fn plan_update(
         &self,
         update: &NativeTabUpdate,
@@ -332,8 +358,8 @@ impl WindowTabs {
             .filter(|tab| close.contains(&tab.id))
             .count();
         let remaining = self.sessions.len() - departing + create.len();
-        let settings = usize::from(self.settings.is_some());
-        if remaining > TABS_MAX || remaining + departing + settings + retiring > SURFACES_MAX {
+        let own = self.own_tabs();
+        if remaining > TABS_MAX || remaining + departing + own + retiring > SURFACES_MAX {
             return Err(UpdateTabsError::Capacity);
         }
         Ok(TabUpdatePlan {
@@ -350,7 +376,7 @@ impl WindowTabs {
                 Some(ClosedTab::Session(tab)) => applied.closed.push(tab),
                 Some(ClosedTab::Picker) => applied.picker_closed = true,
                 // A plan names only the desktop's tabs.
-                Some(ClosedTab::Settings) | None => {}
+                Some(ClosedTab::LocalShell | ClosedTab::Settings) | None => {}
             }
         }
         for tab in plan.create {
@@ -398,18 +424,41 @@ impl WindowTabs {
         self.select(id);
     }
 
-    /// Adds the Settings tab after the session tabs without selecting it, counting the surfaces
-    /// still retiring; an open Settings tab stays the only one.
+    /// Adds the Settings tab after the local shell tabs without selecting it, counting the
+    /// surfaces still retiring; an open Settings tab stays the only one.
     pub fn add_settings(&mut self, retiring: usize) -> Result<NativeTabId, UpdateTabsError> {
         if let Some(id) = self.settings {
             return Ok(id);
         }
-        if self.sessions.len() + 1 + retiring > SURFACES_MAX {
+        if self.sessions.len() + self.own_tabs() + 1 + retiring > SURFACES_MAX {
             return Err(UpdateTabsError::Capacity);
         }
         let id = self.allocate_id();
         self.settings = Some(id);
         Ok(id)
+    }
+
+    /// Adds a local shell tab after the others without selecting it, counting the surfaces still
+    /// retiring; `None` while [`LOCAL_SHELLS_MAX`] are open.
+    pub fn add_local_shell(
+        &mut self,
+        retiring: usize,
+    ) -> Result<Option<NativeTabId>, UpdateTabsError> {
+        if self.local_shells.len() >= LOCAL_SHELLS_MAX {
+            return Ok(None);
+        }
+        if self.sessions.len() + self.own_tabs() + 1 + retiring > SURFACES_MAX {
+            return Err(UpdateTabsError::Capacity);
+        }
+        let id = self.allocate_id();
+        self.local_shells.push(id);
+        Ok(Some(id))
+    }
+
+    /// The tabs of the tab row that are the window's own: the local shell tabs and the Settings
+    /// tab.
+    fn own_tabs(&self) -> usize {
+        self.local_shells.len() + usize::from(self.settings.is_some())
     }
 
     /// Removes a tab and, when it was selected, selects its neighbor in the tab row, or for the
@@ -431,6 +480,9 @@ impl WindowTabs {
         let closed = if self.settings == Some(id) {
             self.settings = None;
             ClosedTab::Settings
+        } else if let Some(local) = self.local_shells.iter().position(|tab| *tab == id) {
+            self.local_shells.remove(local);
+            ClosedTab::LocalShell
         } else {
             // Session tabs lead the row, so the row's index is the session's.
             ClosedTab::Session(self.sessions.remove(index))
@@ -460,7 +512,10 @@ impl WindowTabs {
     pub fn behind_picker(&self) -> Option<NativeTabId> {
         match self.selection() {
             Selection::Picker(_) => self.selected_row_last.filter(|id| self.in_row(*id)),
-            Selection::Session(_) | Selection::Settings(_) | Selection::Nothing => None,
+            Selection::Session(_)
+            | Selection::LocalShell(_)
+            | Selection::Settings(_)
+            | Selection::Nothing => None,
         }
     }
 
@@ -569,6 +624,7 @@ mod tests {
     fn selected_key(tabs: &WindowTabs) -> Option<String> {
         match tabs.selection() {
             Selection::Session(tab) => Some(tab.key().to_owned()),
+            Selection::LocalShell(_) => Some("local shell".to_owned()),
             Selection::Settings(_) => Some("Settings tab".to_owned()),
             Selection::Picker(_) => Some("picker".to_owned()),
             Selection::Nothing => None,

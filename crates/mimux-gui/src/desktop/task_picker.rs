@@ -22,7 +22,7 @@ use tonic::Code;
 
 use super::{
     DesktopTask, WindowRequests,
-    client::{CommandShell, RpcDesktopClient, TaskTrackerRequestError},
+    client::{CommandSession, CommandShell, RpcDesktopClient, TaskTrackerRequestError},
     renderer::ShellRenderer,
 };
 use crate::window_shell::{
@@ -129,17 +129,19 @@ impl DesktopTask {
             insert_after,
             show,
         } = started;
-        let opened = open_available_desktop_session::execute(
-            OpenDesktopSession {
-                session: HostSession::local(session.clone()),
-                insert_after,
-                show,
-            },
-            &mut self.desktop,
-            &self.client,
-            renderer,
-        )
-        .await;
+        let opened = super::opened_in_profile(
+            open_available_desktop_session::execute(
+                OpenDesktopSession {
+                    session: HostSession::local(session.clone()),
+                    insert_after,
+                    show,
+                },
+                &mut self.desktop,
+                &self.client,
+                renderer,
+            )
+            .await,
+        );
         let outcome = match opened {
             Ok(()) => TaskPickerDispatchOutcome::Started,
             Err(error) => TaskPickerDispatchOutcome::StartedWithoutTab {
@@ -252,7 +254,7 @@ async fn bounded_read<T>(
     }
 }
 
-/// Types the command, then hands a new session to the loop, whose tab opening answers the
+/// Types the command, then hands a session it started to the loop, whose tab opening answers the
 /// picker, or answers the picker itself.
 async fn run_dispatch(
     client: RpcDesktopClient,
@@ -268,8 +270,11 @@ async fn run_dispatch(
     let ran = run_on(&client, &target, session.shell_line()).await;
     let outcome = match (ran, target) {
         (
-            Ok(session),
-            TaskPickerTarget::NewSession {
+            Ok(CommandSession {
+                session,
+                created: true,
+            }),
+            TaskPickerTarget::ProjectSession {
                 show, insert_after, ..
             },
         ) => {
@@ -283,7 +288,8 @@ async fn run_dispatch(
             let _ = task_sessions.send(started).await;
             return;
         }
-        (Ok(_), TaskPickerTarget::CurrentSession(_)) => TaskPickerDispatchOutcome::Started,
+        // The command went into the shown tab's idle session or the current one.
+        (Ok(_), _) => TaskPickerDispatchOutcome::Started,
         (Err(outcome), _) => outcome,
     };
     let _ = commands
@@ -300,9 +306,16 @@ async fn run_on(
     client: &RpcDesktopClient,
     target: &TaskPickerTarget,
     line: String,
-) -> Result<SessionName, TaskPickerDispatchOutcome> {
+) -> Result<CommandSession, TaskPickerDispatchOutcome> {
     let shell = match target {
-        TaskPickerTarget::NewSession { project, .. } => CommandShell::NewProjectSession(project),
+        TaskPickerTarget::ProjectSession {
+            project,
+            idle_session,
+            ..
+        } => CommandShell::ProjectSession {
+            project,
+            idle_session: idle_session.as_ref(),
+        },
         TaskPickerTarget::CurrentSession(current) => {
             if let Some(host) = current.host() {
                 return Err(TaskPickerDispatchOutcome::Failed(format!(

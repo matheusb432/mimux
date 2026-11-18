@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use mimux_gui::window_shell::{RenderRequest, ShellCommand, TerminalNotices, WindowShell};
+use mimux_gui::{
+    server_link::ServerLink,
+    window_shell::{RenderRequest, ShellCommand, TerminalNotices, WindowShell},
+};
 use tokio::sync::mpsc;
 
 use crate::support::WAIT_MAX;
@@ -23,6 +26,12 @@ pub struct Window {
 }
 
 impl Window {
+    /// Shows what `link` last learned about reaching the server, as the window follows it.
+    pub fn follow_reach(&mut self, link: &ServerLink) {
+        let reach = link.reach().borrow().clone();
+        self.shell.set_server_reach(reach);
+    }
+
     /// Answers the desktop and the terminals until `reached` holds.
     pub async fn until(&mut self, what: &str, reached: impl Fn(&WindowShell) -> bool) {
         let result = tokio::time::timeout(WAIT_MAX, self.answer_until(&reached)).await;

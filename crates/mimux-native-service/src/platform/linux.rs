@@ -143,6 +143,7 @@ fn install_service(
 /// server, which ends its terminal streams as lost before its attach clients exit, so clients
 /// reattach once it returns instead of reading that their sessions ended. systemd then kills the
 /// clients left in the unit's group; the multiplexer server runs in its own scope and stays.
+/// A crash restarts the server, since gtl's clients reach its git module through it too.
 fn unit_contents(server: &Path, port: u16, autostart_enabled: bool) -> String {
     let install = if autostart_enabled {
         "\n[Install]\nWantedBy=default.target"
@@ -150,7 +151,7 @@ fn unit_contents(server: &Path, port: u16, autostart_enabled: bool) -> String {
         ""
     };
     format!(
-        "[Unit]\nDescription={}\n[Service]\nExecStart={} --port {port}\nKillMode=mixed{install}",
+        "[Unit]\nDescription={}\n[Service]\nExecStart={} --port {port}\nKillMode=mixed\nRestart=on-failure\nRestartSec=2s{install}",
         service_label().to_script_name(),
         server.display(),
     )
@@ -189,5 +190,22 @@ fn reload_native_user_manager() -> Result<(), Error> {
             action: "reloading the user service manager",
             source,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::unit_contents;
+
+    #[test]
+    fn the_unit_restarts_a_crashed_server_and_stops_only_the_server() {
+        let unit = unit_contents(Path::new("/bin/mimux-server"), 7681, true);
+
+        assert!(unit.contains("ExecStart=/bin/mimux-server --port 7681\n"));
+        assert!(unit.contains("\nKillMode=mixed\n"));
+        assert!(unit.contains("\nRestart=on-failure\n"));
+        assert!(unit.ends_with("[Install]\nWantedBy=default.target"));
     }
 }

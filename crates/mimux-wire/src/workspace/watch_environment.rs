@@ -1,7 +1,7 @@
 //! The environment an observing box's `ssh` gives `mimux workspace watch`, which names the
 //! records the watcher asks its server for.
 
-use mimux_models::workspace::WorkspaceCursor;
+use mimux_replica_models::ReplicaCursor;
 
 use crate::pb;
 
@@ -15,7 +15,7 @@ pub const SERVER_PREDATES_MESSAGE: &str = "the server predates workspace replica
 
 /// The cursor variable's value for a pull after `cursor`, or from the start without one.
 #[must_use]
-pub fn cursor_value(cursor: Option<WorkspaceCursor>) -> String {
+pub fn cursor_value(cursor: Option<ReplicaCursor>) -> String {
     cursor.map_or_else(
         || CURSOR_FROM_START.to_owned(),
         |cursor| format!("{}:{}", cursor.incarnation.get(), cursor.sync_rev.get()),
@@ -40,15 +40,15 @@ fn parse_cursor(value: &str) -> Option<pb::WorkspaceCursor> {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::workspace::{WorkspaceStoreIncarnation, WorkspaceSyncRevision};
+    use mimux_replica_models::{ReplicaStoreIncarnation, ReplicaSyncRevision};
 
     use super::*;
 
     #[test]
     fn a_cursor_travels_in_the_environment_and_an_unreadable_one_pulls_from_the_start() {
-        let cursor = WorkspaceCursor {
-            incarnation: WorkspaceStoreIncarnation::new(u64::MAX),
-            sync_rev: WorkspaceSyncRevision::new(42),
+        let cursor = ReplicaCursor {
+            incarnation: ReplicaStoreIncarnation::new(u64::MAX),
+            sync_rev: ReplicaSyncRevision::new(42),
         };
         let value = cursor_value(Some(cursor));
         assert_eq!(value, format!("{}:42", u64::MAX));

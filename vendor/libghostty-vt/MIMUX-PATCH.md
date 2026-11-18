@@ -15,7 +15,9 @@ Check those adaptations when changing either vendored crate.
 - `Cargo.toml` writes out the workspace-inherited fields and resolves `libghostty-vt-sys` from the sibling [vendored crate](../libghostty-vt-sys/MIMUX-PATCH.md), which builds the pinned Ghostty offline.
 - `Terminal::vt_write_until_ground` in `src/terminal.rs` calls `ghostty_terminal_vt_write_until` with the ground boundary, because the pinned Ghostty removed `ghostty_terminal_vt_write_until_ground`.
 - `Terminal::mouse_shift_capture` in `src/terminal.rs` reads the XTSHIFTESCAPE request through the C API data that the sibling crate's Ghostty patch adds.
+- `Terminal::set_visible` in `src/terminal.rs` sets the view's visibility through the C API option that the sibling crate's Ghostty patch adds.
 - `ImageIterator`, `ImageIteration`, `ImageProtocol`, `ImageLayer`, and `Snapshot::image_placements_generation` in `src/render.rs` bind the render state's image list, which positions every kitty placement, including Unicode placeholder and relative ones.
+- `RenderState::snapshot` in `src/render.rs` reads the state the last update captured without updating it again, so the engine can publish the frame it captured when a render hold began after the terminal has moved on.
 - `Terminal::kitty_animation_tick` in `src/kitty/graphics.rs` binds `ghostty_kitty_graphics_animation_tick`, which advances playing kitty animations.
 - `set_png_decoder` in `src/kitty/graphics.rs` registers its C callback once per process instead of on every call, because libghostty keeps the callback in an unsynchronized global that a terminal on another thread may be reading; each thread's decoder stays thread-local.
 

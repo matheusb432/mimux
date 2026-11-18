@@ -14,7 +14,7 @@ use mimux_models::{HostSession, connections::ConfiguredServerPort};
 
 use crate::{
     application::CONTEXT_ACTION,
-    window_role::{ApplicationId, WindowRole},
+    window_role::{ApplicationId, WindowKind, WindowRole},
 };
 
 const BUS_CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -32,9 +32,9 @@ enum InstanceState {
     Stopped,
 }
 
-pub(crate) fn status(role: WindowRole, port: ConfiguredServerPort) -> anyhow::Result<()> {
-    let id = ApplicationId::new(role, port);
-    let name = role.launcher_name();
+pub(crate) fn status(kind: WindowKind, port: ConfiguredServerPort) -> anyhow::Result<()> {
+    let id = ApplicationId::new(kind, port);
+    let name = kind.launcher_name();
     match state(&session_bus()?, &id)? {
         InstanceState::Running { pid } => {
             println!("The {name} window for port {port} is running (pid {pid}, {id}).");
@@ -46,9 +46,9 @@ pub(crate) fn status(role: WindowRole, port: ConfiguredServerPort) -> anyhow::Re
 
 /// Asks the window to quit and waits until it releases its name, so a following launch starts a
 /// new window instead of raising the closing one.
-pub(crate) fn stop(role: WindowRole, port: ConfiguredServerPort) -> anyhow::Result<()> {
-    let id = &ApplicationId::new(role, port);
-    let name = role.launcher_name();
+pub(crate) fn stop(kind: WindowKind, port: ConfiguredServerPort) -> anyhow::Result<()> {
+    let id = &ApplicationId::new(kind, port);
+    let name = kind.launcher_name();
     let bus = session_bus()?;
     let InstanceState::Running { pid } = state(&bus, id)? else {
         println!("No {name} window is running for port {port}.");

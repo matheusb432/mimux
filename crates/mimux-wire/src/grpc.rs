@@ -4,6 +4,7 @@ mod apps;
 pub(crate) mod claude_usage;
 mod client_start;
 mod connections;
+mod desk_presence;
 mod remote_hosts;
 mod resource_monitors;
 mod syntax_highlight;
@@ -12,6 +13,7 @@ mod terminal_catalog;
 mod terminal_controls;
 mod workspace;
 
+pub use desk_presence::decode_desk_presence;
 use mimux_models::{
     CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
     CmdPaletteMenuTarget, FileIconTheme, HostSession, NewProject, PatchField, Profile,
@@ -43,8 +45,9 @@ pub use syntax_highlight::{DecodeSyntaxHighlightError, decode_syntax_highlight};
 pub use terminal_controls::decode_terminal_control_opacity_behavior;
 use thiserror::Error;
 pub use workspace::{
-    DecodeWorkspaceRecordError, decode_readable_workspace_records, decode_workspace_records,
-    workspace_records_responses,
+    DecodeWorkspaceRecordError, decode_workspace_record, decode_workspace_record_value,
+    decode_workspace_records, encode_workspace_record, encode_workspace_record_value,
+    presence_response, workspace_records_responses,
 };
 
 use crate::pb;

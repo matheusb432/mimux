@@ -1,6 +1,6 @@
 //! The Ask window's header bar, naming the conversation it shows, such as `ask · Mimux`, above
 //! what the window waits on, such as the conversation's start, between GNOME's configured window
-//! buttons, in the colors of the session window's header.
+//! buttons, in the colors of the session window's header and with its flat buttons.
 
 pub(crate) struct AskHeaderBar {
     bar: libadwaita::HeaderBar,

@@ -21,6 +21,9 @@ pub struct SavedSessionWindow {
     /// Whether the sidebar's Closed list shows its rows.
     #[serde(deserialize_with = "default_on_wrong_type")]
     pub agents_closed_open: bool,
+    /// Whether the sidebar's Branches zone is folded; it starts open.
+    #[serde(deserialize_with = "default_on_wrong_type")]
+    pub agents_branches_folded: bool,
 }
 
 fn default_on_wrong_type<'de, D, T>(deserializer: D) -> Result<T, D::Error>

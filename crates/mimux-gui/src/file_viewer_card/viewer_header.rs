@@ -17,6 +17,9 @@ use crate::{
     widget_parts::{keycap, set_class},
 };
 
+const SHELL_ICON: &str = "utilities-terminal-symbolic";
+const SHELL_LABEL: &str = "Open shell here";
+
 pub(super) struct ViewerHeader {
     root: gtk4::Box,
     filename: gtk4::Label,
@@ -32,7 +35,11 @@ pub(super) struct ViewerHeader {
     pub(super) rendered: gtk4::ToggleButton,
     pub(super) source: gtk4::ToggleButton,
     pub(super) open: gtk4::Button,
+    /// Shows the file in its folder in the desktop's file manager.
+    pub(super) folder: gtk4::Button,
     pub(super) copy: gtk4::Button,
+    /// Opens a shell in the file's folder on its session's machine.
+    pub(super) shell: gtk4::Button,
 }
 
 impl ViewerHeader {
@@ -40,7 +47,9 @@ impl ViewerHeader {
         let back = icon_button("go-previous-symbolic", "Back");
         let close = icon_button("window-close-symbolic", "Close");
         let open = icon_button("adw-external-link-symbolic", "Open in app");
+        let folder = icon_button("folder-open-symbolic", "Open folder");
         let copy = icon_button("edit-copy-symbolic", "Copy path");
+        let shell = icon_button(SHELL_ICON, SHELL_LABEL);
         let rendered = mode_button("Rendered");
         rendered.set_icon_name("view-reveal-symbolic");
         let source = mode_button("Source");
@@ -78,13 +87,20 @@ impl ViewerHeader {
             .spacing(2)
             .css_classes(["file-viewer-editor-tabs"])
             .build();
+        let actions = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(2)
+            .build();
+        actions.append(escape.widget());
+        actions.append(&modes);
+        actions.append(&open);
+        actions.append(&folder);
+        actions.append(&shell);
+        actions.append(&copy);
         tabs.append(&back);
         tabs.append(&tab);
         tabs.append(&gap);
-        tabs.append(escape.widget());
-        tabs.append(&modes);
-        tabs.append(&open);
-        tabs.append(&copy);
+        tabs.append(&sideways(&actions));
         tabs.append(&close);
         let path = gtk4::Label::builder()
             .xalign(0.0)
@@ -124,12 +140,26 @@ impl ViewerHeader {
             rendered,
             source,
             open,
+            folder,
             copy,
+            shell,
         }
     }
 
     pub(super) const fn widget(&self) -> &gtk4::Box {
         &self.root
+    }
+
+    /// Has `narrow` hide the Esc hint, the file's kind and size, and the tab's name, which the
+    /// path below ends with, so the actions and the path keep their room.
+    pub(super) fn narrow_with(&self, narrow: &libadwaita::Breakpoint) {
+        for part in [
+            self.escape.widget().upcast_ref::<gtk4::Widget>(),
+            self.metadata.upcast_ref(),
+            self.filename.upcast_ref(),
+        ] {
+            narrow.add_setter(part, "visible", Some(&false.to_value()));
+        }
     }
 
     pub(super) fn show_path(&self, path: &AbsoluteFilePath) {
@@ -182,6 +212,16 @@ impl ViewerHeader {
     }
 }
 
+/// `actions` at their natural width, scrolling sideways in a card narrower than they are.
+fn sideways(actions: &gtk4::Box) -> gtk4::ScrolledWindow {
+    gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::External)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_width(true)
+        .child(actions)
+        .build()
+}
+
 /// The folder tree's header: the folder's name and path and its actions.
 pub(super) struct TreeHeader {
     root: gtk4::Box,
@@ -192,6 +232,8 @@ pub(super) struct TreeHeader {
     pub(super) escape: EscapeHint,
     pub(super) open: gtk4::Button,
     pub(super) copy: gtk4::Button,
+    /// Opens a shell in the folder on its session's machine.
+    pub(super) shell: gtk4::Button,
     pub(super) close: gtk4::Button,
 }
 
@@ -213,18 +255,25 @@ impl TreeHeader {
         let escape = EscapeHint::new();
         let open = icon_button("adw-external-link-symbolic", "Open in app");
         let copy = icon_button("edit-copy-symbolic", "Copy path");
+        let shell = icon_button(SHELL_ICON, SHELL_LABEL);
         let close = icon_button("window-close-symbolic", "Close");
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(10)
             .css_classes(["file-viewer-folder-heading"])
             .build();
+        let actions = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .build();
+        actions.append(escape.widget());
+        actions.append(&open);
+        actions.append(&shell);
+        actions.append(&copy);
         root.append(&name);
         root.append(&path);
         root.append(&failure);
-        root.append(escape.widget());
-        root.append(&open);
-        root.append(&copy);
+        root.append(&sideways(&actions));
         root.append(&close);
         Self {
             root,
@@ -234,6 +283,7 @@ impl TreeHeader {
             escape,
             open,
             copy,
+            shell,
             close,
         }
     }
@@ -242,8 +292,17 @@ impl TreeHeader {
         &self.root
     }
 
+    /// Has `narrow` hide the Esc hint and the folder's path, whose tooltip stays on its name, and
+    /// draw the heading's parts closer together.
+    pub(super) fn narrow_with(&self, narrow: &libadwaita::Breakpoint) {
+        narrow.add_setter(self.escape.widget(), "visible", Some(&false.to_value()));
+        narrow.add_setter(&self.path, "visible", Some(&false.to_value()));
+        narrow.add_setter(&self.root, "spacing", Some(&4.to_value()));
+    }
+
     pub(super) fn show_folder(&self, folder: &AbsoluteFilePath) {
         self.name.set_label(&file_name(folder));
+        self.name.set_tooltip_text(Some(folder.as_str()));
         self.path.set_label(folder.as_str());
         self.path.set_tooltip_text(Some(folder.as_str()));
         self.failure.set_visible(false);

@@ -8,14 +8,17 @@ use mimux_application::push_notifications::{
 use mimux_models::{PushAppOrigin, PushSubscription, PushSubscriptionEndpoint};
 use mimux_wire::pb::{
     ErrorReason, GetPushNotificationServerKeyRequest, GetPushNotificationServerKeyResponse,
-    RegisterPushSubscriptionRequest, RegisterPushSubscriptionResponse,
-    UnregisterPushSubscriptionRequest, UnregisterPushSubscriptionResponse,
-    push_notification_service_server::PushNotificationService,
+    RegisterPushSubscriptionRequest, RegisterPushSubscriptionResponse, ReportDeskPresenceRequest,
+    ReportDeskPresenceResponse, UnregisterPushSubscriptionRequest,
+    UnregisterPushSubscriptionResponse, push_notification_service_server::PushNotificationService,
 };
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
-    grpc::{acquire_database_connection, error_detail, invalid_argument, logged_status, status},
+    grpc::{
+        acquire_database_connection, error_detail, invalid_argument, logged_status, require_host,
+        status,
+    },
     state::{AppState, CommittedChange},
 };
 
@@ -80,6 +83,21 @@ impl PushNotificationService for PushNotificationApi {
             .committed_changes
             .publish(CommittedChange::PushSubscriptions);
         Ok(Response::new(UnregisterPushSubscriptionResponse {}))
+    }
+
+    /// Accepts a report from this computer's own credential, on a platform without terminal
+    /// activity too, where nothing pushes.
+    async fn report_desk_presence(
+        &self,
+        request: Request<ReportDeskPresenceRequest>,
+    ) -> Result<Response<ReportDeskPresenceResponse>, Status> {
+        require_host(&request, "only this computer reports its desk's presence")?;
+        let presence = mimux_wire::decode_desk_presence(request.into_inner().presence)
+            .map_err(|_| invalid_argument("presence"))?;
+        if let Some(monitor) = &self.state.terminal_activity {
+            monitor.report_desk_presence(presence);
+        }
+        Ok(Response::new(ReportDeskPresenceResponse {}))
     }
 }
 

@@ -15,7 +15,7 @@ use mimux_models::{
 };
 
 use super::{
-    WindowSessions, WindowShell,
+    WindowCapabilities, WindowShell,
     row::{TabRowEntry, TabRowKey},
     status_card::StatusCardAction,
     tabs::{self, NativeTabId},
@@ -150,7 +150,7 @@ pub struct TabMenuAgent {
 /// What one tab's menu derives from.
 pub struct TabMenuContext<'a> {
     pub entry: &'a TabRowEntry,
-    pub window: WindowSessions,
+    pub window: WindowCapabilities,
     /// What the tab's status card offers.
     pub card: Option<StatusCardAction>,
     pub catalog: Option<&'a TerminalCatalog>,
@@ -186,7 +186,7 @@ pub fn tab_menu(context: &TabMenuContext<'_>) -> TabMenuView {
             TabMenuItem::run(TabMenuItemKind::Retry, TabMenuCommand::Retry, "Retry now")
         }
     }));
-    let profile_tabs = context.window == WindowSessions::ProfileTabs;
+    let profile_tabs = context.window.profile_tabs;
     if profile_tabs && let Some(project) = &entry.project {
         items.push(new_session_item(
             context,
@@ -342,7 +342,7 @@ impl WindowShell {
         let entry = self.tab_row().into_iter().find(|entry| entry.id == id)?;
         let session = match &entry.key {
             TabRowKey::Session(session) => Some(session),
-            TabRowKey::Settings => None,
+            TabRowKey::LocalShell(_) | TabRowKey::Settings => None,
         };
         let agents = session.map_or_else(Vec::new, |session| self.agents.session_threads(session));
         let open_sessions: Vec<&HostSession> = self
@@ -353,7 +353,7 @@ impl WindowShell {
             .collect();
         Some(tab_menu(&TabMenuContext {
             entry: &entry,
-            window: self.sessions,
+            window: self.capabilities,
             card: self.status_card_action(id),
             catalog: self.catalog.as_ref(),
             open_sessions: &open_sessions,

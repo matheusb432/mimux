@@ -621,6 +621,12 @@ fn PersistentTerminalSession(
             == crate::views::projects::workspace_navigation::ProjectSection::Terminal
     });
     provide_context(crate::views::projects::workspace_navigation::WorkspacePanelVisible(selected));
+    let scratch_name = name.clone();
+    let shows_scratch = Memo::new(move |_| {
+        terminals
+            .sessions
+            .with(|sessions| sessions.shows_scratch(&scratch_name))
+    });
     let content_name = name.clone();
     view! {
         <div
@@ -634,6 +640,7 @@ fn PersistentTerminalSession(
             <div
                 class="terminal-view-body"
                 data-hidden=move || (!terminal_visible.get()).to_string()
+                data-scratch=move || shows_scratch.get().to_string()
             >
                 <TerminalSessionRendererHost
                     session_name=name.clone()

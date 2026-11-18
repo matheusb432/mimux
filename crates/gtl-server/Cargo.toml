@@ -1,0 +1,53 @@
+[package]
+name = "gtl-server"
+version = "0.2.0"
+edition.workspace = true
+description = "The git module: gtl's server role, which mimux-server hosts."
+license.workspace = true
+publish.workspace = true
+
+[features]
+stage-trace = ["gtl-stage-trace/enabled"]
+# The test harness that serves the module on a local endpoint, for other packages' tests.
+testing = ["gtl-infra/testing"]
+
+[dependencies]
+anyhow.workspace = true
+directories.workspace = true
+futures-util.workspace = true
+gtl-application.workspace = true
+gtl-infra.workspace = true
+gtl-local-transport.workspace = true
+gtl-models.workspace = true
+gtl-stage-trace.workspace = true
+gtl-wire = { workspace = true, features = ["grpc"] }
+libc.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tonic = { workspace = true, features = ["router", "transport"] }
+tonic-health.workspace = true
+tonic-reflection.workspace = true
+tokio-stream.workspace = true
+tower-http = { workspace = true, features = ["trace"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+gtl-application = { workspace = true, features = ["testing"] }
+gtl-infra = { workspace = true, features = ["testing"] }
+prost-types.workspace = true
+serial_test.workspace = true
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

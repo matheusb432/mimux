@@ -1,6 +1,7 @@
-//! Replicates the workspace with the joined peers: follows the store's change sequence, which the
-//! streams to peers serve, and pulls each joined peer's records over SSH, applying them through
-//! the stores and announcing what changed so open clients refresh in place.
+//! Replicates every module's records with the joined peers through the replica layer: follows the
+//! store's change sequence, which the streams to peers serve, and pulls each joined peer's records
+//! and presence lists over SSH, applying the records through the modules' kinds and announcing
+//! what changed so open clients refresh in place.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -12,19 +13,29 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use mimux_application::workspace::{
-    apply_workspace_records::{self, ApplyWorkspaceRecords},
-    get_workspace_peers::{self, GetWorkspacePeers},
-    get_workspace_store::{self, GetWorkspaceStore},
-    retry_parked_workspace_records::{self, RetryParkedWorkspaceRecords},
+use mimux_application::{
+    ports::app_db::AppDb as _,
+    workspace::{kinds::CoreRecordKinds, workspace_store::WorkspaceApplied},
 };
-use mimux_infra::ssh::{SshWorkspaceObserver, WorkspaceWatchEnd};
+use mimux_infra::{
+    app_db::SqliteAppDb,
+    ssh::{SshWorkspaceObserver, WorkspaceWatchEnd},
+    workspace::store::SqliteWorkspaceStore,
+};
 use mimux_models::{
     MachineName, RemoteHost,
     connections::{HttpsConnectionOrigin, TailscaleAccess},
-    workspace::{
-        WorkspaceAnnouncement, WorkspacePeerState, WorkspaceRecordKind, WorkspaceSyncRevision,
-    },
+    workspace::WorkspaceRecordKind,
+};
+use mimux_replica_application::{
+    apply_replica_records::{self, ApplyReplicaRecords},
+    get_replica_peers::{self, GetReplicaPeers},
+    get_replica_store::{self, GetReplicaStore},
+    retry_parked_replica_records::{self, RetryParkedReplicaRecords},
+};
+use mimux_replica_models::{
+    PresenceList, REPLICA_FORMAT, RecordName, ReplicaAnnouncement, ReplicaPeerState,
+    ReplicaSyncRevision,
 };
 use mimux_wire::pb;
 use prost::Message as _;
@@ -32,8 +43,10 @@ use tokio::sync::{Notify, broadcast, watch};
 use tokio_util::sync::CancellationToken;
 
 mod joining;
+mod presence;
 
 pub(crate) use joining::JoinError;
+pub(crate) use presence::{PresenceLists, ReplicaPresence, presence_changes};
 
 use crate::{
     connections::ConnectionSecurity,
@@ -64,9 +77,9 @@ pub(crate) struct WorkspaceReplication(Arc<Inner>);
 type Observers = HashMap<MachineName, (CancellationToken, tokio::task::JoinHandle<()>)>;
 
 struct Inner {
-    committed: watch::Sender<WorkspaceSyncRevision>,
+    committed: watch::Sender<ReplicaSyncRevision>,
     /// How this box replicates each peer it observes now.
-    peers: Mutex<BTreeMap<MachineName, WorkspacePeerState>>,
+    peers: Mutex<BTreeMap<MachineName, ReplicaPeerState>>,
     /// Wakes the observers' owner when a join or leave changes the peers.
     peers_changed: Notify,
     /// Wakes every observer waiting out a retry.
@@ -77,20 +90,29 @@ struct Inner {
     peer_origins: Mutex<BTreeMap<MachineName, HttpsConnectionOrigin>>,
     /// Where this box serves the app, which its record streams announce.
     announced_origin: Mutex<Option<HttpsConnectionOrigin>>,
+    presence: ReplicaPresence,
 }
 
 impl Default for WorkspaceReplication {
     fn default() -> Self {
         Self(Arc::new(Inner {
-            committed: watch::Sender::new(WorkspaceSyncRevision::default()),
+            committed: watch::Sender::new(ReplicaSyncRevision::default()),
             peers: Mutex::new(BTreeMap::new()),
             peers_changed: Notify::new(),
             syncs: watch::Sender::new(()),
             parked_waiting: AtomicBool::new(true),
             peer_origins: Mutex::new(BTreeMap::new()),
             announced_origin: Mutex::new(None),
+            presence: ReplicaPresence::default(),
         }))
     }
+}
+
+/// The record kinds this box replicates: core's, applying through the shared stores.
+pub(crate) fn record_kinds(
+    db: &SqliteAppDb,
+) -> anyhow::Result<CoreRecordKinds<SqliteWorkspaceStore>> {
+    CoreRecordKinds::new(db.workspace())
 }
 
 pub(crate) fn now_unix_millis() -> i64 {
@@ -102,13 +124,18 @@ pub(crate) fn now_unix_millis() -> i64 {
 }
 
 impl WorkspaceReplication {
+    /// The presence lists this box streams to its peers and keeps of theirs.
+    pub(crate) fn presence(&self) -> &ReplicaPresence {
+        &self.0.presence
+    }
+
     /// The last revision the store was seen to commit, which only moves forward.
-    pub(crate) fn committed(&self) -> watch::Receiver<WorkspaceSyncRevision> {
+    pub(crate) fn committed(&self) -> watch::Receiver<ReplicaSyncRevision> {
         self.0.committed.subscribe()
     }
 
     /// Records that the store committed through `sync_rev`, waking the streams behind it.
-    pub(crate) fn observe(&self, sync_rev: WorkspaceSyncRevision) {
+    pub(crate) fn observe(&self, sync_rev: ReplicaSyncRevision) {
         self.0.committed.send_if_modified(|held| {
             let advanced = sync_rev > *held;
             if advanced {
@@ -119,7 +146,7 @@ impl WorkspaceReplication {
     }
 
     /// How this box replicates each peer it observes, by name.
-    pub(crate) fn peer_states(&self) -> BTreeMap<MachineName, WorkspacePeerState> {
+    pub(crate) fn peer_states(&self) -> BTreeMap<MachineName, ReplicaPeerState> {
         self.lock_peers().clone()
     }
 
@@ -195,12 +222,12 @@ impl WorkspaceReplication {
         self.0.syncs.send_replace(());
     }
 
-    fn lock_peers(&self) -> std::sync::MutexGuard<'_, BTreeMap<MachineName, WorkspacePeerState>> {
+    fn lock_peers(&self) -> std::sync::MutexGuard<'_, BTreeMap<MachineName, ReplicaPeerState>> {
         self.0.peers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Records `peer`'s state, returning whether it changed.
-    fn record_peer(&self, peer: &MachineName, state: WorkspacePeerState) -> bool {
+    fn record_peer(&self, peer: &MachineName, state: ReplicaPeerState) -> bool {
         let mut peers = self.lock_peers();
         let changed = peers.get(peer) != Some(&state);
         peers.insert(peer.clone(), state);
@@ -208,12 +235,8 @@ impl WorkspaceReplication {
     }
 
     /// Reads the store's last revision now.
-    pub(crate) async fn refresh(&self, database: &sqlx::SqlitePool) {
-        let identity = async {
-            let mut connection = database.acquire().await?;
-            get_workspace_store::execute(GetWorkspaceStore, &mut connection).await
-        };
-        match identity.await {
+    pub(crate) async fn refresh(&self, db: &SqliteAppDb) {
+        match get_replica_store::execute(GetReplicaStore, db).await {
             Ok(identity) => self.observe(identity.sync_rev),
             Err(error) => {
                 tracing::warn!(
@@ -228,12 +251,12 @@ impl WorkspaceReplication {
     /// seconds, for writes no committed change announces.
     pub(crate) async fn follow_store(
         self,
-        database: sqlx::SqlitePool,
+        db: SqliteAppDb,
         mut changes: broadcast::Receiver<CommittedChange>,
         cancellation: CancellationToken,
     ) {
         loop {
-            self.refresh(&database).await;
+            self.refresh(&db).await;
             tokio::select! {
                 () = cancellation.cancelled() => return,
                 _ = changes.recv() => {}
@@ -297,7 +320,7 @@ impl WorkspaceReplication {
             }
             tokio::select! {
                 () = cancellation.cancelled() => return,
-                Ok(()) = pairing.changed() => self.refresh(&state.database).await,
+                Ok(()) = pairing.changed() => self.refresh(&state.db).await,
                 Ok(()) = committed.changed() => {}
                 () = tokio::time::sleep(PARKED_RETRY_INTERVAL) => {}
             }
@@ -305,12 +328,16 @@ impl WorkspaceReplication {
     }
 
     async fn retry_parked(&self, state: &AppState, security: &ConnectionSecurity) {
-        let retried = retry_parked_workspace_records::execute(
-            RetryParkedWorkspaceRecords {
-                now_unix_millis: now_unix_millis(),
-            },
-            &state.db,
-        )
+        let retried = async {
+            retry_parked_replica_records::execute(
+                RetryParkedReplicaRecords {
+                    now_unix_millis: now_unix_millis(),
+                },
+                &state.db,
+                &record_kinds(&state.db)?,
+            )
+            .await
+        }
         .await;
         match retried {
             Ok(retried) => {
@@ -351,7 +378,7 @@ impl WorkspaceReplication {
             if observers.contains_key(&peer) {
                 continue;
             }
-            self.record_peer(&peer, WorkspacePeerState::Pending);
+            self.record_peer(&peer, ReplicaPeerState::Pending);
             let stop = cancellation.child_token();
             let task = tokio::spawn(self.clone().observe_peer(
                 state.clone(),
@@ -365,11 +392,7 @@ impl WorkspaceReplication {
 
     /// The joined peers this server can dial, each by the configured alias that names it.
     async fn joined_peers(&self, state: &AppState) -> Vec<(MachineName, RemoteHost)> {
-        let peers = async {
-            let mut connection = state.database.acquire().await?;
-            get_workspace_peers::execute(GetWorkspacePeers, &mut connection).await
-        };
-        let peers = match peers.await {
+        let peers = match get_replica_peers::execute(GetReplicaPeers, &state.db).await {
             Ok(peers) => peers,
             Err(error) => {
                 tracing::warn!(
@@ -427,16 +450,16 @@ impl WorkspaceReplication {
                 PeerEnd::Failed(error) => {
                     let reason = format!("{error:#}");
                     tracing::debug!(%host, %reason, "pulling workspace records failed");
-                    WorkspacePeerState::Unreachable(reason)
+                    ReplicaPeerState::Unreachable(reason)
                 }
                 PeerEnd::ApplyFailed(error) => {
-                    WorkspacePeerState::Refused(format!("applying its records failed: {error:#}"))
+                    ReplicaPeerState::Refused(format!("applying its records failed: {error:#}"))
                 }
-                PeerEnd::Unsupported(reason) => WorkspacePeerState::Unsupported(reason),
-                PeerEnd::Refused(reason) => WorkspacePeerState::Refused(reason),
+                PeerEnd::Unsupported(reason) => ReplicaPeerState::Unsupported(reason),
+                PeerEnd::Refused(reason) => ReplicaPeerState::Refused(reason),
             };
             if self.record_peer(&peer, state_after.clone())
-                && let WorkspacePeerState::Refused(reason) | WorkspacePeerState::Unsupported(reason) =
+                && let ReplicaPeerState::Refused(reason) | ReplicaPeerState::Unsupported(reason) =
                     &state_after
             {
                 tracing::warn!(%host, %reason, "the workspace peer is not replicated");
@@ -466,11 +489,7 @@ impl WorkspaceReplication {
             stop,
             ..
         } = follow;
-        let cursor = async {
-            let mut connection = state.database.acquire().await?;
-            get_workspace_peers::execute(GetWorkspacePeers, &mut connection).await
-        };
-        let cursor = match cursor.await {
+        let cursor = match get_replica_peers::execute(GetReplicaPeers, &state.db).await {
             Ok(peers) => match peers.into_iter().find(|joined| joined.machine == *peer) {
                 Some(joined) => joined.cursor,
                 None => return PeerEnd::Left,
@@ -490,12 +509,15 @@ impl WorkspaceReplication {
                 if announcement.machine == peer.as_ref() {
                     self.record_peer_origin(peer, origin);
                 }
-                match WorkspaceAnnouncement::try_from(announcement) {
+                match ReplicaAnnouncement::try_from(announcement) {
                     Ok(announcement) => announcement,
                     Err(error) => return PeerEnd::Failed(error.into()),
                 }
             }
-            Ok(pb::watch_workspace_response::Response::Records(_)) => {
+            Ok(
+                pb::watch_workspace_response::Response::Records(_)
+                | pb::watch_workspace_response::Response::Presence(_),
+            ) => {
                 return PeerEnd::Failed(anyhow::anyhow!(
                     "{host} sent records before announcing its store"
                 ));
@@ -509,23 +531,78 @@ impl WorkspaceReplication {
                 announcement.machine
             ));
         }
-        self.record_peer(peer, WorkspacePeerState::Synced);
+        if !announcement.readable() {
+            return PeerEnd::Unsupported(format!(
+                "{host} streams records in format {} and this Mimux reads format {}; update both \
+                 boxes to one build",
+                announcement.format.get(),
+                REPLICA_FORMAT.get()
+            ));
+        }
+        self.record_peer(peer, ReplicaPeerState::Synced);
         delays.after(true);
+        let ended = self
+            .follow_stream(follow, &announcement, &mut observer, syncs, delays)
+            .await;
+        self.0.presence.lapse(peer);
+        ended
+    }
+
+    /// Applies each page the host sends and keeps each presence list it sends, until the stream
+    /// ends.
+    async fn follow_stream(
+        &self,
+        follow: Follow<'_>,
+        announcement: &ReplicaAnnouncement,
+        observer: &mut SshWorkspaceObserver,
+        syncs: &mut watch::Receiver<()>,
+        delays: &mut RetryDelay,
+    ) -> PeerEnd {
+        let stop = follow.stop;
         loop {
-            let records = match interruptible(next_response(&mut observer), stop, syncs).await {
-                Ok(pb::watch_workspace_response::Response::Records(records)) => records,
-                Ok(pb::watch_workspace_response::Response::Announcement(_)) => {
-                    return PeerEnd::Failed(anyhow::anyhow!("{host} announced its store twice"));
-                }
+            let response = match interruptible(next_response(observer), stop, syncs).await {
+                Ok(response) => response,
                 Err(end) => return end,
             };
-            match self.apply(follow, &announcement, records).await {
-                Ok(true) => {}
-                Ok(false) => return PeerEnd::Left,
-                Err(end) => return end,
+            if let Some(end) = self.take(follow, announcement, response, delays).await {
+                return end;
             }
-            self.record_peer(peer, WorkspacePeerState::Synced);
-            delays.after(true);
+        }
+    }
+
+    /// Takes one response after the announcement: applies a page or keeps a presence list;
+    /// returns why following ends, if it does.
+    async fn take(
+        &self,
+        follow: Follow<'_>,
+        announcement: &ReplicaAnnouncement,
+        response: pb::watch_workspace_response::Response,
+        delays: &mut RetryDelay,
+    ) -> Option<PeerEnd> {
+        let Follow { host, peer, .. } = follow;
+        match response {
+            pb::watch_workspace_response::Response::Records(records) => {
+                match self.apply(follow, announcement, records).await {
+                    Ok(true) => {}
+                    Ok(false) => return Some(PeerEnd::Left),
+                    Err(end) => return Some(end),
+                }
+                self.record_peer(peer, ReplicaPeerState::Synced);
+                delays.after(true);
+                None
+            }
+            pb::watch_workspace_response::Response::Presence(presence) => {
+                match PresenceList::try_from(presence) {
+                    Ok(list) => {
+                        self.0.presence.receive(peer, list);
+                        None
+                    }
+                    Err(error) => Some(PeerEnd::Failed(error.into())),
+                }
+            }
+            pb::watch_workspace_response::Response::Announcement(_) => Some(PeerEnd::Failed(
+                anyhow::anyhow!("{host} announced its store twice"),
+            )),
         }
     }
 
@@ -534,46 +611,37 @@ impl WorkspaceReplication {
     async fn apply(
         &self,
         follow: Follow<'_>,
-        announcement: &WorkspaceAnnouncement,
+        announcement: &ReplicaAnnouncement,
         records: pb::WorkspaceRecords,
     ) -> Result<bool, PeerEnd> {
         let Follow {
             state,
             security,
-            host,
             peer,
             ..
         } = follow;
         let caught_up = !records.more;
-        let (page, unread) = mimux_wire::decode_readable_workspace_records(records)
+        let page = mimux_wire::decode_workspace_records(records)
             .map_err(|error| PeerEnd::Failed(error.into()))?;
-        for record in &unread {
-            tracing::warn!(
-                %host,
-                kind = %record.record.kind,
-                key = %record.record.key,
-                reason = %record.reason,
-                "a workspace record this Mimux cannot read waits parked"
-            );
-        }
-        let applied = apply_workspace_records::execute(
-            ApplyWorkspaceRecords {
+        let kinds = record_kinds(&state.db).map_err(PeerEnd::ApplyFailed)?;
+        let applied = apply_replica_records::execute(
+            ApplyReplicaRecords {
                 peer: peer.clone(),
                 incarnation: announcement.incarnation,
                 page,
-                unread,
                 caught_up,
                 now_unix_millis: now_unix_millis(),
             },
             &state.db,
+            &kinds,
         )
         .await
         .map_err(PeerEnd::ApplyFailed)?;
-        for (id, refusal) in &applied.parked {
-            tracing::warn!(peer = %peer, record = %id, %refusal, "a workspace record waits to apply");
+        for (name, refusal) in &applied.parked {
+            tracing::warn!(peer = %peer, record = %name, %refusal, "a replica record waits to apply");
         }
-        for id in &applied.kept {
-            tracing::info!(peer = %peer, record = %id, "a deleted workspace record is still referenced here; keeping it");
+        for name in &applied.kept {
+            tracing::info!(peer = %peer, record = %name, "a deleted replica record is still referenced here; keeping it");
         }
         self.0
             .parked_waiting
@@ -640,13 +708,10 @@ async fn next_response(
 pub(crate) async fn publish_kinds(
     state: &AppState,
     security: &ConnectionSecurity,
-    applied: &[(
-        WorkspaceRecordKind,
-        mimux_application::workspace::workspace_store::WorkspaceApplied,
-    )],
+    applied: &[(RecordName, (WorkspaceRecordKind, WorkspaceApplied))],
 ) {
     let mut changes = Vec::new();
-    for (kind, effects) in applied {
+    for (_, (kind, effects)) in applied {
         match kind {
             WorkspaceRecordKind::TerminalAction
             | WorkspaceRecordKind::TerminalBuiltInAction

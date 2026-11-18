@@ -1,7 +1,7 @@
 //! `mimux-gui dev-terminal --pacing-check-seconds`: measures how often an animated custom shader
-//! presents frames at its `custom-shader-fps` cap, from the window's frame clock timings, and
-//! fails when the presented rate or the refreshes between frames miss what the cap allows on the
-//! monitor's refresh.
+//! presents frames at its `custom-shader-fps` target, from the window's frame clock timings, and
+//! fails when the presented rate or the refreshes between frames miss the rate the target gives on
+//! the monitor's refresh.
 //!
 //! Single frames land a refresh early or late in a headless compositor, so the check holds the
 //! mean rate and the median spacing, and reports the share of spacings on the cadence without
@@ -52,7 +52,7 @@ struct Presentation {
     refresh_us: u64,
 }
 
-/// What the presented frames show against what `custom-shader-fps` allows.
+/// What the presented frames show against the rate `custom-shader-fps` gives.
 #[derive(Debug, PartialEq)]
 struct PacingReport {
     frames: usize,
@@ -113,7 +113,7 @@ impl PacingReport {
 
     fn summary(&self) -> String {
         format!(
-            "{} frames at {} fps where the cap allows {} on a {} Hz refresh; median spacing {} \
+            "{} frames at {} fps where the target gives {} on a {} Hz refresh; median spacing {} \
              refreshes, expected {}; {}% of spacings on the cadence",
             self.frames,
             rate_text(self.measured_interval_us, 10),

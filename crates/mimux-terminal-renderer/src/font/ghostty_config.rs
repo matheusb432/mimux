@@ -5,10 +5,14 @@
 
 use mimux_models::ghostty::{
     FontFamily,
-    config::{FontFamilies, FontStyleChoice, FontStyles, GhosttyConfig},
+    config::{
+        FontFamilies, FontStyleChoice, FontStyles, GhosttyConfig, MetricAdjustment,
+        MetricAdjustments,
+    },
 };
 
 use super::{ContentScale, FontGridConfig, FontSizeError, FreetypeLoadFlags, StyleSelection};
+use crate::metrics::{MetricKey, MetricModifier, MetricModifiers};
 
 impl FontGridConfig {
     /// The grid Ghostty builds for `config` on a surface at `scale`.
@@ -49,7 +53,54 @@ impl FontGridConfig {
             autohint: flags.autohint,
             light: flags.light,
         };
+        grid.metric_modifiers = metric_modifiers(&config.metric_adjustments);
         Ok(grid)
+    }
+}
+
+fn metric_modifiers(adjustments: &MetricAdjustments) -> MetricModifiers {
+    let MetricAdjustments {
+        cell_width,
+        cell_height,
+        font_baseline,
+        underline_position,
+        underline_thickness,
+        strikethrough_position,
+        strikethrough_thickness,
+        overline_position,
+        overline_thickness,
+        cursor_thickness,
+        cursor_height,
+        box_thickness,
+        icon_height,
+    } = *adjustments;
+    let mut modifiers = MetricModifiers::default();
+    for (key, adjustment) in [
+        (MetricKey::CellWidth, cell_width),
+        (MetricKey::CellHeight, cell_height),
+        (MetricKey::CellBaseline, font_baseline),
+        (MetricKey::UnderlinePosition, underline_position),
+        (MetricKey::UnderlineThickness, underline_thickness),
+        (MetricKey::StrikethroughPosition, strikethrough_position),
+        (MetricKey::StrikethroughThickness, strikethrough_thickness),
+        (MetricKey::OverlinePosition, overline_position),
+        (MetricKey::OverlineThickness, overline_thickness),
+        (MetricKey::CursorThickness, cursor_thickness),
+        (MetricKey::CursorHeight, cursor_height),
+        (MetricKey::BoxThickness, box_thickness),
+        (MetricKey::IconHeight, icon_height),
+    ] {
+        if let Some(adjustment) = adjustment {
+            modifiers.set(key, metric_modifier(adjustment));
+        }
+    }
+    modifiers
+}
+
+fn metric_modifier(adjustment: MetricAdjustment) -> MetricModifier {
+    match adjustment {
+        MetricAdjustment::Percent(percent) => MetricModifier::from_percent(percent.value()),
+        MetricAdjustment::Pixels(pixels) => MetricModifier::Pixels(pixels),
     }
 }
 
@@ -141,6 +192,26 @@ mod tests {
         let defaults = FontGridConfig::new(grid.size);
         assert_eq!(grid.fallbacks, defaults.fallbacks);
         assert_eq!(grid.metric_modifiers, defaults.metric_modifiers);
+    }
+
+    #[test]
+    fn adjustments_become_the_metric_modifiers_they_name() {
+        let config = GhosttyConfig {
+            metric_adjustments: MetricAdjustments {
+                cursor_height: Some(MetricAdjustment::Percent(
+                    config::MetricPercent::try_new(-25.0).unwrap(),
+                )),
+                font_baseline: Some(MetricAdjustment::Pixels(2)),
+                ..MetricAdjustments::default()
+            },
+            ..GhosttyConfig::default()
+        };
+        let grid = FontGridConfig::from_ghostty_config(&config, ContentScale::UNSCALED).unwrap();
+
+        let mut expected = MetricModifiers::default();
+        expected.set(MetricKey::CellBaseline, MetricModifier::Pixels(2));
+        expected.set(MetricKey::CursorHeight, MetricModifier::Factor(0.75));
+        assert_eq!(grid.metric_modifiers, expected);
     }
 
     #[test]

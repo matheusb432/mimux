@@ -6,7 +6,7 @@ use super::*;
 
 #[test]
 fn the_palette_asks_the_desktop_for_a_listed_profile_by_its_id() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     std::iter::from_fn(|| window.events.try_recv().ok()).for_each(drop);
     let profile = ProfileId::try_new(2).unwrap();
 
@@ -22,7 +22,7 @@ fn the_palette_asks_the_desktop_for_a_listed_profile_by_its_id() {
 
 #[test]
 fn the_new_tab_picker_lists_sessions_without_a_tab_and_the_picker_lists_every_session() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     window.update(&[], &["alpha"], &["alpha"]);
     let startup_picker = window.shell.tabs().picker().unwrap();
     window.render(|reply| RenderRequest::CloseTab(startup_picker.get(), reply));

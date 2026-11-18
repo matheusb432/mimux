@@ -1,5 +1,5 @@
-//! Replicates the workspace with the other boxes: joins and leaves them, reports how each one
-//! replicates, and streams this box's records to the peers that pull them over SSH.
+//! Replicates every module's records with the other boxes: joins and leaves them, reports how
+//! each one replicates, and streams this box's records to the peers that pull them over SSH.
 
 use std::fmt::Write as _;
 
@@ -332,10 +332,16 @@ async fn status(port: ConfiguredServerPort, json_output: bool) -> Result<Outcome
             .peers
             .iter()
             .map(|peer| {
+                let presence: serde_json::Map<_, _> = peer
+                    .presence
+                    .iter()
+                    .map(|list| (list.module.clone(), json!(list.entries.len())))
+                    .collect();
                 json!({
                     "machine": peer.machine, "state": peer_state(peer.state.as_ref()),
                     "cursor": peer.cursor.map(|cursor| cursor.sync_rev),
                     "synced_at_unix_millis": peer.synced_at_unix_millis,
+                    "presence": presence,
                 })
             })
             .collect();
@@ -360,11 +366,21 @@ async fn status(port: ConfiguredServerPort, json_output: bool) -> Result<Outcome
         text.push_str("joined no host; `mimux workspace join <host>` makes one a copy of this box's workspace\n");
     }
     for peer in &report.peers {
+        let presence: Vec<String> = peer
+            .presence
+            .iter()
+            .map(|list| format!("{} {}", list.module, list.entries.len()))
+            .collect();
         let _ = writeln!(
             text,
-            "{}: {}",
+            "{}: {}{}",
             peer.machine,
-            peer_state(peer.state.as_ref())
+            peer_state(peer.state.as_ref()),
+            if presence.is_empty() {
+                String::new()
+            } else {
+                format!(" (present: {})", presence.join(", "))
+            }
         );
     }
     for record in &report.parked {

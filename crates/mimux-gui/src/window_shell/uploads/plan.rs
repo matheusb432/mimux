@@ -77,6 +77,8 @@ impl UploadTarget {
 pub enum DropRefusal {
     /// No session tab shows, such as while the Settings tab does.
     NoSession,
+    /// A local shell tab shows, which runs outside the server.
+    LocalShell,
     Stopped(HostSession),
     /// The session's paths would be pasted now, which its reconnecting terminal would drop.
     Reconnecting(HostSession),
@@ -92,6 +94,7 @@ impl DropRefusal {
     pub fn title(&self) -> String {
         match self {
             Self::NoSession => "No session to drop on".to_owned(),
+            Self::LocalShell => "Can’t upload to a local shell".to_owned(),
             Self::Stopped(session) => format!("{} is stopped", session.name()),
             Self::Reconnecting(session) => format!("{} is reconnecting", session.name()),
             Self::NoProject(session) => format!("Can’t upload to {}", session.name()),
@@ -104,6 +107,9 @@ impl DropRefusal {
     pub fn reason(&self) -> String {
         match self {
             Self::NoSession => "Show a session’s tab, then drop the files on it.".to_owned(),
+            Self::LocalShell => "It runs on this computer, outside the Mimux server, which \
+                                 uploads go through. Drop the files on a server session’s tab."
+                .to_owned(),
             Self::Stopped(_) => "Reopen it, then drop the files again.".to_owned(),
             Self::Reconnecting(_) => "Its terminal would drop the paths meanwhile. Drop the files \
                                       again once it reconnects."

@@ -29,6 +29,7 @@ pub struct GhosttyConfig {
     pub font_features: Vec<FontFeature>,
     pub font_size: FontSizePoints,
     pub freetype_load_flags: FreetypeLoadFlags,
+    pub metric_adjustments: MetricAdjustments,
     /// The theme files whose settings apply beneath this configuration.
     pub theme: Option<ThemeSelection>,
     pub palette: PaletteOverrides,
@@ -63,7 +64,13 @@ pub struct GhosttyConfig {
     pub click_repeat_interval: Duration,
     pub mouse_scroll_multiplier: MouseScrollMultiplier,
     pub mouse_shift_capture: MouseShiftCapture,
+    /// Whether a touchpad's horizontal swipe over the terminal switches tabs rather than
+    /// reaching the program.
+    pub gtk_horizontal_tab_scroll: bool,
+    /// Whether a new tab starts its shell in the folder the shown tab's program reported.
+    pub tab_inherit_working_directory: bool,
     pub image_storage_limit: ImageStorageLimit,
+    pub clipboard_write_limit: ClipboardWriteLimit,
 }
 
 impl Default for GhosttyConfig {
@@ -74,6 +81,7 @@ impl Default for GhosttyConfig {
             font_features: Vec::new(),
             font_size: FontSizePoints::default(),
             freetype_load_flags: FreetypeLoadFlags::default(),
+            metric_adjustments: MetricAdjustments::default(),
             theme: None,
             palette: PaletteOverrides::default(),
             background: RgbColor::from_rgb(0x28, 0x2c, 0x34),
@@ -98,7 +106,10 @@ impl Default for GhosttyConfig {
             click_repeat_interval: CLICK_REPEAT_INTERVAL_DEFAULT,
             mouse_scroll_multiplier: MouseScrollMultiplier::default(),
             mouse_shift_capture: MouseShiftCapture::Disabled,
+            gtk_horizontal_tab_scroll: true,
+            tab_inherit_working_directory: true,
             image_storage_limit: ImageStorageLimit::default(),
+            clipboard_write_limit: ClipboardWriteLimit::default(),
         }
     }
 }
@@ -160,6 +171,56 @@ impl Default for FreetypeLoadFlags {
             autohint: true,
             light: true,
         }
+    }
+}
+
+/// Ghostty's `adjust-*` settings, each changing one metric of the cell the font sets; `None`
+/// keeps the font's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MetricAdjustments {
+    pub cell_width: Option<MetricAdjustment>,
+    pub cell_height: Option<MetricAdjustment>,
+    /// `adjust-font-baseline`: the baseline's height above the cell's bottom.
+    pub font_baseline: Option<MetricAdjustment>,
+    pub underline_position: Option<MetricAdjustment>,
+    pub underline_thickness: Option<MetricAdjustment>,
+    pub strikethrough_position: Option<MetricAdjustment>,
+    pub strikethrough_thickness: Option<MetricAdjustment>,
+    pub overline_position: Option<MetricAdjustment>,
+    pub overline_thickness: Option<MetricAdjustment>,
+    /// The bar and hollow block cursors' stroke and the underline cursor's height.
+    pub cursor_thickness: Option<MetricAdjustment>,
+    /// The block, hollow block, and bar cursors' height, centered in the cell.
+    pub cursor_height: Option<MetricAdjustment>,
+    pub box_thickness: Option<MetricAdjustment>,
+    /// The tallest a Nerd Font icon may grow.
+    pub icon_height: Option<MetricAdjustment>,
+}
+
+/// How one `adjust-*` setting changes its metric.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MetricAdjustment {
+    /// Grows or shrinks the metric by a share of itself, as Ghostty's `20%` or `-20%`.
+    Percent(MetricPercent),
+    /// Adds whole pixels, or removes them when negative.
+    Pixels(i32),
+}
+
+/// A finite percentage change; `-100` or less shrinks a metric to nothing.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct MetricPercent(f64);
+
+impl MetricPercent {
+    pub fn try_new(percent: f64) -> Result<Self, GhosttyConfigValueError> {
+        if !percent.is_finite() {
+            return Err(GhosttyConfigValueError::MetricPercent);
+        }
+        Ok(Self(percent))
+    }
+
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
     }
 }
 
@@ -244,6 +305,32 @@ impl ImageStorageLimit {
     #[must_use]
     pub const fn bytes(self) -> u32 {
         self.0
+    }
+}
+
+/// Decoded bytes one Kitty clipboard protocol (OSC 5522) write may carry, as Ghostty's
+/// `clipboard-write-limit-bytes`; a larger write fails and leaves the clipboard alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClipboardWriteLimit {
+    Bytes(usize),
+    Unlimited,
+}
+
+impl Default for ClipboardWriteLimit {
+    /// Ghostty's 64 MiB, the least the protocol lets a terminal accept.
+    fn default() -> Self {
+        Self::Bytes(64 * 1024 * 1024)
+    }
+}
+
+impl ClipboardWriteLimit {
+    /// The limit in bytes, where `usize::MAX` stands for no limit, as in Ghostty.
+    #[must_use]
+    pub const fn bytes_max(self) -> usize {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Unlimited => usize::MAX,
+        }
     }
 }
 
@@ -387,8 +474,8 @@ impl CustomShaderAnimation {
 /// How often an animated shader draws on its own; a terminal that changes draws regardless.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ShaderFrameRate {
-    /// At most this many frames a second, at the highest rate that divides the display's refresh
-    /// evenly.
+    /// The lowest rate of at least this many frames a second that divides the display's refresh
+    /// evenly, or every refresh on a display refreshing at or below it.
     Target(NonZeroU16),
     /// On every frame the display's clock offers.
     Uncapped,
@@ -553,6 +640,8 @@ pub enum GhosttyConfigValueError {
     FontFeatureTag,
     #[error("a scroll multiplier must be a number")]
     ScrollMultiplier,
+    #[error("a metric adjustment's percentage must be a finite number")]
+    MetricPercent,
 }
 
 #[cfg(test)]
@@ -624,6 +713,15 @@ mod tests {
             ScrollMultiplier::clamped(f64::NAN),
             Err(GhosttyConfigValueError::ScrollMultiplier)
         );
+        for percent in [-150.0, 0.0, 20.5] {
+            assert_eq!(MetricPercent::try_new(percent).unwrap().value(), percent);
+        }
+        for percent in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                MetricPercent::try_new(percent),
+                Err(GhosttyConfigValueError::MetricPercent)
+            );
+        }
     }
 
     #[test]

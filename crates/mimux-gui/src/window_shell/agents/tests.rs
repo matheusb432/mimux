@@ -7,7 +7,7 @@ use mimux_models::{
         AgentTurnEnding, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     apps::{
-        AppLink,
+        AppActivationToken, AppLink,
         items::{
             AppFeedState, AppItem, AppItemDetail, AppItemId, AppItemState, AppItemTitle, AppItems,
         },
@@ -361,6 +361,47 @@ fn rows_show_the_step_context_and_first_linked_task() {
 }
 
 #[test]
+fn a_rows_time_is_tinted_while_it_works_waits_or_failed_and_once_its_turn_finished() {
+    let panel = panel(
+        vec![
+            agent("atlas", AgentActivity::Working, 50),
+            agent("lumen", failed(), 20),
+            agent("quill", permission("just test"), 45),
+            agent(
+                "harbor",
+                AgentActivity::Done(Some(AgentTurnEnding::Aborted)),
+                5,
+            ),
+            agent(
+                "harbor-2",
+                AgentActivity::Done(Some(AgentTurnEnding::Answered)),
+                58,
+            ),
+        ],
+        Vec::new(),
+    );
+
+    let view = panel.view(at(60), &UsageDisplayChoices::default());
+
+    let tones: Vec<_> = view
+        .rows()
+        .map(|row| (row.session.name().to_string(), row.elapsed_tone()))
+        .collect();
+    for (session, tone) in [
+        ("atlas", AgentElapsedTone::Working),
+        ("lumen", AgentElapsedTone::Errored),
+        ("quill", AgentElapsedTone::Waiting),
+        ("harbor", AgentElapsedTone::Plain),
+        ("harbor-2", AgentElapsedTone::Done),
+    ] {
+        assert!(
+            tones.contains(&(session.to_owned(), tone)),
+            "{session} should read {tone:?}, got {tones:?}"
+        );
+    }
+}
+
+#[test]
 fn elapsed_time_reads_in_minutes_hours_and_days() {
     assert_eq!(elapsed_label(AgentElapsed::UnderMinute), "<1m");
     assert_eq!(elapsed_label(AgentElapsed::Minutes(4)), "4m");
@@ -671,13 +712,16 @@ fn a_reveal_asks_for_the_items_link_and_its_row_says_why_it_failed() {
     };
     let shown = item(&panel, 2);
 
-    let request = panel.reveal(&shown.key, shown.link.clone());
+    let token = AppActivationToken::try_new("mutter/1".to_owned()).unwrap();
+
+    let request = panel.reveal(&shown.key, shown.link.clone(), Some(token.clone()));
 
     assert_eq!(
         request.kind,
         AgentRequestKind::Reveal {
             app: AppId::try_new("rounds".to_owned()).unwrap(),
             link: AppLink::try_new("rounds/a/".to_owned()).unwrap(),
+            activation_token: Some(token),
         }
     );
     let failed = AgentReply {
@@ -700,13 +744,13 @@ fn a_reveal_asks_for_the_items_link_and_its_row_says_why_it_failed() {
     );
     assert_eq!(item(&panel, 3).notice, None, "the notice expires");
 
-    let retried = panel.reveal(&shown.key, shown.link.clone());
+    let retried = panel.reveal(&shown.key, shown.link.clone(), None);
     let failed = AgentReply {
         id: retried.id,
         outcome: AgentOutcome::RevealFailed(AppRevealFailure::ServerOutdated),
     };
     panel.reply(failed, at(2));
-    let revealed = panel.reveal(&shown.key, shown.link);
+    let revealed = panel.reveal(&shown.key, shown.link, None);
     panel.reply(
         AgentReply {
             id: revealed.id,
@@ -740,4 +784,4 @@ fn the_view_carries_the_agent_rows_the_settings_picker_saved() {
     );
 }
 
-mod threads;
+pub(super) mod threads;

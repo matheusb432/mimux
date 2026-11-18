@@ -1,0 +1,70 @@
+--- a/include/ghostty/vt/terminal.h
++++ b/include/ghostty/vt/terminal.h
+@@ -2780,6 +2780,22 @@
+    * Input type: GhosttyTerminalResizeWindowFn
+    */
+   GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW = 47,
++
++  /**
++   * Whether the terminal's view is potentially visible to the user, which
++   * visibility reports (CSI ? 998 n and mode 2033) describe. An embedder
++   * sets this as its surface is shown and hidden, as Ghostty's surface
++   * does from its occlusion state. Setting a different value while the
++   * program enabled mode 2033 sends the program a visibility report
++   * through write_pty.
++   *
++   * This is preserved across a full reset (RIS).
++   *
++   * A NULL value pointer resets to the built-in default of true.
++   *
++   * Input type: bool*
++   */
++  GHOSTTY_TERMINAL_OPT_VISIBLE = 48,
+   GHOSTTY_TERMINAL_OPT_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
+ } GhosttyTerminalOption;
+ 
+--- a/src/terminal/c/terminal.zig
++++ b/src/terminal/c/terminal.zig
+@@ -1485,6 +1485,7 @@
+     xt_checksum_extension = 45,
+     program_status = 46,
+     resize_window = 47,
++    visible = 48,
+ 
+     /// Input type expected for setting the option.
+     pub fn InType(comptime self: Option) type {
+@@ -1520,6 +1521,7 @@
+             .title_report,
+             .xt_checksum_report,
+             .resize_pull_scrollback,
++            .visible,
+             => ?*const bool,
+             .kitty_image_medium_temp_file => ?*const lib.String,
+             .apc_max_bytes,
+@@ -1764,6 +1766,15 @@
+             if (value) |ptr| ptr.* else kitty_clipboard.max_write_size,
+         .resize_pull_scrollback => wrapper.terminal.flags.resize_pull_scrollback =
+             if (value) |ptr| ptr.* else true,
++        .visible => {
++            const visible = if (value) |ptr| ptr.* else true;
++            if (wrapper.terminal.flags.visible != visible) {
++                wrapper.terminal.flags.visible = visible;
++                if (wrapper.terminal.modes.get(.report_visibility)) {
++                    wrapper.stream.handler.sendVisibilityReport();
++                }
++            }
++        },
+         .xt_checksum_extension => {
+             const bits = if (value) |ptr| ptr.* else 0;
+             const flags = std.math.cast(u5, bits) orelse return .invalid_value;
+--- a/src/terminal/stream_terminal.zig
++++ b/src/terminal/stream_terminal.zig
+@@ -1779,7 +1779,7 @@
+         }
+     }
+ 
+-    fn sendVisibilityReport(self: *Handler) void {
++    pub fn sendVisibilityReport(self: *Handler) void {
+         const write_pty = self.effects.write_pty orelse return;
+ 
+         var buf: [device_status.max_visibility_report_encode_size + 1]u8 = undefined;

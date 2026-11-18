@@ -1,0 +1,1434 @@
+syntax = "proto3";
+
+package gtl.v1;
+
+import "gtl/v1/common.proto";
+import "gtl/v1/failure.proto";
+import "gtl/v1/project.proto";
+import "gtl/v1/repository_status.proto";
+import "gtl/v1/viewer_theme.proto";
+
+service ViewerService {
+  rpc GetViewerServerInfo(GetViewerServerInfoRequest) returns (GetViewerServerInfoResponse);
+  rpc GetViewerPushAvailability(GetViewerPushAvailabilityRequest) returns (GetViewerPushAvailabilityResponse);
+  rpc CreateViewerPush(CreateViewerPushRequest) returns (CreateViewerPushResponse);
+  rpc GetViewerPush(GetViewerPushRequest) returns (GetViewerPushResponse);
+  rpc StartViewerPush(StartViewerPushRequest) returns (StartViewerPushResponse);
+  rpc GetViewerFileFilters(GetViewerFileFiltersRequest) returns (GetViewerFileFiltersResponse);
+  rpc SetViewerFileFilters(SetViewerFileFiltersRequest) returns (SetViewerFileFiltersResponse);
+  rpc SetDiffFileReviewed(SetDiffFileReviewedRequest) returns (SetDiffFileReviewedResponse);
+  rpc CreateViewerReviewComment(CreateViewerReviewCommentRequest) returns (CreateViewerReviewCommentResponse);
+  rpc EditViewerReviewComment(EditViewerReviewCommentRequest) returns (EditViewerReviewCommentResponse);
+  rpc DeleteViewerReviewComment(DeleteViewerReviewCommentRequest) returns (DeleteViewerReviewCommentResponse);
+  rpc ExportViewerReview(ExportViewerReviewRequest) returns (ExportViewerReviewResponse);
+  rpc RenameViewerSnapshot(RenameViewerSnapshotRequest) returns (RenameViewerSnapshotResponse);
+  rpc SetViewerTabPinned(SetViewerTabPinnedRequest) returns (SetViewerTabPinnedResponse);
+  rpc CloseOtherViewerTabs(CloseOtherViewerTabsRequest) returns (CloseOtherViewerTabsResponse);
+  rpc SetViewerModifiedFiles(SetViewerModifiedFilesRequest) returns (SetViewerModifiedFilesResponse);
+  rpc GetViewerProjectStatus(GetViewerProjectStatusRequest) returns (GetViewerProjectStatusResponse);
+  rpc ListViewerProjects(ListViewerProjectsRequest) returns (ListViewerProjectsResponse);
+  rpc DiscoverProjectRepositories(DiscoverProjectRepositoriesRequest) returns (DiscoverProjectRepositoriesResponse);
+  rpc ImportProjectRepositories(ImportProjectRepositoriesRequest) returns (ImportProjectRepositoriesResponse);
+  rpc OpenViewerProject(OpenViewerProjectRequest) returns (OpenViewerProjectResponse);
+  rpc OpenUnpushedProjectDiffs(OpenUnpushedProjectDiffsRequest) returns (OpenUnpushedProjectDiffsResponse);
+  rpc UpdateViewerProject(UpdateViewerProjectRequest) returns (UpdateViewerProjectResponse);
+  rpc GetViewerShell(GetViewerShellRequest) returns (GetViewerShellResponse);
+  rpc WatchViewer(WatchViewerRequest) returns (stream WatchViewerResponse);
+  rpc StreamViewerRowSession(stream StreamViewerRowSessionRequest) returns (stream StreamViewerRowSessionResponse);
+  rpc StreamViewerRows(StreamViewerRowsRequest) returns (stream StreamViewerRowsResponse);
+  rpc SearchViewerFiles(SearchViewerFilesRequest) returns (SearchViewerFilesResponse);
+  rpc FindViewerDiff(FindViewerDiffRequest) returns (FindViewerDiffResponse);
+  rpc ReadViewerDiffText(ReadViewerDiffTextRequest) returns (ReadViewerDiffTextResponse);
+  rpc ActivateViewerTab(ActivateViewerTabRequest) returns (ActivateViewerTabResponse);
+  rpc MoveViewerTab(MoveViewerTabRequest) returns (MoveViewerTabResponse);
+  rpc CloseViewerTab(CloseViewerTabRequest) returns (CloseViewerTabResponse);
+  rpc RefreshViewerTab(RefreshViewerTabRequest) returns (RefreshViewerTabResponse);
+  rpc UpdateViewerTab(UpdateViewerTabRequest) returns (UpdateViewerTabResponse);
+  rpc SetViewerTabLive(SetViewerTabLiveRequest) returns (SetViewerTabLiveResponse);
+  rpc SetViewerChangesSince(SetViewerChangesSinceRequest) returns (SetViewerChangesSinceResponse);
+  rpc SelectViewerCommit(SelectViewerCommitRequest) returns (SelectViewerCommitResponse);
+  rpc ClearViewerCommitSelection(ClearViewerCommitSelectionRequest) returns (ClearViewerCommitSelectionResponse);
+  rpc SetViewerPreference(SetViewerPreferenceRequest) returns (SetViewerPreferenceResponse);
+  rpc SearchViewerCommits(SearchViewerCommitsRequest) returns (SearchViewerCommitsResponse);
+  rpc OpenViewerCommit(OpenViewerCommitRequest) returns (OpenViewerCommitResponse);
+  rpc ListViewerCommits(ListViewerCommitsRequest) returns (ListViewerCommitsResponse);
+  rpc ListViewerHistory(ListViewerHistoryRequest) returns (ListViewerHistoryResponse);
+  rpc OpenViewerHistory(OpenViewerHistoryRequest) returns (OpenViewerHistoryResponse);
+  rpc GetViewerHistoryCopy(GetViewerHistoryCopyRequest) returns (GetViewerHistoryCopyResponse);
+  rpc GetViewerSettings(GetViewerSettingsRequest) returns (GetViewerSettingsResponse);
+  rpc GetSettingsRecovery(GetSettingsRecoveryRequest) returns (GetSettingsRecoveryResponse);
+  rpc ResetSettings(ResetSettingsRequest) returns (ResetSettingsResponse);
+  rpc EditSettings(EditSettingsRequest) returns (EditSettingsResponse);
+  rpc OpenViewerDiffFile(OpenViewerDiffFileRequest) returns (OpenViewerDiffFileResponse);
+}
+
+message DiscoverProjectRepositoriesRequest {
+  // An absolute directory path or a path beginning with ~/.
+  string root = 1;
+}
+
+message DiscoverProjectRepositoriesResponse {
+  string root = 1;
+  repeated DiscoveredProjectRepository repositories = 2;
+}
+
+message DiscoveredProjectRepository {
+  string path = 1;
+  string label = 2;
+  ProjectDiscoveryState state = 3;
+  optional string existing_project_id = 4;
+}
+
+enum ProjectDiscoveryState {
+  PROJECT_DISCOVERY_STATE_UNSPECIFIED = 0;
+  PROJECT_DISCOVERY_STATE_NEW = 1;
+  PROJECT_DISCOVERY_STATE_ACTIVE = 2;
+  PROJECT_DISCOVERY_STATE_PAUSED = 3;
+  PROJECT_DISCOVERY_STATE_UNMANAGED = 4;
+}
+
+message ImportProjectRepositoriesRequest {
+  repeated ProjectImportSelection selections = 1;
+}
+
+message ProjectImportSelection {
+  string path = 1;
+  string project_id = 2;
+  string title = 3;
+}
+
+message ImportProjectRepositoriesResponse {
+  repeated ProjectImportResult results = 1;
+}
+
+message ProjectImportResult {
+  reserved 4;
+  reserved "error";
+  string path = 1;
+  string project_id = 2;
+  ProjectImportOutcome outcome = 3;
+  Failure failure = 5;
+}
+
+enum ProjectImportOutcome {
+  PROJECT_IMPORT_OUTCOME_UNSPECIFIED = 0;
+  PROJECT_IMPORT_OUTCOME_CREATED = 1;
+  PROJECT_IMPORT_OUTCOME_RESTORED = 2;
+  PROJECT_IMPORT_OUTCOME_FAILED = 3;
+}
+
+message GetViewerServerInfoRequest {}
+
+message GetViewerServerInfoResponse {
+  string server_instance_id = 1;
+  uint32 protocol_version = 2;
+  string server_version = 3;
+}
+
+message GetViewerShellRequest {}
+
+message ReadViewerDiffTextRequest {
+  ViewerViewIdentity identity = 1;
+  string file_id = 2;
+  ViewerRowRange row_range = 3;
+  bool old_side = 4;
+}
+
+message ViewerDiffTextLine {
+  uint32 line_number = 1;
+  string text = 2;
+}
+
+message ReadViewerDiffTextResponse {
+  repeated ViewerDiffTextLine lines = 1;
+}
+
+message WatchViewerRequest {
+  optional uint64 live_tab_id = 1;
+  repeated string project_ids = 2;
+}
+
+message WatchViewerResponse {
+  uint64 version = 1;
+  optional ViewerLiveCheck live_check = 2;
+  optional ViewerProjectStatusUpdate project_status = 3;
+}
+
+message ViewerLiveCheck {
+  reserved 2;
+  reserved "error";
+  uint64 tab_id = 1;
+  uint64 elapsed_ms = 3;
+  Failure failure = 4;
+}
+
+enum ViewerDiffLayout {
+  VIEWER_DIFF_LAYOUT_UNSPECIFIED = 0;
+  VIEWER_DIFF_LAYOUT_UNIFIED = 1;
+  VIEWER_DIFF_LAYOUT_SPLIT = 2;
+}
+
+enum ViewerDiffDensity {
+  VIEWER_DIFF_DENSITY_UNSPECIFIED = 0;
+  VIEWER_DIFF_DENSITY_COMPACT = 1;
+  VIEWER_DIFF_DENSITY_FULL = 2;
+}
+
+message ViewerRenderOptions {
+  bool wrap_lines = 3;
+  ViewerDiffLayout layout = 1;
+  ViewerDiffDensity density = 2;
+}
+
+message ViewerViewIdentity {
+  uint64 tab_id = 1;
+  uint64 range_generation = 2;
+  uint64 selection_generation = 3;
+  ViewerRenderOptions render_options = 4;
+}
+
+enum ViewerTabState {
+  VIEWER_TAB_STATE_UNSPECIFIED = 0;
+  VIEWER_TAB_STATE_PENDING = 1;
+  VIEWER_TAB_STATE_READY = 2;
+  VIEWER_TAB_STATE_BROKEN = 3;
+  VIEWER_TAB_STATE_ERROR = 4;
+}
+
+message ViewerTab {
+  reserved 2, 3;
+  reserved "label", "kind";
+
+  uint64 id = 1;
+  bool live = 8;
+  ViewerTabState state = 4;
+  bool pinned = 5;
+  optional string custom_name = 6;
+  ViewerRecipeLabel recipe_label = 7;
+  ViewerTabDetails details = 9;
+}
+
+message ViewerTabDetails {
+  // Absent for a diff supplied as text outside a repository.
+  optional string repository = 1;
+  ViewerRecipeLabel comparison = 2;
+  ViewerTabRange range = 3;
+}
+
+message ViewerTabRange {
+  string base = 1;
+  string head = 2;
+}
+
+// Names a recipe's diff in parts the viewer localizes.
+message ViewerRecipeLabel {
+  oneof label {
+    string name = 1;
+    string repository = 2;
+    ViewerRecipeChangesLabel changes = 3;
+    ViewerRecipeComparedLabel compared = 4;
+  }
+}
+
+// Names a tab by the revisions its diff compares.
+message ViewerRecipeComparedLabel {
+  string repository = 1;
+  string base = 2;
+  oneof head {
+    string head_revision = 3;
+    Empty working_tree = 4;
+  }
+}
+
+// Describes which changes a recipe shows in its repository.
+message ViewerRecipeChangesLabel {
+  string repository = 1;
+  oneof changes {
+    Empty unpushed = 2;
+    uint64 unpushed_commit_count = 3;
+    string working_tree_base = 4;
+    string range = 5;
+    string merge_into_base = 6;
+    ViewerRecipeMergeLabel merge = 7;
+    uint32 last_commit_count = 8;
+    string commit_revision = 9;
+  }
+}
+
+message ViewerRecipeMergeLabel {
+  string branch = 1;
+  string upstream = 2;
+}
+
+enum ViewerFileStatus {
+  VIEWER_FILE_STATUS_UNSPECIFIED = 0;
+  VIEWER_FILE_STATUS_ADDED = 1;
+  VIEWER_FILE_STATUS_DELETED = 2;
+  VIEWER_FILE_STATUS_RENAMED = 3;
+  VIEWER_FILE_STATUS_MODIFIED = 4;
+}
+
+message ViewerFileSummary {
+  optional DiffFileReview review = 12;
+  // Current comments in thread-row order, then outdated comments.
+  repeated ViewerReviewComment review_comments = 13;
+  optional bytes source_id = 11;
+  string id = 1;
+  string path = 2;
+  // Absent when the diff has no repository checkout.
+  optional string absolute_path = 3;
+  string anchor_id = 4;
+  uint32 added = 5;
+  uint32 removed = 6;
+  ViewerFileStatus status = 7;
+  bool can_open_in_editor = 8;
+  bool initially_expanded = 9;
+  uint32 row_count = 10;
+}
+
+message DiffFileReviewReference {
+  oneof scope {
+    string repository_root = 1;
+    // Shared by every diff supplied as text outside a repository.
+    Empty text = 4;
+  }
+  string file_path = 2;
+  bytes content_id = 3;
+}
+
+message DiffFileReview {
+  DiffFileReviewReference reference = 1;
+  bool reviewed = 2;
+}
+
+message SetDiffFileReviewedRequest {
+  DiffFileReviewReference file = 1;
+  optional bool reviewed = 2;
+}
+
+message SetDiffFileReviewedResponse {}
+
+enum ReviewCommentSide {
+  REVIEW_COMMENT_SIDE_UNSPECIFIED = 0;
+  REVIEW_COMMENT_SIDE_OLD = 1;
+  REVIEW_COMMENT_SIDE_NEW = 2;
+}
+
+message ReviewCommentAnchor {
+  ReviewCommentSide side = 1;
+  uint32 first_line = 2;
+  uint32 last_line = 3;
+}
+
+message ViewerRowSpan {
+  uint32 first = 1;
+  uint32 last = 2;
+}
+
+message ViewerReviewCommentCurrent {
+  uint32 thread_row = 1;
+  // Absent when the shown density omits every anchored line.
+  optional ViewerRowSpan covered_rows = 2;
+}
+
+message ViewerReviewCommentOutdated {
+  repeated string excerpt = 1;
+}
+
+message ViewerReviewComment {
+  int64 id = 1;
+  ReviewCommentAnchor anchor = 2;
+  string text = 3;
+  oneof placement {
+    ViewerReviewCommentCurrent current = 4;
+    ViewerReviewCommentOutdated outdated = 5;
+  }
+}
+
+message CreateViewerReviewCommentRequest {
+  ViewerViewIdentity identity = 1;
+  string file_id = 2;
+  ReviewCommentAnchor anchor = 3;
+  string text = 4;
+}
+
+message CreateViewerReviewCommentResponse {
+  int64 id = 1;
+}
+
+message EditViewerReviewCommentRequest {
+  int64 id = 1;
+  string text = 2;
+}
+
+message EditViewerReviewCommentResponse {}
+
+message DeleteViewerReviewCommentRequest {
+  int64 id = 1;
+}
+
+message DeleteViewerReviewCommentResponse {}
+
+enum ViewerReviewExportFormat {
+  VIEWER_REVIEW_EXPORT_FORMAT_UNSPECIFIED = 0;
+  VIEWER_REVIEW_EXPORT_FORMAT_MARKDOWN = 1;
+  VIEWER_REVIEW_EXPORT_FORMAT_ARTIFACT = 2;
+}
+
+message ExportViewerReviewRequest {
+  ViewerViewIdentity identity = 1;
+  ViewerReviewExportFormat format = 2;
+}
+
+message ExportViewerReviewResponse {
+  oneof export {
+    string markdown = 1;
+    string artifact_path = 2;
+  }
+}
+
+message ViewerCommandLine {
+  string lead = 1;
+  string range = 2;
+  string trail = 3;
+}
+
+message ViewerFooter {
+  string command = 1;
+}
+
+enum ViewerExtensionFilterMode {
+  VIEWER_EXTENSION_FILTER_MODE_UNSPECIFIED = 0;
+  VIEWER_EXTENSION_FILTER_MODE_HIDE = 1;
+  VIEWER_EXTENSION_FILTER_MODE_ONLY = 2;
+}
+
+message ViewerExtensionFilter {
+  ViewerExtensionFilterMode mode = 1;
+  repeated string extensions = 2;
+}
+
+message ViewerAppliedExtensionFilter {
+  reserved 1;
+  reserved "extensions";
+  repeated string hidden_paths = 2;
+  ViewerExtensionFilter filter = 3;
+}
+
+enum ViewerCommitSelectionState {
+  VIEWER_COMMIT_SELECTION_STATE_UNSPECIFIED = 0;
+  VIEWER_COMMIT_SELECTION_STATE_NONE = 1;
+  VIEWER_COMMIT_SELECTION_STATE_PENDING = 2;
+  VIEWER_COMMIT_SELECTION_STATE_READY = 3;
+  VIEWER_COMMIT_SELECTION_STATE_ERROR = 4;
+}
+
+message ViewerCommitSelection {
+  reserved 3;
+  reserved "message";
+
+  ViewerCommitSelectionState state = 1;
+  optional string commit_id = 2;
+  Failure failure = 4;
+}
+
+enum ViewerRowSourceState {
+  VIEWER_ROW_SOURCE_STATE_UNSPECIFIED = 0;
+  VIEWER_ROW_SOURCE_STATE_READY = 1;
+  VIEWER_ROW_SOURCE_STATE_PENDING = 2;
+  VIEWER_ROW_SOURCE_STATE_FAILED = 3;
+}
+
+message ViewerActiveView {
+  reserved 2, 3, 4, 5, 8;
+  reserved "title", "repository_name", "branch", "upstream", "commits_label";
+
+  ViewerViewIdentity identity = 1;
+  ViewerCommandLine command = 6;
+  repeated ViewerFileSummary files = 7;
+  uint32 commit_count = 9;
+  ViewerCommitSelection commit_selection = 10;
+  ViewerFooter footer = 11;
+  optional ViewerAppliedExtensionFilter extension_filter = 12;
+  optional bytes content_id = 13;
+  ViewerRowSourceState row_source = 14;
+  bool modified_files = 15;
+  ViewerDiffViewTitle view_title = 16;
+  optional string changes_since = 17;
+  ViewerViewSource source = 18;
+}
+
+enum ViewerViewSource {
+  VIEWER_VIEW_SOURCE_UNSPECIFIED = 0;
+  VIEWER_VIEW_SOURCE_REPOSITORY = 1;
+  VIEWER_VIEW_SOURCE_TEXT = 2;
+}
+
+// Names what one diff view shows, in parts the viewer localizes.
+message ViewerDiffViewTitle {
+  oneof title {
+    Empty diff = 1;
+    Empty merge_diff = 2;
+    string commit_id = 3;
+    string name = 4;
+  }
+}
+
+message ViewerPendingState {
+  uint64 tab_id = 1;
+}
+
+message ViewerFailureState {
+  reserved 2, 3;
+  reserved "code", "message";
+
+  uint64 tab_id = 1;
+  Failure failure = 4;
+}
+
+message ViewerReadyState {
+  ViewerActiveView view = 1;
+}
+
+message ViewerActiveState {
+  oneof state {
+    Empty empty = 1;
+    ViewerPendingState pending = 2;
+    ViewerFailureState broken = 3;
+    ViewerFailureState error = 4;
+    ViewerReadyState ready = 5;
+  }
+}
+
+message ViewerSidebarVisibility {
+  bool files = 1;
+  bool commits = 2;
+}
+
+message ViewerPreferences {
+  optional ViewerTourVisibility tour_visibility = 10;
+  DiffFilesSort diff_files_sort = 9;
+  optional bool copy_with_line_context = 8;
+  ViewerDateFormat date_format = 7;
+  ViewerLanguage language = 6;
+  ViewerAccessibility accessibility = 5;
+  ViewerSidebarVisibility sidebars = 4;
+  ViewerTheme theme = 1;
+  ViewerRenderOptions render_options = 2;
+  ViewerKeybindings keybindings = 3;
+}
+
+message ViewerAccessibility {
+  uint32 ui_scale_percent = 1;
+  bool reduce_motion = 2;
+}
+
+enum ViewerLanguage {
+  VIEWER_LANGUAGE_UNSPECIFIED = 0;
+  VIEWER_LANGUAGE_EN_US = 1;
+  VIEWER_LANGUAGE_PT_BR = 2;
+}
+
+enum ViewerTourVisibility {
+  VIEWER_TOUR_VISIBILITY_UNSPECIFIED = 0;
+  VIEWER_TOUR_VISIBILITY_HIDE_WHEN_SEEN = 1;
+  VIEWER_TOUR_VISIBILITY_ALWAYS_SHOW = 2;
+  VIEWER_TOUR_VISIBILITY_ALWAYS_HIDE = 3;
+}
+
+enum ViewerDateFormat {
+  VIEWER_DATE_FORMAT_UNSPECIFIED = 0;
+  VIEWER_DATE_FORMAT_ISO = 1;
+  VIEWER_DATE_FORMAT_DAY_FIRST = 2;
+  VIEWER_DATE_FORMAT_MONTH_FIRST = 3;
+  VIEWER_DATE_FORMAT_RELATIVE = 4;
+}
+
+enum ViewerKeybindingPlatform {
+  VIEWER_KEYBINDING_PLATFORM_UNSPECIFIED = 0;
+  VIEWER_KEYBINDING_PLATFORM_LINUX = 1;
+  VIEWER_KEYBINDING_PLATFORM_WINDOWS = 2;
+  VIEWER_KEYBINDING_PLATFORM_MAC_OS = 3;
+  VIEWER_KEYBINDING_PLATFORM_OTHER = 4;
+}
+
+message ViewerKeybindings {
+  optional string next_tab = 7;
+  optional string previous_tab = 8;
+  optional string close_tab = 9;
+  optional string pin_tab = 10;
+  optional string close_other_tabs = 11;
+  optional string toggle_file_reviewed = 12;
+  optional string next_comment = 13;
+  optional string previous_comment = 14;
+
+  optional string push_diff = 6;
+  string toggle_files_sidebar = 4;
+  string toggle_commits_sidebar = 5;
+  ViewerKeybindingPlatform platform = 1;
+  string search_files = 2;
+  string search_text_in_all_files = 3;
+}
+
+message TuiKeybindings {
+  repeated TuiKeybinding bindings = 1;
+}
+
+message TuiKeybinding {
+  string action = 1;
+  repeated string chords = 2;
+}
+
+enum ViewerFeedbackKind {
+  VIEWER_FEEDBACK_KIND_UNSPECIFIED = 0;
+  reserved 1, 2;
+  reserved "VIEWER_FEEDBACK_KIND_TAB_CLOSED", "VIEWER_FEEDBACK_KIND_LIVE_VIEW_DELETED";
+  VIEWER_FEEDBACK_KIND_SNAPSHOT_RECIPES_SKIPPED = 3;
+}
+
+message ViewerFeedback {
+  reserved 2;
+  reserved "labels";
+
+  ViewerFeedbackKind kind = 1;
+  repeated ViewerRecipeLabel recipe_labels = 3;
+}
+
+message ViewerShell {
+  uint64 version = 1;
+  repeated ViewerTab tabs = 2;
+  ViewerActiveState active = 3;
+  ViewerPreferences preferences = 4;
+  optional ViewerFeedback feedback = 5;
+  optional uint64 focus_request_version = 6;
+}
+
+message GetViewerShellResponse {
+  ViewerShell shell = 1;
+}
+
+message ActivateViewerTabRequest {
+  uint64 tab_id = 1;
+}
+
+message ActivateViewerTabResponse {
+  ViewerShell shell = 1;
+}
+
+enum ViewerTabPlacement {
+  VIEWER_TAB_PLACEMENT_UNSPECIFIED = 0;
+  VIEWER_TAB_PLACEMENT_BEFORE = 1;
+  VIEWER_TAB_PLACEMENT_AFTER = 2;
+}
+
+message MoveViewerTabRequest {
+  uint64 tab_id = 1;
+  uint64 target_tab_id = 2;
+  ViewerTabPlacement placement = 3;
+}
+
+message MoveViewerTabResponse {
+  ViewerShell shell = 1;
+}
+
+message CloseViewerTabRequest {
+  uint64 tab_id = 1;
+}
+
+message CloseViewerTabResponse {
+  ViewerShell shell = 1;
+}
+
+message RefreshViewerTabRequest {
+  uint64 tab_id = 1;
+}
+
+message RefreshViewerTabResponse {
+  ViewerShell shell = 1;
+}
+
+// Recomputes a tab from its recipe's current state instead of its displayed revisions.
+message UpdateViewerTabRequest {
+  uint64 tab_id = 1;
+}
+
+message UpdateViewerTabResponse {
+  ViewerShell shell = 1;
+}
+
+// Makes a tab update whenever its source changes, or stops those updates.
+message SetViewerTabLiveRequest {
+  uint64 tab_id = 1;
+  bool live = 2;
+}
+
+message SetViewerTabLiveResponse {
+  ViewerShell shell = 1;
+}
+
+// Narrows a tab to changes committed after a time, or restores its whole range when unset.
+message SetViewerChangesSinceRequest {
+  uint64 tab_id = 1;
+  optional string changes_since = 2;
+}
+
+message SetViewerChangesSinceResponse {
+  ViewerShell shell = 1;
+}
+
+message SelectViewerCommitRequest {
+  uint64 tab_id = 1;
+  string commit_id = 2;
+}
+
+message SelectViewerCommitResponse {
+  ViewerShell shell = 1;
+}
+
+message ClearViewerCommitSelectionRequest {
+  uint64 tab_id = 1;
+}
+
+message ClearViewerCommitSelectionResponse {
+  ViewerShell shell = 1;
+}
+
+message SetViewerPreferenceRequest {
+  oneof preference {
+    ViewerDiffLayout layout = 1;
+    ViewerDiffDensity density = 2;
+    ViewerTheme theme = 3;
+  }
+}
+
+message SetViewerPreferenceResponse {
+  ViewerShell shell = 1;
+}
+
+message ListViewerCommitsRequest {
+  ViewerViewIdentity identity = 1;
+  optional uint32 cursor = 2;
+}
+
+message ViewerCommitSummary {
+  string id = 1;
+  string subject = 2;
+  string body = 3;
+  string committed_at = 4;
+  bool is_merge = 5;
+  bool body_omitted = 6;
+}
+
+message ListViewerCommitsResponse {
+  ViewerViewIdentity identity = 1;
+  repeated ViewerCommitSummary commits = 2;
+  optional uint32 next_cursor = 3;
+}
+
+message ViewerRowRange {
+  uint32 start = 1;
+  uint32 count = 2;
+}
+
+message StreamViewerRowsRequest {
+  ViewerViewIdentity identity = 1;
+  optional string file_id = 2;
+  ViewerRowRange row_range = 3;
+}
+
+message StreamViewerRowSessionRequest {
+  uint64 request_id = 1;
+  StreamViewerRowsRequest rows = 2;
+}
+
+message StreamViewerRowSessionResponse {
+  uint64 request_id = 1;
+  oneof event {
+    StreamViewerRowsResponse rows = 2;
+    Empty completed = 3;
+    ViewerRowSessionFailure failed = 4;
+  }
+}
+
+message ViewerRowSessionFailure {
+  reserved 1;
+  reserved "code";
+
+  Failure failure = 2;
+}
+
+message SearchViewerFilesRequest {
+  ViewerViewIdentity identity = 1;
+  string query = 2;
+}
+
+message SearchViewerFilesResponse {
+  ViewerViewIdentity identity = 1;
+  repeated string file_ids = 2;
+}
+
+enum ViewerDiffSearchDirection {
+  VIEWER_DIFF_SEARCH_DIRECTION_UNSPECIFIED = 0;
+  VIEWER_DIFF_SEARCH_DIRECTION_FORWARD = 1;
+  VIEWER_DIFF_SEARCH_DIRECTION_BACKWARD = 2;
+}
+
+message ViewerDiffSearchMatch {
+  string file_id = 1;
+  uint32 row_index = 2;
+}
+
+message FindViewerDiffRequest {
+  ViewerViewIdentity identity = 1;
+  string query = 2;
+  ViewerDiffSearchDirection direction = 3;
+  optional ViewerDiffSearchMatch anchor = 4;
+  repeated string file_ids = 5;
+}
+
+message FindViewerDiffResponse {
+  ViewerViewIdentity identity = 1;
+  uint64 total_matches = 2;
+  optional ViewerDiffSearchMatch active_match = 3;
+  bool wrapped = 4;
+  repeated string matched_file_ids = 5;
+}
+
+enum ViewerSyntaxClass {
+  VIEWER_SYNTAX_CLASS_UNSPECIFIED = 0;
+  VIEWER_SYNTAX_CLASS_KEYWORD = 1;
+  VIEWER_SYNTAX_CLASS_STRING = 2;
+  VIEWER_SYNTAX_CLASS_COMMENT = 3;
+  VIEWER_SYNTAX_CLASS_TYPE = 4;
+  VIEWER_SYNTAX_CLASS_FUNCTION = 5;
+  VIEWER_SYNTAX_CLASS_NUMBER = 6;
+  VIEWER_SYNTAX_CLASS_CONSTANT = 7;
+  VIEWER_SYNTAX_CLASS_OPERATOR = 8;
+  VIEWER_SYNTAX_CLASS_TAG = 9;
+  VIEWER_SYNTAX_CLASS_VARIABLE = 10;
+}
+
+message ViewerCodeSpan {
+  uint32 byte_start = 1;
+  uint32 byte_end = 2;
+  ViewerSyntaxClass syntax_class = 3;
+  bool changed = 4;
+}
+
+message ViewerCodeLine {
+  string text = 1;
+  repeated ViewerCodeSpan spans = 2;
+  reserved 3;
+  reserved "long_line_character_count";
+  optional uint32 omitted_character_count = 4;
+}
+
+message ViewerUnifiedSourceRow {
+  optional uint32 old_line_number = 1;
+  optional uint32 new_line_number = 2;
+  ViewerCodeLine code = 3;
+}
+
+message ViewerUnifiedRow {
+  oneof row {
+    string meta = 1;
+    string hunk = 2;
+    ViewerUnifiedSourceRow context = 3;
+    ViewerUnifiedSourceRow added = 4;
+    ViewerUnifiedSourceRow removed = 5;
+  }
+}
+
+message ViewerSplitCell {
+  uint32 line_number = 1;
+  ViewerCodeLine code = 2;
+}
+
+message ViewerSplitContextRow {
+  uint32 old_line_number = 1;
+  uint32 new_line_number = 2;
+  ViewerCodeLine code = 3;
+}
+
+message ViewerSplitPairRow {
+  optional ViewerSplitCell old = 1;
+  optional ViewerSplitCell new = 2;
+}
+
+message ViewerSplitRow {
+  oneof row {
+    string meta = 1;
+    string hunk = 2;
+    ViewerSplitContextRow context = 3;
+    ViewerSplitPairRow pair = 4;
+  }
+}
+
+message ViewerFileStarted {
+  string file_id = 1;
+  uint32 row_count = 2;
+  uint32 start_row = 3;
+}
+
+message ViewerUnifiedRows {
+  string file_id = 1;
+  repeated ViewerUnifiedRow rows = 2;
+  uint32 start_row = 3;
+}
+
+message ViewerSplitRows {
+  string file_id = 1;
+  repeated ViewerSplitRow rows = 2;
+  uint32 start_row = 3;
+}
+
+message ViewerFileFinished {
+  string file_id = 1;
+  uint32 line_number_digits = 2;
+  uint32 end_row = 3;
+}
+
+message ViewerFileFailed {
+  reserved 2, 3;
+  reserved "code", "message";
+
+  string file_id = 1;
+  bool retryable = 4;
+  Failure failure = 5;
+}
+
+message StreamViewerRowsResponse {
+  ViewerViewIdentity identity = 1;
+  uint64 sequence = 2;
+
+  oneof event {
+    ViewerFileStarted file_started = 3;
+    ViewerUnifiedRows unified_rows = 4;
+    ViewerSplitRows split_rows = 5;
+    ViewerFileFinished file_finished = 6;
+    ViewerFileFailed file_failed = 7;
+  }
+}
+
+message ListViewerHistoryRequest {
+  oneof filter {
+    Empty all_projects = 5;
+    Empty unassociated = 6;
+    string project_name = 7;
+  }
+  oneof cursor {
+    Empty newest = 1;
+    ViewerHistoryPosition older_than = 2;
+    ViewerHistoryPosition newer_than = 3;
+    Empty oldest = 4;
+  }
+}
+
+message ViewerHistoryPosition {
+  uint64 render_id = 1;
+  uint32 page = 2;
+}
+
+enum ViewerRecipeKind {
+  VIEWER_RECIPE_KIND_UNSPECIFIED = 0;
+  VIEWER_RECIPE_KIND_DIFF = 1;
+  VIEWER_RECIPE_KIND_MERGE_DIFF = 2;
+  VIEWER_RECIPE_KIND_TEXT = 3;
+}
+
+message ViewerHistoryEntry {
+  reserved 2;
+  reserved "title";
+
+  uint64 id = 1;
+  string repository_name = 3;
+  ViewerRecipeKind kind = 4;
+  string range_label = 5;
+  string rendered_at = 6;
+  ViewerRecipeLabel recipe_label = 7;
+}
+
+message ViewerHistoryPagePosition {
+  uint32 number = 1;
+  uint32 count = 2;
+}
+
+message ListViewerHistoryResponse {
+  repeated string projects = 6;
+  repeated ViewerHistoryEntry entries = 1;
+  uint64 total_count = 2;
+  optional ViewerHistoryPagePosition position = 3;
+  bool has_newer = 4;
+  bool has_older = 5;
+}
+
+message OpenViewerHistoryRequest {
+  uint64 render_id = 1;
+}
+
+message OpenViewerHistoryResponse {
+  ViewerShell shell = 1;
+}
+
+message GetViewerHistoryCopyRequest {
+  uint64 render_id = 1;
+}
+
+message GetViewerHistoryCopyResponse {
+  string json = 1;
+}
+
+message GetViewerSettingsRequest {}
+
+enum ProjectsSort {
+  PROJECTS_SORT_UNSPECIFIED = 0;
+  PROJECTS_SORT_CHANGES = 1;
+  PROJECTS_SORT_NAME = 2;
+  PROJECTS_SORT_BRANCH = 3;
+  PROJECTS_SORT_CHANGES_ASCENDING = 4;
+  PROJECTS_SORT_NAME_DESCENDING = 5;
+  PROJECTS_SORT_BRANCH_DESCENDING = 6;
+}
+message ProjectsSortFieldUpdate {
+  oneof operation {
+    ProjectsSort update = 1;
+    ClearSetting clear = 2;
+  }
+}
+
+enum DiffFilesSort {
+  DIFF_FILES_SORT_UNSPECIFIED = 0;
+  DIFF_FILES_SORT_PATH = 1;
+  DIFF_FILES_SORT_CHANGES = 2;
+}
+message DiffFilesSortFieldUpdate {
+  oneof operation {
+    DiffFilesSort update = 1;
+    ClearSetting clear = 2;
+  }
+}
+
+message GetViewerSettingsResponse {
+  optional ViewerTourVisibility tour_visibility = 25;
+  TuiPreferences tui_preferences = 24;
+  TuiKeybindings tui_keybindings = 23;
+  optional bool tui_push_confirmation_required = 22;
+  ViewerKeybindings keybindings = 21;
+  optional bool viewer_push_confirmation_required = 20;
+  DiffFilesSort diff_files_sort = 19;
+  optional bool copy_with_line_context = 18;
+  repeated string viewer_push_no_confirmation_projects = 17;
+  ViewerDateFormat date_format = 16;
+  ViewerLanguage language = 15;
+  ViewerAccessibility accessibility = 14;
+  ProjectsSort projects_sort = 13;
+  string revision = 12;
+  optional bool focus_window_on_diff = 11;
+  uint32 projects_page_size = 10;
+  ViewerSidebarVisibility sidebars = 9;
+  optional string configuration_path = 1;
+  optional ViewerTheme configured_theme = 2;
+  ViewerTheme effective_theme = 3;
+  ViewerRenderOptions render_options = 4;
+  bool push_confirmation_required = 5;
+  reserved 6, 7;
+  reserved "diff_exclusions", "projects_view";
+}
+
+message TuiPreferences {
+  reserved 1;
+  reserved "panels";
+  bool wrap_lines = 2;
+  bool full_context = 3;
+  DiffFilesSort files_sort = 4;
+}
+
+message ClearSetting {}
+
+message ThemeFieldUpdate {
+  oneof operation {
+    ViewerTheme update = 1;
+    ClearSetting clear = 2;
+  }
+}
+message ViewerLanguageFieldUpdate {
+  oneof operation {
+    ViewerLanguage update = 1;
+    ClearSetting clear = 2;
+  }
+}
+message ViewerTourVisibilityFieldUpdate {
+  oneof operation {
+    ViewerTourVisibility update = 1;
+    ClearSetting clear = 2;
+  }
+}
+message ViewerDateFormatFieldUpdate {
+  oneof operation {
+    ViewerDateFormat update = 1;
+    ClearSetting clear = 2;
+  }
+}
+message LayoutFieldUpdate {
+  oneof operation {
+    ViewerDiffLayout update = 1;
+    ClearSetting clear = 2;
+  }
+}
+message DensityFieldUpdate {
+  oneof operation {
+    ViewerDiffDensity update = 1;
+    ClearSetting clear = 2;
+  }
+}
+message BoolFieldUpdate {
+  oneof operation {
+    bool update = 1;
+    ClearSetting clear = 2;
+  }
+}
+
+message ViewerProjectNames {
+  repeated string values = 1;
+}
+message ViewerProjectNamesFieldUpdate {
+  oneof operation {
+    ViewerProjectNames update = 1;
+    ClearSetting clear = 2;
+  }
+}
+
+message EditSettingsRequest {
+  ViewerTourVisibilityFieldUpdate tour_visibility = 30;
+  BoolFieldUpdate tui_wrap_lines = 27;
+  BoolFieldUpdate tui_full_context = 28;
+  DiffFilesSortFieldUpdate tui_files_sort = 29;
+  BoolFieldUpdate tui_push_confirmation_required = 24;
+  ViewerKeybindingsFieldUpdate keybindings = 23;
+  BoolFieldUpdate viewer_push_confirmation_required = 22;
+  DiffFilesSortFieldUpdate diff_files_sort = 21;
+  BoolFieldUpdate copy_with_line_context = 20;
+  ViewerProjectNamesFieldUpdate viewer_push_no_confirmation_projects = 19;
+  ViewerDateFormatFieldUpdate date_format = 18;
+  ViewerLanguageFieldUpdate language = 17;
+  ViewerScaleFieldUpdate ui_scale_percent = 15;
+  BoolFieldUpdate reduce_motion = 16;
+  ProjectsSortFieldUpdate projects_sort = 14;
+  optional string expected_revision = 13;
+  BoolFieldUpdate focus_window_on_diff = 12;
+  ProjectsPageSizeFieldUpdate projects_page_size = 11;
+  BoolFieldUpdate files_sidebar_visible = 9;
+  BoolFieldUpdate commits_sidebar_visible = 10;
+  BoolFieldUpdate wrap_lines = 8;
+  ThemeFieldUpdate theme = 1;
+  LayoutFieldUpdate layout = 2;
+  DensityFieldUpdate density = 3;
+  BoolFieldUpdate push_confirmation_required = 4;
+  reserved 5, 6, 7, 25, 26;
+  reserved "default_diff_exclusions", "projects", "projects_view", "tui_files_panel_visible", "tui_commits_panel_visible";
+}
+
+message ViewerScaleFieldUpdate {
+  oneof operation {
+    uint32 update = 1;
+    ClearSetting clear = 2;
+  }
+}
+
+message ViewerKeybindingsFieldUpdate {
+  oneof operation {
+    ViewerKeybindings update = 1;
+    ClearSetting clear = 2;
+  }
+}
+
+message EditSettingsResponse {}
+
+message ProjectsPageSizeFieldUpdate {
+  oneof operation {
+    uint32 update = 1;
+    ClearSetting clear = 2;
+  }
+}
+
+message OpenViewerDiffFileRequest {
+  ViewerViewIdentity identity = 1;
+  string file_id = 2;
+}
+
+message OpenViewerDiffFileResponse {}
+
+enum ProjectStatusFilter {
+  PROJECT_STATUS_FILTER_UNSPECIFIED = 0;
+  PROJECT_STATUS_FILTER_ACTIVE = 1;
+  PROJECT_STATUS_FILTER_PAUSED = 2;
+  PROJECT_STATUS_FILTER_ALL = 3;
+}
+message ListViewerProjectsRequest {
+  optional ProjectsSort sort = 6;
+  ProjectStatusFilter status = 7;
+  ProjectScopeFilter scope_filter = 8;
+  uint32 page_size = 1;
+  oneof cursor {
+    Empty first = 2;
+    string after_project_id = 3;
+    string before_project_id = 4;
+    Empty last = 5;
+  }
+}
+message ListViewerProjectsResponse {
+  repeated ViewerProject projects = 1;
+  uint32 total = 2;
+  uint32 count_before = 3;
+  // True when this machine's default project scope narrowed the page and its total.
+  bool scoped = 4;
+}
+message ViewerProject {
+  string path = 1;
+  reserved 2, 3, 5;
+  reserved "status", "last_rendered_at", "branch_comparison";
+  string comparison_branch = 4;
+  string id = 6;
+  string name = 7;
+  ProjectStatus project_status = 8;
+  bool favorite = 9;
+}
+message GetViewerProjectStatusRequest {
+  string project_id = 1;
+}
+message GetViewerProjectStatusResponse {
+  string project_id = 1;
+  oneof status {
+    RepositoryAbsentStatus absent = 2;
+    RepositoryPresentStatus present = 3;
+  }
+  string comparison_branch = 4;
+  ViewerProjectBranchComparison branch_comparison = 5;
+}
+message ViewerProjectBranchComparison {
+  reserved 3;
+  reserved "unavailable_reason";
+  oneof state {
+    Empty upstream = 1;
+    uint64 commits_ahead = 2;
+    Failure unavailable = 4;
+  }
+}
+message ComparisonBranchFieldUpdate {
+  oneof operation {
+    string update = 1;
+    ClearSetting clear = 2;
+  }
+}
+message UpdateViewerProjectRequest {
+  string path = 1;
+  ComparisonBranchFieldUpdate comparison_branch = 2;
+  string expected_comparison_branch = 3;
+}
+message UpdateViewerProjectResponse {}
+message OpenViewerProjectRequest {
+  reserved 2, 3;
+  reserved "comparison", "mode";
+  string path = 1;
+}
+message OpenViewerProjectResponse {
+  uint64 tab_id = 1;
+}
+message OpenUnpushedProjectDiffsRequest {}
+message OpenUnpushedProjectDiffsResponse {
+  uint32 opened_count = 1;
+  // One line per project whose comparison could not be resolved.
+  repeated string warnings = 2;
+}
+
+message GetSettingsRecoveryRequest {}
+
+message GetSettingsRecoveryResponse {
+  string configuration_path = 1;
+  optional string diagnostic = 2;
+  string revision = 3;
+}
+
+message ResetSettingsRequest {
+  string revision = 1;
+}
+
+message ResetSettingsResponse {
+  string backup_path = 1;
+}
+
+message SetViewerModifiedFilesRequest {
+  uint64 tab_id = 1;
+  bool visible = 2;
+}
+message SetViewerModifiedFilesResponse {}
+
+message SetViewerTabPinnedRequest {
+  uint64 tab_id = 1;
+  bool pinned = 2;
+}
+message SetViewerTabPinnedResponse {}
+message CloseOtherViewerTabsRequest {
+  uint64 tab_id = 1;
+}
+message CloseOtherViewerTabsResponse {}
+
+message ViewerProjectStatusUpdate {
+  string project_id = 1;
+  oneof result {
+    GetViewerProjectStatusResponse status = 2;
+    Empty unavailable = 3;
+  }
+}
+
+message GetViewerFileFiltersRequest {
+  uint64 tab_id = 1;
+}
+message GetViewerFileFiltersResponse {
+  reserved 1, 3, 4, 5;
+  reserved "excluded", "project", "saved", "defaults";
+  repeated string extensions = 2;
+  ViewerExtensionFilter filter = 6;
+}
+message SetViewerFileFiltersRequest {
+  uint64 tab_id = 1;
+  reserved 2, 3;
+  reserved "exclusions", "expected";
+  ViewerExtensionFilter filter = 4;
+}
+message SetViewerFileFiltersResponse {}
+
+// The checked-out branch tip a terminal diff snapshot showed.
+message TerminalCheckout {
+  string repository = 1;
+  string branch = 2;
+  reserved 3;
+  reserved "tip";
+}
+
+message TerminalPush {
+  TerminalCheckout checkout = 1;
+  // Must stay in the checked-out branch's history.
+  string commit = 2;
+}
+
+message CreateViewerPushRequest {
+  oneof source {
+    string project_path = 1;
+    ViewerViewIdentity identity = 2;
+    TerminalPush terminal = 4;
+    string terminal_project_path = 5;
+  }
+  reserved 3;
+  reserved "terminal_checkout";
+}
+
+message CreateViewerPushResponse {
+  string id = 1;
+}
+message GetViewerPushRequest {
+  string id = 1;
+}
+message StartViewerPushRequest {
+  string id = 1;
+}
+message StartViewerPushResponse {}
+message ViewerPushPreview {
+  bool no_confirmation = 12;
+  string repository = 1;
+  reserved 2;
+  reserved "destination";
+  string commit = 3;
+  uint64 count = 4;
+  string command = 5;
+  optional string project = 6;
+  string branch = 7;
+  string remote = 8;
+  string remote_url = 9;
+  repeated ViewerPushCommandArgument command_arguments = 10;
+  string remote_branch = 11;
+  uint64 uncommitted_paths = 13;
+}
+enum ViewerPushCommandArgument {
+  VIEWER_PUSH_COMMAND_ARGUMENT_UNSPECIFIED = 0;
+  VIEWER_PUSH_COMMAND_ARGUMENT_GIT = 1;
+  VIEWER_PUSH_COMMAND_ARGUMENT_WORKING_DIRECTORY = 2;
+  VIEWER_PUSH_COMMAND_ARGUMENT_DISABLE_MIRRORING = 3;
+  VIEWER_PUSH_COMMAND_ARGUMENT_PUSH = 4;
+  VIEWER_PUSH_COMMAND_ARGUMENT_ATOMIC = 5;
+  VIEWER_PUSH_COMMAND_ARGUMENT_PORCELAIN = 6;
+  VIEWER_PUSH_COMMAND_ARGUMENT_NO_FOLLOW_TAGS = 7;
+  VIEWER_PUSH_COMMAND_ARGUMENT_NO_RECURSE_SUBMODULES = 8;
+  VIEWER_PUSH_COMMAND_ARGUMENT_OPTION_SEPARATOR = 9;
+  VIEWER_PUSH_COMMAND_ARGUMENT_REMOTE = 10;
+  VIEWER_PUSH_COMMAND_ARGUMENT_COMMIT_REF = 11;
+}
+message ViewerPushRunning {}
+message ViewerPushQueued {}
+message ViewerPushSucceeded {}
+message GetViewerPushResponse {
+  reserved 4;
+  reserved "failure";
+
+  oneof status {
+    ViewerPushPreview review = 1;
+    ViewerPushRunning running = 2;
+    ViewerPushSucceeded succeeded = 3;
+    ViewerPushQueued queued = 5;
+    Failure failed = 6;
+  }
+}
+
+message GetViewerPushAvailabilityRequest {
+  ViewerViewIdentity identity = 1;
+}
+message ViewerPushAvailable {}
+message ViewerPushNothingToPush {}
+message GetViewerPushAvailabilityResponse {
+  optional bool snapshot_has_unpushed_commits = 5;
+  reserved 3;
+  reserved "unavailable";
+
+  oneof availability {
+    ViewerPushAvailable available = 1;
+    ViewerPushNothingToPush nothing_to_push = 2;
+    Failure blocked = 4;
+  }
+}
+
+message RenameViewerSnapshotRequest {
+  uint64 tab_id = 1;
+  string name = 2;
+}
+message RenameViewerSnapshotResponse {}
+
+message SearchViewerCommitsRequest {
+  oneof scope {
+    ViewerViewIdentity snapshot = 1;
+    string active_branch_path = 2;
+    ViewerViewIdentity active_branch_snapshot = 4;
+  }
+  string query = 3;
+  // Inclusive offset-qualified timestamps; absent bounds are unrestricted.
+  optional string time_from = 5;
+  optional string time_until = 6;
+}
+
+message SearchViewerCommitsResponse {
+  repeated ViewerCommitSummary commits = 1;
+  uint64 total_matches = 2;
+  optional string branch = 3;
+}
+
+message OpenViewerCommitRequest {
+  oneof scope {
+    string active_branch_path = 1;
+    ViewerViewIdentity snapshot = 3;
+    ViewerViewIdentity active_branch_snapshot = 4;
+  }
+  string id = 2;
+}
+
+message OpenViewerCommitResponse {
+  uint64 tab_id = 1;
+}

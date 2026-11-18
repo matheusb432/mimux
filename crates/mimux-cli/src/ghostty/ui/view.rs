@@ -2104,7 +2104,7 @@ fn appearance_values(desktop: &Connected, edited_window: DesktopWindow) -> Vec<(
             ),
             Field::ShaderFps => (
                 match draft.shader_fps.unwrap_or(inherited.shader_fps) {
-                    ShaderFrameRate::Target(target) => format!("Up to {target} fps"),
+                    ShaderFrameRate::Target(target) => format!("{target} fps or more"),
                     ShaderFrameRate::Uncapped => "Uncapped".to_owned(),
                 },
                 draft.shader_fps.is_some(),

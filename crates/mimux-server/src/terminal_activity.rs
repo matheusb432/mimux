@@ -24,6 +24,8 @@ use mimux_application::{
 };
 use mimux_models::{
     PushTargets, RemoteHost, SessionName,
+    agents::AgentStatuses,
+    push_notifications::desk_presence::DeskPresence,
     terminal_activity::{
         TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX, TerminalActivitySession, TerminalActivitySnapshot,
         TerminalActivitySubscriptions, TerminalAttentionReason, TerminalAttentionVersion,
@@ -31,7 +33,8 @@ use mimux_models::{
         TerminalSessionScan,
     },
 };
-use push_gate::AttentionPushGate;
+pub(crate) use push_gate::DeskPresenceReport;
+use push_gate::{AttentionPushGate, ReadyPush};
 use remote_hosts::RemoteActivity;
 pub(crate) use remote_hosts::RemoteActivitySources;
 use tokio::{
@@ -56,6 +59,8 @@ const ATTENTION_EVENTS_QUEUE_MAX: usize = 64;
 const AGENT_ATTENTION_QUEUE_MAX: usize = 64;
 /// Bounds the attention raised on one worker that its observer has not applied yet.
 const RAISED_ATTENTION_QUEUE_MAX: usize = 4;
+/// How long a stopping monitor waits for its pushes in flight, including those it held, to go out.
+const SENDS_DRAIN_MAX: Duration = Duration::from_secs(3);
 
 // Snapshots report every subscribed session on another host.
 const _: () = assert!(OBSERVERS_MAX <= TERMINAL_ACTIVITY_REMOTE_SESSIONS_MAX);
@@ -93,6 +98,8 @@ pub(crate) struct TerminalActivityMonitor {
     agent_attention: mpsc::Sender<AgentAttention>,
     /// Taken by [`Self::run`], which applies agents' attention to their sessions' workers.
     agent_attention_inbox: Arc<std::sync::Mutex<Option<mpsc::Receiver<AgentAttention>>>>,
+    /// The desk's latest presence, which holds pushes while the owner is active there.
+    desk: watch::Sender<Option<DeskPresenceReport>>,
 }
 
 pub(crate) struct TerminalActivitySubscription {
@@ -107,6 +114,8 @@ pub(crate) struct AttentionPushDispatch<G> {
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) gateway: G,
     pub(crate) committed_changes: broadcast::Receiver<CommittedChange>,
+    /// This machine's agents, whose answers end the pushes held for their sessions.
+    pub(crate) local_agents: watch::Receiver<AgentStatuses>,
 }
 
 #[derive(Clone, Debug)]
@@ -188,7 +197,16 @@ impl TerminalActivityMonitor {
             admission: Arc::new(Semaphore::new(SUBSCRIBERS_MAX)),
             agent_attention,
             agent_attention_inbox: Arc::new(std::sync::Mutex::new(Some(inbox))),
+            desk: watch::channel(None).0,
         }
+    }
+
+    /// Records whether the owner is active at this machine's desk now.
+    pub(crate) fn report_desk_presence(&self, presence: DeskPresence) {
+        self.desk.send_replace(Some(DeskPresenceReport::new(
+            presence,
+            tokio::time::Instant::now(),
+        )));
     }
 
     /// Where agents raise attention on this machine's sessions.
@@ -243,6 +261,11 @@ impl TerminalActivityMonitor {
         let mut inspection_failed = false;
         let mut targets = load_push_targets(&push.database).await;
         let mut gate = AttentionPushGate::default();
+        let mut desk = self.desk.subscribe();
+        if let Some(report) = *desk.borrow_and_update() {
+            gate.desk_reported(report);
+        }
+        let mut agents_followed = true;
         let mut sends = JoinSet::<(SessionName, Result<(), String>)>::new();
         let (attention_events, mut attention_inbox) =
             mpsc::channel::<AttentionEvent>(ATTENTION_EVENTS_QUEUE_MAX);
@@ -291,18 +314,35 @@ impl TerminalActivityMonitor {
                 }
                 Some(event) = attention_inbox.recv() => {
                     let viewed = viewed_local_sessions(&interests.borrow());
-                    if let Some(project) = gate.admit(&event.session, &targets, &viewed) {
-                        sends.spawn(deliver_attention_push(
-                            push.database.clone(),
-                            push.gateway.clone(),
-                            SendAttentionPush {
-                                project: project.clone(),
-                                machine: push.machine.clone(),
-                                session: event.session,
-                                reason: event.reason,
-                            },
-                        ));
+                    let agent_waiting =
+                        agents_waiting(&push.local_agents.borrow()).contains(&event.session);
+                    let ready = gate.admit(
+                        &event.session,
+                        event.reason,
+                        &targets,
+                        &viewed,
+                        agent_waiting,
+                        tokio::time::Instant::now(),
+                    );
+                    spawn_pushes(&mut sends, &push, ready);
+                    continue;
+                }
+                changed = desk.changed() => {
+                    if changed.is_err() { break; }
+                    if let Some(report) = *desk.borrow_and_update() {
+                        gate.desk_reported(report);
                     }
+                    spawn_pushes(&mut sends, &push, gate.release(tokio::time::Instant::now()));
+                    continue;
+                }
+                changed = push.local_agents.changed(), if agents_followed => {
+                    agents_followed = changed.is_ok();
+                    let waiting = agents_waiting(&push.local_agents.borrow_and_update());
+                    gate.agents_waiting(&waiting);
+                    continue;
+                }
+                () = sleep_until_release(gate.next_release()) => {
+                    spawn_pushes(&mut sends, &push, gate.release(tokio::time::Instant::now()));
                     continue;
                 }
                 Some(attention) = receive_agent_attention(agent_attention.as_mut()) => {
@@ -387,7 +427,7 @@ impl TerminalActivityMonitor {
                 .map(|(session, _)| session.clone())
                 .collect();
             for session in removed.iter().filter(|session| session.host().is_none()) {
-                gate.forget(session.name());
+                spawn_pushes(&mut sends, &push, gate.forget(session.name()));
             }
             stop_workers(
                 removed
@@ -411,6 +451,17 @@ impl TerminalActivityMonitor {
                 &reports,
             );
             self.publish(available.as_ref(), &workers, &remote);
+        }
+        spawn_pushes(&mut sends, &push, gate.release_all());
+        let drained = tokio::time::timeout(SENDS_DRAIN_MAX, async {
+            while sends.join_next().await.is_some() {}
+        })
+        .await;
+        if drained.is_err() {
+            tracing::warn!(
+                pending = sends.len(),
+                "pushes did not go out before the server stopped"
+            );
         }
         sends.shutdown().await;
         stop_workers(workers.into_values()).await;
@@ -479,6 +530,44 @@ fn viewed_local_sessions(
         .filter(|session| session.host().is_none())
         .map(|session| session.name().clone())
         .collect()
+}
+
+/// This machine's sessions whose agents need the owner.
+fn agents_waiting(agents: &AgentStatuses) -> HashSet<SessionName> {
+    agents
+        .as_slice()
+        .iter()
+        .filter(|agent| agent.activity.needs_owner())
+        .map(|agent| agent.session.clone())
+        .collect()
+}
+
+/// Waits until `release`, or forever while nothing is held.
+async fn sleep_until_release(release: Option<tokio::time::Instant>) {
+    match release {
+        Some(release) => tokio::time::sleep_until(release).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Sends each of `ready` in the background.
+fn spawn_pushes<G: PushGateway + Clone>(
+    sends: &mut JoinSet<(SessionName, Result<(), String>)>,
+    push: &AttentionPushDispatch<G>,
+    ready: impl IntoIterator<Item = ReadyPush>,
+) {
+    for ready in ready {
+        sends.spawn(deliver_attention_push(
+            push.database.clone(),
+            push.gateway.clone(),
+            SendAttentionPush {
+                project: ready.project,
+                machine: push.machine.clone(),
+                session: ready.session,
+                reason: ready.reason,
+            },
+        ));
+    }
 }
 
 /// This machine's sessions in projects that push attention, which need observers without

@@ -75,7 +75,7 @@ async fn the_picker_opens_project_sessions_without_saving_profile_tabs() {
         .window
         .until("attached gamma in the quake", |shell| {
             shell.palette_view().is_none()
-                && quake_keys(shell) == ["quake:quake", "quake:gamma"]
+                && quake_keys(shell) == ["quake", "gamma"]
                 && selected(shell) == tab(shell, "gamma")
                 && shows(shell, "gamma", "ATTACHED gamma")
         })
@@ -98,7 +98,7 @@ async fn a_new_tab_starts_beside_a_scratch_tab_or_in_a_project_tab_s_project() {
     fixture
         .window
         .until("started and showed another scratch session", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:quake-1"]
+            quake_keys(shell) == ["quake", "quake-1"]
                 && selected(shell) == tab(shell, "quake-1")
                 && shows(shell, "quake-1", "ATTACHED quake-1")
         })
@@ -110,7 +110,7 @@ async fn a_new_tab_starts_beside_a_scratch_tab_or_in_a_project_tab_s_project() {
         .until(
             "started a shell in alpha beside its running session",
             |shell| {
-                quake_keys(shell) == ["quake:quake", "quake:quake-1", "quake:alpha-1"]
+                quake_keys(shell) == ["quake", "quake-1", "alpha-1"]
                     && selected(shell) == tab(shell, "alpha-1")
                     && shows(shell, "alpha-1", "ATTACHED alpha-1")
             },
@@ -124,13 +124,7 @@ async fn a_new_tab_starts_beside_a_scratch_tab_or_in_a_project_tab_s_project() {
     fixture
         .window
         .until("started the next shell in alpha", |shell| {
-            quake_keys(shell)
-                == [
-                    "quake:quake",
-                    "quake:quake-1",
-                    "quake:alpha-1",
-                    "quake:alpha-2",
-                ]
+            quake_keys(shell) == ["quake", "quake-1", "alpha-1", "alpha-2"]
                 && selected(shell) == tab(shell, "alpha-2")
                 && shows(shell, "alpha-2", "ATTACHED alpha-2")
         })
@@ -162,8 +156,7 @@ async fn a_new_tab_starts_right_after_the_shown_tab_and_a_shell_row_after_its_ma
     fixture
         .window
         .until("started alpha-1 after quake", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:alpha-1"]
-                && shows(shell, "alpha-1", "ATTACHED alpha-1")
+            quake_keys(shell) == ["quake", "alpha-1"] && shows(shell, "alpha-1", "ATTACHED alpha-1")
         })
         .await;
 
@@ -178,7 +171,7 @@ async fn a_new_tab_starts_right_after_the_shown_tab_and_a_shell_row_after_its_ma
     fixture
         .window
         .until("started quake-1 right after quake", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:quake-1", "quake:alpha-1"]
+            quake_keys(shell) == ["quake", "quake-1", "alpha-1"]
                 && selected(shell) == tab(shell, "quake-1")
                 && shows(shell, "quake-1", "ATTACHED quake-1")
         })
@@ -189,13 +182,7 @@ async fn a_new_tab_starts_right_after_the_shown_tab_and_a_shell_row_after_its_ma
     fixture
         .window
         .until("started alpha-2 after the last tab", |shell| {
-            quake_keys(shell)
-                == [
-                    "quake:quake",
-                    "quake:quake-1",
-                    "quake:alpha-1",
-                    "quake:alpha-2",
-                ]
+            quake_keys(shell) == ["quake", "quake-1", "alpha-1", "alpha-2"]
                 && shows(shell, "alpha-2", "ATTACHED alpha-2")
         })
         .await;
@@ -210,14 +197,7 @@ async fn a_new_tab_starts_right_after_the_shown_tab_and_a_shell_row_after_its_ma
     fixture
         .window
         .until("started alpha-3 right after alpha-1", |shell| {
-            quake_keys(shell)
-                == [
-                    "quake:quake",
-                    "quake:quake-1",
-                    "quake:alpha-1",
-                    "quake:alpha-3",
-                    "quake:alpha-2",
-                ]
+            quake_keys(shell) == ["quake", "quake-1", "alpha-1", "alpha-3", "alpha-2"]
                 && selected(shell) == tab(shell, "alpha-3")
                 && shows(shell, "alpha-3", "ATTACHED alpha-3")
         })

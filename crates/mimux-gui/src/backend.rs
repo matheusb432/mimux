@@ -10,11 +10,18 @@ use anyhow::Context as _;
 use futures_util::FutureExt as _;
 use mimux_client::{MimuxClient, local_server};
 use mimux_gui::{
+    appearance_choices::ShaderFiles,
     ask::{AskOptions, AskTask},
     desktop::{
-        DesktopOptions, DesktopTask, appearance::AppearanceEditor, requests::DesktopRequests,
+        DesktopOptions, DesktopTask,
+        appearance::{self, AppearanceEditor, AppearancePreview, AppearanceState},
+        client::RpcDesktopClient,
+        requests::DesktopRequests,
     },
-    quake::{QuakeOptions, QuakeTask},
+    quake::{
+        QuakeOptions, QuakeTask,
+        server_wait::{QuakeServerWait, QuakeServerWaitOptions},
+    },
     server_access::ServerAccess,
     server_link::ServerLink,
     session_files::SessionFiles,
@@ -24,14 +31,17 @@ use mimux_gui::{
         TabTerminalEvents, TerminalSettings, TerminalStreamConnector,
     },
     terminal_cells::terminal_defaults,
+    window_capabilities::WindowCapabilities,
     window_shell::{
-        ShellCommand, TerminalLauncher, TerminalNotices, WindowSessions, WindowShell,
+        ShellCommand, TerminalLauncher, TerminalNotices, WindowShell,
+        local_shell::LocalShellProgram,
         settings_program::{ProgramSearch, SettingsProgram},
     },
 };
 use mimux_models::{
+    TerminalTabTitleMode,
     connections::ConfiguredServerPort,
-    ghostty::{DesktopWindow, config::GhosttyConfig},
+    ghostty::{Appearance, DesktopWindow, PreviewOwner, config::GhosttyConfig},
 };
 use mimux_terminal_engine::{EngineOptions, SurfaceLayout};
 use mimux_terminal_renderer::font::ContentScale;
@@ -39,9 +49,12 @@ use tokio::sync::mpsc;
 
 use crate::{
     appearance_panel_widget::AppearanceLink,
+    config_reload::ConfigWatch,
     launch_timing::{LaunchStep, LaunchTiming},
     surface_layout,
-    terminal_config::{self, ConfigSource, ShaderPrefetch, TerminalConfig, TerminalConfigLoad},
+    terminal_config::{
+        self, ConfigSource, EarlierLoads, ShaderPrefetch, TerminalConfig, TerminalConfigLoad,
+    },
     window_role::WindowRole,
 };
 
@@ -76,20 +89,23 @@ pub(crate) struct Backend {
 enum Controller {
     Desktop(Box<DesktopTask>),
     Quake(Box<QuakeTask>),
+    /// The quake of a launch its server did not answer, which starts once the server does.
+    QuakeAwaitingServer(Box<QuakeServerWait>),
     Ask(Box<AskTask>),
 }
 
 /// A connected controller, and what the window's tab terminals need.
 pub(crate) struct StartedDesktop {
     controller: Controller,
-    connector: TerminalStreamConnector,
+    /// Absent until the server answers a quake that started without it.
+    connector: Option<TerminalStreamConnector>,
     files: SessionFiles,
     terminal: TerminalConfigLoad,
     config_source: ConfigSource,
     server_link: ServerLink,
-    /// The session window's Settings tab program; the quake has no Settings tab.
+    /// The Settings tab's program, for a window that offers one.
     settings: Option<SettingsProgram>,
-    /// Where the session window remembers itself; the quake keeps its own settings.
+    /// Where a window with an Agents panel remembers it.
     window_state: Option<SessionWindowStateFile>,
     /// The port's shared appearance, independent of the role's sessions, which the Appearance
     /// panel edits.
@@ -102,6 +118,7 @@ pub(crate) struct StartedDesktop {
     port: ConfiguredServerPort,
     /// The window whose values the Appearance panel edits first.
     window: DesktopWindow,
+    capabilities: WindowCapabilities,
 }
 
 impl StartedDesktop {
@@ -126,13 +143,11 @@ pub(crate) struct WindowLink {
     pub(crate) commands: mpsc::Receiver<ShellCommand>,
     pub(crate) desktop: tokio::task::JoinHandle<anyhow::Result<()>>,
     pub(crate) terminal: TerminalConfig,
-    /// Where the terminal configuration loads from, which the window loads again on reloads.
-    pub(crate) config_source: ConfigSource,
-    /// The files the terminal configuration depends on, which the window watches.
-    pub(crate) config_files: Vec<PathBuf>,
+    /// What the window's configuration reloads from.
+    pub(crate) config: ConfigWatch,
     /// What the controller learns about reaching the server, and the window's retry requests.
     pub(crate) server_link: ServerLink,
-    /// Where the session window remembers whether its Agents panel is open; absent for the quake.
+    /// Where the window remembers whether its Agents panel is open; absent without one.
     pub(crate) window_state: Option<SessionWindowStateFile>,
     /// The Appearance panel's editor.
     pub(crate) appearance: AppearanceLink,
@@ -171,11 +186,13 @@ impl Backend {
             shaders,
         } = start;
         let config_source = ConfigSource::user(&configuration, port, role.desktop_window());
-        let settings = (role == WindowRole::Main).then(|| {
+        let capabilities = role.capabilities();
+        let settings = capabilities.settings_tab.then(|| {
             SettingsProgram::new(port, configuration.clone(), ProgramSearch::from_process())
         });
-        let window_state =
-            (role == WindowRole::Main).then(|| SessionWindowStateFile::new(&configuration, port));
+        let window_state = capabilities
+            .agents_panel
+            .then(|| SessionWindowStateFile::new(&configuration, port));
         let credential = local_server::read_host_credential()
             .context("reading the host credential for the window")?;
         let access = ServerAccess::loopback(port.get(), &credential)?;
@@ -195,8 +212,9 @@ impl Backend {
             let controller = async {
                 match role {
                     WindowRole::Main => start_main(options, load).await,
-                    WindowRole::Quake => start_quake(options, load).await,
-                    WindowRole::Ask => start_ask(options, load).await,
+                    // Boxed, as their tasks and appearance editors start side by side.
+                    WindowRole::Quake => Box::pin(start_quake(options, load)).await,
+                    WindowRole::Ask => Box::pin(start_ask(options, load)).await,
                 }
             };
             tokio::try_join!(controller, connect_terminals(&access, port))
@@ -206,7 +224,7 @@ impl Backend {
         Ok(StartedDesktop {
             controller: started.controller,
             files: SessionFiles::new(client.clone(), self.runtime.handle().clone()),
-            connector: access.terminal_connector(client, role.hidden_remote_stream()),
+            connector: Some(access.terminal_connector(client, role.hidden_remote_stream())),
             terminal,
             config_source,
             server_link: access.link().clone(),
@@ -217,6 +235,79 @@ impl Backend {
             configuration,
             port,
             window: role.desktop_window(),
+            capabilities,
+        })
+    }
+
+    /// Starts a quake whose server did not answer at launch, for `cause`: its window opens on the
+    /// lost-server panel while its controller waits for the server, and the terminal
+    /// configuration loads at once, with the appearance choices last written.
+    pub(crate) fn start_quake_awaiting_server(
+        &self,
+        start: DesktopStart,
+        cause: String,
+        timing: &mut LaunchTiming,
+    ) -> anyhow::Result<StartedDesktop> {
+        let DesktopStart {
+            role,
+            port,
+            profile: _,
+            configuration,
+            scale,
+            shaders,
+        } = start;
+        let config_source = ConfigSource::user(&configuration, port, role.desktop_window());
+        let load = {
+            let _runtime = self.runtime.enter();
+            TerminalLoadPlan {
+                source: config_source.clone(),
+                scale,
+                shaders,
+            }
+            .spawn()
+        };
+        let owner = PreviewOwner::try_new(std::process::id())
+            .context("the process id cannot own appearance previews")?;
+        let (appearance, awaiting) = appearance::awaiting_desktop(
+            owner,
+            AppearanceState {
+                appearance: Appearance::default(),
+                saved: Appearance::default(),
+                inherited: terminal_config::inherited_appearance(),
+                preview: AppearancePreview::Saved,
+                tab_title_mode: TerminalTabTitleMode::default(),
+            },
+        );
+        let (files, files_connection) =
+            SessionFiles::awaiting_server(self.runtime.handle().clone());
+        let server_link = ServerLink::default();
+        let wait = QuakeServerWait::new(QuakeServerWaitOptions {
+            link: server_link.clone(),
+            cause,
+            port,
+            configuration: configuration.clone(),
+            credential: || Ok(local_server::read_host_credential()?),
+            inherited: terminal_config::inherited_appearance,
+            hidden_remote: role.hidden_remote_stream(),
+            files: files_connection,
+            appearance: awaiting,
+        });
+        let terminal = self.finish_terminal_load(load, timing)?;
+        Ok(StartedDesktop {
+            controller: Controller::QuakeAwaitingServer(Box::new(wait)),
+            connector: None,
+            files,
+            terminal,
+            config_source,
+            server_link,
+            settings: None,
+            window_state: None,
+            appearance,
+            appearance_task: None,
+            configuration,
+            port,
+            window: role.desktop_window(),
+            capabilities: role.capabilities(),
         })
     }
 
@@ -257,26 +348,32 @@ impl Backend {
         let (events, events_receiver) = mpsc::unbounded_channel();
         let launch_tabs = match &started.controller {
             Controller::Quake(task) => Some(task.launch_tabs()),
-            Controller::Desktop(_) | Controller::Ask(_) => None,
+            Controller::Desktop(_) | Controller::QuakeAwaitingServer(_) | Controller::Ask(_) => {
+                None
+            }
         };
         let stop = tokio_util::sync::CancellationToken::new();
-        let appearance = started.appearance_task.map(|appearance| {
-            self.runtime
-                .spawn(run_appearance(*appearance, stop.clone()))
-        });
-        let (controller, sessions) = match started.controller {
-            Controller::Desktop(task) => (
-                (*task).run(commands, events_receiver).boxed(),
-                WindowSessions::ProfileTabs,
-            ),
-            Controller::Quake(task) => (
-                (*task).run(commands, events_receiver).boxed(),
-                WindowSessions::Own,
-            ),
-            Controller::Ask(task) => (
-                (*task).run(commands, events_receiver).boxed(),
-                WindowSessions::Conversations,
-            ),
+        // The quake and Ask tasks follow the tab title setting their window's appearance editor
+        // shows; the session window's desktop answers its own editor.
+        let tab_title_modes = match &started.controller {
+            Controller::Quake(task) => Some(task.tab_title_modes()),
+            Controller::Ask(task) => Some(task.tab_title_modes()),
+            // The quake awaiting its server starts its appearance editor once the server answers.
+            Controller::Desktop(_) | Controller::QuakeAwaitingServer(_) => None,
+        };
+        let appearance =
+            started
+                .appearance_task
+                .zip(tab_title_modes)
+                .map(|(appearance, tab_title_modes)| {
+                    self.runtime
+                        .spawn(run_appearance(*appearance, stop.clone(), tab_title_modes))
+                });
+        let controller = match started.controller {
+            Controller::Desktop(task) => (*task).run(commands, events_receiver).boxed(),
+            Controller::Quake(task) => (*task).run(commands, events_receiver).boxed(),
+            Controller::QuakeAwaitingServer(wait) => (*wait).run(commands, events_receiver).boxed(),
+            Controller::Ask(task) => (*task).run(commands, events_receiver).boxed(),
         };
         let desktop = self
             .runtime
@@ -289,9 +386,21 @@ impl Backend {
             )),
             defaults: terminal_defaults(&started.terminal.config.ghostty),
             settings: started.settings,
+            local_shell: started
+                .capabilities
+                .local_shell
+                .then(LocalShellProgram::from_process)
+                .flatten(),
         };
-        let (mut shell, notices) = WindowShell::new(launcher, events, sessions);
+        let (mut shell, notices) = WindowShell::new(launcher, events, started.capabilities);
         shell.set_terminal_settings(terminal_settings(&started.terminal.config));
+        shell.set_tab_inherit_working_directory(
+            started
+                .terminal
+                .config
+                .ghostty
+                .tab_inherit_working_directory,
+        );
         if let Some(launch_tabs) = launch_tabs {
             shell.open_launch_tabs(launch_tabs);
         }
@@ -300,8 +409,11 @@ impl Backend {
             notices,
             commands: commands_receiver,
             desktop,
-            config_source: started.config_source,
-            config_files: started.terminal.watched_files(),
+            config: ConfigWatch {
+                source: started.config_source,
+                files: started.terminal.watched_files(),
+                earlier: started.terminal.earlier(),
+            },
             terminal: started.terminal.config,
             server_link: started.server_link,
             window_state: started.window_state,
@@ -310,6 +422,7 @@ impl Backend {
             appearance: AppearanceLink {
                 editor: started.appearance,
                 configuration: started.configuration,
+                shader_files: ShaderFiles::Ghostty,
                 runtime: self.runtime.handle().clone(),
                 window: started.window,
             },
@@ -386,9 +499,10 @@ impl TerminalLoadPlan {
         tokio::task::spawn_blocking(move || {
             let started = Instant::now();
             let prefetched = self.shaders.wait();
-            let load = self
-                .source
-                .load_translated(self.scale, &prefetched.translated);
+            let load = self.source.load_reusing(
+                self.scale,
+                &EarlierLoads::from_translations(prefetched.translated),
+            );
             TimedTerminalLoad {
                 load,
                 started,
@@ -419,8 +533,10 @@ async fn start_main(options: DesktopOptions, load: TerminalLoadPlan) -> anyhow::
 /// Starts the quake's sessions beside its appearance editor, whose start writes the appearance
 /// choices the terminals load, then their load.
 async fn start_quake(options: DesktopOptions, load: TerminalLoadPlan) -> anyhow::Result<RoleStart> {
+    let client = connect_controller(&options).await?;
     let quake = QuakeOptions {
         access: options.access.clone(),
+        client: client.clone(),
         port: options.port,
         configuration: options.configuration.clone(),
     };
@@ -431,7 +547,7 @@ async fn start_quake(options: DesktopOptions, load: TerminalLoadPlan) -> anyhow:
         anyhow::Ok((task, Instant::now()))
     };
     let ((quake, sessions_read), appearance) =
-        tokio::try_join!(sessions, start_appearance_editor(options, load))?;
+        tokio::try_join!(sessions, start_appearance_editor(options, client, load))?;
     Ok(appearance.into_role_start(Controller::Quake(Box::new(quake)), sessions_read))
 }
 
@@ -439,8 +555,10 @@ async fn start_quake(options: DesktopOptions, load: TerminalLoadPlan) -> anyhow:
 /// its appearance editor, whose start writes the appearance choices the terminals load, then
 /// their load.
 async fn start_ask(options: DesktopOptions, load: TerminalLoadPlan) -> anyhow::Result<RoleStart> {
+    let client = connect_controller(&options).await?;
     let ask = AskOptions {
         access: options.access.clone(),
+        client: client.clone(),
         port: options.port,
         configuration: options.configuration.clone(),
         home: local_server::ask_home_path().context("locating the Ask home")?,
@@ -452,7 +570,7 @@ async fn start_ask(options: DesktopOptions, load: TerminalLoadPlan) -> anyhow::R
         anyhow::Ok((task, Instant::now()))
     };
     let ((ask, sessions_read), appearance) =
-        tokio::try_join!(ask, start_appearance_editor(options, load))?;
+        tokio::try_join!(ask, start_appearance_editor(options, client, load))?;
     Ok(appearance.into_role_start(Controller::Ask(Box::new(ask)), sessions_read))
 }
 
@@ -476,11 +594,19 @@ impl StartedAppearanceEditor {
     }
 }
 
+/// Connects the client a quake or Ask window's task and its appearance editor share.
+async fn connect_controller(options: &DesktopOptions) -> anyhow::Result<RpcDesktopClient> {
+    RpcDesktopClient::connect(options.access.clone())
+        .await
+        .with_context(|| format!("connecting to the Mimux server on port {}", options.port))
+}
+
 async fn start_appearance_editor(
     options: DesktopOptions,
+    client: RpcDesktopClient,
     load: TerminalLoadPlan,
 ) -> anyhow::Result<StartedAppearanceEditor> {
-    let mut task = DesktopTask::start_appearance(options)
+    let mut task = DesktopTask::start_appearance(options, client)
         .await
         .context("starting the appearance editor")?;
     let editor = task.appearance_editor();
@@ -526,8 +652,12 @@ async fn run_beside_appearance(
 
 /// Answers the window's Appearance panel until `stop`, logging why it stopped early, which leaves
 /// the panel's requests failing while the window's sessions carry on.
-async fn run_appearance(task: DesktopTask, stop: tokio_util::sync::CancellationToken) {
-    if let Err(error) = task.run_appearance(stop).await {
+async fn run_appearance(
+    task: DesktopTask,
+    stop: tokio_util::sync::CancellationToken,
+    tab_title_modes: tokio::sync::watch::Receiver<TerminalTabTitleMode>,
+) {
+    if let Err(error) = task.run_appearance(stop, tab_title_modes).await {
         tracing::warn!(
             error = format!("{error:#}"),
             "the appearance editor stopped"

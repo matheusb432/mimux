@@ -224,7 +224,7 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | RPC or action | State boundary | CLI access |
 | -- | -- | -- |
 | `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. | `project sessions ID SESSION...` |
-| `StartScratchTerminalSession` | Starts a session outside every project in the home directory, or on this machine in a directory the request names, through the selected multiplexer; no database write. | `terminal scratch BASE [--host HOST]` |
+| `StartScratchTerminalSession` | Starts a session outside every project, on this machine or a configured host, in a directory the request names there or else the home directory there, through the selected multiplexer; no database write. A host whose Mimux predates `--dir` refuses a directory rather than starting in its home directory. | `terminal scratch BASE [--dir DIRECTORY] [--host HOST]`; with `-- COMMAND...`, it starts the session through `RunTerminalCommand` and types the command once the shell answers |
 | `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION [--host HOST]` |
 | `UploadFile` | Creates a filesystem file without overwriting. | `file upload SOURCE --to DIRECTORY [--name NAME]` |
 | `UploadProjectFile` | Writes to the project upload destination on this machine or a configured host, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE [--to DIRECTORY] [--name NAME]` |
@@ -234,7 +234,7 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | `ListApps` | Reads the configured local apps and connects to each socket without starting it. | `apps list [--json]` |
 | `ListTrackedTasks`, `GetTaskSessionOptions`, `DraftTrackedTask` | Reads this machine's pwf through its `pwf` command, as [Backend](agents/backend.md#pwf-tasks) describes; no database write. | mimux-gui; no CLI command, since `pwf task list`, `pwf session-options`, and `pwf task add --dry-run` answer directly. |
 | `AddTrackedTask` | Adds a pwf task through this machine's `pwf` command at most once per request ID; no database write. | mimux-gui; no CLI command, since `pwf task add` adds directly. |
-| `MountApp` | Creates an in-memory grant for the calling device and may run the app's start command; no database write. | Browser app frames; no CLI command, since a grant serves one frame. |
+| `MountApp` | Creates an in-memory grant for the calling device, or reuses its live one for the same app and project, and may run the app's start command; no database write. | Browser app frames; no CLI command, since a grant serves one frame. |
 | `GetProfileFileScope`, `ListDirectory`, `SearchFiles`, `ReadFile` | Reads file scope or the filesystem. | PWA RPCs; this mutation API does not add file browsing commands. |
 | `GetPairingStatus`, `GetConnectionAuthentication`, `OpenStreamConnection` | Reads pairing/authentication state or creates transient stream connection state. | Existing client/connection flows; tabs list uses stream bootstrap. |
 | `GetWorkspaceReplication`, `SyncWorkspacePeers` | Reads this box's workspace store and how it replicates each joined host, or reconnects them; host credential only. | `workspace status [--json]` |

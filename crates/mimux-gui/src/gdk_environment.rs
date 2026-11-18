@@ -8,7 +8,8 @@ const GSK_RENDERER_VARIABLE: &str = "GSK_RENDERER";
 const FLAG_SEPARATORS: [char; 5] = [':', ';', ',', ' ', '\t'];
 
 /// Keeps GDK from choosing OpenGL ES for its own context, as on NVIDIA drivers, since the
-/// terminal's desktop OpenGL context cannot share one (gtk#6589), as Ghostty 1.3.1 does. Unless
+/// terminal's GL area needs a desktop OpenGL context, which cannot share one (gtk#6589); Ghostty
+/// 1.4.0 renders in its own EGL context instead and leaves GDK's OpenGL ES on. Unless
 /// `GSK_RENDERER` names a renderer, it also turns GDK's Vulkan off, which Ghostty 1.4.0 always
 /// does, so GTK draws windows with OpenGL: the terminal's frames then reach the window without
 /// crossing from OpenGL to Vulkan, which on NVIDIA costs several times the CPU per frame, and the

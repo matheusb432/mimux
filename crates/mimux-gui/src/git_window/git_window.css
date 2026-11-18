@@ -1,0 +1,127 @@
+.git-toolbar {
+  padding: 6px 12px;
+}
+
+.git-projects-header {
+  padding: 0 12px;
+  border-bottom: 1px solid alpha(currentColor, 0.1);
+}
+
+.git-sort-heading {
+  font-weight: 600;
+  padding: 4px 6px;
+}
+
+.git-project-row {
+  padding: 6px 12px;
+  min-height: 32px;
+}
+
+.git-project-list row:nth-child(even) {
+  background-color: alpha(currentColor, 0.03);
+}
+
+.git-col-name {
+  min-width: 220px;
+}
+
+.git-col-branch {
+  min-width: 220px;
+  margin-left: 12px;
+}
+
+.git-col-changes {
+  min-width: 140px;
+  margin-left: 12px;
+}
+
+.git-status-dot {
+  font-size: 14px;
+}
+
+.git-status-dot.pending {
+  color: #58a6ff;
+}
+
+.git-status-dot.clean {
+  color: #3fb950;
+}
+
+.git-status-dot.warning {
+  color: #d29922;
+}
+
+.git-status-dot.loading {
+  color: transparent;
+}
+
+.git-add {
+  color: #3fb950;
+}
+
+.git-delete {
+  color: #f85149;
+}
+
+.git-changed {
+  color: #d29922;
+}
+
+.git-favorite {
+  color: @warning_color;
+}
+
+.git-push {
+  margin-left: 6px;
+}
+
+.git-tab-row {
+  border-bottom: 1px solid alpha(currentColor, 0.1);
+}
+
+.git-tab-strip {
+  padding: 4px 8px 0 8px;
+}
+
+.git-tab {
+  border-radius: 8px 8px 0 0;
+  padding: 0 2px;
+  border-bottom: 2px solid transparent;
+}
+
+.git-tab.active {
+  background-color: alpha(currentColor, 0.08);
+  border-bottom-color: @accent_color;
+}
+
+.git-live {
+  color: #f85149;
+}
+
+.git-sidebar {
+  padding: 8px;
+  background-color: alpha(currentColor, 0.02);
+}
+
+.git-pill {
+  padding: 0 6px;
+  border-radius: 999px;
+  background-color: alpha(currentColor, 0.1);
+  font-size: smaller;
+}
+
+.git-file-status {
+  font-family: monospace;
+  font-weight: bold;
+  min-width: 14px;
+}
+
+list.navigation-sidebar > row.git-selected {
+  background-color: alpha(#58a6ff, 0.22);
+}
+
+.git-command {
+  padding: 8px;
+  border-radius: 6px;
+  background-color: alpha(currentColor, 0.06);
+}

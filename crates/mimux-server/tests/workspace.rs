@@ -1,10 +1,11 @@
 #![cfg(test)]
 
-//! Replicates the workspace between hermetic servers, and drives one server's record stream.
+//! Replicates records between hermetic servers, and drives one server's record stream.
 
 use std::{process::Stdio, time::Duration};
 
-use mimux_models::workspace::{WorkspaceAnnouncement, WorkspaceRecordId, WorkspaceRecordPage};
+use mimux_models::workspace::WorkspaceRecordId;
+use mimux_replica_models::{PresenceList, RecordPage, ReplicaAnnouncement};
 use mimux_wire::pb;
 
 use crate::support;
@@ -27,10 +28,12 @@ fn spawn_hermetic(root: &std::path::Path) -> support::ServerProcess {
     })
 }
 
-/// What a record stream sent next: its announcement or a page of records.
+/// What a record stream sent next: its announcement, a page of records, or a presence list.
 enum Sent {
-    Announcement(WorkspaceAnnouncement),
-    Records(WorkspaceRecordPage),
+    Announcement(ReplicaAnnouncement),
+    Records(RecordPage),
+    /// A module's presence list, which no test here publishes.
+    Presence,
 }
 
 async fn next_sent(stream: &mut support::streaming::ClientStream) -> Option<Sent> {
@@ -43,11 +46,15 @@ async fn next_sent(stream: &mut support::streaming::ClientStream) -> Option<Sent
     .ok()??;
     match response.response? {
         pb::watch_workspace_response::Response::Announcement(announcement) => Some(
-            Sent::Announcement(WorkspaceAnnouncement::try_from(announcement).ok()?),
+            Sent::Announcement(ReplicaAnnouncement::try_from(announcement).ok()?),
         ),
         pb::watch_workspace_response::Response::Records(records) => Some(Sent::Records(
             mimux_wire::decode_workspace_records(records).ok()?,
         )),
+        pb::watch_workspace_response::Response::Presence(presence) => {
+            PresenceList::try_from(presence).ok()?;
+            Some(Sent::Presence)
+        }
     }
 }
 
@@ -59,8 +66,9 @@ async fn record_where(
     loop {
         if let Sent::Records(page) = next_sent(stream).await?
             && let Some(record) = page
-                .into_records()
-                .into_iter()
+                .records()
+                .iter()
+                .filter_map(|record| mimux_wire::decode_workspace_record(record).ok())
                 .find(|record| wanted(record.id()))
         {
             return Some(record);

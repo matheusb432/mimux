@@ -97,12 +97,13 @@ mod tests {
     };
 
     use mimux_models::{
-        ProjectId, ScratchSessionBase, UploadFileBytes, UploadFileName, files::AbsoluteFilePath,
+        ProjectId, ProjectPath, ScratchSessionBase, UploadFileBytes, UploadFileName,
+        files::AbsoluteFilePath,
     };
 
     use super::*;
     use crate::{
-        ports::{RemoteProjectUploadError, TerminalIo},
+        ports::{RemoteProjectUploadError, RemoteScratchSessionError, TerminalIo},
         terminal::open_remote_terminal,
     };
 
@@ -147,8 +148,11 @@ mod tests {
             &self,
             _: &RemoteHost,
             _: &ScratchSessionBase,
-        ) -> impl Future<Output = anyhow::Result<SessionName>> + Send {
-            std::future::ready(Err(anyhow::anyhow!("attaching starts no session")))
+            _: Option<&ProjectPath>,
+        ) -> impl Future<Output = Result<SessionName, RemoteScratchSessionError>> + Send {
+            std::future::ready(Err(RemoteScratchSessionError::Failed(anyhow::anyhow!(
+                "attaching starts no session"
+            ))))
         }
 
         fn delete_session(

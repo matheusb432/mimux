@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use mimux_replica_infra::capture;
+
 async fn migrated_pool(root: &Path) -> sqlx::SqlitePool {
     let database_path = mimux_infra::db::database_path_in(root);
     mimux_infra::db::build_runtime_pool(&database_path)
@@ -17,7 +19,7 @@ async fn open_store(pool: &sqlx::SqlitePool) {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO workspace_store (workspace_store_id, incarnation, sync_rev, clock_hlc) \
+        "INSERT INTO replica_store (replica_store_id, incarnation, sync_rev, clock_hlc) \
          VALUES (1, 7, 0, 0)",
     )
     .execute(pool)
@@ -32,8 +34,8 @@ async fn run_statement(pool: &sqlx::SqlitePool, statement: &'static str) {
 
 /// The record's place in the change sequence and whether it is a tombstone.
 async fn record(pool: &sqlx::SqlitePool, kind: &str, key: &str) -> Option<(i64, bool)> {
-    sqlx::query_as("SELECT sync_rev, deleted FROM workspace_record WHERE kind = ?1 AND key = ?2")
-        .bind(kind)
+    sqlx::query_as("SELECT sync_rev, deleted FROM replica_record WHERE kind = ?1 AND key = ?2")
+        .bind(format!("core.{kind}"))
         .bind(key)
         .fetch_optional(pool)
         .await
@@ -45,7 +47,7 @@ async fn shared_id(pool: &sqlx::SqlitePool, statement: &'static str) -> String {
 }
 
 async fn sync_rev(pool: &sqlx::SqlitePool) -> i64 {
-    sqlx::query_scalar("SELECT sync_rev FROM workspace_store")
+    sqlx::query_scalar("SELECT sync_rev FROM replica_store")
         .fetch_one(pool)
         .await
         .unwrap()
@@ -60,7 +62,7 @@ async fn writes_stay_unrecorded_until_the_store_opens() {
         "INSERT INTO profile (name, position, appearance_color) VALUES ('work', 0, '#102030')",
     )
     .await;
-    let records: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_record")
+    let records: i64 = sqlx::query_scalar("SELECT count(*) FROM replica_record")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -120,8 +122,8 @@ async fn profile_and_project_writes_stamp_their_records_and_deletes_leave_tombst
     assert!(record(&pool, "profile_order", "").await.unwrap() > order);
 
     let version: (i64, String) = sqlx::query_as(
-        "SELECT version_hlc, version_machine FROM workspace_record \
-         WHERE kind = 'project' AND key = 'ALP'",
+        "SELECT version_hlc, version_machine FROM replica_record \
+         WHERE kind = 'core.project' AND key = 'ALP'",
     )
     .fetch_one(&pool)
     .await
@@ -315,10 +317,10 @@ const UNREPLICATED_TABLES: [&str; 15] = [
     "push_subscription",
     "push_vapid_key",
     "terminal_action_kind",
-    "workspace_parked",
-    "workspace_peer",
-    "workspace_record",
-    "workspace_store",
+    "replica_parked",
+    "replica_peer",
+    "replica_record",
+    "replica_store",
 ];
 
 /// The columns each table whose update trigger names its columns leaves unstamped: row IDs, what
@@ -352,13 +354,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     const EVERY_WRITE: [&str; 3] = ["insert", "update", "delete"];
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
-    let triggers: Vec<(String, String)> = sqlx::query_as(
-        "SELECT tbl_name, name FROM sqlite_master \
-         WHERE type = 'trigger' AND name GLOB '*_workspace_*'",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let triggers = capture::stamping_triggers(&pool).await.unwrap();
     let replicated: [(&str, &[&str]); 20] = [
         ("profile", &["insert", "update", "position", "delete"]),
         ("profile_project", &EVERY_WRITE),
@@ -384,9 +380,12 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     let mut wanted: Vec<(String, String)> = replicated
         .iter()
         .flat_map(|(table, writes)| {
-            writes
-                .iter()
-                .map(move |write| ((*table).to_owned(), format!("{table}_workspace_{write}")))
+            writes.iter().map(move |write| {
+                (
+                    (*table).to_owned(),
+                    capture::stamping_trigger_name(table, write),
+                )
+            })
         })
         .collect();
     wanted.sort();
@@ -394,9 +393,11 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     found.sort();
     assert_eq!(found, wanted);
 
+    // Module tables carry their module's prefix and replicate through that module's record kinds.
     let mut tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' \
-         AND name NOT GLOB 'sqlite_*' AND name <> '_sqlx_migrations' ORDER BY name",
+         AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_sqlx_migrations*' \
+         AND name NOT GLOB 'git_*' ORDER BY name",
     )
     .fetch_all(&pool)
     .await
@@ -421,26 +422,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
 async fn every_column_of_a_column_filtered_table_is_stamped_or_listed_as_unstamped() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
-    let filtered: Vec<(String, String)> = sqlx::query_as(
-        "SELECT tbl_name, sql FROM sqlite_master \
-         WHERE type = 'trigger' AND name GLOB '*_workspace_*' AND sql LIKE '%UPDATE OF%'",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    let mut stamped: std::collections::BTreeMap<String, Vec<String>> =
-        std::collections::BTreeMap::new();
-    for (table, sql) in filtered {
-        let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-        let columns = sql
-            .split_once("UPDATE OF")
-            .and_then(|(_, rest)| rest.split_once(" ON "))
-            .map_or("", |(columns, _)| columns);
-        stamped
-            .entry(table)
-            .or_default()
-            .extend(columns.split(',').map(|column| column.trim().to_owned()));
-    }
+    let stamped = capture::stamped_columns(&pool).await.unwrap();
     assert_eq!(
         stamped.keys().map(String::as_str).collect::<Vec<_>>(),
         UNSTAMPED_COLUMNS

@@ -38,7 +38,7 @@ The [CLI API map](../cli-api.md) maps PWA database mutations to a resource comma
 | The MCP server coding agents run as `mimux mcp` | [MCP crate](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns the contract |
 | Resource monitor recordings, reports, waits, and snapshots | [Monitor commands](../../crates/mimux-cli/src/monitor.rs); [Backend](backend.md#resource-monitors) owns the contract |
 | Requests another machine's server relays to this one, for files, terminal paths, terminal panes, and thread resumes | [Forward](../../crates/mimux-cli/src/forward.rs); [Files](files.md#browsing-and-uploads) owns the contract |
-| Joining, leaving, and reporting workspace replication, backups, and the record stream for observing boxes | [Workspace commands](../../crates/mimux-cli/src/workspace.rs); [Backend](backend.md#workspace-replication) owns the contract |
+| Joining, leaving, and reporting workspace replication, backups, and the record stream for observing boxes | [Workspace commands](../../crates/mimux-cli/src/workspace.rs); [Backend](backend.md#replication) owns the contract |
 
 ## Implementation boundaries
 
@@ -85,7 +85,7 @@ Connection commands invoke the validated sibling `mimux-server connections` comm
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
 Exclude host credentials, machine/device identity, the active profile, LAN access, the workspace store with its records, peers, and parked records, `remote.name`, `remote.hosts`, `apps`, and saved tabs on other hosts from snapshots and retain the target's values on import.
-Import refuses a target with joined peers unless `--force` is passed, keeps the target's shared IDs for the imported records that match its own, and marks its workspace store to restamp, so the imported workspace replaces the one its joined peers hold, as [Backend](backend.md#workspace-replication) describes.
+Import refuses a target with joined peers unless `--force` is passed, keeps the target's shared IDs for the imported records that match its own, and marks its replica store to restamp, so the imported workspace replaces the one its joined peers hold, as [Backend](backend.md#replication) describes.
 [The snapshot](../../crates/mimux-infra/src/snapshot.rs) carries the source's own tabs with no host, which the target's server [names](terminal/tabs.md#tab-intent-and-navigation) when it starts.
 Import gives the snapshot's profiles the target's ids for its profiles of the same name and the rest ids none of the target's hold, so the ids the target keeps, its active profile and mimux-gui's remembered profiles included, name the same profile or none.
 The window state mimux-gui keeps under `gui/<port>/`, the Ask window's conversations and context pointers included, and the Ask home beside the database stay outside snapshots.

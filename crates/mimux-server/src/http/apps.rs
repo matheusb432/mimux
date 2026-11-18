@@ -53,8 +53,9 @@ const FORWARDED_REQUEST_HEADERS: [HeaderName; 14] = [
     header::USER_AGENT,
 ];
 
-const FORWARDED_RESPONSE_HEADERS: [HeaderName; 15] = [
+const FORWARDED_RESPONSE_HEADERS: [HeaderName; 16] = [
     header::ACCEPT_RANGES,
+    header::ACCESS_CONTROL_EXPOSE_HEADERS,
     header::CACHE_CONTROL,
     header::CONTENT_DISPOSITION,
     header::CONTENT_ENCODING,
@@ -70,6 +71,11 @@ const FORWARDED_RESPONSE_HEADERS: [HeaderName; 15] = [
     header::RETRY_AFTER,
     header::VARY,
 ];
+
+/// The response headers an opaque frame's scripts read beyond the CORS-safelisted ones, besides
+/// any the app exposes.
+const OPAQUE_FRAME_EXPOSED_HEADERS: [&str; 4] =
+    ["Accept-Ranges", "Content-Range", "ETag", "Retry-After"];
 
 /// Routes every request under a grant to the proxy; [`crate::connections::protect`] has
 /// authorized the grant and answered preflights before it runs.
@@ -412,26 +418,53 @@ fn isolate(request: &HeaderMap, response: &mut HeaderMap) {
     if !response.contains_key(header::CACHE_CONTROL) {
         response.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
-    if allow_opaque_origin(request, response) {
-        response.insert(
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("Accept-Ranges, Content-Range, ETag, Retry-After"),
-        );
-    }
+    allow_opaque_origin(request, response);
 }
 
-/// Lets the frame's scripts, whose origin is opaque, read the response.
-fn allow_opaque_origin(request: &HeaderMap, response: &mut HeaderMap) -> bool {
+/// Lets the frame's scripts, whose origin is opaque, read the response and the headers they need
+/// for ranges, revalidation and retries, and keeps caches from answering a request with a
+/// response stored for another `Origin`.
+fn allow_opaque_origin(request: &HeaderMap, response: &mut HeaderMap) {
+    let varies_by_origin = response.get_all(header::VARY).iter().any(|vary| {
+        vary.to_str().is_ok_and(|vary| {
+            vary.split(',')
+                .map(str::trim)
+                .any(|name| name == "*" || name.eq_ignore_ascii_case("origin"))
+        })
+    });
+    if !varies_by_origin {
+        response.append(header::VARY, HeaderValue::from_static("Origin"));
+    }
     let is_opaque = request
         .get(header::ORIGIN)
         .is_some_and(|origin| origin == "null");
-    if is_opaque {
-        response.insert(
-            header::ACCESS_CONTROL_ALLOW_ORIGIN,
-            HeaderValue::from_static("null"),
-        );
+    if !is_opaque {
+        return;
     }
-    is_opaque
+    response.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("null"),
+    );
+    let exposed: Vec<String> = response
+        .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|name| name.trim().to_owned())
+        .collect();
+    let missing: Vec<&str> = OPAQUE_FRAME_EXPOSED_HEADERS
+        .into_iter()
+        .filter(|name| {
+            !exposed
+                .iter()
+                .any(|exposed| exposed.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    if !missing.is_empty()
+        && let Ok(value) = HeaderValue::from_str(&missing.join(", "))
+    {
+        response.append(header::ACCESS_CONTROL_EXPOSE_HEADERS, value);
+    }
 }
 
 /// A frame link opened as a page, which the service worker reports when it forwards it.
@@ -603,11 +636,52 @@ mod tests {
         );
         assert_eq!(response[header::CACHE_CONTROL], "max-age=60");
         assert_eq!(response[header::ACCESS_CONTROL_ALLOW_ORIGIN], "null");
+        assert_eq!(response[header::VARY], "Origin");
+        assert_eq!(
+            response[header::ACCESS_CONTROL_EXPOSE_HEADERS],
+            "Accept-Ranges, Content-Range, ETag, Retry-After"
+        );
 
         let mut response = HeaderMap::new();
+        response.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("X-Round, etag"),
+        );
+        isolate(&request, &mut response);
+        assert_eq!(
+            response
+                .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                .iter()
+                .collect::<Vec<_>>(),
+            ["X-Round, etag", "Accept-Ranges, Content-Range, Retry-After"]
+        );
+
+        let mut response = HeaderMap::new();
+        response.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
         isolate(&HeaderMap::new(), &mut response);
+        assert_eq!(
+            response.get_all(header::VARY).iter().collect::<Vec<_>>(),
+            ["Accept-Encoding", "Origin"]
+        );
         assert_eq!(response[header::CACHE_CONTROL], "no-store");
         assert!(!response.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
         assert!(!response.contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
+    }
+
+    #[test]
+    fn mimux_overload_answers_let_opaque_frames_read_when_to_retry() {
+        let mut request = HeaderMap::new();
+        request.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        let response = error_response(StatusCode::SERVICE_UNAVAILABLE, "Busy.", &request);
+        let headers = response.headers();
+        assert!(headers.contains_key(header::RETRY_AFTER));
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], "null");
+        assert_eq!(headers[header::VARY], "Origin");
+        assert!(
+            headers[header::ACCESS_CONTROL_EXPOSE_HEADERS]
+                .to_str()
+                .unwrap()
+                .contains("Retry-After")
+        );
     }
 }

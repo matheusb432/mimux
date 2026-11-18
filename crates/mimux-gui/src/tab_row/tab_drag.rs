@@ -74,7 +74,7 @@ impl TabDrop {
                     .iter()
                     .map(|tab| match keys.get(*tab)? {
                         TabRowKey::Session(session) => Some(session.clone()),
-                        TabRowKey::Settings => None,
+                        TabRowKey::LocalShell(_) | TabRowKey::Settings => None,
                     })
                     .collect();
                 Some(MoveDesktopTabs::Tabs {

@@ -92,6 +92,53 @@ async fn import_keeps_the_receivers_active_profile_when_the_snapshot_has_it() {
 }
 
 #[tokio::test]
+async fn a_snapshot_from_before_the_git_module_gains_the_git_catalog_on_import() {
+    let directory = tempfile::tempdir().unwrap();
+    let snapshot = exported_snapshot(directory.path()).await;
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&snapshot)
+                .foreign_keys(false),
+        )
+        .await
+        .unwrap();
+    let git_objects: Vec<(String, String)> = sqlx::query_as(
+        "SELECT type, name FROM sqlite_schema \
+         WHERE (name LIKE 'git\\_%' ESCAPE '\\' OR name = '_sqlx_migrations_git') \
+         AND type IN ('table', 'view') ORDER BY type = 'table'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    for (kind, name) in git_objects {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP {kind} {name}")))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    pool.close().await;
+    let receiver =
+        migrated_database(&directory.path().join("receiver"), &["work"], Some("work")).await;
+    let staged = directory.path().join("staged.db");
+
+    let staged_snapshot =
+        mimux_infra::snapshot::stage_database_snapshot(&snapshot, &staged, &receiver)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        staged_snapshot.snapshot_schema_version,
+        staged_snapshot.schema_version
+    );
+    assert_eq!(
+        count_on(&staged, "SELECT count(*) FROM _sqlx_migrations_git").await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn import_clears_an_active_profile_the_snapshot_lacks() {
     let directory = tempfile::tempdir().unwrap();
     let snapshot = exported_snapshot(directory.path()).await;
@@ -339,7 +386,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     record_local_machine(&source, "tower").await;
     execute_on(
         &source,
-        "INSERT INTO workspace_store (workspace_store_id, incarnation, sync_rev, clock_hlc) \
+        "INSERT INTO replica_store (replica_store_id, incarnation, sync_rev, clock_hlc) \
          VALUES (1, 7, 0, 0)",
     )
     .await;
@@ -350,7 +397,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     .await;
     execute_on(
         &source,
-        "INSERT INTO workspace_peer (peer_machine, sync_rev, joined_at) VALUES ('gus', 0, 1)",
+        "INSERT INTO replica_peer (peer_machine, sync_rev, joined_at) VALUES ('gus', 0, 1)",
     )
     .await;
     execute_on(
@@ -363,9 +410,9 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
         .await
         .unwrap();
     for statement in [
-        "SELECT count(*) FROM workspace_store",
-        "SELECT count(*) FROM workspace_record",
-        "SELECT count(*) FROM workspace_peer",
+        "SELECT count(*) FROM replica_store",
+        "SELECT count(*) FROM replica_record",
+        "SELECT count(*) FROM replica_peer",
         "SELECT count(*) FROM lan_configuration",
     ] {
         assert_eq!(count_on(&snapshot, statement).await, 0, "{statement}");
@@ -375,7 +422,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     record_local_machine(&receiver, "gus").await;
     execute_on(
         &receiver,
-        "INSERT INTO workspace_store (workspace_store_id, incarnation, sync_rev, clock_hlc) \
+        "INSERT INTO replica_store (replica_store_id, incarnation, sync_rev, clock_hlc) \
          VALUES (1, 9, 0, 0)",
     )
     .await;
@@ -386,7 +433,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     .await;
     execute_on(
         &receiver,
-        "INSERT INTO workspace_peer (peer_machine, sync_rev, joined_at) VALUES ('tower', 0, 1)",
+        "INSERT INTO replica_peer (peer_machine, sync_rev, joined_at) VALUES ('tower', 0, 1)",
     )
     .await;
     execute_on(
@@ -402,7 +449,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     assert_eq!(
         count_on(
             &staged,
-            "SELECT count(*) FROM workspace_store WHERE incarnation = 9 AND restamp = 1"
+            "SELECT count(*) FROM replica_store WHERE incarnation = 9 AND restamp = 1"
         )
         .await,
         1
@@ -410,7 +457,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     assert_eq!(
         count_on(
             &staged,
-            "SELECT count(*) FROM workspace_record WHERE kind = 'system_settings'"
+            "SELECT count(*) FROM replica_record WHERE kind = 'core.system_settings'"
         )
         .await,
         1
@@ -418,7 +465,7 @@ async fn handoff_keeps_each_machines_lan_access_and_workspace_store() {
     assert_eq!(
         count_on(
             &staged,
-            "SELECT count(*) FROM workspace_peer WHERE peer_machine = 'tower'"
+            "SELECT count(*) FROM replica_peer WHERE peer_machine = 'tower'"
         )
         .await,
         1

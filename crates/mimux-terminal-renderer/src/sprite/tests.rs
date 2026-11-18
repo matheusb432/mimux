@@ -102,6 +102,40 @@ fn bar_cursor_straddles_the_left_edge() {
     assert_eq!((sprite.offset_x, sprite.offset_y), (-1, 20));
 }
 
+// Expected sizes and offsets come from Ghostty 1.4.0's Face.zig test "full height cursor
+// sprites respect cursor height metric", whose 8x16 cell this matches.
+#[test]
+fn full_height_cursors_take_the_cursor_height_centered_in_the_cell() {
+    let mut metrics = CellMetrics::from_face_metrics(&face_metrics(8.0, 12.0, 4.0, None));
+    assert_eq!(metrics.cell_height, 16);
+    for (cursor_height, offset_y) in [(12, 14), (16, 16), (20, 18)] {
+        metrics.cursor_height = cursor_height;
+        for sprite in [
+            Sprite::CursorBar,
+            Sprite::CursorRect,
+            Sprite::CursorHollowRect,
+        ] {
+            let drawn = rasterize_sprite(sprite, &metrics, CellSpan::One);
+            assert_eq!(
+                (drawn.bitmap.height(), drawn.offset_y),
+                (cursor_height, offset_y),
+                "{sprite:?} at {cursor_height} pixels"
+            );
+        }
+    }
+}
+
+#[test]
+fn underline_cursor_ignores_the_cursor_height() {
+    let mut metrics = metrics();
+    let full = rasterize_sprite(Sprite::CursorUnderline, &metrics, CellSpan::One);
+    metrics.cursor_height = 8;
+    assert_eq!(
+        rasterize_sprite(Sprite::CursorUnderline, &metrics, CellSpan::One),
+        full
+    );
+}
+
 #[test]
 fn overline_above_the_cell_stops_at_the_canvas_edge() {
     let mut metrics = metrics();

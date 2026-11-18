@@ -107,9 +107,11 @@ impl FilePreviewView {
             .valign(gtk4::Align::Center)
             .css_classes(["file-preview-status"])
             .build();
+        // Only the shown page sets the width, so a narrow card fits the one it shows.
         let pages = gtk4::Stack::builder()
             .hexpand(true)
             .vexpand(true)
+            .hhomogeneous(false)
             .css_classes(["file-preview"])
             .build();
         pages.add_named(&source_page, Some(PAGE_SOURCE));
@@ -298,6 +300,8 @@ impl FilePreviewView {
     fn unsupported_page(self: &Rc<Self>) -> gtk4::Box {
         let message = gtk4::Label::builder()
             .label("No preview for this file")
+            .wrap(true)
+            .justify(gtk4::Justification::Center)
             .css_classes(["title-4"])
             .build();
         let open = gtk4::Button::builder()
@@ -317,14 +321,22 @@ impl FilePreviewView {
                 file_actions::copy_path(button, preview.path().as_str());
             }
         });
-        let actions = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
+        // Side by side, or one above the other in a card too narrow for both.
+        let actions = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .max_children_per_line(2)
+            .column_spacing(8)
+            .row_spacing(8)
             .halign(gtk4::Align::Center)
             .build();
-        actions.append(&open);
+        for button in [&open, &copy] {
+            let child = gtk4::FlowBoxChild::builder()
+                .focusable(false)
+                .child(button)
+                .build();
+            actions.append(&child);
+        }
         self.open_in_app.replace(Some(open));
-        actions.append(&copy);
         let page = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(14)

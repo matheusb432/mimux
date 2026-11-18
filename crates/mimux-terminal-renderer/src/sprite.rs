@@ -1,7 +1,7 @@
 //! Glyphs drawn from the cell metrics instead of a font: text decorations, cursors, and the
 //! box-drawing, block, braille, Powerline, branch, and legacy computing characters.
 //!
-//! Ported from Ghostty 1.3.1's `src/font/sprite` (see `LICENSE-GHOSTTY`). Pixels and
+//! Ported from Ghostty 1.4.0's `src/font/sprite` (see `LICENSE-GHOSTTY`). Pixels and
 //! rectangles are written to the coverage canvas directly, as Ghostty writes them, so sprites
 //! made only of them match Ghostty's pixel for pixel. Ghostty anti-aliases curves and diagonals
 //! with z2d; `tiny-skia` rasterizes those paths here, so their edges may differ slightly.
@@ -153,14 +153,19 @@ pub struct RasterizedSprite {
     pub offset_y: i32,
 }
 
-/// Draws `sprite` over `span` cells.
+/// Draws `sprite` over `span` cells. The block, hollow block, and bar cursors take the cursor
+/// height, centered in the cell, as Ghostty 1.4.0's `adjust-cursor-height` asks.
 #[must_use]
 pub fn rasterize_sprite(sprite: Sprite, metrics: &CellMetrics, span: CellSpan) -> RasterizedSprite {
     let width = match span {
         CellSpan::One => metrics.cell_width,
         CellSpan::Two => metrics.cell_width.saturating_mul(2),
     };
-    let Some(mut canvas) = Canvas::new(width, metrics.cell_height) else {
+    let height = match sprite {
+        Sprite::CursorRect | Sprite::CursorHollowRect | Sprite::CursorBar => metrics.cursor_height,
+        _ => metrics.cell_height,
+    };
+    let Some(mut canvas) = Canvas::new(width, height) else {
         return RasterizedSprite {
             bitmap: Bitmap::empty(AtlasFormat::Grayscale),
             offset_x: 0,
@@ -185,5 +190,10 @@ pub fn rasterize_sprite(sprite: Sprite, metrics: &CellMetrics, span: CellSpan) -
             }
         }
     }
-    canvas.into_sprite()
+    let mut rasterized = canvas.into_sprite();
+    let centering = (i64::from(metrics.cell_height) - i64::from(height)) / 2;
+    rasterized.offset_y = rasterized
+        .offset_y
+        .saturating_add(i32::try_from(centering).unwrap_or(i32::MAX));
+    rasterized
 }

@@ -170,7 +170,7 @@ async fn follow(
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum WaitOutcome {
-    /// An agent of the named sessions waits on its owner, is done, or failed.
+    /// An agent of the named sessions waits on its owner, is done, failed, or went silent.
     Settled,
     /// The thread of an agent seen in the named sessions ended.
     Ended,
@@ -186,22 +186,26 @@ enum WaitState {
     Delegating,
     Done,
     Failed,
+    /// Its open turn went without a report or a running call long enough to count as silent.
+    Silent,
     /// Its thread ended during the wait.
     Ended,
 }
 
 impl WaitState {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Working,
         Self::Waiting,
         Self::Delegating,
         Self::Done,
         Self::Failed,
+        Self::Silent,
         Self::Ended,
     ];
 
     const fn of(agent: &AgentStatus) -> Self {
         match &agent.activity {
+            _ if agent.silent_since.is_some() => Self::Silent,
             AgentActivity::Working => Self::Working,
             AgentActivity::Waiting(_) => Self::Waiting,
             AgentActivity::Done(_) if agent.is_delegating() => Self::Delegating,
@@ -217,14 +221,18 @@ impl WaitState {
             Self::Delegating => "delegating",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Silent => "silent",
             Self::Ended => "ended",
         }
     }
 
     /// Whether the agent no longer works for its owner: it waits on them, is done with no
-    /// subagent left working for it, or failed.
+    /// subagent left working for it, failed, or went silent.
     const fn settles(self) -> bool {
-        matches!(self, Self::Waiting | Self::Done | Self::Failed)
+        matches!(
+            self,
+            Self::Waiting | Self::Done | Self::Failed | Self::Silent
+        )
     }
 }
 
@@ -399,7 +407,7 @@ struct AgentRecord {
     harness: &'static str,
     conversation: String,
     pane: String,
-    /// `working`, `waiting`, `delegating`, `done`, `failed`, or `ended`.
+    /// `working`, `waiting`, `delegating`, `done`, `failed`, `silent`, or `ended`.
     state: &'static str,
     /// The activity revision an answer names.
     revision: u64,
@@ -456,6 +464,7 @@ mod tests {
             context_tokens: None,
             title: None,
             claude_home: None,
+            silent_since: None,
         }
     }
 

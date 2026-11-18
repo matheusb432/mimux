@@ -202,6 +202,7 @@ pub(crate) async fn run(
             command: command.as_ref().to_owned(),
             busy_allowed,
             posix_shell_required,
+            idle_session_name: None,
         }))
         .await
         .map_err(|status| typing_error(RpcError::from(status)))?

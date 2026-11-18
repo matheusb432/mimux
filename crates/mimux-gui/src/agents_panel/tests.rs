@@ -38,6 +38,7 @@ fn row(index: usize, zone: AgentZone) -> AgentRowView {
         reviewing: false,
         ask: None,
         resumable: false,
+        working_directory: None,
         freshness: AgentRowFreshness::Current,
         notice: None,
         project: ProjectAppearance::default(),
@@ -262,6 +263,76 @@ fn review_controls_follow_pending_changes_and_dismiss_outdated_actions() {
     view.closed[0].reviewing = false;
     panel.show(&view);
     assert!(reopen.is_sensitive());
+    window.close();
+}
+
+/// Whether `widget` or one of its descendants is a label reading `text`.
+fn holds_label(widget: &gtk4::Widget, text: &str) -> bool {
+    if widget
+        .downcast_ref::<gtk4::Label>()
+        .is_some_and(|label| label.label() == text)
+    {
+        return true;
+    }
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        if holds_label(&next, text) {
+            return true;
+        }
+        child = next.next_sibling();
+    }
+    false
+}
+
+/// The button among `root`'s descendants whose label reads `text`.
+fn button_labeled(root: &gtk4::Widget, text: &str) -> Option<gtk4::Button> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(button) = widget.downcast_ref::<gtk4::Button>()
+            && holds_label(&widget, text)
+        {
+            return Some(button.clone());
+        }
+        if let Some(found) = button_labeled(&widget, text) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+#[test]
+#[ignore = "requires GTK on a private display"]
+fn a_rows_menu_opens_a_shell_in_its_working_directory_when_it_has_one() {
+    const SHELL_ITEM: &str = "Open shell in working directory";
+    gtk4::init().unwrap();
+    let layer = OverlayLayer::new();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&commands);
+    let panel = AgentsPanel::new(
+        &layer,
+        Rc::new(move |command| recorded.borrow_mut().push(command)),
+    );
+    let mut view = view(3);
+    let directory = ProjectPath::try_new("/srv/fixture-0".into()).unwrap();
+    view.to_review[0].working_directory = Some(directory.clone());
+    panel.show(&view);
+    layer.set_child(&panel.root);
+    let window = gtk4::Window::builder().child(layer.widget()).build();
+    window.present();
+    let menu = Rc::clone(&panel.row_menu);
+    let row = Rc::clone(&panel.rows.borrow()[&view.to_review[0].key]);
+    menu.open(&view.to_review[0], row.widget(), 0.0, 0.0);
+    let item = button_labeled(menu.menu.panel().widget().upcast_ref(), SHELL_ITEM).unwrap();
+    item.emit_clicked();
+    assert!(matches!(
+        commands.borrow().last(),
+        Some(AgentsPanelCommand::OpenShell { session, directory: opened })
+            if session == &view.to_review[0].session && opened == &directory
+    ));
+    let without = Rc::clone(&panel.rows.borrow()[&view.working[0].key]);
+    menu.open(&view.working[0], without.widget(), 0.0, 0.0);
+    assert!(button_labeled(menu.menu.panel().widget().upcast_ref(), SHELL_ITEM).is_none());
     window.close();
 }
 

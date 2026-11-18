@@ -27,7 +27,7 @@ use mimux_models::{
         Appearance, AppearanceError, DesktopWindow, FontFamily, FontSize, InheritedAppearance,
         Opacity, Padding, ShaderStack, Theme, WindowAppearance,
         config::{CustomShaderAnimation, ShaderFrameRate},
-        shader_catalog::{CatalogShader, CatalogShaderIndex, ShaderCatalog},
+        shader_catalog::{CatalogShader, CatalogShaderIndex, ShaderCatalog, ShaderRole},
     },
 };
 
@@ -39,9 +39,10 @@ use self::{
 pub use self::{
     requests::EditorRequest,
     view::{
-        AppearancePanelView, CatalogShaderView, ChoiceListView, ChoiceRowView, EditedWindowView,
-        ExpandedView, FieldMarks, FieldView, PanelNotice, ShaderCatalogView, ShaderRoleView,
-        ShaderRowView, animation_label, shader_fps_label,
+        AppearancePanelView, ChoiceListView, ChoiceRowView, ChosenShaderView, EditedWindowView,
+        ExpandedView, FieldMarks, FieldView, OutsideShaderView, PanelNotice, ShaderRoleRowView,
+        ShaderStripView, ShadersView, StripCardView, StripDescriptionView, StripTabView,
+        animation_label, role_title, shader_fps_label,
     },
 };
 use crate::{
@@ -61,6 +62,15 @@ pub const CHOICE_ROWS_MAX: usize = 400;
 pub const QUERY_CHARS_MAX: usize = 64;
 /// How far a key moves the opacity, in percent.
 const OPACITY_STEP_PERCENT: u16 = 5;
+/// The roles in the order the panel's rows and the strip's tabs show them: the scene first, then
+/// what follows the cursor, then what lies over everything.
+pub const STRIP_ROLES: [ShaderRole; 5] = [
+    ShaderRole::Landscape,
+    ShaderRole::Cursor,
+    ShaderRole::Trail,
+    ShaderRole::Typing,
+    ShaderRole::Overlay,
+];
 
 /// A value the draft can customize over the Ghostty configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,10 +144,12 @@ impl AppearanceField {
 pub enum AppearanceRow {
     /// The window whose values the rows below it edit.
     EditedWindow,
+    /// The Shaders group's heading, whose `custom ↺` returns the stack to Ghostty's.
     Shaders,
-    /// The shader at this position of the stack.
-    Shader(usize),
-    AddShader,
+    /// A role's row, which opens the shader strip on it.
+    ShaderRole(ShaderRole),
+    /// The shader outside the catalog at this position among them.
+    OutsideShader(usize),
     Animation,
     ShaderFps,
     Font,
@@ -161,7 +173,9 @@ impl AppearanceRow {
             Self::Theme => Some(AppearanceField::Theme),
             Self::Padding => Some(AppearanceField::Padding),
             Self::Opacity => Some(AppearanceField::Opacity),
-            Self::Shaders | Self::Shader(_) | Self::AddShader => Some(AppearanceField::Shaders),
+            Self::Shaders | Self::ShaderRole(_) | Self::OutsideShader(_) => {
+                Some(AppearanceField::Shaders)
+            }
             Self::Animation => Some(AppearanceField::Animation),
             Self::ShaderFps => Some(AppearanceField::ShaderFps),
             Self::EditedWindow | Self::TabTitle => None,
@@ -173,23 +187,26 @@ impl AppearanceRow {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AppearanceCommand {
     /// Moves the keyboard to the previous row; in an expanded font or theme list, chooses the
-    /// previous match, and in the shader catalog, highlights the previous shader.
+    /// previous match, and in the shader strip, shows the previous role.
     Up,
     Down,
-    /// Steps the keyboard row's value back.
+    /// Steps the keyboard row's value back; in the shader strip, highlights the previous shader,
+    /// which previews.
     Left,
     Right,
-    /// Expands or collapses the keyboard row's list, or adds the highlighted catalog shader.
+    /// Expands or collapses the keyboard row's list or strip, or keeps the strip's highlighted
+    /// shader.
     Activate,
-    /// Returns the keyboard row's value to the Ghostty configuration's, or removes the row's
-    /// shader from the stack.
+    /// Returns the keyboard row's value to the Ghostty configuration's, clears the role's
+    /// shaders, or removes the row's shader outside the catalog.
     Reset,
-    /// Collapses the expanded list, or else closes the panel.
+    /// Closes the shader strip, returning to the kept shaders, or collapses the expanded list, or
+    /// else closes the panel.
     Dismiss,
     Save,
     /// Drops the unsaved changes.
     Revert,
-    /// Expands or collapses `row`'s list: fonts, themes, or the shader catalog.
+    /// Expands or collapses `row`'s list: fonts, themes, or the shader strip on a role.
     ToggleList(AppearanceRow),
     /// Replaces the expanded font or theme list's search.
     Search(String),
@@ -207,12 +224,21 @@ pub enum AppearanceCommand {
     /// Edits `window`'s values.
     SetEditedWindow(DesktopWindow),
     SetTabTitle(TerminalTabTitleMode),
-    /// Removes the shader at this position of the stack.
+    /// Removes the shader outside the catalog at this position among them.
     RemoveShader(usize),
-    /// Adds a catalog shader, replacing its exclusive role's, or removes an overlay the stack
-    /// holds.
-    AddShader(CatalogShaderIndex),
-    HighlightShader(CatalogShaderIndex),
+    /// Shows `role`'s shaders in the open strip.
+    ShowStripRole(ShaderRole),
+    /// Highlights and keeps a card of the strip: a shader in place of its exclusive role's, an
+    /// overlay turned on or off, or none for the strip's role.
+    ChooseShader(StripCard),
+}
+
+/// A card of the shader strip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StripCard {
+    /// No shader for the strip's exclusive role.
+    None,
+    Shader(CatalogShaderIndex),
 }
 
 /// What the window does for a command.
@@ -230,10 +256,11 @@ enum Expansion {
     Themes {
         query: String,
     },
-    /// The shader catalog by role; the highlighted shader, which the current catalog holds,
-    /// previews in its role's place.
+    /// The shader strip over the terminal on `role`: the highlighted card, whose shader the
+    /// current catalog holds, previews in place of what the draft keeps for the role.
     Shaders {
-        highlighted: Option<CatalogShaderIndex>,
+        role: ShaderRole,
+        highlighted: StripCard,
     },
 }
 
@@ -261,6 +288,9 @@ pub struct AppearancePanel {
     revision: u64,
     /// The revision a preview already covers, or that needs none.
     previewed: u64,
+    /// Whether the last change of what the windows preview changed more than the shader stack,
+    /// so its preview waits for the draft to settle.
+    preview_waits: bool,
     /// The tab title mode asked for and not yet reported by the server.
     tab_title_asked: Option<TerminalTabTitleMode>,
 }
@@ -290,6 +320,7 @@ impl AppearancePanel {
             error: None,
             revision: 0,
             previewed: 0,
+            preview_waits: true,
             tab_title_asked: None,
         }
     }
@@ -312,18 +343,23 @@ impl AppearancePanel {
     /// and is no longer highlighted otherwise.
     pub fn set_choices(&mut self, choices: AppearanceChoices) {
         let preview_before = self.preview_appearance();
-        if let Ok(shaders) = &choices.shaders {
-            let highlighted = self
-                .highlighted_shader()
-                .and_then(|(_, shader)| shaders.catalog.index_of(&shader.path));
-            if let Some(Expansion::Shaders {
-                highlighted: current,
-            }) = &mut self.expansion
-            {
-                *current = highlighted;
-            }
-        }
+        let highlighted_path = self
+            .highlighted_shader()
+            .map(|(_, shader)| shader.path.clone());
+        let catalog_read = choices.shaders.is_ok();
         self.choices.take(choices);
+        if catalog_read
+            && let Some(Expansion::Shaders { role, highlighted }) = self.expansion
+            && let StripCard::Shader(_) = highlighted
+        {
+            let card = highlighted_path
+                .and_then(|path| self.catalog()?.index_of(&path))
+                .map_or_else(|| self.kept_card(role), StripCard::Shader);
+            self.expansion = Some(Expansion::Shaders {
+                role,
+                highlighted: card,
+            });
+        }
         if self.preview_appearance() != preview_before {
             self.revision += 1;
         }
@@ -357,8 +393,10 @@ impl AppearancePanel {
         let preview_before = self.preview_appearance();
         let revision_before = self.revision;
         let effect = self.apply(command);
-        if self.revision == revision_before && self.preview_appearance() != preview_before {
+        let preview = self.preview_appearance();
+        if self.revision == revision_before && preview != preview_before {
             self.revision += 1;
+            self.preview_waits = !only_shaders_differ(&preview, &preview_before);
         }
         effect
     }
@@ -377,6 +415,11 @@ impl AppearancePanel {
         match command {
             AppearanceCommand::Up => self.step_vertically(false),
             AppearanceCommand::Down => self.step_vertically(true),
+            AppearanceCommand::Left | AppearanceCommand::Right
+                if matches!(self.expansion, Some(Expansion::Shaders { .. })) =>
+            {
+                self.highlight_adjacent(command == AppearanceCommand::Right);
+            }
             AppearanceCommand::Left => self.step_row(self.row, false),
             AppearanceCommand::Right => self.step_row(self.row, true),
             AppearanceCommand::Activate => self.activate(),
@@ -435,19 +478,23 @@ impl AppearancePanel {
                 self.row = AppearanceRow::TabTitle;
                 self.set_tab_title(mode);
             }
-            AppearanceCommand::RemoveShader(position) => self.remove_shader(position),
-            AppearanceCommand::AddShader(index) | AppearanceCommand::HighlightShader(index)
+            AppearanceCommand::RemoveShader(position) => self.remove_outside_shader(position),
+            AppearanceCommand::ShowStripRole(role) => self.open_strip(role),
+            AppearanceCommand::ChooseShader(StripCard::Shader(index))
                 if self.catalog_shader(index).is_none() => {}
-            AppearanceCommand::AddShader(index) => {
-                self.row = AppearanceRow::AddShader;
-                self.expansion = Some(Expansion::Shaders {
-                    highlighted: Some(index),
-                });
-                self.add_shader(index);
-            }
-            AppearanceCommand::HighlightShader(index) => {
-                if let Some(Expansion::Shaders { highlighted }) = &mut self.expansion {
-                    *highlighted = Some(index);
+            AppearanceCommand::ChooseShader(card) => {
+                if let Some(Expansion::Shaders { role, .. }) = self.expansion {
+                    let role = match card {
+                        StripCard::Shader(index) => self
+                            .catalog_shader(index)
+                            .map_or(role, |shader| shader.role),
+                        StripCard::None => role,
+                    };
+                    self.expansion = Some(Expansion::Shaders {
+                        role,
+                        highlighted: card,
+                    });
+                    self.keep_card(role, card);
                 }
             }
         }
@@ -537,8 +584,8 @@ impl AppearancePanel {
     }
 
     /// Whether a shader the panel's own window previews follows the cursor, so its terminal
-    /// should move the cursor for the shader to draw: while the shader catalog highlights a
-    /// trail or cursor shader for that window.
+    /// should move the cursor for the shader to draw: while the shader strip highlights a
+    /// shader of a role that follows it for that window.
     #[must_use]
     pub fn cursor_motion(&self) -> bool {
         self.edited_window == self.window
@@ -561,18 +608,31 @@ impl AppearancePanel {
             .sum()
     }
 
-    /// The draft, with a highlighted catalog shader standing in for its exclusive role's.
+    /// The draft, with the strip's highlighted card in place of what the draft keeps for its
+    /// exclusive role: a shader standing in for the role's, or none.
     #[must_use]
     pub fn preview_appearance(&self) -> Appearance {
         let mut appearance = self.draft.clone();
-        if let Some((index, shader)) = self.highlighted_shader()
-            && shader.role.is_exclusive()
+        if let Some(Expansion::Shaders { role, highlighted }) = self.expansion
             && let Some(catalog) = self.catalog()
-            && let Ok(stack) = shader_stack::highlighted(&self.stack_entries(), catalog, index)
+            && let Some(Ok(stack)) =
+                shader_stack::previewing(&self.stack_entries(), catalog, role, highlighted)
         {
             appearance.get_mut(self.edited_window).shaders = Some(stack);
         }
         appearance
+    }
+
+    /// How long the window waits for the draft to settle before previewing it: none after a
+    /// shader choice, which a key or click makes one at a time, and [`PREVIEW_DEBOUNCE`]
+    /// otherwise, as for a value a held key steps.
+    #[must_use]
+    pub const fn preview_delay(&self) -> Duration {
+        if self.preview_waits {
+            PREVIEW_DEBOUNCE
+        } else {
+            Duration::ZERO
+        }
     }
 
     #[must_use]
@@ -667,10 +727,11 @@ impl AppearancePanel {
         self.catalog()?.get(index)
     }
 
-    /// The shader the expanded catalog highlights.
+    /// The shader the strip highlights.
     fn highlighted_shader(&self) -> Option<(CatalogShaderIndex, &CatalogShader)> {
         let Some(Expansion::Shaders {
-            highlighted: Some(index),
+            highlighted: StripCard::Shader(index),
+            ..
         }) = &self.expansion
         else {
             return None;
@@ -695,12 +756,13 @@ impl AppearancePanel {
     /// The rows in the order they show: the window they edit, its shader values, its other values,
     /// and the tab title every window shares.
     fn rows(&self) -> Vec<AppearanceRow> {
-        let shaders = (0..self.stack_entries().len()).map(AppearanceRow::Shader);
+        let outside = (0..shader_stack::outside_count(&self.stack_entries()))
+            .map(AppearanceRow::OutsideShader);
         [AppearanceRow::EditedWindow, AppearanceRow::Shaders]
             .into_iter()
-            .chain(shaders)
+            .chain(STRIP_ROLES.map(AppearanceRow::ShaderRole))
+            .chain(outside)
             .chain([
-                AppearanceRow::AddShader,
                 AppearanceRow::Animation,
                 AppearanceRow::ShaderFps,
                 AppearanceRow::Font,
@@ -718,9 +780,15 @@ impl AppearancePanel {
             Some(Expansion::Fonts { .. } | Expansion::Themes { .. }) => {
                 self.choose_adjacent(forward);
             }
-            Some(Expansion::Shaders { highlighted }) => {
-                let highlighted = *highlighted;
-                self.highlight_adjacent(highlighted, forward);
+            Some(Expansion::Shaders { role, .. }) => {
+                let role = *role;
+                if let Some(next) = adjacent(
+                    &STRIP_ROLES.iter().collect::<Vec<_>>(),
+                    Some(&role),
+                    forward,
+                ) {
+                    self.open_strip(*next);
+                }
             }
             None => {
                 let rows = self.rows();
@@ -762,20 +830,21 @@ impl AppearancePanel {
         }
     }
 
-    fn highlight_adjacent(&mut self, highlighted: Option<CatalogShaderIndex>, forward: bool) {
-        let Some(catalog) = self.catalog() else {
+    /// Highlights the strip's card after or before the highlighted one, stopping at either end.
+    fn highlight_adjacent(&mut self, forward: bool) {
+        let Some(Expansion::Shaders { role, highlighted }) = self.expansion else {
             return;
         };
-        let indices: Vec<CatalogShaderIndex> = catalog.indexed().map(|(index, _)| index).collect();
-        let next = adjacent(
-            &indices.iter().collect::<Vec<_>>(),
-            highlighted.as_ref(),
+        let cards = self.strip_cards(role);
+        if let Some(next) = adjacent(
+            &cards.iter().collect::<Vec<_>>(),
+            Some(&highlighted),
             forward,
-        )
-        .copied();
-        if let (Some(next), Some(Expansion::Shaders { highlighted })) = (next, &mut self.expansion)
-        {
-            *highlighted = Some(next);
+        ) {
+            self.expansion = Some(Expansion::Shaders {
+                role,
+                highlighted: *next,
+            });
         }
     }
 
@@ -841,29 +910,23 @@ impl AppearancePanel {
                     self.set_tab_title(*mode);
                 }
             }
-            AppearanceRow::Shaders | AppearanceRow::Shader(_) | AppearanceRow::AddShader => {}
+            AppearanceRow::Shaders
+            | AppearanceRow::ShaderRole(_)
+            | AppearanceRow::OutsideShader(_) => {}
         }
     }
 
     fn activate(&mut self) {
         match (&self.expansion, self.row) {
-            (
-                Some(Expansion::Shaders {
-                    highlighted: Some(index),
-                }),
-                _,
-            ) => {
-                let index = *index;
-                self.add_shader(index);
+            (Some(Expansion::Shaders { role, highlighted }), _) => {
+                let (role, card) = (*role, *highlighted);
+                self.keep_card(role, card);
             }
-            (Some(_), _)
-            | (
-                None,
-                AppearanceRow::Font
-                | AppearanceRow::Theme
-                | AppearanceRow::Shaders
-                | AppearanceRow::AddShader,
-            ) => self.toggle_list(),
+            (Some(_), _) | (None, AppearanceRow::Font | AppearanceRow::Theme) => {
+                self.toggle_list();
+            }
+            (None, AppearanceRow::Shaders) => self.open_strip(STRIP_ROLES[0]),
+            (None, AppearanceRow::ShaderRole(role)) => self.open_strip(role),
             (
                 None,
                 AppearanceRow::EditedWindow
@@ -878,14 +941,15 @@ impl AppearancePanel {
                 AppearanceRow::Size
                 | AppearanceRow::Padding
                 | AppearanceRow::Opacity
-                | AppearanceRow::Shader(_),
+                | AppearanceRow::OutsideShader(_),
             ) => {}
         }
     }
 
     fn reset_row(&mut self) {
         match self.row {
-            AppearanceRow::Shader(position) => self.remove_shader(position),
+            AppearanceRow::OutsideShader(position) => self.remove_outside_shader(position),
+            AppearanceRow::ShaderRole(role) => self.clear_role(role),
             row => {
                 if let Some(field) = row.field() {
                     field.inherit(self.edited_draft_mut());
@@ -894,8 +958,19 @@ impl AppearancePanel {
         }
     }
 
-    /// Expands the row's list, or collapses the expanded one.
+    /// Expands the row's list or opens the strip on its role, or collapses the expanded one.
     fn toggle_list(&mut self) {
+        let opening_strip = match (self.row, &self.expansion) {
+            (AppearanceRow::ShaderRole(role), Some(Expansion::Shaders { role: open, .. })) => {
+                (role != *open).then_some(role)
+            }
+            (AppearanceRow::ShaderRole(role), _) => Some(role),
+            _ => None,
+        };
+        if let Some(role) = opening_strip {
+            self.open_strip(role);
+            return;
+        }
         if self.expansion.is_some() {
             self.collapse();
             return;
@@ -907,12 +982,17 @@ impl AppearancePanel {
             AppearanceRow::Theme => Some(Expansion::Themes {
                 query: String::new(),
             }),
-            AppearanceRow::Shaders | AppearanceRow::AddShader => {
-                self.row = AppearanceRow::AddShader;
-                Some(Expansion::Shaders { highlighted: None })
-            }
             _ => None,
         };
+    }
+
+    /// Opens the shader strip on `role`, highlighting what the draft keeps for it.
+    fn open_strip(&mut self, role: ShaderRole) {
+        self.row = AppearanceRow::ShaderRole(role);
+        self.expansion = Some(Expansion::Shaders {
+            role,
+            highlighted: self.kept_card(role),
+        });
     }
 
     fn collapse(&mut self) {
@@ -931,27 +1011,30 @@ impl AppearancePanel {
         self.tab_title_asked.unwrap_or(self.state.tab_title_mode)
     }
 
-    fn remove_shader(&mut self, position: usize) {
+    /// Removes the shader outside the catalog at `position` among them.
+    fn remove_outside_shader(&mut self, position: usize) {
         let entries = self.stack_entries();
-        if position >= entries.len() {
+        let Some(entry) = shader_stack::outside_position(&entries, position) else {
             return;
-        }
-        self.change_shaders(shader_stack::without(&entries, position));
+        };
+        self.change_shaders(shader_stack::without(&entries, entry));
         // Removing one shader can drop others the edited stack does not keep.
-        let remaining = self.stack_entries().len();
-        if let AppearanceRow::Shader(row) = self.row {
+        let remaining = shader_stack::outside_count(&self.stack_entries());
+        if let AppearanceRow::OutsideShader(row) = self.row {
             self.row = match remaining.checked_sub(1) {
-                Some(last) => AppearanceRow::Shader(row.min(last)),
-                None => AppearanceRow::AddShader,
+                Some(last) => AppearanceRow::OutsideShader(row.min(last)),
+                None => AppearanceRow::ShaderRole(STRIP_ROLES[STRIP_ROLES.len() - 1]),
             };
         }
     }
 
-    fn add_shader(&mut self, index: CatalogShaderIndex) {
+    /// Keeps `card` for `role`: a shader in place of the exclusive role's, an overlay turned on or
+    /// off, or no shader for the role.
+    fn keep_card(&mut self, role: ShaderRole, card: StripCard) {
         let Some(catalog) = self.catalog() else {
             return;
         };
-        match shader_stack::toggled(&self.stack_entries(), catalog, index) {
+        match shader_stack::kept(&self.stack_entries(), catalog, role, card) {
             Some(stack) => self.change_shaders(stack),
             None => {
                 self.error = Some(format!(
@@ -960,6 +1043,51 @@ impl AppearancePanel {
                 ));
             }
         }
+    }
+
+    /// Drops every shader of `role` from the edited stack.
+    fn clear_role(&mut self, role: ShaderRole) {
+        let Some(catalog) = self.catalog() else {
+            return;
+        };
+        let stack = shader_stack::cleared(&self.stack_entries(), catalog, role);
+        self.change_shaders(stack);
+    }
+
+    /// The card that shows what the draft keeps for `role`: its exclusive shader or none, or the
+    /// first overlay on.
+    fn kept_card(&self, role: ShaderRole) -> StripCard {
+        let Some(catalog) = self.catalog() else {
+            return StripCard::None;
+        };
+        let entries = self.stack_entries();
+        shader_stack::kept_card(&entries, catalog, role).unwrap_or_else(|| {
+            self.strip_cards(role)
+                .first()
+                .copied()
+                .unwrap_or(StripCard::None)
+        })
+    }
+
+    /// The strip's cards for `role`, by title: None first for an exclusive role.
+    fn strip_cards(&self, role: ShaderRole) -> Vec<StripCard> {
+        let Some(catalog) = self.catalog() else {
+            return Vec::new();
+        };
+        let mut shaders: Vec<(String, CatalogShaderIndex)> = catalog
+            .role_shaders(role)
+            .map(|index| (view::shader_title(&catalog.shader(index).name), index))
+            .collect();
+        shaders.sort_by_key(|(title, _)| title.to_lowercase());
+        role.is_exclusive()
+            .then_some(StripCard::None)
+            .into_iter()
+            .chain(
+                shaders
+                    .into_iter()
+                    .map(|(_, index)| StripCard::Shader(index)),
+            )
+            .collect()
     }
 
     fn change_shaders(&mut self, stack: Result<ShaderStack, AppearanceError>) {
@@ -979,8 +1107,8 @@ impl AppearancePanel {
 
     fn revert(&mut self) {
         self.draft.clone_from(&self.saved);
-        if let Some(Expansion::Shaders { highlighted }) = &mut self.expansion {
-            *highlighted = None;
+        if let Some(Expansion::Shaders { role, .. }) = self.expansion {
+            self.open_strip(role);
         }
         self.settle_preview();
         self.requests.push(Waiting::Revert);
@@ -992,6 +1120,17 @@ impl AppearancePanel {
         self.revision += 1;
         self.previewed = self.revision;
     }
+}
+
+/// Whether `left` and `right` differ in their shader stacks alone.
+fn only_shaders_differ(left: &Appearance, right: &Appearance) -> bool {
+    DesktopWindow::ALL.into_iter().all(|window| {
+        let (left, right) = (left.get(window), right.get(window));
+        AppearanceField::ALL
+            .into_iter()
+            .filter(|field| *field != AppearanceField::Shaders)
+            .all(|field| !field.differs(left, right))
+    })
 }
 
 fn limited<T>(mut matches: Vec<T>) -> Vec<T> {

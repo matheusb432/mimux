@@ -2,18 +2,19 @@
 
 use super::*;
 
-async fn all_records(database: &Database) -> Vec<WorkspaceRecord> {
-    let mut connection = database.pool.acquire().await.unwrap();
-    let through = get_workspace_store::execute(GetWorkspaceStore, &mut connection)
+async fn all_records(database: &Database) -> Vec<RecordEnvelope> {
+    let through = get_replica_store::execute(GetReplicaStore, &database.db)
         .await
         .unwrap()
         .sync_rev;
+    let kinds = kinds(&database.db);
     let mut records = Vec::new();
-    let mut after = WorkspaceSyncRevision::default();
+    let mut after = ReplicaSyncRevision::default();
     while after < through {
-        let page = list_workspace_records::execute(
-            ListWorkspaceRecords { after, through },
-            &mut connection,
+        let page = list_replica_records::execute(
+            ListReplicaRecords { after, through },
+            &database.db,
+            &kinds,
         )
         .await
         .unwrap();
@@ -23,9 +24,15 @@ async fn all_records(database: &Database) -> Vec<WorkspaceRecord> {
     records
 }
 
-async fn adopt(copy: &Database, source: &Database, rehearse: bool) -> AdoptedWorkspace {
-    adopt_workspace::execute(
-        AdoptWorkspace {
+#[derive(Debug)]
+struct Adopted {
+    refused: Vec<(WorkspaceRecordId, ReplicaApplyRefusal)>,
+    committed: bool,
+}
+
+async fn adopt(copy: &Database, source: &Database, rehearse: bool) -> Adopted {
+    let adopted = adopt_replica_records::execute(
+        AdoptReplicaRecords {
             peer: MachineName::try_new("tower".to_owned()).unwrap(),
             peer_records: all_records(source).await,
             held_records: all_records(copy).await,
@@ -33,9 +40,56 @@ async fn adopt(copy: &Database, source: &Database, rehearse: bool) -> AdoptedWor
             now_unix_millis: NOW,
         },
         &copy.db,
+        &kinds(&copy.db),
     )
     .await
-    .unwrap()
+    .unwrap();
+    Adopted {
+        refused: adopted
+            .refused
+            .into_iter()
+            .map(|(name, refusal)| (core_id(&name), refusal))
+            .collect(),
+        committed: adopted.committed,
+    }
+}
+
+/// Adds `devices` as the other box's union records, returning the refusals and whether they
+/// stand.
+async fn add_devices(
+    database: &Database,
+    devices: Vec<(PairedDeviceId, PairedDeviceValue)>,
+    rehearse: bool,
+) -> Adopted {
+    let records: Vec<WorkspaceRecord> = devices
+        .into_iter()
+        .map(|(device, value)| {
+            record(
+                1,
+                WorkspaceRecordId::PairedDevice(device),
+                version(1),
+                Some(WorkspaceRecordValue::PairedDevice(value)),
+            )
+        })
+        .collect();
+    let added = add_union_records::execute(
+        AddUnionRecords {
+            records: core_envelopes(&records).unwrap(),
+            rehearse,
+        },
+        &database.db,
+        &kinds(&database.db),
+    )
+    .await
+    .unwrap();
+    Adopted {
+        refused: added
+            .refused
+            .into_iter()
+            .map(|(name, refusal)| (core_id(&name), refusal))
+            .collect(),
+        committed: added.committed,
+    }
 }
 
 async fn text(database: &Database, statement: &'static str) -> String {
@@ -130,14 +184,14 @@ async fn adopting_makes_this_box_a_copy_of_the_peers_workspace_but_for_its_devic
         "ALP"
     );
     let (deleted, machine): (bool, String) = sqlx::query_as(
-        "SELECT deleted, version_machine FROM workspace_record \
-         WHERE kind = 'project' AND key = 'LOC'",
+        "SELECT deleted, version_machine FROM replica_record \
+         WHERE kind = 'core.project' AND key = 'LOC'",
     )
     .fetch_one(&copy.pool)
     .await
     .unwrap();
     assert_eq!((deleted, machine.as_str()), (true, "gus"));
-    let peers: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_peer")
+    let peers: i64 = sqlx::query_scalar("SELECT count(*) FROM replica_peer")
         .fetch_one(&copy.pool)
         .await
         .unwrap();
@@ -175,14 +229,14 @@ async fn an_adoption_that_refuses_a_record_changes_nothing_and_joins_no_peer() {
     assert!(
         matches!(
             adopted.refused.as_slice(),
-            [(WorkspaceRecordId::Profile(_), WorkspaceApplyRefusal::Invalid(reason))]
+            [(WorkspaceRecordId::Profile(_), ReplicaApplyRefusal::Invalid(reason))]
                 if reason.contains("refused for the test")
         ),
         "{:?}",
         adopted.refused
     );
     assert_eq!(text(&copy, COPY_STATE).await, before);
-    let peers: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace_peer")
+    let peers: i64 = sqlx::query_scalar("SELECT count(*) FROM replica_peer")
         .fetch_one(&copy.pool)
         .await
         .unwrap();
@@ -221,38 +275,27 @@ async fn adding_the_other_boxs_devices_stamps_them_here_and_a_rehearsal_writes_n
         .unwrap()
     };
 
-    let rehearsal = add_workspace_devices::execute(
-        AddWorkspaceDevices {
-            devices: vec![device("bb", 8, "Tablet"), device("cc", 7, "Copy")],
-            rehearse: true,
-        },
-        &database.db,
+    let rehearsal = add_devices(
+        &database,
+        vec![device("bb", 8, "Tablet"), device("cc", 7, "Copy")],
+        true,
     )
-    .await
-    .unwrap();
+    .await;
     assert!(!rehearsal.committed);
     assert!(matches!(
         rehearsal.refused.as_slice(),
         [(
             WorkspaceRecordId::PairedDevice(_),
-            WorkspaceApplyRefusal::Clash(_)
+            ReplicaApplyRefusal::Clash(_)
         )]
     ));
     assert_eq!(devices().await, "Phone");
 
-    let added = add_workspace_devices::execute(
-        AddWorkspaceDevices {
-            devices: vec![device("bb", 8, "Tablet")],
-            rehearse: false,
-        },
-        &database.db,
-    )
-    .await
-    .unwrap();
+    let added = add_devices(&database, vec![device("bb", 8, "Tablet")], false).await;
     assert!(added.committed);
     assert_eq!(devices().await, "Phone Tablet");
     let machine: String = sqlx::query_scalar(
-        "SELECT version_machine FROM workspace_record WHERE kind = 'paired_device' AND key = ?1",
+        "SELECT version_machine FROM replica_record WHERE kind = 'core.paired_device' AND key = ?1",
     )
     .bind("bb".repeat(16))
     .fetch_one(&database.pool)

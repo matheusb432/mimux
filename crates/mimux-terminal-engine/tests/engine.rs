@@ -2,7 +2,10 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, reason = "test fixtures and assertions")]
 
-use std::num::{NonZeroU16, NonZeroU32};
+use std::{
+    num::{NonZeroU16, NonZeroU32},
+    time::{Duration, Instant},
+};
 
 use mimux_terminal_engine::{
     CellColor, CellPixelSize, CellStyle, CellWidth, ClipboardDestination, ClipboardWrite,
@@ -100,6 +103,7 @@ fn configured_defaults_color_the_frame_until_a_program_overrides_them() {
             cursor_shape: CursorShape::BlockHollow,
             cursor_blinking: false,
             image_storage_bytes_max: 0,
+            clipboard_write_bytes_max: usize::MAX,
         })
         .unwrap();
 
@@ -292,6 +296,68 @@ fn program_requests_become_events() {
 }
 
 #[test]
+fn visibility_reports_follow_the_view_once_a_program_asks_for_them() {
+    const SHOWN: &[u8] = b"\x1b[?999;1n";
+    const HIDDEN: &[u8] = b"\x1b[?999;2n";
+    let reply = |bytes: &[u8]| vec![TerminalEvent::Reply(bytes.to_vec())];
+    let mut engine = engine(10, 2);
+
+    assert_eq!(engine.set_visible(false).unwrap(), [], "mode 2033 is off");
+    assert_eq!(engine.feed(b"\x1b[?998n"), reply(HIDDEN));
+    assert_eq!(engine.feed(b"\x1b[?2033h"), reply(HIDDEN));
+    assert_eq!(engine.set_visible(true).unwrap(), reply(SHOWN));
+    assert_eq!(engine.set_visible(true).unwrap(), [], "unchanged");
+
+    engine.feed(b"\x1bc");
+    assert_eq!(
+        engine.feed(b"\x1b[?2033h"),
+        reply(SHOWN),
+        "a full reset keeps the view's visibility"
+    );
+    engine.feed(b"\x1b[?2033l");
+    assert_eq!(engine.set_visible(false).unwrap(), []);
+}
+
+#[test]
+fn kitty_clipboard_writes_stop_at_the_configured_limit() {
+    const WRITE_HELLO: &[u8] = b"\x1b]5522;type=write:id=w\x1b\\\
+        \x1b]5522;type=wdata:mime=dGV4dC9wbGFpbg==;aGVsbG8=\x1b\\\
+        \x1b]5522;type=wdata\x1b\\";
+    let mut engine = engine(10, 2);
+    let mut defaults = TerminalDefaults {
+        foreground: Rgb::default(),
+        background: Rgb::default(),
+        cursor_color: None,
+        palette: Box::new([None; 256]),
+        cursor_shape: CursorShape::Block,
+        cursor_blinking: true,
+        image_storage_bytes_max: 0,
+        clipboard_write_bytes_max: 4,
+    };
+    engine.set_defaults(&defaults).unwrap();
+
+    assert_eq!(
+        engine.feed(WRITE_HELLO),
+        [TerminalEvent::Reply(
+            b"\x1b]5522;type=write:status=EFBIG:id=w\x1b\\".to_vec()
+        )]
+    );
+
+    defaults.clipboard_write_bytes_max = 5;
+    engine.set_defaults(&defaults).unwrap();
+    assert_eq!(
+        engine.feed(WRITE_HELLO),
+        [
+            TerminalEvent::ClipboardWrite(ClipboardWrite {
+                destination: ClipboardDestination::Standard,
+                text: Some("hello".to_owned()),
+            }),
+            TerminalEvent::Reply(b"\x1b]5522;type=write:status=DONE:id=w\x1b\\".to_vec()),
+        ]
+    );
+}
+
+#[test]
 fn selections_install_into_the_frame_and_copy_text() {
     let mut engine = engine(12, 3);
     engine.feed(b"alpha beta\r\ngamma");
@@ -420,4 +486,108 @@ fn output_that_rewrites_the_selected_text_drops_the_selection() {
         "selection drawn after clear"
     );
     assert_eq!(engine.selection_text().unwrap(), None);
+}
+
+const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
+
+fn cursor_at(frame: &RenderFrame) -> Option<(u16, u16)> {
+    frame
+        .cursor()
+        .position
+        .map(|position| (position.column, position.row))
+}
+
+#[test]
+fn an_update_split_across_reads_publishes_only_its_finished_screen() {
+    let mut engine = engine(8, 3);
+    engine.feed(b"old$ ");
+    let mut frame = rendered(&mut engine);
+    assert_eq!(cursor_at(&frame), Some((5, 0)));
+
+    engine.feed(&[SYNC_BEGIN, b"\x1b[2J\x1b[Hne".as_slice()].concat());
+    assert_eq!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    engine.feed(b"w\r\n");
+    assert_eq!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    assert_eq!(row_texts(&frame), ["old$", "", ""]);
+    assert_eq!(
+        cursor_at(&frame),
+        Some((5, 0)),
+        "the cursor stays put while the program draws"
+    );
+
+    engine.feed(&[b"$ ".as_slice(), SYNC_END].concat());
+    assert_ne!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    assert_eq!(row_texts(&frame), ["new", "$", ""]);
+    assert_eq!(cursor_at(&frame), Some((2, 1)));
+}
+
+#[test]
+fn a_hold_keeps_the_screen_the_program_left_when_it_began() {
+    let mut engine = engine(8, 3);
+    let mut frame = rendered(&mut engine);
+
+    engine.feed(&[b"first".as_slice(), SYNC_BEGIN, b"\r\nsec"].concat());
+    assert_ne!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    assert_eq!(row_texts(&frame), ["first", "", ""]);
+    assert_eq!(cursor_at(&frame), Some((5, 0)));
+    assert_eq!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+
+    // A hold that ends and a next one that begins between two updates still show the finished
+    // screen between them.
+    engine.feed(&[b"ond".as_slice(), SYNC_END, SYNC_BEGIN, b"\r\nthi"].concat());
+    assert_ne!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    assert_eq!(row_texts(&frame), ["first", "second", ""]);
+    assert_eq!(cursor_at(&frame), Some((6, 1)));
+}
+
+#[test]
+fn an_unterminated_hold_ends_at_its_bound() {
+    let mut engine = engine(8, 3);
+    let mut frame = rendered(&mut engine);
+    assert_eq!(engine.frame_due(), None);
+
+    let began_after = Instant::now();
+    engine.feed(&[SYNC_BEGIN, b"partial".as_slice()].concat());
+    let began_before = Instant::now();
+    assert_eq!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    let due = engine.frame_due().unwrap();
+    let bound = Duration::from_secs(1);
+    assert!(began_after + bound <= due && due <= began_before + bound);
+
+    assert!(
+        !engine
+            .end_expired_render_hold(due.checked_sub(Duration::from_millis(1)).unwrap())
+            .unwrap()
+    );
+    assert_eq!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    assert!(engine.end_expired_render_hold(due).unwrap());
+    assert_ne!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    assert_eq!(row_texts(&frame), ["partial", "", ""]);
+    assert_eq!(engine.frame_due(), None);
+
+    // The program's late end is no hold's end, and its next begin holds again.
+    engine.feed(&[b"!".as_slice(), SYNC_END].concat());
+    engine.update_frame(&mut frame).unwrap();
+    assert_eq!(row_texts(&frame), ["partial!", "", ""]);
+    engine.feed(&[SYNC_BEGIN, b"?".as_slice()].concat());
+    assert_eq!(engine.update_frame(&mut frame).unwrap(), FrameDamage::Clean);
+    assert!(engine.frame_due().is_some());
+}
+
+#[test]
+fn a_resize_or_full_reset_ends_a_hold() {
+    let mut engine = engine(8, 3);
+    let mut frame = rendered(&mut engine);
+
+    engine.feed(&[SYNC_BEGIN, b"partial".as_slice()].concat());
+    engine.resize(layout(9, 3)).unwrap();
+    engine.update_frame(&mut frame).unwrap();
+    assert_eq!(row_texts(&frame), ["partial", "", ""]);
+    assert_eq!(engine.frame_due(), None);
+
+    engine.feed(&[SYNC_BEGIN, b"\x1bcafter".as_slice()].concat());
+    engine.update_frame(&mut frame).unwrap();
+    assert_eq!(row_texts(&frame), ["after", "", ""]);
+    assert_eq!(engine.frame_due(), None);
 }

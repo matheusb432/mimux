@@ -47,7 +47,7 @@ fn only_a_session_end_rejection_or_failure_stops_a_tab() {
 
 #[test]
 fn an_agents_session_shows_its_attached_tab_and_reattaches_a_stopped_one() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     window.update(&[], &["alpha", "beta"], &["alpha", "beta"]);
     let beta = window.session("beta");
     window.shell.select(beta);
@@ -78,7 +78,7 @@ fn an_agents_session_shows_its_attached_tab_and_reattaches_a_stopped_one() {
 
 #[test]
 fn enter_reopens_the_shown_stopped_tab_unless_a_picker_or_the_lost_server_panel_covers_its_card() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     window.update(&[], &["alpha", "beta"], &["alpha", "beta"]);
     let alpha = window.session("alpha");
     window.shell.select(alpha);

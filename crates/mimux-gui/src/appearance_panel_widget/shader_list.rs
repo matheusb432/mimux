@@ -1,121 +1,72 @@
-//! The shader stack under the Shaders row, in the order it runs: each shader's role and name, an
-//! amber dot on one the saved stack lacks, and its remove button; then Add shader, which expands
-//! the catalog by role with each shader's description.
+//! The Shaders group's rows, after the MUX-0387 Filmstrip pick: one per role, with what the role
+//! does, the picture and name of the shader the draft keeps for it, and an amber bar while that
+//! differs from the saved choice; a click opens the strip on the role. Shaders the stack runs
+//! outside the catalog follow, each with its remove button.
 
 use std::{cell::RefCell, rc::Rc};
 
 use gtk4::prelude::*;
 use mimux_gui::appearance_panel::{
-    AppearanceCommand, AppearanceRow, ShaderCatalogView, ShaderRowView,
+    AppearanceCommand, AppearanceRow, OutsideShaderView, ShaderRoleRowView, ShadersView,
 };
-use mimux_models::ghostty::shader_catalog::{CatalogShaderIndex, ShaderRole};
 
 use super::{
     CommandSender,
-    choice_list::{reveal, reveal_later},
+    choice_list::reveal,
+    shader_strip::{role_picture, sized_picture},
 };
-use crate::widget_parts::set_class;
+use crate::{shader_pictures::ShaderPictures, widget_parts::set_class};
 
-/// The catalog's height before it scrolls.
-const CATALOG_HEIGHT_MAX_PX: i32 = 300;
-
-type CatalogContents = Vec<(ShaderRole, Vec<(CatalogShaderIndex, String, bool)>)>;
+/// A role row's picture, in logical pixels.
+const ROLE_PICTURE_WIDTH_PX: i32 = 54;
+const ROLE_PICTURE_HEIGHT_PX: i32 = 32;
 
 pub(super) struct ShaderList {
     root: gtk4::Box,
-    stack: gtk4::Box,
-    add: gtk4::Button,
-    catalog: gtk4::Box,
-    catalog_scroller: gtk4::ScrolledWindow,
-    catalog_rows: gtk4::ListBox,
-    catalog_status: gtk4::Label,
+    roles: Vec<RoleRow>,
+    outside: gtk4::Box,
+    outside_rows: RefCell<Vec<gtk4::Box>>,
+    drawn_outside: RefCell<Option<Vec<OutsideShaderView>>>,
     send: CommandSender,
-    drawn_stack: RefCell<Option<Vec<ShaderRowView>>>,
-    stack_rows: RefCell<Vec<gtk4::Box>>,
-    drawn_catalog: RefCell<Option<CatalogContents>>,
-    /// Each catalog row's shader; role headings hold none.
-    catalog_indices: Rc<RefCell<Vec<Option<CatalogShaderIndex>>>>,
-    /// The highlighted catalog row the catalog last scrolled to.
-    revealed_highlight: RefCell<Option<gtk4::ListBoxRow>>,
+    pictures: Option<Rc<ShaderPictures>>,
+}
+
+struct RoleRow {
+    row: AppearanceRow,
+    root: gtk4::Box,
+    title: gtk4::Label,
+    caption: gtk4::Label,
+    picture_frame: gtk4::Overlay,
+    picture: gtk4::Picture,
+    value: gtk4::Label,
+    chevron: gtk4::Image,
 }
 
 impl ShaderList {
-    pub(super) fn new(send: &CommandSender) -> Self {
-        let stack = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .build();
-        let add_content = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
-            .build();
-        add_content.append(&gtk4::Image::from_icon_name("list-add-symbolic"));
-        add_content.append(&gtk4::Label::new(Some("Add shader")));
-        let add = gtk4::Button::builder()
-            .child(&add_content)
-            .halign(gtk4::Align::Start)
-            .focus_on_click(false)
-            .css_classes(["flat", "appearance-add-shader"])
-            .build();
-        add.connect_clicked({
-            let send = Rc::clone(send);
-            move |_| send(AppearanceCommand::ToggleList(AppearanceRow::AddShader))
-        });
-        let catalog_rows = gtk4::ListBox::builder()
-            .selection_mode(gtk4::SelectionMode::None)
-            .activate_on_single_click(true)
-            .css_classes(["appearance-choices"])
-            .build();
-        let catalog_indices: Rc<RefCell<Vec<Option<CatalogShaderIndex>>>> = Rc::default();
-        let activate_send = Rc::clone(send);
-        let activate_indices = Rc::clone(&catalog_indices);
-        catalog_rows.connect_row_activated(move |_, row| {
-            let index = usize::try_from(row.index())
-                .ok()
-                .and_then(|index| activate_indices.borrow().get(index).copied().flatten());
-            if let Some(index) = index {
-                activate_send(AppearanceCommand::AddShader(index));
-            }
-        });
-        let catalog_scroller = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(CATALOG_HEIGHT_MAX_PX)
-            .child(&catalog_rows)
-            .build();
-        let catalog_status = gtk4::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .visible(false)
-            .css_classes(["appearance-choices-status"])
-            .build();
-        let catalog = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .visible(false)
-            .css_classes(["appearance-catalog"])
-            .build();
-        catalog.append(&catalog_status);
-        catalog.append(&catalog_scroller);
+    pub(super) fn new(send: &CommandSender, pictures: Option<Rc<ShaderPictures>>) -> Self {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .css_classes(["appearance-sub", "appearance-shaders"])
+            .css_classes(["appearance-shaders"])
             .build();
-        root.append(&stack);
-        root.append(&add);
-        root.append(&catalog);
+        let roles: Vec<RoleRow> = mimux_gui::appearance_panel::STRIP_ROLES
+            .into_iter()
+            .map(|role| RoleRow::new(AppearanceRow::ShaderRole(role), send))
+            .collect();
+        for row in &roles {
+            root.append(&row.root);
+        }
+        let outside = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .build();
+        root.append(&outside);
         Self {
             root,
-            stack,
-            add,
-            catalog,
-            catalog_scroller,
-            catalog_rows,
-            catalog_status,
+            roles,
+            outside,
+            outside_rows: RefCell::default(),
+            drawn_outside: RefCell::default(),
             send: Rc::clone(send),
-            drawn_stack: RefCell::default(),
-            stack_rows: RefCell::default(),
-            drawn_catalog: RefCell::default(),
-            catalog_indices,
-            revealed_highlight: RefCell::default(),
+            pictures,
         }
     }
 
@@ -123,86 +74,79 @@ impl ShaderList {
         &self.root
     }
 
-    /// Draws the stack's `rows`, the keyboard on `keyboard`, and the catalog when expanded;
-    /// `scroller` scrolls to the keyboard's row when the draw `follows_command`.
+    /// Draws `view`'s rows and the keyboard on `keyboard`; `scroller` scrolls to the keyboard's
+    /// row when the draw `follows_command`.
     pub(super) fn show(
         &self,
-        rows: &[ShaderRowView],
+        view: &ShadersView,
         keyboard: Option<AppearanceRow>,
-        catalog: Option<&ShaderCatalogView>,
         scroller: &gtk4::ScrolledWindow,
         follows_command: bool,
     ) {
-        if self.drawn_stack.borrow().as_deref() != Some(rows) {
-            self.rebuild_stack(rows);
+        for (row, role) in self.roles.iter().zip(&view.roles) {
+            row.show(role, self.pictures.as_ref());
+            let focused = keyboard == Some(row.row);
+            set_class(&row.root, "keyboard", focused);
+            if focused && follows_command {
+                reveal(scroller, row.root.upcast_ref());
+            }
         }
-        for (position, row) in self.stack_rows.borrow().iter().enumerate() {
-            let focused = keyboard == Some(AppearanceRow::Shader(position));
+        if self.drawn_outside.borrow().as_ref() != Some(&view.outside) {
+            self.rebuild_outside(&view.outside);
+        }
+        for (position, row) in self.outside_rows.borrow().iter().enumerate() {
+            let focused = keyboard == Some(AppearanceRow::OutsideShader(position));
             set_class(row, "keyboard", focused);
             if focused && follows_command {
                 reveal(scroller, row.upcast_ref());
             }
         }
-        let adding = keyboard == Some(AppearanceRow::AddShader);
-        set_class(&self.add, "keyboard", adding);
-        if adding && catalog.is_none() && follows_command {
-            reveal_later(scroller, &self.add);
-        }
-        set_class(&self.add, "expanded", catalog.is_some());
-        if let Some(catalog) = catalog {
-            let opening = !self.catalog.is_visible();
-            self.show_catalog(catalog);
-            if opening {
-                reveal_later(scroller, &self.catalog);
-            }
-        } else {
-            self.catalog.set_visible(false);
-            self.revealed_highlight.replace(None);
-        }
     }
 
-    fn rebuild_stack(&self, rows: &[ShaderRowView]) {
-        while let Some(child) = self.stack.first_child() {
-            self.stack.remove(&child);
+    fn rebuild_outside(&self, shaders: &[OutsideShaderView]) {
+        while let Some(child) = self.outside.first_child() {
+            self.outside.remove(&child);
         }
-        let mut drawn = Vec::with_capacity(rows.len());
-        for (position, row) in rows.iter().enumerate() {
+        let mut rows = Vec::with_capacity(shaders.len());
+        for (position, shader) in shaders.iter().enumerate() {
             let line = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(10)
-                .css_classes(["appearance-shader"])
+                .css_classes(["appearance-role", "appearance-outside"])
                 .build();
+            set_class(&line, "unsaved", shader.unsaved);
             line.append(
-                &gtk4::Label::builder()
-                    .label(row.role.map_or("Shader", role_title))
-                    .xalign(0.0)
-                    .width_request(64)
-                    .css_classes(["appearance-shader-role"])
+                &gtk4::Box::builder()
+                    .valign(gtk4::Align::Fill)
+                    .css_classes(["appearance-unsaved-bar"])
                     .build(),
             );
-            line.append(
+            let text = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .valign(gtk4::Align::Center)
+                .hexpand(true)
+                .build();
+            text.append(
                 &gtk4::Label::builder()
-                    .label(&row.name)
+                    .label(&shader.name)
                     .xalign(0.0)
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
-                    .width_chars(4)
-                    .css_classes(["appearance-shader-name"])
+                    .css_classes(["appearance-label"])
                     .build(),
             );
-            if row.added {
-                line.append(
-                    &gtk4::Box::builder()
-                        .valign(gtk4::Align::Center)
-                        .tooltip_text("Not saved yet")
-                        .css_classes(["appearance-unsaved-dot"])
-                        .build(),
-                );
-            }
+            text.append(
+                &gtk4::Label::builder()
+                    .label("From the Ghostty configuration, outside the catalog")
+                    .xalign(0.0)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .css_classes(["appearance-role-caption"])
+                    .build(),
+            );
+            line.append(&text);
             let remove = gtk4::Button::builder()
                 .icon_name("window-close-symbolic")
-                .tooltip_text(format!("Remove {}", row.name))
-                .halign(gtk4::Align::End)
-                .hexpand(true)
+                .tooltip_text(format!("Remove {}", shader.name))
+                .valign(gtk4::Align::Center)
                 .focus_on_click(false)
                 .css_classes(["flat", "appearance-remove"])
                 .build();
@@ -211,167 +155,113 @@ impl ShaderList {
                 move |_| send(AppearanceCommand::RemoveShader(position))
             });
             line.append(&remove);
-            self.stack.append(&line);
-            drawn.push(line);
+            self.outside.append(&line);
+            rows.push(line);
         }
-        *self.stack_rows.borrow_mut() = drawn;
-        *self.drawn_stack.borrow_mut() = Some(rows.to_vec());
-    }
-
-    fn show_catalog(&self, view: &ShaderCatalogView) {
-        self.catalog.set_visible(true);
-        let status = if view.loading {
-            Some("Reading the shader catalog…".to_owned())
-        } else if let Some(failure) = &view.read_failure {
-            Some(failure.clone())
-        } else if view.roles.is_empty() {
-            Some("No shaders in the Ghostty shader directory".to_owned())
-        } else {
-            view.failure
-                .as_ref()
-                .map(|failure| format!("Every shader is an overlay: {failure}"))
-        };
-        set_class(&self.catalog_status, "failure", view.read_failure.is_some());
-        self.catalog_status.set_visible(status.is_some());
-        self.catalog_status
-            .set_label(status.as_deref().unwrap_or_default());
-        let listed: CatalogContents = view
-            .roles
-            .iter()
-            .map(|role| {
-                (
-                    role.role,
-                    role.shaders
-                        .iter()
-                        .map(|shader| (shader.index, shader.name.clone(), shader.in_stack))
-                        .collect(),
-                )
-            })
-            .collect();
-        if self.drawn_catalog.borrow().as_ref() != Some(&listed) {
-            self.rebuild_catalog(view);
-            *self.drawn_catalog.borrow_mut() = Some(listed);
-        }
-        let highlighted = view
-            .roles
-            .iter()
-            .flat_map(|role| &role.shaders)
-            .find(|shader| shader.highlighted)
-            .map(|shader| shader.index);
-        let indices = self.catalog_indices.borrow();
-        let mut lit_row = None;
-        let mut position = 0;
-        while let Some(row) = self.catalog_rows.row_at_index(position) {
-            let index = usize::try_from(position)
-                .ok()
-                .and_then(|position| indices.get(position).copied().flatten());
-            let lit = index.is_some() && index == highlighted;
-            set_class(&row, "highlighted", lit);
-            if lit {
-                lit_row = Some(row);
-            }
-            position += 1;
-        }
-        if let Some(row) = &lit_row
-            && self.revealed_highlight.borrow().as_ref() != Some(row)
-        {
-            reveal_later(&self.catalog_scroller, row);
-        }
-        self.revealed_highlight.replace(lit_row);
-    }
-
-    fn rebuild_catalog(&self, view: &ShaderCatalogView) {
-        self.catalog_rows.remove_all();
-        let mut indices = Vec::new();
-        for role in &view.roles {
-            let heading = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Horizontal)
-                .spacing(8)
-                .build();
-            heading.append(
-                &gtk4::Label::builder()
-                    .label(role_title(role.role))
-                    .css_classes(["appearance-catalog-role"])
-                    .build(),
-            );
-            heading.append(
-                &gtk4::Label::builder()
-                    .label(if role.role.is_exclusive() {
-                        "one at a time"
-                    } else {
-                        "any number, in order"
-                    })
-                    .css_classes(["appearance-catalog-rule"])
-                    .build(),
-            );
-            self.catalog_rows.append(
-                &gtk4::ListBoxRow::builder()
-                    .child(&heading)
-                    .activatable(false)
-                    .selectable(false)
-                    .focusable(false)
-                    .css_classes(["appearance-catalog-heading"])
-                    .build(),
-            );
-            indices.push(None);
-            for shader in &role.shaders {
-                let text = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Vertical)
-                    .hexpand(true)
-                    .build();
-                text.append(
-                    &gtk4::Label::builder()
-                        .label(&shader.name)
-                        .xalign(0.0)
-                        .ellipsize(gtk4::pango::EllipsizeMode::End)
-                        .width_chars(4)
-                        .css_classes(["appearance-shader-name"])
-                        .build(),
-                );
-                text.append(
-                    &gtk4::Label::builder()
-                        .label(&shader.description)
-                        .xalign(0.0)
-                        .wrap(true)
-                        .width_chars(4)
-                        .css_classes(["appearance-catalog-description"])
-                        .build(),
-                );
-                let line = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Horizontal)
-                    .spacing(10)
-                    .build();
-                line.append(&text);
-                line.append(
-                    &gtk4::Image::builder()
-                        .icon_name("object-select-symbolic")
-                        .opacity(f64::from(u8::from(shader.in_stack)))
-                        .valign(gtk4::Align::Center)
-                        .tooltip_text("In the stack")
-                        .css_classes(["appearance-choice-tick"])
-                        .build(),
-                );
-                self.catalog_rows.append(
-                    &gtk4::ListBoxRow::builder()
-                        .child(&line)
-                        .focusable(false)
-                        .css_classes(["appearance-choice", "appearance-catalog-shader"])
-                        .build(),
-                );
-                indices.push(Some(shader.index));
-            }
-        }
-        *self.catalog_indices.borrow_mut() = indices;
+        self.outside_rows.replace(rows);
+        self.drawn_outside.replace(Some(shaders.to_vec()));
     }
 }
 
-/// A role as rows name it, such as `Trail`.
-const fn role_title(role: ShaderRole) -> &'static str {
-    match role {
-        ShaderRole::Trail => "Trail",
-        ShaderRole::Overlay => "Overlay",
-        ShaderRole::Landscape => "Landscape",
-        ShaderRole::Typing => "Typing",
-        ShaderRole::Cursor => "Cursor",
+impl RoleRow {
+    fn new(row: AppearanceRow, send: &CommandSender) -> Self {
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .css_classes(["appearance-role", "expandable"])
+            .build();
+        root.append(
+            &gtk4::Box::builder()
+                .valign(gtk4::Align::Fill)
+                .css_classes(["appearance-unsaved-bar"])
+                .build(),
+        );
+        let title = gtk4::Label::builder()
+            .xalign(0.0)
+            .css_classes(["appearance-label"])
+            .build();
+        let caption = gtk4::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes(["appearance-role-caption"])
+            .build();
+        let text = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .valign(gtk4::Align::Center)
+            .hexpand(true)
+            .build();
+        text.append(&title);
+        text.append(&caption);
+        root.append(&text);
+        let (picture_frame, picture) = sized_picture(
+            ROLE_PICTURE_WIDTH_PX,
+            ROLE_PICTURE_HEIGHT_PX,
+            "appearance-role-picture",
+        );
+        picture_frame.set_valign(gtk4::Align::Center);
+        picture_frame.set_visible(false);
+        root.append(&picture_frame);
+        let value = gtk4::Label::builder()
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(16)
+            .xalign(1.0)
+            .css_classes(["appearance-value"])
+            .build();
+        root.append(&value);
+        let chevron = gtk4::Image::builder()
+            .icon_name("pan-end-symbolic")
+            .css_classes(["appearance-chevron"])
+            .build();
+        root.append(&chevron);
+        let clicks = gtk4::GestureClick::new();
+        clicks.connect_released({
+            let send = Rc::clone(send);
+            move |_, _, _, _| send(AppearanceCommand::ToggleList(row))
+        });
+        root.add_controller(clicks);
+        Self {
+            row,
+            root,
+            title,
+            caption,
+            picture_frame,
+            picture,
+            value,
+            chevron,
+        }
+    }
+
+    fn show(&self, view: &ShaderRoleRowView, pictures: Option<&Rc<ShaderPictures>>) {
+        if self.title.label() != view.title {
+            self.title.set_label(view.title);
+        }
+        if self.caption.label() != view.caption {
+            self.caption.set_label(view.caption);
+        }
+        let value = if view.chosen.is_empty() {
+            "None".to_owned()
+        } else {
+            view.chosen
+                .iter()
+                .map(|shader| shader.title.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        self.value.set_label(&value);
+        self.value.set_tooltip_text(Some(&value));
+        set_class(&self.value, "none", view.chosen.is_empty());
+        let texture = view
+            .chosen
+            .first()
+            .and_then(|shader| role_picture(pictures, &shader.path));
+        self.picture_frame.set_visible(texture.is_some());
+        self.picture.set_paintable(texture.as_ref());
+        set_class(&self.root, "unsaved", view.unsaved);
+        set_class(&self.root, "open", view.open);
+        self.chevron.set_icon_name(Some(if view.open {
+            "pan-down-symbolic"
+        } else {
+            "pan-end-symbolic"
+        }));
     }
 }

@@ -6,7 +6,7 @@
 //! and status lines report Claude usage.
 
 use mimux_gui::window_shell::{
-    WindowShell,
+    ScratchFolder, WindowEffect, WindowShell,
     agents::{
         self, AgentState,
         usage::{UsageAccountState, UsageWindowView},
@@ -282,28 +282,67 @@ async fn a_launch_opens_its_session_once_the_desktop_restored_its_tabs() {
     assert!(!shell.shows_side_panel(SidePanel::Agents));
 }
 
+/// The sessions the window asked the quake window to show since the last call.
+fn opened_in_quake(shell: &mut WindowShell) -> Vec<HostSession> {
+    shell
+        .take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            WindowEffect::OpenInQuake(session) => Some(session),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_launch_for_a_session_outside_every_project_says_why_in_the_agents_panel() {
+async fn a_session_outside_every_project_opens_in_the_quake_from_a_launch_or_a_row() {
     let mut fixture = Fixture::start().await;
     fixture.restored().await;
     let shown = selected(&fixture.window.shell);
+    fixture.set_running("delta", true);
 
     let delta = local("delta");
-    fixture.window.shell.open_session_when_connected(delta);
+    fixture
+        .window
+        .shell
+        .open_session_when_connected(delta.clone());
+    fixture.window.quiet().await;
+    assert_eq!(
+        opened_in_quake(&mut fixture.window.shell),
+        std::slice::from_ref(&delta)
+    );
+    fixture.window.shell.open_agent_session(delta.clone());
+    fixture.window.quiet().await;
+    assert_eq!(opened_in_quake(&mut fixture.window.shell), [delta]);
+    let shell = &fixture.window.shell;
+    assert_eq!(agents_panel(shell).notice, None);
+    assert!(!shell.shows_side_panel(SidePanel::Agents));
+    assert_eq!(selected(shell), shown);
+    assert_eq!(keys(shell), ["1:beta", "1:alpha"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_for_a_session_that_runs_nowhere_says_why_in_the_agents_panel() {
+    let mut fixture = Fixture::start().await;
+    fixture.restored().await;
+
+    fixture
+        .window
+        .shell
+        .open_session_when_connected(local("delta"));
     fixture
         .window
         .until("said why delta did not open", |shell| {
             agents_panel(shell).notice.is_some()
         })
         .await;
-    let shell = &fixture.window.shell;
+    let shell = &mut fixture.window.shell;
     assert_eq!(
         agents_panel(shell).notice.as_deref(),
-        Some("session belongs to no active project")
+        Some("delta isn't running")
     );
     assert!(shell.shows_side_panel(SidePanel::Agents));
-    assert_eq!(selected(shell), shown);
-    assert_eq!(keys(shell), ["1:beta", "1:alpha"]);
+    assert_eq!(opened_in_quake(shell), Vec::<HostSession>::new());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -359,4 +398,34 @@ async fn status_line_usage_shows_as_a_chip_per_account_that_unfolds() {
     assert_eq!(summary(fuller(0)), ("5h", 64));
     assert_eq!(usage.accounts[1].name.as_deref(), Some("claude-lab"));
     assert_eq!(summary(fuller(1)), ("wk", 91));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_the_session_window_starts_in_a_folder_shows_in_the_quake() {
+    let mut fixture = Fixture::start().await;
+    fixture.restored().await;
+    let folder = tempfile::tempdir().unwrap();
+    let directory = mimux_models::ProjectPath::try_new(folder.path().to_path_buf()).unwrap();
+    fixture.window.shell.take_effects();
+
+    fixture.window.shell.start_scratch(
+        None,
+        Some(local("alpha")),
+        ScratchFolder::Chosen(directory),
+    );
+    fixture.window.quiet().await;
+    assert!(
+        fixture
+            .tmux_calls()
+            .lines()
+            .any(|call| call == format!("new-session -d -s quake -c {}", folder.path().display())),
+        "{}",
+        fixture.tmux_calls()
+    );
+    assert!(
+        fixture.window.shell.take_effects().contains(
+            &mimux_gui::window_shell::WindowEffect::OpenInQuake(local("quake"))
+        ),
+        "the quake window shows the session, as it keeps those outside every project"
+    );
 }

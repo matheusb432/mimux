@@ -6,10 +6,11 @@ use std::time::Duration;
 use mimux_models::ghostty::{
     FontFamily, FontStyleName, ShaderPath, Theme,
     config::{
-        BackgroundOpacity, CLICK_REPEAT_INTERVAL_DEFAULT, CopyOnSelect, CursorStyle, CustomShader,
-        CustomShaderAnimation, FontSizePoints, FontStyleChoice, FreetypeLoadFlags, GhosttyConfig,
-        ImageStorageLimit, MouseScrollMultiplier, MouseShiftCapture, ScrollMultiplier,
-        ThemeSelection, WindowPadding, WindowPaddingBalance, WindowPaddingColor,
+        BackgroundOpacity, CLICK_REPEAT_INTERVAL_DEFAULT, ClipboardWriteLimit, CopyOnSelect,
+        CursorStyle, CustomShader, CustomShaderAnimation, FontSizePoints, FontStyleChoice,
+        FreetypeLoadFlags, GhosttyConfig, ImageStorageLimit, MetricAdjustment, MetricAdjustments,
+        MetricPercent, MouseScrollMultiplier, MouseShiftCapture, ScrollMultiplier, ThemeSelection,
+        WindowPadding, WindowPaddingBalance, WindowPaddingColor,
     },
 };
 
@@ -33,6 +34,19 @@ pub(super) const SUPPORTED_KEYS: &[&str] = &[
     "freetype-load-flags",
     "font-feature",
     "font-size",
+    "adjust-cell-width",
+    "adjust-cell-height",
+    "adjust-font-baseline",
+    "adjust-underline-position",
+    "adjust-underline-thickness",
+    "adjust-strikethrough-position",
+    "adjust-strikethrough-thickness",
+    "adjust-overline-position",
+    "adjust-overline-thickness",
+    "adjust-cursor-thickness",
+    "adjust-cursor-height",
+    "adjust-box-thickness",
+    "adjust-icon-height",
     "theme",
     "palette",
     "background",
@@ -57,7 +71,10 @@ pub(super) const SUPPORTED_KEYS: &[&str] = &[
     "click-repeat-interval",
     "mouse-scroll-multiplier",
     "mouse-shift-capture",
+    "gtk-horizontal-tab-scroll",
+    "tab-inherit-working-directory",
     "image-storage-limit",
+    "clipboard-write-limit-bytes",
     "config-file",
 ];
 
@@ -88,6 +105,14 @@ pub(super) fn apply(
             EntryError::UnknownKey
         });
     }
+    if let Some(adjustment) = metric_adjustment(&mut config.metric_adjustments, key) {
+        *adjustment = match value {
+            None => return Err(EntryError::MissingValue),
+            Some("") => None,
+            Some(value) => Some(decode_metric_adjustment(value).map_err(EntryError::InvalidValue)?),
+        };
+        return Ok(());
+    }
     match value {
         None => apply_flag(config, key),
         Some("") => reset(config, key),
@@ -100,6 +125,8 @@ fn apply_flag(config: &mut GhosttyConfig, key: &str) -> Result<(), EntryError> {
     match key {
         "cursor-style-blink" => config.cursor_style_blink = Some(true),
         "clipboard-paste-protection" => config.clipboard_paste_protection = true,
+        "gtk-horizontal-tab-scroll" => config.gtk_horizontal_tab_scroll = true,
+        "tab-inherit-working-directory" => config.tab_inherit_working_directory = true,
         "config-file" => {}
         _ => return Err(EntryError::MissingValue),
     }
@@ -152,7 +179,16 @@ fn reset(config: &mut GhosttyConfig, key: &str) -> Result<(), EntryError> {
             config.mouse_scroll_multiplier = defaults.mouse_scroll_multiplier;
         }
         "mouse-shift-capture" => config.mouse_shift_capture = defaults.mouse_shift_capture,
+        "gtk-horizontal-tab-scroll" => {
+            config.gtk_horizontal_tab_scroll = defaults.gtk_horizontal_tab_scroll;
+        }
+        "tab-inherit-working-directory" => {
+            config.tab_inherit_working_directory = defaults.tab_inherit_working_directory;
+        }
         "image-storage-limit" => config.image_storage_limit = defaults.image_storage_limit,
+        "clipboard-write-limit-bytes" => {
+            config.clipboard_write_limit = defaults.clipboard_write_limit;
+        }
         "config-file" => {}
         _ => return Err(EntryError::UnknownKey),
     }
@@ -283,6 +319,10 @@ fn apply_input_value(config: &mut GhosttyConfig, key: &str, value: &str) -> Resu
             )?;
         }
         "clipboard-paste-protection" => config.clipboard_paste_protection = boolean(value)?,
+        "gtk-horizontal-tab-scroll" => config.gtk_horizontal_tab_scroll = boolean(value)?,
+        "tab-inherit-working-directory" => {
+            config.tab_inherit_working_directory = boolean(value)?;
+        }
         "click-repeat-interval" => config.click_repeat_interval = click_repeat_interval(value)?,
         "mouse-scroll-multiplier" => {
             config.mouse_scroll_multiplier =
@@ -304,9 +344,59 @@ fn apply_input_value(config: &mut GhosttyConfig, key: &str, value: &str) -> Resu
                 parse_integer(value, Radix::Prefixed).ok_or("expected a whole number of bytes")?,
             );
         }
+        "clipboard-write-limit-bytes" => {
+            config.clipboard_write_limit = if value == "unlimited" {
+                ClipboardWriteLimit::Unlimited
+            } else {
+                ClipboardWriteLimit::Bytes(
+                    parse_integer(value, Radix::Prefixed)
+                        .ok_or("expected a whole number of bytes or `unlimited`")?,
+                )
+            };
+        }
         _ => return Err(format!("`{key}` is not supported")),
     }
     Ok(())
+}
+
+/// The setting an `adjust-*` key changes.
+fn metric_adjustment<'a>(
+    adjustments: &'a mut MetricAdjustments,
+    key: &str,
+) -> Option<&'a mut Option<MetricAdjustment>> {
+    Some(match key {
+        "adjust-cell-width" => &mut adjustments.cell_width,
+        "adjust-cell-height" => &mut adjustments.cell_height,
+        "adjust-font-baseline" => &mut adjustments.font_baseline,
+        "adjust-underline-position" => &mut adjustments.underline_position,
+        "adjust-underline-thickness" => &mut adjustments.underline_thickness,
+        "adjust-strikethrough-position" => &mut adjustments.strikethrough_position,
+        "adjust-strikethrough-thickness" => &mut adjustments.strikethrough_thickness,
+        "adjust-overline-position" => &mut adjustments.overline_position,
+        "adjust-overline-thickness" => &mut adjustments.overline_thickness,
+        "adjust-cursor-thickness" => &mut adjustments.cursor_thickness,
+        "adjust-cursor-height" => &mut adjustments.cursor_height,
+        "adjust-box-thickness" => &mut adjustments.box_thickness,
+        "adjust-icon-height" => &mut adjustments.icon_height,
+        _ => return None,
+    })
+}
+
+/// A percentage ending in `%` or a whole number of pixels, as Ghostty's
+/// `Metrics.Modifier.parse` reads them.
+fn decode_metric_adjustment(value: &str) -> Result<MetricAdjustment, String> {
+    const EXPECTED: &str = "expected whole pixels such as `-2` or a percentage such as `20%`";
+    match value.strip_suffix('%') {
+        Some(percent) => {
+            let percent = percent.parse().map_err(|_| EXPECTED.to_owned())?;
+            MetricPercent::try_new(percent)
+                .map(MetricAdjustment::Percent)
+                .map_err(|error| error.to_string())
+        }
+        None => parse_integer(value, Radix::Decimal)
+            .map(MetricAdjustment::Pixels)
+            .ok_or_else(|| EXPECTED.to_owned()),
+    }
 }
 
 /// Milliseconds, where `0` selects Ghostty's Linux default.
@@ -645,6 +735,37 @@ mod tests {
     }
 
     #[test]
+    fn metric_adjustments_take_pixels_or_percentages_and_reset_on_empty_values()
+    -> Result<(), String> {
+        let percent = |value| {
+            MetricPercent::try_new(value)
+                .map(MetricAdjustment::Percent)
+                .map_err(|error| error.to_string())
+        };
+        let config = applied(&[
+            ("adjust-cursor-height", Some("40%")),
+            ("adjust-cursor-thickness", Some("+2")),
+            ("adjust-cell-height", Some("-1_0")),
+            ("adjust-cell-width", Some("-12.5%")),
+            ("adjust-icon-height", Some("3")),
+            ("adjust-icon-height", Some("")),
+            ("adjust-box-thickness", Some("1")),
+        ])?;
+        assert_eq!(
+            config.metric_adjustments,
+            MetricAdjustments {
+                cursor_height: Some(percent(40.0)?),
+                cursor_thickness: Some(MetricAdjustment::Pixels(2)),
+                cell_height: Some(MetricAdjustment::Pixels(-10)),
+                cell_width: Some(percent(-12.5)?),
+                box_thickness: Some(MetricAdjustment::Pixels(1)),
+                ..MetricAdjustments::default()
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
     fn repeatable_keys_accumulate_and_reset_on_empty_values() -> Result<(), String> {
         let config = applied(&[
             ("font-family", Some("Old Mono")),
@@ -716,6 +837,8 @@ mod tests {
             ("mouse-scroll-multiplier", Some("2")),
             ("mouse-scroll-multiplier", Some("precision: 0.5")),
             ("mouse-shift-capture", Some("always")),
+            ("gtk-horizontal-tab-scroll", Some("false")),
+            ("tab-inherit-working-directory", Some("false")),
             ("image-storage-limit", Some("0x1000")),
             ("window-padding-color", Some("extend-always")),
         ])?;
@@ -760,6 +883,8 @@ mod tests {
         assert_eq!(config.mouse_scroll_multiplier.precision.value(), 0.5);
         assert_eq!(config.mouse_scroll_multiplier.discrete.value(), 2.0);
         assert_eq!(config.mouse_shift_capture, MouseShiftCapture::Always);
+        assert!(!config.gtk_horizontal_tab_scroll);
+        assert!(!config.tab_inherit_working_directory);
         assert_eq!(config.image_storage_limit.bytes(), 4096);
         assert_eq!(
             config.window_padding_color,
@@ -785,6 +910,27 @@ mod tests {
         assert_eq!(reset.click_repeat_interval, CLICK_REPEAT_INTERVAL_DEFAULT);
         assert_eq!(reset.mouse_scroll_multiplier.discrete.value(), 0.01);
         assert_eq!(reset.mouse_scroll_multiplier.precision.value(), 10_000.0);
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_write_limits_take_bytes_or_unlimited_and_reset_to_ghostty_default()
+    -> Result<(), String> {
+        let limit = |value| applied(&[("clipboard-write-limit-bytes", Some(value))]);
+        assert_eq!(
+            limit("1_024")?.clipboard_write_limit,
+            ClipboardWriteLimit::Bytes(1024)
+        );
+        assert_eq!(
+            limit("unlimited")?.clipboard_write_limit.bytes_max(),
+            usize::MAX
+        );
+        assert!(rejects("clipboard-write-limit-bytes", "-1"));
+        let reset = applied(&[
+            ("clipboard-write-limit-bytes", Some("0")),
+            ("clipboard-write-limit-bytes", Some("")),
+        ])?;
+        assert_eq!(reset.clipboard_write_limit, ClipboardWriteLimit::default());
         Ok(())
     }
 
@@ -865,7 +1011,15 @@ mod tests {
             ("mouse-scroll-multiplier", "precision:x"),
             ("mouse-scroll-multiplier", "NaN"),
             ("mouse-shift-capture", "yes"),
+            ("gtk-horizontal-tab-scroll", "no"),
+            ("tab-inherit-working-directory", "yes"),
             ("window-padding-color", "extend_always"),
+            ("adjust-cursor-height", "%"),
+            ("adjust-cursor-height", "inf%"),
+            ("adjust-cursor-height", "1.5"),
+            ("adjust-cursor-height", "0x10"),
+            ("adjust-cursor-height", "2px"),
+            ("adjust-cell-width", "3000000000"),
             ("keybind", "ctrl+a=no_such_action"),
             ("font-family", "bad\u{7}font"),
         ] {

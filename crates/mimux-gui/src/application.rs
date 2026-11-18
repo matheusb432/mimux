@@ -11,7 +11,12 @@ use anyhow::Context as _;
 use gtk4::{gdk, gio, glib, prelude::*};
 use mimux_client::local_server::quake::placement::read_quake_placement;
 use mimux_gui::{
-    quake::{dock::QuakeDock, dock_bus::QuakeDockBus},
+    quake::{
+        desk_presence::{DeskPresenceWatch, ServerDeskPresence, report_desk_presence},
+        dock::QuakeDock,
+        dock_bus::QuakeDockBus,
+    },
+    server_access::can_retry,
     summon_context::{SummonContext, SummonTab},
 };
 use mimux_models::{
@@ -21,7 +26,7 @@ use mimux_models::{
 use mimux_terminal_renderer::font::ContentScale;
 
 use crate::{
-    backend::{Backend, DesktopStart, WindowLink},
+    backend::{Backend, DesktopStart, StartedDesktop, WindowLink},
     desktop_bus,
     instance::{QUIT_ACTION, SummonRead},
     launch_log,
@@ -35,7 +40,7 @@ use crate::{
 };
 
 /// Stores the activation token that the next activation presents the window with.
-const ACTIVATION_TOKEN_ACTION: &str = "use-activation-token";
+pub(crate) const ACTIVATION_TOKEN_ACTION: &str = "use-activation-token";
 /// Selects a profile by name or id; its state is the selected profile's id, empty before the
 /// desktop reports one.
 const SELECT_PROFILE_ACTION: &str = "select-profile";
@@ -67,9 +72,9 @@ pub(crate) struct Launch {
     /// What the window in focus showed when `mimux-gui ask toggle` ran, which the Ask window
     /// toggles with, and the windows whose context it did not read, which the Ask window logs.
     pub summon: Option<SummonRead>,
-    /// The quake starts for its GNOME Shell extension, which keeps it hidden: a running quake
-    /// stays as it is, and a server that does not answer ends the launch without the recovery
-    /// window.
+    /// The window starts in the background: the quake for its GNOME Shell extension, which keeps
+    /// it hidden, and the Ask window minimized. A running window stays as it is, and a server
+    /// that does not answer ends an Ask window's launch without the recovery window.
     pub background: bool,
     pub configuration: PathBuf,
     pub executable: PathBuf,
@@ -197,9 +202,11 @@ fn run_primary(
 ) -> anyhow::Result<glib::ExitCode> {
     libadwaita::StyleManager::default().set_color_scheme(libadwaita::ColorScheme::ForceDark);
     let entry = register_launcher_entries(&launch)?;
-    if launch.background {
+    let unreachable = if launch.role == WindowRole::Quake {
+        quake_server_unreachable(launch.port)?
+    } else if launch.background {
         if let Err(error) = server_check::check(launch.port, None) {
-            anyhow::ensure!(server_check::can_retry(&error), error);
+            anyhow::ensure!(can_retry(&error), error);
             eprintln!(
                 "mimux-gui: not starting the {} window in the background, since the server on port {} does not answer: {error:#}",
                 launch.role.launcher_name(),
@@ -207,22 +214,26 @@ fn run_primary(
             );
             return Ok(glib::ExitCode::SUCCESS);
         }
+        None
     } else if !startup::check(application, launch.port, launch.profile.as_deref())? {
         return Ok(glib::ExitCode::SUCCESS);
-    }
+    } else {
+        None
+    };
     timing.finish(LaunchStep::ServerChecked);
     let backend = Backend::new()?;
-    let mut desktop = backend.start_desktop(
-        DesktopStart {
-            role: launch.role,
-            port: launch.port,
-            profile: launch.profile,
-            configuration: launch.configuration.clone(),
-            scale: expected_content_scale(),
-            shaders,
-        },
-        &mut timing,
-    )?;
+    let start = DesktopStart {
+        role: launch.role,
+        port: launch.port,
+        profile: launch.profile,
+        configuration: launch.configuration.clone(),
+        scale: expected_content_scale(),
+        shaders,
+    };
+    let mut desktop = match unreachable {
+        None => start_window(&backend, start, &mut timing)?,
+        Some(cause) => backend.start_quake_awaiting_server(start, cause, &mut timing)?,
+    };
     let log_path = launch_log::path(&launch.configuration, launch.port, launch.role);
     let log = launch_log::rotate(&log_path)
         .with_context(|| format!("creating `{}`", log_path.display()))?;
@@ -249,16 +260,22 @@ fn run_primary(
         tracing::warn!("{warning}");
     }
     desktop.log_terminal_config();
-    // Only the session window's desktop keeps the appearance choices the settings picker edits.
-    let desktop_bus = match launch.role {
-        WindowRole::Main => desktop_bus::serve(application, launch.port, &mut desktop),
-        WindowRole::Quake | WindowRole::Ask => None,
-    };
+    // The window with the Settings tab answers the settings picker it runs, through the desktop
+    // that keeps the appearance choices the picker edits.
+    let desktop_bus = launch
+        .role
+        .capabilities()
+        .settings_tab
+        .then(|| desktop_bus::serve(application, launch.port, &mut desktop))
+        .flatten();
     if launch.role == WindowRole::Quake {
         state.quake_bus.replace(
             serve_quake_dock(application, id, &launch.configuration, launch.port).map(Rc::new),
         );
     }
+    let _desk_presence = (launch.role == WindowRole::Quake)
+        .then(|| follow_desk_presence(application, &backend, launch.port))
+        .flatten();
 
     let link = backend.link_window(desktop);
     timing.follow_shell(&link.shell);
@@ -284,6 +301,51 @@ fn run_primary(
     }
     eprintln!("stopped {id}");
     Ok(exit_code)
+}
+
+/// Starts the window against the server the launch check reached. A quake whose server stops
+/// answering meanwhile, as when it restarts, starts without it and waits for it instead.
+fn start_window(
+    backend: &Backend,
+    start: DesktopStart,
+    timing: &mut LaunchTiming,
+) -> anyhow::Result<StartedDesktop> {
+    if start.role != WindowRole::Quake {
+        return backend.start_desktop(start, timing);
+    }
+    // The first start consumes the shader translations, which the terminal load then makes itself.
+    let awaiting = DesktopStart {
+        role: start.role,
+        port: start.port,
+        profile: None,
+        configuration: start.configuration.clone(),
+        scale: start.scale,
+        shaders: ShaderPrefetch::default(),
+    };
+    match backend.start_desktop(start, timing) {
+        Err(error) if can_retry(&error) => {
+            eprintln!(
+                "mimux-gui: the server on port {} stopped answering while the quake started, so the quake waits for it: {error:#}",
+                awaiting.port
+            );
+            backend.start_quake_awaiting_server(awaiting, format!("{error:#}"), timing)
+        }
+        started => started,
+    }
+}
+
+/// Why the quake's server does not answer, which the quake starts without, waiting for it; a
+/// server that answers but refuses the window, such as one rejecting the credential, fails the
+/// launch.
+fn quake_server_unreachable(port: ConfiguredServerPort) -> anyhow::Result<Option<String>> {
+    let Err(error) = server_check::check(port, None) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(can_retry(&error), error);
+    eprintln!(
+        "mimux-gui: the server on port {port} does not answer, so the quake starts without it and connects once it answers: {error:#}"
+    );
+    Ok(Some(format!("{error:#}")))
 }
 
 /// Registers the launch's role's entry, and the session window the quake's too, returning the
@@ -345,6 +407,24 @@ fn serve_quake_dock(
             tracing::warn!(%error, "the quake's dock interface did not register");
         })
         .ok()
+}
+
+/// Follows whether the owner sits at the desk and reports it to the quake's server while the
+/// returned watch lives; `None` without a session bus.
+fn follow_desk_presence(
+    application: &libadwaita::Application,
+    backend: &Backend,
+    port: ConfiguredServerPort,
+) -> Option<DeskPresenceWatch> {
+    let connection = application.dbus_connection()?;
+    let application_id = application.application_id()?.to_string();
+    let (presence, followed) = tokio::sync::watch::channel(None);
+    let watch = DeskPresenceWatch::start(&connection, application_id, presence);
+    backend.spawn(report_desk_presence(
+        followed,
+        ServerDeskPresence::new(port),
+    ));
+    Some(watch)
 }
 
 /// Shows the error that stopped the window from starting as a desktop notification.
@@ -455,7 +535,7 @@ fn raise_existing(
 /// Finds the launcher's activation token in the environment block the process started with. GTK's
 /// library constructor removes these variables from the live environment before `main`, keeping
 /// them only for its own display, which a forwarding launch never opens.
-fn activation_token_from_environ(environment: &[u8]) -> Option<ActivationToken> {
+pub(crate) fn activation_token_from_environ(environment: &[u8]) -> Option<ActivationToken> {
     ACTIVATION_TOKEN_VARIABLES.into_iter().find_map(|name| {
         environment
             .split(|byte| *byte == 0)

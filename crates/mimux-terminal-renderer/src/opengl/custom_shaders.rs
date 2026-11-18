@@ -1,20 +1,20 @@
 //! Ghostty's custom shader passes: the cell passes draw into a texture, then each custom shader
 //! draws a full-screen triangle that reads the previous output as `iChannel0`, the last one into
-//! the frame's target. The cells' texture outlives the frame, so a frame whose cells did not change
-//! runs only the shaders.
+//! the frame's picture. The cells' texture outlives the frame, so a frame whose cells did not
+//! change runs only the shaders.
 //!
 //! Ported from the custom shader steps of `drawFrame` and `CustomShaderState` in Ghostty
 //! 1.4.0's `src/renderer/generic.zig` and the texture, sampler, and pass options of
 //! `src/renderer/OpenGL.zig` and `src/renderer/opengl/` (see `LICENSE-GHOSTTY`). The chain's
-//! textures are sRGB and every pass draws with `GL_FRAMEBUFFER_SRGB` enabled, as in Ghostty, so
-//! a shader samples linear colors when the cells blend linearly and gamma-encoded ones
-//! otherwise.
+//! textures are sRGB and the passes draw into them with `GL_FRAMEBUFFER_SRGB` enabled, as in
+//! Ghostty, so a shader samples linear colors when the cells blend linearly and gamma-encoded ones
+//! otherwise; the last pass encodes only into a picture of linear colors.
 
 use std::time::Instant;
 
 use glow::HasContext as _;
 
-use super::{BINDING_GLOBALS, CellFrame, CellRendererError, gl_enum, gl_length, gl_size, shaders};
+use super::{BINDING_GLOBALS, CellFrame, CellRendererError, Picture, gl_enum, gl_length, gl_size};
 use crate::shadertoy::{
     CustomShader,
     cursor_motion::CursorMotion,
@@ -26,7 +26,8 @@ const CHANNEL_UNIT: u32 = 0;
 /// Three or more shaders alternate between two textures: one read, one written.
 const INTERMEDIATES_MAX: usize = 2;
 
-/// Compiled custom shaders and the textures, sampler, and uniforms they draw with.
+/// Custom shaders' programs, which the renderer's program cache owns, and the textures, sampler,
+/// and uniforms they draw with.
 pub(super) struct CustomShaderPasses {
     programs: Vec<glow::Program>,
     animated: bool,
@@ -53,39 +54,24 @@ struct ChainTextures {
 }
 
 impl CustomShaderPasses {
-    /// Compiles every shader in the current context; when one fails, none is kept.
+    /// Passes running `programs` in order, linked from `shaders`, in the current context.
     pub(super) fn new(
         gl: &glow::Context,
+        programs: Vec<glow::Program>,
         shaders: &[CustomShader],
     ) -> Result<Self, CellRendererError> {
-        let mut programs = Vec::with_capacity(shaders.len());
-        for (index, shader) in shaders.iter().enumerate() {
-            match shaders::link_custom(gl, index + 1, shader.glsl()) {
-                Ok(program) => programs.push(program),
-                Err(error) => {
-                    delete_programs(gl, &programs);
-                    return Err(error);
-                }
-            }
-        }
         // SAFETY: a context is current; every object is freed if a later one fails.
-        let objects = unsafe { Self::create_objects(gl) };
-        match objects {
-            Ok((uniforms, sampler, framebuffer)) => Ok(Self {
-                programs,
-                animated: shaders.iter().any(CustomShader::is_animated),
-                uniforms,
-                sampler,
-                framebuffer,
-                chain: None,
-                state: ShaderUniformState::new(),
-                screen_applied: None,
-            }),
-            Err(error) => {
-                delete_programs(gl, &programs);
-                Err(error)
-            }
-        }
+        let (uniforms, sampler, framebuffer) = unsafe { Self::create_objects(gl) }?;
+        Ok(Self {
+            programs,
+            animated: shaders.iter().any(CustomShader::is_animated),
+            uniforms,
+            sampler,
+            framebuffer,
+            chain: None,
+            state: ShaderUniformState::new(),
+            screen_applied: None,
+        })
     }
 
     /// # Safety
@@ -161,9 +147,9 @@ impl CustomShaderPasses {
         }
     }
 
-    /// Updates the uniforms for `frame`, with the cursor `cursor_motion` moves in place of the
-    /// drawn one, and runs every shader over the cells' texture, the last one into `target`, with
-    /// `full_screen_vertices` bound.
+    /// Updates the uniforms for `frame` at `now`, with the cursor `cursor_motion` moves in place
+    /// of the drawn one, and runs every shader over the cells' texture, the last one into
+    /// `picture`, with `full_screen_vertices` bound.
     ///
     /// # Safety
     ///
@@ -174,10 +160,11 @@ impl CustomShaderPasses {
         gl: &glow::Context,
         frame: &CellFrame<'_>,
         cursor_motion: Option<&mut CursorMotion>,
-        target: glow::Framebuffer,
+        picture: Picture,
         full_screen_vertices: glow::VertexArray,
+        now: Instant,
     ) {
-        self.update_uniforms(frame, cursor_motion);
+        self.update_uniforms(frame, cursor_motion, now);
         let Some(chain) = self.chain.as_ref() else {
             return;
         };
@@ -213,7 +200,7 @@ impl CustomShaderPasses {
                         0,
                     );
                 } else {
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target));
+                    picture.bind_for_drawing(gl);
                 }
                 gl.clear_color(0.0, 0.0, 0.0, 0.0);
                 gl.clear(glow::COLOR_BUFFER_BIT);
@@ -227,7 +214,12 @@ impl CustomShaderPasses {
         }
     }
 
-    fn update_uniforms(&mut self, frame: &CellFrame<'_>, cursor_motion: Option<&mut CursorMotion>) {
+    fn update_uniforms(
+        &mut self,
+        frame: &CellFrame<'_>,
+        cursor_motion: Option<&mut CursorMotion>,
+        now: Instant,
+    ) {
         if let Some((screen, key)) = frame.cells.shader_screen()
             && self.screen_applied != Some(key)
         {
@@ -240,7 +232,6 @@ impl CustomShaderPasses {
             .set_focused(frame.cells.focused() || cursor_motion.is_some());
         self.state.set_cursor_moving(cursor_motion.is_some());
         let metrics = frame.grid.metrics();
-        let now = Instant::now();
         let drawn = frame.cells.cursor_glyph();
         let cursor = match cursor_motion {
             Some(motion) => {
@@ -298,9 +289,9 @@ impl CustomShaderPasses {
         }
     }
 
-    /// Frees every GPU object; the context must be current.
+    /// Frees every GPU object but the programs, which the program cache owns; the context must be
+    /// current.
     pub(super) fn destroy(self, gl: &glow::Context) {
-        delete_programs(gl, &self.programs);
         // SAFETY: the caller keeps the context current; each object is deleted once.
         unsafe {
             gl.delete_buffer(self.uniforms);
@@ -413,12 +404,5 @@ pub(super) unsafe fn rgba_texture(
         );
         gl.bind_texture(glow::TEXTURE_2D, None);
         Ok(texture)
-    }
-}
-
-fn delete_programs(gl: &glow::Context, programs: &[glow::Program]) {
-    for program in programs {
-        // SAFETY: the program was created in the current context and is deleted once.
-        unsafe { gl.delete_program(*program) };
     }
 }

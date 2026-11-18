@@ -60,10 +60,26 @@
 
 @mixin terminal-view-body-composition {
   .terminal-view-body {
+    position: relative;
+    isolation: isolate;
     display: flex;
     min-height: 0;
     flex: 1;
     flex-direction: column;
+
+    // Frames the terminal while its stream shows the session's scratch companion, over xterm's
+    // edges so its columns and rows stay, in the amber mimux-gui's `.scratch-frame` draws.
+    &[data-scratch="true"]::after {
+      position: absolute;
+      inset: 0;
+      box-shadow:
+        inset 0 0 0 3px #e5c07b,
+        inset 0 0 16px rgb(229 192 123 / 28%);
+      content: "";
+      pointer-events: none;
+      // Above the renderer host, whose size containment paints it over later siblings.
+      z-index: 1;
+    }
   }
 
   .terminal-view-content {

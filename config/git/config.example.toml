@@ -1,0 +1,57 @@
+# dark (default) | mirage | glacier | graphite | carbon
+theme = "dark"
+
+# unified | split
+layout = "unified"
+
+# compact | full
+density = "compact"
+
+# Focus the desktop viewer when `gtl d` opens a diff; defaults to true when omitted.
+focus_window_on_diff = true
+
+[keybindings]
+search_files = "ctrl+p"
+search_text_in_all_files = "ctrl+f"
+
+[push]
+# Defaults to true when omitted.
+confirm = true
+
+[viewer_push]
+# Independent of CLI confirmation; defaults to true when omitted.
+confirm = true
+
+[tui_push]
+# Terminal diff pager pushes; independent of CLI and viewer confirmation; defaults to true when omitted.
+confirm = true
+
+[tui]
+# Terminal diff display, saved when the terminal UI toggles it; independent of the viewer's wrapping and files sort.
+wrap_lines = true
+full_context = false
+# path | changes
+files_sort = "path"
+
+[tui_keybindings]
+# Terminal UI keys: one chord or a list per action; omitted actions keep their defaults.
+move_down = ["j", "Down"]
+previous_hunk = "("
+
+[tags]
+default = "semver"
+[tags.patterns]
+semver = "v{major}.{minor}.{patch}"
+bare = "{major}.{minor}.{patch}"
+release = "release-{major}.{minor}.{patch}"
+alpha = "{major}.{minor}.{patch}-alpha.{n}.{n}"
+
+[[projects]]
+name = "git-tools"
+excluded_from_push_all = true
+# overrides [tags] and [tags.patterns]
+[projects.tags]
+default = "dev"
+[projects.tags.patterns]
+dev = "{major}.{minor}.{patch}"
+release = "release-{major}.{minor}.{patch}"

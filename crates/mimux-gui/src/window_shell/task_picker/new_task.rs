@@ -522,7 +522,7 @@ fn added_session(
     target: &TaskPickerTarget,
 ) -> Result<TaskSession, String> {
     let tasks = session_tasks(ids)?;
-    if let TaskPickerTarget::NewSession { project, .. } = target
+    if let TaskPickerTarget::ProjectSession { project, .. } = target
         && tasks.project_code() != project
     {
         return Err(format!(

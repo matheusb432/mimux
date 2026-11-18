@@ -32,7 +32,7 @@ use mimux_gui::{
 use mimux_models::{
     HostSession, ProjectId, SessionName,
     connections::{ConnectionCredential, ConnectionOrigin},
-    ghostty::config::ImageStorageLimit,
+    ghostty::config::{ClipboardWriteLimit, ImageStorageLimit},
 };
 use mimux_terminal_engine::{
     CellPixelSize, CursorShape, EngineOptions, GridSize, Padding, Rgb, SurfaceLayout,
@@ -78,8 +78,9 @@ pub const ATTACHED_PROGRAM: &str = r#"
 /// Writes an `ssh` into `directory` that runs the one host the fixture's remote sessions are on,
 /// whose files sit beside it, named `remote-*`:
 ///
-/// - `remote-sessions` lists its sessions, initially `sessions`, and `remote-panes` holds what its
-///   pane scans print.
+/// - `remote-sessions` lists its sessions, initially `sessions`, and its pane scans print the panes
+///   `remote-panes` holds, then one shell pane for each other session it runs, as a host's scans
+///   list every session it runs.
 /// - Its Mimux starts project and scratch sessions, which join `remote-sessions`, recording each
 ///   request in `remote-calls`.
 /// - Its terminal relays run [`ATTACHED_PROGRAM`], which reports `REMOTE_ATTACHED`, as the
@@ -111,9 +112,18 @@ case "$remote" in
   *"'terminal' 'panes' '--json'"*)
     touch "$directory/remote-panes"
     awk -F '\t' 'BEGIN { printf "[" }
-      { printf "%s{\"session_name\":\"%s\",\"panes\":[{\"pane_id\":\"%s\",\"active\":%s,\"foreground_command\":\"%s\",\"title\":\"%s\"}]}",
-          (NR > 1 ? "," : ""), $2, $1, ($3 == "1" ? "true" : "false"), $4, $5 }
-      END { printf "]" }' "$directory/remote-panes" ;;
+      FILENAME == ARGV[1] {
+        described[$2] = 1
+        printf "%s{\"session_name\":\"%s\",\"panes\":[{\"pane_id\":\"%s\",\"active\":%s,\"foreground_command\":\"%s\",\"title\":\"%s\"}]}",
+          (printed++ ? "," : ""), $2, $1, ($3 == "1" ? "true" : "false"), $4, $5
+        next
+      }
+      $1 != "" && !($1 in described) {
+        described[$1] = 1
+        printf "%s{\"session_name\":\"%s\",\"panes\":[{\"pane_id\":\"%%%d\",\"active\":true,\"foreground_command\":\"bash\",\"title\":\"\"}]}",
+          (printed++ ? "," : ""), $1, 900 + FNR
+      }
+      END { printf "]" }' "$directory/remote-panes" "$directory/remote-sessions" ;;
   *"'project' 'sessions'"*)
     printf '%s\n' "$remote" >> "$directory/remote-calls"
     printf '%s\n' "${remote##* }" | tr -d "'" >> "$directory/remote-sessions" ;;
@@ -216,11 +226,27 @@ impl Server {
     /// Kills the server without a graceful shutdown and starts another on the same port, as a
     /// crash and service restart would.
     pub fn restart(&mut self, executables: &Path) {
+        self.stop();
+        self.start_again(executables);
+    }
+
+    /// Kills the server without a graceful shutdown, leaving its port free and its data in place
+    /// for [`Self::start_again`].
+    pub fn stop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// Starts a server on the port and data of one that [`Self::stop`] stopped.
+    pub fn start_again(&mut self, executables: &Path) {
         self.child = spawn(self.root.path(), executables, self.port);
         assert_eq!(bound_port(&mut self.child), self.port);
         wait_until_listening(self.port, &mut self.child);
+    }
+
+    /// The home folder the server runs with.
+    pub fn home(&self) -> PathBuf {
+        self.root.path().join("home")
     }
 
     /// The end of what the server, and each server restarted in its place, wrote on stderr.
@@ -263,6 +289,15 @@ impl Server {
             &ConnectionCredential::from_bytes(CREDENTIAL_BYTES),
         )
         .unwrap()
+    }
+
+    /// The host credential the server accepts, as a window reads it from the server's data.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a window reads its credential through a fallible reader"
+    )]
+    pub fn credential() -> anyhow::Result<ConnectionCredential> {
+        Ok(ConnectionCredential::from_bytes(CREDENTIAL_BYTES))
     }
 
     pub async fn client(&self) -> MimuxClient {
@@ -489,6 +524,7 @@ pub fn defaults() -> TerminalDefaults {
         cursor_shape: CursorShape::Block,
         cursor_blinking: true,
         image_storage_bytes_max: ImageStorageLimit::default().bytes(),
+        clipboard_write_bytes_max: ClipboardWriteLimit::default().bytes_max(),
     }
 }
 

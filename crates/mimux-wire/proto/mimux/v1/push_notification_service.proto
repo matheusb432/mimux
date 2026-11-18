@@ -6,7 +6,25 @@ service PushNotificationService {
   rpc GetPushNotificationServerKey(GetPushNotificationServerKeyRequest) returns (GetPushNotificationServerKeyResponse);
   rpc RegisterPushSubscription(RegisterPushSubscriptionRequest) returns (RegisterPushSubscriptionResponse);
   rpc UnregisterPushSubscription(UnregisterPushSubscriptionRequest) returns (UnregisterPushSubscriptionResponse);
+  // Whether the owner sits at this machine's desk, which a desktop window reports while it runs.
+  // While a report says the owner is active, the server holds attention pushes for a while; a
+  // report expires on its own, so the window repeats it.
+  rpc ReportDeskPresence(ReportDeskPresenceRequest) returns (ReportDeskPresenceResponse);
 }
+
+enum DeskPresence {
+  DESK_PRESENCE_UNSPECIFIED = 0;
+  // The screen is unlocked and the session is not idle.
+  DESK_PRESENCE_ACTIVE = 1;
+  // The screen is locked or the session went idle.
+  DESK_PRESENCE_AWAY = 2;
+}
+
+message ReportDeskPresenceRequest {
+  DeskPresence presence = 1;
+}
+
+message ReportDeskPresenceResponse {}
 
 message GetPushNotificationServerKeyRequest {}
 

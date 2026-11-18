@@ -52,7 +52,7 @@ pub use self::{
         TaskPickerView,
     },
 };
-use super::{ShellEvent, WindowSessions, WindowShell, palette::Notice};
+use super::{ShellEvent, WindowShell, palette::Notice};
 
 /// Bounds what the search field holds: room for a new task's title with a body many times the
 /// usual one in pwf's shorthand. At four bytes a character at most, it stays within the bytes
@@ -682,7 +682,7 @@ impl WindowShell {
     /// hiding the palette when a tab can take its place. Only the session window, which shows
     /// profile tabs, has a task picker: returns false for other windows and a closing one.
     pub fn open_task_picker(&mut self) -> bool {
-        if self.closing || self.sessions != WindowSessions::ProfileTabs {
+        if self.closing || !self.capabilities.task_picker {
             return false;
         }
         if !self.task_picker.is_shown() {

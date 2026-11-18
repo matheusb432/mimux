@@ -157,6 +157,40 @@ async fn a_local_tab_renders_output_and_sends_input_size_replies_and_visibility(
     ));
 }
 
+/// Enables visibility reports (mode 2033), then numbers each report it reads and prints its state.
+const VISIBILITY_PROGRAM: &str = r#"
+    stty -echo -icanon min 1
+    printf '\033[?2033h'
+    count=0
+    while IFS= read -r -d n report; do
+      count=$((count + 1))
+      printf 'REPORT%s=%s\n' "$count" "${report##*;}"
+    done
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_enables_visibility_reports_learns_when_its_tab_hides_and_shows() {
+    let (_executables, server) = local_server_attaching(VISIBILITY_PROGRAM);
+    let (tab, _events) = start_tab(
+        &server,
+        HostSession::local(session("itest")),
+        TerminalVisibility::Shown,
+    )
+    .await;
+
+    wait_for_screen(&tab, "REPORT1=1").await;
+    tab.set_visibility(TerminalVisibility::Hidden);
+    wait_for_screen(&tab, "REPORT2=2").await;
+    tab.set_visibility(TerminalVisibility::Shown);
+    wait_for_screen(&tab, "REPORT3=1").await;
+
+    tab.close();
+    assert!(matches!(
+        within("the tab's end", tab.finished()).await,
+        TabTerminalEnd::Closed
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hidden_tab_attaches_without_sizing_the_shared_window() {
     let (executables, server) = local_server();

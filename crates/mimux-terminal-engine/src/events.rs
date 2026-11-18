@@ -15,7 +15,8 @@ pub enum TerminalEvent {
     Reply(Vec<u8>),
 }
 
-/// A program's request to replace a clipboard's contents (OSC 52 or OSC 1337 Copy).
+/// A program's request to replace a clipboard's contents (OSC 52, OSC 1337 Copy, or a Kitty
+/// clipboard protocol write, OSC 5522).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClipboardWrite {
     pub destination: ClipboardDestination,

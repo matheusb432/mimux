@@ -69,6 +69,9 @@ impl DesktopClient for Client {
     fn projects(&self) -> impl Future<Output = anyhow::Result<Vec<Project>>> + Send {
         ready(Ok(self.projects.clone()))
     }
+    fn local_sessions(&self) -> impl Future<Output = anyhow::Result<Vec<SessionName>>> + Send {
+        ready(Ok(self.live.lock().unwrap().clone()))
+    }
     fn catalog(
         &self,
         profile_id: ProfileId,
@@ -289,6 +292,7 @@ impl Renderer {
             tabs: Mutex::new(vec![NativeTab {
                 id: 1,
                 key: String::new(),
+                session: None,
                 title: "Mimux".to_owned(),
             }]),
             focused: Mutex::new(Vec::new()),
@@ -325,6 +329,7 @@ impl DesktopRenderer for Renderer {
             .map(|tab| NativeTab {
                 id: tab.id,
                 key: tab.key.clone(),
+                session: tab.session.clone(),
                 title: tab.title.clone(),
             })
             .collect()))
@@ -340,6 +345,7 @@ impl DesktopRenderer for Renderer {
                 tabs.push(NativeTab {
                     id: self.id_next.fetch_add(1, Ordering::Relaxed),
                     key: tab.key.clone(),
+                    session: Some(tab.session.clone()),
                     title: tab.title.clone(),
                 });
             }
@@ -361,6 +367,7 @@ impl DesktopRenderer for Renderer {
         self.tabs.lock().unwrap().push(NativeTab {
             id: self.id_next.fetch_add(1, Ordering::Relaxed),
             key: "settings".to_owned(),
+            session: None,
             title: "Mimux".to_owned(),
         });
         ready(Ok(()))

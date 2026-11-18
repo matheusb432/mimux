@@ -15,7 +15,7 @@ use mimux_models::{
 use mimux_wire::pb::{self, run_terminal_command_request};
 use serde::Serialize;
 
-use super::{parse_remote_host, parse_session_name};
+use super::{parse_directory, parse_remote_host, parse_session_name};
 use crate::{
     cli::parse_project_id,
     error::Error,
@@ -151,10 +151,6 @@ fn parse_input_key(value: &str) -> Result<TerminalInputKey, String> {
     value
         .parse()
         .map_err(|error: mimux_models::terminal::TerminalInputKeyError| error.to_string())
-}
-
-fn parse_directory(value: &str) -> Result<ProjectPath, String> {
-    ProjectPath::try_new(value.into()).map_err(|_| "the directory must be absolute".to_owned())
 }
 
 fn parse_scratch_base(value: &str) -> Result<ScratchSessionBase, String> {
@@ -374,6 +370,7 @@ pub(super) async fn run(
             command: command.as_ref().to_owned(),
             busy_allowed: allow_busy,
             posix_shell_required: false,
+            idle_session_name: None,
         }))
         .await
         .map_err(|status| run_error(&status, host.as_ref()))?
@@ -397,7 +394,7 @@ pub(super) async fn run(
 }
 
 /// Names the session a run started without typing its command, which a retry would not reuse.
-fn run_error(status: &tonic::Status, host: Option<&RemoteHost>) -> Error {
+pub(super) fn run_error(status: &tonic::Status, host: Option<&RemoteHost>) -> Error {
     let error = mimux_client::RpcError::from_status(status);
     match error
         .detail()
@@ -589,6 +586,37 @@ mod tests {
         ] {
             assert!(run(invalid).is_none(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn scratch_takes_a_directory_and_an_optional_command_after_its_separator() {
+        let scratch = |arguments: &[&str]| match parse(arguments)? {
+            TerminalCommand::Scratch {
+                directory, command, ..
+            } => Some((directory, command)),
+            _ => None,
+        };
+        let (directory, command) = scratch(&[
+            "terminal",
+            "scratch",
+            "shell",
+            "--dir",
+            "/srv/work",
+            "--host",
+            "notebook",
+            "--",
+            "git",
+            "status",
+        ])
+        .unwrap();
+        assert_eq!(
+            directory.as_ref().map(ProjectPath::as_path),
+            Some(std::path::Path::new("/srv/work"))
+        );
+        assert_eq!(command, ["git", "status"]);
+        let (directory, command) = scratch(&["terminal", "scratch", "shell"]).unwrap();
+        assert!(directory.is_none() && command.is_empty());
+        assert!(scratch(&["terminal", "scratch", "shell", "--dir", "relative"]).is_none());
     }
 
     #[test]

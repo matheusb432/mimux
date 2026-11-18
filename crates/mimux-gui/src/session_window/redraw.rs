@@ -8,12 +8,12 @@ use mimux_gui::{
 };
 use mimux_terminal_engine::SurfaceLayout;
 
-use super::{Chrome, SessionWindow, gtk_content_scale, keyboard::KeyboardMoment};
+use super::{SessionWindow, gtk_content_scale, keyboard::KeyboardMoment};
 use crate::{
     host_edge::HostEdge,
     surface_layout::SurfacePixels,
     terminal_clipboard,
-    window_view::{ChromeSource, ChromeView, Page, WindowView},
+    window_view::{Page, ViewSources, WindowView},
 };
 
 impl SessionWindow {
@@ -42,6 +42,7 @@ impl SessionWindow {
                 .to_variant(),
         );
         self.publish_context();
+        self.publish_attention();
         self.follow_launch_shell();
         let terminal_newly_shown = self.content.show(&view);
         let shown_tab = view.tabs.iter().find(|tab| tab.selected);
@@ -68,8 +69,8 @@ impl SessionWindow {
         if let Some(change) = self.slot.show(view.end_panel) {
             self.side_panel_changed(change, terminal_shown, appearance_open);
         }
-        if let Chrome::Main(main) = &self.chrome
-            && let Some(change) = main
+        if let Some(agents) = &self.agents
+            && let Some(change) = agents
                 .column
                 .show(view.start_panel == Some(SidePanel::Agents))
         {
@@ -93,19 +94,28 @@ impl SessionWindow {
         }
     }
 
-    /// Draws the role's chrome around the terminal; returns whether its card over the stage, the
-    /// quake's session list or the Resume confirmation, let the keyboard go now.
+    /// Draws the frame around the terminal and the features the window offers; returns whether
+    /// a card over the stage, the session list, the needs-you sheet, or the Resume confirmation,
+    /// let the keyboard go now.
     fn show_chrome(&self, view: &WindowView) -> bool {
-        match (&self.chrome, &view.chrome) {
-            (Chrome::Main(main), ChromeView::Tabs(chrome)) => main.show(view, chrome),
-            (Chrome::Quake(quake), ChromeView::Quake(chrome)) => quake.show(view, chrome),
-            (Chrome::Ask(ask), ChromeView::Ask(chrome)) => {
-                ask.show(view, chrome);
-                false
-            }
-            // The view reads the chrome it is drawn on, so their roles always match.
-            (Chrome::Main(_) | Chrome::Quake(_) | Chrome::Ask(_), _) => false,
+        self.frame.show(view);
+        if let Some(paths) = &self.paths {
+            paths.show(view);
         }
+        let list_released = self
+            .session_list
+            .as_ref()
+            .is_some_and(|list| list.show(view, view.session_list.as_ref()));
+        let resume_released = self
+            .agents
+            .as_ref()
+            .zip(view.agents.as_ref())
+            .is_some_and(|(agents, drawn)| agents.show(drawn));
+        let inbox_released = self
+            .inbox
+            .as_ref()
+            .is_some_and(|sheet| sheet.show(view.inbox.as_ref(), &view.host_monograms));
+        list_released || resume_released || inbox_released
     }
 
     /// Shows the palette and the task picker as `view` asks; returns whether one closed and
@@ -124,20 +134,22 @@ impl SessionWindow {
             && !self.task_picker.is_open()
     }
 
-    /// Reads what the window draws from `shell`, with what its role's chrome reads beside it.
+    /// Reads what the window draws from `shell`, with what its frame and features read beside
+    /// it.
     fn read_view(&self, shell: &WindowShell) -> WindowView {
-        match &self.chrome {
-            Chrome::Main(main) => WindowView::new(
-                shell,
-                ChromeSource::Tabs {
-                    usage_choices: &main.usage_choices.borrow(),
-                },
-            ),
-            Chrome::Quake(quake) => {
-                WindowView::new(shell, ChromeSource::Quake(&quake.list.borrow()))
-            }
-            Chrome::Ask(_) => WindowView::new(shell, ChromeSource::Ask),
-        }
+        let usage_choices = self
+            .agents
+            .as_ref()
+            .map(|agents| agents.usage_choices.borrow());
+        let session_list = self.session_list.as_ref().map(|list| list.model.borrow());
+        WindowView::new(
+            shell,
+            ViewSources {
+                layout: self.capabilities.layout,
+                usage_choices: usage_choices.as_deref(),
+                session_list: session_list.as_deref(),
+            },
+        )
     }
 
     /// Publishes whether the window is active and what its shown tab shows.

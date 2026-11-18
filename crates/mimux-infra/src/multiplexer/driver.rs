@@ -5,6 +5,7 @@ use std::{path::Path, process::Command};
 use mimux_application::ports::TerminalSession;
 use mimux_models::{
     ProjectPath, SessionName,
+    caller_session_environment::NESTED_MULTIPLEXER_VARIABLES,
     files::AbsolutePath,
     terminal::{TerminalCell, TerminalVisibility},
 };
@@ -15,7 +16,7 @@ use super::{
     output_failure, run_bounded,
     server_start::MultiplexerServerStart,
 };
-use crate::{child_process_log::ChildProcessVerbosity, pty::NESTED_MULTIPLEXER_ENVIRONMENT};
+use crate::child_process_log::ChildProcessVerbosity;
 
 /// Builds and interprets one multiplexer's commands for [`super::MultiplexerAdapter`].
 pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
@@ -127,7 +128,7 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
             None => Command::new(self.executable()),
         };
         // Inside a multiplexer pane, these would redirect commands to the caller's own session.
-        for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+        for name in NESTED_MULTIPLEXER_VARIABLES {
             command.env_remove(name);
         }
         command
@@ -136,8 +137,10 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::caller_session_environment::NESTED_MULTIPLEXER_VARIABLES;
+
     use super::MultiplexerDriver as _;
-    use crate::{pty::NESTED_MULTIPLEXER_ENVIRONMENT, tmux::Tmux};
+    use crate::tmux::Tmux;
 
     #[test]
     fn commands_drop_nested_session_identity() {
@@ -148,7 +151,7 @@ mod tests {
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
 
-        for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+        for name in NESTED_MULTIPLEXER_VARIABLES {
             assert!(removed.iter().any(|removed| removed == name), "{name} kept");
         }
     }

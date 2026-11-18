@@ -137,7 +137,7 @@ fn open_window(
                     session.clone(),
                     entry.project.as_ref().map(|project| project.id.clone()),
                 )),
-                TabRowKey::Settings => None,
+                TabRowKey::LocalShell(_) | TabRowKey::Settings => None,
             })
             .collect();
         if let Some(order) = moved_order(&tabs, &drop) {
@@ -146,7 +146,7 @@ fn open_window(
                     .iter()
                     .position(|candidate| candidate == session)
                     .unwrap_or(order.len()),
-                TabRowKey::Settings => usize::MAX,
+                TabRowKey::LocalShell(_) | TabRowKey::Settings => usize::MAX,
             });
         }
         if let Some(row) = moved_row.upgrade() {

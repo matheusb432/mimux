@@ -178,8 +178,8 @@ fn idle_and_interrupts_end_turns_that_never_stopped_but_keep_failures() {
     );
 
     let failure = AgentFailure {
-        kind: text("overloaded"),
-        message: AgentText::from_text("API Error: 529"),
+        kind: text("billing_error"),
+        message: AgentText::from_text("Credit balance is too low"),
     };
     registry.apply(report(6, AgentEvent::PromptSubmitted));
     assert_eq!(

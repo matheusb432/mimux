@@ -1,7 +1,9 @@
-//! Opens links Ctrl+clicked on herdr-core tabs through `harbor desktop open-link`, as the tmux
-//! configuration's `C-MouseUp1Pane` binding does for tmux tabs: relative paths resolve against
-//! the folder of the terminal the tab shows, its session's or, while Alt+w shows it, its scratch
-//! companion's, as the server lists its panes.
+//! Opens links Ctrl+clicked on herdr-core tabs and tabs on other hosts through
+//! `harbor desktop open-link` on this machine, as the tmux configuration's `C-MouseUp1Pane` binding
+//! does for tmux tabs. On this machine's tabs relative paths resolve against the folder of the
+//! terminal the tab shows, its session's or, while Alt+w shows it, its scratch companion's, as the
+//! server lists its panes; on another host's tabs only web links open, since paths name that
+//! host's files.
 
 use std::{
     ffi::OsString,
@@ -10,11 +12,14 @@ use std::{
     time::Duration,
 };
 
-use mimux_client::{MimuxClient, request};
-use mimux_models::{SessionName, files::AbsolutePath, terminal::scratch_companion_name};
-use mimux_wire::{pb, terminal::AttachedTerminal};
+use mimux_client::MimuxClient;
+use mimux_models::{HostSession, files::AbsolutePath};
+use mimux_wire::terminal::AttachedTerminal;
 
-use crate::tab_terminal::LinkClick;
+use crate::{
+    pane_folder::{ShownTerminal, shown_pane_folder},
+    tab_terminal::LinkClick,
+};
 
 const OPEN_LINK_PROGRAM: &str = "harbor";
 /// Bounds how long the opener runs before it is stopped; it hands the link to the desktop and
@@ -52,76 +57,69 @@ impl LinkOpener {
         }
     }
 
-    /// Opens `click`, made in a tab showing `attached` of `session` on this machine, and logs a
-    /// failure; without the terminal's folder, relative paths resolve against this process's.
-    pub async fn open(&self, session: &SessionName, attached: AttachedTerminal, click: LinkClick) {
-        let folder = match shown_session(session, attached) {
-            Some(shown) => self.folder(&shown).await,
-            None => None,
+    /// Opens `click`, made in a tab showing `attached` of `session`, and logs a failure; without
+    /// the terminal's folder, relative paths resolve against this process's.
+    pub async fn open(&self, session: &HostSession, attached: AttachedTerminal, click: LinkClick) {
+        let clicked = if session.host().is_some() {
+            ClickedTerminal::OtherHost
+        } else {
+            let shown = ShownTerminal {
+                session: session.clone(),
+                attached,
+            };
+            ClickedTerminal::ThisMachine {
+                folder: self.folder(&shown).await,
+            }
         };
-        let arguments = open_link_arguments(&click, folder.as_ref());
+        let arguments = open_link_arguments(&click, &clicked);
         if let Err(error) = run_open_link(&self.program, &arguments, OPEN_LINK_DURATION_MAX).await {
-            tracing::warn!(%error, %session, "opening a Ctrl+clicked link failed");
+            tracing::warn!(%error, session = %session.key(), "opening a Ctrl+clicked link failed");
         }
     }
 
-    async fn folder(&self, shown: &SessionName) -> Option<AbsolutePath> {
-        let listed = self
-            .client
-            .terminal_sessions()
-            .list_terminal_panes(request(pb::ListTerminalPanesRequest { host: None }))
-            .await;
-        match listed {
-            Ok(listed) => active_pane_folder(listed.into_inner().sessions, shown),
-            Err(status) => {
+    async fn folder(&self, shown: &ShownTerminal) -> Option<AbsolutePath> {
+        shown_pane_folder(&self.client, shown)
+            .await
+            .inspect_err(|error| {
                 tracing::warn!(
-                    error = %status.message(),
-                    session = %shown,
+                    %error,
+                    session = %shown.session.key(),
                     "listing panes for a Ctrl+clicked link's folder failed"
                 );
-                None
-            }
-        }
+            })
+            .ok()
+            .flatten()
     }
 }
 
-/// The session whose terminal a tab of `session` shows: its own, or its scratch companion.
-fn shown_session(session: &SessionName, attached: AttachedTerminal) -> Option<SessionName> {
-    match attached {
-        AttachedTerminal::Session => Some(session.clone()),
-        AttachedTerminal::Scratch => scratch_companion_name(session),
-    }
-}
-
-/// The folder of the pane `shown` shows, when the multiplexer names an absolute one.
-fn active_pane_folder(
-    sessions: Vec<pb::TerminalSessionPanes>,
-    shown: &SessionName,
-) -> Option<AbsolutePath> {
-    let panes = sessions
-        .into_iter()
-        .find(|session| session.session_name == shown.as_ref())?
-        .panes;
-    let directory = panes
-        .into_iter()
-        .find(|pane| pane.active)?
-        .current_directory?;
-    AbsolutePath::try_new(PathBuf::from(directory)).ok()
+/// The terminal a link was Ctrl+clicked in, which decides what the opener may open.
+enum ClickedTerminal {
+    /// One of this machine's, whose folder, when the server names it, resolves relative paths.
+    ThisMachine { folder: Option<AbsolutePath> },
+    /// One on another host, whose paths and file links name that host's files, so only web links
+    /// open.
+    OtherHost,
 }
 
 /// `harbor`'s arguments, each option and its value in one argument so a value starting with a
 /// dash stays a value.
-fn open_link_arguments(click: &LinkClick, folder: Option<&AbsolutePath>) -> Vec<OsString> {
+fn open_link_arguments(click: &LinkClick, clicked: &ClickedTerminal) -> Vec<OsString> {
     let mut arguments: Vec<OsString> = vec!["desktop".into(), "open-link".into()];
     if let Some(hyperlink) = &click.hyperlink {
         arguments.push(format!("--hyperlink={hyperlink}").into());
     }
     arguments.push(format!("--line={}", click.line).into());
     arguments.push(format!("--column={}", click.column).into());
-    if let Some(folder) = folder {
-        let mut directory = OsString::from("--directory=");
-        directory.push(folder.as_path());
-        arguments.push(directory);
+    match clicked {
+        ClickedTerminal::ThisMachine {
+            folder: Some(folder),
+        } => {
+            let mut directory = OsString::from("--directory=");
+            directory.push(folder.as_path());
+            arguments.push(directory);
+        }
+        ClickedTerminal::ThisMachine { folder: None } => {}
+        ClickedTerminal::OtherHost => arguments.push("--web-only".into()),
     }
     arguments
 }
@@ -162,66 +160,8 @@ mod tests {
 
     use super::*;
 
-    fn session(name: &str) -> SessionName {
-        SessionName::try_new(name.to_owned()).unwrap()
-    }
-
-    fn panes(name: &str, directories: &[(bool, Option<&str>)]) -> pb::TerminalSessionPanes {
-        pb::TerminalSessionPanes {
-            session_name: name.to_owned(),
-            panes: directories
-                .iter()
-                .map(|(active, directory)| pb::TerminalPane {
-                    active: *active,
-                    current_directory: directory.map(str::to_owned),
-                    ..pb::TerminalPane::default()
-                })
-                .collect(),
-            ..pb::TerminalSessionPanes::default()
-        }
-    }
-
     #[test]
-    fn a_tab_showing_its_scratch_resolves_against_the_scratch() {
-        let work = session("work");
-        assert_eq!(
-            shown_session(&work, AttachedTerminal::Session),
-            Some(work.clone())
-        );
-        assert_eq!(
-            shown_session(&work, AttachedTerminal::Scratch),
-            Some(session("scratch-work"))
-        );
-        assert_eq!(
-            shown_session(&session("scratch-work"), AttachedTerminal::Scratch),
-            None
-        );
-    }
-
-    #[test]
-    fn the_folder_is_the_shown_sessions_active_pane() {
-        let listed = || {
-            vec![
-                panes(
-                    "work",
-                    &[(false, Some("/elsewhere")), (true, Some("/w/src"))],
-                ),
-                panes("scratch-work", &[(true, Some("/w/scratch"))]),
-                panes("relative", &[(true, Some("w"))]),
-                panes("unnamed", &[(true, None)]),
-            ]
-        };
-        let folder =
-            |name| active_pane_folder(listed(), &session(name)).map(AbsolutePath::into_inner);
-        assert_eq!(folder("work"), Some(PathBuf::from("/w/src")));
-        assert_eq!(folder("scratch-work"), Some(PathBuf::from("/w/scratch")));
-        assert_eq!(folder("relative"), None);
-        assert_eq!(folder("unnamed"), None);
-        assert_eq!(folder("gone"), None);
-    }
-
-    #[test]
-    fn arguments_carry_the_link_the_line_the_column_and_the_folder() {
+    fn arguments_carry_the_link_the_line_the_column_and_where_the_terminal_runs() {
         let click = LinkClick {
             hyperlink: Some("https://example.com/a b".to_owned()),
             line: "--not an option src/lib.rs".to_owned(),
@@ -229,7 +169,12 @@ mod tests {
         };
         let folder = AbsolutePath::try_new(PathBuf::from("/w/src")).unwrap();
         assert_eq!(
-            open_link_arguments(&click, Some(&folder)),
+            open_link_arguments(
+                &click,
+                &ClickedTerminal::ThisMachine {
+                    folder: Some(folder)
+                }
+            ),
             [
                 "desktop",
                 "open-link",
@@ -244,12 +189,22 @@ mod tests {
             ..click
         };
         assert_eq!(
-            open_link_arguments(&plain, None),
+            open_link_arguments(&plain, &ClickedTerminal::ThisMachine { folder: None }),
             [
                 "desktop",
                 "open-link",
                 "--line=--not an option src/lib.rs",
                 "--column=17",
+            ]
+        );
+        assert_eq!(
+            open_link_arguments(&plain, &ClickedTerminal::OtherHost),
+            [
+                "desktop",
+                "open-link",
+                "--line=--not an option src/lib.rs",
+                "--column=17",
+                "--web-only",
             ]
         );
     }

@@ -1,18 +1,10 @@
-//! The workspace store: each life of a store takes a random incarnation, and a peer's records
-//! apply through [`store::SqliteWorkspaceStore`].
+//! Core's records in the replica module: they apply through [`store::SqliteWorkspaceStore`], and
+//! the database backs up whole before a join.
 
 mod apply;
 pub mod store;
 
 use anyhow::Context as _;
-use mimux_models::workspace::WorkspaceStoreIncarnation;
-
-/// A random incarnation for a workspace store that starts another life.
-pub fn random_incarnation() -> anyhow::Result<WorkspaceStoreIncarnation> {
-    let mut bytes = [0; 8];
-    getrandom::fill(&mut bytes).context("generating a workspace store incarnation")?;
-    Ok(WorkspaceStoreIncarnation::new(u64::from_be_bytes(bytes)))
-}
 
 /// Copies the database whole into `backups` beside it, as one consistent snapshot, named for
 /// `label` and the second it was taken; returns the copy's path. The folder and the copy are

@@ -13,10 +13,13 @@
 //! session window's remembered profile and then the server's active one, and opening a session
 //! there saves no profile tab.
 
+pub mod attention;
+pub mod desk_presence;
 pub mod dock;
 pub mod dock_bus;
 pub mod list;
 pub mod project_hosts;
+pub mod server_wait;
 pub mod sessions;
 mod settings;
 mod startup;
@@ -30,13 +33,14 @@ use mimux_application::ghostty::{
         DesktopClient as _, DesktopRenderer as _, DesktopSettings as _, NativeSessionTab,
         NativeTabCloseReason, NativeTabProject, NativeTabUpdate,
     },
-    require_persistent_sessions,
+    quake_sessions, require_persistent_sessions,
     select_desktop_profile::{self, SelectDesktopProfile},
     session_tab_title,
+    start_catalog_session::{self, CatalogMembership, StartCatalogSession, StartedCatalogSession},
 };
 use mimux_models::{
-    HostSession, ProfileId, Project, ProjectId, RemoteHost, RemoteHostListing, RemoteHostSessions,
-    ScratchSessionBase, SessionName, TerminalTabTitleMode,
+    HostSession, ProfileId, ProjectId, RemoteHost, RemoteHostListing, ScratchSessionBase,
+    SessionName, TerminalTabTitleMode,
     connections::ConfiguredServerPort,
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalTitle},
     terminal_catalog::TerminalCatalog,
@@ -50,10 +54,11 @@ use self::{
 };
 use crate::{
     controller::{
-        PublishedOnce, ServerConnection, ServerFollower, SessionTabKeys, close_pickers,
-        focus_session, replace_if_changed,
+        PublishedOnce, ServerConnection, ServerFollower, close_pickers, focus_session,
+        replace_if_changed, session_tab_key,
     },
     desktop::{
+        agents,
         client::RpcDesktopClient,
         renderer::ShellRenderer,
         server_updates::{AgentsInterest, Interests, ServerUpdate},
@@ -62,18 +67,22 @@ use crate::{
     },
     server_access::ServerAccess,
     window_shell::{
-        DesktopStatus, LaunchTabs, ProfileChoice, RequestedProfile, ShellCommand, ShellEvent,
+        DesktopStatus, LaunchTabs, ProfileChoice, RequestedProfile, ScratchFolder, ShellCommand,
+        ShellEvent,
+        agents::AgentRequest,
         palette::{PaletteOutcome, PaletteReply, PaletteRequest, PaletteRequestKind},
     },
 };
 
-/// The quake names its scratch sessions `quake`, then `quake-1`, `quake-2`, and so on.
-const SCRATCH_SESSION_BASE: &str = "quake";
-const TAB_KEYS: SessionTabKeys = SessionTabKeys::new("quake:");
+/// The quake names its scratch sessions `quake`, then `quake-1`, `quake-2`, and so on, as the
+/// session window names the shells it starts for the quake to show.
+pub(crate) const SCRATCH_SESSION_BASE: &str = "quake";
 
 /// What the quake needs from the composition root.
 pub struct QuakeOptions {
     pub access: ServerAccess,
+    /// The window's client, which its appearance editor shares.
+    pub client: RpcDesktopClient,
     pub port: ConfiguredServerPort,
     /// Mimux's configuration file; the quake keeps its state beside it under `gui/<port>/`.
     pub configuration: PathBuf,
@@ -93,8 +102,9 @@ pub struct QuakeTask {
     /// The scratch session the quake started on this machine for each startup project.
     startup_scratch: StartupScratchSessions,
     local_sessions: Vec<SessionName>,
-    /// The shared tab title setting, which shapes each tab's title with its program's.
-    tab_title_mode: TerminalTabTitleMode,
+    /// The shared tab title setting, which shapes each tab's title with its program's, and which
+    /// the window's appearance editor follows from here.
+    tab_title_mode: watch::Sender<TerminalTabTitleMode>,
     /// The program titles the server last reported for the quake's sessions.
     session_titles: HashMap<HostSession, TerminalTitle>,
     connection: ServerConnection,
@@ -108,12 +118,10 @@ impl QuakeTask {
     pub async fn start(options: QuakeOptions) -> anyhow::Result<Self> {
         let QuakeOptions {
             access,
+            client,
             port,
             configuration,
         } = options;
-        let client = RpcDesktopClient::connect(access.clone())
-            .await
-            .with_context(|| format!("connecting to the Mimux server on port {port}"))?;
         require_persistent_sessions::execute((), &client).await?;
         let base =
             ScratchSessionBase::try_new(SessionName::try_new(SCRATCH_SESSION_BASE.to_owned())?)?;
@@ -142,6 +150,12 @@ impl QuakeTask {
             &local_sessions,
             &base,
             &saved.startup_scratch,
+            |startup_scratch| {
+                settings.save(&QuakeSettings {
+                    startup_scratch: startup_scratch.clone(),
+                    ..saved.clone()
+                })
+            },
         )
         .await;
         if startup.started {
@@ -149,10 +163,9 @@ impl QuakeTask {
             catalog = client.catalog(profile_id).await?;
             local_sessions = client.local_sessions().await?;
         }
-        let restored = saved
-            .sessions
-            .into_iter()
-            .filter(|session| still_runs(session, &local_sessions, &catalog.remote_hosts));
+        let restored = saved.sessions.into_iter().filter(|session| {
+            quake_sessions::still_runs(session, &local_sessions, &catalog.remote_hosts)
+        });
         let sessions = QuakeSessions::from_saved(
             startup.sessions.iter().cloned().chain(restored),
             &configured_hosts(&catalog),
@@ -172,13 +185,19 @@ impl QuakeTask {
             shown,
             startup_scratch: startup.scratch,
             local_sessions,
-            tab_title_mode: TerminalTabTitleMode::default(),
+            tab_title_mode: watch::Sender::new(TerminalTabTitleMode::default()),
             session_titles: HashMap::new(),
             connection: ServerConnection::new(startup.report.notice()),
             startup_report: startup.report,
         };
         task.save()?;
         Ok(task)
+    }
+
+    /// The shared tab title setting as the quake follows it.
+    #[must_use]
+    pub fn tab_title_modes(&self) -> watch::Receiver<TerminalTabTitleMode> {
+        self.tab_title_mode.subscribe()
     }
 
     /// The quake's sessions as the tabs its window opens at launch, before it shows, with the
@@ -213,7 +232,7 @@ impl QuakeTask {
     ) -> anyhow::Result<()> {
         // The window sends its output to its log only after the quake started.
         std::mem::take(&mut self.startup_report).log();
-        let upload_commands = commands.clone();
+        let window_commands = commands.clone();
         let renderer = ShellRenderer::new(commands);
         let mut viewed: Option<HostSession> = None;
         let (activity, activity_interest) = watch::channel(self.activity_subscriptions(None));
@@ -222,9 +241,10 @@ impl QuakeTask {
             Interests {
                 subscription: None,
                 activity: activity_interest,
-                agents: AgentsInterest::Agents,
+                agents: AgentsInterest::AgentsAndThreads,
                 usage: false,
-                app_items: false,
+                app_items: true,
+                branches: false,
             },
         );
         let restored = self.restore(&renderer).await;
@@ -270,7 +290,11 @@ impl QuakeTask {
                     Ok(())
                 }
                 Input::Window(Some(ShellEvent::Upload(request))) => {
-                    uploads::answer(&self.access, request, &upload_commands);
+                    uploads::answer(&self.access, request, &window_commands);
+                    Ok(())
+                }
+                Input::Window(Some(ShellEvent::Agent(request))) => {
+                    self.answer_agent(request, &window_commands);
                     Ok(())
                 }
                 Input::Window(Some(event)) => self.answer_window(event, &renderer).await,
@@ -291,14 +315,20 @@ impl QuakeTask {
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
         match event {
-            ShellEvent::Closed { key, reason } => self.closed(&key, reason, renderer).await,
+            ShellEvent::Closed {
+                session, reason, ..
+            } => self.closed(session, reason, renderer).await,
             ShellEvent::NewTab => self.show_picker(renderer).await,
             ShellEvent::Open(open) => {
                 self.open(open.session, open.insert_after.as_ref(), renderer)
                     .await
             }
-            ShellEvent::StartScratch { host, insert_after } => {
-                self.start_scratch(host.as_ref(), insert_after.as_ref(), renderer)
+            ShellEvent::StartScratch {
+                host,
+                insert_after,
+                folder,
+            } => {
+                self.start_scratch(host.as_ref(), insert_after.as_ref(), &folder, renderer)
                     .await
             }
             ShellEvent::StartProjectShell {
@@ -316,8 +346,8 @@ impl QuakeTask {
             ShellEvent::Kill(session) => self.kill(&session, renderer).await,
             ShellEvent::RefreshSessions => self.refresh_sessions(renderer).await,
             ShellEvent::SelectProfile(profile) => self.select_profile(profile).await,
-            // The quake shows no profile selector, Agents panel, or task picker and is not
-            // summoned; the run loop answers the rest.
+            // The quake shows no profile selector or task picker and is not summoned; the run loop
+            // answers the rest.
             ShellEvent::SummarizeProfiles
             | ShellEvent::Summon(_)
             | ShellEvent::Agent(_)
@@ -330,20 +360,33 @@ impl QuakeTask {
         }
     }
 
+    /// Answers the inbox's requests in the background, as the session window's Agents panel's
+    /// are. The window opens agents' sessions among the quake's own, so it asks the quake to open
+    /// none.
+    fn answer_agent(&self, request: AgentRequest, commands: &mpsc::Sender<ShellCommand>) {
+        if let Some((_, session)) = agents::answer_off_loop(&self.access, request, commands) {
+            tracing::warn!(%session, "ignored opening a session the quake opens itself");
+        }
+    }
+
     /// Shows the startup and restored sessions, starting a scratch session on this machine when
-    /// the quake holds none, and replaces the startup picker with the session to show at launch,
-    /// else the first, or the quake's own list.
+    /// the quake holds none, and shows the session to show at launch, else the first, or the
+    /// quake's own list, in place of the startup picker. A local shell the window shows, as one
+    /// opened before the server answered, stays shown.
     async fn restore(&mut self, renderer: &ShellRenderer) -> anyhow::Result<()> {
         let started = if self.sessions.as_slice().is_empty() {
-            self.start_scratch_session(None, None).await.map(|_| ())
+            self.start_scratch_session(None, None, &ScratchFolder::Home)
+                .await
+                .map(|_| ())
         } else {
             Ok(())
         };
+        let local_shell_shown = renderer.shows_local_shell().await?;
         self.reconcile(renderer).await?;
-        if let Some(session) = self.shown_at_launch() {
-            focus_session(renderer, TAB_KEYS, session).await?;
+        if !local_shell_shown && let Some(session) = self.shown_at_launch() {
+            focus_session(renderer, session).await?;
         }
-        close_pickers(renderer, TAB_KEYS).await?;
+        close_pickers(renderer).await?;
         started
     }
 
@@ -351,13 +394,10 @@ impl QuakeTask {
     /// the session's machine still runs it, and the session leaves once it ended.
     async fn closed(
         &mut self,
-        key: &str,
+        session: HostSession,
         reason: NativeTabCloseReason,
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
-        let Some(session) = TAB_KEYS.session(key) else {
-            return Ok(());
-        };
         match reason {
             NativeTabCloseReason::Controller => return Ok(()),
             NativeTabCloseReason::User => {
@@ -376,10 +416,9 @@ impl QuakeTask {
     /// detached. A host whose latest listing is pending or failed keeps them.
     fn forget_ended(&mut self) -> anyhow::Result<()> {
         let (local_sessions, remote_hosts) = (&self.local_sessions, &self.catalog.remote_hosts);
-        if self
-            .sessions
-            .forget_ended(|session| still_runs(session, local_sessions, remote_hosts))
-        {
+        if self.sessions.forget_ended(|session| {
+            quake_sessions::still_runs(session, local_sessions, remote_hosts)
+        }) {
             self.save()?;
         }
         Ok(())
@@ -388,7 +427,7 @@ impl QuakeTask {
     async fn show_picker(&mut self, renderer: &ShellRenderer) -> anyhow::Result<()> {
         self.refresh_sessions(renderer).await?;
         let tabs = renderer.tabs().await?;
-        match tabs.iter().find(|tab| !TAB_KEYS.is_session(&tab.key)) {
+        match tabs.iter().find(|tab| tab.session.is_none()) {
             Some(picker) => renderer.focus_tab(picker.id).await,
             None => renderer.create_picker_tab().await,
         }
@@ -416,8 +455,11 @@ impl QuakeTask {
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
         if self.sessions.unmark_stopped(&session) {
-            let key = TAB_KEYS.key(&session);
-            if let Some(tab) = renderer.tabs().await?.iter().find(|tab| tab.key == key) {
+            let shown = renderer.tabs().await?;
+            if let Some(tab) = shown
+                .iter()
+                .find(|tab| tab.session.as_ref() == Some(&session))
+            {
                 renderer.close_tab(tab.id).await?;
             }
         }
@@ -429,36 +471,46 @@ impl QuakeTask {
             self.save()?;
         }
         self.reconcile(renderer).await?;
-        focus_session(renderer, TAB_KEYS, &session).await?;
-        close_pickers(renderer, TAB_KEYS).await
+        focus_session(renderer, &session).await?;
+        close_pickers(renderer).await
     }
 
     async fn start_scratch(
         &mut self,
         host: Option<&RemoteHost>,
         insert_after: Option<&HostSession>,
+        folder: &ScratchFolder,
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
-        let session = self.start_scratch_session(host, insert_after).await?;
+        let session = self
+            .start_scratch_session(host, insert_after, folder)
+            .await?;
         self.open(session, insert_after, renderer).await?;
         self.refresh_local_sessions().await
     }
 
-    /// Starts a scratch session and adds it to the quake right after `insert_after`, or else
-    /// after its machine's last session, saved but not yet shown.
+    /// Starts a scratch session in `folder` and adds it to the quake right after `insert_after`,
+    /// or else after its machine's last session, saved but not yet shown.
     async fn start_scratch_session(
         &mut self,
         host: Option<&RemoteHost>,
         insert_after: Option<&HostSession>,
+        folder: &ScratchFolder,
     ) -> anyhow::Result<HostSession> {
         self.sessions.ensure_room()?;
         let session = self
             .client
-            .start_scratch_session(&self.base, host)
+            .start_scratch_session(&self.base, host, folder)
             .await
-            .with_context(|| match host {
-                Some(host) => format!("starting a session on {host}"),
-                None => "starting a session on this machine".to_owned(),
+            .with_context(|| match (host, folder) {
+                (Some(host), ScratchFolder::Chosen(directory)) => {
+                    format!("starting a session in {directory} on {host}")
+                }
+                (Some(host), _) => format!("starting a session on {host}"),
+                (None, ScratchFolder::Chosen(directory)) => {
+                    format!("starting a session in {directory}")
+                }
+                (None, _) => "starting a session on this machine".to_owned(),
             })?;
         // A new session took a name whose remembered startup session ended.
         if session.host().is_none() {
@@ -484,17 +536,17 @@ impl QuakeTask {
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
         let projects = self.client.projects().await?;
-        let project = active_project(&projects, project_id, "start")?;
+        let project = quake_sessions::active_project(&projects, project_id, "start")?;
         let running = match host {
             None => self.client.local_sessions().await?,
-            Some(host) => match listing(&self.catalog.remote_hosts, host) {
+            Some(host) => match quake_sessions::host_listing(&self.catalog.remote_hosts, host) {
                 Some(RemoteHostListing::Running(names)) => names.clone(),
                 Some(RemoteHostListing::Pending | RemoteHostListing::Unreachable { .. }) | None => {
                     anyhow::bail!("{host} is not answering")
                 }
             },
         };
-        let name = next_free_session(project, &projects, &running)
+        let name = quake_sessions::next_project_shell(project, &projects, &running)
             .with_context(|| format!("{} has no free session name", project.display_name()))?;
         let session = session_on(host, name);
         self.sessions.ensure_room_for(&session)?;
@@ -517,13 +569,12 @@ impl QuakeTask {
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
         let projects = self.client.projects().await?;
-        let project = active_project(&projects, project_id, "open")?;
+        let project = quake_sessions::active_project(&projects, project_id, "open")?;
         let name = SessionName::from(project.mux_session_name().clone());
         let running = match host {
             None => self.client.local_sessions().await?.contains(&name),
-            Some(host) => {
-                listing(&self.catalog.remote_hosts, host).is_some_and(|listing| listing.runs(&name))
-            }
+            Some(host) => quake_sessions::host_listing(&self.catalog.remote_hosts, host)
+                .is_some_and(|listing| listing.runs(&name)),
         };
         let session = session_on(host, name);
         self.sessions.ensure_room_for(&session)?;
@@ -602,18 +653,16 @@ impl QuakeTask {
         renderer: &ShellRenderer,
     ) -> anyhow::Result<()> {
         self.sessions.ensure_room_for(&session)?;
-        let catalog = self.client.catalog(self.profile_id).await?;
-        let should_start = catalog
-            .sessions
-            .iter()
-            .find(|entry| entry.session == session)
-            .is_some_and(|entry| match session.host() {
-                None => !entry.live,
-                Some(host) => listing(&catalog.remote_hosts, host)
-                    .is_some_and(|listing| listing.lists_as_ended(session.name())),
-            });
-        if should_start {
-            self.client.ensure_session(&session).await?;
+        let StartedCatalogSession { catalog, started } = start_catalog_session::execute(
+            StartCatalogSession {
+                profile_id: self.profile_id,
+                session: session.clone(),
+                membership: CatalogMembership::Any,
+            },
+            &self.client,
+        )
+        .await?;
+        if started {
             self.refresh_catalog().await?;
         } else {
             self.catalog = catalog;
@@ -661,11 +710,18 @@ impl QuakeTask {
             ServerUpdate::Agents(snapshot) => {
                 renderer.notify(ShellCommand::Agents(snapshot)).await;
             }
-            // The quake has no Agents panel to show threads, usage, or apps' items in.
-            ServerUpdate::AgentThreads(_)
-            | ServerUpdate::Usage(_)
-            | ServerUpdate::AppItems(_)
-            | ServerUpdate::AppNames(_) => {}
+            ServerUpdate::AppItems(feeds) => {
+                renderer.notify(ShellCommand::AppItems(feeds)).await;
+            }
+            ServerUpdate::AppNames(names) => {
+                renderer.notify(ShellCommand::AppNames(names)).await;
+            }
+            // Closing a failed turn in the session window's Agents panel takes it out of the inbox.
+            ServerUpdate::AgentThreads(history) => {
+                renderer.notify(ShellCommand::AgentThreads(history)).await;
+            }
+            // The quake's inbox holds only what needs the owner now, without usage or branches.
+            ServerUpdate::Usage(_) | ServerUpdate::Branches(_) => {}
         }
         Ok(())
     }
@@ -687,8 +743,8 @@ impl QuakeTask {
                 }
                 Ok(())
             }
-            DesktopEvent::TabTitleMode(mode) if mode != self.tab_title_mode => {
-                self.tab_title_mode = mode;
+            DesktopEvent::TabTitleMode(mode) if mode != *self.tab_title_mode.borrow() => {
+                self.tab_title_mode.send_replace(mode);
                 self.retitle(renderer).await
             }
             _ => Ok(()),
@@ -727,32 +783,29 @@ impl QuakeTask {
     /// Matches the window's session tabs to the quake's sessions, in order.
     async fn reconcile(&self, renderer: &ShellRenderer) -> anyhow::Result<()> {
         let inventory = renderer.tabs().await?;
-        let expected: Vec<String> = self
-            .sessions
-            .as_slice()
-            .iter()
-            .map(|session| TAB_KEYS.key(session))
-            .collect();
+        let expected = self.sessions.as_slice();
         let close: Vec<u64> = inventory
             .iter()
-            .filter(|tab| TAB_KEYS.is_session(&tab.key) && !expected.contains(&tab.key))
+            .filter(|tab| {
+                tab.session
+                    .as_ref()
+                    .is_some_and(|session| !expected.contains(session))
+            })
             .map(|tab| tab.id)
             .collect();
-        let create: Vec<NativeSessionTab> = self
-            .sessions
-            .as_slice()
+        let create: Vec<NativeSessionTab> = expected
             .iter()
             .filter(|session| {
-                let key = TAB_KEYS.key(session);
-                !inventory.iter().any(|tab| tab.key == key)
+                !inventory
+                    .iter()
+                    .any(|tab| tab.session.as_ref() == Some(*session))
             })
             .map(|session| self.session_tab(session))
             .collect();
         let ordered = inventory
             .iter()
-            .filter(|tab| TAB_KEYS.is_session(&tab.key))
-            .map(|tab| tab.key.as_str())
-            .eq(expected.iter().map(String::as_str));
+            .filter_map(|tab| tab.session.as_ref())
+            .eq(expected);
         if close.is_empty() && create.is_empty() && ordered {
             return Ok(());
         }
@@ -760,14 +813,14 @@ impl QuakeTask {
             .update_tabs(&NativeTabUpdate {
                 close,
                 create,
-                order: expected,
+                order: expected.iter().map(session_tab_key).collect(),
             })
             .await
     }
 
     fn session_tab(&self, session: &HostSession) -> NativeSessionTab {
         NativeSessionTab {
-            key: TAB_KEYS.key(session),
+            key: session_tab_key(session),
             session: session.clone(),
             title: self.tab_title(session),
             project: self.project(session),
@@ -777,10 +830,10 @@ impl QuakeTask {
     /// Gives each session tab the title the tab title mode composes.
     async fn retitle(&self, renderer: &ShellRenderer) -> anyhow::Result<()> {
         for tab in renderer.tabs().await? {
-            let Some(session) = TAB_KEYS.session(&tab.key) else {
+            let Some(session) = &tab.session else {
                 continue;
             };
-            let title = self.tab_title(&session);
+            let title = self.tab_title(session);
             if tab.title != title {
                 renderer.set_tab_title(tab.id, &title).await?;
             }
@@ -790,7 +843,7 @@ impl QuakeTask {
 
     fn tab_title(&self, session: &HostSession) -> String {
         session_tab_title(
-            self.tab_title_mode,
+            *self.tab_title_mode.borrow(),
             session,
             self.session_titles.get(session),
             &self.catalog.remote_hosts,
@@ -858,31 +911,10 @@ impl QuakeTask {
         TerminalActivitySubscriptions::from_sessions(self.sessions.as_slice(), viewed)
     }
 
-    /// Sessions that run on this machine or, by their latest listing, on a configured host, and
-    /// that belong to no project the catalog knows and are no scratch companion.
+    /// The running sessions outside every project, as [`quake_sessions::sessions_outside_projects`]
+    /// finds them.
     fn sessions_outside_projects(&self) -> Vec<HostSession> {
-        let outside = |session: &HostSession| {
-            !ScratchSessionBase::is_companion(session.name())
-                && !self
-                    .catalog
-                    .sessions
-                    .iter()
-                    .any(|entry| &entry.session == session)
-        };
-        let local = self
-            .local_sessions
-            .iter()
-            .map(|name| HostSession::local(name.clone()));
-        let remote = self.catalog.remote_hosts.iter().flat_map(|state| {
-            let names = match &state.listing {
-                RemoteHostListing::Running(names) => names.as_slice(),
-                RemoteHostListing::Pending | RemoteHostListing::Unreachable { .. } => &[],
-            };
-            names
-                .iter()
-                .map(|name| HostSession::remote(state.host.clone(), name.clone()))
-        });
-        local.chain(remote).filter(outside).collect()
+        quake_sessions::sessions_outside_projects(&self.local_sessions, &self.catalog)
     }
 
     fn status(&self) -> DesktopStatus {
@@ -919,72 +951,11 @@ enum Input {
     RetryReconnect,
 }
 
-/// A saved session runs when its machine lists it: this machine's current sessions, or a
-/// configured host whose latest listing does not show it ended.
-fn still_runs(
-    session: &HostSession,
-    local_sessions: &[SessionName],
-    remote_hosts: &[RemoteHostSessions],
-) -> bool {
-    match session.host() {
-        None => local_sessions.contains(session.name()),
-        Some(host) => listing(remote_hosts, host)
-            .is_some_and(|listing| !listing.lists_as_ended(session.name())),
-    }
-}
-
-/// The latest listing of `host`, absent while the server configures no such host.
-fn listing<'a>(
-    remote_hosts: &'a [RemoteHostSessions],
-    host: &RemoteHost,
-) -> Option<&'a RemoteHostListing> {
-    remote_hosts
-        .iter()
-        .find(|state| &state.host == host)
-        .map(|state| &state.listing)
-}
-
 fn session_on(host: Option<&RemoteHost>, name: SessionName) -> HostSession {
     match host {
         Some(host) => HostSession::remote(host.clone(), name),
         None => HostSession::local(name),
     }
-}
-
-/// The project `project_id` names among `projects`, unless it is gone or paused; `verb` names
-/// what the user asked to do with its sessions.
-fn active_project<'a>(
-    projects: &'a [Project],
-    project_id: &ProjectId,
-    verb: &str,
-) -> anyhow::Result<&'a Project> {
-    let project = projects
-        .iter()
-        .find(|project| project.id() == project_id)
-        .with_context(|| format!("project {project_id} no longer exists"))?;
-    anyhow::ensure!(
-        project.is_active(),
-        "{} is paused; resume it to {verb} its sessions",
-        project.display_name()
-    );
-    Ok(project)
-}
-
-/// The project's lowest numbered session, `<session>-N`, that `running` lacks and that no active
-/// project takes as its own session name.
-fn next_free_session(
-    project: &Project,
-    projects: &[Project],
-    running: &[SessionName],
-) -> Option<SessionName> {
-    let canonical_names: Vec<SessionName> = projects
-        .iter()
-        .filter(|project| project.is_active())
-        .map(|project| SessionName::from(project.mux_session_name().clone()))
-        .collect();
-    let base = project.mux_session_name();
-    base.first_free_session_index(running.iter().chain(&canonical_names))
-        .map(|index| base.session_name(index))
 }
 
 fn configured_hosts(catalog: &TerminalCatalog) -> Vec<RemoteHost> {
@@ -993,76 +964,4 @@ fn configured_hosts(catalog: &TerminalCatalog) -> Vec<RemoteHost> {
         .iter()
         .map(|state| state.host.clone())
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use mimux_models::ProjectStatus;
-
-    use super::*;
-    use crate::test_fixtures::{host, local, project_id, remote, session_name};
-
-    #[test]
-    fn only_a_current_listing_proves_a_saved_session_ended() {
-        let listing = |listing| RemoteHostSessions {
-            connection: mimux_models::RemoteHostConnection::default(),
-            host: host("notebook"),
-            listing,
-        };
-        let remote = remote("notebook", "quake");
-        for (hosts, runs) in [
-            (
-                vec![listing(RemoteHostListing::Running(vec![session_name(
-                    "quake",
-                )]))],
-                true,
-            ),
-            (vec![listing(RemoteHostListing::Running(Vec::new()))], false),
-            (vec![listing(RemoteHostListing::Pending)], true),
-            (
-                vec![listing(RemoteHostListing::Unreachable {
-                    reason: "refused".to_owned(),
-                    last_known_sessions: Vec::new(),
-                })],
-                true,
-            ),
-            (Vec::new(), false),
-        ] {
-            assert_eq!(still_runs(&remote, &[], &hosts), runs, "{hosts:?}");
-        }
-        let local = local("quake");
-        assert!(still_runs(&local, &[session_name("quake")], &[]));
-        assert!(!still_runs(&local, &[session_name("quake-1")], &[]));
-    }
-
-    #[test]
-    fn a_project_shell_takes_the_lowest_numbered_name_no_session_or_active_project_holds() {
-        let project = |id: &str, name: &str, status| {
-            Project::new(
-                project_id(id),
-                mimux_models::ProjectName::try_new(name.to_owned()).unwrap(),
-                mimux_models::ProjectMuxSessionName::try_new(name.to_owned()).unwrap(),
-                mimux_models::ProjectPath::try_new(format!("/{name}").into()).unwrap(),
-                None,
-                status,
-            )
-        };
-        let alpha = project("ALP", "alpha", ProjectStatus::Active);
-        let projects = [
-            alpha.clone(),
-            project("ALT", "alpha-2", ProjectStatus::Active),
-            project("PAU", "alpha-3", ProjectStatus::Paused),
-        ];
-        let next = |running: &[&str]| {
-            let running: Vec<SessionName> = running.iter().map(|name| session_name(name)).collect();
-            next_free_session(&alpha, &projects, &running).map(|name| name.to_string())
-        };
-        assert_eq!(next(&[]).as_deref(), Some("alpha-1"), "always numbered");
-        assert_eq!(
-            next(&["alpha", "alpha-1"]).as_deref(),
-            Some("alpha-3"),
-            "alpha-2 is another project's own session; a paused project holds none"
-        );
-        assert_eq!(next(&["alpha-1", "alpha-3"]).as_deref(), Some("alpha-4"));
-    }
 }

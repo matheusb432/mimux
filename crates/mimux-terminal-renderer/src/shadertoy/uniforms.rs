@@ -1,6 +1,10 @@
 //! The values custom shaders read, ported from Ghostty 1.4.0's `shadertoy.Uniforms` and the
 //! `updateCustomShaderUniformsFromState` and `updateCustomShaderUniformsForFrame` steps of
 //! `src/renderer/generic.zig` (see `LICENSE-GHOSTTY`).
+//!
+//! Unlike Ghostty, which counts time from the first frame for the renderer's whole life, the time
+//! origin moves forward (see [`shader_time_origin`]), so the f32 time uniforms keep millisecond
+//! precision in windows that stay open for days.
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +54,17 @@ const _: () = assert!(size_of::<ShadertoyUniforms>() == 4496);
 /// Ghostty never measures the frame rate and reports this constant.
 const FRAME_RATE: f32 = 60.0;
 const NANOSECONDS_PER_SECOND: f32 = 1_000_000_000.0;
+
+/// A pause in drawing at least this long hides a jump of the time origin: it exceeds the longest
+/// interval between frames of continuous drawing, such as a 1 fps shader or a blinking cursor.
+pub(super) const TIME_REBASE_IDLE_GAP_MIN: Duration = Duration::from_secs(5);
+/// Below this age the time origin stays where it is, whatever the pause.
+pub(super) const TIME_REBASE_IDLE_AGE_MIN: Duration = Duration::from_secs(4096);
+/// At this age the time origin moves even without a pause, keeping f32 steps near a millisecond.
+pub(super) const TIME_AGE_MAX: Duration = Duration::from_secs(16384);
+/// The age a moved origin gives the frame, so a cursor change or focus gain from before the origin,
+/// which reads 0, still looks long past to shaders measuring its age.
+pub(super) const TIME_AGE_REBASED: Duration = Duration::from_secs(1024);
 
 /// What the shaders read from the screen, captured by each cell rebuild.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,8 +119,9 @@ pub(crate) struct CursorGlyph {
 #[derive(Debug)]
 pub(crate) struct ShaderUniformState {
     uniforms: Box<ShadertoyUniforms>,
-    first_frame_at: Option<Instant>,
-    last_frame_at: Option<Instant>,
+    clock: Option<FrameClock>,
+    cursor_changed_at: Option<Instant>,
+    focus_gained_at: Option<Instant>,
     focused: bool,
     focus_changed: bool,
     /// The screen's foreground, straight, which a cursor standing in for a hidden one takes.
@@ -129,8 +145,9 @@ impl ShaderUniformState {
         uniforms.focus = 1;
         Self {
             uniforms,
-            first_frame_at: None,
-            last_frame_at: None,
+            clock: None,
+            cursor_changed_at: None,
+            focus_gained_at: None,
             focused: true,
             focus_changed: false,
             foreground: [u8::MAX; 4],
@@ -199,10 +216,18 @@ impl ShaderUniformState {
         surface: ShaderSurface,
         cursor: Option<CursorGlyph>,
     ) {
-        let first_frame_at = *self.first_frame_at.get_or_insert(now);
-        let last_frame_at = self.last_frame_at.replace(now).unwrap_or(now);
+        let clock = self.clock.get_or_insert(FrameClock {
+            origin: now,
+            last_frame_at: now,
+        });
+        let last_frame_at = std::mem::replace(&mut clock.last_frame_at, now);
+        clock.origin = shader_time_origin(clock.origin, last_frame_at, now);
+        let origin = clock.origin;
+        let since_origin = |at: Option<Instant>| {
+            at.map_or(0.0, |at| seconds(at.saturating_duration_since(origin)))
+        };
         let uniforms = &mut *self.uniforms;
-        uniforms.time = seconds(now.saturating_duration_since(first_frame_at));
+        uniforms.time = since_origin(Some(now));
         uniforms.time_delta = seconds(now.saturating_duration_since(last_frame_at));
         uniforms.frame = uniforms.frame.wrapping_add(1);
         let (width, height) = (pixels(surface.width), pixels(surface.height));
@@ -217,15 +242,41 @@ impl ShaderUniformState {
                 uniforms.previous_cursor_color = uniforms.current_cursor_color;
                 uniforms.current_cursor = new_cursor;
                 uniforms.current_cursor_color = color;
-                uniforms.cursor_change_time = uniforms.time;
+                self.cursor_changed_at = Some(now);
             }
         }
+        uniforms.cursor_change_time = since_origin(self.cursor_changed_at);
 
         uniforms.focus = i32::from(self.focused);
         if self.focus_changed && self.focused {
-            uniforms.time_focus = uniforms.time;
+            self.focus_gained_at = Some(now);
             self.focus_changed = false;
         }
+        uniforms.time_focus = since_origin(self.focus_gained_at);
+    }
+}
+
+/// The instant time uniforms count from, and the last drawn frame's.
+#[derive(Clone, Copy, Debug)]
+struct FrameClock {
+    origin: Instant,
+    last_frame_at: Instant,
+}
+
+/// The time origin for a frame drawn at `now`: moved to `TIME_AGE_REBASED` before `now` once the
+/// frame is `TIME_REBASE_IDLE_AGE_MIN` old and follows a pause of `TIME_REBASE_IDLE_GAP_MIN`, or
+/// once it is `TIME_AGE_MAX` old, and kept otherwise.
+pub(super) fn shader_time_origin(origin: Instant, last_frame_at: Instant, now: Instant) -> Instant {
+    let Some(age) = now.checked_duration_since(origin) else {
+        return origin;
+    };
+    let idle_gap = now.saturating_duration_since(last_frame_at);
+    let rebases = age >= TIME_AGE_MAX
+        || (age >= TIME_REBASE_IDLE_AGE_MIN && idle_gap >= TIME_REBASE_IDLE_GAP_MIN);
+    if rebases {
+        now.checked_sub(TIME_AGE_REBASED).unwrap_or(origin)
+    } else {
+        origin
     }
 }
 

@@ -32,12 +32,15 @@ pub struct TaskPickerDispatch {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskPickerTarget {
-    /// A new session of the project, opened as a tab right after `insert_after`'s, a tab of the
-    /// same project, or else after the project's other tabs, and shown when `show` holds.
-    NewSession {
+    /// `idle_session`, the project's session on this machine of the tab behind the picker, when
+    /// nothing runs in it, or else a new session of the project, opened as a tab right after
+    /// `insert_after`'s, a tab of the same project, or else after the project's other tabs, and
+    /// shown when `show` holds.
+    ProjectSession {
         project: ProjectId,
         show: bool,
         insert_after: Option<HostSession>,
+        idle_session: Option<SessionName>,
     },
     /// The session on this machine of the tab behind the picker, whose shell must be idle.
     CurrentSession(HostSession),
@@ -254,10 +257,10 @@ impl TaskPicker {
             TaskPickerDispatchOutcome::Busy => {
                 let session = match &dispatching.target {
                     TaskPickerTarget::CurrentSession(session) => session.to_string(),
-                    TaskPickerTarget::NewSession { project, .. } if added.is_empty() => {
+                    TaskPickerTarget::ProjectSession { project, .. } if added.is_empty() => {
                         format!("The new {project} session")
                     }
-                    TaskPickerTarget::NewSession { project, .. } => {
+                    TaskPickerTarget::ProjectSession { project, .. } => {
                         format!("the new {project} session")
                     }
                 };
@@ -350,20 +353,29 @@ pub(super) fn target(
                      Ctrl+Enter."
                 )));
             }
-            Ok(TaskPickerTarget::NewSession {
+            // Tabs keep together by project, so another project's tab names no place.
+            let insert_after = context
+                .tab
+                .as_ref()
+                .filter(|current| {
+                    current
+                        .project
+                        .as_ref()
+                        .is_some_and(|current| current.id == *project)
+                })
+                .map(|current| current.session.clone());
+            // A background dispatch keeps the shown tab for the person, so it always starts a
+            // session of its own.
+            let idle_session = insert_after
+                .as_ref()
+                .filter(|_| tab == TaskPickerTab::New)
+                .filter(|session| session.host().is_none())
+                .map(|session| session.name().clone());
+            Ok(TaskPickerTarget::ProjectSession {
                 project: project.clone(),
                 show: tab == TaskPickerTab::New,
-                // Tabs keep together by project, so another project's tab names no place.
-                insert_after: context
-                    .tab
-                    .as_ref()
-                    .filter(|current| {
-                        current
-                            .project
-                            .as_ref()
-                            .is_some_and(|current| current.id == *project)
-                    })
-                    .map(|current| current.session.clone()),
+                insert_after,
+                idle_session,
             })
         }
         TaskPickerTab::Current => match &context.tab {

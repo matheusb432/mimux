@@ -6,6 +6,14 @@ Setup leaves autostart disabled. Enable or disable it explicitly with `mimux aut
 
 New databases select the direct-shell lifecycle. An existing database keeps its current choice, except that a saved `zellij` choice becomes `tmux`. Windows requires no multiplexer for the default path.
 
+## Switching lifecycles
+
+`mimux settings shell-lifecycle VALUE` saves `shell`, `tmux`, or `herdr-core` for the next server start; `mimux down` and `mimux up` restart the server on it, and `mimux settings get` reports the saved and the running lifecycle. Going back is the same command with the earlier value and another restart.
+
+tmux sessions and herdr-core terminals outlive the server, so a switch leaves the other lifecycle's sessions running, hidden from Mimux until it switches back. Mimux lists, attaches, and answers only the running lifecycle's sessions: a tab whose session exists only under the other one starts a new session of that name in its project directory, and agents in the other lifecycle's sessions are left out of the Agents panel, activity markers, and push.
+
+To move running work from a tmux session to herdr-core, either run `tmux attach -t NAME` in the herdr-core tab and end the tmux session with `tmux kill-session -t NAME` once its programs finish, or quit its Claude Code or Codex agent and resume the thread in the herdr-core session through the Agents panel's Resume… or the command `mimux agents threads` prints. The same steps with `hc attach NAME` and `hc kill NAME` move work the other way.
+
 ## Platform ownership
 
 | Host | Native registration | Configuration | Database | Server log | Lifecycle diagnostics |

@@ -16,13 +16,15 @@ use mimux_infra::{agent_processes::AgentHomes, pwf::PwfTasks};
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostConnection, SessionName,
     agents::{
-        AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentEvent,
-        AgentHarness, AgentHostSync, AgentInput, AgentInputTarget, AgentPaneObservation,
-        AgentRegistry, AgentReport, AgentReportOutcome, AgentResumeCommand, AgentStatuses,
-        AgentTaskId, AgentTaskSummary, AgentText, AgentThreadAdoption, AgentThreadHistory,
-        AgentThreadKey, AgentTime, AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
+        AgentActivityRevision, AgentAnswer, AgentAnswerError, AgentEvent, AgentHostSync,
+        AgentInput, AgentInputTarget, AgentPaneObservation, AgentRegistry, AgentReport,
+        AgentReportOutcome, AgentResumeCommand, AgentStatuses, AgentTaskId, AgentTaskSummary,
+        AgentText, AgentThreadAdoption, AgentThreadHistory, AgentThreadKey, AgentTime,
+        AgentsSnapshot, RemoteHostAgents, RemoteHostAgentsObservation,
     },
-    terminal_activity::{TerminalAttentionReason, TerminalForeground, TerminalPaneId},
+    terminal_activity::{
+        TerminalAttentionReason, TerminalForeground, TerminalNotification, TerminalPaneId,
+    },
 };
 use mimux_wire::agents::AgentReportRequest;
 use tokio::sync::{Notify, mpsc, watch};
@@ -34,6 +36,7 @@ use crate::{
     remote_hosts::{RemoteHosts, observation_time},
 };
 
+mod deadlines;
 mod persistence;
 mod reconciliation;
 mod remote_hosts;
@@ -84,6 +87,8 @@ struct AgentMonitorInner {
     local: watch::Sender<AgentStatuses>,
     panes_stale: Notify,
     tasks_stale: Notify,
+    /// Wakes the deadline follower after a change that may move the registry's next deadline.
+    deadlines_stale: Notify,
     panes: Option<LocalPanes>,
     /// The server of `panes`, which reports must come from.
     pane_server: Option<PaneServer>,
@@ -205,6 +210,7 @@ impl AgentMonitor {
             local: watch::Sender::new(local),
             panes_stale: Notify::new(),
             tasks_stale: Notify::new(),
+            deadlines_stale: Notify::new(),
             panes,
             pane_server,
             pwf,
@@ -303,17 +309,19 @@ impl AgentMonitor {
             state.resuming.remove(&thread);
         }
         self.mark_dirty();
+        self.0.deadlines_stale.notify_one();
         if state.registry.has_unresolved_panes() {
             self.0.panes_stale.notify_one();
         }
         if prompted || state.registry.task_ids() != tasks_before {
             self.0.tasks_stale.notify_one();
         }
+        // The push gate reads whether the agent waits from the published agents.
+        self.publish(&state);
         if outcome == AgentReportOutcome::RaisesAttention && !self.raise_attention(&state, &thread)
         {
             state.attention_pending.insert(thread);
         }
-        self.publish(&state);
     }
 
     /// Wakes the writer after a registry mutation that may have changed a thread durably.
@@ -337,22 +345,14 @@ impl AgentMonitor {
         {
             self.send_attention(
                 HostSession::local(session.clone()),
-                &agent.activity,
-                agent.thread.harness,
+                agent.attention_notice(),
             );
         }
         true
     }
 
-    fn send_attention(
-        &self,
-        session: HostSession,
-        activity: &AgentActivity,
-        harness: AgentHarness,
-    ) {
-        let (Some(attention), Some(notice)) =
-            (&self.0.attention, activity.attention_notice(harness))
-        else {
+    fn send_attention(&self, session: HostSession, notice: Option<TerminalNotification>) {
+        let (Some(attention), Some(notice)) = (&self.0.attention, notice) else {
             return;
         };
         let _ = attention.try_send(AgentAttention {
@@ -382,6 +382,7 @@ impl AgentMonitor {
                 () = self.scan_panes() => {}
                 () = self.refresh_tasks() => {}
                 () = self.refresh_history() => {}
+                () = self.follow_deadlines() => {}
                 () = observing => {}
             }
         };
@@ -414,8 +415,8 @@ impl AgentMonitor {
             let processes_changed = state.registry.end_gone_processes(&processes, checked_at);
             if panes_changed || processes_changed {
                 self.mark_dirty();
-                self.raise_pending_attention(&mut state);
                 self.publish(&state);
+                self.raise_pending_attention(&mut state);
             }
         }
     }
@@ -553,8 +554,7 @@ impl AgentMonitor {
             if raised {
                 self.send_attention(
                     HostSession::remote(host.clone(), agent.session.clone()),
-                    &agent.activity,
-                    agent.thread.harness,
+                    agent.attention_notice(),
                 );
             }
         }
@@ -603,6 +603,7 @@ impl AgentAnswerLedger for AgentMonitor {
             .changed()
         {
             self.mark_dirty();
+            self.0.deadlines_stale.notify_one();
             self.publish(&state);
         }
     }
@@ -611,7 +612,8 @@ impl AgentAnswerLedger for AgentMonitor {
 #[cfg(test)]
 mod tests {
     use mimux_models::agents::{
-        AgentConversationId, AgentSessionEndReason, AgentSessionStartSource, AgentTaskIds,
+        AgentConversationId, AgentHarness, AgentSessionEndReason, AgentSessionStartSource,
+        AgentTaskIds,
     };
 
     use super::*;

@@ -1,0 +1,35 @@
+//! Reads the extension filter saved for one repository root in `gtl.db`.
+
+use anyhow::Context as _;
+use gtl_models::{
+    diffs::{ExtensionFilter, FileExtensions},
+    paths::RepositoryRoot,
+};
+use sqlx::SqliteConnection;
+
+#[cqrsy::query]
+pub async fn execute(
+    repository: &RepositoryRoot,
+    connection: &mut SqliteConnection,
+) -> anyhow::Result<ExtensionFilter> {
+    // Saving rejects non-UTF-8 roots, so none can have a saved filter.
+    let Some(repository_root) = repository.to_str() else {
+        return Ok(ExtensionFilter::default());
+    };
+    let saved = sqlx::query!(
+        "SELECT mode, extensions_json FROM git_repository_extension_filters WHERE repository_root = ?1",
+        repository_root,
+    )
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(saved) = saved else {
+        return Ok(ExtensionFilter::default());
+    };
+    let mode = saved
+        .mode
+        .parse()
+        .context("invalid extension filter mode in gtl.db")?;
+    let extensions = serde_json::from_str::<Vec<String>>(&saved.extensions_json)
+        .context("invalid extension filter extensions in gtl.db")?;
+    Ok(ExtensionFilter::new(mode, FileExtensions::new(extensions)))
+}

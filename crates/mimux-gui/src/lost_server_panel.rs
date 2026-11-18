@@ -1,6 +1,7 @@
-//! The status panel over the content area while the window cannot reach its Mimux server, after
-//! the MUX-0303 pick: a plug, Lost the Mimux server, the retry countdown, what happens meanwhile,
-//! Retry now, Start server, and the raw cause behind Details.
+//! The status panel over the content area while the window cannot reach its Mimux server or the
+//! server refused it, after the MUX-0303 pick: a plug, the title naming which, the retry countdown
+//! while the window retries on its own, what happens meanwhile, Retry now, Start server, Local
+//! shell in a window that offers one, and the raw cause behind Details.
 //!
 //! The widget draws a [`LostServerView`] and forwards its buttons as [`LostServerCommand`]s.
 
@@ -34,6 +35,7 @@ const COUNTDOWN_TICK: Duration = Duration::from_millis(250);
 pub(crate) enum LostServerCommand {
     RetryNow,
     StartServer,
+    OpenLocalShell,
 }
 
 pub(crate) type LostServerHandler = Rc<dyn Fn(LostServerCommand)>;
@@ -50,9 +52,11 @@ pub(crate) struct LostServerPanel {
     layer: gtk4::Box,
     /// Fades the scrim while the card rises.
     motion: Motion,
+    title: gtk4::Label,
     countdown: gtk4::Label,
     explanation: gtk4::Label,
     start: gtk4::Button,
+    local_shell: gtk4::Button,
     notice: gtk4::Label,
     details_chevron: gtk4::DrawingArea,
     details_shown: Rc<Cell<bool>>,
@@ -63,6 +67,12 @@ pub(crate) struct LostServerPanel {
 
 impl LostServerPanel {
     pub(crate) fn new(handler: LostServerHandler) -> Rc<Self> {
+        let title = gtk4::Label::builder()
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .css_classes(["lost-server-title"])
+            .build();
         let countdown = gtk4::Label::builder()
             .css_classes(["lost-server-countdown"])
             .build();
@@ -92,7 +102,7 @@ impl LostServerPanel {
             .css_classes(["lost-server-panel"])
             .build();
         for child in [
-            head(&countdown).upcast_ref::<gtk4::Widget>(),
+            head(&title, &countdown).upcast_ref::<gtk4::Widget>(),
             explanation.upcast_ref(),
             actions.row.upcast_ref(),
             notice.upcast_ref(),
@@ -104,9 +114,11 @@ impl LostServerPanel {
         let panel = Rc::new(Self {
             layer,
             motion,
+            title,
             countdown,
             explanation,
             start: actions.start.clone(),
+            local_shell: actions.local_shell.clone(),
             notice,
             details_chevron: actions.details_chevron.clone(),
             details_shown: Rc::clone(&actions.details_shown),
@@ -118,6 +130,10 @@ impl LostServerPanel {
         actions
             .retry
             .connect_clicked(move |_| retry(LostServerCommand::RetryNow));
+        let local_shell = Rc::clone(&handler);
+        actions
+            .local_shell
+            .connect_clicked(move |_| local_shell(LostServerCommand::OpenLocalShell));
         actions
             .start
             .connect_clicked(move |_| handler(LostServerCommand::StartServer));
@@ -146,9 +162,11 @@ impl LostServerPanel {
             }
             return;
         };
+        self.title.set_label(view.title);
         self.explanation.set_label(&view.explanation);
+        self.local_shell.set_visible(view.local_shell);
         self.details.set_label(&view.cause);
-        self.retry_at.set(Some(view.retry_at));
+        self.retry_at.set(view.retry_at);
         self.show_countdown();
         if self.tick.borrow().is_none() {
             let panel = Rc::downgrade(self);
@@ -179,11 +197,11 @@ impl LostServerPanel {
         self.notice.set_visible(true);
     }
 
+    /// The countdown to the next attempt; blank while the window waits for Retry now.
     fn show_countdown(&self) {
-        let Some(retry_at) = self.retry_at.get() else {
-            return;
-        };
-        let text = retry_countdown(retry_at, Instant::now());
+        let text = self.retry_at.get().map_or_else(String::new, |retry_at| {
+            retry_countdown(retry_at, Instant::now())
+        });
         if self.countdown.label() != text {
             self.countdown.set_label(&text);
         }
@@ -231,7 +249,7 @@ fn layer(card: &gtk4::Box) -> (gtk4::Box, Motion) {
 }
 
 /// The plug, the title, and the countdown.
-fn head(countdown: &gtk4::Label) -> gtk4::Box {
+fn head(title: &gtk4::Label, countdown: &gtk4::Label) -> gtk4::Box {
     let icon = stroked_icon(ICON_TILE_PX, ICON_PX, plug);
     icon.set_valign(gtk4::Align::Center);
     icon.add_css_class("lost-server-icon");
@@ -240,23 +258,17 @@ fn head(countdown: &gtk4::Label) -> gtk4::Box {
         .spacing(12)
         .build();
     head.append(&icon);
-    head.append(
-        &gtk4::Label::builder()
-            .label("Lost the Mimux server")
-            .xalign(0.0)
-            .hexpand(true)
-            .css_classes(["lost-server-title"])
-            .build(),
-    );
+    head.append(title);
     head.append(countdown);
     head
 }
 
-/// Retry now, Start server, and the Details link at the row's end.
+/// Retry now, Start server, Local shell, and the Details link at the row's end.
 struct Actions {
     row: gtk4::Box,
     retry: gtk4::Button,
     start: gtk4::Button,
+    local_shell: gtk4::Button,
     details: gtk4::Button,
     details_chevron: gtk4::DrawingArea,
     details_shown: Rc<Cell<bool>>,
@@ -266,6 +278,11 @@ impl Actions {
     fn new() -> Self {
         let retry = button("Retry now", &["lost-server-button", "retry"]);
         let start = button("Start server", &["lost-server-button"]);
+        let local_shell = button("Local shell", &["lost-server-button"]);
+        local_shell.set_tooltip_text(Some(
+            "Opens a shell on this computer, outside the Mimux server and the phone",
+        ));
+        local_shell.set_visible(false);
         let details_shown = Rc::new(Cell::new(false));
         let shown = Rc::clone(&details_shown);
         let details_chevron = stroked_icon(CHEVRON_PX, CHEVRON_PX, move |context| {
@@ -300,11 +317,13 @@ impl Actions {
             .build();
         row.append(&retry);
         row.append(&start);
+        row.append(&local_shell);
         row.append(&details);
         Self {
             row,
             retry,
             start,
+            local_shell,
             details,
             details_chevron,
             details_shown,

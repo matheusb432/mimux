@@ -8,13 +8,14 @@ use std::sync::{
 };
 
 use mimux_application::ghostty::ports::NativeTabCloseReason;
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 use mimux_terminal_engine::{EngineOptions, SurfaceLayout, TerminalDefaults};
 use mimux_wire::terminal::{AttachedTerminal, TerminalRejection};
 use tokio::sync::{mpsc, watch};
 
 use super::{
-    ShellEvent, WindowEffect, WindowShell, settings_program::SettingsProgram, tabs::NativeTabId,
+    ShellEvent, WindowEffect, WindowShell, local_shell::LocalShellProgram,
+    settings_program::SettingsProgram, tabs::NativeTabId,
 };
 use crate::{
     link_opener::LinkOpener,
@@ -25,6 +26,14 @@ use crate::{
         TerminalStreamConnector,
     },
 };
+
+/// Where a new tab beside the shown one starts its shell.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum NewTabFolder {
+    /// The folder of the pane the shown tab shows.
+    Inherited,
+    Home,
+}
 
 /// Bells, clipboard requests, shown terminals, and finished terminals waiting for the window; a
 /// full queue drops bells and clipboard requests only. Each tab has at most one bell waiting, so a
@@ -96,6 +105,8 @@ pub enum TabStop {
     TerminalFailed(String),
     /// The Settings tab's picker could not run or failed; the message explains how.
     SettingsFailed(String),
+    /// A local shell tab's terminal could not start or failed; the message explains how.
+    LocalShellFailed(String),
 }
 
 impl TabStop {
@@ -104,7 +115,7 @@ impl TabStop {
     pub fn from_end(end: &TabTerminalEnd) -> Option<Self> {
         Some(match end {
             TabTerminalEnd::Closed => return None,
-            // Only the Settings tab runs a program.
+            // Only the window's own tabs run a program.
             TabTerminalEnd::SessionEnded | TabTerminalEnd::ProgramFailed(_) => Self::SessionEnded,
             TabTerminalEnd::Rejected(TerminalRejection::SessionNotFound { .. }) => {
                 Self::SessionMissing
@@ -124,11 +135,15 @@ pub(super) struct TabRuntime {
 /// Starts tab terminals; the composition root supplies the runtime and server.
 pub struct TerminalLauncher {
     pub runtime: tokio::runtime::Handle,
-    pub connector: TerminalStreamConnector,
+    /// Opens session tabs' streams; absent until the server first answers, which the desktop
+    /// reports with [`ShellCommand::ServerConnected`](super::ShellCommand::ServerConnected).
+    pub connector: Option<TerminalStreamConnector>,
     pub engine: EngineOptions,
     pub defaults: TerminalDefaults,
     /// What the Settings tab runs; a window without one, such as the quake, has none.
     pub settings: Option<SettingsProgram>,
+    /// What a local shell tab runs; a window without them has none.
+    pub local_shell: Option<LocalShellProgram>,
 }
 
 impl WindowShell {
@@ -142,19 +157,22 @@ impl WindowShell {
             defaults: self.launcher.defaults.clone(),
             visibility: self.visibility(id),
         };
-        let started = TabTerminal::start(
-            &self.launcher.runtime,
-            self.launcher.connector.clone(),
-            options,
-        )
-        .map_err(|error| {
-            tracing::warn!(%error, session = %tab.session(), "the tab terminal did not start");
-            self.send(ShellEvent::Closed {
-                key: tab.key().to_owned(),
-                reason: NativeTabCloseReason::Detached,
+        let Some(connector) = self.launcher.connector.clone() else {
+            tracing::warn!(session = %tab.session(), "the tab terminal has no server to attach to");
+            let stop = TabStop::TerminalFailed("the Mimux server has not answered yet".to_owned());
+            self.adopt_terminal(id, Err(stop));
+            return;
+        };
+        let started =
+            TabTerminal::start(&self.launcher.runtime, connector, options).map_err(|error| {
+                tracing::warn!(%error, session = %tab.session(), "the tab terminal did not start");
+                self.send(ShellEvent::Closed {
+                    key: tab.key().to_owned(),
+                    session: tab.session().clone(),
+                    reason: NativeTabCloseReason::Detached,
+                });
+                TabStop::TerminalFailed(error.to_string())
             });
-            TabStop::TerminalFailed(error.to_string())
-        });
         self.adopt_terminal(id, started);
     }
 
@@ -171,10 +189,10 @@ impl WindowShell {
                 let links = self
                     .tabs
                     .session(id)
-                    .filter(|tab| tab.session().host().is_none())
-                    .map(|tab| TabLinks {
-                        opener: LinkOpener::new(self.launcher.connector.client().clone()),
-                        session: tab.session().name().clone(),
+                    .zip(self.launcher.connector.as_ref())
+                    .map(|(tab, connector)| TabLinks {
+                        opener: LinkOpener::new(connector.client().clone()),
+                        session: tab.session().clone(),
                     });
                 self.launcher.runtime.spawn(forward_notices(
                     id,
@@ -212,6 +230,16 @@ impl WindowShell {
         {
             terminal.set_settings(settings.clone());
         }
+    }
+
+    /// Has new tabs start in the folder of the pane the shown tab shows, or in the home folder, as
+    /// Ghostty's `tab-inherit-working-directory` does.
+    pub const fn set_tab_inherit_working_directory(&mut self, inherit: bool) {
+        self.new_tab_folder = if inherit {
+            NewTabFolder::Inherited
+        } else {
+            NewTabFolder::Home
+        };
     }
 
     fn terminal_settings(&self) -> TerminalSettings {
@@ -253,15 +281,22 @@ impl WindowShell {
         }
     }
 
-    /// Reattaches every disconnected tab terminal without waiting for its backoff.
+    /// Reattaches every disconnected session tab terminal without waiting for its backoff.
     pub fn retry_terminals(&self) {
         for terminal in self
             .terminals
-            .values()
-            .filter_map(|runtime| runtime.terminal.as_ref())
+            .iter()
+            .filter(|(id, _)| self.tabs.session(**id).is_some())
+            .filter_map(|(_, runtime)| runtime.terminal.as_ref())
         {
             terminal.retry_now();
         }
+    }
+
+    /// Opens session tabs' streams through `connector` from now on, once the server first
+    /// answered.
+    pub(super) fn server_connected(&mut self, connector: TerminalStreamConnector) {
+        self.launcher.connector = Some(connector);
     }
 
     /// Lays out the shown tab's terminal for its resized surface; later tabs start with it.
@@ -302,6 +337,10 @@ impl WindowShell {
                     self.settings_finished(id, &end);
                     return;
                 }
+                if self.tabs.is_local_shell(id) {
+                    self.local_shell_finished(id, &end);
+                    return;
+                }
                 let Some(stop) = TabStop::from_end(&end) else {
                     return;
                 };
@@ -312,6 +351,7 @@ impl WindowShell {
                 if let Some(tab) = self.tabs.session(id) {
                     self.send(ShellEvent::Closed {
                         key: tab.key().to_owned(),
+                        session: tab.session().clone(),
                         reason: NativeTabCloseReason::Detached,
                     });
                 }
@@ -332,19 +372,40 @@ impl WindowShell {
     pub fn stop(&self, id: NativeTabId) -> Option<&TabStop> {
         self.terminals.get(&id)?.stop.as_ref()
     }
+
+    /// Whether tab `id`'s attachment shows its session's scratch companion.
+    #[must_use]
+    pub fn shows_scratch(&self, id: NativeTabId) -> bool {
+        self.scratch_shown.contains(&id)
+    }
+
+    /// The shown tab and the session whose terminal it shows, its own or its scratch companion,
+    /// while the tab has a terminal.
+    #[must_use]
+    pub fn shown_terminal_session(&self) -> Option<(NativeTabId, HostSession)> {
+        let id = self.tabs.shown_in_row()?;
+        self.terminals.get(&id)?;
+        let session = self.tabs.session(id)?.session();
+        let shown = if self.scratch_shown.contains(&id) {
+            session.scratch_companion()?
+        } else {
+            session.clone()
+        };
+        Some((id, shown))
+    }
 }
 
 /// What a tab terminal reports to the window while it runs.
 struct TerminalReports {
     events: TabTerminalEvents,
     attached: watch::Receiver<AttachedTerminal>,
-    /// Opens the tab's Ctrl+clicked links; a tab without a session on this machine has none.
+    /// Opens the tab's Ctrl+clicked links; a tab without a session has none.
     links: Option<TabLinks>,
 }
 
 struct TabLinks {
     opener: LinkOpener,
-    session: SessionName,
+    session: HostSession,
 }
 
 impl TabLinks {

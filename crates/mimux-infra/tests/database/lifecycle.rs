@@ -49,6 +49,46 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
 }
 
 #[tokio::test]
+async fn each_module_catalog_applies_with_its_own_ledger_and_readiness_checks_both() {
+    let directory = tempfile::tempdir().unwrap();
+    let database_path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_runtime_pool(&database_path)
+        .await
+        .unwrap();
+    let ledgers: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT '_sqlx_migrations', count(*) FROM _sqlx_migrations \
+         UNION ALL SELECT '_sqlx_migrations_git', count(*) FROM _sqlx_migrations_git",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let git_tables: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name LIKE 'git\\_%' ESCAPE '\\'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    assert!(
+        ledgers.iter().all(|(_, applied)| *applied > 0),
+        "{ledgers:?}"
+    );
+    assert!(git_tables > 0);
+
+    sqlx::query("DROP TABLE _sqlx_migrations_git")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = mimux_infra::db::check_database_ready(&pool)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("_sqlx_migrations_git"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn readiness_rejects_an_unmigrated_database_without_creating_the_ledger() {
     let directory = tempfile::tempdir().unwrap();
     let database_path = mimux_infra::db::database_path_in(directory.path());

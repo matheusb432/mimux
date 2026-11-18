@@ -33,11 +33,11 @@ impl ShaderRole {
         self != Self::Overlay
     }
 
-    /// Whether the role's shaders draw the cursor's movement, so a preview needs the cursor to
-    /// move for them to show anything.
+    /// Whether the role's shaders draw the cursor's movement or typing, so a preview needs the
+    /// cursor to move for them to show anything.
     #[must_use]
     pub const fn follows_cursor(self) -> bool {
-        matches!(self, Self::Trail | Self::Cursor)
+        matches!(self, Self::Trail | Self::Cursor | Self::Typing)
     }
 
     /// The name a catalog's `role` gives.
@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn roles_round_trip_their_names_and_only_trails_and_cursors_follow_the_cursor() {
+    fn roles_round_trip_their_names_and_only_trails_cursors_and_typing_follow_the_cursor() {
         for role in ShaderRole::ALL {
             assert_eq!(ShaderRole::from_name(role.name()), Some(role));
         }
@@ -447,7 +447,10 @@ mod tests {
             .into_iter()
             .filter(|role| role.follows_cursor())
             .collect();
-        assert_eq!(following, [ShaderRole::Trail, ShaderRole::Cursor]);
+        assert_eq!(
+            following,
+            [ShaderRole::Trail, ShaderRole::Typing, ShaderRole::Cursor]
+        );
     }
 
     #[test]

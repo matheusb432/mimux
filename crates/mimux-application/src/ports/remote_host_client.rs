@@ -1,5 +1,6 @@
 use mimux_models::{
-    ProjectId, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes, UploadFileName,
+    ProjectId, ProjectPath, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes,
+    UploadFileName,
     files::AbsoluteFilePath,
     terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
@@ -25,12 +26,14 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Starts a session outside every project through the host's own Mimux, which places it in
-    /// the home directory there and names it after `base`; returns the name it took.
+    /// `directory` there or else the home directory there and names it after `base`; returns
+    /// the name it took.
     fn start_scratch_session(
         &self,
         host: &RemoteHost,
         base: &ScratchSessionBase,
-    ) -> impl Future<Output = anyhow::Result<SessionName>> + Send;
+        directory: Option<&ProjectPath>,
+    ) -> impl Future<Output = Result<SessionName, RemoteScratchSessionError>> + Send;
 
     /// Ends the host's session through its own Mimux, which also closes its saved tabs there;
     /// false when the host has neither.
@@ -67,6 +70,23 @@ pub trait RemoteTerminalClient: Clone + Send + Sync + 'static {
         dimensions: TerminalDimensions,
         visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
+}
+
+/// Why another host's Mimux did not start a session outside every project. Each message explains
+/// it for the user.
+#[derive(Debug, Error)]
+pub enum RemoteScratchSessionError {
+    /// The host's Mimux refused the session, such as for a directory missing there.
+    #[error("{0}")]
+    Refused(String),
+    /// The host has no Mimux, or one that predates what the request asks of it.
+    #[error("{0}")]
+    Unsupported(String),
+    /// Neither the host nor its Mimux server answered.
+    #[error("{0}")]
+    Unavailable(String),
+    #[error(transparent)]
+    Failed(anyhow::Error),
 }
 
 /// Why another host's Mimux did not store an upload. Each message explains it for the user.

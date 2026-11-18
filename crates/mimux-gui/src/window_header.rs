@@ -1,8 +1,9 @@
 //! The header bar, which stays put across the window's full width while the Agents sidebar opens
 //! below it: the sidebar's toggle at its start, counting the agents that need the owner, then
 //! the profile selector and new-tab button, and the session palette's toggle before the window
-//! controls. Its middle stays empty, since the shown session's tab names it, unless the
-//! connection is in trouble, where an amber dot marks a lost server.
+//! controls. Its buttons and the window controls are flat icons on the glass, the profile
+//! selector a flat label. Its middle stays empty, since the shown session's tab names it, unless
+//! the connection is in trouble, where an amber dot marks a lost server.
 
 use std::rc::Rc;
 
@@ -15,6 +16,9 @@ use crate::{
 };
 
 const PROFILE_PLACEHOLDER: &str = "Profile";
+/// The style class that makes a header button a flat icon on the glass, as the window controls
+/// are, which [the glass light](crate::glass_light) draws.
+const HEADER_BUTTON_CSS_CLASS: &str = "header-button";
 
 pub(crate) struct WindowHeader {
     bar: libadwaita::HeaderBar,
@@ -65,11 +69,13 @@ impl WindowHeader {
             .icon_name("list-add-symbolic")
             .tooltip_text("New tab")
             .action_name(TabAction::New.detailed())
+            .css_classes([HEADER_BUTTON_CSS_CLASS])
             .build();
         let palette = gtk4::Button::builder()
             .icon_name("system-search-symbolic")
             .tooltip_text("Command palette")
             .action_name(TabAction::TogglePalette.detailed())
+            .css_classes([HEADER_BUTTON_CSS_CLASS])
             .build();
         let agents_count = gtk4::Label::builder()
             .visible(false)
@@ -84,6 +90,7 @@ impl WindowHeader {
         let agents_button = gtk4::ToggleButton::builder()
             .child(&agents_content)
             .tooltip_text("Agents")
+            .css_classes([HEADER_BUTTON_CSS_CLASS])
             .build();
         let agents_toggled =
             agents_button.connect_toggled(move |button| agents_toggled(button.is_active()));
@@ -138,7 +145,7 @@ impl WindowHeader {
 
     pub(crate) fn show(&self, view: &WindowView) {
         self.notice
-            .show(view.connection_notice.as_deref(), view.server_lost());
+            .show(view.connection_notice.as_deref(), view.server_lost);
         self.show_profiles(view.profile_name.as_deref(), &view.profile_selector);
     }
 

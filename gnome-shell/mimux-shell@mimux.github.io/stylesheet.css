@@ -22,3 +22,43 @@
   background-gradient-start: rgba(0, 0, 0, 0.32);
   background-gradient-end: rgba(0, 0, 0, 0);
 }
+
+/* The agents that need the owner (attention.js), in the quake's needs-you amber, or coral once
+   only failed turns remain. */
+.mimux-attention-indicator {
+  spacing: 4px;
+}
+
+.mimux-attention-count {
+  font-weight: bold;
+}
+
+.mimux-attention-waiting .mimux-attention-dot,
+.mimux-attention-row-place.mimux-attention-waiting {
+  color: #ffb547;
+}
+
+.mimux-attention-failed .mimux-attention-dot,
+.mimux-attention-row-place.mimux-attention-failed {
+  color: #ff6b6b;
+}
+
+.mimux-attention-row-place {
+  font-weight: bold;
+}
+
+.mimux-attention-row-ask {
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.75);
+  max-width: 28em;
+}
+
+.mimux-attention-glow.mimux-attention-waiting {
+  background-color: rgba(255, 181, 71, 0.85);
+  box-shadow: 0 0 8px 2px rgba(255, 181, 71, 0.55);
+}
+
+.mimux-attention-glow.mimux-attention-failed {
+  background-color: rgba(255, 107, 107, 0.85);
+  box-shadow: 0 0 8px 2px rgba(255, 107, 107, 0.55);
+}

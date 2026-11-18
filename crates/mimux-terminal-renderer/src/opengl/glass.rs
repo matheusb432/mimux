@@ -4,15 +4,15 @@
 //! terminal, shows a frosted picture of what the shaders drew there.
 //!
 //! A frame blurs its strip as a pane over the strip with square corners. A pane, with the blur's
-//! reach around it so its edges blur what lies there, is copied out of the target at half and then
+//! reach around it so its edges blur what lies there, is copied out of the picture at half and then
 //! quarter size; Kawase passes blur the quarter-size copy, and the composite stretches the result
 //! back over the pane, so each pixel shows the blur of what lay beneath it, and leaves the sharp
 //! picture beyond the pane's rounded corners. Every pane is copied and blurred before any is drawn
 //! back, the strip first and then the panes in order, so panes that meet or overlap, as the
 //! column does the top bar, each blur the shaders' picture rather than another's blur. The strip
 //! and each pane's index keep separate copies, so a frame that blurs several reuses each. The
-//! copies share the target's encoding and the passes draw with `GL_FRAMEBUFFER_SRGB` enabled, as
-//! the custom shader chain does, so the blur mixes the colors the shaders see: linear ones when the
+//! copies share the picture's encoding, and the passes encode into sRGB copies and pictures as the
+//! custom shader chain does, so the blur mixes the colors the shaders see: linear ones when the
 //! cells blend linearly, gamma-encoded ones otherwise. Colors stay premultiplied.
 
 use std::ops::Range;
@@ -20,11 +20,11 @@ use std::ops::Range;
 use glow::HasContext as _;
 
 use super::{
-    CellRendererError, Target, custom_shaders, gl_enum, gl_length, shaders::GlassPrograms,
+    CellRendererError, Picture, custom_shaders, gl_enum, gl_length, shaders::GlassPrograms,
 };
 
 /// How many panes a frame blurs beside its strip.
-pub const GLASS_PANES_MAX: usize = 4;
+pub const GLASS_PANES_MAX: usize = 5;
 /// The copies are this many times smaller than the pane on each axis.
 const QUARTER: f32 = 4.0;
 /// The copy's two halvings average 4 × 4 blocks, whose variance on each axis is (4² − 1) / 12
@@ -213,17 +213,17 @@ fn clamped(value: f32, least: f32, most: f32) -> f32 {
     }
 }
 
-/// A rectangle of the target in physical pixels, with rows counted upward from its bottom, as GL
+/// A rectangle of the picture in physical pixels, with rows counted upward from its bottom, as GL
 /// counts them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct TargetRect {
+struct PictureRect {
     x: u32,
     y: u32,
     width: u32,
     height: u32,
 }
 
-impl TargetRect {
+impl PictureRect {
     /// The pixels in `columns` and in `rows`, which count downward from the top of a surface
     /// `surface_height` rows tall.
     fn from_top_down(columns: Range<u32>, rows: Range<u32>, surface_height: u32) -> Self {
@@ -261,8 +261,8 @@ impl TargetRect {
     }
 }
 
-/// A rounded rectangle in physical pixels of the target, with rows counted upward from its
-/// bottom; it reaches beyond the target where its pane does, so the target's edges cut it
+/// A rounded rectangle in physical pixels of the picture, with rows counted upward from its
+/// bottom; it reaches beyond the picture where its pane does, so the picture's edges cut it
 /// straight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RoundedRect {
@@ -299,13 +299,13 @@ impl RoundedRect {
     }
 }
 
-/// Where on the target a pane's blur is copied from and drawn back over.
+/// Where on the picture a pane's blur is copied from and drawn back over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct GlassArea {
-    /// The pane within the target, which the composite covers.
-    covered: TargetRect,
-    /// The pane and the blur's reach around it, within the target, which is copied and blurred.
-    copied: TargetRect,
+    /// The pane within the picture, which the composite covers.
+    covered: PictureRect,
+    /// The pane and the blur's reach around it, within the picture, which is copied and blurred.
+    copied: PictureRect,
     /// The pane's whole shape, beyond whose rounded corners the composite leaves the picture
     /// sharp.
     shape: RoundedRect,
@@ -333,8 +333,8 @@ impl GlassArea {
         )]
         let reach = (pane.filter.blur_radius * REACH_PER_RADIUS).ceil() as u32;
         Some(Self {
-            covered: TargetRect::from_top_down(columns, rows, surface_height),
-            copied: TargetRect::from_top_down(
+            covered: PictureRect::from_top_down(columns, rows, surface_height),
+            copied: PictureRect::from_top_down(
                 span(x, width, reach, surface_width),
                 span(y, height, reach, surface_height),
                 surface_height,
@@ -393,7 +393,7 @@ pub(super) struct GlassPasses {
     textures: [Option<GlassTextures>; 1 + GLASS_PANES_MAX],
 }
 
-/// A pane blurred into its slot's copies, waiting to be drawn back over the target.
+/// A pane blurred into its slot's copies, waiting to be drawn back over the picture.
 #[derive(Clone, Copy, Debug)]
 struct BlurredPane {
     area: GlassArea,
@@ -403,7 +403,7 @@ struct BlurredPane {
     strength: f32,
 }
 
-/// One pane's copies, sized for one copied area and encoded as one target is.
+/// One pane's copies, sized for one copied area and encoded as one picture is.
 #[derive(Debug)]
 struct GlassTextures {
     half: glow::Texture,
@@ -463,22 +463,22 @@ impl GlassPasses {
         }
     }
 
-    /// Blurs `strip` and `panes` of `target` in place, each from the picture `target` holds
-    /// before any of them, then draws them back in order, with `full_screen_vertices` bound for
-    /// the passes, and leaves the viewport covering the target.
+    /// Blurs `strip` and `panes` of `picture` in place, each from what `picture` holds before
+    /// any of them, then draws them back in order, with `full_screen_vertices` bound for
+    /// the passes, and leaves the viewport covering the picture.
     ///
     /// # Safety
     ///
-    /// The passes' context must be current, and `target` must hold the frame.
+    /// The passes' context must be current, and `picture` must hold the frame.
     pub(super) unsafe fn draw(
         &mut self,
         gl: &glow::Context,
         strip: Option<GlassStrip>,
         panes: [Option<GlassPane>; GLASS_PANES_MAX],
-        target: Target,
+        picture: Picture,
         full_screen_vertices: glow::VertexArray,
     ) -> Result<(), CellRendererError> {
-        let strip = strip.map(|strip| strip.pane(target.height));
+        let strip = strip.map(|strip| strip.pane(picture.height));
         let mut blurred = [None; 1 + GLASS_PANES_MAX];
         for ((slot, pane), blur) in std::iter::once(strip)
             .chain(panes)
@@ -487,39 +487,39 @@ impl GlassPasses {
         {
             if let Some(pane) = pane {
                 // SAFETY: guaranteed by the caller.
-                *blur = unsafe { self.blur_pane(gl, slot, pane, target, full_screen_vertices)? };
+                *blur = unsafe { self.blur_pane(gl, slot, pane, picture, full_screen_vertices)? };
             }
         }
         for blur in blurred.into_iter().flatten() {
             // SAFETY: guaranteed by the caller.
-            unsafe { self.composite_pane(gl, blur, target, full_screen_vertices) };
+            unsafe { self.composite_pane(gl, blur, picture, full_screen_vertices) };
         }
         // SAFETY: guaranteed by the caller.
-        unsafe { gl.viewport(0, 0, gl_length(target.width), gl_length(target.height)) };
+        unsafe { gl.viewport(0, 0, gl_length(picture.width), gl_length(picture.height)) };
         Ok(())
     }
 
-    /// Copies `pane`'s area of `target` into `self.textures[slot]` and blurs it there, leaving
-    /// `target` as it was; `None` when the pane shows nothing of its blur.
+    /// Copies `pane`'s area of `picture` into `self.textures[slot]` and blurs it there, leaving
+    /// `picture` as it was; `None` when the pane shows nothing of its blur.
     ///
     /// # Safety
     ///
-    /// The passes' context must be current, and `target` must hold the frame.
+    /// The passes' context must be current, and `picture` must hold the frame.
     unsafe fn blur_pane(
         &mut self,
         gl: &glow::Context,
         slot: usize,
         pane: GlassPane,
-        target: Target,
+        picture: Picture,
         full_screen_vertices: glow::VertexArray,
     ) -> Result<Option<BlurredPane>, CellRendererError> {
-        let Some(area) = GlassArea::new(pane, target.width, target.height) else {
+        let Some(area) = GlassArea::new(pane, picture.width, picture.height) else {
             return Ok(None);
         };
         // SAFETY: guaranteed by the caller; every object was created in this context.
         unsafe {
-            let (half, quarters) = self.textures_for(gl, slot, area.copied, target.linear)?;
-            let TargetRect {
+            let (half, quarters) = self.textures_for(gl, slot, area.copied, picture.linear)?;
+            let PictureRect {
                 x: copied_x,
                 y: copied_y,
                 width: copied_width,
@@ -529,9 +529,9 @@ impl GlassPasses {
             let (quarter_width, quarter_height) = area.copied.quarter();
             let length = |length: u32| gl_length(length);
 
-            // The copies take the target's bytes unchanged, as the final blit presents them.
+            // The copies take the picture's bytes unchanged, as the frame presents them.
             gl.disable(glow::FRAMEBUFFER_SRGB);
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, picture.framebuffer);
             self.attach_drawn(gl, half);
             gl.blit_framebuffer(
                 length(copied_x),
@@ -589,16 +589,16 @@ impl GlassPasses {
     }
 
     /// Draws `blurred`, which [`Self::blur_pane`] left in its slot's copies, back over its area
-    /// of `target`.
+    /// of `picture`.
     ///
     /// # Safety
     ///
-    /// The passes' context must be current, and `target` must hold the frame.
+    /// The passes' context must be current, and `picture` must hold the frame.
     unsafe fn composite_pane(
         &self,
         gl: &glow::Context,
         blurred: BlurredPane,
-        target: Target,
+        picture: Picture,
         full_screen_vertices: glow::VertexArray,
     ) {
         let BlurredPane {
@@ -610,12 +610,11 @@ impl GlassPasses {
         let length = |length: u32| gl_length(length);
         // SAFETY: guaranteed by the caller; every object was created in this context.
         unsafe {
-            gl.enable(glow::FRAMEBUFFER_SRGB);
             gl.disable(glow::BLEND);
             gl.bind_vertex_array(Some(full_screen_vertices));
             gl.active_texture(glow::TEXTURE0 + SOURCE_UNIT);
             gl.bind_sampler(SOURCE_UNIT, Some(self.sampler));
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(target.framebuffer));
+            picture.bind_for_drawing(gl);
             let covered = area.covered;
             gl.viewport(
                 length(covered.x),
@@ -693,7 +692,7 @@ impl GlassPasses {
         }
     }
 
-    /// The copies in `self.textures[slot]` for `copied` in the target's encoding, recreated when
+    /// The copies in `self.textures[slot]` for `copied` in the picture's encoding, recreated when
     /// either changed.
     ///
     /// # Safety
@@ -703,7 +702,7 @@ impl GlassPasses {
         &mut self,
         gl: &glow::Context,
         slot: usize,
-        copied: TargetRect,
+        copied: PictureRect,
         linear: bool,
     ) -> Result<(glow::Texture, [glow::Texture; 2]), CellRendererError> {
         let size = (copied.width, copied.height);
@@ -754,7 +753,7 @@ impl GlassTextures {
     /// A context must be current.
     unsafe fn new(
         gl: &glow::Context,
-        copied: TargetRect,
+        copied: PictureRect,
         linear: bool,
     ) -> Result<Self, CellRendererError> {
         let format = if linear {
@@ -828,8 +827,8 @@ mod tests {
         }
     }
 
-    const fn target_rect(x: u32, y: u32, width: u32, height: u32) -> TargetRect {
-        TargetRect {
+    const fn picture_rect(x: u32, y: u32, width: u32, height: u32) -> PictureRect {
+        PictureRect {
             x,
             y,
             width,
@@ -843,7 +842,7 @@ mod tests {
     }
 
     /// What `pane` covers and copies of a 1000 × 600 surface.
-    fn covered_and_copied(pane: GlassPane) -> Option<(TargetRect, TargetRect)> {
+    fn covered_and_copied(pane: GlassPane) -> Option<(PictureRect, PictureRect)> {
         GlassArea::new(pane, 1000, 600).map(|area| (area.covered, area.copied))
     }
 
@@ -852,15 +851,15 @@ mod tests {
         let strip = |width| GlassStrip::new(width, blur(10.0, 4), 1.0).pane(600);
         assert_eq!(
             covered_and_copied(strip(400)),
-            Some((target_rect(0, 0, 400, 600), target_rect(0, 0, 430, 600)))
+            Some((picture_rect(0, 0, 400, 600), picture_rect(0, 0, 430, 600)))
         );
         assert_eq!(
             covered_and_copied(strip(990)),
-            Some((target_rect(0, 0, 990, 600), target_rect(0, 0, 1000, 600)))
+            Some((picture_rect(0, 0, 990, 600), picture_rect(0, 0, 1000, 600)))
         );
         assert_eq!(
             covered_and_copied(strip(4000)),
-            Some((target_rect(0, 0, 1000, 600), target_rect(0, 0, 1000, 600)))
+            Some((picture_rect(0, 0, 1000, 600), picture_rect(0, 0, 1000, 600)))
         );
     }
 
@@ -877,13 +876,16 @@ mod tests {
         assert_eq!(
             covered_and_copied(pane(surface_rect(100, 50, 200, 100), 0, 1.0)),
             Some((
-                target_rect(100, 450, 200, 100),
-                target_rect(70, 420, 260, 160)
+                picture_rect(100, 450, 200, 100),
+                picture_rect(70, 420, 260, 160)
             ))
         );
         assert_eq!(
             covered_and_copied(pane(surface_rect(10, 20, 975, 570), 0, 1.0)),
-            Some((target_rect(10, 10, 975, 570), target_rect(0, 0, 1000, 600)))
+            Some((
+                picture_rect(10, 10, 975, 570),
+                picture_rect(0, 0, 1000, 600)
+            ))
         );
     }
 
@@ -892,12 +894,12 @@ mod tests {
         let top = GlassArea::new(pane(surface_rect(0, 0, 1000, 100), 0, 1.0), 1000, 600);
         assert_eq!(
             top.map(|area| area.covered),
-            Some(target_rect(0, 500, 1000, 100))
+            Some(picture_rect(0, 500, 1000, 100))
         );
         let bottom = GlassArea::new(pane(surface_rect(0, 500, 1000, 100), 0, 1.0), 1000, 600);
         assert_eq!(
             bottom.map(|area| area.covered),
-            Some(target_rect(0, 0, 1000, 100))
+            Some(picture_rect(0, 0, 1000, 100))
         );
         let rounded = GlassArea::new(pane(surface_rect(100, 50, 200, 100), 20, 1.0), 1000, 600);
         assert_eq!(
@@ -916,8 +918,8 @@ mod tests {
         assert_eq!(
             area,
             Some(GlassArea {
-                covered: target_rect(900, 0, 100, 50),
-                copied: target_rect(870, 0, 130, 80),
+                covered: picture_rect(900, 0, 100, 50),
+                copied: picture_rect(870, 0, 130, 80),
                 shape: RoundedRect {
                     center: [1000.0, 0.0],
                     half_size: [100.0, 50.0],
@@ -953,7 +955,7 @@ mod tests {
 
     #[test]
     fn the_copies_are_half_and_quarter_size_rounded_up() {
-        let copied = target_rect(7, 9, 403, 601);
+        let copied = picture_rect(7, 9, 403, 601);
         assert_eq!(copied.half(), (202, 301));
         assert_eq!(copied.quarter(), (101, 151));
     }

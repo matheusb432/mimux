@@ -38,7 +38,10 @@ pub use remote_host::{
     RemoteHostConnectionError, RemoteHostError, RemoteHostListing, RemoteHostSessions,
     RemoteHostTime,
 };
-pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError, scratch_companion_name};
+pub use scratch_session::{
+    ScratchSessionBase, ScratchSessionBaseError, scratch_companion_base_name,
+    scratch_companion_name,
+};
 pub use scratch_toggle_key::ScratchToggleInput;
 pub use session_name::{SessionName, SessionNameError};
 pub use shell_word::{shell_word, shell_words};

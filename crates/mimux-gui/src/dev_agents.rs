@@ -2,11 +2,14 @@
 //! writes it to a PNG file, so its look can be checked without real agents waiting on anyone.
 //! `just gui agents-preview` runs it on a private display. Most scenes draw the bare sidebar over
 //! the terminal's flat background, the Resume scene with its confirmation over a wider stage; the
-//! [glass scenes](glass) draw its column over a terminal.
+//! [glass scenes](glass) draw its column over a terminal, and [the session window
+//! scene](window_frame) in the session window's own frame.
 
 mod arrival;
 mod glass;
+mod inbox;
 mod layout_check;
+mod window_frame;
 
 use std::{
     cell::Cell, collections::VecDeque, panic::resume_unwind, path::PathBuf, process::ExitCode,
@@ -43,6 +46,7 @@ use crate::{
     agents_panel::{AgentsPanel, AgentsPanelHandler},
     agents_resume_modal::ResumeModal,
     agents_sidebar::{AgentsSidebar, RESTARTS_MAX},
+    dev_glass_light::{self, GlassLightPreset},
     dev_scene::{self, SceneExit},
     glass_look,
     invocation::{DevAgentsArguments, DevAgentsScene},
@@ -86,6 +90,7 @@ struct Picture {
     failing_draws: Option<FailingDraws>,
     width_px: i32,
     output: PathBuf,
+    light: GlassLightPreset,
 }
 
 /// How a sidebar's draws fail, and how many calls to the draw that should take over two draws.
@@ -96,8 +101,15 @@ struct FailingDraws {
 }
 
 pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
+    if let Some(scene) = inbox_scene(arguments.scene) {
+        return inbox::run(scene, arguments.width, arguments.output.clone());
+    }
     if let DevAgentsScene::Arrival = arguments.scene {
-        return arrival::run(arguments.width.unsigned_abs(), arguments.output.clone());
+        return arrival::run(
+            arguments.width.unsigned_abs(),
+            arguments.output.clone(),
+            arguments.glass_light,
+        );
     }
     let view = scene_view(arguments.scene).context("inventing the sidebar's agents")?;
     if let Some(shader) = glass_shader(arguments.scene) {
@@ -114,17 +126,25 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
             view,
             shader,
             look: glass::look(arguments)?,
+            light: arguments.glass_light,
             column_width: arguments.width.unsigned_abs(),
             output: arguments.output.clone(),
             drag_log: arguments.drag_log.clone(),
             panel: scene_panel(arguments.scene),
             stylesheet: arguments.stylesheet.clone(),
+            tab_glow: arguments.tab_glow.map_or(
+                crate::tab_row::TabGlowLook::WINDOW,
+                crate::dev_tab_glow::TabGlowPreset::look,
+            ),
         });
     }
     anyhow::ensure!(
         arguments.drag_log.is_none(),
         "only the glass scenes have a column to drag"
     );
+    if let DevAgentsScene::SessionWindow = arguments.scene {
+        return window_frame::run(view, arguments);
+    }
     let steps = match arguments.scene {
         DevAgentsScene::Reopen => reopen_steps()?,
         _ => VecDeque::new(),
@@ -148,10 +168,23 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
         failing_draws,
         width_px: arguments.width,
         output: arguments.output.clone(),
+        light: arguments.glass_light,
     };
     dev_scene::run(APPLICATION_ID, move |application, exit| {
         open_window(application, &picture, exit);
         Ok(())
+    })
+}
+
+/// The quake's inbox scene `scene` draws; `None` for the sidebar's scenes.
+const fn inbox_scene(scene: DevAgentsScene) -> Option<inbox::InboxScene> {
+    Some(match scene {
+        DevAgentsScene::InboxStrip => inbox::InboxScene::Strip,
+        DevAgentsScene::InboxStripFailed => inbox::InboxScene::StripFailed,
+        DevAgentsScene::InboxPermission => inbox::InboxScene::Permission,
+        DevAgentsScene::InboxQuestion => inbox::InboxScene::Question,
+        DevAgentsScene::InboxFailed => inbox::InboxScene::Failed,
+        _ => return None,
     })
 }
 
@@ -164,10 +197,13 @@ const fn scene_panel(scene: DevAgentsScene) -> Option<glass::ScenePanel> {
         DevAgentsScene::PanelProfile => Some(glass::ScenePanel::Profile),
         DevAgentsScene::PanelTabMenu => Some(glass::ScenePanel::TabMenu),
         DevAgentsScene::PanelAppearance => Some(glass::ScenePanel::Appearance),
+        DevAgentsScene::PanelShaders => Some(glass::ScenePanel::Shaders),
         DevAgentsScene::PanelPalette => Some(glass::ScenePanel::Card(glass::CardKind::Palette)),
         DevAgentsScene::PanelTaskPicker => {
             Some(glass::ScenePanel::Card(glass::CardKind::TaskPicker))
         }
+        DevAgentsScene::PanelScratch => Some(glass::ScenePanel::Scratch),
+        DevAgentsScene::PanelTabGlow => Some(glass::ScenePanel::TabGlow),
         _ => None,
     }
 }
@@ -186,11 +222,15 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         | DevAgentsScene::PanelProfile
         | DevAgentsScene::PanelTabMenu
         | DevAgentsScene::PanelAppearance
+        | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
-        | DevAgentsScene::PanelTaskPicker => Some(true),
-        DevAgentsScene::GlassPlain => Some(false),
+        | DevAgentsScene::PanelTaskPicker
+        | DevAgentsScene::PanelScratch
+        | DevAgentsScene::PanelTabGlow => Some(true),
+        DevAgentsScene::GlassPlain | DevAgentsScene::GlassLong => Some(false),
         DevAgentsScene::Triage
         | DevAgentsScene::Calm
+        | DevAgentsScene::Branches
         | DevAgentsScene::Compact
         | DevAgentsScene::Review
         | DevAgentsScene::Stale
@@ -200,7 +240,13 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         | DevAgentsScene::Reopen
         | DevAgentsScene::Restart
         | DevAgentsScene::RestartLimit
-        | DevAgentsScene::Arrival => None,
+        | DevAgentsScene::Arrival
+        | DevAgentsScene::SessionWindow
+        | DevAgentsScene::InboxStrip
+        | DevAgentsScene::InboxStripFailed
+        | DevAgentsScene::InboxPermission
+        | DevAgentsScene::InboxQuestion
+        | DevAgentsScene::InboxFailed => None,
     }
 }
 
@@ -208,6 +254,7 @@ fn open_window(application: &libadwaita::Application, picture: &Picture, exit: &
     if let Some(display) = gtk4::gdk::Display::default() {
         let colors = ChromeColors::from_config(&GhosttyConfig::default());
         style::load(&display, colors);
+        dev_glass_light::load(&display, picture.light);
         glass_look::load_tint(&display, glass_look::GlassLook::SMOKED);
     }
     let (content, show_step) = picture.failing_draws.map_or_else(
@@ -369,6 +416,7 @@ fn row(
         reviewing: false,
         ask: None,
         resumable: false,
+        working_directory: None,
         freshness: AgentRowFreshness::Current,
         notice: None,
         project: ProjectAppearance::with_inherited_color(
@@ -483,7 +531,11 @@ fn choice(label: &str, answer: AgentAnswer, suggested: bool) -> AgentAnswerChoic
 /// An invented app's mark: a sieve's rim over its mesh.
 const ROUNDS_MARK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#e8b04a" stroke-width="2" stroke-linecap="round"><ellipse cx="12" cy="9" rx="9" ry="4"/><path d="M3 9c0 6 4 10 9 10s9-4 9-10"/><path d="M8 13h8M9 16h6"/></svg>"##;
 
-/// An invented app's item waiting for picks.
+/// The scenes' clock reads zero now, as their usage windows' resets do.
+const MINUTE_MICROS: i64 = 60_000_000;
+
+/// An invented app's item that has waited seven minutes for picks, between the permission and
+/// the question in the needs-you order.
 fn waiting_item(
     project: Project,
     id: &str,
@@ -498,8 +550,8 @@ fn waiting_item(
         },
         title: title.to_owned(),
         detail: detail.to_owned(),
-        since: None,
-        elapsed: "4m".to_owned(),
+        since: Some(AgentTime::from_unix_micros(-7 * MINUTE_MICROS)),
+        elapsed: "7m".to_owned(),
         link: AppLink::try_new(format!("rounds/{id}/"))?,
         app_name: "Rounds".to_owned(),
         icon: Some(AppIcon::try_new(
@@ -546,7 +598,7 @@ fn needing_owner_after_failed_reveal() -> anyhow::Result<Vec<NeedsYouRow>> {
 fn needing_owner_agents() -> anyhow::Result<Vec<AgentRowView>> {
     Ok(vec![
         AgentRowView {
-            elapsed: "2m".to_owned(),
+            elapsed: "9m".to_owned(),
             title: "Move session pins into the store".to_owned(),
             ask: Some(ask(
                 "cargo nextest run -p orbit-store",
@@ -577,7 +629,7 @@ fn needing_owner_agents() -> anyhow::Result<Vec<AgentRowView>> {
             ..row(HARBOR, "harbor", AgentZone::NeedsYou, AgentState::Waiting)?
         },
         AgentRowView {
-            elapsed: "9m".to_owned(),
+            elapsed: "3m".to_owned(),
             title: "Regenerate the API client".to_owned(),
             ask: Some(ask(
                 "The API is overloaded, so the turn ended early.",
@@ -620,6 +672,37 @@ fn calm_working() -> anyhow::Result<Vec<AgentRowView>> {
                 ..working(TIDE, "tide", "<1m", "Fix the flaky upload resume test")?
             },
         )?,
+    ])
+}
+
+/// Working agents whose title and tool call run far past any window's width.
+fn long_working() -> anyhow::Result<Vec<AgentRowView>> {
+    Ok(vec![
+        AgentRowView {
+            context_percent: Some(64),
+            activity: "Bash: flock -w 1800 /tmp/bench.lock env CRITERION_HOME=/tmp/bench/scratch \
+                       '/tmp/bench/target/release/deps/refill-bench' --bench 'decide' --noplot \
+                       --warm-up-time 5 --measurement-time 30 --sample-size 200 2>&1 | tee \
+                       /tmp/bench/refill-decide.log"
+                .to_owned(),
+            task: Some(AgentLinkedTask {
+                id: AgentTaskId::try_new("ATL-0184".to_owned())?,
+                title: None,
+            }),
+            ..working(
+                ATLAS,
+                "atlas-benchmarks-refill-decide-under-contention",
+                "29m",
+                "Benchmark the refill scheduler's decide step under contention from every \
+                 tenant's queue at once, then compare it with last week's numbers and write it up",
+            )?
+        },
+        AgentRowView {
+            activity: "Read: /home/someone/projects/quill/crates/theme-picker/src/signals/\
+                       migration/from_callbacks/tests/fixtures/every_theme_with_overrides.rs"
+                .to_owned(),
+            ..working(QUILL, "quill", "4m", "Port the theme picker to signals")?
+        },
     ])
 }
 
@@ -820,6 +903,7 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         DevAgentsScene::Busy | DevAgentsScene::Empty => SidebarUsageWindows::WeekWithFiveHour,
         DevAgentsScene::Triage
         | DevAgentsScene::Calm
+        | DevAgentsScene::Branches
         | DevAgentsScene::Compact
         | DevAgentsScene::Review
         | DevAgentsScene::Stale
@@ -833,14 +917,24 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         | DevAgentsScene::GlassCompact
         | DevAgentsScene::GlassResume
         | DevAgentsScene::GlassPlain
+        | DevAgentsScene::GlassLong
         | DevAgentsScene::PanelChrome
         | DevAgentsScene::PanelUsage
         | DevAgentsScene::PanelAnswers
         | DevAgentsScene::PanelProfile
         | DevAgentsScene::PanelTabMenu
         | DevAgentsScene::PanelAppearance
+        | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
-        | DevAgentsScene::PanelTaskPicker => SidebarUsageWindows::Fuller,
+        | DevAgentsScene::PanelTaskPicker
+        | DevAgentsScene::PanelScratch
+        | DevAgentsScene::PanelTabGlow
+        | DevAgentsScene::SessionWindow
+        | DevAgentsScene::InboxStrip
+        | DevAgentsScene::InboxStripFailed
+        | DevAgentsScene::InboxPermission
+        | DevAgentsScene::InboxQuestion
+        | DevAgentsScene::InboxFailed => SidebarUsageWindows::Fuller,
     }
 }
 
@@ -856,9 +950,14 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
     };
     let calm = AgentsPanelView {
         needing_owner: Vec::new(),
+        branches: branches_view(false)?,
         ..triage.clone()
     };
     Ok(match scene {
+        DevAgentsScene::Branches => AgentsPanelView {
+            branches: branches_view(true)?,
+            ..calm
+        },
         DevAgentsScene::Triage
         | DevAgentsScene::Restart
         | DevAgentsScene::RestartLimit
@@ -869,8 +968,17 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
         | DevAgentsScene::PanelProfile
         | DevAgentsScene::PanelTabMenu
         | DevAgentsScene::PanelAppearance
+        | DevAgentsScene::PanelShaders
         | DevAgentsScene::PanelPalette
-        | DevAgentsScene::PanelTaskPicker => triage,
+        | DevAgentsScene::PanelTaskPicker
+        | DevAgentsScene::PanelScratch
+        | DevAgentsScene::PanelTabGlow
+        | DevAgentsScene::SessionWindow
+        | DevAgentsScene::InboxStrip
+        | DevAgentsScene::InboxStripFailed
+        | DevAgentsScene::InboxPermission
+        | DevAgentsScene::InboxQuestion
+        | DevAgentsScene::InboxFailed => triage,
         DevAgentsScene::Calm
         | DevAgentsScene::Reopen
         | DevAgentsScene::Arrival
@@ -904,6 +1012,10 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
                 ..triage
             }
         }
+        DevAgentsScene::GlassLong => AgentsPanelView {
+            working: long_working()?,
+            ..calm
+        },
         DevAgentsScene::Resume | DevAgentsScene::GlassResume => AgentsPanelView {
             resume: Some(resume_prompt()),
             ..calm
@@ -926,5 +1038,93 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
             usage: triage.usage,
             ..AgentsPanelView::default()
         },
+    })
+}
+
+/// Three projects with something to see, among five on this machine: one dirty and ahead of
+/// GitHub but behind the other box with an agent's worktree, one only ahead of GitHub, and one
+/// behind the other box; `confirming` shows Push all's confirmation and a row's last push.
+fn branches_view(
+    confirming: bool,
+) -> anyhow::Result<mimux_gui::window_shell::agents::BranchesView> {
+    use mimux_gui::window_shell::agents::{
+        BranchMark, BranchPush, BranchRowView, BranchesView, PushAllView, WorktreeLineView,
+    };
+    let project = |id: &str| -> anyhow::Result<gtl_models::projects::catalogue::ProjectId> {
+        Ok(gtl_models::projects::catalogue::ProjectId::try_new(
+            id.to_owned(),
+        )?)
+    };
+    let remote = |name: &str, ahead, behind| BranchMark::Remote {
+        remote: mimux_gui::window_shell::agents::RemoteLabel::for_scene(name),
+        ahead,
+        behind,
+    };
+    let rows = vec![
+        BranchRowView {
+            project: project("MUX")?,
+            name: "mimux".to_owned(),
+            appearance: mimux_models::project::ProjectAppearance::default(),
+            branch: "main".to_owned(),
+            marks: vec![
+                BranchMark::Changes {
+                    tracked: 2,
+                    untracked: 1,
+                },
+                remote("GitHub", 3, 0),
+                remote("gus", 3, 1),
+            ],
+            push: BranchPush::Offered,
+            notice: None,
+            worktrees: vec![WorktreeLineView {
+                branch: "mux490".to_owned(),
+                comparison: "main".to_owned(),
+                ahead: Some(4),
+                behind: Some(0),
+                changes: gtl_models::repository::status::StatusChanges::Changed {
+                    tracked: gtl_models::repository::PathCount::new(1),
+                    untracked: gtl_models::repository::PathCount::new(0),
+                },
+            }],
+        },
+        BranchRowView {
+            project: project("PWF")?,
+            name: "pwf".to_owned(),
+            appearance: mimux_models::project::ProjectAppearance::default(),
+            branch: "main".to_owned(),
+            marks: vec![remote("GitHub", 1, 0)],
+            push: if confirming {
+                BranchPush::Hidden
+            } else {
+                BranchPush::Offered
+            },
+            notice: confirming.then(|| "Pushed pwf main".to_owned()),
+            worktrees: Vec::new(),
+        },
+        BranchRowView {
+            project: project("LOOM")?,
+            name: "loom".to_owned(),
+            appearance: mimux_models::project::ProjectAppearance::default(),
+            branch: "main".to_owned(),
+            marks: vec![remote("gus", 0, 2)],
+            push: BranchPush::Hidden,
+            notice: None,
+            worktrees: Vec::new(),
+        },
+    ];
+    Ok(BranchesView {
+        shown: true,
+        open: true,
+        rows,
+        up_to_date: 12,
+        push_all: if confirming {
+            PushAllView::Confirming {
+                pushes: vec!["mimux main".to_owned(), "harbor main".to_owned()],
+                excluded: vec!["scratchpad".to_owned()],
+            }
+        } else {
+            PushAllView::Offered
+        },
+        notice: None,
     })
 }

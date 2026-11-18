@@ -21,6 +21,7 @@ use mimux_gui::{
     desktop::{
         DesktopOptions, DesktopTask,
         appearance::{AppearanceEditor, AppearancePreview},
+        client::RpcDesktopClient,
     },
     port_directory,
 };
@@ -28,7 +29,7 @@ use mimux_models::{
     connections::ConfiguredServerPort,
     ghostty::{Appearance, FontSize, WindowAppearance},
 };
-use support::desktop::{Fixture, unconfigured_ghostty};
+use support::desktop::{Fixture, tab_title_modes, unconfigured_ghostty};
 
 use crate::{appearance::write_preview, support};
 
@@ -82,18 +83,23 @@ async fn report_appearance_traffic() {
         .await
         .unwrap();
 
-    let mut peer = DesktopTask::start_appearance(DesktopOptions {
-        access: fixture.access.clone(),
-        port,
-        profile: None,
-        configuration,
-        inherited: unconfigured_ghostty,
-    })
+    let mut peer = DesktopTask::start_appearance(
+        DesktopOptions {
+            access: fixture.access.clone(),
+            port,
+            profile: None,
+            configuration,
+            inherited: unconfigured_ghostty,
+        },
+        RpcDesktopClient::connect(fixture.access.clone())
+            .await
+            .unwrap(),
+    )
     .await
     .unwrap();
     let quake = peer.appearance_editor();
     let stop = tokio_util::sync::CancellationToken::new();
-    let peer = tokio::spawn(peer.run_appearance(stop.clone()));
+    let peer = tokio::spawn(peer.run_appearance(stop.clone(), tab_title_modes()));
     fixture
         .window
         .during(tokio::time::sleep(Duration::from_secs(1)))
@@ -252,15 +258,15 @@ async fn report_preview_steps() {
         assert_eq!(loaded.config.font_size.points(), f32::from(points));
         let shaders = &loaded.config.custom_shaders;
 
+        let translations = TranslatedShaders::default();
         let started = Instant::now();
-        let translated =
-            load_custom_shaders(shaders, read_shader_file, &TranslatedShaders::default());
+        let translated = load_custom_shaders(shaders, read_shader_file, &translations);
         let shaders_translated_ms = elapsed_ms(started);
         assert!(translated.problems.is_empty(), "{:?}", translated.problems);
         assert_eq!(translated.shaders.len(), 2);
 
         let started = Instant::now();
-        let reused = load_custom_shaders(shaders, read_shader_file, &translated.translations);
+        let reused = load_custom_shaders(shaders, read_shader_file, &translations);
         let shaders_reused_ms = elapsed_ms(started);
         assert_eq!(reused.shaders, translated.shaders);
 

@@ -12,9 +12,12 @@ pub mod file_preview;
 pub mod file_viewer;
 pub mod folder_tree;
 pub mod ghostty_sources;
+pub mod git_viewer;
+pub mod headless_gl;
 pub mod key_classes;
 pub mod keybindings;
 pub mod link_opener;
+pub mod pane_folder;
 pub mod path_hover;
 pub mod port_directory;
 pub mod port_state_file;
@@ -32,4 +35,5 @@ pub mod task_picker_state;
 pub mod terminal_cells;
 #[cfg(test)]
 mod test_fixtures;
+pub mod window_capabilities;
 pub mod window_shell;

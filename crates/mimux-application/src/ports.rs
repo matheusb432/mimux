@@ -35,7 +35,9 @@ pub use local_app_sockets::{AppSocketError, LocalAppSockets};
 pub use local_app_starter::{AppStartError, LocalAppStarter};
 pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
-pub use remote_host_client::{RemoteHostClient, RemoteProjectUploadError, RemoteTerminalClient};
+pub use remote_host_client::{
+    RemoteHostClient, RemoteProjectUploadError, RemoteScratchSessionError, RemoteTerminalClient,
+};
 pub use resource_reader::{ResourceReadError, ResourceReader};
 pub use task_tracker::{TaskTracker, TaskTrackerError, TrackedTaskSummary};
 pub use terminal_client::{

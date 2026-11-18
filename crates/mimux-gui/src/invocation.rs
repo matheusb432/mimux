@@ -7,6 +7,8 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mimux_models::{HostSession, RemoteHost, SessionName, connections::ConfiguredServerPort};
 
+use crate::{dev_glass_light::GlassLightPreset, dev_tab_glow::TabGlowPreset};
+
 /// Opens the native Mimux terminal for a local server, or raises the one already open.
 #[derive(Debug, Parser)]
 #[command(name = "mimux-gui", version)]
@@ -41,9 +43,28 @@ pub(crate) enum Command {
     /// Opens the Ask window for the port, which holds a Claude Code conversation for each project
     /// and a plain one, or raises the one already open.
     Ask(AskArguments),
+    /// Opens the git window for the port, which shows the git module's projects and the diffs
+    /// `gtl diff` opens, or raises the one already open.
+    Git(GitArguments),
     /// Development only: draws invented state without a server.
     #[command(flatten)]
     Development(DevelopmentCommand),
+    /// Internal: links custom shaders and draws their pictures for the window that started it,
+    /// answering on standard output what it asks on standard input until that closes.
+    #[command(name = "shader-workshop", hide = true)]
+    ShaderWorkshop(ShaderWorkshopArguments),
+}
+
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct ShaderWorkshopArguments {
+    /// The window reads the user's Ghostty configuration with the appearance choices in this
+    /// file.
+    #[arg(long, conflicts_with = "config")]
+    pub appearance: Option<PathBuf>,
+    /// The window reads only this Ghostty configuration file.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
 }
 
 /// Commands that draw invented state without a server, for development checks.
@@ -91,9 +112,15 @@ pub(crate) struct DevTaskPickerArguments {
     /// What the picker shows.
     #[arg(long, value_enum)]
     pub scene: DevTaskPickerScene,
+    /// How strongly the shown tab glows, from a named look; without it, as the window draws it.
+    #[arg(long, value_enum)]
+    pub tab_glow: Option<TabGlowPreset>,
     /// Where to write the picture.
     #[arg(long)]
     pub output: PathBuf,
+    /// The light on the glass.
+    #[arg(long, value_enum, default_value_t)]
+    pub glass_light: GlassLightPreset,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -133,6 +160,9 @@ pub(crate) struct DevAskArguments {
     /// Draws a conversation that is starting: the header says so over an empty terminal.
     #[arg(long)]
     pub starting: bool,
+    /// The light on the glass.
+    #[arg(long, value_enum, default_value_t)]
+    pub glass_light: GlassLightPreset,
 }
 
 #[derive(Debug, Args)]
@@ -143,6 +173,10 @@ pub(crate) struct DevAgentsArguments {
     /// The sidebar's width in logical pixels.
     #[arg(long, default_value_t = 340)]
     pub width: i32,
+    /// Panel scenes: how strongly the shown tab glows, from a named look; without it, as the
+    /// window draws it.
+    #[arg(long, value_enum)]
+    pub tab_glow: Option<TabGlowPreset>,
     /// Where to write the picture.
     #[arg(long)]
     pub output: PathBuf,
@@ -178,6 +212,9 @@ pub(crate) struct DevAgentsArguments {
     /// ends.
     #[arg(long)]
     pub drag_log: Option<PathBuf>,
+    /// The light on the glass.
+    #[arg(long, value_enum, default_value_t)]
+    pub glass_light: GlassLightPreset,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -188,6 +225,9 @@ pub(crate) enum DevAgentsScene {
     /// Nothing needs the owner; the rows' rings show low, mid, high, and unknown context shares,
     /// and their task links end their last lines.
     Calm,
+    /// The calm agents above the Branches zone with Push all asking to confirm and a row saying
+    /// what its push did.
+    Branches,
     /// The triage agents in Compact rows.
     Compact,
     /// Threads to review that ended, one offering Resume, and the Closed list open.
@@ -221,6 +261,13 @@ pub(crate) enum DevAgentsScene {
     GlassResume,
     /// The calm agents in the glass column over a terminal without a shader.
     GlassPlain,
+    /// Agents with a title and a tool call far wider than the window in the glass column over a
+    /// terminal without a shader, which cuts them short at its edge.
+    GlassLong,
+    /// The triage agents in the open column of the session window's own frame, its top bar
+    /// showing invented tabs, over the window's empty stage, so the picture shows the column's
+    /// width and its place below the bar as the window lays them out.
+    SessionWindow,
     /// The triage agents' glass column in the session window's chrome over the animated shader,
     /// with no panel open, so nothing covers the header, the tab row, or the column.
     PanelChrome,
@@ -235,11 +282,33 @@ pub(crate) enum DevAgentsScene {
     /// The same window with the Appearance panel beside the terminal and its Animation choices
     /// open.
     PanelAppearance,
+    /// The same window with the Appearance panel beside the terminal and its shader strip open
+    /// on invented landscapes, the one after the kept one highlighted, with their pictures
+    PanelShaders,
     /// The same window with the Agents column closed and the session palette open on invented
     /// sessions.
     PanelPalette,
     /// The same window with the Agents column closed and the task picker open on invented tasks.
     PanelTaskPicker,
+    /// The same window, with GTK's animations on, showing in turn project tabs and a tab outside
+    /// every project, then in the background and active again, writing pictures of the rested
+    /// glows beside the output, then a quake window's with a project tab and the tab outside
+    /// every project shown.
+    PanelTabGlow,
+    /// The same window with the Agents column closed and the shown tab showing its session's
+    /// scratch companion, so the terminal's frame and the tab's scratch pill show.
+    PanelScratch,
+    /// The quake at `--width` with its needs-you strip counting waits and a failed turn, the sheet
+    /// closed.
+    InboxStrip,
+    /// The quake with its needs-you strip counting only a failed turn.
+    InboxStripFailed,
+    /// The quake's needs-you sheet open on a permission request and its screen's last lines.
+    InboxPermission,
+    /// The sheet open on a single-select question.
+    InboxQuestion,
+    /// The sheet open on a failed turn.
+    InboxFailed,
 }
 
 #[derive(Debug, Args)]
@@ -247,9 +316,15 @@ pub(crate) struct DevTabMenuArguments {
     /// Which tab's menu to open.
     #[arg(long, value_enum)]
     pub scene: DevTabMenuScene,
+    /// How strongly the shown tab glows, from a named look; without it, as the window draws it.
+    #[arg(long, value_enum)]
+    pub tab_glow: Option<TabGlowPreset>,
     /// Where to write the picture.
     #[arg(long)]
     pub output: PathBuf,
+    /// The light on the glass.
+    #[arg(long, value_enum, default_value_t)]
+    pub glass_light: GlassLightPreset,
 }
 
 #[derive(Debug, Args)]
@@ -322,6 +397,28 @@ pub(crate) enum QuakeCommand {
     /// Shows a session in the quake window for the port, adding it to the quake's sessions.
     /// Raises the running quake, or starts one that shows the session once it restored its own.
     Open(OpenArguments),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct GitArguments {
+    /// Leaves a running git window as it is, without raising it, and starts a new one minimized,
+    /// as `gtl diff` does when `focus_window_on_diff` is off.
+    #[arg(long)]
+    pub background: bool,
+    /// Development only: steps a new window through its flows against the port's server,
+    /// writing a picture of each step into this directory, then exits.
+    #[arg(long, hide = true, conflicts_with = "background")]
+    pub scene: Option<PathBuf>,
+    #[command(subcommand)]
+    pub command: Option<GitCommand>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum GitCommand {
+    /// Reports whether the git window for the port is running.
+    Status,
+    /// Closes the git window for the port and waits until it exits.
+    Stop,
 }
 
 #[derive(Debug, Args)]

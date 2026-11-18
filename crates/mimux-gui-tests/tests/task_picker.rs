@@ -193,7 +193,7 @@ fn typed(fixture: &Fixture, line: &str) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn enter_starts_the_task_in_a_new_tab_after_the_current_one_and_shows_it() {
+async fn enter_types_into_the_idle_shown_session_and_otherwise_shows_a_new_tab_after_it() {
     let mut fixture = start().await;
     let beta = tab(&fixture.window.shell, "beta");
     assert_eq!(selected(&fixture.window.shell), beta);
@@ -226,6 +226,23 @@ async fn enter_starts_the_task_in_a_new_tab_after_the_current_one_and_shows_it()
     );
     fixture
         .window
+        .until("closed once the command was typed into beta", |shell| {
+            !shell.task_picker_shown()
+        })
+        .await;
+    assert_eq!(typed(&fixture, "pwf session BET-0010 -y"), 1);
+    assert!(!fixture.tmux_calls().contains("new-session"));
+    assert_eq!(row(&fixture.window.shell), ["beta", "alpha"]);
+    assert_eq!(selected(&fixture.window.shell), beta);
+
+    fixture.set_busy("beta");
+    open_picker(&mut fixture).await;
+    command(
+        &mut fixture,
+        TaskPickerCommand::Dispatch(TaskPickerTab::New),
+    );
+    fixture
+        .window
         .until("showed the new session's tab after beta's", |shell| {
             !shell.task_picker_shown()
                 && row(shell) == ["beta", "beta-1", "alpha"]
@@ -240,7 +257,7 @@ async fn enter_starts_the_task_in_a_new_tab_after_the_current_one_and_shows_it()
         "{}",
         fixture.tmux_calls()
     );
-    assert_eq!(typed(&fixture, "pwf session BET-0010 -y"), 1);
+    assert_eq!(typed(&fixture, "pwf session BET-0010 -y"), 2);
     fixture
         .wait_for_saved_tabs(fixture.work, &["beta", "beta-1", "alpha"])
         .await;
@@ -406,6 +423,8 @@ async fn the_last_dispatchs_options_survive_a_relaunch() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_new_task_row_drafts_then_adds_its_text_and_starts_the_task_in_a_new_tab() {
     let mut fixture = start().await;
+    // A busy shown session leaves Enter a new tab.
+    fixture.set_busy("beta");
     open_picker(&mut fixture).await;
     let shorthand = "tile cache / evict by age";
     search(&mut fixture, shorthand);

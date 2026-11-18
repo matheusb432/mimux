@@ -98,7 +98,7 @@ fn context<'a>(
 ) -> TabMenuContext<'a> {
     TabMenuContext {
         entry,
-        window: WindowSessions::ProfileTabs,
+        window: WindowCapabilities::MAIN,
         card: None,
         catalog: Some(catalog),
         open_sessions,
@@ -302,7 +302,7 @@ fn the_quake_offers_close_kill_and_reopen_without_project_or_agent_items() {
     let agents = [agent("one")];
     // The catalog lists no scratch session; the quake keeps only sessions that still run.
     let view = tab_menu(&TabMenuContext {
-        window: WindowSessions::Own,
+        window: WindowCapabilities::QUAKE,
         card: Some(StatusCardAction::Reopen),
         agents: &agents,
         ..context(&entry, &catalog, &[&scratch])
@@ -322,7 +322,7 @@ fn the_quake_offers_close_kill_and_reopen_without_project_or_agent_items() {
     entry_project.key = TabRowKey::Session(session.clone());
     entry_project.project = Some(alpha());
     let view = tab_menu(&TabMenuContext {
-        window: WindowSessions::Own,
+        window: WindowCapabilities::QUAKE,
         ..context(&entry_project, &catalog, &[&session])
     });
     assert_eq!(
@@ -368,7 +368,7 @@ mod run {
     /// A session window showing `alpha` of `ALP`, then `beta`, which has told its task nothing
     /// since.
     fn window() -> HeadlessWindow {
-        let mut window = HeadlessWindow::new(WindowSessions::ProfileTabs);
+        let mut window = HeadlessWindow::new(WindowCapabilities::MAIN);
         window.restore(vec![
             session_tab("alpha", Some("ALP")),
             session_tab("beta", None),
@@ -402,6 +402,7 @@ mod run {
                 ShellEvent::Viewed(Some(local("beta"))),
                 ShellEvent::Closed {
                     key: "1:alpha".to_owned(),
+                    session: local("alpha"),
                     reason: NativeTabCloseReason::User,
                 }
             ]

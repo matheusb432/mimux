@@ -1,0 +1,94 @@
+/* The window controls and the header's own buttons as flat icons on the glass: no fill or edge at
+   rest, a soft fill with the tabs' rounded corners under the pointer, a deeper one while pressed
+   and while the Agents toggle is on, and a coral fill under the pointer on close, the coral of
+   Kill asking to confirm. The rules set every property a GTK theme paints buttons with in each
+   state, so a theme such as Sweet cannot repaint them; they read the glass light's custom
+   properties, which glass_light.rs defines above them. A window control's button spans the
+   header's height, so its image carries the fill, where libadwaita draws its circle. */
+
+.window-header windowcontrols > button,
+.window-header windowcontrols > button > image,
+.window-header button.header-button,
+.window-header button.profile-button {
+  margin: 0;
+  border: none;
+  border-radius: 7px;
+  outline: none;
+  color: alpha(@mimux_text, 0.72);
+  background: none;
+  box-shadow: none;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.window-header windowcontrols > button {
+  min-width: 24px;
+  padding: 0 2px;
+}
+
+.window-header windowcontrols > button > image {
+  padding: 5px;
+  -gtk-icon-size: 14px;
+}
+
+.window-header button.header-button {
+  min-width: 16px;
+  min-height: 28px;
+  padding: 0 6px;
+}
+
+.window-header button.header-button .header-count {
+  margin: 4px 0;
+  border-radius: 999px;
+}
+
+.window-header button.profile-button {
+  min-height: 28px;
+  padding: 0 10px;
+}
+
+.window-header button.profile-button label {
+  color: inherit;
+}
+
+.window-header windowcontrols > button:hover,
+.window-header windowcontrols > button:active {
+  background: none;
+}
+
+.window-header windowcontrols > button:hover > image,
+.window-header button.header-button:hover,
+.window-header button.profile-button:hover {
+  color: @mimux_text;
+  background-color: var(--glass-button-hover-fill);
+}
+
+.window-header windowcontrols > button:active > image,
+.window-header button.header-button:active,
+.window-header button.profile-button:active,
+.window-header button.header-button:checked {
+  color: @mimux_text;
+  background-color: alpha(var(--glass-button-hover-fill), 1.6);
+}
+
+.window-header button.header-button:checked:hover {
+  background-color: alpha(var(--glass-button-hover-fill), 2);
+}
+
+.window-header windowcontrols > button.close:hover > image,
+.window-header windowcontrols > button.close:active > image {
+  color: #ffe4df;
+  background-color: rgba(255, 157, 143, 0.24);
+}
+
+.window-header button.profile-button:disabled {
+  color: alpha(@mimux_text, 0.4);
+}
+
+.window-header windowcontrols > button:focus-visible > image,
+.window-header button.header-button:focus-visible,
+.window-header button.profile-button:focus-visible {
+  outline: 1px solid alpha(@mimux_text, 0.55);
+  outline-offset: 1px;
+}

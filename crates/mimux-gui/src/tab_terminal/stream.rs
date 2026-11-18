@@ -521,7 +521,7 @@ async fn open_attachment(
         } => Ok(Handshake::Accepted {
             opened,
             stream_state,
-            control_click: ControlClickOwner::for_multiplexer(multiplexer),
+            control_click: ControlClickOwner::for_attachment(&hello.target, multiplexer),
             decoder,
         }),
         TerminalServerFrame::Rejected { error } => {

@@ -26,6 +26,7 @@ use super::{EMBER, QUILL, ask, layout_check, scene_view, waiting_item, working};
 use crate::{
     agents_column::AgentsColumn,
     agents_sidebar::AgentsSidebar,
+    dev_glass_light::{self, GlassLightPreset},
     dev_scene::{self, SceneExit},
     glass_look,
     invocation::DevAgentsScene,
@@ -56,10 +57,14 @@ enum Step {
     StageWidth(i32),
 }
 
-pub(super) fn run(column_width: u32, output: PathBuf) -> anyhow::Result<ExitCode> {
+pub(super) fn run(
+    column_width: u32,
+    output: PathBuf,
+    light: GlassLightPreset,
+) -> anyhow::Result<ExitCode> {
     let steps = steps()?;
     dev_scene::run(APPLICATION_ID, move |application, exit| {
-        let scene = Scene::open(application, column_width, output, exit.clone());
+        let scene = Scene::open(application, column_width, output, light, exit.clone());
         glib::spawn_future_local(scene.play(steps));
         Ok(())
     })
@@ -83,6 +88,7 @@ impl Scene {
         application: &libadwaita::Application,
         column_width: u32,
         output: PathBuf,
+        light: GlassLightPreset,
         exit: SceneExit,
     ) -> Rc<Self> {
         let window = gtk4::ApplicationWindow::builder()
@@ -96,6 +102,7 @@ impl Scene {
             &display,
             ChromeColors::from_config(&GhosttyConfig::default()),
         );
+        dev_glass_light::load(&display, light);
         glass_look::load_tint(&display, glass_look::GlassLook::SMOKED);
         let backdrop = gtk4::Box::builder().css_classes(["empty-page"]).build();
         let stage = gtk4::Overlay::builder()

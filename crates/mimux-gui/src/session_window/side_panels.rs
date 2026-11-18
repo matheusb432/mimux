@@ -1,14 +1,17 @@
 //! Opening and closing the side panels, the Appearance panel in the slot and the Agents sidebar,
 //! what follows from one opening or closing, and the Appearance panel's hooks into the window.
 
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 
 use mimux_gui::window_shell::side_panel::SidePanel;
 
-use super::{Chrome, SessionWindow, keyboard::KeyboardMoment, weak_handler};
+use super::{SessionWindow, keyboard::KeyboardMoment, weak_handler};
 use crate::{
-    appearance_panel_widget::{AppearanceHooks, AppearanceLink, AppearancePanelWidget},
+    appearance_panel_widget::{
+        AppearanceHooks, AppearanceLink, AppearancePanelWidget, ShaderStrip,
+    },
     overlay_layer::OverlayLayer,
+    shader_pictures::ShaderPictures,
     side_panel_view::{SidePanelView, SlotChange},
 };
 
@@ -56,10 +59,10 @@ impl SessionWindow {
 
     /// Whether a shown side panel holds the keyboard, so it can handle dismissal first.
     pub(super) fn side_panel_has_focus(&self) -> bool {
-        let sidebar_has_focus = match &self.chrome {
-            Chrome::Main(main) => main.column.has_focus(),
-            Chrome::Quake(_) | Chrome::Ask(_) => false,
-        };
+        let sidebar_has_focus = self
+            .agents
+            .as_ref()
+            .is_some_and(|agents| agents.column.has_focus());
         self.slot.has_focus() || sidebar_has_focus
     }
 
@@ -82,26 +85,36 @@ impl SessionWindow {
     }
 }
 
-/// Offers the Appearance panel in the slot.
+/// Offers the Appearance panel in the slot, choosing shaders on the stage's `strip` with
+/// `pictures`.
 pub(super) fn add_appearance_panel(
     session: &Weak<SessionWindow>,
     slot: &SidePanelView,
     layer: &OverlayLayer,
     appearance: AppearanceLink,
+    (strip, pictures): (Rc<ShaderStrip>, Rc<ShaderPictures>),
 ) {
+    let hooks = appearance_hooks(session, strip, pictures);
     slot.add(
         SidePanel::Appearance,
-        AppearancePanelWidget::new(layer, appearance, appearance_hooks(session)),
+        AppearancePanelWidget::new(layer, appearance, hooks),
     );
 }
 
-/// Closes the Appearance panel as it asks, and moves the cursor for the shaders it previews.
-fn appearance_hooks(session: &Weak<SessionWindow>) -> AppearanceHooks {
+/// Closes the Appearance panel as it asks, moves the cursor for the shaders it previews, and
+/// shows its strip and pictures.
+fn appearance_hooks(
+    session: &Weak<SessionWindow>,
+    strip: Rc<ShaderStrip>,
+    pictures: Rc<ShaderPictures>,
+) -> AppearanceHooks {
     let close = weak_handler(session, |session, ()| {
         session.close_side_panel(SidePanel::Appearance);
     });
     AppearanceHooks {
         close: Box::new(move || close(())),
         cursor_motion: Box::new(weak_handler(session, SessionWindow::preview_cursor_motion)),
+        strip: Some(strip),
+        pictures: Some(pictures),
     }
 }

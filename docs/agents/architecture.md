@@ -13,6 +13,9 @@
 | Database, filesystem, multiplexer, PTY, and SSH adapters | [Infrastructure](../../crates/mimux-infra/src/lib.rs) |
 | Native current-user service registration and lifecycle | [Native service](../../crates/mimux-native-service/src/lib.rs) |
 | Embedded migration catalog and ledger validation | [Migrator](../../crates/mimux-migrator/src/lib.rs) |
+| gtl's server role: services, project and worktree status watches, and the diff window's launch, which mimux-server starts and serves | [Git module](../../crates/gtl-server/src/lib.rs) and [its host](../../crates/mimux-server/src/git_module.rs); [Git](git/README.md) owns the module's crates |
+| gtl's installed command and terminal UI | [gtl CLI](../../crates/gtl-cli/src/lib.rs) and [terminal UI](../../crates/gtl-tui/src/lib.rs) |
+| Replication between boxes, which every module replicates its records through: versions, envelopes, applying and parking, joins, the change sequence, and the record kind port | Replica module: [models](../../crates/mimux-replica-models/src/lib.rs), [operations](../../crates/mimux-replica-application/src/lib.rs), and [store](../../crates/mimux-replica-infra/src/lib.rs); [Backend](backend.md#replication) owns the contract |
 | Process composition, endpoints, embedded assets, and stream lifecycles | [Server](../../crates/mimux-server/src/main.rs) |
 | Installed command parsing, output, and process composition | [CLI](../../crates/mimux-cli/src/lib.rs) |
 | Model Context Protocol server that `mimux mcp` runs for coding agents, a frontend over the client library | [MCP server](../../crates/mimux-mcp/src/lib.rs); [MCP](mcp.md) owns its contracts |
@@ -23,6 +26,7 @@
 | Sans-I/O connection and reconnect state | [Transport](../../crates/mimux-transport/src/lib.rs) |
 | Leptos composition, views, and browser UI | [Browser](../../crates/mimux-browser/src/main.rs) |
 | Linux GTK application, windows, and GL terminal surfaces | [Native client](../../crates/mimux-gui/src/main.rs) |
+| The git window: the git module's projects dashboard and diff tabs | [Its GTK views](../../crates/mimux-gui/src/git_window.rs) and [their models](../../crates/mimux-gui/src/git_viewer.rs); [Git window](../gui/git.md) owns its behavior |
 | Toolkit-independent font discovery, shaping, glyph atlases, cell metrics, cell building, custom shader translation, and OpenGL drawing for the native client | [Terminal renderer](../../crates/mimux-terminal-renderer/src/lib.rs) |
 | Shared UI values and localization | [UI contracts](../../crates/mimux-ui-contracts/src/lib.rs) and [i18n](../../crates/mimux-i18n/src/lib.rs) |
 | Repository automation | [xtask](../../xtask/src/main.rs) |
@@ -37,6 +41,7 @@
 [Crate instructions](../../crates/AGENTS.md) own shared boundaries; [application](../../crates/mimux-application/AGENTS.md) and [model](../../crates/mimux-models/AGENTS.md) instructions own their internal rules.
 [Backend](backend.md), [CLI](cli.md), and [Client](client.md) map their runtime contracts.
 The gate checks dependency edges; review file placement, operation boundaries, and purity separately.
+Across modules, only process roots and clients depend on another module's crates, apart from the replica module's, which modules reach through their own layers; only mimux-server depends on a module's server library.
 Automation stays independent of product and test crates so invoking xtask does not rebuild them before a task starts.
 
 ## Native terminal boundaries
@@ -45,7 +50,11 @@ The native client composes application interactors and shared clients without in
 Its [desktop task](../../crates/mimux-gui/src/desktop.rs) implements [desktop capability ports](../../crates/mimux-application/src/ghostty/ports.rs), owns local settings, forwards RPCs, and sends renderer requests to [the window shell](../../crates/mimux-gui/src/window_shell.rs) on the GTK main thread.
 Typed tab records survive profile subscriptions; wire state is a projection of them.
 The [quake task](../../crates/mimux-gui/src/quake.rs) uses the same rendering and server boundaries but keeps its own sessions and settings without saved tabs, and so does [the Ask task](../../crates/mimux-gui/src/ask.rs), which shows one Claude Code conversation at a time and writes the Ask home it embeds.
-The three tasks share [controller scaffolding](../../crates/mimux-gui/src/controller.rs): the server follower's lifecycle, notices of changed values to the window, and, for the two that keep their own sessions, their session tab keys, failure messages, and retried reconnects.
+The quake's rules for which sessions still run, which lie outside every project, and the names of project shells are [quake session rules](../../crates/mimux-application/src/ghostty/quake_sessions.rs), and it starts catalog sessions through [the start rule](../../crates/mimux-application/src/ghostty/start_catalog_session.rs) the desktop's session opening shares.
+The three tasks share [controller scaffolding](../../crates/mimux-gui/src/controller.rs): the server follower's lifecycle, notices of changed values to the window, and, for the two that keep their own sessions, their sessions' tab keys and lookup, failure messages, and retried reconnects.
+The quake and Ask windows' appearance editors share their task's client and take the shared tab title setting from that task's follower.
+A quake launched while its server does not answer runs [its server wait](../../crates/mimux-gui/src/quake/server_wait.rs) as its controller, which starts the quake task and its appearance editor once the server answers and hands the window its terminal connector then.
+[Window capabilities](../../crates/mimux-gui/src/window_capabilities.rs) describe what each window offers around its terminals, its layout and features such as the Agents sidebar, the Settings tab, path peeks, the quake's session list, local shell tabs, and its needs-you inbox; the window shell, the launch, and [the session window](../../crates/mimux-gui/src/session_window.rs), which builds each offered feature beside its layout's frame, read them rather than the window's role, and [window roles](../../crates/mimux-gui/src/window_role.rs) keep each window's identity.
 [The summon context](../../crates/mimux-gui/src/summon_context.rs) is what the session and quake windows publish on the session bus for `mimux-gui ask toggle` to read.
 The CLI reaches server resources through the shared client and desktop-local actions through the settings bus.
 
@@ -57,6 +66,7 @@ The CLI reaches server resources through the shared client and desktop-local act
 | Settings and keybinds | [Configuration models](../../crates/mimux-models/src/ghostty/config.rs) and [decoder](../../crates/mimux-wire/src/ghostty/config.rs); callers own file reads, resource directories, and watching. |
 | Themes, fonts, and shader choices | [Appearance choices](../../crates/mimux-gui/src/appearance_choices.rs), [shader catalog model](../../crates/mimux-models/src/ghostty/shader_catalog.rs), and [shared catalog reader](../../crates/mimux-client/src/local_server/shader_catalog.rs); [shader requirements](../../crates/mimux-application/src/ghostty/require_desktop_shader.rs) check current files through the settings port. |
 | Desktop bus endpoint and bounds | [Wire contract](../../crates/mimux-wire/src/ghostty/desktop_bus.rs), [gio server](../../crates/mimux-gui/src/desktop_bus.rs), and the [zbus client](../../crates/mimux-client/src/desktop_bus.rs) the CLI and the MCP server share, behind the client library's `desktop-bus` feature. |
+| Custom shader programs and pictures | [The shader workshop](../../crates/mimux-gui/src/shader_workshop.rs), a `mimux-gui shader-workshop` process on a [headless GL context](../../crates/mimux-gui/src/headless_gl.rs), links programs the window loads as binaries and draws [shader pictures](../../crates/mimux-gui/src/shader_pictures.rs); a GL link holds driver locks every GL call of its process waits for, so it runs outside the window's process. |
 | Rendering and font grid | [Renderer](../../crates/mimux-terminal-renderer/src/lib.rs) consumes configuration models rather than text; [its manifest](../../crates/mimux-terminal-renderer/Cargo.toml) records system font-library linking and vendored shader compilers. It stays toolkit-independent and draws through caller-supplied GL entry points. |
 | VT implementation | [Engine](../../crates/mimux-terminal-engine/src/lib.rs) hides libghostty-vt types; [sys patch](../../vendor/libghostty-vt-sys/MIMUX-PATCH.md) and [safe-wrapper patch](../../vendor/libghostty-vt/MIMUX-PATCH.md) own pins, bindings, offline fetch, and upgrades. |
 | Launcher files and development PTY | [Wire encoding](../../crates/mimux-wire/src/desktop_entry.rs) and [GUI PTY](../../crates/mimux-gui/src/tab_terminal/program.rs) avoid an infrastructure dependency. |

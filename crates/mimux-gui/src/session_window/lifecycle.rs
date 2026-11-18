@@ -57,7 +57,7 @@ impl SessionWindow {
         if let Some(bus) = self.quake_bus.borrow().clone() {
             return Some(async move { bus.show_through_shell().await }.boxed_local());
         }
-        if !self.is_ask() {
+        if !self.role.raised_by_shell() {
             return None;
         }
         let application = self.window.application()?;
@@ -155,7 +155,7 @@ impl SessionWindow {
             move |window| {
                 // The Ask window's close button hides it, keeping its conversations and renderer
                 // for the next summon; `mimux-gui ask stop` closes it through the quit action.
-                if session.is_ask() {
+                if session.role.hides_on_close() {
                     eprintln!("hiding the window on its close button");
                     window.minimize();
                 } else {

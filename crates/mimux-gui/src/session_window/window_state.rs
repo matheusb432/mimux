@@ -6,22 +6,23 @@ use mimux_gui::{
     window_shell::{WindowShell, side_panel::SidePanel},
 };
 
-use super::{Chrome, SessionWindow};
+use super::SessionWindow;
 use crate::agents_column::COLUMN_WIDTH_DEFAULT_PX;
 
 impl SessionWindow {
     /// Remembers for the next launch whether the Agents sidebar is open, its width, and the
     /// pinned sessions.
     pub(super) fn save_window_state(&self, agents_panel_open: bool) {
-        let (Some(writer), Chrome::Main(main)) = (&self.window_state, &self.chrome) else {
+        let (Some(writer), Some(agents)) = (&self.window_state, &self.agents) else {
             return;
         };
         let shell = self.shell.borrow();
         writer.save(&SessionWindowState {
             agents_panel_open,
-            agents_panel_width: Some(main.column.width()),
+            agents_panel_width: Some(agents.column.width()),
             pinned_agent_sessions: shell.pinned_agent_sessions().to_vec(),
             agents_closed_open: shell.agent_closed_list_open(),
+            agents_branches_folded: !shell.branches_open(),
         });
     }
 }
@@ -38,6 +39,7 @@ pub(super) fn restore_remembered_state(
     }
     shell.restore_agent_pins(remembered.pinned_agent_sessions);
     shell.restore_agent_closed_list(remembered.agents_closed_open);
+    shell.restore_branches_open(!remembered.agents_branches_folded);
     remembered
         .agents_panel_width
         .unwrap_or(COLUMN_WIDTH_DEFAULT_PX)

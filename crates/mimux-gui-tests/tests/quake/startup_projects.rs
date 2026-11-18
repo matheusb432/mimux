@@ -50,7 +50,7 @@ async fn startup_projects_open_scratch_sessions_in_their_folders_in_order_and_th
             "opened a scratch session for each startup project before the restored session, on \
              the one shown last",
             |shell| {
-                quake_keys(shell) == ["quake:quake-1", "quake:quake-2", "quake:quake"]
+                quake_keys(shell) == ["quake-1", "quake-2", "quake"]
                     && selected(shell) == tab(shell, "quake")
                     && shows(shell, "quake-1", "ATTACHED quake-1")
                     && shows(shell, "quake-2", "ATTACHED quake-2")
@@ -108,14 +108,14 @@ async fn startup_projects_open_scratch_sessions_in_their_folders_in_order_and_th
     fixture
         .window
         .until("closed delta's session", |shell| {
-            quake_keys(shell) == ["quake:quake-2", "quake:quake"]
+            quake_keys(shell) == ["quake-2", "quake"]
         })
         .await;
     fixture.relaunch(Controller::Quake).await;
     fixture
         .window
         .until("opened delta's session again", |shell| {
-            quake_keys(shell) == ["quake:quake-1", "quake:quake-2", "quake:quake"]
+            quake_keys(shell) == ["quake-1", "quake-2", "quake"]
                 && shows(shell, "quake-1", "ATTACHED quake-1")
         })
         .await;
@@ -129,7 +129,7 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
         Fixture::start_quake_configured("[quake]\nstartup_projects = [\"alpha\", \"beta\"]\n")
             .await;
     let both_attached = |shell: &WindowShell, alpha: &str, beta: &str| {
-        quake_keys(shell).get(..2) == Some(&[format!("quake:{alpha}"), format!("quake:{beta}")][..])
+        quake_keys(shell).get(..2) == Some(&[alpha.to_owned(), beta.to_owned()][..])
             && shows(shell, alpha, &format!("ATTACHED {alpha}"))
             && shows(shell, beta, &format!("ATTACHED {beta}"))
     };
@@ -178,7 +178,7 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
     fixture
         .window
         .until("killed beta's session", |shell| {
-            quake_keys(shell) == ["quake:quake"]
+            quake_keys(shell) == ["quake"]
         })
         .await;
     list_command(
@@ -189,8 +189,7 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
     fixture
         .window
         .until("started a scratch session", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:quake-1"]
-                && shows(shell, "quake-1", "ATTACHED quake-1")
+            quake_keys(shell) == ["quake", "quake-1"] && shows(shell, "quake-1", "ATTACHED quake-1")
         })
         .await;
     let (scratch, home) = new_sessions(&fixture).pop().unwrap();
@@ -202,7 +201,7 @@ async fn a_startup_projects_session_opens_again_while_it_runs_and_a_new_one_star
         .until(
             "started beta a new session beside the restored scratch session",
             |shell| {
-                quake_keys(shell) == ["quake:quake", "quake:quake-2", "quake:quake-1"]
+                quake_keys(shell) == ["quake", "quake-2", "quake-1"]
                     && both_attached(shell, "quake", "quake-2")
             },
         )
@@ -220,7 +219,7 @@ async fn the_quake_starts_a_scratch_session_when_no_startup_project_opens() {
             "named the invalid setting and started a scratch session",
             |shell| {
                 shell.status().message.contains("`quake.startup_projects`")
-                    && quake_keys(shell) == ["quake:quake"]
+                    && quake_keys(shell) == ["quake"]
                     && shows(shell, "quake", "ATTACHED quake")
             },
         )
@@ -239,7 +238,7 @@ async fn the_quake_starts_a_scratch_session_when_no_startup_project_opens() {
     fixture
         .window
         .until("started another scratch session", |shell| {
-            quake_keys(shell) == ["quake:quake-1"] && shows(shell, "quake-1", "ATTACHED quake-1")
+            quake_keys(shell) == ["quake-1"] && shows(shell, "quake-1", "ATTACHED quake-1")
         })
         .await;
     assert_eq!(fixture.window.shell.status().message, "");

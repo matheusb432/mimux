@@ -3,7 +3,8 @@
 use std::process::Stdio;
 
 use anyhow::Context as _;
-use mimux_models::{RemoteHost, workspace::WorkspaceCursor};
+use mimux_models::RemoteHost;
+use mimux_replica_models::ReplicaCursor;
 use tokio::{
     io::BufReader,
     process::{Child, ChildStderr, ChildStdout},
@@ -109,7 +110,7 @@ impl Ssh {
     fn watch_workspace(
         &self,
         host: &RemoteHost,
-        cursor: Option<WorkspaceCursor>,
+        cursor: Option<ReplicaCursor>,
     ) -> anyhow::Result<SshWorkspaceObserver> {
         let cursor = cursor.map_or_else(
             || "start".to_owned(),
@@ -178,7 +179,7 @@ impl SshRemoteHosts {
     pub fn watch_workspace(
         &self,
         host: &RemoteHost,
-        cursor: Option<WorkspaceCursor>,
+        cursor: Option<ReplicaCursor>,
     ) -> anyhow::Result<SshWorkspaceObserver> {
         self.ssh.watch_workspace(host, cursor)
     }

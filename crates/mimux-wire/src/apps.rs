@@ -1,7 +1,7 @@
 //! The URLs and headers through which mimux frames local apps and proxies to their sockets.
 
 use mimux_models::{
-    apps::{AppLink, AppPath},
+    apps::{AppActivationToken, AppLink, AppPath},
     connections::ConnectionCredential,
 };
 
@@ -20,12 +20,19 @@ pub const APPS_VERSION: &str = "1";
 /// Where mimux asks an app on its socket to show a link in its own window.
 pub const REVEAL_PATH: &str = "/mimux/v1/reveal";
 
-/// The JSON body of a request to [`REVEAL_PATH`].
+/// The JSON body of a request to [`REVEAL_PATH`]: `{"link"}`, with `"activation_token"` when the
+/// click that asked for the reveal brought one, which an app that knows it raises its window with
+/// and others ignore.
 #[must_use]
-pub fn encode_reveal_body(link: &AppLink) -> Vec<u8> {
-    serde_json::json!({ "link": link.as_ref() })
-        .to_string()
-        .into_bytes()
+pub fn encode_reveal_body(
+    link: &AppLink,
+    activation_token: Option<&AppActivationToken>,
+) -> Vec<u8> {
+    let mut body = serde_json::json!({ "link": link.as_ref() });
+    if let Some(token) = activation_token {
+        body["activation_token"] = token.as_ref().into();
+    }
+    body.to_string().into_bytes()
 }
 
 /// The same-origin URL a frame loads to open the app at `link` under `grant`.
@@ -67,14 +74,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reveal_bodies_carry_the_link_as_json() {
+    fn reveal_bodies_carry_the_link_and_any_activation_token_as_json() {
         let link = AppLink::try_new(r#"rounds/a"b/2@gus/?x=1"#.to_owned()).unwrap();
 
-        let body: serde_json::Value = serde_json::from_slice(&encode_reveal_body(&link)).unwrap();
+        let token = AppActivationToken::try_new("mutter/1".to_owned()).unwrap();
+
+        let bare: serde_json::Value =
+            serde_json::from_slice(&encode_reveal_body(&link, None)).unwrap();
+        let raising: serde_json::Value =
+            serde_json::from_slice(&encode_reveal_body(&link, Some(&token))).unwrap();
 
         assert_eq!(
-            body,
+            bare,
             serde_json::json!({ "link": r#"rounds/a"b/2@gus/?x=1"# })
+        );
+        assert_eq!(
+            raising,
+            serde_json::json!({ "link": r#"rounds/a"b/2@gus/?x=1"#, "activation_token": "mutter/1" })
         );
     }
 

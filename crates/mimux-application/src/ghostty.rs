@@ -23,6 +23,7 @@ pub mod open_available_desktop_session;
 pub mod open_desktop_session;
 pub mod ports;
 pub mod preview_desktop_appearance;
+pub mod quake_sessions;
 pub mod reconcile_desktop_tabs;
 pub mod require_desktop_shader;
 pub mod require_persistent_sessions;
@@ -32,6 +33,7 @@ pub mod retitle_desktop_tabs;
 pub mod revert_desktop_appearance;
 pub mod save_desktop_appearance;
 pub mod select_desktop_profile;
+pub mod start_catalog_session;
 
 pub use apply_desktop_event::DesktopEvent;
 use ports::NativeTabProject;

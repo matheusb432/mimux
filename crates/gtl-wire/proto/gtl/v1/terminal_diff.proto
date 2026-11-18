@@ -1,0 +1,237 @@
+syntax = "proto3";
+
+package gtl.v1;
+
+import "gtl/v1/common.proto";
+import "gtl/v1/diff.proto";
+import "gtl/v1/viewer.proto";
+
+service TerminalDiffService {
+  // A finite snapshot: header, commits, files with compact then full rows, completed.
+  // Reading does not create artifacts, history entries, or desktop tabs.
+  rpc ReadTerminalDiff(ReadTerminalDiffRequest) returns (stream ReadTerminalDiffResponse);
+  // One immutable comparison: open once, then request bounded rows or search it.
+  // Closing either stream releases its source. Requests and replies are sequential.
+  rpc ReadTerminalPages(stream ReadTerminalPagesRequest) returns (stream ReadTerminalPagesResponse);
+  // One comparison's commits and changed files with line counts, without diff text.
+  // Long comparisons list their newest commits and count the rest.
+  rpc ReadTerminalOverview(ReadTerminalOverviewRequest) returns (ReadTerminalOverviewResponse);
+}
+
+message ReadTerminalOverviewRequest {
+  string working_directory = 1;
+  DiffTarget target = 2;
+}
+
+message ReadTerminalOverviewResponse {
+  string title = 1;
+  repeated string notes = 2;
+  // Absent for a detached or unborn HEAD.
+  optional TerminalCheckout checkout = 3;
+  // The newest commits, newest first.
+  repeated TerminalOverviewCommit commits = 4;
+  // Every commit in the comparison, including unlisted ones.
+  uint64 commit_count = 5;
+  // The whole comparison's files.
+  TerminalFileChanges changes = 6;
+  oneof working_tree {
+    Empty clean = 7;
+    // Staged, unstaged, and untracked changes against HEAD.
+    TerminalFileChanges uncommitted = 8;
+  }
+}
+
+message TerminalOverviewCommit {
+  ViewerCommitSummary commit = 1;
+  // The commit's own changes against its first parent.
+  TerminalFileChanges changes = 2;
+}
+
+// Listed files and totals over every changed file, including unlisted ones.
+message TerminalFileChanges {
+  repeated TerminalFileChange files = 1;
+  uint64 file_count = 2;
+  uint64 added = 3;
+  uint64 removed = 4;
+}
+
+message TerminalFileChange {
+  string path = 1;
+  ViewerFileStatus status = 2;
+  // Present exactly for renamed files.
+  optional string previous_path = 3;
+  oneof lines {
+    TerminalLineCounts text = 4;
+    Empty binary = 5;
+  }
+}
+
+message TerminalLineCounts {
+  uint64 added = 1;
+  uint64 removed = 2;
+}
+
+message ReadTerminalPagesRequest {
+  uint64 sequence = 1;
+  oneof request {
+    TerminalPagesOpen open = 2;
+    TerminalRowWindow rows = 3;
+    string search = 4;
+    TerminalCopySelection copy = 5;
+  }
+}
+
+message TerminalPagesOpen {
+  ReadTerminalDiffRequest comparison = 1;
+  bool full_context = 2;
+  bool changes_first = 3;
+  optional TerminalRowAnchor anchor = 4;
+}
+
+message TerminalRowAnchor {
+  string path = 1;
+  optional uint32 old_line_number = 2;
+  optional uint32 new_line_number = 3;
+}
+
+message TerminalRowWindow {
+  uint32 file = 1;
+  uint32 start = 2;
+  uint32 count = 3;
+}
+
+message ReadTerminalPagesResponse {
+  uint64 sequence = 1;
+  oneof event {
+    ReadTerminalDiffResponse summary = 2;
+    TerminalFileLayout layout = 3;
+    TerminalPageRows rows = 4;
+    TerminalPageMatches matches = 5;
+    Empty completed = 6;
+    TerminalRowWindow position = 7;
+    string copied = 8;
+    Empty copy_too_large = 9;
+    TerminalPageBatch batch = 10;
+  }
+}
+
+message TerminalPageBatch {
+  repeated TerminalPageBatchEntry entries = 1;
+}
+
+message TerminalPageBatchEntry {
+  oneof content {
+    ReadTerminalDiffResponse summary = 1;
+    TerminalFileLayout layout = 2;
+    TerminalPageMatches matches = 3;
+  }
+}
+
+message TerminalFileLayout {
+  uint32 rows = 1;
+  repeated uint32 hunks = 2;
+  uint32 line_number_max = 3;
+  bool finished = 4;
+}
+
+message TerminalPageRows {
+  uint32 file = 1;
+  uint32 start = 2;
+  repeated TerminalDiffRow rows = 3;
+}
+
+message TerminalPageMatches {
+  uint32 file = 1;
+  repeated uint32 rows = 2;
+}
+
+message TerminalCopySelection {
+  repeated uint32 files = 1;
+  optional uint32 start_row = 2;
+  uint32 start_byte = 3;
+  optional uint32 end_row = 4;
+  uint32 end_byte = 5;
+}
+
+message ReadTerminalDiffRequest {
+  reserved 4;
+  reserved "selected_commit";
+  string working_directory = 1;
+  DiffTarget target = 2;
+  // Reads stored diff text instead of a repository; the repository fields stay empty.
+  optional TerminalTextDiff text = 3;
+  // Absent shows the whole comparison; a commit it no longer lists falls back to it.
+  optional TerminalChanges changes = 5;
+}
+
+// What a repository snapshot's files show instead of the whole comparison.
+message TerminalChanges {
+  oneof shown {
+    // One listed commit's own changes against its first parent.
+    string commit = 1;
+    // Staged, unstaged, and untracked changes against HEAD; the comparison's commits stay listed.
+    Empty uncommitted = 2;
+  }
+}
+
+message TerminalTextDiff {
+  string text_id = 1;
+  string label = 2;
+}
+
+message ReadTerminalDiffResponse {
+  oneof event {
+    TerminalDiffHeader header = 1;
+    TerminalDiffFile file = 2;
+    TerminalDiffRows rows = 3;
+    Empty completed = 4;
+    TerminalDiffCommits commits = 5;
+  }
+}
+
+message TerminalDiffHeader {
+  reserved 4;
+  reserved "selected_commit";
+  string title = 1;
+  repeated string notes = 2;
+  // Absent for text comparisons and for repositories without a checked-out branch tip.
+  optional TerminalCheckout checkout = 3;
+  // Absent when the files show the whole comparison; a shown commit is one of the streamed commits.
+  optional TerminalChanges changes = 5;
+}
+
+// The comparison's commits, newest first, in one or more batches before the first file.
+message TerminalDiffCommits {
+  repeated ViewerCommitSummary commits = 1;
+}
+
+message TerminalDiffFile {
+  reserved 4;
+  reserved "review";
+  string path = 1;
+  uint64 added = 2;
+  uint64 removed = 3;
+  ViewerFileStatus status = 5;
+}
+
+message TerminalDiffRows {
+  bool full_context = 1;
+  repeated TerminalDiffRow rows = 2;
+}
+
+enum TerminalDiffRowKind {
+  TERMINAL_DIFF_ROW_KIND_UNSPECIFIED = 0;
+  TERMINAL_DIFF_ROW_KIND_META = 1;
+  TERMINAL_DIFF_ROW_KIND_HUNK = 2;
+  TERMINAL_DIFF_ROW_KIND_CONTEXT = 3;
+  TERMINAL_DIFF_ROW_KIND_ADDED = 4;
+  TERMINAL_DIFF_ROW_KIND_REMOVED = 5;
+}
+
+message TerminalDiffRow {
+  TerminalDiffRowKind kind = 1;
+  string text = 2;
+  optional uint32 old_line_number = 3;
+  optional uint32 new_line_number = 4;
+  repeated ViewerCodeSpan syntax = 5;
+}

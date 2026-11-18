@@ -142,4 +142,7 @@ enum ErrorReason {
   ERROR_REASON_TASK_TRACKER_UNREACHABLE = 77;
   // pwf failed otherwise, as TaskTrackerService describes; the message says why.
   ERROR_REASON_TASK_TRACKER_FAILED = 78;
+  // The host has no Mimux, or one that predates what the request asks of it there, such as a
+  // directory for a new session.
+  ERROR_REASON_HOST_MIMUX_UNSUPPORTED = 79;
 }

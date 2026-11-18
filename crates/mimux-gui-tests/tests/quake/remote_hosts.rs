@@ -86,7 +86,7 @@ async fn project_shells_lead_the_list_and_start_on_the_host_it_chooses() {
     fixture
         .window
         .until("started a shell in beta on notebook", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:notebook:beta-1"]
+            quake_keys(shell) == ["quake", "notebook:beta-1"]
                 && selected(shell) == tab(shell, "beta-1")
                 && shows(shell, "beta-1", "REMOTE_ATTACHED")
         })
@@ -99,12 +99,7 @@ async fn project_shells_lead_the_list_and_start_on_the_host_it_chooses() {
     fixture
         .window
         .until("started the next shell in beta on notebook", |shell| {
-            quake_keys(shell)
-                == [
-                    "quake:quake",
-                    "quake:notebook:beta-1",
-                    "quake:notebook:beta-2",
-                ]
+            quake_keys(shell) == ["quake", "notebook:beta-1", "notebook:beta-2"]
                 && selected(shell) == tab(shell, "beta-2")
                 && shows(shell, "beta-2", "REMOTE_ATTACHED")
         })
@@ -270,7 +265,7 @@ async fn a_project_session_rows_host_pick_opens_its_project_on_that_host_in_a_ne
     fixture
         .window
         .until("attached beta on notebook in a new tab", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:beta", "quake:notebook:beta"]
+            quake_keys(shell) == ["quake", "beta", "notebook:beta"]
                 && selected(shell).is_some_and(|id| {
                     shell
                         .tabs()
@@ -302,7 +297,7 @@ async fn a_project_session_rows_host_pick_opens_its_project_on_that_host_in_a_ne
         .await;
     assert_eq!(
         quake_keys(&fixture.window.shell),
-        ["quake:quake", "quake:beta", "quake:notebook:beta"]
+        ["quake", "beta", "notebook:beta"]
     );
 
     fixture.window.shell.open_session(local("alpha"));
@@ -317,14 +312,7 @@ async fn a_project_session_rows_host_pick_opens_its_project_on_that_host_in_a_ne
     fixture
         .window
         .until("started alpha on notebook in a new tab", |shell| {
-            quake_keys(shell)
-                == [
-                    "quake:quake",
-                    "quake:beta",
-                    "quake:alpha",
-                    "quake:notebook:beta",
-                    "quake:notebook:alpha",
-                ]
+            quake_keys(shell) == ["quake", "beta", "alpha", "notebook:beta", "notebook:alpha"]
                 && selected(shell) == Some(tab_of(shell, &on_notebook("alpha")))
         })
         .await;
@@ -347,7 +335,7 @@ async fn a_scratch_rows_host_pick_starts_a_scratch_session_on_that_host() {
         .until(
             "started a scratch session on notebook in a new tab",
             |shell| {
-                quake_keys(shell) == ["quake:quake", "quake:notebook:quake"]
+                quake_keys(shell) == ["quake", "notebook:quake"]
                     && selected(shell) == Some(tab_of(shell, &on_notebook("quake")))
                     && shell
                         .terminal(tab_of(shell, &on_notebook("quake")))

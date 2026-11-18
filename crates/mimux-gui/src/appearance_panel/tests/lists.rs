@@ -1,5 +1,5 @@
-//! Keyboard walking of the rows and the stack, font and theme list search, and lists or a shader
-//! catalog that fail to read.
+//! Keyboard walking of the rows and the shader roles, font and theme list search, and lists or a
+//! shader catalog that fail to read.
 
 use super::*;
 
@@ -12,7 +12,7 @@ fn font_list(panel: &AppearancePanel) -> ChoiceListView<FontFamily> {
 }
 
 #[test]
-fn the_keyboard_walks_the_rows_and_the_stack_and_esc_collapses_before_closing() {
+fn the_keyboard_walks_the_rows_and_the_shader_roles_and_esc_collapses_before_closing() {
     let mut panel = panel();
     assert_eq!(panel.view().keyboard_row, None);
     panel.command(AppearanceCommand::Up);
@@ -20,11 +20,19 @@ fn the_keyboard_walks_the_rows_and_the_stack_and_esc_collapses_before_closing() 
     panel.command(AppearanceCommand::Down);
     assert_eq!(panel.view().keyboard_row, Some(AppearanceRow::Shaders));
     panel.command(AppearanceCommand::Down);
-    assert_eq!(panel.view().keyboard_row, Some(AppearanceRow::Shader(0)));
+    assert_eq!(
+        panel.view().keyboard_row,
+        Some(AppearanceRow::ShaderRole(ShaderRole::Landscape))
+    );
+    panel.command(AppearanceCommand::Down);
+    panel.command(AppearanceCommand::Down);
     panel.command(AppearanceCommand::Reset);
-    assert_eq!(stack(&panel), Vec::<String>::new());
-    assert_eq!(panel.view().keyboard_row, Some(AppearanceRow::AddShader));
-    for _ in 0..8 {
+    assert_eq!(shaders(&panel), Vec::<String>::new());
+    assert_eq!(
+        panel.view().keyboard_row,
+        Some(AppearanceRow::ShaderRole(ShaderRole::Trail))
+    );
+    for _ in 0..12 {
         panel.command(AppearanceCommand::Down);
     }
     assert_eq!(panel.view().keyboard_row, Some(AppearanceRow::TabTitle));
@@ -43,10 +51,7 @@ fn the_keyboard_walks_the_rows_and_the_stack_and_esc_collapses_before_closing() 
     panel.command(AppearanceCommand::Up);
     panel.command(AppearanceCommand::Up);
     panel.command(AppearanceCommand::Activate);
-    assert!(matches!(
-        panel.view().expanded,
-        Some(ExpandedView::Shaders(_))
-    ));
+    assert_eq!(strip(&panel).role, ShaderRole::Overlay);
     assert_eq!(panel.command(AppearanceCommand::Dismiss), None);
     assert_eq!(panel.view().expanded, None);
     assert_eq!(
@@ -142,23 +147,25 @@ fn a_list_that_never_read_says_why_instead_of_reading_or_matching_nothing() {
 #[test]
 fn a_shader_catalog_that_fails_to_read_again_keeps_its_shaders_and_highlight() {
     let mut panel = panel();
-    panel.command(AppearanceCommand::ToggleList(AppearanceRow::AddShader));
+    panel.command(AppearanceCommand::ToggleList(AppearanceRow::ShaderRole(
+        ShaderRole::Cursor,
+    )));
+    panel.command(AppearanceCommand::Right);
     let pulse = index(&panel, "pulse");
-    panel.command(AppearanceCommand::HighlightShader(pulse));
     let revision = panel.revision();
-    let roles = shader_catalog(&panel).roles;
+    let cards = strip(&panel).cards;
 
     panel.set_choices(AppearanceChoices {
         shaders: Err(ChoiceReadError::Stopped),
         ..choices()
     });
     assert_eq!(index(&panel, "pulse"), pulse);
-    assert_eq!(highlighted(&panel).as_deref(), Some("pulse"));
+    assert_eq!(highlighted(&panel).as_deref(), Some("Pulse"));
     assert_eq!(panel.revision(), revision);
-    let catalog = shader_catalog(&panel);
-    assert_eq!(catalog.roles, roles);
+    let strip = strip(&panel);
+    assert_eq!(strip.cards, cards);
     assert_eq!(
-        catalog.read_failure.as_deref(),
+        strip.notice.as_deref(),
         Some(
             "Showing the shaders read earlier; reading them again failed: it stopped unexpectedly"
         )

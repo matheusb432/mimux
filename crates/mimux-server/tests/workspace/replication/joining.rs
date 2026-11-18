@@ -191,13 +191,13 @@ async fn joining_makes_the_gus_a_copy_of_the_tower_but_for_its_devices_after_bac
     assert!(left.left);
     assert_eq!(
         tower
-            .scalar::<i64>("SELECT count(*) FROM workspace_peer")
+            .scalar::<i64>("SELECT count(*) FROM replica_peer")
             .await,
         0
     );
 }
 
-const PROFILE_PEERS: &str = "SELECT count(*) FROM workspace_peer";
+const PROFILE_PEERS: &str = "SELECT count(*) FROM replica_peer";
 
 async fn join(peer: &Peer, dry_run: bool) -> pb::JoinWorkspaceResponse {
     pb::workspace_service_client::WorkspaceServiceClient::new(peer.channel().await)
@@ -231,7 +231,7 @@ async fn a_join_stops_before_changing_either_box_when_the_gus_would_refuse_a_wri
     assert_eq!(dry_run.refused, Vec::new());
     assert!(
         dry_run.peer_refused.iter().any(|record| {
-            (record.kind.as_str(), record.key.as_str()) == ("project", "BET")
+            (record.kind.as_str(), record.key.as_str()) == ("core.project", "BET")
                 && record.reason.contains("refused for the test")
         }),
         "the dry run reports gus's refusal and why: {:?}",

@@ -46,6 +46,11 @@ impl ShellRenderer {
             Err(_) => anyhow::bail!("the window did not answer within {RENDERER_CALL_TIMEOUT:?}"),
         }
     }
+
+    /// Whether the window shows a local shell tab, which [`DesktopRenderer::tabs`] leaves out.
+    pub async fn shows_local_shell(&self) -> anyhow::Result<bool> {
+        self.call(RenderRequest::ShowsLocalShell).await
+    }
 }
 
 impl DesktopRenderer for ShellRenderer {
@@ -85,7 +90,8 @@ mod tests {
     use super::*;
     use crate::{
         test_fixtures::HeadlessWindow,
-        window_shell::{RenderError, WindowEffect, WindowSessions},
+        window_capabilities::WindowCapabilities,
+        window_shell::{RenderError, WindowEffect},
     };
 
     /// Asks `window` to reload through the port, answering as the window's command loop does.
@@ -103,7 +109,7 @@ mod tests {
 
     #[test]
     fn a_reload_has_the_window_load_its_configuration_until_it_closes() {
-        let mut window = HeadlessWindow::new(WindowSessions::ProfileTabs);
+        let mut window = HeadlessWindow::new(WindowCapabilities::MAIN);
         window.shell.take_effects();
 
         reload(&mut window).unwrap();

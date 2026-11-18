@@ -16,9 +16,18 @@ Headers, details, usage figures, and task text can be selected and copied; items
 
 A panel opens beside what opened it, toward the terminal: below a tab or the profile button, above a quake tab, at the pointer for an Agents row's menu, and beside the sidebar for its options, usage, and tasks.
 Near the window's edges it opens on the side with more room and shifts to stay inside the window, and taller than its room, as in a short quake window, its body scrolls under its header.
-Panels draw the smoked glass the Agents sidebar uses, with text in the tab row's sizes; Kill asking to confirm glows coral.
+Panels draw the smoked glass the Agents sidebar uses, lit as [the glass light](#glass-light) says, with text in the tab row's sizes; Kill asking to confirm glows coral.
 A panel that lies over the terminal alone, while the terminal runs [custom shaders](configuration.md#custom-shaders), blurs the picture beneath it so widely that no text there reads, and turns its violet to a tint over the blur; elsewhere, such as over the sidebar or the tab row, or while the terminal runs no custom shader, the panel is opaque.
 [The overlay layer](../../crates/mimux-gui/src/overlay_layer.rs) owns these rules, with [placement](../../crates/mimux-gui/src/overlay_layer/placement.rs), [pointer routing](../../crates/mimux-gui/src/overlay_layer/pointer_gate.rs), [item keys](../../crates/mimux-gui/src/overlay_layer/item_keys.rs), [the text menu](../../crates/mimux-gui/src/overlay_layer/text_menu.rs), and [choice lists](../../crates/mimux-gui/src/choice_button.rs).
+
+## Glass light
+
+The glass family, the session window's top bar, the Agents sidebar, the panels, the session palette, and the task picker, catches light: a bright hairline along its top edge, a sheen fading down from it, and a lit edge where it meets the terminal, the top bar's bottom edge and the sidebar's edge toward the terminal, while a panel's and a card's border takes the edge's light.
+A faint, still frost grain lies inside the glass, over its tint and under its content, so the glass reads as a material over dark or flat pictures.
+Light and grain keep the glass's smoked darkness and show the same whether or not the terminal runs custom shaders.
+The header's window controls and its own buttons, the Agents, profile selector, new tab, and command palette buttons, are flat icons on the glass: a soft fill with the tabs' rounded corners shows under the pointer, deepens while pressed and while the Agents sidebar is open, and turns coral on close.
+The Ask window's window controls look the same, and the GTK theme leaves these buttons' look alone.
+[The glass light](../../crates/mimux-gui/src/glass_light.rs) owns the tuning and [its grain](../../crates/mimux-gui/src/glass_light/grain.rs), [the window's stylesheet](../../crates/mimux-gui/src/style.css) draws the glass with it, and [the header buttons' rules](../../crates/mimux-gui/src/glass_light.css) draw the buttons.
 
 ## Motion
 

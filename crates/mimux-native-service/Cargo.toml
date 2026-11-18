@@ -10,12 +10,14 @@ publish = ["crates-io"]
 [dependencies]
 thiserror = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 service-manager = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 directories = { workspace = true }
-libc = { workspace = true }
 tempfile = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

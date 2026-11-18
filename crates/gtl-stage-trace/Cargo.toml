@@ -1,0 +1,16 @@
+[package]
+description = "Startup stage marks that compile to nothing outside benchmark builds"
+name = "gtl-stage-trace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+enabled = ["dep:libc"]
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+[lints]
+workspace = true

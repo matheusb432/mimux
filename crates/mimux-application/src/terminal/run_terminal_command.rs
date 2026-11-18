@@ -5,7 +5,7 @@ use mimux_models::{
     Project, ProjectId, ProjectPath, ScratchSessionBase, SessionName, find_project_session_owner,
     terminal::{
         TerminalCommandLine, TerminalPane, TerminalPaneInput, TerminalPaneLookupError,
-        find_session_pane,
+        TerminalSessionPanes, find_session_pane,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -41,11 +41,13 @@ pub struct RunTerminalCommand {
 /// The shell a command runs in.
 #[derive(Debug)]
 pub enum RunTerminalCommandTarget {
-    /// A new session of an active project under its first free session name, in `directory` or
-    /// the project's directory.
+    /// `idle_session` when it is one of the active project's sessions and nothing runs in it, as
+    /// [`TerminalSessionPanes::sole_idle_shell_pane`] decides, or else a new session of the project
+    /// under its first free session name, in `directory` or the project's directory.
     Project {
         project: ProjectId,
         directory: Option<ProjectPath>,
+        idle_session: Option<SessionName>,
     },
     /// A new session outside every project under the first free name of `base`, in `directory`
     /// or the home directory.
@@ -156,9 +158,10 @@ impl From<NewSessionDirectoryError> for RunTerminalCommandError {
 /// Types a command line and Enter into a shell of this machine's multiplexer, reached through
 /// `panes`: a new session of a project or outside every project, which it creates the way
 /// project and scratch sessions are created and types into once its shell prints something or a
-/// bounded wait passes, or an existing session whose shown pane runs a shell unless busy sessions
-/// are allowed. A command that requires a POSIX-family shell is typed only into one; a new
-/// session that starts another shell is ended again.
+/// bounded wait passes, a session of the project that nothing runs in when the request names one,
+/// or an existing session whose shown pane runs a shell unless busy sessions are allowed. A command
+/// that requires a POSIX-family shell is typed only into one; a new session that starts another
+/// shell is ended again.
 #[cqrsy::command]
 #[expect(
     clippy::ref_option,
@@ -194,7 +197,11 @@ pub async fn execute(
             )
             .await;
         }
-        RunTerminalCommandTarget::Project { project, directory } => {
+        RunTerminalCommandTarget::Project {
+            project,
+            directory,
+            idle_session,
+        } => {
             let projects = db.projects().list(db).await?;
             let active_projects = active(&projects);
             let project = projects
@@ -203,6 +210,19 @@ pub async fn execute(
                 .ok_or(RunTerminalCommandError::ProjectNotFound(project))?;
             if !project.is_active() {
                 return Err(RunTerminalCommandError::ProjectPaused(project.id().clone()));
+            }
+            let idle_session = idle_session.filter(|session| {
+                find_project_session_owner(&active_projects, session, |project| {
+                    project.mux_session_name()
+                })
+                .is_some_and(|(owner, _)| owner.id() == project.id())
+            });
+            if let Some(session_name) = idle_session
+                && let Some(ran) =
+                    type_into_idle_session(panes, session_name, posix_shell_required, &input)
+                        .await?
+            {
+                return Ok(ran);
             }
             let directory = existing_session_directory(
                 file_system,
@@ -281,6 +301,40 @@ async fn type_into_session(
             pane,
             created: false,
         }),
+        Err(source) => Err(RunTerminalCommandError::Typing {
+            session: session_name,
+            source,
+        }),
+    }
+}
+
+/// Types into `session_name` when nothing runs in it and, when `posix_shell_required`, its shell
+/// is of the POSIX family; `None` when it does not run or does not qualify.
+async fn type_into_idle_session(
+    panes: &impl TerminalPaneClient,
+    session_name: SessionName,
+    posix_shell_required: bool,
+    input: &TerminalPaneInput,
+) -> Result<Option<RunTerminalCommandOk>, RunTerminalCommandError> {
+    let sessions = panes
+        .list_panes()
+        .await
+        .map_err(RunTerminalCommandError::Panes)?;
+    let Some(pane) = sessions
+        .iter()
+        .find(|session| session.session_name == session_name)
+        .and_then(TerminalSessionPanes::sole_idle_shell_pane)
+        .filter(|pane| !posix_shell_required || pane.has_posix_shell())
+    else {
+        return Ok(None);
+    };
+    let pane = pane.id;
+    match panes.send_input(pane, input).await {
+        Ok(()) => Ok(Some(RunTerminalCommandOk {
+            session_name,
+            pane,
+            created: false,
+        })),
         Err(source) => Err(RunTerminalCommandError::Typing {
             session: session_name,
             source,

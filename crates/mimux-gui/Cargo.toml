@@ -24,7 +24,14 @@ directories = { workspace = true }
 futures-util = { version = "0.3", features = ["sink"] }
 glow = { workspace = true }
 gtk4 = { version = "0.11.5", features = ["v4_14"] }
+gtl-client = { workspace = true }
+gtl-models = { workspace = true }
+gtl-wire = { workspace = true, features = ["grpc"] }
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 icondata = { workspace = true }
+# Loads libEGL at run time, so hosts without it report a missing context instead of failing to
+# start.
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }
 libadwaita = { version = "0.9.2", features = ["v1_5"] }
 libloading = "0.9.0"
 mimux-application = { workspace = true }
@@ -51,6 +58,7 @@ tracing-subscriber = { workspace = true }
 # For tests on a paused clock: other workspace members enable the feature, which a build of this
 # package alone lacks otherwise.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+prost = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

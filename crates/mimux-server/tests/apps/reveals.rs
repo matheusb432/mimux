@@ -80,6 +80,7 @@ async fn reveals_ask_the_app_to_show_the_link_and_say_why_it_could_not() {
     let reveal = |app_id: &str, link: &str| pb::RevealAppRequest {
         app_id: app_id.to_owned(),
         link: link.to_owned(),
+        activation_token: None,
     };
 
     apps.reveal_app(reveal("shows", "rounds/birdsong/2@gus/"))
@@ -136,4 +137,38 @@ async fn reveals_ask_the_app_to_show_the_link_and_say_why_it_could_not() {
         !stopped.exists() && !starts.exists(),
         "revealing never starts an app"
     );
+}
+
+#[tokio::test]
+async fn reveals_carry_the_clicks_activation_token_and_refuse_an_invalid_one() {
+    let workspace = tempfile::tempdir().unwrap();
+    let sockets = tempfile::tempdir().unwrap();
+    let socket = sockets.path().join("shows.sock");
+    let (requests, _shows) = serve_reveals(&socket, StatusCode::NO_CONTENT);
+    let config = write_config(
+        workspace.path(),
+        &[ConfiguredApp {
+            id: "shows",
+            socket: &socket,
+            start: &[],
+        }],
+    );
+    let server = spawn(workspace.path(), &config);
+    let mut apps = AppServiceClient::new(support::connect(server.port()).await);
+    let reveal = |token: &str| pb::RevealAppRequest {
+        app_id: "shows".to_owned(),
+        link: "rounds/birdsong/2/".to_owned(),
+        activation_token: Some(token.to_owned()),
+    };
+
+    apps.reveal_app(reveal("mutter/1")).await.unwrap();
+    let error = apps.reveal_app(reveal("two words")).await.unwrap_err();
+
+    let body: serde_json::Value = serde_json::from_slice(&requests.last().body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"link": "rounds/birdsong/2/", "activation_token": "mutter/1"})
+    );
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(requests.all().len(), 1, "an invalid token reaches no app");
 }

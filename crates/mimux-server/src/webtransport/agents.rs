@@ -252,6 +252,7 @@ mod tests {
                 context_tokens: None,
                 title: None,
                 claude_home: None,
+                silent_since: None,
             }])
             .unwrap(),
             remote_hosts: Vec::new(),

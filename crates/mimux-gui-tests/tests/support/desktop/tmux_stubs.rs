@@ -80,6 +80,21 @@ pub fn panes_listing(directory: &Path, listing: &str) {
     );
 }
 
+/// Lists one pane per running session, each standing in the folder the stubs' `pane-folder` file
+/// names, or in `/` without it, as this machine's pane listings report it.
+pub fn pane_folders(directory: &Path) {
+    overlay_tmux(
+        directory,
+        r#"  '-N -u list-panes -a -F #{pane_id}'*'#{pane_current_path}')
+    folder="$(cat "$directory/pane-folder" 2>/dev/null || printf /)"
+    pane=0
+    while read -r name; do
+      pane=$((pane + 1))
+      printf '%%%s\t%s\t0\t0\t1\t%s\tbash\t/bin/bash\t\t%s\n' "$pane" "$name" "$$" "$folder"
+    done < "$directory/sessions" ;;"#,
+    );
+}
+
 /// Fails to list this machine's sessions while
 /// [`Fixture::refuse_listing`](super::Fixture::refuse_listing) holds, through [`overlay_tmux`].
 pub fn refusable_listing(directory: &Path) {
@@ -105,6 +120,36 @@ pub fn agent_panes(directory: &Path) {
       printf '%%%s\t%s\t1\t%s\t\n' "$pane" "$name" "$command"
     done < "$directory/sessions" ;;
   'send-keys '*) printf '%s\n' "$*" >> "$directory/calls" ;;"#,
+    );
+}
+
+/// Lists one pane per running session from `%5`, `alpha`'s and `beta`'s running Claude Code
+/// and the others `zsh`, to the agent registry's scans and to pane reads alike; each pane's
+/// screen shows a pending Bash call, and typed keys go to `calls`.
+pub fn two_agent_panes(directory: &Path) {
+    overlay_tmux(
+        directory,
+        r#"  '-N -u list-panes -a -F #{pane_id}'*'#{pane_current_path}')
+    pane=4
+    while read -r name; do
+      pane=$((pane + 1))
+      printf '%%%s	%s	0	0	1	%s	claude	/bin/bash		/
+' "$pane" "$name" "$$"
+    done < "$directory/sessions" ;;
+  '-N -u list-panes -a -F '*)
+    pane=4
+    while read -r name; do
+      pane=$((pane + 1))
+      command=zsh
+      case "$name" in alpha|beta) command=claude ;; esac
+      printf '%%%s	%s	1	%s	
+' "$pane" "$name" "$command"
+    done < "$directory/sessions" ;;
+  '-u capture-pane -p -J -t '*) printf 'Bash(just test)
+  Waiting for permission
+' ;;
+  'send-keys '*) printf '%s
+' "$*" >> "$directory/calls" ;;"#,
     );
 }
 

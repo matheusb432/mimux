@@ -4,6 +4,7 @@
 
 use std::{sync::TryLockError, time::Duration};
 
+use mimux_models::terminal::TerminalVisibility;
 use mimux_terminal_engine::{
     EngineError, EngineOptions, FrameDamage, SurfaceLayout, TerminalEngine, TerminalEvent,
 };
@@ -54,6 +55,8 @@ pub(super) struct TerminalThread {
     /// The stream task's input queue, which reaches the program.
     pub(super) program_input: mpsc::Sender<TerminalData>,
     pub(super) layout: watch::Receiver<SurfaceLayout>,
+    /// Whether the tab shows its terminal, which programs that enable mode 2033 learn.
+    pub(super) visibility: watch::Receiver<TerminalVisibility>,
     pub(super) dimensions: watch::Sender<TerminalDimensions>,
     pub(super) replies: mpsc::Sender<TerminalData>,
     pub(super) events: mpsc::Sender<TabTerminalEvent>,
@@ -87,6 +90,7 @@ impl TerminalThread {
             .map_err(TerminalThreadError::Runtime)?;
         let mut engine = TerminalEngine::new(self.engine_options)?;
         engine.set_defaults(&self.settings.borrow_and_update().defaults)?;
+        self.apply_visibility(&mut engine)?;
         let result = runtime.block_on(self.serve(&mut engine));
         drop(engine);
         result
@@ -94,9 +98,9 @@ impl TerminalThread {
 
     async fn serve(&mut self, engine: &mut TerminalEngine) -> Result<(), TerminalThreadError> {
         let mut frame_pending = true;
-        // Whether the engine applied any of the program's output, which later frames show.
-        let mut output_applied = false;
+        let mut output = OutputProgress::default();
         let mut layout_open = true;
+        let mut visibility_open = true;
         let mut settings_open = true;
         let mut user_input_open = true;
         let mut surface = SurfaceInput::default();
@@ -104,12 +108,12 @@ impl TerminalThread {
         let mut autoscroll_at: Option<tokio::time::Instant> = None;
         loop {
             if frame_pending {
-                frame_pending = !self.publish_frame(engine, output_applied)?;
+                frame_pending = !self.publish_frame(engine, &mut output)?;
             }
             let autoscroll_deadline = autoscroll_at.unwrap_or_else(far_future);
             let frame_wake = frame_wake_at(
                 frame_pending,
-                engine.image_frame_due().map(tokio::time::Instant::from_std),
+                engine.frame_due().map(tokio::time::Instant::from_std),
                 tokio::time::Instant::now(),
             );
             tokio::select! {
@@ -141,24 +145,25 @@ impl TerminalThread {
                     let Some(input) = input else {
                         return Ok(());
                     };
-                    output_applied |= self.apply(engine, input);
+                    if self.apply(engine, input) {
+                        output.applied();
+                    }
                     for _ in 1..OUTPUT_BATCH_MAX {
                         let Ok(input) = self.output.try_recv() else {
                             break;
                         };
-                        output_applied |= self.apply(engine, input);
+                        if self.apply(engine, input) {
+                        output.applied();
+                    }
                     }
                     frame_pending = true;
                 }
                 changed = self.settings.changed(), if settings_open => {
-                    if changed.is_err() {
-                        settings_open = false;
-                        continue;
+                    settings_open = changed.is_ok();
+                    if settings_open {
+                        self.apply_settings(engine, &mut surface)?;
+                        frame_pending = true;
                     }
-                    let settings = self.settings.borrow_and_update().clone();
-                    engine.set_defaults(&settings.defaults)?;
-                    surface.set_settings(settings.input);
-                    frame_pending = true;
                 }
                 changed = self.layout.changed(), if layout_open => {
                     if changed.is_err() {
@@ -171,6 +176,10 @@ impl TerminalThread {
                     self.publish_dimensions(layout);
                     frame_pending = true;
                 }
+                changed = self.visibility.changed(), if visibility_open => match changed {
+                    Ok(()) => self.apply_visibility(engine)?,
+                    Err(_) => visibility_open = false,
+                },
                 () = tokio::time::sleep_until(autoscroll_deadline), if autoscroll_at.is_some() => {
                     if let Err(error) = surface.autoscroll_tick(engine) {
                         tracing::warn!(%error, "scrolling a selection drag failed");
@@ -186,6 +195,25 @@ impl TerminalThread {
                 }
             }
         }
+    }
+
+    fn apply_settings(
+        &mut self,
+        engine: &mut TerminalEngine,
+        surface: &mut SurfaceInput,
+    ) -> Result<(), EngineError> {
+        let settings = self.settings.borrow_and_update().clone();
+        engine.set_defaults(&settings.defaults)?;
+        surface.set_settings(settings.input);
+        Ok(())
+    }
+
+    /// Tells the engine whether the tab shows, which reports it to a program that asked.
+    fn apply_visibility(&mut self, engine: &mut TerminalEngine) -> Result<(), EngineError> {
+        let shown = *self.visibility.borrow_and_update() == TerminalVisibility::Shown;
+        let events = engine.set_visible(shown)?;
+        self.handle_events(events);
+        Ok(())
     }
 
     /// Sends input's program bytes to the stream in order and its events to the window.
@@ -278,11 +306,11 @@ impl TerminalThread {
 
     /// Copies changed rows into the shared frame unless the renderer holds it; returns whether
     /// the frame is current. Skipped damage stays in the engine for the next attempt.
-    /// `output_applied` tells whether the engine has shown the program's output.
+    /// The first frame that shows the program's output stamps the slot's `output_published`.
     fn publish_frame(
         &self,
         engine: &mut TerminalEngine,
-        output_applied: bool,
+        output: &mut OutputProgress,
     ) -> Result<bool, EngineError> {
         let mut published = match self.frame.frame.try_lock() {
             Ok(published) => published,
@@ -291,7 +319,7 @@ impl TerminalThread {
         };
         let changed = engine.update_frame(&mut published.frame)? != FrameDamage::Clean;
         published.undrawn |= changed;
-        if output_applied {
+        if output.frame_published(engine.render_held()) {
             self.frame
                 .output_published
                 .get_or_init(std::time::Instant::now);
@@ -301,6 +329,35 @@ impl TerminalThread {
             self.frame_updates.send_replace(());
         }
         Ok(true)
+    }
+}
+
+/// How far the program's output has reached the published frame, which the frame slot's
+/// `output_published` stamps once.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum OutputProgress {
+    #[default]
+    None,
+    /// The engine applied output that no published frame shows yet.
+    Applied,
+    Published,
+}
+
+impl OutputProgress {
+    fn applied(&mut self) {
+        if *self == Self::None {
+            *self = Self::Applied;
+        }
+    }
+
+    /// Records a published frame; returns whether it is the first to show the program's output,
+    /// which a frame published during a render hold may leave out.
+    fn frame_published(&mut self, render_held: bool) -> bool {
+        if *self != Self::Applied || render_held {
+            return false;
+        }
+        *self = Self::Published;
+        true
     }
 }
 
@@ -330,18 +387,19 @@ fn next_autoscroll(
 }
 
 /// When the loop publishes a frame without new input: shortly after the renderer held the pending
-/// one, or when a playing kitty animation's next frame is due, which only a frame update
-/// advances. An animation frame overdue while the renderer holds the frame still waits for the
-/// retry, since it stays overdue until a frame update succeeds.
+/// one, or when the engine's next frame is due, such as a playing kitty animation's next frame or
+/// the end of a program's render hold, which only a frame update reaches. A frame overdue while
+/// the renderer holds the pending one still waits for the retry, since it stays overdue until a
+/// frame update succeeds.
 fn frame_wake_at(
     frame_pending: bool,
-    image_frame_due: Option<tokio::time::Instant>,
+    frame_due: Option<tokio::time::Instant>,
     now: tokio::time::Instant,
 ) -> Option<tokio::time::Instant> {
     if frame_pending {
         return Some(now + FRAME_RETRY_INTERVAL);
     }
-    image_frame_due
+    frame_due
 }
 
 /// A deadline for a disabled timer branch, which `select!` evaluates but never polls.
@@ -354,7 +412,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_held_frame_retries_after_its_interval_even_with_an_animation_frame_overdue() {
+    fn output_counts_as_published_on_the_first_frame_no_render_hold_keeps_it_from() {
+        let mut output = OutputProgress::default();
+        assert!(!output.frame_published(false), "no output yet");
+
+        output.applied();
+        assert!(!output.frame_published(true));
+        assert!(output.frame_published(false));
+
+        output.applied();
+        assert!(
+            !output.frame_published(false),
+            "the first frame showed it already"
+        );
+        assert_eq!(output, OutputProgress::Published);
+    }
+
+    #[test]
+    fn a_held_frame_retries_after_its_interval_even_with_a_frame_overdue() {
         let now = tokio::time::Instant::now();
         let overdue = now - Duration::from_millis(5);
         assert_eq!(

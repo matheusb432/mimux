@@ -99,9 +99,9 @@ impl Rows {
             send,
             AppearanceCommand::SetEditedWindow,
         );
-        let shaders = ValueRow::new("Stack")
-            .with_value()
-            .with_chip(send, AppearanceField::Shaders);
+        let shaders = ValueRow::new("Shaders")
+            .with_chip(send, AppearanceField::Shaders)
+            .into_group_heading();
         let animation = ValueRow::new("Animation").with_chip(send, AppearanceField::Animation);
         let animation_choice = choice_control(
             layer,
@@ -164,9 +164,8 @@ impl Rows {
             .css_classes(["appearance-groups"])
             .build();
         groups.append(&group([self.edited_window.root.upcast_ref()]));
-        groups.append(&group_title("Shaders", None));
+        groups.append(&self.shaders.root);
         groups.append(&group([
-            self.shaders.root.upcast_ref(),
             shaders,
             self.animation.root.upcast_ref(),
             self.shader_fps.root.upcast_ref(),
@@ -225,15 +224,8 @@ impl Rows {
             &view.edited_window,
             keyboard == Some(AppearanceRow::EditedWindow),
         );
-        self.shaders.show(
-            if view.shaders.value.is_empty() {
-                "None"
-            } else {
-                ""
-            },
-            view.shaders.marks,
-            keyboard == Some(AppearanceRow::Shaders),
-        );
+        self.shaders
+            .show_marks(view.shaders.marks, keyboard == Some(AppearanceRow::Shaders));
         self.shaders.chip_tooltip(&view.shaders.inherited);
         self.animation.show_marks(
             view.animation.marks,
@@ -275,7 +267,8 @@ impl Rows {
         self.theme.show_expanded(themes);
     }
 
-    /// The row that holds `row`'s value; the shader list holds the stack's rows and Add shader.
+    /// The row that holds `row`'s value; the shader list holds the roles' rows and the shaders
+    /// outside the catalog.
     pub(super) fn row_widget(&self, row: AppearanceRow) -> Option<&gtk4::Box> {
         Some(match row {
             AppearanceRow::Font => &self.font.root,
@@ -288,7 +281,7 @@ impl Rows {
             AppearanceRow::Animation => &self.animation.root,
             AppearanceRow::ShaderFps => &self.shader_fps.root,
             AppearanceRow::TabTitle => &self.tab_title.root,
-            AppearanceRow::Shader(_) | AppearanceRow::AddShader => return None,
+            AppearanceRow::ShaderRole(_) | AppearanceRow::OutsideShader(_) => return None,
         })
     }
 
@@ -498,6 +491,14 @@ impl ValueRow {
         });
         self.end.append(&chip);
         self.chip = Some(chip);
+        self
+    }
+
+    /// Draws the row as its group's heading, above the group, keeping its chip.
+    fn into_group_heading(self) -> Self {
+        self.root.remove_css_class("appearance-row");
+        self.root.add_css_class("appearance-group-title");
+        self.root.add_css_class("appearance-group-heading");
         self
     }
 

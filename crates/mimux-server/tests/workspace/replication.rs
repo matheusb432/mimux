@@ -19,6 +19,7 @@ use super::{STREAM_WAIT_MAX, support};
 mod access;
 mod edits;
 mod joining;
+mod layer;
 
 const FIXTURE_RUNNER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -58,25 +59,62 @@ exec cat <&3
 struct Relay {
     port: u16,
     routes: Arc<Mutex<HashMap<String, u16>>>,
+    rewrites: Rewrites,
     _task: tokio::task::JoinHandle<()>,
 }
+
+/// How the relay alters each host's stream: the format its announcement claims, and the
+/// presence lists it adds after the announcement, as another build of the host would send them.
+#[derive(Clone, Default)]
+struct Rewrite {
+    format: Option<u32>,
+    presence: Vec<pb::WorkspacePresence>,
+}
+
+type Rewrites = Arc<Mutex<HashMap<String, Rewrite>>>;
 
 impl Relay {
     async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let routes = Arc::new(Mutex::new(HashMap::new()));
-        let accepted = Arc::clone(&routes);
+        let rewrites = Rewrites::default();
+        let (accepted, rewritten) = (Arc::clone(&routes), Arc::clone(&rewrites));
         let task = tokio::spawn(async move {
             while let Ok((connection, _)) = listener.accept().await {
-                tokio::spawn(relay(connection, Arc::clone(&accepted)));
+                tokio::spawn(relay(
+                    connection,
+                    Arc::clone(&accepted),
+                    Arc::clone(&rewritten),
+                ));
             }
         });
         Self {
             port,
             routes,
+            rewrites,
             _task: task,
         }
+    }
+
+    /// Makes `host`'s streams announce `format`, or its own format again without one.
+    fn announce_format(&self, host: &str, format: Option<u32>) {
+        self.rewrites
+            .lock()
+            .unwrap()
+            .entry(host.to_owned())
+            .or_default()
+            .format = format;
+    }
+
+    /// Adds `presence` to `host`'s streams after their announcement.
+    fn add_presence(&self, host: &str, presence: Vec<pb::WorkspacePresence>) {
+        self.rewrites
+            .lock()
+            .unwrap()
+            .entry(host.to_owned())
+            .or_default()
+            .presence = presence;
     }
 
     fn route(&self, host: &str, port: u16) {
@@ -97,7 +135,11 @@ fn assignments(remote: &str) -> HashMap<String, String> {
         .collect()
 }
 
-async fn relay(connection: tokio::net::TcpStream, routes: Arc<Mutex<HashMap<String, u16>>>) {
+async fn relay(
+    connection: tokio::net::TcpStream,
+    routes: Arc<Mutex<HashMap<String, u16>>>,
+    rewrites: Rewrites,
+) {
     let (input, mut output) = connection.into_split();
     let mut input = tokio::io::BufReader::new(input);
     let (mut host, mut remote) = (String::new(), String::new());
@@ -106,6 +148,12 @@ async fn relay(connection: tokio::net::TcpStream, routes: Arc<Mutex<HashMap<Stri
     let Some(port) = routes.lock().unwrap().get(host.trim()).copied() else {
         return;
     };
+    let rewrite = rewrites
+        .lock()
+        .unwrap()
+        .get(host.trim())
+        .cloned()
+        .unwrap_or_default();
     let words: Vec<&str> = remote
         .trim()
         .split(' ')
@@ -129,12 +177,32 @@ async fn relay(connection: tokio::net::TcpStream, routes: Arc<Mutex<HashMap<Stri
         tokio::select! {
             _ = input.read(&mut closed) => break,
             response = stream.message::<pb::WatchWorkspaceResponse>() => {
-                let Ok(Some(response)) = response else { break };
-                let frame = response.encode_to_vec();
-                let length = u32::try_from(frame.len()).unwrap().to_be_bytes();
-                if output.write_all(&length).await.is_err()
-                    || output.write_all(&frame).await.is_err()
+                let Ok(Some(mut response)) = response else { break };
+                let mut responses = Vec::new();
+                if let Some(pb::watch_workspace_response::Response::Announcement(announcement)) =
+                    &mut response.response
                 {
+                    if let Some(format) = rewrite.format {
+                        announcement.format = format;
+                    }
+                    responses.extend(rewrite.presence.iter().map(|presence| {
+                        pb::WatchWorkspaceResponse {
+                            response: Some(pb::watch_workspace_response::Response::Presence(
+                                presence.clone(),
+                            )),
+                        }
+                    }));
+                }
+                responses.insert(0, response);
+                let mut written = true;
+                for response in responses {
+                    let frame = response.encode_to_vec();
+                    let length = u32::try_from(frame.len()).unwrap().to_be_bytes();
+                    written = written
+                        && output.write_all(&length).await.is_ok()
+                        && output.write_all(&frame).await.is_ok();
+                }
+                if !written {
                     break;
                 }
             }
@@ -364,7 +432,7 @@ async fn peer_with(name: &str, other: &str, relay: &Relay, shared: &Path, joined
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO workspace_peer (peer_machine, sync_rev, joined_at) VALUES (?1, 0, 0)",
+            "INSERT INTO replica_peer (peer_machine, sync_rev, joined_at) VALUES (?1, 0, 0)",
         )
         .bind(other)
         .execute(&pool)

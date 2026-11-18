@@ -65,6 +65,7 @@ case "$remote" in
   *"'mimux' 'project' 'sessions'"*) eval "set -- $remote"; printf '%s\n' "$5" >> "$state" ;;
   *"'mimux' 'terminal' 'scratch'"*)
     eval "set -- $remote"
+    [ "$5" = --dir ] && printf '%s\n' "$6" >> "$state.scratch-directories"
     name="$4"
     while grep -qx "$name" "$state"; do name="$name-x"; done
     printf '%s\n' "$name" >> "$state"
@@ -240,13 +241,17 @@ impl RemoteFixture {
         })
         .await
         .unwrap();
-        assert!(
-            self.relay_hellos().iter().any(|hello| hello.target
-                == TerminalTarget::Named(HostSession::local(
-                    SessionName::try_new(session.to_owned()).unwrap()
-                ))),
-            "the host's relay shows its own {session}"
-        );
+        // The relay answers before its input copy lands, so the hello it sent arrives later.
+        let own = TerminalTarget::Named(HostSession::local(
+            SessionName::try_new(session.to_owned()).unwrap(),
+        ));
+        let shown = tokio::time::timeout(Duration::from_secs(10), async {
+            while !self.relay_hellos().iter().any(|hello| hello.target == own) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(shown.is_ok(), "the host's relay shows its own {session}");
         terminal
     }
 

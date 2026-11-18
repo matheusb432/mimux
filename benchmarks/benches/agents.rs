@@ -64,6 +64,7 @@ fn agent(index: usize) -> AgentStatus {
         context_tokens: None,
         title: None,
         claude_home: None,
+        silent_since: None,
     }
 }
 

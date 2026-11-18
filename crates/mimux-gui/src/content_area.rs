@@ -1,6 +1,6 @@
-//! The content area: the window's one terminal surface, which draws the shown tab, each tab's
-//! status card over it, the empty page, and the panel that replaces the cards while the server is
-//! lost.
+//! The content area: the window's one terminal surface, which draws the shown tab, the frame
+//! around it while the tab shows its scratch, each tab's status card over it, the empty page, and
+//! the panel that replaces the cards while the server is lost.
 //!
 //! One terminal canvas serves every tab, so the window holds a single GL context however many tabs
 //! it has shown. A tab's card and cells are released once the shell stops listing the tab, which is
@@ -31,6 +31,8 @@ use crate::{
     empty_page::EmptyPage,
     glass_look::{BandGlass, ColumnGlass, PanelGlass},
     lost_server_panel::{LostServerHandler, LostServerPanel, StartState},
+    scratch_frame,
+    shader_workshop::ShaderWorkshop,
     stage_card_glass::StageCard,
     surface_layout::{StartColumn, SurfacePixels},
     surface_status::SurfaceStatus,
@@ -50,6 +52,9 @@ pub(crate) struct ContentArea {
     surface: TerminalSurface<NativeTabId>,
     /// Lies over the terminal's text and below every page and card.
     path_mark: gtk4::Box,
+    /// Frames the terminal while the shown tab shows its session's scratch companion, below
+    /// every page and card.
+    scratch_frame: gtk4::Box,
     empty: EmptyPage,
     lost_server: Rc<LostServerPanel>,
     tabs: RefCell<HashMap<NativeTabId, TabStatus>>,
@@ -78,6 +83,8 @@ impl ContentArea {
             .build();
         let path_mark = terminal_path_hover::mark();
         overlay.add_overlay(&path_mark);
+        let scratch_frame = scratch_frame::new();
+        overlay.add_overlay(&scratch_frame);
         overlay.add_overlay(empty.widget());
         let lost_server = LostServerPanel::new(lost_server);
         overlay.add_overlay(lost_server.widget());
@@ -95,6 +102,7 @@ impl ContentArea {
             overlay,
             surface,
             path_mark,
+            scratch_frame,
             empty,
             lost_server,
             tabs: RefCell::default(),
@@ -129,9 +137,10 @@ impl ContentArea {
         }
         for (id, tab) in tabs.iter() {
             tab.status.set_shown(view.page == Page::Terminal(*id));
-            tab.status.set_server_lost(view.server_lost());
+            tab.status.set_server_lost(view.lost_server.is_some());
         }
         let terminal_newly_shown = self.surface.show(view.terminal.as_ref());
+        self.scratch_frame.set_visible(view.scratch_frame);
         self.empty.widget().set_visible(view.page == Page::Empty);
         self.lost_server.show(view.lost_server.as_ref());
         terminal_newly_shown
@@ -275,6 +284,11 @@ impl ContentArea {
     /// out again.
     pub(crate) fn apply_config(&self, config: TerminalConfig) {
         self.surface.apply_config(config);
+    }
+
+    /// Links new custom shaders in `workshop`; see [`TerminalSurface::set_shader_workshop`].
+    pub(crate) fn set_shader_workshop(&self, workshop: Rc<ShaderWorkshop>) {
+        self.surface.set_shader_workshop(workshop);
     }
 
     /// Moves the cursor custom shaders read while `moving`; see

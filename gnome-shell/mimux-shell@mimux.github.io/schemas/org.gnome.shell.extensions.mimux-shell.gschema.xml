@@ -11,6 +11,11 @@
       <summary>Show the quake on the agent that waited longest</summary>
       <description>Shows the quake and asks it for the agent that has waited longest for an answer.</description>
     </key>
+    <key name="indicator-always-visible" type="b">
+      <default>false</default>
+      <summary>Keep the agents indicator in the top bar</summary>
+      <description>Shows the top bar's count of agents that need you while none does, which it otherwise hides.</description>
+    </key>
     <key name="port" type="u">
       <default>0</default>
       <summary>Server port of the quake the shortcuts summon</summary>

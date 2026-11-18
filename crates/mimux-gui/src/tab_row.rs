@@ -8,15 +8,17 @@
 //! drops, and [`strip_hold`] when tabs keep their widths while the pointer stays over them after
 //! one closed. A tab that comes grows into the row and one that goes shrinks out of it, as
 //! [`tab_motion`] decides and the [`tab_strip`] draws, along with the underlines. Tabs are reused
-//! by id and update only when their entry or host monogram changed. A right click opens the tab's
-//! [`tab_menu`]. In a row whose tabs drag, a project's tab moves within its run, or the whole run
-//! among the runs, as [`tab_drag`] decides.
+//! by id and update only when their entry or host monogram changed. The shown tab glows in its
+//! project's color, as [`tab_glow`] decides. A right click opens the tab's [`tab_menu`]. In a row
+//! whose tabs drag, a project's tab moves within its run, or the whole run among the runs, as
+//! [`tab_drag`] decides.
 
 mod strip_hold;
 mod strip_layout;
 mod tab_content;
 mod tab_drag;
 mod tab_fit;
+mod tab_glow;
 pub(crate) mod tab_menu;
 mod tab_motion;
 mod tab_strip;
@@ -37,6 +39,7 @@ use mimux_gui::window_shell::{
 };
 use mimux_models::{agents::SessionMark, rgb_color::RgbColor};
 
+pub(crate) use self::tab_glow::TabGlowLook;
 use self::{
     tab_content::{TabChildren, TabClose, TabContent},
     tab_menu::{TabMenu, TabMenuHooks},
@@ -64,6 +67,11 @@ const TAB_ICON_PX: i32 = 15;
 /// list does for such a session.
 const SCRATCH_GLYPH_ICON: &str = "utilities-terminal-symbolic";
 const SETTINGS_GLYPH_ICON: &str = "emblem-system-symbolic";
+/// What a local shell tab shows in place of a project icon: this computer, since the shell runs
+/// here rather than on the server.
+const LOCAL_SHELL_GLYPH_ICON: &str = "computer-symbolic";
+/// The local shell tab tooltip's line, after its name.
+const LOCAL_SHELL_TOOLTIP: &str = "Runs on this computer, outside the Mimux server and the phone.\nUploads, path previews, and agent marks need a server session.";
 /// What a tab showing its session's scratch companion adds after the name, as tmux's status bar
 /// does.
 const SCRATCH_MARKER_GLYPH: &str = "\u{270F}";
@@ -136,6 +144,12 @@ impl TabRow {
     /// Lets a project's tabs move by dragging them, handing each drop to `moved`.
     pub(crate) fn enable_drag(&self, moved: TabMoveHandler) {
         self.strip.enable_drag(moved);
+    }
+
+    /// Draws the shown tab's glow in `look` instead of [`TabGlowLook::WINDOW`], as a development
+    /// scene compares looks.
+    pub(crate) fn set_glow_look(&self, look: TabGlowLook) {
+        self.strip.set_glow_look(look);
     }
 
     /// Names `notice` after the tabs, or nothing when it is empty. The quake, which has no header,
@@ -300,6 +314,7 @@ impl Tab {
             None => {
                 self.glyph.set_icon_name(Some(match entry.key {
                     TabRowKey::Settings => SETTINGS_GLYPH_ICON,
+                    TabRowKey::LocalShell(_) => LOCAL_SHELL_GLYPH_ICON,
                     TabRowKey::Session(_) => SCRATCH_GLYPH_ICON,
                 }));
                 (false, true)
@@ -341,6 +356,7 @@ impl Tab {
                 project: project.id.clone(),
                 rgb: RgbColor::from(project.appearance.color()).components(),
             }),
+            selected: entry.selected,
         }
     }
 
@@ -450,6 +466,11 @@ fn tooltip_markup(entry: &TabRowEntry) -> String {
         )
     });
     let stopped = if entry.stopped { " (stopped)" } else { "" };
+    let local_shell = if matches!(entry.key, TabRowKey::LocalShell(_)) {
+        format!("\n{LOCAL_SHELL_TOOLTIP}")
+    } else {
+        String::new()
+    };
     let scratch = if entry.scratch {
         format!("\n{SCRATCH_TOOLTIP}")
     } else {
@@ -466,7 +487,7 @@ fn tooltip_markup(entry: &TabRowEntry) -> String {
         .and_then(mark_description)
         .map_or_default(|description| format!("\n{description}"));
     format!(
-        "<b>{}</b>{program}{stopped}{scratch}{host}{mark}",
+        "<b>{}</b>{program}{stopped}{local_shell}{scratch}{host}{mark}",
         glib::markup_escape_text(&label.primary)
     )
 }
@@ -493,6 +514,20 @@ mod tests {
             stopped: false,
             scratch: false,
         }
+    }
+
+    #[test]
+    fn a_local_shell_tab_says_it_runs_outside_the_server_and_what_it_lacks() {
+        let shell = entry("Local shell", None);
+        let local = TabRowEntry {
+            key: TabRowKey::LocalShell(shell.id),
+            ..shell
+        };
+        assert_eq!(
+            tooltip_markup(&local),
+            "<b>Local shell</b>\nRuns on this computer, outside the Mimux server and the phone.\n\
+             Uploads, path previews, and agent marks need a server session."
+        );
     }
 
     #[test]

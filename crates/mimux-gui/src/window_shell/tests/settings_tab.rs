@@ -5,7 +5,7 @@ use crate::window_shell::side_panel::SidePanelSide;
 
 #[test]
 fn the_settings_tab_runs_the_picker_after_the_session_tabs_and_out_of_the_desktops_sight() {
-    let mut window = window(Some(PICKER_STAYS), WindowSessions::ProfileTabs);
+    let mut window = window(Some(PICKER_STAYS), WindowCapabilities::MAIN);
     window.update(&[], &["alpha", "beta"], &["alpha", "beta"]);
     let picker = window.shell.tabs().picker().unwrap();
     window.render(|reply| RenderRequest::CloseTab(picker.get(), reply));
@@ -41,7 +41,7 @@ fn the_settings_tab_runs_the_picker_after_the_session_tabs_and_out_of_the_deskto
 
 #[test]
 fn the_desktops_pickers_and_batches_leave_the_settings_tab_alone() {
-    let mut window = window(Some(PICKER_STAYS), WindowSessions::ProfileTabs);
+    let mut window = window(Some(PICKER_STAYS), WindowCapabilities::MAIN);
     assert!(window.shell.open_settings());
     assert_eq!(window.row(), ["*Settings"]);
     assert!(!window.shell.palette_shown());
@@ -77,7 +77,7 @@ fn the_desktops_pickers_and_batches_leave_the_settings_tab_alone() {
 
 #[test]
 fn the_settings_tab_closes_once_its_picker_quits() {
-    let mut window = window(Some("exit 0"), WindowSessions::ProfileTabs);
+    let mut window = window(Some("exit 0"), WindowCapabilities::MAIN);
     window.update(&[], &["alpha"], &["alpha"]);
     assert!(window.shell.open_settings());
     window.until_finished();
@@ -89,7 +89,7 @@ fn the_settings_tab_closes_once_its_picker_quits() {
 fn a_failing_picker_stays_stopped_with_its_output_and_reopens() {
     let mut window = window(
         Some("printf 'invented failure'\nexit 3"),
-        WindowSessions::ProfileTabs,
+        WindowCapabilities::MAIN,
     );
     assert!(window.shell.open_settings());
     window.until_finished();
@@ -122,7 +122,7 @@ fn a_failing_picker_stays_stopped_with_its_output_and_reopens() {
 
 #[test]
 fn a_missing_mimux_leaves_the_settings_tab_stopped_until_it_is_installed() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     assert!(window.shell.open_settings());
     let settings = window.settings();
     assert_eq!(window.row(), ["*Settings!"]);
@@ -141,7 +141,7 @@ fn a_missing_mimux_leaves_the_settings_tab_stopped_until_it_is_installed() {
 
 #[test]
 fn a_window_keeping_its_own_sessions_offers_the_appearance_panel_but_no_settings_tab() {
-    let mut window = window(Some(PICKER_STAYS), WindowSessions::Own);
+    let mut window = window(Some(PICKER_STAYS), WindowCapabilities::QUAKE);
     assert!(!window.shell.open_settings());
     assert_eq!(window.row(), Vec::<String>::new());
     assert!(!window.directory.path().join("call").exists());
@@ -169,7 +169,7 @@ fn a_window_keeping_its_own_sessions_offers_the_appearance_panel_but_no_settings
 
 #[test]
 fn the_palettes_settings_row_opens_the_settings_tab_and_then_switches_to_it() {
-    let mut window = window(Some(PICKER_STAYS), WindowSessions::ProfileTabs);
+    let mut window = window(Some(PICKER_STAYS), WindowCapabilities::MAIN);
     window.update(&[], &["alpha"], &["alpha"]);
     window.shell.request_picker();
     window.render(RenderRequest::CreatePickerTab);

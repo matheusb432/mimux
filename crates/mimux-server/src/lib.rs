@@ -10,6 +10,7 @@ mod connections;
 mod data;
 mod demand;
 mod file_operations;
+mod git_module;
 pub mod grpc;
 pub mod http;
 pub mod mux;

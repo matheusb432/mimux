@@ -1,6 +1,6 @@
 # mimux-gui
 
-`mimux-gui` is Mimux's native Linux terminal.
+`mimux-gui` is Mimux's native Linux terminal, with a git window for the git module's projects and diffs.
 On Linux, `just update` installs it beside the CLI.
 Each page below describes one area of its behavior; open the one a task touches.
 
@@ -12,8 +12,9 @@ Each page below describes one area of its behavior; open the one a task touches.
 | The task picker that starts `pwf session` on tasks and adds tasks | [Task picker](gui/task-picker.md) |
 | Keyboard, mouse, selection, clipboard, keybindings, clickable paths, and dropped or picked files | [Input](gui/input.md) |
 | The Agents sidebar, its rows and answers, and Claude and Codex usage | [Agents panel](gui/agents.md) |
-| Overlay panels, their glass, and window motion | [Panels and motion](gui/panels.md) |
-| The quake window, its session list, startup projects, docking, and Mimux Shell | [Quake window](gui/quake.md) |
+| Overlay panels, their glass, the glass's light and the header's buttons, and window motion | [Panels and motion](gui/panels.md) |
+| The quake window, its session list, its local shells while the server is down, needs-you inbox and jump to waiting agents, startup projects, docking, and Mimux Shell with its top bar count, notifications, and edge glow | [Quake window](gui/quake.md) |
 | The Ask window and its Claude Code conversations | [Ask window](gui/ask.md) |
+| The git window: projects dashboard, diff tabs, review marks, commit search, and pushes | [Git window](gui/git.md) |
 | Ghostty configuration, the Settings tab and picker, the Appearance panel, saved appearance, and custom shaders | [Configuration](gui/configuration.md) |
 | Integration tests, private GNOME Shell scenes, and the renderer oracle | [mimux-gui checks](agents/gui-checks.md) |

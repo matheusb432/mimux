@@ -4,7 +4,7 @@
 use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
 use mimux_models::{HostSession, ProjectBeside, ProjectId, reorder_sessions_in_place};
 
-use super::{ShellEvent, WindowSessions, WindowShell};
+use super::{ShellEvent, WindowShell};
 
 /// Why the desktop could not save a move, which put the tabs back, for the tab row's end.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -167,7 +167,7 @@ impl WindowShell {
     }
 
     fn moves_tabs(&self) -> bool {
-        !self.closing && self.sessions == WindowSessions::ProfileTabs
+        !self.closing && self.capabilities.profile_tabs
     }
 
     /// The session tabs in order, each with its project.

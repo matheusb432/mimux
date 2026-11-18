@@ -5,9 +5,9 @@ use clap::Parser as _;
 use mimux_application::{
     agents::open_agent_store, ports::FileSystemProbe as _,
     profile_terminal_tabs::adopt_local_machine_name, system_settings::get_system_settings,
-    workspace::open_workspace_store,
 };
 use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
+use mimux_replica_application::open_replica_store;
 
 use crate::{
     build_picker_child,
@@ -232,7 +232,7 @@ async fn serve(
             )
         })?;
     adopt_local_machine_name(&pool, &local_machine).await?;
-    open_workspace_store(&pool).await?;
+    open_replica_store(&mimux_infra::app_db::SqliteAppDb::new(pool.clone())).await?;
     let configured_lifecycle = saved_startup_lifecycle(&pool).await?;
     let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
     let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
@@ -306,19 +306,142 @@ async fn serve(
         arguments.webtransport_interface,
         arguments.webtransport_port.unwrap_or(port),
     ))?;
-    let (application, grpc_health, lan, security) =
-        compose_connections(&state, &database_path, bound_address, &transport).await?;
+    serve_connections(
+        state,
+        Listeners {
+            tcp: listener,
+            bound_address,
+            transport,
+        },
+        arguments.hermetic,
+        &data_root,
+        &database_path,
+    )
+    .await
+}
+
+/// The bound application listener and the WebTransport listener beside it.
+struct Listeners {
+    tcp: tokio::net::TcpListener,
+    bound_address: SocketAddr,
+    transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
+}
+
+/// Starts the git module and the connection workers, serves until shutdown, and then stops
+/// them and the database.
+async fn serve_connections(
+    state: AppState,
+    listeners: Listeners,
+    hermetic: bool,
+    data_root: &crate::paths::DataRoot,
+    database_path: &std::path::Path,
+) -> anyhow::Result<()> {
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let peers = gtl_server::GitPeers::from_box_names(
+        state
+            .remote_hosts
+            .configured()
+            .iter()
+            .map(|host| host.as_ref().to_owned()),
+    );
+    let git_module = start_git_module(
+        hermetic,
+        listeners.bound_address.port(),
+        data_root.as_path(),
+        database_path,
+        peers,
+        &shutdown,
+    )
+    .await;
+    let (application, grpc_health, lan, security) = compose_connections(
+        &state,
+        database_path,
+        listeners.bound_address,
+        &listeners.transport,
+        git_module
+            .as_ref()
+            .map(crate::git_module::GitModuleHost::routes),
+    )
+    .await?;
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
     let connection_workers =
-        spawn_connection_workers(&state, security, transport, &connections_shutdown);
-    report_ready(bound_address, data_root.as_path(), arguments.hermetic);
+        spawn_connection_workers(&state, security, listeners.transport, &connections_shutdown);
+    report_ready(listeners.bound_address, data_root.as_path(), hermetic);
     let db = state.db.clone();
-    let result = serve_application(state, listener, (*application).clone(), grpc_health).await;
+    let result = serve_until_signal(
+        state,
+        listeners.tcp,
+        (*application).clone(),
+        grpc_health,
+        &shutdown,
+    )
+    .await;
     connections_shutdown.cancel();
     join_workers(connection_workers).await?;
+    if let Some(git_module) = git_module {
+        git_module.stop().await?;
+    }
     lan.shutdown().await;
     db.shutdown().await?;
     result
+}
+
+/// Serves until a shutdown signal arrives or serving fails, and cancels `shutdown` either way so
+/// the git module's local listener stops with the application's.
+async fn serve_until_signal(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    application: axum::Router,
+    grpc_health: crate::grpc::GrpcHealth,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<()> {
+    let signal = tokio::spawn({
+        let shutdown = shutdown.clone();
+        async move {
+            shutdown_signal().await;
+            shutdown.cancel();
+        }
+    });
+    let result =
+        serve_application(state, listener, application, grpc_health, shutdown.clone()).await;
+    shutdown.cancel();
+    signal.abort();
+    result
+}
+
+/// Starts the git module beside the application; the application serves on without it when it
+/// cannot start, such as while a legacy gtl-server still holds gtl's socket.
+async fn start_git_module(
+    hermetic: bool,
+    port: u16,
+    application_data_root: &std::path::Path,
+    database_path: &std::path::Path,
+    peers: gtl_server::GitPeers,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Option<crate::git_module::GitModuleHost> {
+    let data_root =
+        crate::git_module::GitDataRoot::from_environment(hermetic, application_data_root);
+    let settings = if hermetic {
+        gtl_server::GitSettings::File(data_root.as_path().join("config.toml"))
+    } else {
+        gtl_server::GitSettings::User
+    };
+    crate::git_module::GitModuleHost::start(
+        database_path,
+        &data_root,
+        settings,
+        peers,
+        crate::git_module::diff_window(hermetic, port),
+        shutdown,
+    )
+    .await
+    .inspect_err(|error| {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "serving without the git module"
+        );
+    })
+    .ok()
 }
 
 /// Starts what serves the other boxes and clients beside the gRPC listener: workspace replication
@@ -380,29 +503,26 @@ async fn adopt_local_machine_name(
     Ok(())
 }
 
-/// Opens the workspace store once this machine's name is recorded, versioning what the triggers
+/// Opens the replica store once this machine's name is recorded, versioning what the triggers
 /// could not: a new or imported database's records.
-async fn open_workspace_store(
-    pool: &sqlx::SqlitePool,
-) -> anyhow::Result<mimux_application::workspace::store::WorkspaceStoreIdentity> {
-    let mut connection = pool
-        .acquire()
-        .await
-        .context("acquiring database connection for the workspace store")?;
-    let opened = open_workspace_store::execute(
-        open_workspace_store::OpenWorkspaceStore {
-            fresh_incarnation: mimux_infra::workspace::random_incarnation()?,
+async fn open_replica_store(
+    db: &mimux_infra::app_db::SqliteAppDb,
+) -> anyhow::Result<mimux_replica_application::ports::ReplicaStoreIdentity> {
+    let opened = open_replica_store::execute(
+        open_replica_store::OpenReplicaStore {
+            fresh_incarnation: mimux_replica_infra::random_incarnation()?,
         },
-        &mut connection,
+        db,
+        &crate::workspace_replication::record_kinds(db)?,
     )
     .await
-    .context("opening the workspace store")?;
+    .context("opening the replica store")?;
     if opened.records_stamped > 0 || opened.records_tombstoned > 0 {
         tracing::info!(
             stamped = opened.records_stamped,
             tombstoned = opened.records_tombstoned,
             sync_rev = opened.identity.sync_rev.get(),
-            "versioned workspace records"
+            "versioned replica records"
         );
     }
     Ok(opened.identity)
@@ -474,6 +594,7 @@ async fn compose_connections(
     database_path: &std::path::Path,
     bound_address: SocketAddr,
     transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
+    git_routes: Option<tonic::service::Routes>,
 ) -> anyhow::Result<(
     std::sync::Arc<axum::Router>,
     crate::grpc::GrpcHealth,
@@ -499,7 +620,7 @@ async fn compose_connections(
         tailscale,
     );
     let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
-    let grpc_api = crate::grpc::GrpcApi::build(state.clone())
+    let grpc_api = crate::grpc::GrpcApi::build(state.clone(), git_routes)
         .await?
         .with_connections(
             security.clone(),
@@ -556,6 +677,7 @@ async fn serve_application(
     listener: tokio::net::TcpListener,
     application: axum::Router,
     grpc_health: crate::grpc::GrpcHealth,
+    shutdown: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<()> {
     state.resource_monitors.resume().await;
     let activity_cancellation = tokio_util::sync::CancellationToken::new();
@@ -596,7 +718,7 @@ async fn serve_application(
             .run(app_project_paths_receiver, activity_cancellation.clone()),
     );
     let workspace_store_worker = tokio::spawn(state.workspace.clone().follow_store(
-        state.database.clone(),
+        state.db.clone(),
         state.committed_changes.subscribe(),
         activity_cancellation.clone(),
     ));
@@ -618,6 +740,7 @@ async fn serve_application(
             database: state.database,
             gateway: state.push,
             committed_changes: state.committed_changes.subscribe(),
+            local_agents: state.agents.subscribe_local(),
         },
         activity_cancellation.clone(),
     );
@@ -625,7 +748,7 @@ async fn serve_application(
         listener,
         application,
         grpc_health,
-        shutdown_signal(),
+        shutdown.cancelled_owned(),
         Duration::from_secs(2),
     )
     .await;

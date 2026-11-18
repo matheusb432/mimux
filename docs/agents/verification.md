@@ -18,6 +18,13 @@ For a live hermetic drive, use `just up`, read its emitted address and state loc
 Use [Backend diagnostics](backend.md#diagnostics) to inspect the structured log.
 Keep probes independent of installed application state.
 
+## Git module changes
+
+[gtl-tests](../../crates/gtl-tests/tests/main.rs) drive gtl's CLI, terminal UI, and client against the module that [the test harness](../../crates/gtl-server/src/harness.rs) serves on a local endpoint in a data root of the test's own, beside a database the harness creates with the git catalog.
+The module's own crates test their SQL against the same catalog through gtl-infra's `testing` feature.
+[mimux-server's git module tests](../../crates/mimux-server/tests/git_module.rs) cover gtl's socket, the authenticated listener, and the legacy database import through the isolated server.
+`just check` runs `just git check-wasm`, which builds gtl-parser for wasm32 without its Tree-sitter grammars.
+
 ## MCP server changes
 
 [MCP verification](mcp.md#verification) owns the stdio contracts, the `tools/list` byte gate, and live checks of `mimux mcp`.
@@ -74,7 +81,7 @@ Discover workload recipes with `just --list` and read their source for case sele
 | Agent thread zoning and native sidebar projection | `just bench agents`, [workloads](../../benchmarks/benches/agents.rs) |
 | Font shaping and glyph placement | `just bench terminal-glyphs`, [workloads](../../benchmarks/benches/terminal_glyphs.rs); requires packaged DejaVu Sans Mono |
 | Terminal cell building and drawing | `just bench terminal-frame`, [workloads](../../benchmarks/benches/terminal_frame.rs); requires the same font, with draw cases skipped without EGL |
-| VT parsing and damage snapshots | `just bench terminal-engine`, [workloads](../../benchmarks/benches/terminal_engine.rs) using [generated streams](../../crates/mimux-terminal-oracle/src/stream.rs) |
+| VT parsing and damage snapshots, including output a multiplexer wraps in synchronized output | `just bench terminal-engine`, [workloads](../../benchmarks/benches/terminal_engine.rs) using [generated streams](../../crates/mimux-terminal-oracle/src/stream.rs) |
 
 `just oracle bench` builds a release `mimux-gui` and measures Ghostty and Mimux back to back on the oracle's private display: throughput, startup, idle CPU, key-to-frame latency, and CPU per frame with and without a custom shader, written as one JSON report under `.artifacts/benchmarks/`; `--terminal` measures one side.
 Mimux's side is the [`mimux-gui dev-terminal` window](../../crates/mimux-gui/src/dev_terminal.rs), which draws a local program through the session window's terminal surface without a server.

@@ -2,7 +2,7 @@
 
 The Ask window holds Claude Code conversations about what you are looking at: one for each project you summoned it from, and a plain one.
 It is a third window role with its own process, application id `io.github.mimux.Gui.Ask.p<port>`, launcher entry, and log, and takes no `--profile`.
-It draws its terminal below a header bar naming the conversation it shows, such as `ask · Mimux`, between GNOME's configured window buttons; its close button and Alt+F4 minimize it as a toggle does, keeping it and its conversations running, while `mimux-gui ask stop` ends the window.
+It draws its terminal below a header bar naming the conversation it shows, such as `ask · Mimux`, between GNOME's configured window buttons, drawn as [flat icons](panels.md#glass-light); its close button and Alt+F4 minimize it as a toggle does, keeping it and its conversations running, while `mimux-gui ask stop` ends the window.
 In GNOME, [Mimux Shell](quake.md#mimux-shell) keeps the minimized window out of the dash, the overview, and Alt+Tab, so it has an icon there only while it shows.
 While a conversation the window started has not reported its agent, as Claude Code's `SessionStart` hook does to Mimux, the header says Starting Claude Code… below the conversation's name, for at most [a bound](../../crates/mimux-gui/src/ask.rs).
 It has no tab row, palette, or Agents sidebar, and Ctrl+Comma toggles its [Appearance panel](configuration.md#appearance-panel); a failed summon or a lost server connection is named over the terminal's bottom left corner, and losing the server shows the [same panel](tabs.md#closing-tabs-and-the-window) as the other windows.

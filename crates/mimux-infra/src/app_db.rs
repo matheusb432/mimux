@@ -5,6 +5,8 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_application::ports::app_db::{AppDb, AppDbTransaction};
+use mimux_replica_application::ports::{ReplicaConnection, ReplicaDb, ReplicaTransaction};
+use mimux_replica_infra::SqliteReplicaStore;
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tokio::{
     sync::{Mutex, OwnedMutexGuard, mpsc, oneshot},
@@ -217,6 +219,59 @@ impl AppDbTransaction for SqliteAppDbTransaction {
             .await
             .context("releasing a returned savepoint")?;
         Ok(())
+    }
+}
+
+impl ReplicaConnection for SqliteAppDbTransaction {
+    fn sqlite(&mut self) -> &mut SqliteConnection {
+        self.connection()
+    }
+}
+
+impl ReplicaTransaction for SqliteAppDbTransaction {
+    async fn commit(self) -> anyhow::Result<()> {
+        AppDbTransaction::commit(self).await
+    }
+
+    async fn rollback(self) -> anyhow::Result<()> {
+        AppDbTransaction::rollback(self).await
+    }
+
+    async fn savepoint(&mut self) -> anyhow::Result<()> {
+        AppDbTransaction::savepoint(self).await
+    }
+
+    async fn release_savepoint(&mut self) -> anyhow::Result<()> {
+        AppDbTransaction::release_savepoint(self).await
+    }
+
+    async fn rollback_to_savepoint(&mut self) -> anyhow::Result<()> {
+        AppDbTransaction::rollback_to_savepoint(self).await
+    }
+}
+
+/// The replica layer writes through the same transactions as every other write, so its pages
+/// keep the shared caches coherent; its reads see one state of the database without waiting for
+/// the writer.
+impl ReplicaDb for SqliteAppDb {
+    type Transaction = SqliteAppDbTransaction;
+    type ReadTransaction = Transaction<'static, Sqlite>;
+    type Store = SqliteReplicaStore;
+
+    async fn begin_write(&self) -> anyhow::Result<Self::Transaction> {
+        AppDb::begin_write(self).await
+    }
+
+    async fn begin_read(&self) -> anyhow::Result<Self::ReadTransaction> {
+        self.state
+            .pool
+            .begin()
+            .await
+            .context("starting a database read")
+    }
+
+    fn replica_store(&self) -> Self::Store {
+        SqliteReplicaStore
     }
 }
 

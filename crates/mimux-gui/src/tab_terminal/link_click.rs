@@ -1,9 +1,11 @@
-//! Ctrl+clicks that open links: tmux opens them itself through its configuration, so its clicks
-//! reach the program, while on herdr-core the window opens the link under a Ctrl+click it keeps
-//! from the program, as tmux's `C-MouseUp1Pane` binding does.
+//! Ctrl+clicks that open links: tmux on this machine opens them itself through its configuration,
+//! so its clicks reach the program, while on herdr-core tabs and every tab on another host the
+//! window opens the link under a Ctrl+click it keeps from the program, as tmux's
+//! `C-MouseUp1Pane` binding does, so links open on this machine.
 
 use mimux_models::TerminalMultiplexer;
 use mimux_terminal_engine::{EngineError, Modifiers, SurfacePoint, TerminalEngine};
+use mimux_wire::terminal::TerminalTarget;
 
 /// Who answers a plain Ctrl+click on the terminal.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -16,12 +18,19 @@ pub enum ControlClickOwner {
 }
 
 impl ControlClickOwner {
-    /// The owner for an attachment whose session `multiplexer` keeps on the server's machine.
+    /// The owner for an attachment to `target`, whose server names the `multiplexer` that keeps
+    /// its sessions on this machine.
     #[must_use]
-    pub const fn for_multiplexer(multiplexer: Option<TerminalMultiplexer>) -> Self {
-        match multiplexer {
-            Some(TerminalMultiplexer::HerdrCore) => Self::Window,
-            Some(TerminalMultiplexer::Tmux) | None => Self::Program,
+    pub fn for_attachment(
+        target: &TerminalTarget,
+        multiplexer: Option<TerminalMultiplexer>,
+    ) -> Self {
+        let on_another_host =
+            matches!(target, TerminalTarget::Named(session) if session.host().is_some());
+        if on_another_host || multiplexer == Some(TerminalMultiplexer::HerdrCore) {
+            Self::Window
+        } else {
+            Self::Program
         }
     }
 }
@@ -63,22 +72,33 @@ impl LinkClick {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::{HostSession, RemoteHost, SessionName};
+
     use super::*;
 
     #[test]
-    fn only_herdr_core_attachments_leave_ctrl_clicks_to_the_window() {
-        assert_eq!(
-            ControlClickOwner::for_multiplexer(Some(TerminalMultiplexer::HerdrCore)),
-            ControlClickOwner::Window
+    fn herdr_core_and_other_hosts_attachments_leave_ctrl_clicks_to_the_window() {
+        let name = || SessionName::try_new("work".to_owned()).unwrap();
+        let local = TerminalTarget::Named(HostSession::local(name()));
+        let remote = TerminalTarget::Named(HostSession::remote(
+            RemoteHost::try_new("gus".to_owned()).unwrap(),
+            name(),
+        ));
+        let owner = ControlClickOwner::for_attachment;
+        let (herdr_core, tmux) = (
+            Some(TerminalMultiplexer::HerdrCore),
+            Some(TerminalMultiplexer::Tmux),
         );
+        assert_eq!(owner(&local, herdr_core), ControlClickOwner::Window);
+        assert_eq!(owner(&local, tmux), ControlClickOwner::Program);
+        assert_eq!(owner(&local, None), ControlClickOwner::Program);
         assert_eq!(
-            ControlClickOwner::for_multiplexer(Some(TerminalMultiplexer::Tmux)),
+            owner(&TerminalTarget::Picker, None),
             ControlClickOwner::Program
         );
-        assert_eq!(
-            ControlClickOwner::for_multiplexer(None),
-            ControlClickOwner::Program
-        );
+        for multiplexer in [herdr_core, tmux, None] {
+            assert_eq!(owner(&remote, multiplexer), ControlClickOwner::Window);
+        }
     }
 
     #[test]

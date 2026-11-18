@@ -1,0 +1,47 @@
+# Project status and ordering
+
+Read this when changing Projects status, watches, cache behavior, sorting, or pagination.
+The application and server operations live under `crates/gtl-application/src/projects/` and `crates/gtl-server/src/services/viewer/`.
+
+`ListViewerProjects` orders the full managed catalogue in SQLite before selecting a bounded page.
+The UI retains the selected page and its saved view and sort preferences.
+Favorites always sort first, followed by the selected sort and project-ID tie breaking within each group.
+Changing sort or a favorite starts at the first page.
+Keep project-ID tie breaking deterministic.
+
+From startup, `crates/gtl-server/src/project_statuses.rs` keeps every active project's status warm behind filesystem watches; reconciliation covers missed or unavailable watches.
+Its monitor sleeps until the next reconciliation, debounced change, or catalogue refresh is due; watch events, catalogue writes on the server's own connection, and foreground requests wake it early, and a 60-second catalogue refresh recovers writes from any other connection.
+`gtl ls`, the dashboards, and status sorting read that cache and recompute only projects with pending watch events, changed Git metadata stamps, missing watches, or changed catalogue entries.
+`gtl s` and `gtl prompt` resolve their directory's repository and read that cache when it holds a project at the repository's top level, matched by exact path; other repositories, including linked worktrees, get a fresh read, as do requests the monitor rejects.
+The stamps cover `HEAD`, the index, configuration, packed refs, and the branch, upstream, and comparison refs, so Git operations are seen before their events arrive.
+Configuration stamps include loaded and missing include files, global ignore and attributes files, and symlink targets.
+While a watch is being set up, events count for its worktree and metadata trees and the exact files it watches, never for other entries in those files' parent directories.
+Validated summaries can be read while the monitor is busy; watch generations and metadata checks still reject invalidated results.
+The visible Projects page subscribes to its selected IDs; paused projects are watched only while a page shows them.
+Status reads run on workers pinned by repository path that retain opened repositories, and they do not write Git's index.
+They keep refreshed stat information in memory instead, so clean filters such as Git LFS run again only after a file's stat changes.
+A read records only stats that predate its start, because a stat it never compared could hide an edit or keep an undone edit reported as changed.
+Ahead counts and merge bases stay in process only for merge-free histories; other ranges use Git.
+
+`gtl s -w` compares the primary and linked worktrees with the project's local comparison branch, or the invocation worktree's branch when no project is registered.
+It reads worktree topology and commit IDs for every request and never uses remote tracking state.
+Unchanged worktrees reuse divergence between immutable commit IDs after validating metadata and watch generations.
+Shallow histories, grafts, replacement refs, and unsupported graph metadata use fresh Git comparisons.
+The server retains watched dirty summaries for at most four repositories and 64 worktrees per repository, using the same path-pinned status workers.
+Active catalogue repositories warm in the background; reconciliation refreshes one worktree at a time without holding the group lock during its scan.
+Warmup lists worktrees only for repositories whose common Git directory registers a linked worktree, rereading that directory on every pass.
+Missing watches, invalidated summaries, unavailable results, and worktrees beyond the cache bounds receive fresh reads.
+Initial watch setup and the first filesystem scan are separate costs from steady-state command latency.
+
+Cache completed summaries across page or presentation changes and mark stale values after a refresh failure.
+Replacement-server data must be discarded.
+Reuse status-index entries only when source path, branch setting, and freshness match.
+
+Test SQL ordering and pagination, and watcher fallback and cancellation, when the corresponding behavior changes.
+
+## Branch state
+
+`WatchProjectBranches` streams the default scope's active projects' branch state, which the native terminal's [Branches zone](../../gui/agents.md#branches) shows, and `PushProjectBranch` pushes one project's branch to `origin` regardless of push-all exclusions.
+[The branch state worker](../../../crates/gtl-server/src/project_branches.rs) runs while a stream follows it: it takes each project's status from the status monitor's subscription, compares the checked-out branch with `origin` and with each remote named after one of mimux's configured hosts (`[remote] hosts`, which mimux-server passes as the module's peers) again when that status changed or a fetch round ended, and rereads linked worktrees on a short interval, since the monitor does not watch them.
+Its fetcher runs `git fetch` for those remotes in every scoped checkout on a fixed interval whether or not anything watches, bounded per fetch and with Git's and SSH's prompts off, so behind counts follow the remotes; [the application slice](../../../crates/gtl-application/src/projects/branches.rs) owns the comparisons and the fetch, and the worker's constants own the intervals.
+The server test [project_branches](../../../crates/gtl-server/src/server/tests/project_branches.rs) covers the stream and push against real repositories.

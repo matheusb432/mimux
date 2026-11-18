@@ -8,7 +8,7 @@ use super::*;
 use crate::tab_terminal::TabTerminalEnd;
 
 #[test]
-fn a_tab_marks_its_scratch_until_its_session_shows_again_or_its_terminal_ends() {
+fn a_tab_marks_and_frames_its_scratch_until_its_session_shows_again_or_its_terminal_ends() {
     let mut window = window_with_tabs(&["alpha", "beta"]);
     let (alpha, beta) = (window.session("alpha"), window.session("beta"));
     let scratch = |window: &Window| -> Vec<bool> {
@@ -16,7 +16,14 @@ fn a_tab_marks_its_scratch_until_its_session_shows_again_or_its_terminal_ends() 
             .shell
             .tab_row()
             .iter()
-            .map(|entry| entry.scratch)
+            .map(|entry| {
+                assert_eq!(
+                    window.shell.shows_scratch(entry.id),
+                    entry.scratch,
+                    "the terminal's frame follows the tab's pill"
+                );
+                entry.scratch
+            })
             .collect()
     };
     assert_eq!(scratch(&window), [false, false]);
@@ -40,8 +47,28 @@ fn a_tab_marks_its_scratch_until_its_session_shows_again_or_its_terminal_ends() 
 }
 
 #[test]
+fn the_shown_terminals_session_is_the_scratch_while_the_shown_tab_shows_it() {
+    let mut window = window_with_tabs(&["alpha", "beta"]);
+    let (alpha, beta) = (window.session("alpha"), window.session("beta"));
+    let shown = |window: &Window| window.shell.shown_terminal_session();
+    assert_eq!(shown(&window), Some((alpha, local("alpha"))));
+
+    window
+        .shell
+        .terminal_notice(TerminalNotice::Attached(alpha, AttachedTerminal::Scratch));
+    assert_eq!(shown(&window), Some((alpha, local("scratch-alpha"))));
+    window.shell.select(beta);
+    assert_eq!(shown(&window), Some((beta, local("beta"))));
+    window.shell.select(alpha);
+    window
+        .shell
+        .terminal_notice(TerminalNotice::Attached(alpha, AttachedTerminal::Session));
+    assert_eq!(shown(&window), Some((alpha, local("alpha"))));
+}
+
+#[test]
 fn open_tabs_follow_their_project_appearance_in_the_latest_catalog() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     let atlas = local("atlas");
     let update = NativeTabUpdate {
         close: Vec::new(),
@@ -135,6 +162,20 @@ fn stepping_wraps_around_the_row_and_reports_only_a_changed_selection() {
 }
 
 #[test]
+fn swiping_stops_at_the_row_s_ends() {
+    let mut window = window_with_tabs(&["alpha", "beta", "gamma"]);
+    assert!(!window.shell.swipe_tab(TabStep::Previous));
+    assert_eq!(window.row(), ["*alpha", "beta", "gamma"]);
+    assert!(window.shell.swipe_tab(TabStep::Next));
+    assert_eq!(window.row(), ["alpha", "*beta", "gamma"]);
+    assert!(window.shell.swipe_tab(TabStep::Next));
+    assert!(!window.shell.swipe_tab(TabStep::Next));
+    assert_eq!(window.row(), ["alpha", "beta", "*gamma"]);
+    assert!(window.shell.swipe_tab(TabStep::Previous));
+    assert_eq!(window.row(), ["alpha", "*beta", "gamma"]);
+}
+
+#[test]
 fn stepping_from_the_palette_shows_the_first_or_last_tab_and_dismisses_it() {
     let mut window = window_with_tabs(&["alpha", "beta", "gamma"]);
     window.shell.request_picker();
@@ -193,7 +234,7 @@ fn closing_this_tab_while_the_palette_shows_dismisses_the_palette_and_closes_no_
 
 #[test]
 fn moving_the_shown_tab_reorders_its_projects_run_and_asks_the_desktop_to_save_it() {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     let names = ["alpha", "beta", "gamma", "solo", "scratch"];
     let update = NativeTabUpdate {
         close: Vec::new(),

@@ -202,7 +202,8 @@ impl RpcError {
                 | ErrorReason::TailscaleConflict
                 | ErrorReason::ProjectUpdateWarningsUnacknowledged
                 | ErrorReason::TerminalCommandNotTyped
-                | ErrorReason::TerminalSessionBusy,
+                | ErrorReason::TerminalSessionBusy
+                | ErrorReason::HostMimuxUnsupported,
             ) => RpcErrorKind::Conflict,
             Some(
                 ErrorReason::AutostartUnavailable
@@ -455,6 +456,9 @@ pub struct MimuxClient {
     usage: UsageServiceClient<ClientTransport>,
     /// Boxed, since every client holds one and only the CLI uses it.
     workspace: Box<WorkspaceServiceClient<ClientTransport>>,
+    /// The git module's project service, which the native terminal's Agents sidebar follows.
+    #[cfg(not(target_arch = "wasm32"))]
+    git_projects: gtl_wire::v1::project_service_client::ProjectServiceClient<ClientTransport>,
     /// Where the browser transport sends each call, which browser uploads, sent apart from the
     /// transport, follow too; a native client's channel stays on the endpoint it names.
     route: gateway_route::GatewayRoute,
@@ -548,6 +552,12 @@ impl MimuxClient {
 impl MimuxClient {
     fn new(transport: ClientTransport, route: gateway_route::GatewayRoute) -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            git_projects: gtl_wire::v1::project_service_client::ProjectServiceClient::new(
+                transport.clone(),
+            )
+            .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             agents: AgentServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
@@ -615,6 +625,15 @@ impl MimuxClient {
     #[must_use]
     pub fn agents(&self) -> AgentServiceClient<ClientTransport> {
         self.agents.clone()
+    }
+
+    /// The git module's project service on the same server.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn git_projects(
+        &self,
+    ) -> gtl_wire::v1::project_service_client::ProjectServiceClient<ClientTransport> {
+        self.git_projects.clone()
     }
 
     #[must_use]

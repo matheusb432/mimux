@@ -15,12 +15,12 @@ fn task_picker_requests(window: &mut Window) -> Vec<TaskPickerRequest> {
 
 #[test]
 fn only_the_session_window_opens_the_task_picker_which_runs_commands_through_the_desktop() {
-    let mut quake = window(None, WindowSessions::Own);
+    let mut quake = window(None, WindowCapabilities::QUAKE);
     assert!(!quake.shell.toggle_task_picker());
     assert_eq!(quake.shell.task_picker_view(), None);
     assert_eq!(task_picker_requests(&mut quake), []);
 
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     window.update(&[], &["alpha"], &["alpha"]);
     assert!(window.shell.palette_shown());
     assert!(window.shell.toggle_task_picker());

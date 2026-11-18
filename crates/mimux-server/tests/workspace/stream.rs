@@ -73,6 +73,11 @@ async fn a_stream_announces_the_store_sends_its_records_and_follows_each_change(
     assert!(
         page.records()
             .iter()
-            .all(|record| record.sync_rev() > changed.sync_rev())
+            .all(|record| record.sync_rev > changed.sync_rev())
+    );
+    assert_eq!(
+        announcement.format,
+        mimux_replica_models::REPLICA_FORMAT,
+        "the stream announces the format its records take"
     );
 }

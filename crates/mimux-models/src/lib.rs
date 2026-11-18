@@ -4,6 +4,7 @@ pub mod agents;
 pub mod appearance_icons;
 pub mod apps;
 pub mod ask;
+pub mod caller_session_environment;
 pub mod claude_usage;
 pub mod cmd_palette;
 pub mod connections;

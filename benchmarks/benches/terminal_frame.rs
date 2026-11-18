@@ -16,11 +16,13 @@ mod linux {
 
     use criterion::{BatchSize, Criterion};
     use glow::HasContext as _;
-    use mimux_gui::terminal_cells::{CursorView, rebuild_cells};
+    use mimux_gui::{
+        headless_gl::{HeadlessGl, OffscreenTarget},
+        terminal_cells::{CursorView, rebuild_cells},
+    };
     use mimux_terminal_engine::{
         CellPixelSize, EngineOptions, GridSize, Padding, RenderFrame, SurfaceLayout, TerminalEngine,
     };
-    use mimux_terminal_oracle::offscreen::{HeadlessGl, OffscreenTarget};
     use mimux_terminal_renderer::{
         cells::{CellBuilder, CellSettings, TerminalCells},
         font::{FontGrid, FontGridConfig, FontSize},

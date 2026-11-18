@@ -3,6 +3,7 @@ set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set positional-arguments
 
 mod infra 'just/infra.justfile'
+mod git 'just/git.justfile'
 mod cli 'just/cli.justfile'
 mod frontend 'just/frontend.justfile'
 mod gui 'just/gui.justfile'
@@ -88,6 +89,7 @@ _clippy: _gallery-build-directory
 # Run the complete read-only static gate.
 [group('quality')]
 check *args: fmt-check lint
+    just git check-wasm
     cargo run --quiet -p xtask -- check-structure
     cargo run --quiet -p xtask -- check-shared-libraries
     cargo run --quiet -p xtask -- schema --check
@@ -190,7 +192,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, and the desktop pet on Linux, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, and gtl on Linux, retiring gtl-server, whose git module the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -209,7 +211,7 @@ update *args:
         just frontend build --release
         just fetch-ghostty-vt
         # One build links the binaries in parallel, where an install per package links them in turn.
-        cargo build --release --locked --target-dir target/install -p mimux -p mimux-gui -p mimux-pet "${cargo_arguments[@]}"
+        cargo build --release --locked --target-dir target/install -p mimux -p mimux-gui -p mimux-pet -p gtl-cli "${cargo_arguments[@]}"
     else
         just cli update "${cargo_arguments[@]}"
     fi
@@ -217,8 +219,27 @@ update *args:
         # `install` puts each file where `cargo install` would, replacing it rather than writing
         # into a running binary. The other box's step below runs this recipe there, which updates its pet too.
         install -D -m 0755 -t "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin" "$build/mimux" "$build/mimux-server" "$build/mimux-gui"
-        install -D -m 0755 -t "$HOME/.local/bin" "$build/mimux-pet"
+        install -D -m 0755 -t "$HOME/.local/bin" "$build/mimux-pet" "$build/git-tools"
+        install -D -m 0755 "$build/git-tools" "$HOME/.local/bin/gtl"
         "$HOME/.local/bin/mimux-pet" restart
+        # mimux-server serves gtl's socket as its git module, so the gtl-server it replaces stops
+        # and leaves before the server restarts below.
+        if systemctl --user cat gtl-server.service >/dev/null 2>&1; then
+            systemctl --user disable --now gtl-server.service
+            rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gtl-server.service"
+            systemctl --user daemon-reload
+        fi
+        rm -f "$HOME/.local/bin/gtl-server"
+        # mimux-gui's git window replaces gtl-viewer, the frozen desktop viewer the git module no
+        # longer starts, and gtl-daemon, a leftover of an earlier gtl-server.
+        if pgrep -x gtl-viewer >/dev/null; then
+            pkill -x gtl-viewer || true
+        fi
+        data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+        rm -f "$HOME/.local/bin/gtl-viewer" "$HOME/.local/bin/gtl-daemon" \
+            "$data_home/applications/dev.gittools.viewer.desktop" \
+            "$data_home/icons/hicolor/scalable/apps/dev.gittools.viewer.svg" \
+            "$data_home/icons/hicolor/512x512/apps/dev.gittools.viewer.png"
     fi
     # A running quake or Ask window keeps the build it started from, so it stops; the quake's
     # extension starts the new build hidden, and so does this recipe for an Ask window that ran in
@@ -255,7 +276,7 @@ update *args:
     fi
     if command -v loom >/dev/null; then
         loom box update --to gus --to tower "${box_arguments[@]}" --artifact "$build/mimux" --artifact "$build/mimux-server" \
-            --artifact "$build/mimux-gui" --artifact "$build/mimux-pet"
+            --artifact "$build/mimux-gui" --artifact "$build/mimux-pet" --artifact "$build/git-tools"
     fi
 
 # Run the hot-reloading hermetic development server.
@@ -267,6 +288,13 @@ up *args:
 # Stop the detached server.
 [group('development')]
 down *args: (server::down args)
+
+# Tile pictures, each shrunk to fit 1200 pixels and labelled with its file name, two to a row into the one picture `output`, so a set of scene pictures is one image to look at.
+[group('development')]
+contact-sheet output +pictures:
+    @mkdir -p "$(dirname "$1")"
+    @magick montage -label '%t' -pointsize 28 -fill '#e0e0e0' -background '#1e1e1e' -resize '1200x1200>' -geometry +6+6 -tile 2x -depth 8 "${@:2}" "$1"
+    @echo "$1"
 
 # Install matching browsers for performance benchmarks; defaults to Chromium.
 [group('setup')]

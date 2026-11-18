@@ -4,6 +4,7 @@
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 
+import { decodeAttention, UNAVAILABLE_ATTENTION } from "./policy/attention.js";
 import { decodePlacement, DEFAULT_PLACEMENT } from "./policy/placement.js";
 import { applicationObjectPath } from "./policy/quake-id.js";
 
@@ -22,6 +23,7 @@ export class QuakeLink {
   windowPath = NO_WINDOW;
   placement = DEFAULT_PLACEMENT;
   pinned = false;
+  attention = UNAVAILABLE_ATTENTION;
 
   /** `onChanged(names)` runs after properties changed, with their names. */
   constructor(applicationId, onChanged) {
@@ -53,6 +55,7 @@ export class QuakeLink {
     this.windowPath = NO_WINDOW;
     this.placement = DEFAULT_PLACEMENT;
     this.pinned = false;
+    this.attention = UNAVAILABLE_ATTENTION;
   }
 
   /** Reads every property again, as after the quake started serving them. */
@@ -67,6 +70,50 @@ export class QuakeLink {
           this.#apply(reply.recursiveUnpack()[0]);
         }
       },
+    );
+  }
+
+  /**
+   * Answers the wait `entry` shows with the answer `key` it lists, calling `refused(error)`
+   * when the quake refuses it or does not answer.
+   */
+  answerAgent(entry, key, refused) {
+    this.#call(
+      INTERFACE,
+      "AnswerAgent",
+      new GLib.Variant("(a{sv})", [
+        {
+          id: new GLib.Variant("s", entry.id),
+          revision: new GLib.Variant("t", entry.revision),
+          answer: new GLib.Variant("s", key),
+        },
+      ]),
+      READ_TIMEOUT_MS,
+      (_reply, error) => {
+        if (error !== null) {
+          refused(error);
+        }
+      },
+    );
+  }
+
+  /**
+   * Asks the quake to show the session of the entry `id`, then calls `done(supported)`, false
+   * when the quake predates `ShowAgent`.
+   */
+  showAgent(id, done) {
+    this.#call(
+      INTERFACE,
+      "ShowAgent",
+      new GLib.Variant("(a{sv})", [{ id: new GLib.Variant("s", id) }]),
+      READ_TIMEOUT_MS,
+      (_reply, error) =>
+        done(
+          !(
+            error?.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD) ??
+            false
+          ),
+        ),
     );
   }
 
@@ -110,6 +157,9 @@ export class QuakeLink {
     if (typeof changed.Pinned === "boolean") {
       this.pinned = changed.Pinned;
     }
+    if (changed.Attention !== undefined) {
+      this.attention = decodeAttention(changed.Attention);
+    }
     if (this.version === 0 && !names.includes("Version")) {
       // The quake changed a property before this read the rest, as right after it started.
       this.refresh();
@@ -132,12 +182,14 @@ export class QuakeLink {
       this.#cancellable,
       (connection, result) => {
         let reply = null;
+        let failure = null;
         try {
           reply = connection.call_finish(result);
         } catch (error) {
           if (error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) {
             return;
           }
+          failure = error;
           // A quake that just took its name serves its interface a moment later.
           const notYetServed =
             error.matches?.(Gio.DBusError, Gio.DBusError.UNKNOWN_OBJECT) ||
@@ -148,7 +200,7 @@ export class QuakeLink {
             );
           }
         }
-        callback(reply);
+        callback(reply, failure);
       },
     );
   }

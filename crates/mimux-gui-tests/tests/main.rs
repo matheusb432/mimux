@@ -10,6 +10,7 @@ mod ask;
 mod desktop;
 mod file_preview;
 mod frame_rig;
+mod git_window;
 mod palette;
 mod quake;
 mod quake_dock;

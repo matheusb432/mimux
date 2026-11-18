@@ -6,8 +6,10 @@
 
 The workspace and the quake use a local server with the tmux or herdr-core terminal lifecycle and at least one profile, and the Ask window one with either lifecycle.
 The window connects with the host credential beside the server's database, as CLI commands do.
-When no server answers or its credential file has not been created, the GUI opens its recovery panel with Retry now, Start server, and the error behind Details. It retries and opens the workspace once the server answers, keeping the requested session or Settings tab.
+When no server answers or its credential file has not been created, the session and Ask windows open a recovery window holding the lost-server panel with Retry now, Start server, and the error behind Details. It retries and opens the workspace once the server answers, keeping the requested session or Settings tab.
+The quake opens its own window instead and shows the panel there, with a [local shell](quake.md#without-a-server) on offer, until the server answers, as it also does when the server stops answering after the launch check, such as while it restarts.
 A rejected or invalid credential, a server on direct shells or without a profile, or an unknown `--profile` still reports a launch error.
+A server that refuses the quake only on one of its later attempts turns the panel to say the server refused this window and why, with the error behind Details, and the header to read Server refused the window; the quake then tries again only on Retry now or Start server, and Local shell stays on offer.
 [Local server discovery](../../crates/mimux-client/src/local_server.rs) owns the configuration, database, and port selection shared with the CLI.
 
 Before GTK starts, the window keeps GDK from choosing OpenGL ES, which the terminal's OpenGL context cannot share, and, unless `GSK_RENDERER` names a renderer, turns GDK's Vulkan off, as Ghostty does, so GTK draws the window with OpenGL and the terminal's frames reach it without crossing to Vulkan; [GDK's environment](../../crates/mimux-gui/src/gdk_environment.rs) owns the variable it extends.
@@ -19,6 +21,7 @@ Launching again raises the existing window instead of opening another, forwardin
 `--profile NAME` also accepts a profile id; launching again with it switches the running window.
 
 `mimux-gui open SESSION` shows the session named `SESSION` on this machine, or with `--host HOST` on that configured host, in the port's session window, as clicking an [Agents panel](agents.md#agents-panel) row does, including how it reports a session it cannot open.
+A running session outside every project goes to the port's [quake window](quake.md#quake-window) instead, before the session window starts or raises, unless the server does not say where the session belongs [in time](../../crates/mimux-gui/src/open_route.rs), when the session window opens it as its Agents panel would.
 It raises a running window as launching again does; without one, it starts the window as `mimux-gui` does, which shows the session once it has restored its saved tabs, and keeps running as that window.
 It takes no `--profile`; [the launch](../../crates/mimux-gui/src/application.rs) forwards the session to the running window.
 `mimux-gui quake open SESSION` does the same for the port's [quake window](quake.md#quake-window), adding the session to the quake's own.

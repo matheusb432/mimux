@@ -11,7 +11,7 @@ use hyper::body::{Body, Incoming};
 use hyper_util::rt::TokioIo;
 use mimux_application::ports::AppSocketError;
 use mimux_models::apps::{
-    AppLink, AppSocketPath,
+    AppActivationToken, AppLink, AppSocketPath,
     items::{AppIcon, AppIconFormat},
 };
 use mimux_wire::apps::{self, items_feed};
@@ -134,16 +134,20 @@ pub(crate) enum RevealAnswer {
     WindowUnavailable,
 }
 
-/// Asks the app to show `link` in its own window.
+/// Asks the app to show `link` in its own window, raising it with `activation_token` when given.
 pub(crate) async fn reveal(
     socket: &AppSocketPath,
     link: &AppLink,
+    activation_token: Option<&AppActivationToken>,
 ) -> Result<RevealAnswer, AppRequestError> {
     let request = Request::post(apps::REVEAL_PATH)
         .header(header::HOST, "localhost")
         .header(header::CONTENT_TYPE, "application/json")
         .header(apps::APPS_VERSION_HEADER, apps::APPS_VERSION)
-        .body(Full::new(Bytes::from(apps::encode_reveal_body(link))))
+        .body(Full::new(Bytes::from(apps::encode_reveal_body(
+            link,
+            activation_token,
+        ))))
         .map_err(anyhow::Error::from)?;
     let answer = send(socket, request, REVEAL_RESPONSE_TIMEOUT).await?;
     let status = answer.response.status();

@@ -1,6 +1,7 @@
 //! What the session window remembers about itself between launches, as JSON in the port's
 //! directory beside the desktop's settings: whether its Agents sidebar is open, how wide, the
-//! sessions pinned to its top, and whether its Closed list is open.
+//! sessions pinned to its top, whether its Closed list is open, and whether its Branches zone is
+//! folded.
 
 use std::path::Path;
 
@@ -18,6 +19,8 @@ pub struct SessionWindowState {
     pub pinned_agent_sessions: Vec<HostSession>,
     /// Whether the sidebar's Closed list shows its rows; it starts folded.
     pub agents_closed_open: bool,
+    /// Whether the sidebar's Branches zone is folded; it starts open.
+    pub agents_branches_folded: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +50,7 @@ impl SessionWindowStateFile {
                 .filter_map(|key| HostSession::from_key(key))
                 .collect(),
             agents_closed_open: saved.agents_closed_open,
+            agents_branches_folded: saved.agents_branches_folded,
         })
     }
 
@@ -72,6 +76,7 @@ impl SessionWindowStateWriter {
                 .map(HostSession::key)
                 .collect(),
             agents_closed_open: state.agents_closed_open,
+            agents_branches_folded: state.agents_branches_folded,
         });
     }
 }
@@ -102,6 +107,7 @@ mod tests {
                 HostSession::from_key("gus:quill").unwrap(),
             ],
             agents_closed_open: true,
+            agents_branches_folded: true,
         };
         let writer = file.clone().into_writer();
         writer.save(&open);
@@ -141,6 +147,7 @@ mod tests {
                     HostSession::from_key("gus:quill").unwrap(),
                 ],
                 agents_closed_open: false,
+                agents_branches_folded: false,
             }
         );
     }
@@ -171,6 +178,7 @@ mod tests {
                     HostSession::from_key("gus:quill").unwrap(),
                 ],
                 agents_closed_open: true,
+                agents_branches_folded: false,
             }
         );
 

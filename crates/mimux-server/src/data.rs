@@ -7,12 +7,13 @@ use std::{
 use anyhow::{Context as _, ensure};
 use clap::Subcommand;
 use mimux_application::workspace::{
-    get_workspace_peers::{self, GetWorkspacePeers},
     keep_workspace_shared_ids::{self, KeepWorkspaceSharedIds},
     list_shared_workspace_records::{self, ListSharedWorkspaceRecords},
 };
 use mimux_infra::snapshot;
 use mimux_models::workspace::{WorkspaceRecordId, WorkspaceRecordValue};
+use mimux_replica_application::ports::ReplicaStore as _;
+use mimux_replica_infra::SqliteReplicaStore;
 use serde::{Deserialize, Serialize};
 
 const SNAPSHOT_FORMAT_VERSION: u32 = 1;
@@ -164,7 +165,7 @@ async fn read_replaced_workspace(
             .acquire()
             .await
             .context("reading the database the import replaces")?;
-        let peers = get_workspace_peers::execute(GetWorkspacePeers, &mut connection).await?;
+        let peers = SqliteReplicaStore.peers(&mut *connection).await?;
         if !force && !peers.is_empty() {
             let names: Vec<&str> = peers.iter().map(|peer| peer.machine.as_ref()).collect();
             anyhow::bail!(
@@ -266,7 +267,7 @@ mod tests {
         let target = database(&directory.path().join("target")).await;
         let pool = mimux_infra::db::build_runtime_pool(&target).await.unwrap();
         sqlx::query(
-            "INSERT INTO workspace_peer (peer_machine, sync_rev, joined_at) VALUES ('gus', 0, 1)",
+            "INSERT INTO replica_peer (peer_machine, sync_rev, joined_at) VALUES ('gus', 0, 1)",
         )
         .execute(&pool)
         .await

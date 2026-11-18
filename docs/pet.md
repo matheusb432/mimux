@@ -122,7 +122,7 @@ His size survives restarts in `desk-scale.json`, and a saved 400% size migrates 
 ## Sessions waiting on you
 
 A session waits on you while its Claude Code asks a question, asks permission, or asks for input.
-Clawd leads you to it in [mimux-gui](gui.md): opening a session runs `mimux-gui --port <port> open -- <session>`, with `--host <host>` before `--` for another host's session, on the port of the server Clawd follows, and mimux-gui shows that session in its main window, starting the window when none runs.
+Clawd leads you to it in [mimux-gui](gui.md): opening a session runs `mimux-gui --port <port> open -- <session>`, with `--host <host>` before `--` for another host's session, on the port of the server Clawd follows, and mimux-gui shows that session in its main window, starting the window when none runs, or a session outside every project in its [quake window](gui/quake.md#needs-you-inbox).
 
 Rest the pointer on Clawd for about 0.6 seconds while any session waits, and a card opens beside him in his menu's material.
 It says how many sessions wait on you and lists each, the one waiting longest first: its session name, the project that owns it, and `on <host>` for another host's session.

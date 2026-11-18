@@ -70,7 +70,7 @@ async fn edits_and_deletes_on_either_box_reach_the_other() {
     assert_eq!(gus.wait_for(BETA, &0_i64).await, 0);
     assert_eq!(
         gus.scalar::<i64>(
-            "SELECT count(*) FROM workspace_record WHERE kind = 'project' AND key = 'BET' \
+            "SELECT count(*) FROM replica_record WHERE kind = 'core.project' AND key = 'BET' \
              AND deleted = 1"
         )
         .await,
@@ -152,7 +152,7 @@ async fn a_restarted_box_resumes_from_its_cursor() {
         "material"
     );
     let cursor: i64 = gus
-        .scalar("SELECT sync_rev FROM workspace_peer WHERE peer_machine = 'tower'")
+        .scalar("SELECT sync_rev FROM replica_peer WHERE peer_machine = 'tower'")
         .await;
     assert!(cursor > 0);
 
@@ -311,7 +311,7 @@ async fn a_page_this_box_fails_to_apply_shows_as_refused_with_why() {
     let relay = Relay::start().await;
     let (tower, gus) = peers(&relay).await;
     gus.execute(
-        "CREATE TRIGGER refuse_cursor BEFORE UPDATE ON workspace_peer \
+        "CREATE TRIGGER refuse_cursor BEFORE UPDATE ON replica_peer \
          BEGIN SELECT RAISE(ABORT, 'the cursor is held for the test'); END",
     )
     .await;

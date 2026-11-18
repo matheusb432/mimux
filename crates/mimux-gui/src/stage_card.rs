@@ -6,7 +6,7 @@
 //! [footer of key hints](HintFooter). Each card builds its own rows.
 
 pub(crate) mod body;
-mod hint_wrap;
+pub(crate) mod hint_wrap;
 
 use std::{
     cell::{Ref, RefCell},

@@ -51,8 +51,13 @@ fn collect_violations(root: &Path) -> Result<Vec<Violation>> {
         return Ok(violations);
     };
 
+    let package_names = metadata
+        .packages
+        .iter()
+        .map(|package| (&package.id, package.name.as_ref()))
+        .collect::<HashMap<&PackageId, &str>>();
     for node in &resolve.nodes {
-        collect_node_violations(node, &workspace_crates, &mut violations);
+        collect_node_violations(node, &workspace_crates, &package_names, &mut violations);
     }
     violations.sort();
     Ok(violations)
@@ -61,14 +66,81 @@ fn collect_violations(root: &Path) -> Result<Vec<Violation>> {
 fn collect_node_violations(
     node: &cargo_metadata::Node,
     workspace_crates: &HashMap<PackageId, WorkspaceCrate<'_>>,
+    package_names: &HashMap<&PackageId, &str>,
     violations: &mut Vec<Violation>,
 ) {
     let Some(source) = workspace_crates.get(&node.id) else {
         return;
     };
     for dependency in &node.deps {
-        collect_dependency_violations(source, dependency, workspace_crates, violations);
+        if workspace_crates.contains_key(&dependency.pkg) {
+            collect_dependency_violations(source, dependency, workspace_crates, violations);
+        } else if let Some(name) = package_names.get(&dependency.pkg) {
+            collect_external_violations(source, dependency, name, violations);
+        }
     }
+}
+
+/// Reports a framework or storage crate that `source`'s role keeps out of its normal and build
+/// dependencies; tests may still use it.
+fn collect_external_violations(
+    source: &WorkspaceCrate<'_>,
+    dependency: &cargo_metadata::NodeDep,
+    name: &str,
+    violations: &mut Vec<Violation>,
+) {
+    let Some(rule) = forbidden_external_rule(source.role, name) else {
+        return;
+    };
+    for kind in dependency_kinds(dependency) {
+        if kind != "development" {
+            violations.push(Violation::External {
+                source: source.directory.clone(),
+                target: name.to_owned(),
+                kind,
+                rule,
+            });
+        }
+    }
+}
+
+fn forbidden_external_rule(source: Role, external: &str) -> Option<&'static str> {
+    const GRPC_AND_WEB: [&str; 6] = [
+        "axum",
+        "reqwest",
+        "tonic",
+        "tonic-health",
+        "tonic-prost",
+        "tonic-web",
+    ];
+    let (forbidden, rule): (&[&str], _) = match source {
+        Role::Models => (
+            &[
+                "axum",
+                "prost",
+                "reqwest",
+                "sqlx",
+                "tonic",
+                "tonic-health",
+                "tonic-prost",
+                "tonic-web",
+            ],
+            "models may not depend on web, gRPC, or storage frameworks",
+        ),
+        Role::Application => (
+            &GRPC_AND_WEB,
+            "application may not depend on web or gRPC frameworks",
+        ),
+        Role::Wire => (
+            &["axum", "reqwest", "sqlx"],
+            "wire may not depend on web or storage frameworks",
+        ),
+        Role::RpcClient | Role::Frontend | Role::Client | Role::NativeClient | Role::Mcp => {
+            (&["sqlx"], "clients reach storage through a server")
+        }
+        _ => return None,
+    };
+    forbidden.contains(&external).then_some(rule)
 }
 
 fn collect_dependency_violations(
@@ -80,8 +152,13 @@ fn collect_dependency_violations(
     let Some(target) = workspace_crates.get(&dependency.pkg) else {
         return;
     };
+    // A crate's tests may enable its own test-only features through a dev-dependency on itself.
+    if target.package.id == source.package.id {
+        return;
+    }
+    let rule = forbidden_edge((source.module, source.role), (target.module, target.role));
     for kind in dependency_kinds(dependency) {
-        if let Some(rule) = forbidden_rule(source.role, target.role) {
+        if let Some(rule) = rule {
             violations.push(Violation::Dependency {
                 source: source.directory.clone(),
                 target: target.directory.clone(),
@@ -127,6 +204,7 @@ fn workspace_crates(metadata: &Metadata) -> Result<HashMap<PackageId, WorkspaceC
                     package,
                     directory,
                     role,
+                    module: module_of(package.name.as_ref()),
                 },
             ))
         })
@@ -137,6 +215,26 @@ struct WorkspaceCrate<'metadata> {
     package: &'metadata Package,
     directory: String,
     role: Role,
+    module: Module,
+}
+
+/// The module a package belongs to, which its name prefix names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Module {
+    Core,
+    /// Replication between boxes, which every module replicates its records through.
+    Replica,
+    Git,
+}
+
+fn module_of(package_name: &str) -> Module {
+    if package_name.starts_with("mimux-replica-") {
+        Module::Replica
+    } else if package_name.starts_with("gtl-") {
+        Module::Git
+    } else {
+        Module::Core
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -162,10 +260,45 @@ enum Role {
     Renderer,
     Automation,
     TestHarness,
+    /// A module's server library, which only mimux-server hosts.
+    ModuleServer,
+    /// A Unix-socket or named-pipe endpoint and listener for a module's local clients.
+    LocalTransport,
+    /// Marks that compile away outside benchmark builds, which any crate may place.
+    Instrumentation,
     Unclassified,
 }
 
+impl Role {
+    /// Process roots and clients compose modules, so they alone reach another module's crates.
+    const fn may_cross_modules(self) -> bool {
+        matches!(
+            self,
+            Self::Server
+                | Self::Distribution
+                | Self::Cli
+                | Self::Mcp
+                | Self::NativeClient
+                | Self::Client
+                | Self::RpcClient
+                | Self::TestHarness
+        )
+    }
+}
+
 const PACKAGE_ROLES: &[(&str, Role)] = &[
+    ("gtl-application", Role::Application),
+    ("gtl-cli", Role::Cli),
+    ("gtl-client", Role::RpcClient),
+    ("gtl-infra", Role::Infra),
+    ("gtl-local-transport", Role::LocalTransport),
+    ("gtl-models", Role::Models),
+    ("gtl-parser", Role::BackendLibrary),
+    ("gtl-server", Role::ModuleServer),
+    ("gtl-stage-trace", Role::Instrumentation),
+    ("gtl-tests", Role::TestHarness),
+    ("gtl-tui", Role::Frontend),
+    ("gtl-wire", Role::Wire),
     ("mimux", Role::Distribution),
     ("mimux-application", Role::Application),
     ("mimux-ast-parser", Role::BackendLibrary),
@@ -183,6 +316,9 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-migrator", Role::Migrator),
     ("mimux-models", Role::Models),
     ("mimux-pet", Role::NativeClient),
+    ("mimux-replica-application", Role::Application),
+    ("mimux-replica-infra", Role::Infra),
+    ("mimux-replica-models", Role::Models),
     ("mimux-server", Role::Server),
     ("mimux-terminal-engine", Role::TerminalEngine),
     ("mimux-terminal-oracle", Role::TestHarness),
@@ -207,6 +343,7 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         return None;
     }
     Some(match (source, target) {
+        (_, Role::ModuleServer) => "only mimux-server hosts a module's server library",
         (
             Role::Server,
             Role::Frontend | Role::RpcClient | Role::Mcp | Role::Client | Role::Transport,
@@ -218,25 +355,30 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         (Role::Models | Role::NativeService, _) => {
             "models and native-service adapters may not depend on workspace crates"
         }
-        (Role::BackendLibrary, _) => "backend libraries may not depend on workspace crates",
+        (Role::BackendLibrary, _) => "backend libraries may depend only on backend libraries",
+        (Role::LocalTransport, _) => "local transport may not depend on workspace crates",
+        (Role::Instrumentation, _) => "instrumentation may not depend on workspace crates",
         (Role::Wire, _) => "wire may depend only on models",
         (Role::Application, _) => {
             "application may depend only on models, wire, or backend libraries"
         }
         (Role::Infra, _) => {
-            "infra may depend only on application, models, backend libraries, migration, or native-service adapters"
+            "infra may depend only on application, models, wire, backend libraries, migration, or native-service adapters"
         }
         (Role::Migrator, _) => "migration library may not depend on workspace crates",
         (Role::Server, _) => {
-            "server may depend only on models, wire, application, infra, or backend libraries"
+            "server may depend only on models, wire, application, infra, backend libraries, module servers, or local transport"
+        }
+        (Role::ModuleServer, _) => {
+            "a module's server library may depend only on its models, wire, application, infra, backend libraries, or local transport"
         }
         (Role::Cli, _) => {
-            "installed CLI may depend only on native service, models, wire, the reusable gRPC client, and the MCP server"
+            "installed CLI may depend only on native service, models, wire, the reusable gRPC client, frontend libraries, and the MCP server"
         }
         (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
         (Role::Mcp, _) => {
-            "the MCP server may depend only on models, wire, and the reusable gRPC client"
+            "the MCP server may depend only on models, wire, frontend libraries, and the reusable gRPC client"
         }
         (Role::Frontend | Role::RpcClient, _) => {
             "frontend crates may not depend on the client process root"
@@ -256,18 +398,52 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
     })
 }
 
+/// The rule an edge between crates breaks. Inside a module the layer rules apply. Across modules,
+/// the replica module depends on no other module, and another module's crate may depend on a
+/// replica crate whose layer its own layer allows or shares, since modules implement the replica
+/// module's ports. Other modules reach each other through application ports that process roots
+/// implement, so only a process root or client depends on another module's crates; any crate may
+/// place instrumentation.
+fn forbidden_edge(
+    (source_module, source): (Module, Role),
+    (target_module, target): (Module, Role),
+) -> Option<&'static str> {
+    if source_module == target_module || target == Role::Instrumentation {
+        return forbidden_rule(source, target);
+    }
+    if source_module == Module::Replica {
+        return Some("the replica module may not depend on another module's crates");
+    }
+    if target_module == Module::Replica {
+        if source == target && matches!(source, Role::Models | Role::Application | Role::Infra) {
+            return None;
+        }
+        return forbidden_rule(source, target);
+    }
+    if !source.may_cross_modules() && source != Role::Unclassified {
+        return Some("only process roots and clients may depend on another module's crates");
+    }
+    forbidden_rule(source, target)
+}
+
 fn allowed(source: Role, target: Role) -> bool {
+    if target == Role::Instrumentation {
+        return source != Role::Automation;
+    }
     match source {
         Role::Models
-        | Role::BackendLibrary
         | Role::NativeService
         | Role::Migrator
+        | Role::LocalTransport
+        | Role::Instrumentation
         | Role::Unclassified => false,
+        Role::BackendLibrary => target == Role::BackendLibrary,
         Role::Wire | Role::TerminalEngine | Role::Renderer => target == Role::Models,
         Role::Application => matches!(target, Role::Models | Role::Wire | Role::BackendLibrary),
         Role::Infra => matches!(
             target,
             Role::Models
+                | Role::Wire
                 | Role::Application
                 | Role::BackendLibrary
                 | Role::NativeService
@@ -275,13 +451,37 @@ fn allowed(source: Role, target: Role) -> bool {
         ),
         Role::Server => matches!(
             target,
-            Role::Models | Role::Wire | Role::Application | Role::Infra | Role::BackendLibrary
+            Role::Models
+                | Role::Wire
+                | Role::Application
+                | Role::Infra
+                | Role::BackendLibrary
+                | Role::ModuleServer
+                | Role::LocalTransport
+        ),
+        Role::ModuleServer => matches!(
+            target,
+            Role::Models
+                | Role::Wire
+                | Role::Application
+                | Role::Infra
+                | Role::BackendLibrary
+                | Role::LocalTransport
         ),
         Role::Distribution => matches!(target, Role::Cli | Role::Server),
         Role::Transport => target == Role::Wire,
-        Role::Frontend | Role::RpcClient => matches!(
+        Role::Frontend => matches!(
             target,
             Role::Models | Role::Wire | Role::Transport | Role::Frontend | Role::RpcClient
+        ),
+        Role::RpcClient => matches!(
+            target,
+            Role::Models
+                | Role::Wire
+                | Role::Transport
+                | Role::Frontend
+                | Role::RpcClient
+                | Role::LocalTransport
         ),
         Role::Client => matches!(
             target,
@@ -289,9 +489,17 @@ fn allowed(source: Role, target: Role) -> bool {
         ),
         Role::Cli => matches!(
             target,
-            Role::NativeService | Role::RpcClient | Role::Mcp | Role::Models | Role::Wire
+            Role::NativeService
+                | Role::RpcClient
+                | Role::Mcp
+                | Role::Models
+                | Role::Wire
+                | Role::Frontend
         ),
-        Role::Mcp => matches!(target, Role::Models | Role::Wire | Role::RpcClient),
+        Role::Mcp => matches!(
+            target,
+            Role::Models | Role::Wire | Role::RpcClient | Role::Frontend
+        ),
         Role::NativeClient => matches!(
             target,
             Role::Models
@@ -344,6 +552,12 @@ enum Violation {
         kind: &'static str,
         rule: &'static str,
     },
+    External {
+        source: String,
+        target: String,
+        kind: &'static str,
+        rule: &'static str,
+    },
     Unclassified {
         package: String,
         directory: String,
@@ -361,6 +575,15 @@ impl fmt::Display for Violation {
             } => write!(
                 formatter,
                 "[crate graph] {source} -> {target} ({kind}) -- {rule}"
+            ),
+            Self::External {
+                source,
+                target,
+                kind,
+                rule,
+            } => write!(
+                formatter,
+                "[external crate] {source} -> {target} ({kind}) -- {rule}"
             ),
             Self::Unclassified { package, directory } => write!(
                 formatter,
@@ -381,7 +604,60 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, classify, forbidden_rule};
+    use super::{
+        Module, Role, classify, forbidden_edge, forbidden_external_rule, forbidden_rule, module_of,
+    };
+
+    fn edge(source: &str, target: &str) -> Option<&'static str> {
+        forbidden_edge(
+            (module_of(source), classify(source).unwrap()),
+            (module_of(target), classify(target).unwrap()),
+        )
+    }
+
+    #[test]
+    fn modules_reach_the_replica_module_through_their_own_layers() {
+        assert_eq!(module_of("mimux-replica-infra"), Module::Replica);
+        for (source, target) in [
+            ("mimux-models", "mimux-replica-models"),
+            ("mimux-wire", "mimux-replica-models"),
+            ("mimux-application", "mimux-replica-application"),
+            ("mimux-infra", "mimux-replica-infra"),
+            ("mimux-server", "mimux-replica-infra"),
+            ("mimux-replica-infra", "mimux-replica-application"),
+            ("gtl-infra", "mimux-replica-infra"),
+        ] {
+            assert_eq!(edge(source, target), None, "{source} -> {target}");
+        }
+        for (source, target) in [
+            ("mimux-models", "mimux-replica-application"),
+            ("mimux-application", "mimux-replica-infra"),
+            ("mimux-replica-application", "mimux-models"),
+            ("mimux-replica-infra", "mimux-infra"),
+            ("mimux-replica-infra", "gtl-infra"),
+        ] {
+            assert!(edge(source, target).is_some(), "{source} -> {target}");
+        }
+    }
+
+    #[test]
+    fn only_process_roots_and_clients_reach_another_modules_crates() {
+        for (source, target) in [
+            ("mimux-server", "gtl-server"),
+            ("mimux-server", "gtl-wire"),
+            ("gtl-tests", "mimux-models"),
+            ("mimux-models", "gtl-stage-trace"),
+        ] {
+            assert_eq!(edge(source, target), None, "{source} -> {target}");
+        }
+        for (source, target) in [
+            ("gtl-application", "mimux-models"),
+            ("gtl-infra", "mimux-migrator"),
+            ("mimux-infra", "gtl-infra"),
+        ] {
+            assert!(edge(source, target).is_some(), "{source} -> {target}");
+        }
+    }
 
     #[test]
     fn benchmark_package_is_a_test_harness() {
@@ -410,13 +686,96 @@ mod tests {
     }
 
     #[test]
-    fn installed_cli_uses_the_grpc_client_without_application_adapters_or_ui_libraries() {
+    fn installed_cli_uses_the_grpc_client_and_frontend_libraries_without_backend_crates() {
         let rpc_client = classify("mimux-client").unwrap();
-        let ui_library = classify("mimux-ui-contracts").unwrap();
+        let terminal_ui = classify("gtl-tui").unwrap();
         assert!(forbidden_rule(Role::Cli, rpc_client).is_none());
-        for target in [Role::Application, Role::Infra, ui_library] {
+        assert!(forbidden_rule(Role::Cli, terminal_ui).is_none());
+        for target in [
+            Role::Application,
+            Role::Infra,
+            Role::ModuleServer,
+            Role::LocalTransport,
+        ] {
             assert!(forbidden_rule(Role::Cli, target).is_some());
         }
+    }
+
+    #[test]
+    fn git_module_packages_take_the_layer_roles_of_their_core_counterparts() {
+        for (package, role) in [
+            ("gtl-models", Role::Models),
+            ("gtl-wire", Role::Wire),
+            ("gtl-application", Role::Application),
+            ("gtl-infra", Role::Infra),
+            ("gtl-parser", Role::BackendLibrary),
+            ("gtl-server", Role::ModuleServer),
+            ("gtl-local-transport", Role::LocalTransport),
+            ("gtl-client", Role::RpcClient),
+            ("gtl-cli", Role::Cli),
+            ("gtl-tui", Role::Frontend),
+            ("gtl-stage-trace", Role::Instrumentation),
+        ] {
+            assert!(classify(package) == Some(role), "{package}");
+            assert_eq!(module_of(package), Module::Git);
+        }
+        assert_eq!(module_of("mimux-server"), Module::Core);
+    }
+
+    #[test]
+    fn only_the_server_hosts_module_servers_which_compose_their_own_layers() {
+        assert!(forbidden_rule(Role::Server, Role::ModuleServer).is_none());
+        for source in [Role::Cli, Role::Infra, Role::RpcClient, Role::ModuleServer] {
+            assert!(forbidden_rule(source, Role::ModuleServer).is_some());
+        }
+        for target in [
+            Role::Models,
+            Role::Wire,
+            Role::Application,
+            Role::Infra,
+            Role::BackendLibrary,
+            Role::LocalTransport,
+        ] {
+            assert!(forbidden_rule(Role::ModuleServer, target).is_none());
+        }
+        for target in [Role::RpcClient, Role::Cli, Role::Server] {
+            assert!(forbidden_rule(Role::ModuleServer, target).is_some());
+        }
+    }
+
+    #[test]
+    fn local_transport_serves_servers_and_clients_and_depends_on_nothing() {
+        for source in [Role::Server, Role::ModuleServer, Role::RpcClient] {
+            assert!(forbidden_rule(source, Role::LocalTransport).is_none());
+        }
+        for source in [Role::Application, Role::Infra, Role::Frontend] {
+            assert!(forbidden_rule(source, Role::LocalTransport).is_some());
+        }
+        for target in [Role::Models, Role::Wire] {
+            assert!(forbidden_rule(Role::LocalTransport, target).is_some());
+        }
+    }
+
+    #[test]
+    fn instrumentation_is_open_to_product_crates_and_depends_on_nothing() {
+        for source in [Role::Models, Role::BackendLibrary, Role::Server, Role::Cli] {
+            assert!(forbidden_rule(source, Role::Instrumentation).is_none());
+        }
+        assert!(forbidden_rule(Role::Automation, Role::Instrumentation).is_some());
+        assert!(forbidden_rule(Role::Instrumentation, Role::Models).is_some());
+    }
+
+    #[test]
+    fn external_rules_keep_frameworks_and_storage_out_of_inner_layers_and_clients() {
+        for framework in ["sqlx", "tonic", "prost", "axum"] {
+            assert!(forbidden_external_rule(Role::Models, framework).is_some());
+        }
+        assert!(forbidden_external_rule(Role::Application, "tonic").is_some());
+        assert!(forbidden_external_rule(Role::Application, "sqlx").is_none());
+        assert!(forbidden_external_rule(Role::Wire, "sqlx").is_some());
+        assert!(forbidden_external_rule(Role::Wire, "tonic").is_none());
+        assert!(forbidden_external_rule(Role::RpcClient, "sqlx").is_some());
+        assert!(forbidden_external_rule(Role::Server, "sqlx").is_none());
     }
 
     #[test]
@@ -469,8 +828,9 @@ mod tests {
     }
 
     #[test]
-    fn infrastructure_avoids_wire_contracts_process_roots_and_rpc_clients() {
-        for target in [Role::Wire, Role::Cli, Role::Server, Role::RpcClient] {
+    fn infrastructure_persists_wire_contracts_but_avoids_process_roots_and_rpc_clients() {
+        assert!(forbidden_rule(Role::Infra, Role::Wire).is_none());
+        for target in [Role::Cli, Role::Server, Role::RpcClient] {
             assert!(forbidden_rule(Role::Infra, target).is_some());
         }
     }

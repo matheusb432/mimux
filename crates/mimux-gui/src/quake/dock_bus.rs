@@ -14,8 +14,14 @@ use std::{
 use gtk4::{gio, glib, prelude::*};
 use mimux_models::quake::placement::QuakeEdge;
 
-use super::dock::{DOCK_CONTRACT_VERSION, QUAKE_INTERFACE, QuakeDock, SummonReason};
-use crate::shell_bus;
+use super::{
+    attention::{self, AttentionAnswer},
+    dock::{DOCK_CONTRACT_VERSION, QUAKE_INTERFACE, QuakeDock, SummonReason},
+};
+use crate::{
+    shell_bus,
+    window_shell::agents::desk_attention::{DeskAttention, DeskAttentionId, DeskAttentionRefusal},
+};
 
 const INTERFACE_XML: &str = r#"<node>
   <interface name="io.github.mimux.Quake1">
@@ -23,11 +29,18 @@ const INTERFACE_XML: &str = r#"<node>
     <property name="WindowPath" type="o" access="read"/>
     <property name="Placement" type="a{sv}" access="read"/>
     <property name="Pinned" type="b" access="read"/>
+    <property name="Attention" type="a{sv}" access="read"/>
     <method name="ResizedTo">
       <arg type="a{sv}" name="size" direction="in"/>
     </method>
     <method name="Summoned">
       <arg type="a{sv}" name="details" direction="in"/>
+    </method>
+    <method name="AnswerAgent">
+      <arg type="a{sv}" name="answer" direction="in"/>
+    </method>
+    <method name="ShowAgent">
+      <arg type="a{sv}" name="entry" direction="in"/>
     </method>
   </interface>
 </node>"#;
@@ -39,6 +52,12 @@ const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
 pub trait QuakeWindowLink {
     /// The extension showed the quake for `reason`.
     fn summoned(&self, reason: SummonReason);
+
+    /// Mimux Shell answers an agent in the `Attention` property, as from a notification.
+    fn answer_agent(&self, answer: AttentionAnswer) -> Result<(), DeskAttentionRefusal>;
+
+    /// Mimux Shell is about to show the quake on the agent `id` names.
+    fn show_agent(&self, id: &DeskAttentionId) -> Result<(), DeskAttentionRefusal>;
 }
 
 struct DockState {
@@ -47,6 +66,8 @@ struct DockState {
     dock: RefCell<QuakeDock>,
     window_path: RefCell<String>,
     window: RefCell<Option<Rc<dyn QuakeWindowLink>>>,
+    /// The `Attention` property, as last announced.
+    attention: RefCell<glib::Variant>,
     /// Whether the extension served the quake's last show, so a repeated failure logs once.
     shell_answered: Cell<bool>,
 }
@@ -72,6 +93,7 @@ impl QuakeDockBus {
             dock: RefCell::new(dock),
             window_path: RefCell::new(NO_WINDOW_PATH.to_owned()),
             window: RefCell::default(),
+            attention: RefCell::new(attention::attention_variant(&DeskAttention::default())),
             shell_answered: Cell::new(true),
         });
         let registration = register(&state)?;
@@ -81,11 +103,13 @@ impl QuakeDockBus {
             state,
         };
         let placement = bus.state.dock.borrow().placement_variant();
+        let attention = bus.state.attention.borrow().clone();
         bus.state.properties_changed(&[
             ("Version", DOCK_CONTRACT_VERSION.to_variant()),
             ("WindowPath", object_path_variant(NO_WINDOW_PATH)),
             ("Placement", placement),
             ("Pinned", false.to_variant()),
+            ("Attention", attention),
         ]);
         Ok(bus)
     }
@@ -117,6 +141,16 @@ impl QuakeDockBus {
             self.state
                 .properties_changed(&[("Pinned", pinned.to_variant())]);
         }
+    }
+
+    /// Announces the agents that need the owner when they changed.
+    pub fn publish_attention(&self, attention: &DeskAttention) {
+        let variant = attention::attention_variant(attention);
+        if *self.state.attention.borrow() == variant {
+            return;
+        }
+        self.state.attention.replace(variant.clone());
+        self.state.properties_changed(&[("Attention", variant)]);
     }
 
     /// Asks the extension to show the quake, sliding it in and giving it focus; false when no
@@ -191,6 +225,28 @@ impl DockState {
                     window.summoned(SummonReason::from_variant(details));
                 }
             }
+            "AnswerAgent" => match AttentionAnswer::from_variant(details) {
+                Ok(answer) => {
+                    let answered = self
+                        .window_link()
+                        .and_then(|window| window.answer_agent(answer));
+                    return_attention_outcome(invocation, answered);
+                }
+                Err(error) => invocation.return_gerror(glib::Error::new(
+                    gio::DBusError::InvalidArgs,
+                    &error.to_string(),
+                )),
+            },
+            "ShowAgent" => match attention::shown_entry(details) {
+                Ok(id) => {
+                    let shown = self.window_link().and_then(|window| window.show_agent(&id));
+                    return_attention_outcome(invocation, shown);
+                }
+                Err(error) => invocation.return_gerror(glib::Error::new(
+                    gio::DBusError::InvalidArgs,
+                    &error.to_string(),
+                )),
+            },
             _ => invocation.return_gerror(glib::Error::new(
                 gio::DBusError::UnknownMethod,
                 "the quake's dock has no such method",
@@ -221,8 +277,17 @@ impl DockState {
             "Version" => DOCK_CONTRACT_VERSION.to_variant(),
             "WindowPath" => object_path_variant(&self.window_path.borrow()),
             "Placement" => self.dock.borrow().placement_variant(),
+            "Attention" => self.attention.borrow().clone(),
             _ => self.dock.borrow().pinned().to_variant(),
         }
+    }
+
+    /// The quake window's link; before the window exists, no entry can be acted on.
+    fn window_link(&self) -> Result<Rc<dyn QuakeWindowLink>, DeskAttentionRefusal> {
+        self.window
+            .borrow()
+            .clone()
+            .ok_or(DeskAttentionRefusal::Unavailable)
     }
 }
 
@@ -255,6 +320,22 @@ fn register(state: &Rc<DockState>) -> Result<gio::RegistrationId, glib::Error> {
                 .map_or_else(|| false.to_variant(), |state| state.property(name))
         })
         .build()
+}
+
+/// Answers an `AnswerAgent` or `ShowAgent` call: a refusal fails it, naming why.
+fn return_attention_outcome(
+    invocation: gio::DBusMethodInvocation,
+    outcome: Result<(), DeskAttentionRefusal>,
+) {
+    match outcome {
+        Ok(()) => invocation.return_value(None),
+        Err(refusal) => {
+            invocation.return_gerror(glib::Error::new(
+                gio::DBusError::Failed,
+                &refusal.to_string(),
+            ));
+        }
+    }
 }
 
 /// `path` as a D-Bus object path, or the root when it is not one.

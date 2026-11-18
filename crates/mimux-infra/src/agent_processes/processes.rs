@@ -129,6 +129,22 @@ mod tests {
             .unwrap()
     }
 
+    /// Waits until `pid` runs `command`: until the fork execs, it holds its parent's environment.
+    fn wait_for_exec(pid: u32, command: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            if comm.trim_end() == command {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "process {pid} did not exec {command} within 5 s; its command is {comm:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn a_running_process_runs_until_it_exits_or_its_pid_names_another_start() {
         let mut child = Command::new("sleep").arg("30").spawn().unwrap();
@@ -167,6 +183,7 @@ mod tests {
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
+        wait_for_exec(child.id(), "sleep");
         let environment = claude_process_environment(child.id());
         child.kill().unwrap();
         child.wait().unwrap();

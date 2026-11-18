@@ -2,10 +2,11 @@ syntax = "proto3";
 
 package mimux.v1;
 
-// Asks a box for the workspace records it changed after `cursor`, or every record without one.
-// The box announces itself first, then sends its records in change order, a page at a time, and
-// each later change as it commits, until the stream closes. A box's peer opens this stream through
-// `mimux workspace watch` on that box.
+// Asks a box for the records every module replicates that it changed after `cursor`, or every
+// record without one. The box announces itself first, then sends its records in change order, a
+// page at a time, and each later change as it commits, until the stream closes; between pages it
+// sends each module's presence list when the module publishes one. A box's peer opens this stream
+// through `mimux workspace watch` on that box.
 message WatchWorkspaceRequest {
   optional WorkspaceCursor cursor = 1;
 }
@@ -19,6 +20,7 @@ message WatchWorkspaceResponse {
   oneof response {
     WorkspaceAnnouncement announcement = 1;
     WorkspaceRecords records = 2;
+    WorkspacePresence presence = 3;
   }
 }
 
@@ -30,6 +32,16 @@ message WorkspaceAnnouncement {
   // The Tailscale HTTPS origin at which the box serves the app, which the observing box tells its
   // clients so they can call this box instead; absent while the box serves none.
   optional string https_origin = 4;
+  // How the box encodes its records; a box reads only streams of its own format. Boxes that
+  // predate the replica module send none.
+  uint32 format = 5;
+}
+
+// What one module on the box holds live, such as the tasks agents work on there. It replaces the
+// module's previous list from the box and lapses when the stream ends; the receiver stores none.
+message WorkspacePresence {
+  string module = 1;
+  repeated bytes entries = 2;
 }
 
 // Records in change order, and the revision a cursor reaches once it holds them. `more` is set
@@ -41,9 +53,9 @@ message WorkspaceRecords {
   bool more = 3;
 }
 
-// One version of a record. `kind` and `key` are the record's identity, as `workspace_record`
-// stores them; a tombstone sets `deleted` and carries no value, and a record that is not deleted
-// but carries no value this build knows comes from a newer peer.
+// One version of a record. `kind`, named `<module>.<kind>`, and `key` are the record's identity;
+// a tombstone sets `deleted` and carries no value. `value` is the record's value as its module's
+// wire contract encodes it, such as core's `Workspace*` messages below.
 message WorkspaceRecord {
   string kind = 1;
   string key = 2;
@@ -51,22 +63,9 @@ message WorkspaceRecord {
   string version_machine = 4;
   uint64 sync_rev = 5;
   bool deleted = 6;
-  oneof value {
-    WorkspaceTerminalAction terminal_action = 10;
-    WorkspaceTerminalBuiltInAction terminal_built_in_action = 11;
-    WorkspaceTerminalWidgetControl terminal_widget_control = 12;
-    WorkspaceTerminalKeybar terminal_keybar = 13;
-    WorkspaceCmdPaletteMenu cmd_palette_menu = 14;
-    WorkspaceTerminalControls terminal_controls = 15;
-    WorkspaceTerminalLayout terminal_layout = 16;
-    WorkspaceSystemSettings system_settings = 17;
-    WorkspaceProject project = 18;
-    WorkspaceProjectTabs project_tabs = 19;
-    WorkspaceProfile profile = 20;
-    WorkspaceProfileOrder profile_order = 21;
-    WorkspaceProfileProjects profile_projects = 22;
-    WorkspacePairedDevice paired_device = 23;
-  }
+  optional bytes value = 7;
+  // Format 1 carried core's values in a oneof of these fields.
+  reserved 10 to 23;
 }
 
 // A terminal action by the identity every box gives it.

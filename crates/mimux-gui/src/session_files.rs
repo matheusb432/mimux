@@ -13,6 +13,7 @@ use mimux_models::{
     terminal::{TerminalCell, TerminalPathKind, TerminalRowCells},
 };
 use mimux_wire::pb;
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::{file_preview::FilePreview, remote_file_copies::RemoteFileCopies};
@@ -24,8 +25,19 @@ const FOLDER_PAGES_MAX: usize = 4;
 
 #[derive(Clone)]
 pub struct SessionFiles {
-    client: MimuxClient,
+    /// The window's client; empty until the server first answers a window that started without
+    /// it, and requests made meanwhile wait for it.
+    client: watch::Receiver<Option<MimuxClient>>,
     runtime: tokio::runtime::Handle,
+}
+
+/// Gives a window's [`SessionFiles`] its client once the server first answers.
+pub struct SessionFilesConnection(watch::Sender<Option<MimuxClient>>);
+
+impl SessionFilesConnection {
+    pub fn connect(&self, client: MimuxClient) {
+        self.0.send_replace(Some(client));
+    }
 }
 
 /// A file or folder a session's machine confirmed under a terminal cell.
@@ -113,8 +125,18 @@ pub enum CopyHostFileError {
 
 impl SessionFiles {
     #[must_use]
-    pub const fn new(client: MimuxClient, runtime: tokio::runtime::Handle) -> Self {
-        Self { client, runtime }
+    pub fn new(client: MimuxClient, runtime: tokio::runtime::Handle) -> Self {
+        Self {
+            client: watch::Sender::new(Some(client)).subscribe(),
+            runtime,
+        }
+    }
+
+    /// Files whose requests wait until `connection` gives them the client.
+    #[must_use]
+    pub fn awaiting_server(runtime: tokio::runtime::Handle) -> (Self, SessionFilesConnection) {
+        let (connection, client) = watch::channel(None);
+        (Self { client, runtime }, SessionFilesConnection(connection))
     }
 
     /// Resolves the path-shaped token covering `cell` in `row_cells`, a row of `session`'s
@@ -126,7 +148,7 @@ impl SessionFiles {
         cell: TerminalCell,
     ) -> impl Future<Output = Result<Option<ResolvedTerminalPath>, ResolveTerminalPathError>> + 'static
     {
-        let client = self.client.clone();
+        let clients = self.client.clone();
         let message = pb::ResolveTerminalPathRequest {
             session_name: session.name().to_string(),
             host: host_name(session),
@@ -135,6 +157,9 @@ impl SessionFiles {
             row: u32::from(cell.row),
         };
         let resolve = AbortOnDropHandle::new(self.runtime.spawn(async move {
+            let client = connected(clients)
+                .await
+                .ok_or(ResolveTerminalPathError::Stopped)?;
             let response = client
                 .terminal_sessions()
                 .resolve_terminal_path(host_request(message))
@@ -157,9 +182,12 @@ impl SessionFiles {
         session: &HostSession,
         path: AbsoluteFilePath,
     ) -> impl Future<Output = Result<FilePreview, ReadFilePreviewError>> + 'static {
-        let client = self.client.clone();
+        let clients = self.client.clone();
         let host = host_name(session);
         let read = AbortOnDropHandle::new(self.runtime.spawn(async move {
+            let client = connected(clients)
+                .await
+                .ok_or(ReadFilePreviewError::Stopped)?;
             let response = client
                 .files()
                 .read_file(read_file_request(
@@ -189,8 +217,9 @@ impl SessionFiles {
         size_bytes: Option<u64>,
         copies: RemoteFileCopies,
     ) -> impl Future<Output = Result<PathBuf, CopyHostFileError>> + 'static {
-        let client = self.client.clone();
+        let clients = self.client.clone();
         let copy = AbortOnDropHandle::new(self.runtime.spawn(async move {
+            let client = connected(clients).await.ok_or(CopyHostFileError::Stopped)?;
             let response = client
                 .files()
                 .read_file(read_file_request(
@@ -223,16 +252,28 @@ impl SessionFiles {
         session: &HostSession,
         folder: AbsoluteFilePath,
     ) -> impl Future<Output = Result<FolderListing, ListFolderError>> + 'static {
-        let client = self.client.clone();
+        let clients = self.client.clone();
         let target =
             pb::list_directory_request::Target::TerminalSession(pb::TerminalSessionDirectory {
                 session_name: session.name().to_string(),
                 host: host_name(session),
                 path: folder.into_inner(),
             });
-        let list = AbortOnDropHandle::new(self.runtime.spawn(list_pages(client, target)));
+        let list = AbortOnDropHandle::new(self.runtime.spawn(async move {
+            let client = connected(clients).await.ok_or(ListFolderError::Stopped)?;
+            list_pages(client, target).await
+        }));
         async move { list.await.map_err(|_| ListFolderError::Stopped)? }
     }
+}
+
+/// The window's client once the server answered; `None` once the window stopped waiting for it.
+async fn connected(mut clients: watch::Receiver<Option<MimuxClient>>) -> Option<MimuxClient> {
+    clients
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|client| client.clone())
 }
 
 async fn list_pages(

@@ -4,14 +4,15 @@
 use mimux_models::{
     TerminalTabTitleMode,
     ghostty::{
-        DesktopWindow, FontFamily, Theme, ThemeSwatch,
+        DesktopWindow, FontFamily, ShaderPath, Theme, ThemeSwatch,
         config::{CustomShader, CustomShaderAnimation, ShaderFrameRate},
-        shader_catalog::{CatalogShaderIndex, ShaderCatalog, ShaderRole},
+        shader_catalog::{ShaderCatalog, ShaderRole},
     },
 };
 
 use super::{
-    AppearanceField, AppearancePanel, AppearanceRow, CHOICE_ROWS_MAX, Expansion, limited,
+    AppearanceField, AppearancePanel, AppearanceRow, CHOICE_ROWS_MAX, Expansion, STRIP_ROLES,
+    StripCard, limited,
     shader_stack::{self, StackEntry},
 };
 use crate::{
@@ -42,7 +43,6 @@ impl AppearancePanel {
         let catalog = self.catalog().unwrap_or(&empty);
         let saved_entries =
             shader_stack::entries(saved.shaders.as_ref(), &inherited.shaders, catalog);
-        let saved_names = shader_stack::names(&saved_entries);
         AppearancePanelView {
             font: FieldView {
                 value: font_label(font),
@@ -71,18 +71,12 @@ impl AppearancePanel {
                 marks: marks(AppearanceField::Opacity),
             },
             edited_window: self.edited_window_view(),
-            shaders: FieldView {
-                value: entries
-                    .iter()
-                    .map(|entry| ShaderRowView {
-                        name: entry.name.clone(),
-                        role: entry.catalog.map(|index| catalog.shader(index).role),
-                        added: !saved_names.contains(entry.name.as_str()),
-                    })
-                    .collect(),
-                inherited: shaders_label(&inherited.shaders),
-                marks: marks(AppearanceField::Shaders),
-            },
+            shaders: self.shaders_view(
+                &entries,
+                &saved_entries,
+                catalog,
+                marks(AppearanceField::Shaders),
+            ),
             animation: FieldView {
                 value: self.shown_animation(),
                 inherited: animation_label(inherited.animate).to_owned(),
@@ -103,6 +97,141 @@ impl AppearancePanel {
                 None => (self.state.preview == AppearancePreview::OtherEditor)
                     .then_some(PanelNotice::OtherEditorPreviewing),
             },
+        }
+    }
+
+    /// The Shaders group: each role's row with what the draft keeps for it, then the shaders
+    /// outside the catalog.
+    fn shaders_view(
+        &self,
+        entries: &[StackEntry],
+        saved_entries: &[StackEntry],
+        catalog: &ShaderCatalog,
+        marks: FieldMarks,
+    ) -> ShadersView {
+        let kept = |entries: &[StackEntry], role: ShaderRole| -> Vec<ChosenShaderView> {
+            entries
+                .iter()
+                .filter_map(|entry| entry.catalog)
+                .map(|index| catalog.shader(index))
+                .filter(|shader| shader.role == role)
+                .map(|shader| ChosenShaderView {
+                    title: shader_title(&shader.name),
+                    path: shader.path.clone(),
+                })
+                .collect()
+        };
+        let open = match &self.expansion {
+            Some(Expansion::Shaders { role, .. }) => Some(*role),
+            _ => None,
+        };
+        let saved_names = shader_stack::names(saved_entries);
+        ShadersView {
+            roles: STRIP_ROLES
+                .into_iter()
+                .map(|role| {
+                    let chosen = kept(entries, role);
+                    ShaderRoleRowView {
+                        role,
+                        title: role_title(role),
+                        caption: role_caption(role),
+                        unsaved: chosen != kept(saved_entries, role),
+                        chosen,
+                        open: open == Some(role),
+                    }
+                })
+                .collect(),
+            outside: entries
+                .iter()
+                .filter(|entry| entry.catalog.is_none())
+                .map(|entry| OutsideShaderView {
+                    name: entry.name.clone(),
+                    unsaved: !saved_names.contains(entry.name.as_str()),
+                })
+                .collect(),
+            inherited: shaders_label(&self.inherited().shaders),
+            marks,
+        }
+    }
+
+    /// The strip on `role` with `highlighted` previewing.
+    fn strip_view(
+        &self,
+        role: ShaderRole,
+        highlighted: StripCard,
+        entries: &[StackEntry],
+    ) -> ShaderStripView {
+        let shaders = &self.choices.shaders;
+        let notice = shaders.failure_notice("shaders").or_else(|| {
+            shaders
+                .list()
+                .and_then(|load| load.failure.as_ref())
+                .map(|failure| format!("Every shader is an overlay: {failure:#}"))
+        });
+        let Some(catalog) = self.catalog() else {
+            return ShaderStripView {
+                role,
+                tabs: STRIP_ROLES
+                    .into_iter()
+                    .map(|role| StripTabView {
+                        role,
+                        title: role_title(role),
+                        count: 0,
+                    })
+                    .collect(),
+                cards: Vec::new(),
+                highlighted: None,
+                loading: shaders.reading(),
+                notice,
+            };
+        };
+        let selection = shader_stack::selection(entries, catalog);
+        let kept = shader_stack::kept_card(entries, catalog, role);
+        let cards = self
+            .strip_cards(role)
+            .into_iter()
+            .map(|card| {
+                let shader = match card {
+                    StripCard::Shader(index) => Some(catalog.shader(index)),
+                    StripCard::None => None,
+                };
+                StripCardView {
+                    card,
+                    title: shader
+                        .map_or_else(|| "None".to_owned(), |shader| shader_title(&shader.name)),
+                    path: shader.map(|shader| shader.path.clone()),
+                    kept: match card {
+                        StripCard::Shader(index) => selection.contains(index),
+                        StripCard::None => kept == Some(StripCard::None),
+                    },
+                    highlighted: card == highlighted,
+                }
+            })
+            .collect();
+        let highlighted = match highlighted {
+            StripCard::Shader(index) => catalog.get(index).map(|shader| StripDescriptionView {
+                title: shader_title(&shader.name),
+                description: shader.description.clone(),
+            }),
+            StripCard::None => Some(StripDescriptionView {
+                title: "None".to_owned(),
+                description: format!("No {} shader", role_title(role).to_lowercase()),
+            }),
+        };
+        ShaderStripView {
+            role,
+            tabs: STRIP_ROLES
+                .into_iter()
+                .map(|role| StripTabView {
+                    role,
+                    title: role_title(role),
+                    count: catalog.role_shaders(role).count(),
+                })
+                .collect(),
+            cards,
+            highlighted,
+            loading: false,
+            notice,
         }
     }
 
@@ -173,46 +302,8 @@ impl AppearancePanel {
                     failure: choices.themes.failure_notice("themes"),
                 })
             }
-            Expansion::Shaders { highlighted } => {
-                let read_failure = choices.shaders.failure_notice("shaders");
-                let Some(shaders) = choices.shaders.list() else {
-                    return Some(ExpandedView::Shaders(ShaderCatalogView {
-                        roles: Vec::new(),
-                        loading: choices.shaders.reading(),
-                        failure: None,
-                        read_failure,
-                    }));
-                };
-                let catalog = &shaders.catalog;
-                let selection = shader_stack::selection(entries, catalog);
-                ExpandedView::Shaders(ShaderCatalogView {
-                    roles: catalog
-                        .roles()
-                        .into_iter()
-                        .map(|role| ShaderRoleView {
-                            role,
-                            shaders: catalog
-                                .role_shaders(role)
-                                .map(|index| {
-                                    let shader = catalog.shader(index);
-                                    CatalogShaderView {
-                                        index,
-                                        name: shader.name.clone(),
-                                        description: shader.description.clone(),
-                                        in_stack: selection.contains(index),
-                                        highlighted: *highlighted == Some(index),
-                                    }
-                                })
-                                .collect(),
-                        })
-                        .collect(),
-                    loading: false,
-                    failure: shaders
-                        .failure
-                        .as_ref()
-                        .map(|failure| format!("{failure:#}")),
-                    read_failure,
-                })
+            Expansion::Shaders { role, highlighted } => {
+                ExpandedView::Shaders(self.strip_view(*role, *highlighted, entries))
             }
         })
     }
@@ -229,8 +320,8 @@ pub struct AppearancePanelView {
     pub padding: FieldView<u16>,
     pub opacity: FieldView<u16>,
     pub edited_window: EditedWindowView,
-    /// The edited window's stack in the order its shaders run.
-    pub shaders: FieldView<Vec<ShaderRowView>>,
+    /// The edited window's shaders by role.
+    pub shaders: ShadersView,
     /// When animated shaders draw on their own.
     pub animation: FieldView<CustomShaderAnimation>,
     /// How often animated shaders draw on their own.
@@ -269,20 +360,53 @@ pub struct FieldMarks {
     pub unsaved: bool,
 }
 
+/// The Shaders group: each role's row, then the shaders outside the catalog.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ShaderRowView {
+pub struct ShadersView {
+    /// In [`STRIP_ROLES`] order.
+    pub roles: Vec<ShaderRoleRowView>,
+    /// Shaders the stack runs that the catalog does not list, after the catalog's.
+    pub outside: Vec<OutsideShaderView>,
+    /// The Ghostty configuration's shaders in words.
+    pub inherited: String,
+    pub marks: FieldMarks,
+}
+
+/// A role's row: what it does and the shaders the draft keeps for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ShaderRoleRowView {
+    pub role: ShaderRole,
+    pub title: &'static str,
+    pub caption: &'static str,
+    /// In stack order; overlays may be several, other roles hold one at most.
+    pub chosen: Vec<ChosenShaderView>,
+    /// The saved choices keep other shaders for the role.
+    pub unsaved: bool,
+    /// The strip shows the role.
+    pub open: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChosenShaderView {
+    pub title: String,
+    /// Names the shader's picture.
+    pub path: ShaderPath,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OutsideShaderView {
+    /// The file's stem.
     pub name: String,
-    /// Absent for a shader outside the catalog.
-    pub role: Option<ShaderRole>,
     /// The saved stack lacks the shader.
-    pub added: bool,
+    pub unsaved: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExpandedView {
     Fonts(ChoiceListView<FontFamily>),
     Themes(ChoiceListView<ThemeChoice>),
-    Shaders(ShaderCatalogView),
+    /// The shader strip over the terminal.
+    Shaders(ShaderStripView),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -306,29 +430,45 @@ pub struct ChoiceRowView<T> {
     pub ghostty: bool,
 }
 
+/// The strip over the terminal: a tab per role, the open role's cards, and the highlighted
+/// card's words.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ShaderCatalogView {
-    pub roles: Vec<ShaderRoleView>,
-    pub loading: bool,
-    /// Why the configured catalog was not used, so every shader is an overlay.
-    pub failure: Option<String>,
-    /// Why the latest read of the shaders failed, and whether the roles are from an earlier one.
-    pub read_failure: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ShaderRoleView {
+pub struct ShaderStripView {
     pub role: ShaderRole,
-    pub shaders: Vec<CatalogShaderView>,
+    /// In [`STRIP_ROLES`] order.
+    pub tabs: Vec<StripTabView>,
+    /// None first for an exclusive role, then the role's shaders by title.
+    pub cards: Vec<StripCardView>,
+    pub highlighted: Option<StripDescriptionView>,
+    /// The catalog is still being read for the first time.
+    pub loading: bool,
+    /// Why the catalog could not be read, or why every shader is an overlay.
+    pub notice: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CatalogShaderView {
-    pub index: CatalogShaderIndex,
-    pub name: String,
-    pub description: String,
-    pub in_stack: bool,
+pub struct StripTabView {
+    pub role: ShaderRole,
+    pub title: &'static str,
+    /// The catalog's shaders of the role.
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StripCardView {
+    pub card: StripCard,
+    pub title: String,
+    /// The shader's file, which names its picture; none for the None card.
+    pub path: Option<ShaderPath>,
+    /// The draft keeps the card.
+    pub kept: bool,
     pub highlighted: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StripDescriptionView {
+    pub title: String,
+    pub description: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -354,7 +494,7 @@ pub const fn animation_label(animation: CustomShaderAnimation) -> &'static str {
 #[must_use]
 pub fn shader_fps_label(rate: ShaderFrameRate) -> String {
     match rate {
-        ShaderFrameRate::Target(target) => format!("Up to {target} fps"),
+        ShaderFrameRate::Target(target) => format!("{target} fps or more"),
         ShaderFrameRate::Uncapped => "Uncapped".to_owned(),
     }
 }
@@ -365,6 +505,45 @@ fn font_label(font: Option<&FontFamily>) -> String {
 
 fn theme_label(theme: Option<&Theme>) -> String {
     theme.map_or(GHOSTTY_COLORS, AsRef::as_ref).to_owned()
+}
+
+/// A role as its row and tab name it.
+#[must_use]
+pub const fn role_title(role: ShaderRole) -> &'static str {
+    match role {
+        ShaderRole::Landscape => "Landscape",
+        ShaderRole::Cursor => "Cursor",
+        ShaderRole::Trail => "Trail",
+        ShaderRole::Typing => "Typing",
+        ShaderRole::Overlay => "Overlays",
+    }
+}
+
+/// What a role's shaders do, in a few words.
+const fn role_caption(role: ShaderRole) -> &'static str {
+    match role {
+        ShaderRole::Landscape => "A scene behind your text",
+        ShaderRole::Cursor => "Restyles the cursor itself",
+        ShaderRole::Trail => "Follows the cursor when it jumps",
+        ShaderRole::Typing => "Sparks at the cursor as you type",
+        ShaderRole::Overlay => "Effects over everything, any number",
+    }
+}
+
+/// A catalog shader's name in words: its file stem with `_` and `-` as spaces and a leading
+/// `cursor` dropped, which its role already says, starting with a capital.
+#[must_use]
+pub(super) fn shader_title(name: &str) -> String {
+    let words = name.replace(['_', '-'], " ");
+    let words = words.trim();
+    let words = words
+        .strip_prefix("cursor ")
+        .filter(|rest| !rest.trim().is_empty())
+        .unwrap_or(words);
+    let mut characters = words.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
 }
 
 fn shaders_label(shaders: &[CustomShader]) -> String {

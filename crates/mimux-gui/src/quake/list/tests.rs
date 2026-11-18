@@ -1,9 +1,11 @@
 //! The quake list's rows, selection, and commands against a fixed catalog and set of tabs.
 
+use mimux_application::ghostty::ports::NativeTabProject;
 use mimux_models::{
-    Profile, ProfileFileFilter, ProfileId, ProfileName, Project, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectStatus, RemoteHostListing, RemoteHostSessions,
-    profiles::appearance::ProfileAppearance, terminal_catalog::TerminalCatalog,
+    Profile, ProfileFileFilter, ProfileId, ProfileName, Project, ProjectAppearance,
+    ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, RemoteHostListing,
+    RemoteHostSessions, profiles::appearance::ProfileAppearance, terminal::AttachedTerminal,
+    terminal_catalog::TerminalCatalog,
 };
 
 use super::*;
@@ -61,6 +63,10 @@ struct Fixture {
     sessions: Vec<HostSession>,
     selected: usize,
     scratch: Vec<HostSession>,
+    /// Whether each tab shows its session's scratch companion.
+    scratch_shown: bool,
+    /// The project the quake opened each of these sessions' tabs in.
+    opened_in: Vec<(HostSession, NativeTabProject)>,
     list: QuakeList,
 }
 
@@ -72,6 +78,8 @@ impl Fixture {
             sessions: vec![local("quake"), local("atlas"), remote("laptop", "quake")],
             selected: 0,
             scratch: vec![local("quake"), local("quake-1"), remote("laptop", "quake")],
+            scratch_shown: false,
+            opened_in: Vec::new(),
             list: QuakeList::default(),
         }
     }
@@ -82,9 +90,21 @@ impl Fixture {
             sessions,
             selected,
             scratch,
+            scratch_shown,
+            opened_in,
             list,
         } = self;
-        list.command(command, &context(catalog, sessions, *selected, scratch))
+        list.command(
+            command,
+            &context(
+                catalog,
+                sessions,
+                *selected,
+                scratch,
+                *scratch_shown,
+                opened_in,
+            ),
+        )
     }
 
     fn view(&self) -> Option<QuakeListView> {
@@ -93,6 +113,8 @@ impl Fixture {
             &self.sessions,
             self.selected,
             &self.scratch,
+            self.scratch_shown,
+            &self.opened_in,
         ))
     }
 
@@ -110,23 +132,42 @@ impl Fixture {
     }
 }
 
-/// The quake shows `sessions` as tabs numbered from 1, `selected` among them.
+/// A new tab's folder, inherited from the pane the tab of `session` shows.
+fn inherited(session: HostSession, attached: AttachedTerminal) -> ScratchFolder {
+    ScratchFolder::Inherited(ShownTerminal { session, attached })
+}
+
+/// The quake shows `sessions` as tabs numbered from 1, `selected` among them, each showing its
+/// session's scratch companion when `scratch_shown` and opened in the project `opened_in` pairs
+/// with its session.
 fn context<'a>(
     catalog: &'a TerminalCatalog,
     sessions: &'a [HostSession],
     selected: usize,
     scratch: &'a [HostSession],
+    scratch_shown: bool,
+    opened_in: &[(HostSession, NativeTabProject)],
 ) -> QuakeContext<'a> {
     QuakeContext {
+        holds_local_shells: false,
         tabs: sessions
             .iter()
             .enumerate()
             .map(|(index, session)| QuakeTab {
                 id: NativeTabId::for_tests(index as u64 + 1),
-                session,
+                session: session.clone(),
                 mark: None,
                 selected: index == selected,
                 stopped: false,
+                attached: if scratch_shown {
+                    AttachedTerminal::Scratch
+                } else {
+                    AttachedTerminal::Session
+                },
+                project: opened_in
+                    .iter()
+                    .find(|(opened, _)| opened == session)
+                    .map(|(_, project)| project.clone()),
             })
             .collect(),
         catalog: Some(catalog),
@@ -395,6 +436,7 @@ fn a_scratch_rows_pick_starts_a_scratch_session_on_that_machine() {
         Some(QuakeListEffect::Start {
             host: None,
             insert_after: None,
+            folder: ScratchFolder::Home,
         })
     );
 
@@ -410,6 +452,7 @@ fn a_scratch_rows_pick_starts_a_scratch_session_on_that_machine() {
         Some(QuakeListEffect::Start {
             host: Some(host("laptop")),
             insert_after: None,
+            folder: ScratchFolder::Home,
         })
     );
 }
@@ -431,7 +474,7 @@ fn a_session_row_stays_put_while_no_other_machine_answers() {
 }
 
 #[test]
-fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_and_machine() {
+fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_or_folder_and_machine() {
     let mut fixture = Fixture::new();
     fixture.sessions.push(remote("laptop", "atlas"));
     let atlas = project_id("ATL");
@@ -441,6 +484,7 @@ fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_and_machine() {
             QuakeListEffect::Start {
                 host: None,
                 insert_after: Some(local("quake")),
+                folder: inherited(local("quake"), AttachedTerminal::Session),
             },
         ),
         (
@@ -456,6 +500,7 @@ fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_and_machine() {
             QuakeListEffect::Start {
                 host: Some(host("laptop")),
                 insert_after: Some(remote("laptop", "quake")),
+                folder: inherited(remote("laptop", "quake"), AttachedTerminal::Session),
             },
         ),
         (
@@ -477,6 +522,18 @@ fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_and_machine() {
         assert_eq!(fixture.view(), None, "the list steps aside");
     }
 
+    fixture.scratch_shown = true;
+    fixture.selected = 0;
+    assert_eq!(
+        fixture.command(QuakeListCommand::NewTab),
+        Some(QuakeListEffect::Start {
+            host: None,
+            insert_after: Some(local("quake")),
+            folder: inherited(local("quake"), AttachedTerminal::Scratch),
+        }),
+        "a tab showing its scratch companion starts in the companion's folder"
+    );
+
     fixture.selected = usize::MAX;
     assert_eq!(
         fixture.command(QuakeListCommand::NewTab),
@@ -484,6 +541,30 @@ fn a_new_tab_starts_right_after_the_shown_tab_in_its_project_and_machine() {
         "with no tab shown, it opens the list"
     );
     assert!(fixture.view().is_some());
+}
+
+#[test]
+fn a_new_tab_on_a_project_shell_the_catalog_does_not_list_yet_starts_the_projects_next_shell() {
+    let mut fixture = Fixture::new();
+    let just_started = remote("laptop", "atlas-1");
+    fixture.sessions.push(just_started.clone());
+    fixture.opened_in.push((
+        just_started.clone(),
+        NativeTabProject {
+            id: project_id("ATL"),
+            name: ProjectName::try_new("Atlas".to_owned()).unwrap(),
+            appearance: ProjectAppearance::default(),
+        },
+    ));
+    fixture.selected = 3;
+    assert_eq!(
+        fixture.command(QuakeListCommand::NewTab),
+        Some(QuakeListEffect::StartProjectShell {
+            project: project_id("ATL"),
+            host: Some(host("laptop")),
+            insert_after: Some(just_started),
+        })
+    );
 }
 
 #[test]
@@ -532,6 +613,7 @@ fn rows_switch_attach_start_or_open_the_picker_and_close_the_list() {
         Some(QuakeListEffect::Start {
             host: Some(host("laptop")),
             insert_after: None,
+            folder: ScratchFolder::Home,
         })
     );
     assert_eq!(

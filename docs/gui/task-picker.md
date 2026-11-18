@@ -26,7 +26,7 @@ The picker takes the keyboard while it shows and gives it back to the terminal o
 
 The card shows the exact command line Enter runs, `pwf session` with the marked tasks, or else the highlighted one, and `-y`, since Enter is the confirmation, or why nothing runs, such as a model starting with `-`:
 
-- Enter runs it in a new session of the task's project on this machine and shows that session's tab right after the shown one, or after the project's other tabs when the shown tab is another project's, adding the project to the profile when needed; the picker then closes.
+- Enter runs it in the shown tab's session when that is a session of the task's project on this machine with nothing running in it, its only pane waiting at its shell; otherwise it runs it in a new session of the task's project on this machine and shows that session's tab right after the shown one, or after the project's other tabs when the shown tab is another project's, adding the project to the profile when needed. The picker then closes.
 - Shift+Enter does the same without showing the new tab, and keeps the picker open with its options; the started tasks lose their marks.
 - Ctrl+Enter types it into the shown tab's session when its shell waits idle, and closes the picker; a busy shell, a tab on another host, or the Settings tab keeps the picker open and says why.
 

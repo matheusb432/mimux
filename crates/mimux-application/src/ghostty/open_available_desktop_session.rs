@@ -4,31 +4,52 @@ use super::{
     Desktop,
     open_desktop_session::{self, OpenDesktopSession},
     ports::{DesktopClient, DesktopRenderer},
+    quake_sessions,
 };
 
+/// Where a session the desktop was asked to open belongs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OpenedAvailableSession {
+    /// Its tab opened in the profile, which gained its project when it lacked it.
+    InProfile,
+    /// It runs outside every active project, so no profile holds a tab for it and nothing
+    /// opened; the quake window keeps such sessions.
+    OutsideEveryProject,
+}
+
 /// Opens a session of an active project outside the desktop profile by adding the project to the
-/// profile first; a session of a member project opens directly. Joining starts a new saved-tab
-/// subscription, since the previous one may still deliver tabs it read before the open saved its
-/// tab, which would close that tab again.
+/// profile first; a session of a member project opens directly. A running session outside every
+/// active project opens nothing and says so. Joining starts a new saved-tab subscription, since
+/// the previous one may still deliver tabs it read before the open saved its tab, which would
+/// close that tab again.
 #[cqrsy::command]
 pub async fn execute(
     command: OpenDesktopSession,
     desktop: &mut Desktop,
     client: &impl DesktopClient,
     renderer: &impl DesktopRenderer,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<OpenedAvailableSession> {
     anyhow::ensure!(
         desktop.connected,
         "desktop is reconnecting; retry after a fresh snapshot"
     );
     let catalog = client.catalog(desktop.profile_id).await?;
-    let entry = catalog
+    let Some(entry) = catalog
         .sessions
         .iter()
         .find(|entry| entry.session == command.session)
-        .context("session belongs to no active project")?;
+    else {
+        let local_sessions = client.local_sessions().await?;
+        anyhow::ensure!(
+            quake_sessions::still_runs(&command.session, &local_sessions, &catalog.remote_hosts),
+            "{} isn't running",
+            command.session
+        );
+        return Ok(OpenedAvailableSession::OutsideEveryProject);
+    };
     if entry.in_profile {
-        return open_desktop_session::execute(command, desktop, client, renderer).await;
+        open_desktop_session::execute(command, desktop, client, renderer).await?;
+        return Ok(OpenedAvailableSession::InProfile);
     }
     client
         .add_profile_project(desktop.profile_id, &entry.project)
@@ -38,7 +59,7 @@ pub async fn execute(
         .generation
         .checked_add(1)
         .context("desktop generation overflow")?;
-    Ok(())
+    Ok(OpenedAvailableSession::InProfile)
 }
 
 #[cfg(test)]
@@ -46,7 +67,8 @@ mod tests {
     use mimux_models::{HostSession, ProfileTerminalTab, ProfileTerminalTabs, ProjectId};
 
     use crate::ghostty::{
-        DesktopEvent, open_available_desktop_session,
+        DesktopEvent,
+        open_available_desktop_session::{self, OpenedAvailableSession},
         open_desktop_session::OpenDesktopSession,
         test_support::{fixture, id, session},
     };
@@ -61,13 +83,14 @@ mod tests {
             })
             .await?;
 
-        open_available_desktop_session::execute(
+        let opened = open_available_desktop_session::execute(
             OpenDesktopSession::new(HostSession::local(session("beta"))),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
         )
         .await?;
+        assert_eq!(opened, OpenedAvailableSession::InProfile);
 
         let work = fixture.client.profiles.lock().unwrap()[0].clone();
         let members: Vec<_> = work
@@ -99,6 +122,38 @@ mod tests {
                 .iter()
                 .all(|entry| entry.in_profile)
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_running_session_outside_every_project_opens_no_tab_and_a_stopped_one_fails()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        fixture
+            .apply(DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(id(1), vec![])?,
+            })
+            .await?;
+        fixture.client.live.lock().unwrap().push(session("scratch"));
+        let tabs_before = fixture.renderer.keys();
+        let mut open = async |name: &str| {
+            open_available_desktop_session::execute(
+                OpenDesktopSession::new(HostSession::local(session(name))),
+                &mut fixture.desktop,
+                &fixture.client,
+                &fixture.renderer,
+            )
+            .await
+        };
+
+        assert_eq!(
+            open("scratch").await?,
+            OpenedAvailableSession::OutsideEveryProject
+        );
+        let stopped = open("gone").await.unwrap_err();
+        assert_eq!(stopped.to_string(), "gone isn't running");
+        assert_eq!(fixture.renderer.keys(), tabs_before, "neither opened a tab");
         Ok(())
     }
 

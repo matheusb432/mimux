@@ -126,10 +126,8 @@ mod tests {
     use super::*;
     use crate::{
         test_fixtures::{HeadlessWindow, local, project_id, session_tab},
-        window_shell::{
-            WindowSessions,
-            settings_program::{ProgramSearch, SettingsProgram},
-        },
+        window_capabilities::WindowCapabilities,
+        window_shell::settings_program::{ProgramSearch, SettingsProgram},
     };
 
     #[test]
@@ -140,7 +138,7 @@ mod tests {
             PathBuf::from("config.toml"),
             ProgramSearch::default(),
         );
-        let mut window = HeadlessWindow::with_settings(WindowSessions::ProfileTabs, Some(settings));
+        let mut window = HeadlessWindow::with_settings(WindowCapabilities::MAIN, Some(settings));
         assert_eq!(
             SummonContext::from_shell(&window.shell, true),
             SummonContext {

@@ -137,17 +137,17 @@ impl ConnectionSecurity {
         Ok(url)
     }
 
-    /// Grants the calling device's connection the mounted app, at `origin`'s authority.
+    /// Grants the calling device's connection the mounted app, at `origin`'s authority, reusing
+    /// the device's live grant for the same app and project.
     pub(crate) async fn issue_app_grant(
         &self,
         mounted: mimux_application::apps::mount_app::MountedApp,
         origin: ConnectionOrigin,
         connection: ConnectionAccess,
-    ) -> anyhow::Result<String> {
-        let credential = mimux_infra::connections::generate_credential()?;
-        let url = mimux_wire::apps::mounted_url(&credential, &mounted.link);
-        self.apps.lock().await.insert(
-            &credential,
+    ) -> anyhow::Result<app_grants::IssuedAppGrant> {
+        let new_credential = mimux_infra::connections::generate_credential()?;
+        Ok(self.apps.lock().await.issue(
+            new_credential,
             origin,
             app_grants::AppGrantAccess {
                 app: mounted.app,
@@ -155,8 +155,7 @@ impl ConnectionSecurity {
                 connection,
             },
             Instant::now(),
-        );
-        Ok(url)
+        ))
     }
 
     async fn authenticate(
@@ -296,7 +295,10 @@ impl ProtectedRoute {
                 return Some(Self::MountedFilePreview);
             }
         }
-        if !(path.starts_with("/api/") || path.starts_with("/mimux.") || path.starts_with("/grpc."))
+        if !(path.starts_with("/api/")
+            || path.starts_with("/mimux.")
+            || path.starts_with("/gtl.")
+            || path.starts_with("/grpc."))
         {
             return None;
         }
@@ -569,6 +571,11 @@ mod tests {
             (
                 Method::POST,
                 "/mimux.v1.ConnectionService/ListPairedDevices",
+                Some(ProtectedRoute::Rpc),
+            ),
+            (
+                Method::POST,
+                "/gtl.v1.ProjectService/ListActiveProjects",
                 Some(ProtectedRoute::Rpc),
             ),
             (

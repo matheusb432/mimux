@@ -1,4 +1,3 @@
-use anyhow::Context as _;
 use mimux_models::HostSession;
 
 use super::{
@@ -6,6 +5,7 @@ use super::{
     focus_desktop::{self, FocusDesktop},
     ports::{DesktopClient, DesktopRenderer},
     reconcile_desktop_tabs,
+    start_catalog_session::{self, CatalogMembership, StartCatalogSession, StartedCatalogSession},
 };
 
 /// A profile session to open, the tab of its project a new tab goes right after, and whether its
@@ -30,9 +30,8 @@ impl OpenDesktopSession {
     }
 }
 
-/// Opens a profile session in its tab, starting a missing session first, and shows it when the
-/// command asks. A remote session starts once its host's latest listing shows it missing; while
-/// the host is unreachable or not yet listed, its tab waits for it.
+/// Opens a profile session in its tab, starting a missing session first as
+/// [`start_catalog_session`] decides, and shows it when the command asks.
 #[cqrsy::command]
 pub async fn execute(
     command: OpenDesktopSession,
@@ -49,22 +48,18 @@ pub async fn execute(
         desktop.connected,
         "desktop is reconnecting; retry after a fresh snapshot"
     );
-    let catalog = client.catalog(desktop.profile_id).await?;
-    let entry = catalog
-        .sessions
-        .iter()
-        .find(|entry| entry.in_profile && entry.session == session)
-        .context("session does not belong to the desktop profile")?;
-    let should_start = session.host().map_or(!entry.live, |host| {
-        catalog
-            .remote_hosts
-            .iter()
-            .find(|state| &state.host == host)
-            .is_some_and(|state| state.listing.lists_as_ended(session.name()))
-    });
-    if should_start {
-        client.ensure_session(&session).await?;
-    }
+    let StartedCatalogSession {
+        started: should_start,
+        ..
+    } = start_catalog_session::execute(
+        StartCatalogSession {
+            profile_id: desktop.profile_id,
+            session: session.clone(),
+            membership: CatalogMembership::Profile,
+        },
+        client,
+    )
+    .await?;
     // A stopped tab's native surface may remain, showing why it ended; a fresh one replaces it.
     let replace_native = (should_start && session.host().is_none()) || desktop.is_stopped(&session);
     if replace_native {

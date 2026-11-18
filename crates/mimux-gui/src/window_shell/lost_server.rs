@@ -1,5 +1,5 @@
-//! What a window shows while it cannot reach its Mimux server, after the MUX-0303 status panel
-//! pick: the header's notice and the panel over the content area.
+//! What a window shows while it cannot reach its Mimux server, or the server refused it, after the
+//! MUX-0303 status panel pick: the header's notice and the panel over the content area.
 
 use std::time::Instant;
 
@@ -10,16 +10,27 @@ use crate::server_link::ServerReach;
 
 /// The header's subtitle while the server is lost.
 pub const SERVER_UNREACHABLE: &str = "Server unreachable";
+/// The header's subtitle while the server refuses the window.
+pub const SERVER_REFUSED: &str = "Server refused the window";
+/// The panel's title while the server does not answer.
+pub const LOST_SERVER_TITLE: &str = "Lost the Mimux server";
+const REFUSED_SERVER_TITLE: &str = "The Mimux server refused this window";
 
-/// The panel over the content area while the window cannot reach its server.
+/// The panel over the content area while the window cannot reach its server or the server
+/// refused it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LostServerView {
+    pub title: &'static str,
     /// The transport or gRPC error, behind the panel's Details link.
     pub cause: String,
-    /// When the window tries the server again.
-    pub retry_at: Instant,
-    /// Says the window reconnects on its own and where its sessions keep running.
+    /// When the window tries the server again; `None` once the server refused the window, which
+    /// then tries again only on Retry now.
+    pub retry_at: Option<Instant>,
+    /// Says whether the window reconnects on its own, why the server refused it, and where its
+    /// sessions keep running.
     pub explanation: String,
+    /// The panel offers a local shell meanwhile.
+    pub local_shell: bool,
 }
 
 impl LostServerView {
@@ -31,9 +42,6 @@ impl LostServerView {
         local_host: &str,
         machines: impl IntoIterator<Item = Option<&'a RemoteHost>>,
     ) -> Option<Self> {
-        let ServerReach::Lost { cause, retry_at } = reach else {
-            return None;
-        };
         let mut names: Vec<&str> = Vec::new();
         for machine in machines {
             let name = machine.map_or(local_host, |host| host.as_ref());
@@ -41,14 +49,29 @@ impl LostServerView {
                 names.push(name);
             }
         }
-        Some(Self {
-            cause: cause.clone(),
-            retry_at: *retry_at,
-            explanation: format!(
-                "This window reconnects as soon as the server answers. {}",
-                sessions_sentence(&names)
-            ),
-        })
+        let sessions = sessions_sentence(&names);
+        match reach {
+            ServerReach::Reached => None,
+            ServerReach::Lost { cause, retry_at } => Some(Self {
+                title: LOST_SERVER_TITLE,
+                cause: cause.clone(),
+                retry_at: Some(*retry_at),
+                explanation: format!(
+                    "This window reconnects as soon as the server answers. {sessions}"
+                ),
+                local_shell: false,
+            }),
+            ServerReach::Refused { reason, cause } => Some(Self {
+                title: REFUSED_SERVER_TITLE,
+                cause: cause.clone(),
+                retry_at: None,
+                explanation: format!(
+                    "It answered but refused: {}. This window tries again when you choose Retry now. {sessions}",
+                    reason.trim_end_matches('.')
+                ),
+                local_shell: false,
+            }),
+        }
     }
 }
 
@@ -75,15 +98,44 @@ fn sessions_sentence(machines: &[&str]) -> String {
 }
 
 impl WindowShell {
-    /// The panel the window shows while it cannot reach its server; `local_host` names this
-    /// machine.
+    /// The panel the window shows while it cannot reach its server, which steps aside while a
+    /// local shell tab shows; `local_host` names this machine.
     #[must_use]
     pub fn lost_server(&self, local_host: &str) -> Option<LostServerView> {
-        LostServerView::new(
+        if self.shows_local_shell() {
+            return None;
+        }
+        let view = LostServerView::new(
             &self.server_reach,
             local_host,
             self.tabs.sessions().iter().map(|tab| tab.session().host()),
-        )
+        )?;
+        Some(LostServerView {
+            local_shell: self.launcher.local_shell.is_some(),
+            ..view
+        })
+    }
+
+    /// Whether the window cannot use its server, which does not answer or refused the window,
+    /// whether or not the lost-server panel shows.
+    #[must_use]
+    pub fn server_lost(&self) -> bool {
+        self.server_reach != ServerReach::Reached
+    }
+
+    /// What the header says while the window cannot use its server.
+    #[must_use]
+    pub const fn server_notice(&self) -> Option<&'static str> {
+        match self.server_reach {
+            ServerReach::Reached => None,
+            ServerReach::Lost { .. } => Some(SERVER_UNREACHABLE),
+            ServerReach::Refused { .. } => Some(SERVER_REFUSED),
+        }
+    }
+
+    /// Whether the lost-server panel covers the shown tab.
+    pub(super) fn lost_server_covers(&self) -> bool {
+        self.server_lost() && !self.shows_local_shell()
     }
 }
 
@@ -120,7 +172,29 @@ mod tests {
             view.cause,
             "transport error: tcp connect error: Connection refused (os error 111)"
         );
-        assert_eq!(view.retry_at, now);
+        assert_eq!(view.retry_at, Some(now));
+        assert_eq!(view.title, "Lost the Mimux server");
+    }
+
+    #[test]
+    fn a_refusing_server_names_why_and_waits_for_retry_now() {
+        let refused = ServerReach::Refused {
+            reason: "the desktop requires the server's tmux or herdr-core terminal lifecycle"
+                .to_owned(),
+            cause: "starting the appearance editor: the desktop requires the server's tmux or \
+                    herdr-core terminal lifecycle"
+                .to_owned(),
+        };
+        let view = LostServerView::new(&refused, "tower", [None]).unwrap();
+        assert_eq!(view.title, "The Mimux server refused this window");
+        assert_eq!(view.retry_at, None);
+        assert_eq!(
+            view.explanation,
+            "It answered but refused: the desktop requires the server's tmux or herdr-core \
+             terminal lifecycle. This window tries again when you choose Retry now. Your \
+             sessions on tower keep running."
+        );
+        assert!(view.cause.starts_with("starting the appearance editor: "));
     }
 
     #[test]

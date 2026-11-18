@@ -2,9 +2,12 @@
 //! values carry columns in their stored form, which the receiving database's constraints check
 //! as it applies them, and reference other records by identities every box shares.
 
+use mimux_replica_models::{
+    RecordKey, RecordKindName, RecordName, ReplicaSyncRevision, ReplicaVersion,
+};
 use thiserror::Error;
 
-use super::{SharedId, WorkspaceSyncRevision, WorkspaceVersion};
+use super::SharedId;
 use crate::{
     MachineName, ProjectId, SessionName, TerminalBuiltInAction, connections::PairedDeviceId,
     terminal_controls::TerminalControlWidget,
@@ -48,30 +51,34 @@ impl WorkspaceRecordKind {
         Self::PairedDevice,
     ];
 
-    /// The name `workspace_record.kind` stores.
+    /// The kind's name, which core registers with the replica module.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::TerminalAction => "terminal_action",
-            Self::TerminalBuiltInAction => "terminal_built_in_action",
-            Self::TerminalWidgetControl => "terminal_widget_control",
-            Self::TerminalKeybar => "terminal_keybar",
-            Self::CmdPaletteMenu => "cmd_palette_menu",
-            Self::TerminalControls => "terminal_controls",
-            Self::TerminalLayout => "terminal_layout",
-            Self::SystemSettings => "system_settings",
-            Self::Project => "project",
-            Self::ProjectTabs => "project_tabs",
-            Self::Profile => "profile",
-            Self::ProfileOrder => "profile_order",
-            Self::ProfileProjects => "profile_projects",
-            Self::PairedDevice => "paired_device",
+            Self::TerminalAction => "core.terminal_action",
+            Self::TerminalBuiltInAction => "core.terminal_built_in_action",
+            Self::TerminalWidgetControl => "core.terminal_widget_control",
+            Self::TerminalKeybar => "core.terminal_keybar",
+            Self::CmdPaletteMenu => "core.cmd_palette_menu",
+            Self::TerminalControls => "core.terminal_controls",
+            Self::TerminalLayout => "core.terminal_layout",
+            Self::SystemSettings => "core.system_settings",
+            Self::Project => "core.project",
+            Self::ProjectTabs => "core.project_tabs",
+            Self::Profile => "core.profile",
+            Self::ProfileOrder => "core.profile_order",
+            Self::ProfileProjects => "core.profile_projects",
+            Self::PairedDevice => "core.paired_device",
         }
     }
 
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+
+    pub fn name(self) -> Result<RecordKindName, WorkspaceRecordIdError> {
+        RecordKindName::try_new(self.as_str().to_owned()).map_err(|_| WorkspaceRecordIdError)
     }
 }
 
@@ -115,7 +122,7 @@ impl WorkspaceRecordId {
         }
     }
 
-    /// The key `workspace_record.key` stores; singletons have the empty key.
+    /// The key the replica store holds; singletons have the empty key.
     #[must_use]
     pub fn key(&self) -> &str {
         match self {
@@ -173,6 +180,21 @@ impl WorkspaceRecordId {
     }
 }
 
+impl WorkspaceRecordId {
+    /// The record's name in the replica store.
+    pub fn record_name(&self) -> Result<RecordName, WorkspaceRecordIdError> {
+        Ok(RecordName {
+            kind: self.kind().name()?,
+            key: RecordKey::try_new(self.key().to_owned()).map_err(|_| WorkspaceRecordIdError)?,
+        })
+    }
+
+    pub fn try_from_record_name(name: &RecordName) -> Result<Self, WorkspaceRecordIdError> {
+        let kind = WorkspaceRecordKind::parse(name.kind.as_str()).ok_or(WorkspaceRecordIdError)?;
+        Self::try_from_parts(kind, name.key.as_str())
+    }
+}
+
 impl std::fmt::Display for WorkspaceRecordId {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.key() {
@@ -190,16 +212,16 @@ pub struct WorkspaceRecordIdError;
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceRecord {
     id: WorkspaceRecordId,
-    version: WorkspaceVersion,
-    sync_rev: WorkspaceSyncRevision,
+    version: ReplicaVersion,
+    sync_rev: ReplicaSyncRevision,
     value: Option<WorkspaceRecordValue>,
 }
 
 impl WorkspaceRecord {
     pub fn try_new(
         id: WorkspaceRecordId,
-        version: WorkspaceVersion,
-        sync_rev: WorkspaceSyncRevision,
+        version: ReplicaVersion,
+        sync_rev: ReplicaSyncRevision,
         value: Option<WorkspaceRecordValue>,
     ) -> Result<Self, WorkspaceRecordError> {
         if let Some(value) = &value
@@ -221,12 +243,12 @@ impl WorkspaceRecord {
     }
 
     #[must_use]
-    pub const fn version(&self) -> &WorkspaceVersion {
+    pub const fn version(&self) -> &ReplicaVersion {
         &self.version
     }
 
     #[must_use]
-    pub const fn sync_rev(&self) -> WorkspaceSyncRevision {
+    pub const fn sync_rev(&self) -> ReplicaSyncRevision {
         self.sync_rev
     }
 
@@ -240,7 +262,7 @@ impl WorkspaceRecord {
         self,
     ) -> (
         WorkspaceRecordId,
-        WorkspaceVersion,
+        ReplicaVersion,
         Option<WorkspaceRecordValue>,
     ) {
         (self.id, self.version, self.value)
@@ -476,8 +498,9 @@ pub struct PairedDeviceValue {
 
 #[cfg(test)]
 mod tests {
+    use mimux_replica_models::ReplicaHlc;
+
     use super::*;
-    use crate::workspace::WorkspaceHlc;
 
     #[test]
     fn record_ids_round_trip_through_their_stored_kind_and_key() {
@@ -500,8 +523,8 @@ mod tests {
 
     #[test]
     fn a_record_value_matches_its_kind() {
-        let version = WorkspaceVersion {
-            hlc: WorkspaceHlc::new(1),
+        let version = ReplicaVersion {
+            hlc: ReplicaHlc::new(1),
             machine: MachineName::try_new("tower".to_owned()).unwrap(),
         };
         let order = WorkspaceRecordValue::ProfileOrder(ProfileOrderValue {
@@ -511,7 +534,7 @@ mod tests {
             WorkspaceRecord::try_new(
                 WorkspaceRecordId::ProfileOrder,
                 version.clone(),
-                WorkspaceSyncRevision::new(1),
+                ReplicaSyncRevision::new(1),
                 Some(order.clone()),
             )
             .is_ok()
@@ -520,7 +543,7 @@ mod tests {
             WorkspaceRecord::try_new(
                 WorkspaceRecordId::SystemSettings,
                 version,
-                WorkspaceSyncRevision::new(1),
+                ReplicaSyncRevision::new(1),
                 Some(order),
             ),
             Err(WorkspaceRecordError::KindMismatch)

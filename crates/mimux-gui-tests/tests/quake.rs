@@ -15,7 +15,7 @@ use mimux_gui::{
     summon_context::{SummonContext, SummonTab},
     tab_terminal::AttachmentState,
     window_shell::{
-        WindowShell,
+        ScratchFolder, WindowShell,
         palette::{PaletteCommand, PalettePage},
         row::TabLabel,
     },
@@ -24,14 +24,17 @@ use mimux_models::{HostSession, RemoteHost, RemoteHostListing, SessionName, agen
 use mimux_wire::pb;
 use support::{
     desktop::{
-        Controller, Fixture, keys, panes_listing, refusable_listing, selected, shows, tab,
-        type_into,
+        Controller, Fixture, keys, pane_folders, panes_listing, refusable_listing, selected, shows,
+        tab, type_into,
     },
     lines, local, project, remote_host,
 };
 
 use crate::support;
 
+mod inbox;
+mod local_shell;
+mod paths;
 mod remote_hosts;
 mod sessions;
 mod startup_projects;

@@ -9,19 +9,20 @@ The window remembers whether the sidebar is open and how wide; the quake window 
 The sidebar is glass over the terminal: the terminal's [custom shader](configuration.md#custom-shaders) picture runs on beneath it, blurred, tinted, and darkened as [the glass look](../../crates/mimux-gui/src/glass_look.rs) sets, while the terminal's text and its cards keep beside it.
 Without a custom shader the glass tints the terminal's flat background, and with `background-opacity` below 1 the desktop shows through the tint without blur.
 The header and tab row are one band of the same glass along the window's top edge, which [the top bar](../../crates/mimux-gui/src/top_bar.rs) lays out: the terminal's picture runs on beneath the band, while the terminal's text and cards, the sidebar, and the right-side panel slot keep below it.
+Both catch [the glass light](panels.md#glass-light), and the header's buttons are flat icons on it.
 While the keyboard is in the sidebar, the terminal animates its shader as if it had the keyboard, so the picture behind the glass keeps moving.
 Drag the sidebar's right edge to resize it; the terminal keeps at least its minimum width, and its text moves once, as the drag ends.
 Closing the sidebar gives the terminal its width back; resizing the window gives the terminal the extra room, and a window too narrow for both narrows the sidebar first.
 The sidebar opens beside the right-side panel slot, so Agents and the Appearance panel can show at once; the file viewer, the drop card, the session palette, and the Resume confirmation cover it.
 
 The sidebar sorts agent threads by what they need from you into four zones, above usage at its foot, as [Claude and Codex usage](#claude-and-codex-usage) describes: needs you, to review, working, and Closed, each under a small, dim heading that counts it.
-Its rows are glass, with no shelf: rows that need you are raised cards lit amber behind their icon while they wait and coral once they failed, working rows carry a faint blue light, rows to review are plain glass, and closed rows are dim and unlit.
+Its rows are glass, with no shelf: rows that need you are raised cards lit amber behind their icon while they wait and coral once they failed, working rows carry a blue light, rows to review are lit green when their turn finished and coral when it failed, and closed rows are dim and unlit.
+Each row's time sits in a pill tinted the same way, marked ▶ while working and ✓ once its turn finished; a stopped, ended, or closed row's time stays plain, as [the rows](../../crates/mimux-gui/src/window_shell/agents/rows.rs) decide.
 
 Agents that wait on you or failed lead, each card showing its project's icon, session, and time, what it asks in up to eight lines, with the whole of it in its tooltip, and its answers: a permission's pending call with Allow once and Deny, a single-select question's Answer button, which opens its options beside the sidebar at the card, or a failed turn's error with Retry turn.
 Other questions and requests, and every Codex agent's, offer no answers, since only the session can answer them.
 The zone also lists what [local apps](../apps.md) report waiting on you, such as Heron's rounds waiting for picks, among the waiting agents by how long each has waited and before failed turns: each with its project's icon, title, the app's mark, how long it has waited, and its detail.
-Clicking one asks the app to show it in its own window on this computer, raising the window or opening it; if it cannot, the row says why for a few seconds, such as that the app isn't running or that Mimux's server needs a restart.
-With nothing waiting the sidebar says Nothing needs you.
+Clicking one asks the app to show it in its own window on this computer, raising the window or opening it, which comes forward under GNOME on Wayland for an app that takes the click's activation token, as Heron does; if it cannot, the row says why for a few seconds, such as that the app isn't running or that Mimux's server needs a restart.
 An answer names the state it answers, so an agent that moved on reports that instead of typing into the dialog; an answer's failure shows on its row for a few seconds.
 
 Threads to review follow, most recent first: an agent whose turn finished or stopped with no subagent left running, and a thread whose agent no longer runs, which says why it ended: its session ended, its pane closed, its shell returned, or its process is gone.
@@ -34,17 +35,19 @@ The card holds the keyboard until it closes, then gives it back where it was: Ta
 Confirming starts a new session there that takes up the same thread, as [the resume use case](../../crates/mimux-application/src/agents/resume_agent_thread.rs) names it, and shows it: a project's session as its tab, and a session outside every project in the port's [quake window](quake.md#quake-window), which raises or starts; a failed resume says why on the card.
 
 Working agents follow, longest running first, including an agent whose turn ended while its subagents run, which says how many run and the types their hooks named and counts its time from its turn's start; a thread is never shown as done while its subagents run.
+A [silent](../agents/terminal/agents.md) working agent's row says how long nothing was reported in place of its step.
 A host that isn't connected keeps its last known threads, marked stale, among the working ones or those to review.
 
 Closed lists the newest closed threads, which [the thread history](../../crates/mimux-models/src/agents/thread_history.rs) bounds, most recently closed first, folded until you open its heading; the window remembers whether it is open.
 A closed row's menu offers Reopen, which returns the thread to review, and Resume… once its thread ended; a new turn returns it by itself, and `mimux agents history` lists older closed threads.
+A row whose thread reported its working directory offers Open shell in working directory in its menu, which starts a shell in that directory on the thread's machine and shows it in the [quake window](quake.md#quake-window).
 
 Rows are Detailed or Compact, as the [settings picker's](configuration.md#settings-picker) Agent rows chooses, and the sidebar switches as soon as the picker saves; neither unfolds on hover.
 Detailed rows always show what the agent does now and a row to review how its thread ended, with the row's first task at the end of its last line; Compact rows show the session, time, and title, and fold rows to review into one line, as [the rows](../../crates/mimux-gui/src/window_shell/agents/rows.rs) decide.
 In both, a ring around each row's project icon fills to the share of its context window the agent used, turning yellow and then orange at the usage meter's thresholds, with the share in its tooltip; a row whose share is unknown has no ring.
 A row names another host's session by host, and shows its maker's mark.
 
-Clicking a row anywhere but a button shows the session's tab and gives it the keyboard, opening the session as the palette does when the tab is missing or stopped and adding its project to the profile when needed; a session outside every project says it cannot open there, opening the sidebar when it was closed.
+Clicking a row anywhere but a button shows the session's tab and gives it the keyboard, opening the session as the palette does when the tab is missing or stopped and adding its project to the profile when needed; an agent in a session's `scratch-<name>` companion shows that session's tab, where the companion shows; a running session outside every project shows in the port's [quake window](quake.md#needs-you-inbox), which raises or starts, and a session no machine runs says so, opening the sidebar when it was closed.
 Right-click a row to pin its session to the top of its zone, in the order you pinned, or unpin it, or to close, reopen, or resume its thread; the window remembers its pins, and a pinned session's row shows while it has an agent.
 A Detailed row's task ID is context: its tooltip adds the task's title once the agent's machine resolved it, and clicking it acts as clicking the row.
 To read an active task's body, find it in the [task picker](task-picker.md#task-picker), whose preview shows it.
@@ -52,6 +55,16 @@ A host whose agents cannot be observed is listed with the reason.
 A row that changes zone moves at once and fades in at its new place, while the others close up without motion; GNOME's reduce-animations setting stills the fade.
 A sidebar that fails while drawing starts over by itself, keeping what it lists; after repeated failures it stops and says to restart `mimux-gui`, with the details in the window's log.
 [The panel model](../../crates/mimux-gui/src/window_shell/agents.rs) owns the order, answers, reviews, resumes, pins, and labels, with [the shared zones](../../crates/mimux-models/src/agents/thread_zones.rs), which join the live agents with the thread history, and [the apps' items](../../crates/mimux-gui/src/window_shell/agents/app_items.rs) among them; [the panel](../../crates/mimux-gui/src/agents_panel.rs) draws it, [the Resume confirmation](../../crates/mimux-gui/src/agents_resume_modal.rs) asks before a resume, and [the harness icon](../../crates/mimux-gui/src/harness_icon.rs) fills the marks the [shared model](../../crates/mimux-models/src/agents/harness_mark.rs) defines.
+
+## Branches
+
+Below the agent zones, a Branches zone shows the branch state of the git module's default-scope projects that are checked out on this machine, live from the git module's [branch state watch](../agents/git/project-status.md#branch-state).
+Its heading counts the projects with something to see and folds or opens them; the window remembers the fold, and the zone starts open.
+A project gets a row while its checkout has uncommitted changes, commits ahead of or behind GitHub or the other box, a detached or unreadable head, or a linked worktree with work in it, such as an agent's task branch; the rest fold into one "up to date" line.
+A row shows the project's icon, name, and branch, then its marks: `●` and the count of uncommitted files, `↑` and `↓` commits against GitHub (`origin`) and the other box's remote as of their last fetch, or that a remote has no branch of that name, each with a tooltip saying it in words; each linked worktree follows on its own line with its divergence from the comparison branch and its changes.
+Push on a row pushes that branch to GitHub at once, never forcing, and shows while GitHub lacks commits the branch has and has none it lacks, or lacks the branch; the row then says how the push ended for a few seconds.
+Push all on the heading first lists the branches it would push and the projects gtl's push-all exclusions leave out, and pushes them once you confirm, as `gtl push` does; the zone then sums up what it pushed and what failed.
+[The zone's model](../../crates/mimux-gui/src/window_shell/agents/branches.rs) owns which projects get a row and what Push offers, and [its view](../../crates/mimux-gui/src/agents_panel/branches.rs) draws it.
 
 ## Claude and Codex usage
 

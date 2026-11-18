@@ -9,19 +9,31 @@ use std::{
 use mimux_client::MimuxClient;
 use mimux_gui::{
     ask::{AskOptions, AskTask},
-    desktop::{DesktopOptions, DesktopTask, appearance::AppearanceEditor},
+    desktop::{
+        DesktopOptions, DesktopTask,
+        appearance::{self, AppearanceEditor, AppearancePreview, AppearanceState},
+        client::RpcDesktopClient,
+    },
     port_directory,
-    quake::{QuakeOptions, QuakeTask},
+    quake::{
+        QuakeOptions, QuakeTask,
+        server_wait::{QuakeServerWait, QuakeServerWaitOptions},
+    },
     server_access::ServerAccess,
+    server_link::ServerLink,
+    session_files::SessionFiles,
     tab_terminal::HiddenRemoteStream,
+    window_capabilities::WindowCapabilities,
     window_shell::{
-        TerminalLauncher, WindowSessions, WindowShell,
+        ShellCommand, ShellEvent, TerminalLauncher, WindowShell,
+        local_shell::LocalShellProgram,
         settings_program::{ProgramSearch, SettingsProgram},
     },
 };
 use mimux_models::{
-    NewProject, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    connections::ConfiguredServerPort, ghostty::InheritedAppearance,
+    NewProject, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, TerminalTabTitleMode,
+    connections::{ConfiguredServerPort, ConnectionCredential},
+    ghostty::{Appearance, InheritedAppearance, PreviewOwner},
 };
 use mimux_terminal_engine::EngineOptions;
 use mimux_wire::pb;
@@ -47,11 +59,17 @@ pub fn unconfigured_ghostty() -> InheritedAppearance {
     }
 }
 
+/// The tab title setting as a quake or Ask task would publish it to a standalone appearance
+/// editor: unchanged, from a task that already stopped.
+pub fn tab_title_modes() -> tokio::sync::watch::Receiver<mimux_models::TerminalTabTitleMode> {
+    tokio::sync::watch::channel(mimux_models::TerminalTabTitleMode::default()).1
+}
+
 pub struct Fixture {
     pub window: Window,
     /// The desktop, quake, or Ask task.
     pub desktop: JoinHandle<anyhow::Result<()>>,
-    /// The desktop's appearance editor; the quake and the Ask task have none.
+    /// The desktop's or the quake's appearance editor; the Ask task has none.
     pub appearance: Option<AppearanceEditor>,
     pub server: Server,
     pub access: ServerAccess,
@@ -205,6 +223,30 @@ impl Fixture {
         self.window = window;
         self.desktop = desktop;
         self.appearance = appearance;
+    }
+
+    /// Closes the window as the toolkit does, waits for its task to stop, and opens a quake window
+    /// as a launch its server did not answer does, presenting `credential`, with `/bin/sh` as its
+    /// local shell; returns the link the window follows, which the test applies with
+    /// [`Window::follow_reach`].
+    pub async fn relaunch_quake_awaiting_server(
+        &mut self,
+        credential: fn() -> anyhow::Result<ConnectionCredential>,
+    ) -> ServerLink {
+        self.window.shell.teardown();
+        let stopped = self.window.during(&mut self.desktop).await;
+        stopped.unwrap().unwrap();
+        let link = ServerLink::default();
+        let (window, desktop, appearance) = open_quake_awaiting_server(
+            &link,
+            ConfiguredServerPort::try_new(self.server.port()).unwrap(),
+            self.configuration.path(),
+            credential,
+        );
+        self.window = window;
+        self.desktop = desktop;
+        self.appearance = Some(appearance);
+        link
     }
 
     /// Waits for the quake's scratch session `quake` to attach.
@@ -370,37 +412,40 @@ async fn open_window(
     let home = ask_home(configuration);
     let configuration = configuration.join("config.toml");
     let (events, events_receiver) = mpsc::unbounded_channel();
-    let (shell, notices) = WindowShell::new(
-        TerminalLauncher {
-            runtime: tokio::runtime::Handle::current(),
-            // As each window role's connector does.
-            connector: server
-                .connector()
-                .await
-                .with_hidden_remote_stream(match controller {
-                    Controller::Quake => HiddenRemoteStream::StaysAttached,
-                    Controller::Desktop | Controller::Ask => HiddenRemoteStream::DetachesAfterGrace,
+    let (shell, notices) =
+        WindowShell::new(
+            TerminalLauncher {
+                runtime: tokio::runtime::Handle::current(),
+                // As each window role's connector does.
+                connector: Some(server.connector().await.with_hidden_remote_stream(
+                    match controller {
+                        Controller::Quake => HiddenRemoteStream::StaysAttached,
+                        Controller::Desktop | Controller::Ask => {
+                            HiddenRemoteStream::DetachesAfterGrace
+                        }
+                    },
+                )),
+                engine: EngineOptions {
+                    layout: layout(80, 24),
+                    scrollback_bytes_max: 1024 * 1024,
+                },
+                defaults: defaults(),
+                settings: (controller == Controller::Desktop).then(|| {
+                    SettingsProgram::new(
+                        port,
+                        configuration.clone(),
+                        ProgramSearch::new(Some(&executables.join("mimux-gui")), None),
+                    )
                 }),
-            engine: EngineOptions {
-                layout: layout(80, 24),
-                scrollback_bytes_max: 1024 * 1024,
+                local_shell: None,
             },
-            defaults: defaults(),
-            settings: (controller == Controller::Desktop).then(|| {
-                SettingsProgram::new(
-                    port,
-                    configuration.clone(),
-                    ProgramSearch::new(Some(&executables.join("mimux-gui")), None),
-                )
-            }),
-        },
-        events,
-        match controller {
-            Controller::Desktop => WindowSessions::ProfileTabs,
-            Controller::Quake => WindowSessions::Own,
-            Controller::Ask => WindowSessions::Conversations,
-        },
-    );
+            events,
+            match controller {
+                Controller::Desktop => WindowCapabilities::MAIN,
+                Controller::Quake => WindowCapabilities::QUAKE,
+                Controller::Ask => WindowCapabilities::ASK,
+            },
+        );
     let (commands, commands_receiver) = mpsc::channel(COMMAND_CAPACITY);
     let mut window = Window {
         shell,
@@ -409,13 +454,13 @@ async fn open_window(
     };
     let (task, appearance) = match controller {
         Controller::Desktop => {
-            let mut desktop = DesktopTask::start(DesktopOptions {
+            let mut desktop = Box::pin(DesktopTask::start(DesktopOptions {
                 access: access.clone(),
                 port,
                 profile: Some("Work".to_owned()),
                 configuration,
                 inherited: unconfigured_ghostty,
-            })
+            }))
             .await
             .unwrap();
             let appearance = desktop.appearance_editor();
@@ -425,31 +470,23 @@ async fn open_window(
             )
         }
         Controller::Quake => {
-            let log = quake_log(configuration.parent().unwrap());
-            let quake = QuakeTask::start(QuakeOptions {
-                access: access.clone(),
+            Box::pin(start_quake(
+                &mut window,
+                access,
                 port,
                 configuration,
-            })
+                (commands, events_receiver),
+            ))
             .await
-            .unwrap();
-            // As `mimux-gui quake` does, the quake starts before its warnings reach its log.
-            let log = tracing_subscriber::fmt()
-                .with_writer(Mutex::new(std::fs::File::create(log).unwrap()))
-                .with_max_level(tracing::Level::WARN)
-                .finish();
-            // As the quake window does, its restored tabs open before the window shows.
-            window.shell.open_launch_tabs(quake.launch_tabs());
-            let run = quake.run(commands, events_receiver).with_subscriber(log);
-            (tokio::spawn(run), None)
         }
         Controller::Ask => {
-            let ask = AskTask::start(AskOptions {
+            let ask = Box::pin(AskTask::start(AskOptions {
                 access: access.clone(),
+                client: RpcDesktopClient::connect(access.clone()).await.unwrap(),
                 port,
                 configuration,
                 home,
-            })
+            }))
             .await
             .unwrap();
             (tokio::spawn(ask.run(commands, events_receiver)), None)
@@ -458,6 +495,69 @@ async fn open_window(
     // Each task's commands wait for the first step, which follows the window showing.
     window.shell.set_window_visible(true);
     (window, task, appearance)
+}
+
+/// A visible quake window that started without its server, whose local shell runs `/bin/sh` in
+/// `configuration`, and the task waiting for the server, presenting `credential` and reporting
+/// to `link`.
+fn open_quake_awaiting_server(
+    link: &ServerLink,
+    port: ConfiguredServerPort,
+    configuration: &Path,
+    credential: fn() -> anyhow::Result<ConnectionCredential>,
+) -> (Window, JoinHandle<anyhow::Result<()>>, AppearanceEditor) {
+    let (events, events_receiver) = mpsc::unbounded_channel();
+    let (shell, notices) = WindowShell::new(
+        TerminalLauncher {
+            runtime: tokio::runtime::Handle::current(),
+            connector: None,
+            engine: EngineOptions {
+                layout: layout(80, 24),
+                scrollback_bytes_max: 1024 * 1024,
+            },
+            defaults: defaults(),
+            settings: None,
+            local_shell: Some(LocalShellProgram::new(
+                PathBuf::from("/bin/sh"),
+                configuration.to_owned(),
+                std::iter::empty(),
+            )),
+        },
+        events,
+        WindowCapabilities::QUAKE,
+    );
+    let (commands, commands_receiver) = mpsc::channel(COMMAND_CAPACITY);
+    let mut window = Window {
+        shell,
+        commands: commands_receiver,
+        notices,
+    };
+    let (editor, awaiting) = appearance::awaiting_desktop(
+        PreviewOwner::try_new(std::process::id()).unwrap(),
+        AppearanceState {
+            appearance: Appearance::default(),
+            saved: Appearance::default(),
+            inherited: unconfigured_ghostty(),
+            preview: AppearancePreview::Saved,
+            tab_title_mode: TerminalTabTitleMode::default(),
+        },
+    );
+    let (_files, files) = SessionFiles::awaiting_server(tokio::runtime::Handle::current());
+    let wait = QuakeServerWait::new(QuakeServerWaitOptions {
+        link: link.clone(),
+        cause: "the server does not answer".to_owned(),
+        port,
+        configuration: configuration.join("config.toml"),
+        credential,
+        inherited: unconfigured_ghostty,
+        hidden_remote: HiddenRemoteStream::StaysAttached,
+        files,
+        appearance: awaiting,
+    });
+    let task = tokio::spawn(wait.run(commands, events_receiver));
+    window.shell.set_window_visible(true);
+    window.follow_reach(link);
+    (window, task, editor)
 }
 
 /// The Ask task's home beside the configuration in `directory`.
@@ -530,4 +630,63 @@ async fn saved_tabs(access: &ServerAccess, client: &MimuxClient, profile: i64) -
         .into_iter()
         .map(|tab| tab.session_name)
         .collect()
+}
+
+/// Starts the quake for `window` beside its appearance editor, as the quake window does.
+async fn start_quake(
+    window: &mut Window,
+    access: &ServerAccess,
+    port: ConfiguredServerPort,
+    configuration: PathBuf,
+    (commands, events): (
+        mpsc::Sender<ShellCommand>,
+        mpsc::UnboundedReceiver<ShellEvent>,
+    ),
+) -> (JoinHandle<anyhow::Result<()>>, Option<AppearanceEditor>) {
+    let log = quake_log(configuration.parent().unwrap());
+    let client = RpcDesktopClient::connect(access.clone()).await.unwrap();
+    // Boxed, so the fixture's own future stays small.
+    let mut editor_task = Box::new(
+        Box::pin(DesktopTask::start_appearance(
+            DesktopOptions {
+                access: access.clone(),
+                port,
+                profile: None,
+                configuration: configuration.clone(),
+                inherited: unconfigured_ghostty,
+            },
+            client.clone(),
+        ))
+        .await
+        .unwrap(),
+    );
+    let editor = editor_task.appearance_editor();
+    let quake = Box::pin(QuakeTask::start(QuakeOptions {
+        access: access.clone(),
+        client,
+        port,
+        configuration,
+    }))
+    .await
+    .unwrap();
+    // As `mimux-gui quake` does, the quake starts before its warnings reach its log.
+    let log = tracing_subscriber::fmt()
+        .with_writer(Mutex::new(std::fs::File::create(log).unwrap()))
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    // As the quake window does, its restored tabs open before the window shows.
+    window.shell.open_launch_tabs(quake.launch_tabs());
+    // As the quake window does, its appearance editor shares its client, follows the tab
+    // title setting through the quake, and stops once the quake does.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let editing =
+        tokio::spawn((*editor_task).run_appearance(stop.clone(), quake.tab_title_modes()));
+    let run = quake.run(commands, events).with_subscriber(log);
+    let task = tokio::spawn(async move {
+        let ran = run.await;
+        stop.cancel();
+        editing.await??;
+        ran
+    });
+    (task, Some(editor))
 }

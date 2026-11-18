@@ -66,11 +66,19 @@ impl HerdrCoreFixture {
         .unwrap();
         std::fs::set_permissions(&busctl, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cwd = tempfile::tempdir().unwrap();
-        // As Harbor configures the user's, the core runs a configured shell whatever `SHELL`
-        // names; the server restarts the core with the login shell's.
+        // As Harbor configures the user's, the core runs a configured shell through `systemd-run`
+        // whatever `SHELL` names; the server restarts the core with the login shell's. Tests wait
+        // for the `$ ` prompt set here rather than the box's default for `sh`.
         let configuration = cwd.path().join("xdg-config/herdr-core");
         std::fs::create_dir_all(&configuration).unwrap();
-        std::fs::write(configuration.join("config.toml"), "shell = [\"/bin/sh\"]\n").unwrap();
+        std::fs::write(
+            configuration.join("config.toml"),
+            format!(
+                "shell = [{:?}, \"--user\", \"--scope\", \"--\", \"/usr/bin/env\", \"PS1=$ \", \"/bin/sh\"]\n",
+                systemd_run.display().to_string()
+            ),
+        )
+        .unwrap();
         Some(Self { cwd, tools, hc })
     }
 
@@ -500,6 +508,104 @@ async fn pane_tools_read_type_and_run_in_herdr_core_terminals() {
         .into_inner();
     assert_eq!((asked.session_name.as_str(), asked.created), ("ask", true));
     screen_line(&mut terminal, "ask", "asked-42").await;
+}
+
+/// Whether `session`'s pane waits at its shell, as the server lists it now.
+async fn waits_at_shell(
+    terminal: &mut TerminalSessionServiceClient<support::Channel>,
+    session: &str,
+) -> bool {
+    terminal
+        .list_terminal_panes(mimux_wire::pb::ListTerminalPanesRequest { host: None })
+        .await
+        .unwrap()
+        .into_inner()
+        .sessions
+        .iter()
+        .find(|listed| listed.session_name == session)
+        .is_some_and(|listed| listed.panes.iter().all(|pane| pane.foreground_shell))
+}
+
+#[tokio::test]
+async fn a_projects_command_goes_into_the_idle_session_it_names_and_otherwise_a_new_one() {
+    use mimux_wire::pb::{
+        self, project_service_client::ProjectServiceClient, run_terminal_command_request::Target,
+    };
+
+    let Some(fixture) = HerdrCoreFixture::new() else {
+        return;
+    };
+    let server = support::spawn_on_free_port(|port| fixture.spawn_server(port));
+    let channel = support::connect(server.port()).await;
+    let work = fixture.cwd.path().join("WRK");
+    std::fs::create_dir(&work).unwrap();
+    ProjectServiceClient::new(channel.clone())
+        .create_project(support::create_project_request(&support::new_project(
+            "WRK", "WRK", &work, "work",
+        )))
+        .await
+        .unwrap();
+    let mut terminal = TerminalSessionServiceClient::new(channel);
+    let run = |idle_session: Option<&str>, command: &str| pb::RunTerminalCommandRequest {
+        target: Some(Target::ProjectId("WRK".to_owned())),
+        command: command.to_owned(),
+        posix_shell_required: true,
+        idle_session_name: idle_session.map(str::to_owned),
+        ..pb::RunTerminalCommandRequest::default()
+    };
+
+    // A new terminal's shell reads as the one `systemd-run` starts before herdr-core samples it.
+    let first = terminal
+        .run_terminal_command(run(Some("work"), "echo first-$((6 * 7))"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((first.session_name.as_str(), first.created), ("work", true));
+    screen_line(&mut terminal, "work", "first-42").await;
+
+    let again = terminal
+        .run_terminal_command(run(Some("work"), "echo again-$((6 * 7))"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (again.session_name.as_str(), again.created),
+        ("work", false)
+    );
+    screen_line(&mut terminal, "work", "again-42").await;
+
+    terminal
+        .run_terminal_command(pb::RunTerminalCommandRequest {
+            target: Some(Target::SessionName("work".to_owned())),
+            command: "sleep 30".to_owned(),
+            ..pb::RunTerminalCommandRequest::default()
+        })
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while waits_at_shell(&mut terminal, "work").await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "work still waits at its shell"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let busy = terminal
+        .run_terminal_command(run(Some("work"), "echo busy-$((6 * 7))"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((busy.session_name.as_str(), busy.created), ("work-1", true));
+    screen_line(&mut terminal, "work-1", "busy-42").await;
+
+    let refused = terminal
+        .run_terminal_command(pb::RunTerminalCommandRequest {
+            target: Some(Target::SessionName("work-1".to_owned())),
+            ..run(Some("work-1"), "true")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
 }
 
 /// The revision of the first local agent once it waits in session `work`.

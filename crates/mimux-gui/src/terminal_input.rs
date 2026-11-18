@@ -1,5 +1,5 @@
 //! The terminal surface's keyboard, input method, pointer, and focus input, sent to the shown
-//! tab's terminal as [`UserInput`], after the GTK surface of Ghostty 1.3.1
+//! tab's terminal as [`UserInput`], after the GTK surface of Ghostty 1.4.0
 //! (`src/apprt/gtk/class/surface.zig`).
 //!
 //! Every key event passes through a `GtkIMMulticontext` first, so dead keys, compose sequences,
@@ -14,6 +14,7 @@
 //! on the window through its [`BindingWindow`], on the clipboard, or on the shown terminal.
 
 mod keys;
+mod tab_swipe;
 
 use std::{
     cell::{Cell, RefCell},
@@ -27,10 +28,12 @@ use mimux_gui::{
         ActionOutcome, BindingEffect, BoundKey, KeyPress, Keybindings, KeyboardBindings,
         WindowAction, effect,
     },
+    path_hover::PathClick,
     tab_terminal::{
-        BindingInput, PointerAction, PointerInput, ScrollDistance, ScrollInput, SendInputError,
-        UserInput, UserInputSender,
+        BindingInput, PointerAction, PointerInput, ScrollAxis, ScrollDistance, ScrollInput,
+        SendInputError, UserInput, UserInputSender,
     },
+    window_shell::TabStep,
 };
 use mimux_models::ghostty::config::keybind::KeybindFlag;
 use mimux_terminal_engine::{
@@ -39,6 +42,7 @@ use mimux_terminal_engine::{
 };
 use mimux_terminal_renderer::cells::{Preedit, PreeditCell};
 
+use self::tab_swipe::TabSwipe;
 use crate::{
     surface_layout::FramebufferScale, terminal_canvas::TerminalCanvas, terminal_clipboard,
 };
@@ -48,10 +52,13 @@ const PRECISION_SCROLL_MULTIPLIER: f64 = 10.0;
 /// The pointer shape over the terminal, as Ghostty's default `text` mouse shape.
 const POINTER_CURSOR: &str = "text";
 
-/// What a window does for the keybindings of its terminal surface.
+/// What a window does for the keybindings and tab swipes of its terminal surface.
 pub(crate) trait BindingWindow {
     /// Performs `action`; returns whether it performed, which `performable:` bindings need.
     fn perform(&self, action: WindowAction) -> bool;
+    /// Steps to the adjacent tab for a touchpad's horizontal swipe, stopping at the tab row's
+    /// ends.
+    fn swipe_tab(&self, step: TabStep);
     /// Every terminal in the window, which `all:` bindings act on.
     fn terminals(&self) -> Vec<UserInputSender>;
 }
@@ -94,9 +101,9 @@ pub(crate) trait PathPointer {
     /// The pointer rests at `position` with Ctrl held, or `None` once Ctrl is released or the
     /// pointer left.
     fn hover(&self, position: Option<SurfacePoint>);
-    /// Ctrl+clicked at `position`; returns whether a path opened, which keeps the click, and its
-    /// release, from the terminal.
-    fn click(&self, position: SurfacePoint) -> bool;
+    /// Clicked with Ctrl held at `position`; returns whether a path opened, which keeps the
+    /// click, and its release, from the terminal.
+    fn click(&self, position: SurfacePoint, click: PathClick) -> bool;
 }
 
 /// The shown terminal's cursor cell, in the canvas's logical pixels, which input method popups
@@ -161,10 +168,14 @@ pub(crate) struct TerminalInput {
     pointer: Cell<Option<SurfacePoint>>,
     /// The press that focused the surface or opened a path does not reach the terminal, nor
     /// does its release.
-    suppress_left_release: Cell<bool>,
+    /// The button whose next release the terminal does not see, as after its press opened a path.
+    suppressed_release: Cell<Option<MouseButton>>,
     paths: RefCell<Option<Rc<dyn PathPointer>>>,
     /// Whether Ctrl was held at the last pointer motion or Ctrl key the window saw.
     control: Cell<bool>,
+    /// The configured `gtk-horizontal-tab-scroll`.
+    tab_swipes: Cell<bool>,
+    tab_swipe: RefCell<TabSwipe>,
 }
 
 impl TerminalInput {
@@ -189,9 +200,11 @@ impl TerminalInput {
             committed: RefCell::new(None),
             preedit: RefCell::new(None),
             pointer: Cell::new(None),
-            suppress_left_release: Cell::new(false),
+            suppressed_release: Cell::new(None),
             paths: RefCell::new(None),
             control: Cell::new(false),
+            tab_swipes: Cell::new(true),
+            tab_swipe: RefCell::new(TabSwipe::default()),
         });
         input.connect_input_method(area);
         input.connect_keys(area);
@@ -229,6 +242,11 @@ impl TerminalInput {
         if let Some(paths) = paths {
             paths.hover(self.pointer.get().filter(|_| control));
         }
+    }
+
+    /// Lets a touchpad's horizontal swipe switch tabs from now on, or reach the program.
+    pub(crate) fn set_tab_swipes(&self, enabled: bool) {
+        self.tab_swipes.set(enabled);
     }
 
     /// Matches keys against `keybindings` from now on, dropping any key sequence in progress and
@@ -602,11 +620,21 @@ impl TerminalInput {
         motion.connect_leave(handler(self, TerminalInput::leave));
         area.add_controller(motion);
 
+        // Separate controllers for each axis, in Ghostty's order, so GTK hands a diagonal scroll
+        // to the same one as in Ghostty.
         let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
         let weak = Rc::downgrade(self);
         scroll.connect_scroll(move |controller, _, dy| {
             weak.upgrade().map_or(glib::Propagation::Proceed, |input| {
                 input.scroll(controller, dy)
+            })
+        });
+        area.add_controller(scroll);
+        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::HORIZONTAL);
+        let weak = Rc::downgrade(self);
+        scroll.connect_scroll(move |controller, dx, _| {
+            weak.upgrade().map_or(glib::Propagation::Proceed, |input| {
+                input.scroll_horizontal(controller, dx)
             })
         });
         area.add_controller(scroll);
@@ -620,14 +648,19 @@ impl TerminalInput {
             return;
         }
         let button = mouse_button(gesture.current_button());
+        let path_click = match button {
+            Some(MouseButton::Left) => Some(PathClick::Open),
+            Some(MouseButton::Right) => Some(PathClick::OpenFolder),
+            _ => None,
+        };
         if pressed
-            && button == Some(MouseButton::Left)
+            && let Some(path_click) = path_click
             && gesture
                 .current_event_state()
                 .contains(gdk::ModifierType::CONTROL_MASK)
-            && self.open_path(physical_point(&area, x, y))
+            && self.open_path(physical_point(&area, x, y), path_click)
         {
-            self.suppress_left_release.set(true);
+            self.suppressed_release.set(button);
             return;
         }
         if pressed {
@@ -636,10 +669,11 @@ impl TerminalInput {
                 area.grab_focus();
             }
             if !had_focus && button == Some(MouseButton::Left) {
-                self.suppress_left_release.set(true);
+                self.suppressed_release.set(button);
                 return;
             }
-        } else if button == Some(MouseButton::Left) && self.suppress_left_release.replace(false) {
+        } else if button.is_some() && self.suppressed_release.get() == button {
+            self.suppressed_release.set(None);
             return;
         }
         // Ghostty 1.4.0 still sends this click to a program that tracks the mouse; dropping it
@@ -663,9 +697,9 @@ impl TerminalInput {
         }));
     }
 
-    fn open_path(&self, position: SurfacePoint) -> bool {
+    fn open_path(&self, position: SurfacePoint, click: PathClick) -> bool {
         let paths = self.paths.borrow().clone();
-        paths.is_some_and(|paths| paths.click(position))
+        paths.is_some_and(|paths| paths.click(position, click))
     }
 
     /// Reports motion that moved at least a pixel: GTK also reports motion when the surface
@@ -719,6 +753,45 @@ impl TerminalInput {
             _ => ScrollDistance::Notches(-dy),
         };
         self.send(UserInput::Scroll(ScrollInput {
+            axis: ScrollAxis::Vertical,
+            distance,
+            modifiers: keys::modifiers(controller.current_event_state()),
+        }));
+        glib::Propagation::Stop
+    }
+
+    /// A touchpad's horizontal swipe switches tabs while `gtk-horizontal-tab-scroll` is on, as
+    /// in Ghostty, whether or not the program tracks the mouse; other horizontal scrolls reach the
+    /// shown terminal, unscaled by Ghostty's touchpad multiplier.
+    fn scroll_horizontal(
+        &self,
+        controller: &gtk4::EventControllerScroll,
+        dx: f64,
+    ) -> glib::Propagation {
+        let Some(area) = self.area.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let unit = controller.unit();
+        if unit == gdk::ScrollUnit::Surface && self.tab_swipes.get() {
+            let step = self.tab_swipe.borrow_mut().travel(dx, Instant::now());
+            let window = self.window.borrow().clone();
+            if let (Some(step), Some(window)) = (step, window) {
+                window.swipe_tab(step);
+            }
+            return glib::Propagation::Stop;
+        }
+        if self.target.borrow().is_none() {
+            return glib::Propagation::Proceed;
+        }
+        // GTK's positive deltas scroll right.
+        let distance = match unit {
+            gdk::ScrollUnit::Surface => {
+                ScrollDistance::Pixels(framebuffer_scale(&area).physical_f64(-dx))
+            }
+            _ => ScrollDistance::Notches(-dx),
+        };
+        self.send(UserInput::Scroll(ScrollInput {
+            axis: ScrollAxis::Horizontal,
             distance,
             modifiers: keys::modifiers(controller.current_event_state()),
         }));

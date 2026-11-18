@@ -2,7 +2,7 @@ use std::path::Path;
 
 use mimux_models::{
     HostSession, Profile, ProfileId, Project, ProjectAppearance, ProjectId, ProjectName,
-    TerminalShellLifecycle, ghostty::Appearance, terminal_catalog::TerminalCatalog,
+    SessionName, TerminalShellLifecycle, ghostty::Appearance, terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::SavedSettings;
 
@@ -18,6 +18,8 @@ pub trait DesktopClient: Send + Sync + 'static {
     /// Every project, paused ones included, which a catalog leaves out unless its profile holds
     /// them.
     fn projects(&self) -> impl Future<Output = anyhow::Result<Vec<Project>>> + Send;
+    /// The sessions this machine runs.
+    fn local_sessions(&self) -> impl Future<Output = anyhow::Result<Vec<SessionName>>> + Send;
     fn catalog(
         &self,
         profile_id: ProfileId,
@@ -73,6 +75,8 @@ pub trait DesktopClient: Send + Sync + 'static {
 pub struct NativeTab {
     pub id: u64,
     pub key: String,
+    /// The session a session tab shows; absent for the picker.
+    pub session: Option<HostSession>,
     /// The title the tab shows, which can differ from the one requested while its bell rings.
     pub title: String,
 }

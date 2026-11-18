@@ -34,7 +34,7 @@ async fn a_record_waits_parked_for_what_it_references_then_applies() {
         parked.parked.as_slice(),
         [(
             WorkspaceRecordId::TerminalLayout(_),
-            WorkspaceApplyRefusal::MissingReference(_)
+            ReplicaApplyRefusal::MissingReference(_)
         )]
     ));
 
@@ -60,8 +60,8 @@ async fn a_record_waits_parked_for_what_it_references_then_applies() {
             .unwrap();
     assert_eq!(layouts, 1);
     let version: (i64, String) = sqlx::query_as(
-        "SELECT version_hlc, version_machine FROM workspace_record \
-         WHERE kind = 'terminal_layout' AND key = ?1",
+        "SELECT version_hlc, version_machine FROM replica_record \
+         WHERE kind = 'core.terminal_layout' AND key = ?1",
     )
     .bind(layout.as_str())
     .fetch_one(&database.pool)
@@ -99,8 +99,8 @@ async fn a_tombstone_of_a_record_still_referenced_here_loses_and_the_record_is_s
         "{applied:?}"
     );
     let (hlc, machine, deleted): (i64, String, bool) = sqlx::query_as(
-        "SELECT version_hlc, version_machine, deleted FROM workspace_record \
-         WHERE kind = 'terminal_keybar' AND key = ?1",
+        "SELECT version_hlc, version_machine, deleted FROM replica_record \
+         WHERE kind = 'core.terminal_keybar' AND key = ?1",
     )
     .bind(keybar.as_str())
     .fetch_one(&database.pool)
@@ -134,10 +134,7 @@ async fn a_record_that_clashes_with_another_waits_and_an_older_one_changes_nothi
     .await;
     assert!(matches!(
         clashing.parked.as_slice(),
-        [(
-            WorkspaceRecordId::Profile(_),
-            WorkspaceApplyRefusal::Clash(_)
-        )]
+        [(WorkspaceRecordId::Profile(_), ReplicaApplyRefusal::Clash(_))]
     ));
 
     let work = shared_id(
@@ -150,8 +147,8 @@ async fn a_record_that_clashes_with_another_waits_and_an_older_one_changes_nothi
         vec![record(
             2,
             WorkspaceRecordId::Profile(work),
-            WorkspaceVersion {
-                hlc: WorkspaceHlc::new(1),
+            ReplicaVersion {
+                hlc: ReplicaHlc::new(1),
                 machine: MachineName::try_new("gus".to_owned()).unwrap(),
             },
             None,
@@ -271,7 +268,7 @@ async fn a_referenced_tombstone_waits_while_more_follow_and_applies_once_the_ref
         waiting.parked.as_slice(),
         [(
             WorkspaceRecordId::TerminalKeybar(_),
-            WorkspaceApplyRefusal::Referenced
+            ReplicaApplyRefusal::Referenced
         )]
     ));
 

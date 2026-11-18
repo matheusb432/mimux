@@ -3,34 +3,28 @@
 //! copy. Records that name the same thing on both boxes match, by shared ID or by what names them,
 //! so the copy updates its rows for them in place and keeps their row IDs.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use super::{
-    CmdPaletteMenuEntryValue, PairedDeviceValue, ProjectTabsValue, SharedId,
-    TerminalActionPayloadValue, TerminalActionReference, TerminalControlReference,
-    TerminalLayoutValue, WorkspaceRecord, WorkspaceRecordId, WorkspaceRecordKind,
-    WorkspaceRecordValue,
+    CmdPaletteMenuEntryValue, ProjectTabsValue, SharedId, TerminalActionPayloadValue,
+    TerminalActionReference, TerminalControlReference, TerminalLayoutValue, WorkspaceRecord,
+    WorkspaceRecordId, WorkspaceRecordKind, WorkspaceRecordValue,
 };
-use crate::connections::PairedDeviceId;
 
-/// What replacing the copy's workspace with the source's does.
+/// How the copy's records match the source's, which a join plans from.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct WorkspaceReplacement {
-    /// The paired devices only the copy holds, which the source takes.
-    pub devices: Vec<(PairedDeviceId, PairedDeviceValue)>,
-    /// What the copy loses and keeps, by kind.
-    pub kinds: BTreeMap<WorkspaceRecordKind, WorkspaceReplacementKind>,
-}
-
-/// What the copy loses and keeps of one kind, each record by what names it to the user.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct WorkspaceReplacementKind {
-    /// Records only the copy holds, which it deletes.
-    pub deleted: Vec<String>,
-    /// Records the copy holds differently, whose values it replaces.
-    pub replaced: Vec<String>,
-    /// Paired devices only the copy holds, which both boxes keep.
-    pub kept: Vec<String>,
+pub struct WorkspaceJoinMatch {
+    /// The copy's records that take the source's shared IDs.
+    pub identities: WorkspaceIdentities,
+    /// The copy's records whose values differ from the source's once matched.
+    pub replaced: Vec<WorkspaceRecordId>,
+    /// What names each of the copy's records to the user.
+    pub labels: Vec<(WorkspaceRecordId, String)>,
+    /// The entries each of the copy's lists holds that the source's lacks.
+    pub losses: Vec<(WorkspaceRecordId, Vec<String>)>,
+    /// The copy's records that list entries, such as a project's tabs, which say nothing when
+    /// deleted empty.
+    pub lists: Vec<WorkspaceRecordId>,
 }
 
 /// The copy's shared IDs that name a record the source holds under another, by kind.
@@ -387,14 +381,12 @@ pub fn translate_value(
     value
 }
 
-/// What replacing `copy`'s workspace with `source`'s does: the copy deletes each record the
-/// source lacks but its paired devices, which the source takes, and replaces each value it holds
-/// differently; the report lists each by kind.
+/// Matches the copy's records to the source's, as a join plans it: which of the copy's records
+/// take the source's identities, which hold values that differ from the source's once matched,
+/// what names each of the copy's records to the user, and the entries of a project's tabs or a
+/// profile's projects the copy holds that the source's matching record lacks.
 #[must_use]
-pub fn replace_workspace(
-    source: &[WorkspaceRecord],
-    copy: &[WorkspaceRecord],
-) -> WorkspaceReplacement {
+pub fn match_workspace(source: &[WorkspaceRecord], copy: &[WorkspaceRecord]) -> WorkspaceJoinMatch {
     let identities = match_identities(source, copy);
     let held: HashMap<&WorkspaceRecordId, &WorkspaceRecordValue> = source
         .iter()
@@ -409,96 +401,31 @@ pub fn replace_workspace(
             _ => None,
         })
         .collect();
-    let mut replacement = WorkspaceReplacement::default();
+    let mut matched = WorkspaceJoinMatch::default();
     for record in copy {
         let Some(value) = record.value() else {
             continue;
         };
-        let kind = record.id().kind();
-        let label = || record_label(record.id(), value, &profile_names);
-        match (
-            held.get(&translate_id(record.id(), &identities)),
-            record.id(),
-        ) {
-            (None, WorkspaceRecordId::PairedDevice(device)) => {
-                if let WorkspaceRecordValue::PairedDevice(device_value) = value {
-                    replacement
-                        .devices
-                        .push((device.clone(), device_value.clone()));
-                }
-                replacement
-                    .kinds
-                    .entry(kind)
-                    .or_default()
-                    .kept
-                    .push(label());
-            }
-            (None, _) if deleted_with_the_copy(record.id()) => {
-                let lost = lost_entries(value, None);
-                if !lost.is_empty() || !is_list(kind) {
-                    replacement
-                        .kinds
-                        .entry(kind)
-                        .or_default()
-                        .deleted
-                        .push(with_lost(label(), &lost));
-                }
-            }
-            (None, _) => {}
-            (Some(source_value), _) => {
-                if translate_value(value, &identities) != **source_value {
-                    let lost = lost_entries(value, Some(source_value));
-                    replacement
-                        .kinds
-                        .entry(kind)
-                        .or_default()
-                        .replaced
-                        .push(with_lost(label(), &lost));
-                }
-            }
+        let id = record.id();
+        matched
+            .labels
+            .push((id.clone(), record_label(id, value, &profile_names)));
+        if is_list(id.kind()) {
+            matched.lists.push(id.clone());
+        }
+        let source_value = held.get(&translate_id(id, &identities)).copied();
+        if let Some(source_value) = source_value
+            && translate_value(value, &identities) != *source_value
+        {
+            matched.replaced.push(id.clone());
+        }
+        let lost = lost_entries(value, source_value);
+        if !lost.is_empty() {
+            matched.losses.push((id.clone(), lost));
         }
     }
-    replacement
-}
-
-/// The copy's live records the source lacks under any identity, which the copy deletes: all but
-/// its paired devices, which both boxes keep, and the built-ins and settings every box holds.
-#[must_use]
-pub fn copy_only_records<'record>(
-    source: &[WorkspaceRecord],
-    copy: &'record [WorkspaceRecord],
-    identities: &WorkspaceIdentities,
-) -> Vec<&'record WorkspaceRecordId> {
-    let held: HashSet<&WorkspaceRecordId> = source
-        .iter()
-        .filter(|record| record.value().is_some())
-        .map(WorkspaceRecord::id)
-        .collect();
-    copy.iter()
-        .filter(|record| record.value().is_some())
-        .map(WorkspaceRecord::id)
-        .filter(|id| deleted_with_the_copy(id) && !held.contains(&translate_id(id, identities)))
-        .collect()
-}
-
-/// Whether the copy deletes this record when the source lacks it.
-fn deleted_with_the_copy(id: &WorkspaceRecordId) -> bool {
-    match id {
-        WorkspaceRecordId::TerminalAction(_)
-        | WorkspaceRecordId::TerminalKeybar(_)
-        | WorkspaceRecordId::CmdPaletteMenu(_)
-        | WorkspaceRecordId::TerminalControls(_)
-        | WorkspaceRecordId::TerminalLayout(_)
-        | WorkspaceRecordId::Project(_)
-        | WorkspaceRecordId::ProjectTabs(_)
-        | WorkspaceRecordId::Profile(_)
-        | WorkspaceRecordId::ProfileProjects(_) => true,
-        WorkspaceRecordId::TerminalBuiltInAction(_)
-        | WorkspaceRecordId::TerminalWidgetControl(_)
-        | WorkspaceRecordId::SystemSettings
-        | WorkspaceRecordId::ProfileOrder
-        | WorkspaceRecordId::PairedDevice(_) => false,
-    }
+    matched.identities = identities;
+    matched
 }
 
 const fn is_list(kind: WorkspaceRecordKind) -> bool {
@@ -539,14 +466,6 @@ fn lost_entries(copy: &WorkspaceRecordValue, source: Option<&WorkspaceRecordValu
                 .collect()
         }
         _ => Vec::new(),
-    }
-}
-
-fn with_lost(label: String, lost: &[String]) -> String {
-    if lost.is_empty() {
-        label
-    } else {
-        format!("{label}, losing {}", lost.join(", "))
     }
 }
 
@@ -606,15 +525,18 @@ fn record_label(
 
 #[cfg(test)]
 mod tests {
+    use mimux_replica_models::{ReplicaHlc, ReplicaSyncRevision, ReplicaVersion};
+
     use super::*;
     use crate::{
         MachineName, ProjectId, SessionName, TerminalBuiltInAction,
+        connections::PairedDeviceId,
         terminal_controls::TerminalControlWidget,
         workspace::{
-            CmdPaletteMenuNodeValue, CmdPaletteMenuValue, ProfileProjectsValue, ProfileValue,
-            ProjectTabValue, TerminalActionValue, TerminalControlPlacementValue,
+            CmdPaletteMenuNodeValue, CmdPaletteMenuValue, PairedDeviceValue, ProfileProjectsValue,
+            ProfileValue, ProjectTabValue, TerminalActionValue, TerminalControlPlacementValue,
             TerminalControlsValue, TerminalControlsVariantValue, TerminalKeybarValue,
-            TerminalLayoutValue, WorkspaceHlc, WorkspaceSyncRevision, WorkspaceVersion,
+            TerminalLayoutValue,
         },
     };
 
@@ -629,11 +551,11 @@ mod tests {
     fn record(id: WorkspaceRecordId, value: WorkspaceRecordValue) -> WorkspaceRecord {
         WorkspaceRecord::try_new(
             id,
-            WorkspaceVersion {
-                hlc: WorkspaceHlc::new(1),
+            ReplicaVersion {
+                hlc: ReplicaHlc::new(1),
                 machine: MachineName::try_new("tower".to_owned()).unwrap(),
             },
-            WorkspaceSyncRevision::new(1),
+            ReplicaSyncRevision::new(1),
             Some(value),
         )
         .unwrap()
@@ -798,7 +720,7 @@ mod tests {
                 *record = WorkspaceRecord::try_new(
                     record.id().clone(),
                     record.version().clone(),
-                    WorkspaceSyncRevision::new(1),
+                    ReplicaSyncRevision::new(1),
                     Some(WorkspaceRecordValue::TerminalLayout(layout)),
                 )
                 .unwrap();
@@ -835,8 +757,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_copy_keeps_only_its_devices_and_loses_what_the_source_lacks() {
+    /// The source's workspace and a copy that holds a project and tabs the source lacks.
+    fn source_and_copy() -> (Vec<WorkspaceRecord>, Vec<WorkspaceRecord>) {
         let source = workspace(10, &["ALP"], vec![tab("tower", "alpha")], 1.0, 1);
         let mut copy = workspace(
             50,
@@ -873,83 +795,64 @@ mod tests {
             }),
         ));
 
-        let replacement = replace_workspace(&source, &copy);
-
-        let report = |kind| replacement.kinds.get(&kind).cloned().unwrap_or_default();
-        assert_eq!(
-            report(WorkspaceRecordKind::Project).deleted,
-            ["project GAM (Gamma)"]
-        );
-        assert_eq!(
-            report(WorkspaceRecordKind::ProjectTabs),
-            WorkspaceReplacementKind {
-                deleted: vec!["tabs of GAM, losing gus:gamma".to_owned()],
-                replaced: vec!["tabs of ALP, losing gus:alpha-1".to_owned()],
-                kept: Vec::new(),
-            }
-        );
-        assert_eq!(
-            report(WorkspaceRecordKind::ProfileProjects).replaced,
-            ["projects of profile work, losing GAM"]
-        );
-        assert_eq!(
-            report(WorkspaceRecordKind::TerminalControls).replaced,
-            ["controls Controls"]
-        );
-        assert_eq!(
-            report(WorkspaceRecordKind::PairedDevice).kept,
-            ["device Phone 2"]
-        );
-        assert_eq!(
-            replacement
-                .devices
-                .iter()
-                .map(|(_, device)| device.label.as_str())
-                .collect::<Vec<_>>(),
-            ["Phone 2"]
-        );
-        for kind in [
-            WorkspaceRecordKind::TerminalLayout,
-            WorkspaceRecordKind::TerminalKeybar,
-            WorkspaceRecordKind::Profile,
-        ] {
-            assert_eq!(
-                report(kind),
-                WorkspaceReplacementKind::default(),
-                "{kind:?}"
-            );
-        }
-
-        let identities = match_identities(&source, &copy);
-        let deleted: Vec<_> = copy_only_records(&source, &copy, &identities)
-            .into_iter()
-            .cloned()
-            .collect();
-        assert_eq!(
-            deleted,
-            [
-                WorkspaceRecordId::Project(project("GAM")),
-                WorkspaceRecordId::ProjectTabs(project("GAM")),
-            ]
-        );
+        (source, copy)
     }
 
     #[test]
-    fn of_actions_alike_on_the_copy_one_matches_the_sources_and_the_rest_go() {
+    fn the_copys_records_report_what_they_lose_and_where_they_differ() {
+        let (source, copy) = source_and_copy();
+        let matched = match_workspace(&source, &copy);
+        let label = |id: &WorkspaceRecordId| {
+            matched
+                .labels
+                .iter()
+                .find(|(labelled, _)| labelled == id)
+                .map(|(_, label)| label.as_str())
+        };
+        let losses = |id: &WorkspaceRecordId| {
+            matched
+                .losses
+                .iter()
+                .find(|(lost, _)| lost == id)
+                .map_or_default(|(_, losses)| losses.clone())
+        };
+        let gamma = WorkspaceRecordId::Project(project("GAM"));
+        let gamma_tabs = WorkspaceRecordId::ProjectTabs(project("GAM"));
+        let alpha_tabs = WorkspaceRecordId::ProjectTabs(project("ALP"));
+        let profile_projects = WorkspaceRecordId::ProfileProjects(id(55));
+        assert_eq!(label(&gamma), Some("project GAM (Gamma)"));
+        assert_eq!(label(&profile_projects), Some("projects of profile work"));
+        assert_eq!(losses(&gamma_tabs), ["gus:gamma"]);
+        assert_eq!(losses(&alpha_tabs), ["gus:alpha-1"]);
+        assert_eq!(losses(&profile_projects), ["GAM"]);
+        assert!(matched.replaced.contains(&alpha_tabs));
+        assert!(matched.replaced.contains(&profile_projects));
+        assert!(
+            !matched
+                .replaced
+                .contains(&WorkspaceRecordId::Profile(id(55)))
+        );
+        assert!(!matched.replaced.contains(&gamma));
+        assert!(matched.lists.contains(&gamma_tabs));
+        assert!(!matched.lists.contains(&gamma));
+    }
+
+    #[test]
+    fn of_actions_alike_on_the_copy_one_matches_the_sources() {
         let source = [labelless_action(1)];
         let copy = [labelless_action(2), labelless_action(3)];
-        let identities = match_identities(&source, &copy);
+        let matched = match_workspace(&source, &copy);
         assert_eq!(
-            identities.get(&(WorkspaceRecordKind::TerminalAction, id(2))),
+            matched
+                .identities
+                .get(&(WorkspaceRecordKind::TerminalAction, id(2))),
             Some(&id(1))
         );
-        assert_eq!(
-            copy_only_records(&source, &copy, &identities),
-            [&WorkspaceRecordId::TerminalAction(id(3))]
-        );
-        assert_eq!(
-            replace_workspace(&source, &copy).kinds[&WorkspaceRecordKind::TerminalAction].deleted,
-            ["action \"make\""]
-        );
+        assert_eq!(matched.identities.len(), 1);
+        assert_eq!(matched.replaced, Vec::new());
+        assert!(matched.labels.contains(&(
+            WorkspaceRecordId::TerminalAction(id(3)),
+            "action \"make\"".to_owned()
+        )));
     }
 }

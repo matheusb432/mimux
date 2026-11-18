@@ -14,6 +14,18 @@ cargo test; printf '\033]777;notify;cargo;tests finished\007'
 
 Direct shell sessions raise no notices.
 
+## Desk first
+
+While you sit at the machine that runs a session and its desktop shows you the session's waiting agent, the desktop alerts you first and the agent's push waits.
+On GNOME the [quake](gui/quake.md#mimux-shell) reports whether you are at the desk: there while the screen is unlocked and GNOME's session is not idle, which follows GNOME's idle delay, and away once it locks or idles.
+It reports only while Mimux Shell shows that quake's waiting agents, so a desk without the extension, with an older one GNOME Shell keeps until the next login, or showing another port's quake pushes at once.
+While you are there, the push for a session whose agent needs you waits about two minutes, then goes out unless you viewed the session or its agent stopped needing you meanwhile; locking the screen, going idle, the session ending, and the server stopping send the waiting pushes at once.
+Bells, notification requests, and long commands in a session without a waiting agent push at once.
+A report expires on its own unless the quake repeats it, so a quake that stopped cannot hold the phone's pushes.
+A machine without a desk reporter, such as one running Hyprland, pushes as before.
+Agents on other hosts push from their own servers, which follow their own desks, so the quake's alert for one of them holds nothing.
+[The push gate](../crates/mimux-server/src/terminal_activity/push_gate.rs) and [the presence](../crates/mimux-models/src/push_notifications/desk_presence.rs) own the hold and the expiry.
+
 ## herdr-core sessions
 
 On the herdr-core lifecycle, only a program's own status reports through OSC 7501, herdr's Program Status Protocol, raise a notice: a turn that ends `done`, `blocked` (asking permission, a question, or a sign-in), or `error`, and a `blocked` or `error` status reached outside a turn. A turn interrupted back to `idle` raises nothing. Bells, OSC 9 and OSC 777 requests, and long commands raise no notice there.

@@ -7,9 +7,10 @@ use std::rc::{Rc, Weak};
 use gtk4::prelude::*;
 use mimux_gui::window_shell::side_panel::SidePanel;
 
-use super::{Chrome, SessionWindow, main_chrome::MainChrome, weak_handler};
+use super::{SessionWindow, agents_chrome::AgentsChrome, weak_handler};
 use crate::{
     agents_column::ColumnChange,
+    appearance_panel_widget::ShaderStrip,
     content_area::ContentArea,
     glass_look::{self, BandGlass, ColumnGlass, GlassLook},
     host_edge::HostEdgeBand,
@@ -25,7 +26,7 @@ impl SessionWindow {
     /// that moved, its glass follows it at once, and focus within it keeps the shader moving.
     /// A resize that ended is remembered.
     pub(super) fn column_changed(&self, change: ColumnChange) {
-        let Chrome::Main(MainChrome { column, .. }) = &self.chrome else {
+        let Some(AgentsChrome { column, .. }) = &self.agents else {
             return;
         };
         self.content
@@ -37,6 +38,8 @@ impl SessionWindow {
         self.content
             .set_focus_beside(column.has_focus() && self.window.is_active());
         self.layer.refresh_backdrop();
+        self.shader_strip
+            .set_start_inset(column.glass().map_or(0, |(covered, _)| covered.width));
         self.refresh_card_glass();
         if self.content.set_start_column(column.inset()) {
             self.relayout();
@@ -47,14 +50,11 @@ impl SessionWindow {
         }
     }
 
-    /// Follows the top bar's height: the terminal's grid, the cards over it, the Agents column,
-    /// and the side panel slot keep below the bar, laid out again only when the grid moved, and
-    /// the terminal blurs its picture beneath the bar.
+    /// Follows the top bar's height: the terminal's grid, the cards over it, and the side panel
+    /// slot keep below the bar, laid out again only when the grid moved, and the terminal blurs
+    /// its picture beneath the bar. The [frame](super::Frame::keep_stage_below) keeps an Agents
+    /// column below the bar itself.
     pub(super) fn top_bar_changed(&self, height: u32) {
-        let Chrome::Main(MainChrome { column, .. }) = &self.chrome else {
-            return;
-        };
-        column.set_top_inset(height);
         self.slot.set_top_inset(height);
         let band = BandGlass {
             height,
@@ -98,6 +98,9 @@ impl SessionWindow {
         if self.palette.is_open() {
             self.palette.glass().refresh();
         }
+        if self.shader_strip.is_open() {
+            self.shader_strip.glass().refresh();
+        }
         if self.task_picker.is_open() {
             self.task_picker.glass().refresh();
         }
@@ -110,10 +113,12 @@ pub(super) struct StageCards {
     pub(super) drop_card: DropCard,
     pub(super) palette: Rc<SessionPalette>,
     pub(super) task_picker: Rc<TaskPickerOverlay>,
+    pub(super) shader_strip: Rc<ShaderStrip>,
 }
 
-/// Adds the drop card, the palette, and the task picker over `stage`, in that order, the window
-/// blurring the terminal beneath the palette's and the picker's cards.
+/// Adds the Appearance panel's shader strip, the drop card, the palette, and the task picker over
+/// `stage`, in that order, the window blurring the terminal beneath the strip and the palette's and
+/// the picker's cards.
 pub(super) fn stage_cards(session: &Weak<SessionWindow>, stage: &gtk4::Overlay) -> StageCards {
     let cards = StageCards {
         drop_card: DropCard::new(),
@@ -125,11 +130,17 @@ pub(super) fn stage_cards(session: &Weak<SessionWindow>, stage: &gtk4::Overlay) 
             session,
             SessionWindow::task_picker_command,
         ))),
+        shader_strip: ShaderStrip::new(),
     };
+    stage.add_overlay(cards.shader_strip.widget());
     stage.add_overlay(cards.drop_card.widget());
     stage.add_overlay(cards.palette.widget());
     stage.add_overlay(cards.task_picker.widget());
-    for glass in [cards.palette.glass(), cards.task_picker.glass()] {
+    for glass in [
+        cards.shader_strip.glass(),
+        cards.palette.glass(),
+        cards.task_picker.glass(),
+    ] {
         glass.follow_backdrop(stage, card_backdrop_handler(session.clone()));
     }
     cards

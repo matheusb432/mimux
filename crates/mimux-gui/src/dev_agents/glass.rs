@@ -13,6 +13,7 @@
 mod cards;
 mod drag;
 mod panels;
+mod shaders;
 
 use std::{
     cell::{Cell, RefCell},
@@ -40,6 +41,7 @@ use crate::{
     agents_sidebar::AgentsSidebar,
     application,
     backend::{Backend, terminal_settings},
+    dev_glass_light::{self, GlassLightPreset},
     dev_scene::{self, SceneExit},
     glass_look::{self, ColumnGlass, GlassLook},
     invocation::DevAgentsArguments,
@@ -97,6 +99,7 @@ pub(super) struct GlassScene {
     pub(super) view: AgentsPanelView,
     pub(super) shader: SceneShader,
     pub(super) look: GlassLook,
+    pub(super) light: GlassLightPreset,
     pub(super) column_width: u32,
     pub(super) output: PathBuf,
     /// Where the drag writes its frames, when the scene drags the column's edge.
@@ -105,6 +108,8 @@ pub(super) struct GlassScene {
     pub(super) panel: Option<ScenePanel>,
     /// Rules loaded over the window's stylesheet.
     pub(super) stylesheet: Option<PathBuf>,
+    /// How strongly the shown tab glows, in a scene with the window's chrome.
+    pub(super) tab_glow: crate::tab_row::TabGlowLook,
 }
 
 /// The window's look with the tunings `arguments` give.
@@ -212,8 +217,10 @@ fn open_scene(
         load_stylesheet(path)?;
     }
     // The picture shows the column and any panel open, not a frame of their motion, however
-    // slowly a private display draws.
-    if let Some(settings) = gtk4::Settings::default() {
+    // slowly a private display draws; the tab glow scene draws the glow's motion.
+    if scene.panel != Some(ScenePanel::TabGlow)
+        && let Some(settings) = gtk4::Settings::default()
+    {
         settings.set_gtk_enable_animations(false);
     }
     match scene.panel {
@@ -314,6 +321,7 @@ fn open_window(
     style::load(&display, colors);
     style::show_window_background(&window, colors);
     glass_look::load_tint(&display, scene.look);
+    dev_glass_light::load(&display, scene.light);
     // The scenes open no menus, so the sidebar's layer stays outside the window.
     let sidebar = AgentsSidebar::new(&OverlayLayer::new(), Rc::new(|_| {}));
     sidebar.show(&scene.view);

@@ -1,19 +1,55 @@
-//! Embedded SQLite migration catalog and migration runner for Mimux.
+//! Embedded SQLite migration catalogs and migration runner for Mimux.
+//!
+//! Each module keeps its own catalog and ledger table in the one database: core's in
+//! `migrations/` with `_sqlx_migrations`, and the git module's in `migrations_git/` with
+//! `_sqlx_migrations_git`. They run in that order.
 
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs::{File, OpenOptions, TryLockError},
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
 use anyhow::Context as _;
-use sqlx::SqlitePool;
+use sqlx::{SqlitePool, migrate::Migrator};
 
 // Include migration additions in compiler-cache inputs as well as Cargo's directory tracking.
 const _: &str = env!("MIMUX_MIGRATION_INPUT_FINGERPRINT");
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+static CORE_MIGRATOR: Migrator = sqlx::migrate!();
+static GIT_MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| {
+    let mut migrator = sqlx::migrate!("./migrations_git");
+    migrator.dangerous_set_table_name(Catalog::Git.ledger());
+    migrator
+});
+
+/// A module's migration catalog in the shared database.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Catalog {
+    Core,
+    Git,
+}
+
+impl Catalog {
+    /// Every catalog, in the order they apply.
+    const ALL: [Self; 2] = [Self::Core, Self::Git];
+
+    fn migrator(self) -> &'static Migrator {
+        match self {
+            Self::Core => &CORE_MIGRATOR,
+            Self::Git => &GIT_MIGRATOR,
+        }
+    }
+
+    const fn ledger(self) -> &'static str {
+        match self {
+            Self::Core => "_sqlx_migrations",
+            Self::Git => "_sqlx_migrations_git",
+        }
+    }
+}
 
 const MIGRATION_WAIT_MAX: Duration = Duration::from_secs(10);
 const MIGRATION_LOCK_WAIT_MAX: Duration = Duration::from_secs(10);
@@ -30,10 +66,9 @@ struct MigrationRecord {
 /// Applies every pending migration while holding the per-database migration lock.
 pub async fn migrate(path: &Path, pool: &SqlitePool) -> anyhow::Result<()> {
     let _lock = acquire_migration_lock(path).await?;
-    tokio::time::timeout(MIGRATION_WAIT_MAX, MIGRATOR.run(pool))
+    tokio::time::timeout(MIGRATION_WAIT_MAX, run_catalogs(pool))
         .await
-        .context("database migration window elapsed")?
-        .context("running database migrations")?;
+        .context("database migration window elapsed")??;
     let foreign_key_errors: Vec<(String, i64, String, i64)> =
         sqlx::query_as("PRAGMA foreign_key_check")
             .fetch_all(pool)
@@ -48,16 +83,38 @@ pub async fn migrate(path: &Path, pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Verifies that the database ledger exactly matches the embedded migration catalog.
+async fn run_catalogs(pool: &SqlitePool) -> anyhow::Result<()> {
+    for catalog in Catalog::ALL {
+        catalog
+            .migrator()
+            .run(pool)
+            .await
+            .with_context(|| format!("running the {catalog:?} catalog's database migrations"))?;
+    }
+    Ok(())
+}
+
+/// Verifies that every catalog's ledger exactly matches its embedded migrations.
 pub async fn check_ready(pool: &SqlitePool) -> anyhow::Result<()> {
-    if !migrations_table_exists(pool).await? {
-        return Err(database_not_ready("the SQLx migration table is missing"));
+    for catalog in Catalog::ALL {
+        check_catalog_ready(pool, catalog).await?;
+    }
+    Ok(())
+}
+
+async fn check_catalog_ready(pool: &SqlitePool, catalog: Catalog) -> anyhow::Result<()> {
+    if !ledger_exists(pool, catalog).await? {
+        return Err(database_not_ready(format!(
+            "the SQLx migration table {} is missing",
+            catalog.ledger()
+        )));
     }
 
-    let applied = sqlx::query_as::<_, (i64, String, bool, Vec<u8>)>(
-        "SELECT version, description, success, checksum \
-         FROM _sqlx_migrations ORDER BY version",
-    )
+    // The ledger name is one of the catalog's constants.
+    let applied = sqlx::query_as::<_, (i64, String, bool, Vec<u8>)>(sqlx::AssertSqlSafe(format!(
+        "SELECT version, description, success, checksum FROM {} ORDER BY version",
+        catalog.ledger()
+    )))
     .fetch_all(pool)
     .await
     .context("reading applied SQLx migrations")?
@@ -71,7 +128,7 @@ pub async fn check_ready(pool: &SqlitePool) -> anyhow::Result<()> {
         },
     )
     .collect::<Vec<_>>();
-    let expected = known_migrations()
+    let expected = known_migrations(catalog)
         .map(|migration| MigrationRecord {
             version: migration.version,
             description: migration.description.to_owned(),
@@ -83,15 +140,16 @@ pub async fn check_ready(pool: &SqlitePool) -> anyhow::Result<()> {
     validate_migrations(&expected, &applied).map_err(database_not_ready)
 }
 
+/// The newest version in core's catalog, which names a snapshot's schema.
 #[must_use]
 pub fn current_schema_version() -> i64 {
-    known_migrations()
+    known_migrations(Catalog::Core)
         .last()
         .map_or(0, |migration| migration.version)
 }
 
 pub async fn applied_schema_version(pool: &SqlitePool) -> anyhow::Result<Option<i64>> {
-    Ok(applied_migrations(pool)
+    Ok(applied_migrations(pool, Catalog::Core)
         .await?
         .last()
         .map(|migration| migration.version))
@@ -105,10 +163,33 @@ pub enum SnapshotSchema {
     Diverged,
 }
 
+/// Classifies a snapshot by every catalog: core's names its version, and a module catalog that a
+/// snapshot from before that module lacks is pending like any older migration.
 pub async fn classify_snapshot_schema(pool: &SqlitePool) -> anyhow::Result<SnapshotSchema> {
-    let applied = applied_migrations(pool).await?;
-    let known = known_migrations().collect::<Vec<_>>();
-    Ok(classify_schema(&applied, &known))
+    let core = classify_schema(
+        &applied_migrations(pool, Catalog::Core).await?,
+        &known_migrations(Catalog::Core).collect::<Vec<_>>(),
+    );
+    let mut module_pending = false;
+    for catalog in Catalog::ALL
+        .into_iter()
+        .filter(|catalog| *catalog != Catalog::Core)
+    {
+        let applied = applied_migrations(pool, catalog).await?;
+        if applied.is_empty() {
+            module_pending = true;
+            continue;
+        }
+        match classify_schema(&applied, &known_migrations(catalog).collect::<Vec<_>>()) {
+            SnapshotSchema::Current(_) => {}
+            SnapshotSchema::Older(_) => module_pending = true,
+            refused @ (SnapshotSchema::Newer | SnapshotSchema::Diverged) => return Ok(refused),
+        }
+    }
+    Ok(match core {
+        SnapshotSchema::Current(version) if module_pending => SnapshotSchema::Older(version),
+        core => core,
+    })
 }
 
 fn classify_schema(applied: &[AppliedMigration], known: &[KnownMigration<'_>]) -> SnapshotSchema {
@@ -141,10 +222,7 @@ fn classify_schema(applied: &[AppliedMigration], known: &[KnownMigration<'_>]) -
 }
 
 pub async fn run_pending_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
-    MIGRATOR
-        .run(pool)
-        .await
-        .context("running database migrations")
+    run_catalogs(pool).await
 }
 
 #[derive(Debug)]
@@ -154,13 +232,18 @@ struct AppliedMigration {
     success: bool,
 }
 
-async fn applied_migrations(pool: &SqlitePool) -> anyhow::Result<Vec<AppliedMigration>> {
-    if !migrations_table_exists(pool).await? {
+async fn applied_migrations(
+    pool: &SqlitePool,
+    catalog: Catalog,
+) -> anyhow::Result<Vec<AppliedMigration>> {
+    if !ledger_exists(pool, catalog).await? {
         return Ok(Vec::new());
     }
-    let rows = sqlx::query_as::<_, (i64, Vec<u8>, bool)>(
-        "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version",
-    )
+    // The ledger name is one of the catalog's constants.
+    let rows = sqlx::query_as::<_, (i64, Vec<u8>, bool)>(sqlx::AssertSqlSafe(format!(
+        "SELECT version, checksum, success FROM {} ORDER BY version",
+        catalog.ledger()
+    )))
     .fetch_all(pool)
     .await
     .context("reading applied SQLx migrations")?;
@@ -174,13 +257,14 @@ async fn applied_migrations(pool: &SqlitePool) -> anyhow::Result<Vec<AppliedMigr
         .collect())
 }
 
-async fn migrations_table_exists(pool: &SqlitePool) -> anyhow::Result<bool> {
+async fn ledger_exists(pool: &SqlitePool, catalog: Catalog) -> anyhow::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS(\
             SELECT 1 FROM sqlite_schema \
-            WHERE type = 'table' AND name = '_sqlx_migrations'\
+            WHERE type = 'table' AND name = ?1\
         )",
     )
+    .bind(catalog.ledger())
     .fetch_one(pool)
     .await
     .context("checking the SQLx migration table")
@@ -192,8 +276,9 @@ struct KnownMigration<'migrator> {
     checksum: &'migrator [u8],
 }
 
-fn known_migrations() -> impl Iterator<Item = KnownMigration<'static>> {
-    MIGRATOR
+fn known_migrations(catalog: Catalog) -> impl Iterator<Item = KnownMigration<'static>> {
+    catalog
+        .migrator()
         .iter()
         .filter(|migration| !migration.migration_type.is_down_migration())
         .map(|migration| KnownMigration {

@@ -28,8 +28,8 @@ pub use changes::{
 pub use harness_mark::HarnessMark;
 pub use overview::{AgentAnswerChoices, AgentElapsed, AgentKey, AgentsOverview, HostedAgent};
 pub use registry::{
-    AgentPaneObservation, AgentProcessLiveness, AgentRegistry, AgentReportOutcome,
-    ClaudeLiveSession, ClaudeSessionStatus,
+    AGENT_TURN_CONTINUES_MAX, AgentContinue, AgentPaneObservation, AgentProcessLiveness,
+    AgentRegistry, AgentReportOutcome, ClaudeLiveSession, ClaudeSessionStatus,
 };
 pub use session_mark::SessionMark;
 pub use summary::{
@@ -70,6 +70,9 @@ pub const AGENT_QUESTIONS_MAX: usize = 4;
 pub const AGENT_QUESTION_OPTIONS_MAX: usize = 9;
 /// Bounds the subagents and background agents one agent tracks as running.
 pub const AGENT_SUBAGENTS_MAX: usize = 32;
+/// How long an agent's open turn goes without a report or a running call before it counts as
+/// silent. A model call that writes a long answer or file reports nothing until it ends.
+pub const AGENT_SILENCE_AFTER: Duration = Duration::from_mins(10);
 const AGENT_IDENTIFIER_BYTES_MAX: usize = 128;
 const AGENT_PATH_BYTES_MAX: usize = 4096;
 const AGENT_TASK_ID_BYTES_MAX: usize = 32;
@@ -513,6 +516,28 @@ pub struct AgentFailure {
     pub message: Option<AgentText>,
 }
 
+/// The kinds of failure that come from the API or the network rather than the account or the
+/// request, as Claude Code names them.
+const AGENT_FAILURE_KINDS_TRANSIENT: [&str; 2] = ["server_error", "overloaded"];
+/// Claude Code's kind for a refused request, including an exhausted plan.
+const AGENT_FAILURE_KIND_RATE_LIMIT: &str = "rate_limit";
+/// What Claude Code shows for a refused request that names no plan limit.
+const AGENT_FAILURE_MESSAGE_UNEXPLAINED: &str = "No response requested.";
+
+impl AgentFailure {
+    /// Whether the failure is likely to pass on its own, so continuing the turn after a wait can
+    /// succeed: a lost connection, a server error, an overloaded API, or a refused request that
+    /// names no plan limit. An exhausted plan, a login, billing, or request problem is not.
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        let kind = self.kind.as_ref();
+        AGENT_FAILURE_KINDS_TRANSIENT.contains(&kind)
+            || (kind == AGENT_FAILURE_KIND_RATE_LIMIT
+                && self.message.as_ref().map(AsRef::as_ref)
+                    == Some(AGENT_FAILURE_MESSAGE_UNEXPLAINED))
+    }
+}
+
 /// How a turn that left its agent done ended.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AgentTurnEnding {
@@ -848,6 +873,9 @@ pub struct AgentStatus {
     pub title: Option<AgentText>,
     /// Absent for the default home and for Codex.
     pub claude_home: Option<ClaudeHome>,
+    /// When the agent last reported, while its turn has stayed open without a report or a running
+    /// call for [`AGENT_SILENCE_AFTER`]; a machine that predates silence sends none.
+    pub silent_since: Option<AgentTime>,
 }
 
 impl AgentStatus {
@@ -870,8 +898,26 @@ impl AgentStatus {
     /// does when it starts needing its owner or finishes a turn.
     #[must_use]
     pub fn raised_attention_since(&self, previous: &Self) -> bool {
-        self.activity_revision != previous.activity_revision
-            && (self.activity.needs_owner() || self.is_finished())
+        let went_silent = self.silent_since.is_some() && previous.silent_since.is_none();
+        went_silent
+            || (self.activity_revision != previous.activity_revision
+                && (self.activity.needs_owner() || self.is_finished()))
+    }
+
+    /// What a notification says while the agent is silent, needs its owner, or once its turn
+    /// finished.
+    #[must_use]
+    pub fn attention_notice(&self) -> Option<TerminalNotification> {
+        if self.silent_since.is_some() {
+            return TerminalNotification::from_text(
+                &format!("{} went silent", self.thread.harness.agent_name()),
+                &format!(
+                    "Nothing reported for {} minutes",
+                    AGENT_SILENCE_AFTER.as_secs() / 60
+                ),
+            );
+        }
+        self.activity.attention_notice(self.thread.harness)
     }
 }
 
@@ -1118,6 +1164,32 @@ mod tests {
                 .attention_notice(AgentHarness::Codex),
             None
         );
+    }
+
+    #[test]
+    fn only_failures_of_the_api_or_network_are_transient() {
+        let failure = |kind: &str, message: Option<&str>| AgentFailure {
+            kind: text(kind),
+            message: message.map(text),
+        };
+        assert!(failure("server_error", Some("API Error: Connection error.")).is_transient());
+        assert!(failure("overloaded", None).is_transient());
+        assert!(failure("rate_limit", Some("No response requested.")).is_transient());
+        assert!(
+            !failure(
+                "rate_limit",
+                Some("You've hit your 5-hour limit · resets 5:10pm")
+            )
+            .is_transient()
+        );
+        for kind in [
+            "billing_error",
+            "authentication_failed",
+            "invalid_request",
+            "unknown",
+        ] {
+            assert!(!failure(kind, None).is_transient(), "{kind}");
+        }
     }
 
     #[test]

@@ -96,6 +96,18 @@ pub struct TerminalSessionPanes {
     pub panes: Vec<TerminalPane>,
 }
 
+impl TerminalSessionPanes {
+    /// The session's pane when it is the only one and waits idle at a shell, so nothing runs in
+    /// the session, as in every herdr-core session whose shell has no program in its foreground.
+    #[must_use]
+    pub fn sole_idle_shell_pane(&self) -> Option<&TerminalPane> {
+        match self.panes.as_slice() {
+            [pane] if pane.runs_shell() => Some(pane),
+            _ => None,
+        }
+    }
+}
+
 /// Finds the pane of `session_name` that `pane` names in `sessions`, or the pane the session
 /// shows without one.
 ///
@@ -254,6 +266,34 @@ mod tests {
             TerminalPaneForegroundGroup::Other,
         );
         assert_eq!(script.shell_program(), Some("sh"));
+    }
+
+    #[test]
+    fn a_session_is_idle_when_its_only_pane_waits_at_a_shell() {
+        let session = |panes| TerminalSessionPanes {
+            session_name: session("work"),
+            attached_clients: 0,
+            panes,
+        };
+        let idle = session(vec![pane(3, true, "zsh", None)]);
+        assert_eq!(
+            idle.sole_idle_shell_pane().map(|pane| pane.id.get()),
+            Some(3)
+        );
+        for busy in [
+            session(vec![pane(3, true, "claude", Some("/usr/bin/zsh"))]),
+            session(vec![grouped(
+                pane(3, true, "zsh", None),
+                TerminalPaneForegroundGroup::Other,
+            )]),
+            session(vec![
+                pane(3, true, "zsh", None),
+                pane(4, false, "zsh", None),
+            ]),
+            session(Vec::new()),
+        ] {
+            assert_eq!(busy.sole_idle_shell_pane(), None, "{busy:?}");
+        }
     }
 
     #[test]

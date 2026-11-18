@@ -1,7 +1,10 @@
 //! Grants that let a sandboxed frame reach one local app, apart from preview grants because an
 //! app page stays open while the user works in it.
 
-use std::{collections::VecDeque, time::Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use mimux_infra::connections::credential_hash;
 use mimux_models::{
@@ -13,6 +16,9 @@ use super::ConnectionAccess;
 
 const APP_GRANTS_MAX: usize = 128;
 const APP_GRANTS_PER_DEVICE_MAX: usize = 16;
+/// A mount reuses a grant only while this much of its lifetime remains, so the frame does not
+/// need another mount soon after.
+const APP_GRANT_REUSE_LIFETIME_LEFT_MIN: Duration = Duration::from_hours(2);
 
 /// What one grant authorizes.
 #[derive(Clone)]
@@ -23,7 +29,15 @@ pub(crate) struct AppGrantAccess {
     pub(crate) connection: ConnectionAccess,
 }
 
+/// The grant a mount answers with.
+pub(crate) struct IssuedAppGrant {
+    pub(crate) credential: ConnectionCredential,
+    /// How long ago the grant was issued, since a reused grant keeps its issue lifetime.
+    pub(crate) age: Duration,
+}
+
 struct AppGrant {
+    credential: ConnectionCredential,
     hash: [u8; 32],
     origin: ConnectionOrigin,
     issued_at: Instant,
@@ -37,6 +51,22 @@ impl AppGrant {
             && now.saturating_duration_since(self.issued_at) < APP_GRANT_LIFETIME_MAX
             && !self.access.connection.cancellation.is_cancelled()
     }
+
+    /// Whether a mount by the same device for the same app and project at `origin` may answer
+    /// with this grant, which keeps the frame's URLs, and so the browser's cache, across mounts.
+    fn is_reusable(
+        &self,
+        origin: &ConnectionOrigin,
+        access: &AppGrantAccess,
+        now: Instant,
+    ) -> bool {
+        self.origin == *origin
+            && self.access.connection.device == access.connection.device
+            && self.access.app == access.app
+            && self.access.project_path == access.project_path
+            && now.saturating_duration_since(self.issued_at) + APP_GRANT_REUSE_LIFETIME_LEFT_MIN
+                <= APP_GRANT_LIFETIME_MAX
+    }
 }
 
 /// The live grants, oldest issued first.
@@ -46,14 +76,30 @@ pub(super) struct AppGrants {
 }
 
 impl AppGrants {
-    pub(super) fn insert(
+    /// Answers a mount with the device's live grant for the same app, project and origin, binding
+    /// it to the mount's connection and sliding its idle lifetime, or else issues
+    /// `new_credential` as a grant.
+    pub(super) fn issue(
         &mut self,
-        credential: &ConnectionCredential,
+        new_credential: ConnectionCredential,
         origin: ConnectionOrigin,
         access: AppGrantAccess,
         now: Instant,
-    ) {
+    ) -> IssuedAppGrant {
         self.prune(now);
+        if let Some(grant) = self
+            .grants
+            .iter_mut()
+            .rev()
+            .find(|grant| grant.is_reusable(&origin, &access, now))
+        {
+            grant.used_at = now;
+            grant.access = access;
+            return IssuedAppGrant {
+                credential: grant.credential.clone(),
+                age: now.saturating_duration_since(grant.issued_at),
+            };
+        }
         let device = &access.connection.device;
         let same_device = |grant: &AppGrant| &grant.access.connection.device == device;
         if self
@@ -70,12 +116,17 @@ impl AppGrants {
             self.grants.pop_front();
         }
         self.grants.push_back(AppGrant {
-            hash: credential_hash(credential),
+            hash: credential_hash(&new_credential),
+            credential: new_credential.clone(),
             origin,
             issued_at: now,
             used_at: now,
             access,
         });
+        IssuedAppGrant {
+            credential: new_credential,
+            age: Duration::ZERO,
+        }
     }
 
     /// Authorizes a request that reached `authority`, sliding the grant's idle lifetime.
@@ -102,8 +153,6 @@ impl AppGrants {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use mimux_models::connections::PairedDeviceId;
 
     use super::*;
@@ -115,13 +164,14 @@ mod tests {
         ConnectionOrigin::parse(&format!("https://{AUTHORITY}")).unwrap()
     }
 
-    fn access(
+    fn project_access(
         device: Option<PairedDeviceId>,
         cancellation: ConnectionCancellation,
+        project: &str,
     ) -> AppGrantAccess {
         AppGrantAccess {
             app: AppId::try_new("heron".to_owned()).unwrap(),
-            project_path: Some(AppPath::normalize("/home/ana/games").unwrap()),
+            project_path: Some(AppPath::normalize(project).unwrap()),
             connection: ConnectionAccess {
                 device,
                 cancellation,
@@ -129,8 +179,19 @@ mod tests {
         }
     }
 
+    fn access(
+        device: Option<PairedDeviceId>,
+        cancellation: ConnectionCancellation,
+    ) -> AppGrantAccess {
+        project_access(device, cancellation, "/home/ana/games")
+    }
+
     fn credential(index: usize) -> ConnectionCredential {
         ConnectionCredential::from_bytes([u8::try_from(index).unwrap(); 32])
+    }
+
+    fn device(index: usize) -> PairedDeviceId {
+        PairedDeviceId::from_credential(&credential(index))
     }
 
     #[test]
@@ -138,8 +199,8 @@ mod tests {
         let cancellation = ConnectionCancellation::default();
         let now = Instant::now();
         let mut grants = AppGrants::default();
-        grants.insert(
-            &credential(1),
+        grants.issue(
+            credential(1),
             origin(),
             access(None, cancellation.clone()),
             now,
@@ -175,8 +236,8 @@ mod tests {
     fn use_slides_the_idle_lifetime_up_to_the_issue_lifetime() {
         let now = Instant::now();
         let mut grants = AppGrants::default();
-        grants.insert(
-            &credential(1),
+        grants.issue(
+            credential(1),
             origin(),
             access(None, ConnectionCancellation::default()),
             now,
@@ -201,10 +262,10 @@ mod tests {
                 .is_none()
         );
 
-        grants.insert(
-            &credential(2),
+        grants.issue(
+            credential(2),
             origin(),
-            access(None, ConnectionCancellation::default()),
+            access(Some(device(2)), ConnectionCancellation::default()),
             now,
         );
         assert!(
@@ -219,14 +280,97 @@ mod tests {
     }
 
     #[test]
+    fn mounts_reuse_the_devices_live_grant_for_the_same_app_project_and_origin() {
+        let now = Instant::now();
+        let mut grants = AppGrants::default();
+        let phone = ConnectionCancellation::default();
+        let mut issue = |index: usize, access: AppGrantAccess, at: Instant| {
+            let issued = grants.issue(credential(index), origin(), access, at);
+            (issued.credential.expose().to_owned(), issued.age)
+        };
+        let first = issue(1, access(Some(device(1)), phone.clone()), now);
+        assert_eq!(first, (credential(1).expose().to_owned(), Duration::ZERO));
+        let later = now + Duration::from_hours(1);
+        assert_eq!(
+            issue(2, access(Some(device(1)), phone.clone()), later),
+            (first.0.clone(), Duration::from_hours(1))
+        );
+        for (index, other) in [
+            (
+                3,
+                access(Some(device(2)), ConnectionCancellation::default()),
+            ),
+            (4, access(None, ConnectionCancellation::default())),
+            (
+                5,
+                project_access(Some(device(1)), phone.clone(), "/home/ana/music"),
+            ),
+            (
+                6,
+                AppGrantAccess {
+                    app: AppId::try_new("notes".to_owned()).unwrap(),
+                    ..access(Some(device(1)), phone.clone())
+                },
+            ),
+        ] {
+            assert_eq!(issue(index, other, later).0, credential(index).expose());
+        }
+
+        let near_its_end = now + Duration::from_hours(23);
+        let mut used_at = now;
+        while used_at < near_its_end {
+            used_at += Duration::from_hours(1);
+            grants.authorize(&credential(1), Some(AUTHORITY), used_at);
+        }
+        let renewed = grants.issue(
+            credential(7),
+            origin(),
+            access(Some(device(1)), phone.clone()),
+            near_its_end,
+        );
+        assert_eq!(renewed.credential.expose(), credential(7).expose());
+        assert_eq!(
+            grants
+                .issue(
+                    credential(8),
+                    origin(),
+                    access(Some(device(1)), phone.clone()),
+                    near_its_end,
+                )
+                .credential
+                .expose(),
+            credential(7).expose()
+        );
+
+        phone.device.cancel();
+        let repaired = ConnectionCancellation::default();
+        assert_eq!(
+            grants
+                .issue(
+                    credential(9),
+                    origin(),
+                    access(Some(device(1)), repaired),
+                    near_its_end,
+                )
+                .credential
+                .expose(),
+            credential(9).expose()
+        );
+    }
+
+    #[test]
     fn limits_evict_the_oldest_grants_per_device_and_overall() {
         let now = Instant::now();
         let mut grants = AppGrants::default();
         for index in 0..=APP_GRANTS_PER_DEVICE_MAX {
-            grants.insert(
-                &credential(index),
+            grants.issue(
+                credential(index),
                 origin(),
-                access(None, ConnectionCancellation::default()),
+                project_access(
+                    None,
+                    ConnectionCancellation::default(),
+                    &format!("/home/ana/{index}"),
+                ),
                 now,
             );
         }
@@ -241,11 +385,10 @@ mod tests {
                 .is_some()
         );
         for index in 17..=APP_GRANTS_MAX + 17 {
-            let device = PairedDeviceId::from_credential(&credential(index));
-            grants.insert(
-                &credential(index),
+            grants.issue(
+                credential(index),
                 origin(),
-                access(Some(device), ConnectionCancellation::default()),
+                access(Some(device(index)), ConnectionCancellation::default()),
                 now,
             );
         }

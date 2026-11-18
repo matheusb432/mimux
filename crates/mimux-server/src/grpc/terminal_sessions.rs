@@ -1,13 +1,17 @@
-use mimux_application::terminal::{
-    check_remote_terminal_session::{self, CheckRemoteTerminalSession},
-    check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
-    delete_remote_terminal_session::{self, DeleteRemoteTerminalSessionError},
-    delete_terminal_session::{self, DeleteTerminalSessionError},
-    ensure_terminal_session::{self, EnsureTerminalSessionError},
-    list_terminal_sessions::{self, ListTerminalSessionsError},
-    resolve_terminal_path::{self, ResolveTerminalPath, ResolveTerminalPathError},
-    start_scratch_terminal_session::{
-        self, ScratchSessionMachine, StartScratchTerminalSession, StartScratchTerminalSessionError,
+use mimux_application::{
+    ports::RemoteScratchSessionError,
+    terminal::{
+        check_remote_terminal_session::{self, CheckRemoteTerminalSession},
+        check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
+        delete_remote_terminal_session::{self, DeleteRemoteTerminalSessionError},
+        delete_terminal_session::{self, DeleteTerminalSessionError},
+        ensure_terminal_session::{self, EnsureTerminalSessionError},
+        list_terminal_sessions::{self, ListTerminalSessionsError},
+        resolve_terminal_path::{self, ResolveTerminalPath, ResolveTerminalPathError},
+        start_scratch_terminal_session::{
+            self, ScratchSessionMachine, StartScratchTerminalSession,
+            StartScratchTerminalSessionError,
+        },
     },
 };
 use mimux_models::{
@@ -29,7 +33,6 @@ use tonic::{Code, Request, Response, Status};
 use crate::{
     grpc::{
         error_detail, files::file_operation_status, host_forward, invalid_argument, logged_status,
-        status,
     },
     state::{AppState, CommittedChange},
 };
@@ -154,26 +157,20 @@ impl TerminalSessionService for TerminalSessionApi {
             .map(|directory| ProjectPath::try_new(directory.into()))
             .transpose()
             .map_err(|_| invalid_argument("directory"))?;
-        let machine = match (request.host, directory) {
-            (None, directory) => ScratchSessionMachine::Local { directory },
-            (Some(host), None) => ScratchSessionMachine::Remote(
-                RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?,
-            ),
-            (Some(_), Some(_)) => {
-                return Err(status(
-                    Code::InvalidArgument,
-                    "a directory applies only to a session on this machine",
-                    error_detail(ErrorReason::InvalidArgument),
-                ));
-            }
+        let machine = match request.host {
+            None => ScratchSessionMachine::Local { directory },
+            Some(host) => ScratchSessionMachine::Remote {
+                host: RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?,
+                directory,
+            },
         };
         let _host_operation = match &machine {
-            ScratchSessionMachine::Remote(host) => {
+            ScratchSessionMachine::Remote { host, .. } => {
                 self.state.remote_hosts.lock_host_operation(host).await
             }
             ScratchSessionMachine::Local { .. } => None,
         };
-        let remote = matches!(machine, ScratchSessionMachine::Remote(_));
+        let remote = matches!(machine, ScratchSessionMachine::Remote { .. });
         let started = start_scratch_terminal_session::execute(
             StartScratchTerminalSession { base, machine },
             &self.state.db,
@@ -448,6 +445,27 @@ fn start_scratch_terminal_session_status(error: StartScratchTerminalSessionError
         StartScratchTerminalSessionError::HomeUnavailable => {
             Status::unavailable("the server's home directory is unavailable for new sessions")
         }
+        StartScratchTerminalSessionError::Remote(RemoteScratchSessionError::Refused(reason)) => {
+            Status::failed_precondition(reason)
+        }
+        StartScratchTerminalSessionError::Remote(RemoteScratchSessionError::Unsupported(
+            reason,
+        )) => Status::with_details(
+            Code::FailedPrecondition,
+            reason,
+            error_detail(ErrorReason::HostMimuxUnsupported)
+                .encode_to_vec()
+                .into(),
+        ),
+        StartScratchTerminalSessionError::Remote(RemoteScratchSessionError::Unavailable(
+            reason,
+        )) => Status::with_details(
+            Code::Unavailable,
+            reason,
+            error_detail(ErrorReason::TerminalUnavailable)
+                .encode_to_vec()
+                .into(),
+        ),
         StartScratchTerminalSessionError::DirectoryUnreadable { .. } => logged_status(
             "reading a new session's directory failed",
             &error,

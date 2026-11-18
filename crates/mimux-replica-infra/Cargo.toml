@@ -1,0 +1,18 @@
+[package]
+name = "mimux-replica-infra"
+version.workspace = true
+edition.workspace = true
+description = "Replica module adapters for Mimux: the SQLite store that versions every module's records, holds the change sequence, the peers' cursors, and the parked records."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+getrandom = { workspace = true }
+mimux-replica-application = { workspace = true }
+mimux-replica-models = { workspace = true }
+sqlx = { workspace = true }
+
+[lints]
+workspace = true

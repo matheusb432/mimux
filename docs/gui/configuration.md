@@ -6,9 +6,9 @@ The window always uses a dark style, so a `light:…,dark:…` theme uses its da
 [The configuration models](../../crates/mimux-models/src/ghostty/config.rs) list the supported keys.
 The log warns, with file and line, about keys Ghostty 1.4.0 does not know, invalid values, and unreadable files, and names on one line the Ghostty settings the window does not apply, so a full Ghostty configuration does not bury real problems.
 
-The window reloads the configuration once its files stop changing for a moment, and on the `reload_config` keybinding.
+The window reloads the configuration once its files stop changing for a moment, at once when the appearance editor replaces the window's own [appearance file](#saved-appearance), and on the `reload_config` keybinding.
 It watches every file it read or looked for, including missing default files, optional includes, theme files, and custom shaders, so creating or editing any of them reloads.
-A reload applies fonts, colors, the palette, padding, the cursor, background opacity, custom shaders, keybindings, input settings, and the image storage limit to every tab and to tabs opened later, as Ghostty's reload does: programs keep colors they set themselves, a font size a keybinding chose stays, and a key sequence or key table in progress ends.
+A reload applies fonts, colors, the palette, padding, the cursor, background opacity, custom shaders, keybindings, input settings, `tab-inherit-working-directory`, the image storage limit, and the Kitty clipboard write limit to every tab and to tabs opened later, as Ghostty's reload does: programs keep colors they set themselves, a font size a keybinding chose stays, and a key sequence or key table in progress ends.
 A reload whose font does not load keeps the previous configuration.
 [Configuration reloading](../../crates/mimux-gui/src/config_reload.rs) owns the watching, and [its schedule](../../crates/mimux-gui/src/config_reload/reload_schedule.rs) decides when a reload runs and whether it applies.
 
@@ -20,6 +20,7 @@ Without `font-family`, an installed JetBrains Mono, the face Ghostty builds in, 
 As in Ghostty, `font-style` and its `-bold`, `-italic`, and `-bold-italic` forms pick a named style of the configured families, or with `false` draw that style in the regular faces, and `freetype-load-flags` sets FreeType's hinting.
 Nerd Font icons and emoji come from the Symbols Nerd Font, Noto Color Emoji, and Noto Emoji fonts built into the window, as in Ghostty, so they need no installed fonts; [their provenance](../../crates/mimux-terminal-renderer/fonts/PROVENANCE) records sources and licenses.
 Box-drawing, block, braille, Powerline, and legacy computing characters, underlines, and cursors are drawn to fit the cell rather than taken from a font, as Ghostty draws them.
+The `adjust-*` settings change the cell the font sets as in Ghostty 1.4.0, by whole pixels or by a percentage: its width, height, and baseline, the position and thickness of underlines, strikethrough, and overlines, the box-drawing and cursor strokes, the cursor's height, and the tallest a Nerd Font icon grows; block, hollow block, and bar cursors take the adjusted cursor height, centered in the cell, and [the cell metrics](../../crates/mimux-terminal-renderer/src/metrics.rs) apply the rest.
 Every tab starts with the configured colors, palette, and cursor; programs may override them, and resetting the terminal restores them.
 Programs show images through the kitty graphics protocol, as `kitten icat` and yazi do, including Unicode placeholder images that scroll with tmux's grid, and animated images play.
 Images arrive only inline: a session runs on the server or another host, so the window refuses file, temporary-file, and shared-memory transmissions, whose paths name files on that machine.
@@ -27,7 +28,7 @@ Each image draws beneath the cell backgrounds, between them and the text, or abo
 `image-storage-limit` caps the image bytes each screen keeps, and a tab holds GPU textures only for the images its last drawn frame showed, until it closes.
 With `background-opacity` below 1, the window drops its own background, as Ghostty's windows do, so a compositor shows the desktop through the terminal, the empty page, and the quake's tab row, which take the same opacity, and through the session window's header and tab row, which are [glass](agents.md#agents-panel) over the terminal; the Ask window's header bar continues the terminal's background at its opacity.
 The header, the tab row, the quake's list and notice, the Ask window's header bar, and the cards over the terminal take their colors from the configuration rather than the GTK theme, so they read as part of the terminal: the quake's tab row and the Ask window's header bar continue its background, at its opacity, cards and lists lift it toward the foreground, text fades the foreground, and the palette's blue, entry 4, marks current and offered rows, as [the window's stylesheet](../../crates/mimux-gui/src/style.rs) derives them; a reload restyles them.
-The GTK theme still draws stock widgets, such as file dialogs, and the panels, the Agents sidebar, the session window's header and tab row, the session palette, and the task picker keep their smoked glass.
+The GTK theme still draws stock widgets, such as file dialogs, while the panels, the Agents sidebar, the session window's header and tab row, the session palette, and the task picker keep their smoked glass, and the header bars' buttons and window controls their [flat look](panels.md#glass-light).
 
 ## Settings
 
@@ -104,16 +105,22 @@ Closing the slot restores the terminal's full width.
 Its heading names the window that shows it.
 [The grouped editor](../../crates/mimux-gui/src/appearance_panel_widget.rs) leads with the Editing row, then the Shaders, Text, Colors, Window, and Tabs groups.
 Editing picks the main, quake, or Ask window whose values the groups below it edit, except the tab title every window shares; each opening of the panel starts with the window that shows it, and `•` marks each window whose values the draft changes.
-The Shaders group's Stack row reads None while the window runs no shader.
-Font and Theme expand into searchable full lists, themes carry color swatches, and the shader stack lists shaders in execution order with their catalog role and a remove action.
-Add shader offers the shared catalog; choosing an exclusive role replaces that role's shader.
+Font and Theme expand into searchable full lists, and themes carry color swatches.
+The Shaders group's heading carries the stack's `custom ↺`, and a row for each role follows: Landscape, Cursor, Trail, Typing, and Overlays, each saying what its shaders do and showing the picture and name of the shader the window keeps for it, or None; shaders the stack runs outside the catalog follow with a remove action.
+A shader's name is its file stem in words, without a leading `cursor`.
+A role's row opens the shader strip, a glass card over the bottom of the terminal, after the MUX-0387 Filmstrip pick: a tab per role with its count, the open role's cards, and the highlighted card's name and description.
+An exclusive role's cards start with None, then its shaders by name; overlays list theirs alone.
+Each card shows the shader drawn over invented terminal text, as [shader pictures](#shader-pictures) describes.
+Left and Right highlight the previous or next card, and the highlighted shader of a landscape, cursor, trail, or typing role previews in place of the one kept; Up and Down show the previous or next role.
+Enter or a click on a card keeps it: a shader replaces its exclusive role's, None clears the role, and an overlay turns on or off; pointing at a card changes nothing.
+Backspace on a role's row clears its shaders.
 A stack the panel changes keeps the Ghostty configuration's shaders outside the catalog after the catalog's, each once and as many as fit, except optional (`?`) ones: the chosen stack lists every shader as required, so one whose file went missing would stop them all.
 A font, theme, or shader list that fails to read says why and keeps the list read before, when one was.
 A `custom ↺` chip returns a field to the user's Ghostty value, and an amber bar marks an unsaved row.
 
-Font, size, theme, padding, opacity, shader stack, and animation form one draft, previewed after a short debounce.
+Font, size, theme, padding, opacity, shader stack, and animation form one draft, previewed after a short debounce, or at once after a shader choice.
 Save or Ctrl+S keeps all draft values; Revert drops them.
-Esc collapses an expanded list, then closes the panel.
+Esc closes the shader strip, returning to the kept shaders, or collapses an expanded list, then closes the panel.
 Closing or replacing the panel reverts its draft as it starts to close and returns the keyboard to the terminal or the open session palette; a closed panel whose revert fails tries it again a few times.
 Expanding Font or Theme focuses its search once; later preview and choice-list updates preserve focus the user moved elsewhere.
 Tab reaches the native controls, which keep their ordinary keys; Ctrl+S and Esc remain panel shortcuts.
@@ -143,16 +150,31 @@ Set `ghostty.shader_catalog` in Mimux's `config.toml` to a catalog that assigns 
 Without a catalog, every shader is an overlay.
 [The catalog reader](../../crates/mimux-client/src/local_server/shader_catalog.rs) owns the format, the shader directory scan, and their bounds, and [the catalog model](../../crates/mimux-models/src/ghostty/shader_catalog.rs) owns roles and selection rules.
 
+### Shader pictures
+
+The window's shader workshop draws each catalog shader the strip shows over invented shell output in the window's font and colors, at a moment just after a cursor jump, so landscapes show their scene and cursor, trail, and typing shaders their effect.
+The window keeps the pictures in memory and in `mimux/shader-pictures` under the user's cache directory, named by the shader file's path, length, and modification time and by that font and those colors, so a later strip shows them at once; [the pictures](../../crates/mimux-gui/src/shader_pictures.rs) own the bounds.
+A shader the workshop cannot draw shows its card without a picture.
+
 ## Custom shaders
 
 `custom-shader` files run unchanged, as in Ghostty 1.4.0: the window compiles each with Ghostty's prelude and every Ghostty uniform through glslang and SPIRV-Cross, then runs them in configured order after the terminal draws, each reading the previous one's output as `iChannel0`.
 A launch translates the shaders the configuration names while GTK starts, and its configuration's load takes those translations for files whose contents it reads unchanged.
 It logs each file it translated.
 When a file is missing without a `?` prefix, unreadable, or rejected by the compiler, the window logs why and, as Ghostty does, runs no shader at all, so the terminal draws as without them.
+A load that changes the shaders keeps the window drawing the ones that ran until the new programs are ready: the window's shader workshop, a `mimux-gui shader-workshop` process the window starts on its first job, with a GPU context of its own, links the programs the window lacks and hands them over as program binaries, since a link holds the GL driver's locks, which every GL call of its process waits for.
+The driver may still finish a program as it first draws, which holds the window briefly, once per program.
+Without the workshop's context, as on a host whose EGL lacks the surfaceless platform, or when the GPU refuses its binaries, the window links the programs itself, waiting for the driver.
+The window keeps the programs of the last few shaders it ran, so returning to one swaps at once, and every load reuses earlier loads' translations of the files it reads unchanged.
+[The workshop](../../crates/mimux-gui/src/shader_workshop.rs) owns its process and its jobs' order and bounds.
 A shader that reads `iTime`, `iTimeDelta`, or `iFrame` animates: the window draws frames from its display's frame clock while `custom-shader-animation` allows it, which `true` does while the terminal has focus and `always` does at all times.
-`custom-shader-fps`, which Ghostty does not have, sets how often: at most that many frames a second, the default being 60, at the highest rate that divides the display's refresh evenly, so 48 at 144 Hz, or `off` for every frame the clock offers.
+`custom-shader-fps`, which Ghostty does not have, sets how often: the lowest rate of at least that many frames a second that divides the display's refresh evenly, or every refresh on a display refreshing at or below it, the default 60 giving 72 at 144 Hz and 60 at 60, 120, or 240 Hz; or `off` for every frame the clock offers.
 Ghostty has no [Agents sidebar](agents.md#agents-panel), [panels](panels.md#panels), or glass cards either: while the sidebar, a panel, the [session palette](palette.md#session-palette), or the [task picker](task-picker.md#task-picker) shows over the terminal, the window blurs the last shader's picture beneath it every frame, with [the glass passes](../../crates/mimux-terminal-renderer/src/opengl/glass.rs), and shaders still see the whole surface as `iResolution`, the grid lying beside the sidebar.
 Anything that changes the terminal still draws at once, and time-reading uniforms keep real time; `iFrameRate` stays Ghostty's constant 60.
+`iTime` counts seconds from the first frame the window drew with its current shaders, and `iTimeCursorChange` and `iTimeFocus` read the same clock.
+Unlike Ghostty, the window moves that start forward after a pause in drawing, or after a long uninterrupted run, so the 32-bit float `iTime` stays small enough for animations to stay smooth in a window open for days.
+Differences such as `iTime - iTimeCursorChange` keep their value across the move, a cursor change or focus gain from before the new start reads 0, and an animation that follows `iTime` itself skips once when the start moves without a pause.
+[The shader uniforms](../../crates/mimux-terminal-renderer/src/shadertoy/uniforms.rs) own when the start moves and how far.
 Other shaders, and every shader under `false`, draw only when the terminal changes.
 While a shader preview asks the window for cursor motion, the cursor uniforms (`iCurrentCursor`, `iPreviousCursor`, their colors, and `iTimeCursorChange`) follow a cursor that hops between cells near the drawn one at a steady interval, typing a few cells and then jumping, so cursor and trail shaders have motion to draw; the window draws each hop and animates as if focused, and the session's cursor, input, and program stay untouched.
 Ending the motion returns the uniforms to the drawn cursor.

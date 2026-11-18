@@ -10,6 +10,7 @@ use std::{
     ffi::OsString,
     fmt, io,
     os::fd::{BorrowedFd, OwnedFd},
+    path::PathBuf,
     process::{ExitStatus, Stdio},
     time::Duration,
 };
@@ -42,12 +43,15 @@ const TERM: &str = "xterm-256color";
 /// Ghostty 1.4's do.
 const GTK_VARIABLES_WITHHELD: [&str; 3] = ["GDK_DEBUG", "GDK_DISABLE", "GSK_RENDERER"];
 
-/// A program, its arguments, and the variables it adds to the window's environment.
+/// A program, its arguments, the variables it adds to or leaves out of the window's environment,
+/// and the directory it starts in, the window's own unless set.
 #[derive(Clone, Debug)]
 pub struct ProgramCommand {
     program: OsString,
     arguments: Vec<OsString>,
     environment: Vec<(OsString, OsString)>,
+    withheld: Vec<OsString>,
+    directory: Option<PathBuf>,
 }
 
 impl ProgramCommand {
@@ -57,6 +61,8 @@ impl ProgramCommand {
             program,
             arguments,
             environment: Vec::new(),
+            withheld: Vec::new(),
+            directory: None,
         }
     }
 
@@ -64,6 +70,20 @@ impl ProgramCommand {
     #[must_use]
     pub fn with_variable(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
         self.environment.push((name.into(), value.into()));
+        self
+    }
+
+    /// Leaves `name` out of the environment the program inherits from the window.
+    #[must_use]
+    pub fn without_variable(mut self, name: impl Into<OsString>) -> Self {
+        self.withheld.push(name.into());
+        self
+    }
+
+    /// Starts the program in `directory`.
+    #[must_use]
+    pub fn in_directory(mut self, directory: PathBuf) -> Self {
+        self.directory = Some(directory);
         self
     }
 }
@@ -99,6 +119,12 @@ impl Program {
         let mut process = tokio::process::Command::new(&command.program);
         for variable in GTK_VARIABLES_WITHHELD {
             process.env_remove(variable);
+        }
+        for variable in &command.withheld {
+            process.env_remove(variable);
+        }
+        if let Some(directory) = &command.directory {
+            process.current_dir(directory);
         }
         process
             .args(&command.arguments)
@@ -377,20 +403,32 @@ mod tests {
     /// Runs `script` in `sh` on an 80x24 terminal, with the script's `$1` naming a scratch
     /// directory.
     fn start(script: &str) -> Started {
+        start_with(script, |command, _| command)
+    }
+
+    /// Runs `script` as [`start`] does, with its command changed by `adjust`, which also reads
+    /// the scratch directory.
+    fn start_with(
+        script: &str,
+        adjust: impl FnOnce(ProgramCommand, &Path) -> ProgramCommand,
+    ) -> Started {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
         let directory = tempfile::tempdir().unwrap();
-        let command = ProgramCommand::new(
-            "/bin/sh".into(),
-            vec![
-                "-c".into(),
-                script.into(),
-                "sh".into(),
-                directory.path().into(),
-            ],
+        let command = adjust(
+            ProgramCommand::new(
+                "/bin/sh".into(),
+                vec![
+                    "-c".into(),
+                    script.into(),
+                    "sh".into(),
+                    directory.path().into(),
+                ],
+            ),
+            directory.path(),
         );
         let layout = SurfaceLayout {
             grid: GridSize::new(NonZeroU16::new(80).unwrap(), NonZeroU16::new(24).unwrap()),
@@ -522,6 +560,27 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_a_program_holds_and_never_releases_shows_once_the_hold_bound_passes() {
+        let started = start("printf 'shown\\033[?2026hheld'\nexec sleep 600\n");
+        started.wait_for_screen("shown");
+        let shows_held = || {
+            started
+                .terminal
+                .frame()
+                .with_frame(|frame| frame.rows().iter().any(|row| row.text().contains("held")))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !shows_held(),
+            "the frame showed output drawn inside the hold"
+        );
+
+        started.wait_for_screen("held");
+        started.terminal.close();
+        assert!(matches!(started.finish(), TabTerminalEnd::Closed));
+    }
+
+    #[test]
     fn a_failing_program_reports_its_status_after_its_last_output() {
         let started = start("printf 'last words'\nexit 3\n");
         let end = started.finish();
@@ -535,6 +594,24 @@ mod tests {
                 .iter()
                 .any(|row| row.text().contains("last words"))
         }));
+    }
+
+    #[test]
+    fn the_program_starts_in_its_directory_without_the_variables_it_withholds() {
+        let started = start_with(
+            "{ pwd; echo \"${HOME-withheld}\"; } >\"$1/start.partial\" && mv \"$1/start.partial\" \"$1/start\"\n",
+            |command, directory| {
+                fs::create_dir(directory.join("place")).unwrap();
+                command
+                    .in_directory(directory.join("place"))
+                    .without_variable("HOME")
+            },
+        );
+        let expected = format!(
+            "{}\nwithheld\n",
+            started.directory.path().join("place").display()
+        );
+        assert_eq!(started.wait_for_file("start"), expected);
     }
 
     #[test]

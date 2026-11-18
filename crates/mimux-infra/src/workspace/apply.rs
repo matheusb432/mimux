@@ -4,7 +4,7 @@
 //! caller undoes what it wrote.
 
 use anyhow::Context as _;
-use mimux_application::workspace::workspace_store::{WorkspaceApplied, WorkspaceApplyRefusal};
+use mimux_application::workspace::workspace_store::WorkspaceApplied;
 use mimux_models::{
     ProfileId, ProjectId,
     connections::PairedDeviceId,
@@ -14,21 +14,22 @@ use mimux_models::{
         SystemSettingsValue, TerminalActionPayloadValue, TerminalActionReference,
         TerminalActionValue, TerminalBuiltInActionValue, TerminalControlReference,
         TerminalControlsValue, TerminalKeybarValue, TerminalLayoutValue,
-        TerminalWidgetControlValue, WorkspaceRecordId, WorkspaceRecordValue, WorkspaceVersion,
+        TerminalWidgetControlValue, WorkspaceRecordId, WorkspaceRecordValue,
     },
 };
+use mimux_replica_models::{ReplicaApplyRefusal, ReplicaVersion};
 use sqlx::{SqliteConnection, error::ErrorKind};
 
 use super::store::{stamp_record, stamp_record_at};
 use crate::{app_db::SqliteAppDbTransaction, projects::project_cache::before_project_write};
 
-type Applied = Result<WorkspaceApplied, WorkspaceApplyRefusal>;
+type Applied = Result<WorkspaceApplied, ReplicaApplyRefusal>;
 
 const SQLITE_FOREIGN_KEY_FAILURE: &str = "FOREIGN KEY constraint failed";
 
 /// Why a write failed: a refusal the record waits out, or an unexpected failure.
 enum Failure {
-    Refused(WorkspaceApplyRefusal),
+    Refused(ReplicaApplyRefusal),
     Unexpected(anyhow::Error),
 }
 
@@ -41,10 +42,10 @@ impl From<sqlx::Error> for Failure {
         // SQLx leaves SQLite's foreign key failures unclassified; SQLite words them alike.
         let foreign_key = message.starts_with(SQLITE_FOREIGN_KEY_FAILURE);
         Self::Refused(match database.kind() {
-            ErrorKind::UniqueViolation => WorkspaceApplyRefusal::Clash(message),
-            ErrorKind::ForeignKeyViolation => WorkspaceApplyRefusal::Referenced,
-            _ if foreign_key => WorkspaceApplyRefusal::Referenced,
-            _ => WorkspaceApplyRefusal::Invalid(message),
+            ErrorKind::UniqueViolation => ReplicaApplyRefusal::Clash(message),
+            ErrorKind::ForeignKeyViolation => ReplicaApplyRefusal::Referenced,
+            _ if foreign_key => ReplicaApplyRefusal::Referenced,
+            _ => ReplicaApplyRefusal::Invalid(message),
         })
     }
 }
@@ -55,8 +56,8 @@ impl From<anyhow::Error> for Failure {
     }
 }
 
-impl From<WorkspaceApplyRefusal> for Failure {
-    fn from(refusal: WorkspaceApplyRefusal) -> Self {
+impl From<ReplicaApplyRefusal> for Failure {
+    fn from(refusal: ReplicaApplyRefusal) -> Self {
         Self::Refused(refusal)
     }
 }
@@ -66,7 +67,7 @@ type Written<T = ()> = Result<T, Failure>;
 pub(super) async fn apply(
     id: &WorkspaceRecordId,
     value: Option<&WorkspaceRecordValue>,
-    version: Option<&WorkspaceVersion>,
+    version: Option<&ReplicaVersion>,
     tx: &mut SqliteAppDbTransaction,
 ) -> anyhow::Result<Applied> {
     let written = match value {
@@ -155,7 +156,7 @@ async fn apply_value(
 
 async fn apply_tombstone(
     id: &WorkspaceRecordId,
-    version: Option<&WorkspaceVersion>,
+    version: Option<&ReplicaVersion>,
     tx: &mut SqliteAppDbTransaction,
 ) -> Written<WorkspaceApplied> {
     let mut applied = WorkspaceApplied::default();
@@ -246,7 +247,7 @@ async fn apply_tombstone(
 }
 
 fn missing(what: impl std::fmt::Display) -> Failure {
-    Failure::Refused(WorkspaceApplyRefusal::MissingReference(what.to_string()))
+    Failure::Refused(ReplicaApplyRefusal::MissingReference(what.to_string()))
 }
 
 async fn row_id(
@@ -591,7 +592,7 @@ async fn menu_entry_target(
         CmdPaletteMenuEntryValue::Submenu(index) => {
             let index = usize::try_from(*index).context("numbering a submenu")?;
             if index == 0 || index >= menus {
-                return Err(WorkspaceApplyRefusal::Invalid(
+                return Err(ReplicaApplyRefusal::Invalid(
                     "a command menu entry opens no submenu of its graph".to_owned(),
                 )
                 .into());
@@ -608,7 +609,7 @@ async fn put_cmd_palette_menu(
 ) -> Written {
     let Some(root) = menu.menus.first() else {
         return Err(
-            WorkspaceApplyRefusal::Invalid("a command menu without a root".to_owned()).into(),
+            ReplicaApplyRefusal::Invalid("a command menu without a root".to_owned()).into(),
         );
     };
     let mut entries = Vec::new();
@@ -848,7 +849,7 @@ async fn put_layout(
 async fn stamp_cascaded(
     connection: &mut SqliteConnection,
     id: &WorkspaceRecordId,
-    version: Option<&WorkspaceVersion>,
+    version: Option<&ReplicaVersion>,
 ) -> Written {
     match version {
         Some(version) => stamp_record_at(connection, id, version).await?,
@@ -862,7 +863,7 @@ async fn stamp_cascaded(
 async fn delete_layout(
     tx: &mut SqliteAppDbTransaction,
     id: &SharedId,
-    version: Option<&WorkspaceVersion>,
+    version: Option<&ReplicaVersion>,
 ) -> Written {
     before_project_write(tx).await;
     let connection = tx.connection();
@@ -1016,7 +1017,7 @@ async fn position_profile_projects(connection: &mut SqliteConnection, profile: i
 async fn delete_project(
     tx: &mut SqliteAppDbTransaction,
     id: &ProjectId,
-    version: Option<&WorkspaceVersion>,
+    version: Option<&ReplicaVersion>,
 ) -> Written<Vec<ProfileId>> {
     before_project_write(tx).await;
     let connection = tx.connection();

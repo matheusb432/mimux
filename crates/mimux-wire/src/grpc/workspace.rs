@@ -1,21 +1,25 @@
-//! Workspace records on the wire: their values reference other records by the identities every
-//! box shares, never by a database's row numbers.
+//! Records on the replica stream: envelopes whose values each module encodes with its own wire
+//! contract, and core's values, which reference other records by the identities every box
+//! shares, never by a database's row numbers.
 
 use mimux_models::{
     MachineName, ProjectId, SessionName, TerminalBuiltInAction,
     terminal_controls::TerminalControlWidget,
     workspace::{
-        CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue,
-        EncodedWorkspaceRecord, PairedDeviceValue, ProfileOrderValue, ProfileProjectsValue,
-        ProfileValue, ProjectTabValue, ProjectTabsValue, ProjectValue, SharedId,
-        SystemSettingsValue, TerminalActionPayloadValue, TerminalActionReference,
-        TerminalActionValue, TerminalBuiltInActionValue, TerminalControlPlacementValue,
-        TerminalControlReference, TerminalControlsValue, TerminalControlsVariantValue,
-        TerminalKeybarValue, TerminalLayoutValue, TerminalWidgetControlValue,
-        UnreadWorkspaceRecord, WorkspaceAnnouncement, WorkspaceCursor, WorkspaceHlc,
-        WorkspaceRecord, WorkspaceRecordId, WorkspaceRecordKind, WorkspaceRecordPage,
-        WorkspaceRecordValue, WorkspaceStoreIncarnation, WorkspaceSyncRevision, WorkspaceVersion,
+        CmdPaletteMenuEntryValue, CmdPaletteMenuNodeValue, CmdPaletteMenuValue, PairedDeviceValue,
+        ProfileOrderValue, ProfileProjectsValue, ProfileValue, ProjectTabValue, ProjectTabsValue,
+        ProjectValue, SharedId, SystemSettingsValue, TerminalActionPayloadValue,
+        TerminalActionReference, TerminalActionValue, TerminalBuiltInActionValue,
+        TerminalControlPlacementValue, TerminalControlReference, TerminalControlsValue,
+        TerminalControlsVariantValue, TerminalKeybarValue, TerminalLayoutValue,
+        TerminalWidgetControlValue, WorkspaceRecord, WorkspaceRecordId, WorkspaceRecordKind,
+        WorkspaceRecordValue,
     },
+};
+use mimux_replica_models::{
+    EncodedRecordValue, PresenceEntry, PresenceList, RecordEnvelope, RecordName, RecordPage,
+    ReplicaAnnouncement, ReplicaCursor, ReplicaFormat, ReplicaHlc, ReplicaModuleName,
+    ReplicaStoreIncarnation, ReplicaSyncRevision, ReplicaVersion,
 };
 use prost::Message as _;
 
@@ -28,19 +32,23 @@ const WORKSPACE_RECORDS_BYTES_MAX: usize = FRAME_BYTES_MAX - 64 * 1024;
 /// What a repeated field adds to each element beyond its encoding: its tag and length.
 const REPEATED_ELEMENT_OVERHEAD_BYTES: usize = 8;
 
-/// Why a record from a peer cannot be read here.
+/// Why core cannot read a record's value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum DecodeWorkspaceRecordError {
-    /// The peer runs a newer Mimux whose record kinds or values this build does not know; the
-    /// record waits until this box is upgraded rather than reading as something else.
-    #[error("the peer sent a {0} record this Mimux does not know; upgrade it")]
+    /// The value holds something this build does not know, such as a built-in action a newer
+    /// Mimux added; the record waits until this box is upgraded rather than reading as something
+    /// else.
+    #[error("the {0} record holds something this Mimux does not know")]
     Newer(&'static str),
+    /// The record is not one of core's kinds.
+    #[error("{0} is not one of core's record kinds")]
+    NotCore(&'static str),
     #[error(transparent)]
     Invalid(#[from] DecodeModelError),
 }
 
-impl From<&WorkspaceCursor> for pb::WorkspaceCursor {
-    fn from(cursor: &WorkspaceCursor) -> Self {
+impl From<&ReplicaCursor> for pb::WorkspaceCursor {
+    fn from(cursor: &ReplicaCursor) -> Self {
         Self {
             incarnation: cursor.incarnation.get(),
             sync_rev: cursor.sync_rev.get(),
@@ -48,36 +56,78 @@ impl From<&WorkspaceCursor> for pb::WorkspaceCursor {
     }
 }
 
-impl From<pb::WorkspaceCursor> for WorkspaceCursor {
+impl From<pb::WorkspaceCursor> for ReplicaCursor {
     fn from(cursor: pb::WorkspaceCursor) -> Self {
         Self {
-            incarnation: WorkspaceStoreIncarnation::new(cursor.incarnation),
-            sync_rev: WorkspaceSyncRevision::new(cursor.sync_rev),
+            incarnation: ReplicaStoreIncarnation::new(cursor.incarnation),
+            sync_rev: ReplicaSyncRevision::new(cursor.sync_rev),
         }
     }
 }
 
-impl From<&WorkspaceAnnouncement> for pb::WorkspaceAnnouncement {
-    fn from(announcement: &WorkspaceAnnouncement) -> Self {
+impl From<&ReplicaAnnouncement> for pb::WorkspaceAnnouncement {
+    fn from(announcement: &ReplicaAnnouncement) -> Self {
         Self {
             machine: announcement.machine.to_string(),
             incarnation: announcement.incarnation.get(),
             sync_rev: announcement.sync_rev.get(),
             https_origin: None,
+            format: announcement.format.get(),
         }
     }
 }
 
-impl TryFrom<pb::WorkspaceAnnouncement> for WorkspaceAnnouncement {
+impl TryFrom<pb::WorkspaceAnnouncement> for ReplicaAnnouncement {
     type Error = DecodeModelError;
 
     fn try_from(announcement: pb::WorkspaceAnnouncement) -> Result<Self, Self::Error> {
         Ok(Self {
             machine: MachineName::try_new(announcement.machine)
                 .map_err(|_| DecodeModelError::InvalidField("announcement.machine"))?,
-            incarnation: WorkspaceStoreIncarnation::new(announcement.incarnation),
-            sync_rev: WorkspaceSyncRevision::new(announcement.sync_rev),
+            incarnation: ReplicaStoreIncarnation::new(announcement.incarnation),
+            sync_rev: ReplicaSyncRevision::new(announcement.sync_rev),
+            format: ReplicaFormat::new(announcement.format),
         })
+    }
+}
+
+impl From<&PresenceList> for pb::WorkspacePresence {
+    fn from(presence: &PresenceList) -> Self {
+        Self {
+            module: presence.module().to_string(),
+            entries: presence
+                .entries()
+                .iter()
+                .map(|entry| entry.as_bytes().to_vec())
+                .collect(),
+        }
+    }
+}
+
+impl TryFrom<pb::WorkspacePresence> for PresenceList {
+    type Error = DecodeModelError;
+
+    fn try_from(presence: pb::WorkspacePresence) -> Result<Self, Self::Error> {
+        let module = ReplicaModuleName::try_new(presence.module)
+            .map_err(|_| DecodeModelError::InvalidField("presence.module"))?;
+        let entries = presence
+            .entries
+            .into_iter()
+            .map(PresenceEntry::try_new)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| DecodeModelError::InvalidField("presence.entries"))?;
+        Self::try_new(module, entries)
+            .map_err(|_| DecodeModelError::InvalidField("presence.entries"))
+    }
+}
+
+/// The response that carries a module's presence list.
+#[must_use]
+pub fn presence_response(presence: &PresenceList) -> pb::WatchWorkspaceResponse {
+    pb::WatchWorkspaceResponse {
+        response: Some(pb::watch_workspace_response::Response::Presence(
+            presence.into(),
+        )),
     }
 }
 
@@ -86,8 +136,8 @@ impl TryFrom<pb::WorkspaceAnnouncement> for WorkspaceAnnouncement {
 /// revision, so a cursor moves past changes the page left out.
 #[must_use]
 pub fn workspace_records_responses(
-    page: &WorkspaceRecordPage,
-    committed: WorkspaceSyncRevision,
+    page: &RecordPage,
+    committed: ReplicaSyncRevision,
 ) -> Vec<pb::WatchWorkspaceResponse> {
     let mut responses = Vec::new();
     let mut batch: Vec<pb::WorkspaceRecord> = Vec::new();
@@ -127,121 +177,197 @@ const fn records_response(
     }
 }
 
-/// Reads a page of a peer's records, failing at the first one this build cannot read.
+/// Reads a page of a peer's records. A record of a kind this build does not register still
+/// reads, and waits parked; one without a readable identity and version fails the page, since
+/// nothing can keep it.
 pub fn decode_workspace_records(
     records: pb::WorkspaceRecords,
-) -> Result<WorkspaceRecordPage, DecodeWorkspaceRecordError> {
+) -> Result<RecordPage, DecodeModelError> {
     let decoded = records
         .records
         .into_iter()
-        .map(WorkspaceRecord::try_from)
+        .map(RecordEnvelope::try_from)
         .collect::<Result<Vec<_>, _>>()?;
-    WorkspaceRecordPage::try_new(
-        decoded,
-        WorkspaceSyncRevision::new(records.through_sync_rev),
-    )
-    .map_err(|_| DecodeModelError::InvalidField("records.through_sync_rev").into())
+    RecordPage::try_new(decoded, ReplicaSyncRevision::new(records.through_sync_rev))
+        .map_err(|_| DecodeModelError::InvalidField("records.through_sync_rev"))
 }
 
-/// The longest kind and key a stored record names.
-const RECORD_NAME_BYTES_MAX: usize = 64;
-
-/// Decodes the records this build reads into a page, and keeps each one it cannot read, such as
-/// a kind a newer peer added, apart, so that it holds back no other record. A record without a
-/// readable identity and version fails the page, since nothing can keep it.
-pub fn decode_readable_workspace_records(
-    records: pb::WorkspaceRecords,
-) -> Result<(WorkspaceRecordPage, Vec<UnreadWorkspaceRecord>), DecodeWorkspaceRecordError> {
-    let mut readable = Vec::with_capacity(records.records.len());
-    let mut unread = Vec::new();
-    for record in records.records {
-        let encoded = record.encode_to_vec();
-        let (kind, key) = (record.kind.clone(), record.key.clone());
-        let (version_hlc, version_machine) = (record.version_hlc, record.version_machine.clone());
-        match WorkspaceRecord::try_from(record) {
-            Ok(record) => readable.push(record),
-            Err(reason) => {
-                let named = (1..=RECORD_NAME_BYTES_MAX).contains(&kind.len())
-                    && key.len() <= RECORD_NAME_BYTES_MAX;
-                if !named || version_hlc < 0 {
-                    return Err(DecodeModelError::InvalidField("records.records").into());
-                }
-                let machine = MachineName::try_new(version_machine)
-                    .map_err(|_| DecodeModelError::InvalidField("records.version_machine"))?;
-                unread.push(UnreadWorkspaceRecord {
-                    record: EncodedWorkspaceRecord {
-                        kind,
-                        key,
-                        version: WorkspaceVersion {
-                            hlc: WorkspaceHlc::new(version_hlc),
-                            machine,
-                        },
-                        encoded,
-                    },
-                    reason: reason.to_string(),
-                });
-            }
-        }
-    }
-    let page = WorkspaceRecordPage::try_new(
-        readable,
-        WorkspaceSyncRevision::new(records.through_sync_rev),
-    )
-    .map_err(|_| DecodeModelError::InvalidField("records.through_sync_rev"))?;
-    Ok((page, unread))
-}
-
-impl From<&WorkspaceRecord> for pb::WorkspaceRecord {
-    fn from(record: &WorkspaceRecord) -> Self {
+impl From<&RecordEnvelope> for pb::WorkspaceRecord {
+    fn from(record: &RecordEnvelope) -> Self {
         Self {
-            kind: record.id().kind().as_str().to_owned(),
-            key: record.id().key().to_owned(),
-            version_hlc: record.version().hlc.get(),
-            version_machine: record.version().machine.to_string(),
-            sync_rev: record.sync_rev().get(),
-            deleted: record.value().is_none(),
-            value: record.value().map(encode_value),
+            kind: record.name.kind.to_string(),
+            key: record.name.key.as_str().to_owned(),
+            version_hlc: record.version.hlc.get(),
+            version_machine: record.version.machine.to_string(),
+            sync_rev: record.sync_rev.get(),
+            deleted: record.value.is_none(),
+            value: record.value.as_ref().map(|value| value.as_bytes().to_vec()),
         }
     }
 }
 
-impl TryFrom<pb::WorkspaceRecord> for WorkspaceRecord {
-    type Error = DecodeWorkspaceRecordError;
+impl TryFrom<pb::WorkspaceRecord> for RecordEnvelope {
+    type Error = DecodeModelError;
 
     fn try_from(record: pb::WorkspaceRecord) -> Result<Self, Self::Error> {
-        let kind = WorkspaceRecordKind::parse(&record.kind)
-            .ok_or(DecodeWorkspaceRecordError::Newer("kind of"))?;
-        let id = WorkspaceRecordId::try_from_parts(kind, &record.key)
-            .map_err(|_| DecodeModelError::InvalidField("record.key"))?;
-        let version = WorkspaceVersion {
-            hlc: WorkspaceHlc::new(record.version_hlc),
+        let name = RecordName::try_from_parts(record.kind, record.key)
+            .map_err(|_| DecodeModelError::InvalidField("record.kind"))?;
+        if record.version_hlc < 0 {
+            return Err(DecodeModelError::InvalidField("record.version_hlc"));
+        }
+        let version = ReplicaVersion {
+            hlc: ReplicaHlc::new(record.version_hlc),
             machine: MachineName::try_new(record.version_machine)
                 .map_err(|_| DecodeModelError::InvalidField("record.version_machine"))?,
         };
         let value = match (record.deleted, record.value) {
             (true, None) => None,
-            (true, Some(_)) => return Err(DecodeModelError::InvalidField("record.deleted").into()),
-            (false, None) => return Err(DecodeWorkspaceRecordError::Newer(kind.as_str())),
-            (false, Some(value)) => Some(decode_value(value)?),
+            (false, Some(value)) => Some(EncodedRecordValue::new(value)),
+            (true, Some(_)) | (false, None) => {
+                return Err(DecodeModelError::InvalidField("record.deleted"));
+            }
         };
-        Self::try_new(
-            id,
+        Ok(Self {
+            name,
             version,
-            WorkspaceSyncRevision::new(record.sync_rev),
+            sync_rev: ReplicaSyncRevision::new(record.sync_rev),
             value,
-        )
-        .map_err(|_| DecodeModelError::InvalidField("record.value").into())
+        })
     }
 }
 
-fn encode_value(value: &WorkspaceRecordValue) -> pb::workspace_record::Value {
-    use pb::workspace_record::Value;
+/// Core's record as the replica layer carries it.
+pub fn encode_workspace_record(
+    record: &WorkspaceRecord,
+) -> Result<RecordEnvelope, DecodeModelError> {
+    Ok(RecordEnvelope {
+        name: record
+            .id()
+            .record_name()
+            .map_err(|_| DecodeModelError::InvalidField("record.key"))?,
+        version: record.version().clone(),
+        sync_rev: record.sync_rev(),
+        value: record.value().map(encode_workspace_record_value),
+    })
+}
+
+/// Reads one of core's records from its envelope.
+pub fn decode_workspace_record(
+    record: &RecordEnvelope,
+) -> Result<WorkspaceRecord, DecodeWorkspaceRecordError> {
+    let kind = WorkspaceRecordKind::parse(record.name.kind.as_str())
+        .ok_or(DecodeWorkspaceRecordError::NotCore("the record's kind"))?;
+    let id = WorkspaceRecordId::try_from_parts(kind, record.name.key.as_str())
+        .map_err(|_| DecodeModelError::InvalidField("record.key"))?;
+    let value = record
+        .value
+        .as_ref()
+        .map(|value| decode_workspace_record_value(kind, value))
+        .transpose()?;
+    WorkspaceRecord::try_new(id, record.version.clone(), record.sync_rev, value)
+        .map_err(|_| DecodeModelError::InvalidField("record.value").into())
+}
+
+/// Core's value encoded with its kind's message.
+#[must_use]
+pub fn encode_workspace_record_value(value: &WorkspaceRecordValue) -> EncodedRecordValue {
+    EncodedRecordValue::new(match encode_value(value) {
+        CoreValue::TerminalAction(message) => message.encode_to_vec(),
+        CoreValue::TerminalBuiltInAction(message) => message.encode_to_vec(),
+        CoreValue::TerminalWidgetControl(message) => message.encode_to_vec(),
+        CoreValue::TerminalKeybar(message) => message.encode_to_vec(),
+        CoreValue::CmdPaletteMenu(message) => message.encode_to_vec(),
+        CoreValue::TerminalControls(message) => message.encode_to_vec(),
+        CoreValue::TerminalLayout(message) => message.encode_to_vec(),
+        CoreValue::SystemSettings(message) => message.encode_to_vec(),
+        CoreValue::Project(message) => message.encode_to_vec(),
+        CoreValue::ProjectTabs(message) => message.encode_to_vec(),
+        CoreValue::Profile(message) => message.encode_to_vec(),
+        CoreValue::ProfileOrder(message) => message.encode_to_vec(),
+        CoreValue::ProfileProjects(message) => message.encode_to_vec(),
+        CoreValue::PairedDevice(message) => message.encode_to_vec(),
+    })
+}
+
+/// Reads a value of core's `kind` from its kind's message.
+pub fn decode_workspace_record_value(
+    kind: WorkspaceRecordKind,
+    value: &EncodedRecordValue,
+) -> Result<WorkspaceRecordValue, DecodeWorkspaceRecordError> {
+    let bytes = value.as_bytes();
+    let invalid = |_| DecodeModelError::InvalidField("record.value");
+    let message = match kind {
+        WorkspaceRecordKind::TerminalAction => {
+            CoreValue::TerminalAction(pb::WorkspaceTerminalAction::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::TerminalBuiltInAction => CoreValue::TerminalBuiltInAction(
+            pb::WorkspaceTerminalBuiltInAction::decode(bytes).map_err(invalid)?,
+        ),
+        WorkspaceRecordKind::TerminalWidgetControl => CoreValue::TerminalWidgetControl(
+            pb::WorkspaceTerminalWidgetControl::decode(bytes).map_err(invalid)?,
+        ),
+        WorkspaceRecordKind::TerminalKeybar => {
+            CoreValue::TerminalKeybar(pb::WorkspaceTerminalKeybar::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::CmdPaletteMenu => {
+            CoreValue::CmdPaletteMenu(pb::WorkspaceCmdPaletteMenu::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::TerminalControls => CoreValue::TerminalControls(
+            pb::WorkspaceTerminalControls::decode(bytes).map_err(invalid)?,
+        ),
+        WorkspaceRecordKind::TerminalLayout => {
+            CoreValue::TerminalLayout(pb::WorkspaceTerminalLayout::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::SystemSettings => {
+            CoreValue::SystemSettings(pb::WorkspaceSystemSettings::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::Project => CoreValue::Project(Box::new(
+            pb::WorkspaceProject::decode(bytes).map_err(invalid)?,
+        )),
+        WorkspaceRecordKind::ProjectTabs => {
+            CoreValue::ProjectTabs(pb::WorkspaceProjectTabs::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::Profile => {
+            CoreValue::Profile(pb::WorkspaceProfile::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::ProfileOrder => {
+            CoreValue::ProfileOrder(pb::WorkspaceProfileOrder::decode(bytes).map_err(invalid)?)
+        }
+        WorkspaceRecordKind::ProfileProjects => CoreValue::ProfileProjects(
+            pb::WorkspaceProfileProjects::decode(bytes).map_err(invalid)?,
+        ),
+        WorkspaceRecordKind::PairedDevice => {
+            CoreValue::PairedDevice(pb::WorkspacePairedDevice::decode(bytes).map_err(invalid)?)
+        }
+    };
+    decode_value(message)
+}
+
+/// Core's value messages, one per kind.
+enum CoreValue {
+    TerminalAction(pb::WorkspaceTerminalAction),
+    TerminalBuiltInAction(pb::WorkspaceTerminalBuiltInAction),
+    TerminalWidgetControl(pb::WorkspaceTerminalWidgetControl),
+    TerminalKeybar(pb::WorkspaceTerminalKeybar),
+    CmdPaletteMenu(pb::WorkspaceCmdPaletteMenu),
+    TerminalControls(pb::WorkspaceTerminalControls),
+    TerminalLayout(pb::WorkspaceTerminalLayout),
+    SystemSettings(pb::WorkspaceSystemSettings),
+    Project(Box<pb::WorkspaceProject>),
+    ProjectTabs(pb::WorkspaceProjectTabs),
+    Profile(pb::WorkspaceProfile),
+    ProfileOrder(pb::WorkspaceProfileOrder),
+    ProfileProjects(pb::WorkspaceProfileProjects),
+    PairedDevice(pb::WorkspacePairedDevice),
+}
+
+fn encode_value(value: &WorkspaceRecordValue) -> CoreValue {
     match value {
         WorkspaceRecordValue::TerminalAction(action) => {
-            Value::TerminalAction(encode_terminal_action(action))
+            CoreValue::TerminalAction(encode_terminal_action(action))
         }
         WorkspaceRecordValue::TerminalBuiltInAction(action) => {
-            Value::TerminalBuiltInAction(pb::WorkspaceTerminalBuiltInAction {
+            CoreValue::TerminalBuiltInAction(pb::WorkspaceTerminalBuiltInAction {
                 display_name: action.display_name.clone(),
                 icon_id: action.icon_id.clone(),
                 color_override: action.color_override.clone(),
@@ -249,24 +375,24 @@ fn encode_value(value: &WorkspaceRecordValue) -> pb::workspace_record::Value {
             })
         }
         WorkspaceRecordValue::TerminalWidgetControl(control) => {
-            Value::TerminalWidgetControl(pb::WorkspaceTerminalWidgetControl {
+            CoreValue::TerminalWidgetControl(pb::WorkspaceTerminalWidgetControl {
                 opacity: control.opacity.clone(),
             })
         }
         WorkspaceRecordValue::TerminalKeybar(keybar) => {
-            Value::TerminalKeybar(pb::WorkspaceTerminalKeybar {
+            CoreValue::TerminalKeybar(pb::WorkspaceTerminalKeybar {
                 title: keybar.title.clone(),
                 actions: keybar.actions.iter().map(encode_action_reference).collect(),
             })
         }
         WorkspaceRecordValue::CmdPaletteMenu(menu) => {
-            Value::CmdPaletteMenu(encode_cmd_palette_menu(menu))
+            CoreValue::CmdPaletteMenu(encode_cmd_palette_menu(menu))
         }
         WorkspaceRecordValue::TerminalControls(controls) => {
-            Value::TerminalControls(encode_controls(controls))
+            CoreValue::TerminalControls(encode_controls(controls))
         }
         WorkspaceRecordValue::TerminalLayout(layout) => {
-            Value::TerminalLayout(pb::WorkspaceTerminalLayout {
+            CoreValue::TerminalLayout(pb::WorkspaceTerminalLayout {
                 title: layout.title.clone(),
                 icon_id: layout.icon_id.clone(),
                 color: layout.color.clone(),
@@ -276,24 +402,28 @@ fn encode_value(value: &WorkspaceRecordValue) -> pb::workspace_record::Value {
             })
         }
         WorkspaceRecordValue::SystemSettings(settings) => {
-            Value::SystemSettings(pb::WorkspaceSystemSettings {
+            CoreValue::SystemSettings(pb::WorkspaceSystemSettings {
                 file_icon_theme: settings.file_icon_theme.clone(),
                 terminal_tab_title_mode: settings.terminal_tab_title_mode.clone(),
                 default_terminal_layout: settings.default_terminal_layout.to_string(),
             })
         }
-        WorkspaceRecordValue::Project(project) => Value::Project(encode_project(project)),
-        WorkspaceRecordValue::ProjectTabs(tabs) => Value::ProjectTabs(pb::WorkspaceProjectTabs {
-            tabs: tabs
-                .tabs
-                .iter()
-                .map(|tab| pb::WorkspaceProjectTab {
-                    machine: tab.machine.to_string(),
-                    session: tab.session.to_string(),
-                })
-                .collect(),
-        }),
-        WorkspaceRecordValue::Profile(profile) => Value::Profile(pb::WorkspaceProfile {
+        WorkspaceRecordValue::Project(project) => {
+            CoreValue::Project(Box::new(encode_project(project)))
+        }
+        WorkspaceRecordValue::ProjectTabs(tabs) => {
+            CoreValue::ProjectTabs(pb::WorkspaceProjectTabs {
+                tabs: tabs
+                    .tabs
+                    .iter()
+                    .map(|tab| pb::WorkspaceProjectTab {
+                        machine: tab.machine.to_string(),
+                        session: tab.session.to_string(),
+                    })
+                    .collect(),
+            })
+        }
+        WorkspaceRecordValue::Profile(profile) => CoreValue::Profile(pb::WorkspaceProfile {
             name: profile.name.clone(),
             file_filter: profile.file_filter.clone(),
             appearance_icon: profile.appearance_icon.clone(),
@@ -301,18 +431,18 @@ fn encode_value(value: &WorkspaceRecordValue) -> pb::workspace_record::Value {
             terminal_layout: profile.terminal_layout.as_ref().map(ToString::to_string),
         }),
         WorkspaceRecordValue::ProfileOrder(order) => {
-            Value::ProfileOrder(pb::WorkspaceProfileOrder {
+            CoreValue::ProfileOrder(pb::WorkspaceProfileOrder {
                 profiles: order.profiles.iter().map(ToString::to_string).collect(),
             })
         }
         WorkspaceRecordValue::ProfileProjects(projects) => {
-            Value::ProfileProjects(pb::WorkspaceProfileProjects {
+            CoreValue::ProfileProjects(pb::WorkspaceProfileProjects {
                 shown: projects.shown.iter().map(ToString::to_string).collect(),
                 paused: projects.paused.iter().map(ToString::to_string).collect(),
             })
         }
         WorkspaceRecordValue::PairedDevice(device) => {
-            Value::PairedDevice(pb::WorkspacePairedDevice {
+            CoreValue::PairedDevice(pb::WorkspacePairedDevice {
                 credential_hash: device.credential_hash.to_vec(),
                 label: device.label.clone(),
                 origin: device.origin.clone(),
@@ -415,15 +545,12 @@ fn encode_project(project: &ProjectValue) -> pb::WorkspaceProject {
     }
 }
 
-fn decode_value(
-    value: pb::workspace_record::Value,
-) -> Result<WorkspaceRecordValue, DecodeWorkspaceRecordError> {
-    use pb::workspace_record::Value;
+fn decode_value(value: CoreValue) -> Result<WorkspaceRecordValue, DecodeWorkspaceRecordError> {
     Ok(match value {
-        Value::TerminalAction(action) => {
+        CoreValue::TerminalAction(action) => {
             WorkspaceRecordValue::TerminalAction(decode_terminal_action(action)?)
         }
-        Value::TerminalBuiltInAction(action) => {
+        CoreValue::TerminalBuiltInAction(action) => {
             WorkspaceRecordValue::TerminalBuiltInAction(TerminalBuiltInActionValue {
                 display_name: action.display_name,
                 icon_id: action.icon_id,
@@ -431,12 +558,12 @@ fn decode_value(
                 control_opacity: action.control_opacity,
             })
         }
-        Value::TerminalWidgetControl(control) => {
+        CoreValue::TerminalWidgetControl(control) => {
             WorkspaceRecordValue::TerminalWidgetControl(TerminalWidgetControlValue {
                 opacity: control.opacity,
             })
         }
-        Value::TerminalKeybar(keybar) => {
+        CoreValue::TerminalKeybar(keybar) => {
             WorkspaceRecordValue::TerminalKeybar(TerminalKeybarValue {
                 title: keybar.title,
                 actions: keybar
@@ -446,13 +573,13 @@ fn decode_value(
                     .collect::<Result<_, _>>()?,
             })
         }
-        Value::CmdPaletteMenu(menu) => {
+        CoreValue::CmdPaletteMenu(menu) => {
             WorkspaceRecordValue::CmdPaletteMenu(decode_cmd_palette_menu(menu)?)
         }
-        Value::TerminalControls(controls) => {
+        CoreValue::TerminalControls(controls) => {
             WorkspaceRecordValue::TerminalControls(decode_controls(controls)?)
         }
-        Value::TerminalLayout(layout) => {
+        CoreValue::TerminalLayout(layout) => {
             WorkspaceRecordValue::TerminalLayout(TerminalLayoutValue {
                 title: layout.title,
                 icon_id: layout.icon_id,
@@ -462,7 +589,7 @@ fn decode_value(
                 controls: shared_id(layout.controls, "layout.controls")?,
             })
         }
-        Value::SystemSettings(settings) => {
+        CoreValue::SystemSettings(settings) => {
             WorkspaceRecordValue::SystemSettings(SystemSettingsValue {
                 file_icon_theme: settings.file_icon_theme,
                 terminal_tab_title_mode: settings.terminal_tab_title_mode,
@@ -472,11 +599,13 @@ fn decode_value(
                 )?,
             })
         }
-        Value::Project(project) => {
-            WorkspaceRecordValue::Project(Box::new(decode_project(project)?))
+        CoreValue::Project(project) => {
+            WorkspaceRecordValue::Project(Box::new(decode_project(*project)?))
         }
-        Value::ProjectTabs(tabs) => WorkspaceRecordValue::ProjectTabs(decode_project_tabs(tabs)?),
-        Value::Profile(profile) => WorkspaceRecordValue::Profile(ProfileValue {
+        CoreValue::ProjectTabs(tabs) => {
+            WorkspaceRecordValue::ProjectTabs(decode_project_tabs(tabs)?)
+        }
+        CoreValue::Profile(profile) => WorkspaceRecordValue::Profile(ProfileValue {
             name: profile.name,
             file_filter: profile.file_filter,
             appearance_icon: profile.appearance_icon,
@@ -486,20 +615,20 @@ fn decode_value(
                 .map(|layout| shared_id(layout, "profile.terminal_layout"))
                 .transpose()?,
         }),
-        Value::ProfileOrder(order) => WorkspaceRecordValue::ProfileOrder(ProfileOrderValue {
+        CoreValue::ProfileOrder(order) => WorkspaceRecordValue::ProfileOrder(ProfileOrderValue {
             profiles: order
                 .profiles
                 .into_iter()
                 .map(|profile| shared_id(profile, "profile_order.profiles"))
                 .collect::<Result<_, _>>()?,
         }),
-        Value::ProfileProjects(projects) => {
+        CoreValue::ProfileProjects(projects) => {
             WorkspaceRecordValue::ProfileProjects(ProfileProjectsValue {
                 shown: project_ids(projects.shown)?,
                 paused: project_ids(projects.paused)?,
             })
         }
-        Value::PairedDevice(device) => WorkspaceRecordValue::PairedDevice(PairedDeviceValue {
+        CoreValue::PairedDevice(device) => WorkspaceRecordValue::PairedDevice(PairedDeviceValue {
             credential_hash: device
                 .credential_hash
                 .try_into()
@@ -737,9 +866,9 @@ mod tests {
 
     use super::*;
 
-    fn version() -> WorkspaceVersion {
-        WorkspaceVersion {
-            hlc: WorkspaceHlc::new(42),
+    fn version() -> ReplicaVersion {
+        ReplicaVersion {
+            hlc: ReplicaHlc::new(42),
             machine: MachineName::try_new("tower".to_owned()).unwrap(),
         }
     }
@@ -753,8 +882,7 @@ mod tests {
         id: WorkspaceRecordId,
         value: Option<WorkspaceRecordValue>,
     ) -> WorkspaceRecord {
-        WorkspaceRecord::try_new(id, version(), WorkspaceSyncRevision::new(sync_rev), value)
-            .unwrap()
+        WorkspaceRecord::try_new(id, version(), ReplicaSyncRevision::new(sync_rev), value).unwrap()
     }
 
     fn records_of(response: pb::WatchWorkspaceResponse) -> Option<pb::WorkspaceRecords> {
@@ -861,65 +989,87 @@ mod tests {
         ]
     }
 
+    fn envelopes(records: &[WorkspaceRecord]) -> Vec<RecordEnvelope> {
+        records
+            .iter()
+            .map(|record| encode_workspace_record(record).unwrap())
+            .collect()
+    }
+
     #[test]
-    fn records_round_trip_with_their_references_and_tombstones() {
-        let page = WorkspaceRecordPage::try_new(values(), WorkspaceSyncRevision::new(9)).unwrap();
-        let responses = workspace_records_responses(&page, WorkspaceSyncRevision::new(9));
+    fn core_records_round_trip_through_envelopes_with_their_references_and_tombstones() {
+        let records = values();
+        let page = RecordPage::try_new(envelopes(&records), ReplicaSyncRevision::new(9)).unwrap();
+        let responses = workspace_records_responses(&page, ReplicaSyncRevision::new(9));
         assert_eq!(responses.len(), 1);
-        let records = records_of(responses.into_iter().next().unwrap()).unwrap();
-        assert!(!records.more);
-        assert_eq!(decode_workspace_records(records).unwrap(), page);
-    }
-
-    #[test]
-    fn a_record_this_build_cannot_read_is_kept_apart_from_the_rest_of_its_page() {
-        let page = WorkspaceRecordPage::try_new(values(), WorkspaceSyncRevision::new(9)).unwrap();
-        let responses = workspace_records_responses(&page, WorkspaceSyncRevision::new(9));
-        let mut records = records_of(responses.into_iter().next().unwrap()).unwrap();
-        records.records[0].kind = "terminal_theme".to_owned();
-        let unknown = records.records[0].clone();
-
-        let (readable, unread) = decode_readable_workspace_records(records.clone()).unwrap();
-
-        assert_eq!(readable.records(), &page.records()[1..]);
-        assert_eq!(readable.through(), page.through());
+        let decoded = records_of(responses.into_iter().next().unwrap()).unwrap();
+        assert!(!decoded.more);
+        let decoded = decode_workspace_records(decoded).unwrap();
+        assert_eq!(decoded, page);
         assert_eq!(
-            unread
+            decoded
+                .records()
                 .iter()
-                .map(|unread| (unread.record.kind.as_str(), unread.reason.clone()))
+                .map(|record| decode_workspace_record(record).unwrap())
                 .collect::<Vec<_>>(),
-            [(
-                "terminal_theme",
-                DecodeWorkspaceRecordError::Newer("kind of").to_string()
-            )]
+            records
         );
-        assert_eq!(unread[0].record.encoded, unknown.encode_to_vec());
-        assert_eq!(unread[0].record.version, *page.records()[0].version());
-
-        records.records[0].version_machine = String::new();
-        assert!(decode_readable_workspace_records(records).is_err());
+        assert_eq!(page.records()[0].name.kind.as_str(), "core.terminal_action");
     }
 
     #[test]
-    fn records_this_build_cannot_read_come_from_a_newer_peer() {
-        let mut unknown_kind = pb::WorkspaceRecord::from(&values()[0]);
-        unknown_kind.kind = "terminal_theme".to_owned();
+    fn a_record_of_a_kind_this_build_does_not_know_still_reads_as_an_envelope() {
+        let mut unknown = pb::WorkspaceRecord::from(&envelopes(&values())[0]);
+        unknown.kind = "tasks.task".to_owned();
+        let envelope = RecordEnvelope::try_from(unknown).unwrap();
+        assert_eq!(envelope.name.kind.module(), "tasks");
         assert_eq!(
-            WorkspaceRecord::try_from(unknown_kind),
-            Err(DecodeWorkspaceRecordError::Newer("kind of"))
+            decode_workspace_record(&envelope),
+            Err(DecodeWorkspaceRecordError::NotCore("the record's kind"))
         );
-        let mut unknown_value = pb::WorkspaceRecord::from(&values()[0]);
-        unknown_value.value = None;
+    }
+
+    #[test]
+    fn a_record_without_a_readable_identity_version_or_value_fails() {
+        let valid = pb::WorkspaceRecord::from(&envelopes(&values())[0]);
+        let mut unprefixed = valid.clone();
+        unprefixed.kind = "terminal_action".to_owned();
+        let mut nameless = valid.clone();
+        nameless.version_machine = String::new();
+        let mut valueless = valid.clone();
+        valueless.value = None;
+        let mut deleted_with_value = valid.clone();
+        deleted_with_value.deleted = true;
+        for record in [unprefixed, nameless, valueless, deleted_with_value] {
+            assert!(RecordEnvelope::try_from(record).is_err());
+        }
+        let mut wrong_key = envelopes(&values())[0].clone();
+        wrong_key.name.key = mimux_replica_models::RecordKey::try_new("MUX".to_owned()).unwrap();
         assert!(matches!(
-            WorkspaceRecord::try_from(unknown_value),
-            Err(DecodeWorkspaceRecordError::Newer(_))
-        ));
-        let mut wrong_key = pb::WorkspaceRecord::from(&values()[0]);
-        wrong_key.key = "MUX".to_owned();
-        assert!(matches!(
-            WorkspaceRecord::try_from(wrong_key),
+            decode_workspace_record(&wrong_key),
             Err(DecodeWorkspaceRecordError::Invalid(_))
         ));
+        let mut garbled = envelopes(&values())[0].clone();
+        garbled.value = Some(EncodedRecordValue::new(vec![0xff; 3]));
+        assert!(decode_workspace_record(&garbled).is_err());
+    }
+
+    #[test]
+    fn presence_lists_round_trip_and_bound_their_entries() {
+        let module = ReplicaModuleName::try_new("tasks".to_owned()).unwrap();
+        let entry = PresenceEntry::try_new(b"MUX-0489".to_vec()).unwrap();
+        let presence = PresenceList::try_new(module, vec![entry]).unwrap();
+        let encoded = pb::WorkspacePresence::from(&presence);
+        assert_eq!(
+            presence_response(&presence).response,
+            Some(pb::watch_workspace_response::Response::Presence(
+                encoded.clone()
+            ))
+        );
+        assert_eq!(PresenceList::try_from(encoded.clone()).unwrap(), presence);
+        let mut oversized = encoded;
+        oversized.entries = vec![Vec::new(); mimux_replica_models::PRESENCE_ENTRIES_MAX + 1];
+        assert!(PresenceList::try_from(oversized).is_err());
     }
 
     #[test]
@@ -939,14 +1089,10 @@ mod tests {
                 })),
             )
         };
-        let page = WorkspaceRecordPage::try_new(
-            (1..=8).map(tabs).collect(),
-            WorkspaceSyncRevision::new(20),
-        )
-        .unwrap();
+        let records: Vec<_> = (1..=8).map(tabs).collect();
+        let page = RecordPage::try_new(envelopes(&records), ReplicaSyncRevision::new(20)).unwrap();
         for (committed, last_more) in [(20, false), (30, true)] {
-            let responses =
-                workspace_records_responses(&page, WorkspaceSyncRevision::new(committed));
+            let responses = workspace_records_responses(&page, ReplicaSyncRevision::new(committed));
             assert!(responses.len() > 1);
             let frames: Vec<(u64, bool)> = responses
                 .into_iter()

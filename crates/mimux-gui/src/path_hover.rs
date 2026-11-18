@@ -82,6 +82,15 @@ pub enum HoverChange {
     Resolve(PathQuery),
 }
 
+/// What a click with Ctrl held on a marked path asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PathClick {
+    /// Ctrl+click: the path in the file viewer.
+    Open,
+    /// Ctrl+right-click: the folder holding the path, or the folder it names.
+    OpenFolder,
+}
+
 /// A confirmed path and the row it shows on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MarkedPath {

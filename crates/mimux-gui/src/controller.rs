@@ -1,6 +1,6 @@
 //! What the desktop, quake, and Ask tasks share as each drives its window shell: following the
 //! server, telling the window what changed, and, for a task that keeps its own sessions, keying
-//! their tabs apart from the pickers', reconnecting its requests, and naming its last failure.
+//! and finding its sessions' tabs, reconnecting its requests, and naming its last failure.
 
 use std::time::Duration;
 
@@ -103,58 +103,33 @@ impl<T: Clone + PartialEq> PublishedOnce<T> {
     }
 }
 
-/// How a task that keeps its own sessions keys their tabs: its prefix before the session's key,
-/// which sets them apart from the pickers' tabs, whose keys hold no colon.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SessionTabKeys {
-    prefix: &'static str,
+/// The key a task that keeps its own sessions gives a session's tab: the session's own key. The
+/// window's inventory tells the pickers' tabs apart by the session they lack, whatever their key.
+pub(crate) fn session_tab_key(session: &HostSession) -> String {
+    session.key().clone()
 }
 
-impl SessionTabKeys {
-    /// Keys with `prefix`, a name and a colon; any other prefix fails the build of a constant.
-    pub(crate) const fn new(prefix: &'static str) -> Self {
-        assert!(
-            matches!(prefix.as_bytes(), [_, .., b':']),
-            "a session tab key prefix is a name and a colon"
-        );
-        Self { prefix }
-    }
-
-    pub(crate) fn key(self, session: &HostSession) -> String {
-        format!("{}{}", self.prefix, session.key())
-    }
-
-    pub(crate) fn is_session(self, key: &str) -> bool {
-        key.starts_with(self.prefix)
-    }
-
-    /// The session a tab keyed `key` shows; `None` for a picker.
-    pub(crate) fn session(self, key: &str) -> Option<HostSession> {
-        HostSession::from_key(key.strip_prefix(self.prefix)?)
-    }
-}
-
-/// Closes every tab but the session tabs `keys` name: the pickers.
-pub(crate) async fn close_pickers(
-    renderer: &ShellRenderer,
-    keys: SessionTabKeys,
-) -> anyhow::Result<()> {
+/// Closes every tab that shows no session: the pickers.
+pub(crate) async fn close_pickers(renderer: &ShellRenderer) -> anyhow::Result<()> {
     for tab in renderer.tabs().await? {
-        if !keys.is_session(&tab.key) {
+        if tab.session.is_none() {
             renderer.close_tab(tab.id).await?;
         }
     }
     Ok(())
 }
 
-/// Focuses the tab `keys` give `session`, when the window has one.
+/// Focuses the tab that shows `session`, when the window has one.
 pub(crate) async fn focus_session(
     renderer: &ShellRenderer,
-    keys: SessionTabKeys,
     session: &HostSession,
 ) -> anyhow::Result<()> {
-    let key = keys.key(session);
-    if let Some(tab) = renderer.tabs().await?.iter().find(|tab| tab.key == key) {
+    if let Some(tab) = renderer
+        .tabs()
+        .await?
+        .iter()
+        .find(|tab| tab.session.as_ref() == Some(session))
+    {
         renderer.focus_tab(tab.id).await?;
     }
     Ok(())
@@ -292,30 +267,7 @@ const fn replaces_failure(event: &ShellEvent) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{RemoteHost, SessionName};
-
     use super::*;
-
-    #[test]
-    fn session_tab_keys_name_the_session_apart_from_picker_keys() {
-        const KEYS: SessionTabKeys = SessionTabKeys::new("quake:");
-        let local = HostSession::local(SessionName::try_new("settings".to_owned()).unwrap());
-        let remote = HostSession::remote(
-            RemoteHost::try_new("notebook".to_owned()).unwrap(),
-            SessionName::try_new("alpha".to_owned()).unwrap(),
-        );
-        assert_eq!(KEYS.key(&local), "quake:settings");
-        assert_eq!(KEYS.key(&remote), "quake:notebook:alpha");
-        for session in [local, remote] {
-            assert!(KEYS.is_session(&KEYS.key(&session)));
-            assert_eq!(KEYS.session(&KEYS.key(&session)), Some(session));
-        }
-        // The startup picker's and a requested picker's keys.
-        for picker in ["", "settings"] {
-            assert!(!KEYS.is_session(picker), "{picker:?}");
-            assert_eq!(KEYS.session(picker), None);
-        }
-    }
 
     fn status(message: &str) -> crate::window_shell::DesktopStatus {
         crate::window_shell::DesktopStatus {

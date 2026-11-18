@@ -92,6 +92,7 @@ pub fn terminal_defaults(config: &GhosttyConfig) -> TerminalDefaults {
         // Ghostty blinks unless the configuration says otherwise.
         cursor_blinking: config.cursor_style_blink.unwrap_or(true),
         image_storage_bytes_max: config.image_storage_limit.bytes(),
+        clipboard_write_bytes_max: config.clipboard_write_limit.bytes_max(),
     }
 }
 

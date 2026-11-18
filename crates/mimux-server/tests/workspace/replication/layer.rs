@@ -1,0 +1,93 @@
+//! The replica layer between two boxes: a peer that streams another format waits until both run
+//! one build, and a peer's presence lists show only while its stream lasts.
+
+use super::*;
+
+/// How `tower` replicates `gus` once `settled` holds for it, or as it stood at the deadline.
+async fn gus_seen_by(
+    tower: &Peer,
+    settled: impl Fn(&pb::WorkspacePeerReplication) -> bool,
+) -> pb::WorkspacePeerReplication {
+    let deadline = Instant::now() + STREAM_WAIT_MAX;
+    loop {
+        let peer = tower
+            .replication()
+            .await
+            .peers
+            .into_iter()
+            .find(|peer| peer.machine == "gus")
+            .unwrap();
+        if settled(&peer) || Instant::now() > deadline {
+            return peer;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_peer_streaming_another_format_waits_unapplied_until_both_run_one_build() {
+    let relay = Relay::start().await;
+    let (tower, gus) = peers(&relay).await;
+    relay.announce_format("gus", Some(1));
+    tower.sync().await;
+    let unsupported = gus_seen_by(&tower, |peer| {
+        matches!(
+            peer.state,
+            Some(pb::workspace_peer_replication::State::Unsupported(_))
+        )
+    })
+    .await;
+    assert!(
+        matches!(
+            &unsupported.state,
+            Some(pb::workspace_peer_replication::State::Unsupported(reason))
+                if reason.contains("format 1")
+        ),
+        "{unsupported:?}"
+    );
+    let theme_before: String = tower.scalar(FILE_ICON_THEME).await;
+    set_file_icon_theme(&gus, pb::FileIconTheme::CatppuccinLatte).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        tower.scalar::<String>(FILE_ICON_THEME).await,
+        theme_before,
+        "a stream in another format applies nothing"
+    );
+
+    relay.announce_format("gus", None);
+    tower.sync().await;
+    let latte = "catppuccin_latte".to_owned();
+    assert_eq!(tower.wait_for(FILE_ICON_THEME, &latte).await, latte);
+}
+
+#[tokio::test]
+async fn a_peers_presence_lists_show_while_its_stream_lasts() {
+    let relay = Relay::start().await;
+    let (tower, _gus) = peers(&relay).await;
+    relay.add_presence(
+        "gus",
+        vec![pb::WorkspacePresence {
+            module: "tasks".to_owned(),
+            entries: vec![b"MUX-0489".to_vec(), b"MUX-0492".to_vec()],
+        }],
+    );
+    tower.sync().await;
+    let present = gus_seen_by(&tower, |peer| !peer.presence.is_empty()).await;
+    assert_eq!(
+        present
+            .presence
+            .iter()
+            .map(|list| (list.module.as_str(), list.entries.len()))
+            .collect::<Vec<_>>(),
+        [("tasks", 2)]
+    );
+
+    relay.cut("gus");
+    tower.sync().await;
+    let lapsed = gus_seen_by(&tower, |peer| peer.presence.is_empty()).await;
+    assert!(lapsed.presence.is_empty(), "{lapsed:?}");
+    let stored: i64 = tower
+        .scalar("SELECT count(*) FROM replica_record WHERE kind NOT GLOB 'core.*'")
+        .await;
+    assert_eq!(stored, 0, "presence is never stored");
+}

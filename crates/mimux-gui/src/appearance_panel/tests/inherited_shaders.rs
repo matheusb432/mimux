@@ -43,25 +43,31 @@ fn shaders_outside_the_catalog_keep_running_after_the_catalogs() {
         DesktopWindow::Main,
     );
     panel.set_choices(choices());
-    assert_eq!(stack(&panel), ["? vignette", "trail comet"]);
-    panel.command(AppearanceCommand::AddShader(index(&panel, "pulse")));
-    assert_eq!(
-        stack(&panel),
-        ["trail comet", "cursor pulse+", "? vignette"]
-    );
-    panel.command(AppearanceCommand::RemoveShader(0));
+    assert_eq!(shaders(&panel), ["trail Comet", "? vignette"]);
+    keep(&mut panel, "pulse");
     assert_eq!(
         panel.draft().main.shaders,
-        Some(ShaderStack::try_new(vec![path("pulse"), outside]).unwrap())
+        Some(ShaderStack::try_new(vec![path("comet"), path("pulse"), outside.clone()]).unwrap())
     );
+    assert_eq!(
+        shaders(&panel),
+        ["cursor Pulse+", "trail Comet", "? vignette"]
+    );
+    panel.command(AppearanceCommand::Reset);
+    assert_eq!(
+        panel.draft().main.shaders,
+        Some(ShaderStack::try_new(vec![path("comet"), outside]).unwrap())
+    );
+    panel.command(AppearanceCommand::RemoveShader(0));
+    assert_eq!(panel.draft().main.shaders, Some(stack(&["comet"])));
 }
 
 #[test]
 fn an_inherited_shader_outside_the_catalog_stays_in_a_stack_the_panel_changes() {
     let outside = outside_path("vignette");
     let mut panel = panel_inheriting(vec![required(outside.clone()), required(path("comet"))]);
-    assert_eq!(stack(&panel), ["? vignette", "trail comet"]);
-    panel.command(AppearanceCommand::AddShader(index(&panel, "scanlines")));
+    assert_eq!(shaders(&panel), ["trail Comet", "? vignette"]);
+    keep(&mut panel, "scanlines");
     assert_eq!(
         main_stack(&panel),
         Some(vec![path("comet"), path("scanlines"), outside])
@@ -79,8 +85,8 @@ fn an_optional_inherited_shader_outside_the_catalog_leaves_a_stack_the_panel_cha
         optional(path("comet")),
         required(outside_path("bloom")),
     ]);
-    assert_eq!(stack(&panel), ["? vignette", "trail comet", "? bloom"]);
-    panel.command(AppearanceCommand::AddShader(index(&panel, "scanlines")));
+    assert_eq!(shaders(&panel), ["trail Comet", "? vignette", "? bloom"]);
+    keep(&mut panel, "scanlines");
     assert_eq!(
         main_stack(&panel),
         Some(vec![
@@ -102,7 +108,7 @@ fn a_shader_the_configuration_lists_twice_runs_once_in_a_stack_the_panel_changes
     .concat();
 
     let mut added = panel_inheriting(inherited.clone());
-    added.command(AppearanceCommand::AddShader(index(&added, "pulse")));
+    keep(&mut added, "pulse");
     assert_eq!(
         main_stack(&added),
         Some(vec![
@@ -114,7 +120,7 @@ fn a_shader_the_configuration_lists_twice_runs_once_in_a_stack_the_panel_changes
     );
 
     let mut removed = panel_inheriting(inherited);
-    removed.command(AppearanceCommand::RemoveShader(5));
+    removed.command(AppearanceCommand::RemoveShader(1));
     assert_eq!(
         main_stack(&removed),
         Some(vec![
@@ -133,15 +139,15 @@ fn inherited_shaders_outside_the_catalog_fill_what_room_the_catalogs_leave() {
     let inherited = || outside.iter().cloned().map(required).collect();
 
     let mut added = panel_inheriting(inherited());
-    added.command(AppearanceCommand::AddShader(index(&added, "comet")));
+    keep(&mut added, "comet");
     let mut kept = vec![path("comet")];
     kept.extend_from_slice(&outside[..ShaderStack::LENGTH_MAX - 1]);
     assert_eq!(main_stack(&added), Some(kept));
 
     let mut removed = panel_inheriting(inherited());
     let last = outside.len() - 1;
-    // From the Window row past the Stack row to the first shader.
-    for _ in 0..2 {
+    // From the Window row past the Shaders heading and the role rows to the first shader.
+    for _ in 0..2 + STRIP_ROLES.len() {
         removed.command(AppearanceCommand::Down);
     }
     for _ in 0..last {
@@ -149,7 +155,7 @@ fn inherited_shaders_outside_the_catalog_fill_what_room_the_catalogs_leave() {
     }
     assert_eq!(
         removed.view().keyboard_row,
-        Some(AppearanceRow::Shader(last))
+        Some(AppearanceRow::OutsideShader(last))
     );
     removed.command(AppearanceCommand::Reset);
     assert_eq!(
@@ -158,6 +164,6 @@ fn inherited_shaders_outside_the_catalog_fill_what_room_the_catalogs_leave() {
     );
     assert_eq!(
         removed.view().keyboard_row,
-        Some(AppearanceRow::Shader(ShaderStack::LENGTH_MAX - 1))
+        Some(AppearanceRow::OutsideShader(ShaderStack::LENGTH_MAX - 1))
     );
 }

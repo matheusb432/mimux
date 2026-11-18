@@ -10,7 +10,7 @@ const CHECK_DURATION_MAX: Duration = Duration::from_secs(10);
 
 /// Connects with the host credential and lists profiles before desktop initialization. Errors
 /// explain failed connections, missing or rejected credentials, and unknown profile names or ids;
-/// startup can offer recovery for the failures classified by [`can_retry`].
+/// startup can offer recovery for the failures [`mimux_gui::server_access::can_retry`] accepts.
 pub(crate) fn check(port: ConfiguredServerPort, profile: Option<&str>) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -35,27 +35,6 @@ pub(crate) fn check(port: ConfiguredServerPort, profile: Option<&str>) -> anyhow
         "the Mimux server on port {port} has no profile named `{profile}`"
     );
     Ok(())
-}
-
-/// Failures that can recover after the local service starts or becomes reachable again.
-pub(crate) fn can_retry(error: &anyhow::Error) -> bool {
-    match error.downcast_ref::<local_server::LocalServerError>() {
-        Some(local_server::LocalServerError::Unreachable(_)) => true,
-        Some(local_server::LocalServerError::CredentialMissing { error, .. }) => {
-            error.kind() == std::io::ErrorKind::NotFound
-        }
-        _ => {
-            error.is::<tokio::time::error::Elapsed>()
-                || error
-                    .downcast_ref::<mimux_client::RpcError>()
-                    .is_some_and(|error| {
-                        matches!(
-                            error.code(),
-                            tonic::Code::Unavailable | tonic::Code::DeadlineExceeded
-                        )
-                    })
-        }
-    }
 }
 
 async fn list_profiles(port: ConfiguredServerPort) -> anyhow::Result<Vec<pb::Profile>> {

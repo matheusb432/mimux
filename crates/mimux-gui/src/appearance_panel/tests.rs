@@ -20,6 +20,7 @@ mod inherited_shaders;
 mod late_answers;
 mod lists;
 mod shader_stack;
+mod shader_strip;
 mod windows;
 
 /// Ghostty sets 13 points, the `Invented Dusk` theme, and runs `comet.glsl`; the saved choices
@@ -136,22 +137,43 @@ fn index(panel: &AppearancePanel, name: &str) -> CatalogShaderIndex {
         .0
 }
 
-/// The stack's rows as `role name`, an unsaved addition marked `+`.
-fn stack(panel: &AppearancePanel) -> Vec<String> {
-    panel
-        .view()
-        .shaders
-        .value
-        .iter()
-        .map(|row| {
+fn card(panel: &AppearancePanel, name: &str) -> StripCard {
+    StripCard::Shader(index(panel, name))
+}
+
+/// Keeps `name` with a click on its card, in the strip shown on its role.
+fn keep(panel: &mut AppearancePanel, name: &str) {
+    let card = card(panel, name);
+    let role = panel.catalog().unwrap().shader(index(panel, name)).role;
+    panel.command(AppearanceCommand::ShowStripRole(role));
+    panel.command(AppearanceCommand::ChooseShader(card));
+}
+
+/// A stack of the catalog shaders `names`, in this order.
+fn stack(names: &[&str]) -> ShaderStack {
+    ShaderStack::try_new(names.iter().map(|name| path(name)).collect()).unwrap()
+}
+
+/// The Shaders group as `role Title` for each shader a role row keeps, marked `+` when the row
+/// is unsaved, then as `? name` for each shader outside the catalog, marked `+` when unsaved.
+fn shaders(panel: &AppearancePanel) -> Vec<String> {
+    let shaders = panel.view().shaders;
+    let unsaved = |unsaved: bool| if unsaved { "+" } else { "" };
+    let kept = shaders.roles.iter().flat_map(|row| {
+        row.chosen.iter().map(|shader| {
             format!(
                 "{} {}{}",
-                row.role.map_or("?", ShaderRole::name),
-                row.name,
-                if row.added { "+" } else { "" }
+                row.role.name(),
+                shader.title,
+                unsaved(row.unsaved)
             )
         })
-        .collect()
+    });
+    let outside = shaders
+        .outside
+        .iter()
+        .map(|shader| format!("? {}{}", shader.name, unsaved(shader.unsaved)));
+    kept.chain(outside).collect()
 }
 
 /// Sends every request the panel has, answering each with `answer`.
@@ -177,20 +199,31 @@ fn previewed(request: Option<EditorRequest>) -> Appearance {
     .unwrap()
 }
 
-fn shader_catalog(panel: &AppearancePanel) -> ShaderCatalogView {
+fn strip(panel: &AppearancePanel) -> ShaderStripView {
     match panel.view().expanded {
-        Some(ExpandedView::Shaders(catalog)) => Some(catalog),
+        Some(ExpandedView::Shaders(strip)) => Some(strip),
         _ => None,
     }
     .unwrap()
 }
 
-/// The name of the shader the expanded catalog highlights.
-fn highlighted(panel: &AppearancePanel) -> Option<String> {
-    shader_catalog(panel)
-        .roles
+/// The strip's cards as their titles, those the draft keeps marked `*`.
+fn cards(panel: &AppearancePanel) -> Vec<String> {
+    strip(panel)
+        .cards
         .into_iter()
-        .flat_map(|role| role.shaders)
-        .find(|shader| shader.highlighted)
-        .map(|shader| shader.name)
+        .map(|card| format!("{}{}", card.title, if card.kept { "*" } else { "" }))
+        .collect()
+}
+
+/// The title of the card the open strip highlights.
+fn highlighted(panel: &AppearancePanel) -> Option<String> {
+    match panel.view().expanded {
+        Some(ExpandedView::Shaders(strip)) => strip
+            .cards
+            .into_iter()
+            .find(|card| card.highlighted)
+            .map(|card| card.title),
+        _ => None,
+    }
 }

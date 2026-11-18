@@ -8,9 +8,11 @@ service AppService {
   // Lists the configured apps in configuration order, connecting to each socket without starting
   // anything.
   rpc ListApps(ListAppsRequest) returns (ListAppsResponse);
-  // Opens the app for the calling device and answers once its socket accepts. A socket that is
-  // missing or refuses runs the app's start command first, at most once a minute; while it runs,
-  // other mounts wait on it. Fails with NOT_FOUND for an unknown app or an unknown or paused
+  // Opens the app for the calling device and answers once its socket accepts, with the device's
+  // live grant for the same app and project while it has a while left, so the frame's URLs and
+  // the browser's cache of them last across mounts, or else a new grant. A socket that is missing
+  // or refuses runs the app's start command first, at most once a minute; while it runs, other
+  // mounts wait on it. Fails with NOT_FOUND for an unknown app or an unknown or paused
   // project, and with UNAVAILABLE carrying the app's state when it does not answer.
   rpc MountApp(MountAppRequest) returns (MountAppResponse);
   // Asks the app to show `link` in its own window on this computer's display, raising the window
@@ -81,12 +83,18 @@ message MountAppResponse {
   // `/api/apps/<grant>/<link>`, which works only at the address the request reached, from this
   // device, until the grant expires or the device is revoked.
   string url = 1;
+  // How long ago the grant was issued, which a reused grant's lifetime counts from.
+  uint64 grant_age_ms = 2;
 }
 
 message RevealAppRequest {
   string app_id = 1;
   // What the app shows, as `MountAppRequest.link`, such as an item's link.
   string link = 2;
+  // The xdg-activation token the compositor gave the client for the click that asked for the
+  // reveal, which the app's window raises itself with on Wayland: 1 to 256 bytes without
+  // whitespace or control characters. Absent when the client has none.
+  optional string activation_token = 3;
 }
 
 message RevealAppResponse {}

@@ -25,9 +25,14 @@ path = "src/lib.rs"
 open = { workspace = true }
 url = { workspace = true }
 qrcode = { workspace = true }
+gtl-server = { workspace = true }
+gtl-wire = { workspace = true, features = ["grpc"] }
 mimux-application = { workspace = true }
 mimux-ast-parser = { workspace = true }
 mimux-models = { workspace = true }
+mimux-replica-application = { workspace = true }
+mimux-replica-infra = { workspace = true }
+mimux-replica-models = { workspace = true }
 mimux-infra = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 axum = { workspace = true, features = [] }

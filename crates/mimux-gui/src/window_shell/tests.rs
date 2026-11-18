@@ -30,6 +30,7 @@ use crate::test_fixtures::{
     HeadlessWindow, agent_status, local, project_id, session_name, session_tab,
 };
 
+mod local_shell;
 mod palette;
 mod settings_tab;
 mod side_panels;
@@ -52,13 +53,14 @@ struct Window {
 }
 
 /// `mimux` records its arguments, `MIMUX_CONFIG`, and `TERM` in `call` and appends its process
-/// id to `pids`, then runs `script`; `None` installs no `mimux`.
-fn window(script: Option<&str>, sessions: WindowSessions) -> Window {
+/// id to `pids`, replacing each file whole so one that exists is complete, then runs `script`;
+/// `None` installs no `mimux`.
+fn window(script: Option<&str>, sessions: WindowCapabilities) -> Window {
     let directory = tempfile::tempdir().unwrap();
     if let Some(script) = script {
         install_mimux(directory.path(), script);
     }
-    let settings = (sessions == WindowSessions::ProfileTabs).then(|| {
+    let settings = sessions.settings_tab.then(|| {
         SettingsProgram::new(
             ConfiguredServerPort::try_new(7681).unwrap(),
             directory.path().join("config.toml"),
@@ -89,7 +91,8 @@ fn install_mimux(directory: &Path, script: &str) {
              directory=\"$(dirname \"$0\")\"\n\
              printf '%s\\n' \"$@\" \"$MIMUX_CONFIG\" \"$TERM\" >\"$directory/call.partial\"\n\
              mv \"$directory/call.partial\" \"$directory/call\"\n\
-             echo $$ >>\"$directory/pids\"\n\
+             {{ cat \"$directory/pids\" 2>/dev/null; echo $$; }} >\"$directory/pids.partial\"\n\
+             mv \"$directory/pids.partial\" \"$directory/pids\"\n\
              {script}\n"
         ),
     )
@@ -194,7 +197,7 @@ impl Window {
 
 /// A window whose startup picker gave way to session tabs `names`, the first one shown.
 fn window_with_tabs(names: &[&str]) -> Window {
-    let mut window = window(None, WindowSessions::ProfileTabs);
+    let mut window = window(None, WindowCapabilities::MAIN);
     window.update(&[], names, names);
     let picker = window.shell.tabs().picker().unwrap();
     window.render(|reply| RenderRequest::CloseTab(picker.get(), reply));

@@ -1,0 +1,184 @@
+//! Development only: steps the git window through its flows against the port's server, writing a
+//! picture of each step, so a change to the window can be looked at on a private display. The
+//! server needs a project whose branch has commits to push, such as the drive script under
+//! `.artifacts/mux-0491/` creates.
+
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gtk4::glib;
+use gtl_wire::viewer::{
+    SetViewerPreference, ViewerActiveState, ViewerCommitSelection, ViewerDiffLayout,
+    ViewerRowSourceState,
+};
+use libadwaita::prelude::*;
+use mimux_models::connections::ConfiguredServerPort;
+
+use super::{
+    commit_search, commits_sidebar,
+    controller::{Controller, Page},
+    edit_project, push,
+    view::GitWindow,
+};
+use crate::dev_scene;
+
+const STEP_WAIT_MAX: Duration = Duration::from_secs(20);
+const SETTLE: Duration = Duration::from_millis(800);
+const WORKER_THREADS: usize = 2;
+
+pub(crate) fn run_scene(port: ConfiguredServerPort, output: PathBuf) -> anyhow::Result<ExitCode> {
+    std::fs::create_dir_all(&output)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(WORKER_THREADS)
+        .enable_all()
+        .build()?;
+    let handle = runtime.handle().clone();
+    let application = dev_scene::register("io.github.mimux.Gui.DevGit")?;
+    Ok(dev_scene::run_registered(
+        &application,
+        move |application, exit| {
+            let window = GitWindow::new(application, port, handle);
+            window.window().present();
+            let exit = exit.clone();
+            glib::spawn_future_local(async move {
+                let result = steps(&window, &output).await;
+                exit.report(result);
+                window.shut_down();
+                window.window().close();
+            });
+            Ok(())
+        },
+    ))
+}
+
+async fn wait_until(what: &str, condition: impl Fn() -> bool) -> anyhow::Result<()> {
+    let started = Instant::now();
+    while !condition() {
+        anyhow::ensure!(
+            started.elapsed() < STEP_WAIT_MAX,
+            "timed out waiting for {what}"
+        );
+        glib::timeout_future(Duration::from_millis(100)).await;
+    }
+    glib::timeout_future(SETTLE).await;
+    Ok(())
+}
+
+async fn picture(window: &GitWindow, output: &Path, name: &str) -> anyhow::Result<()> {
+    dev_scene::write_picture(
+        window.window().upcast_ref(),
+        &output.join(format!("{name}.png")),
+    )
+    .await
+}
+
+fn ready_rows(controller: &Controller) -> bool {
+    let Some(shell) = controller.shell() else {
+        return false;
+    };
+    let ViewerActiveState::Ready { view } = &shell.active else {
+        return false;
+    };
+    view.row_source == ViewerRowSourceState::Ready
+        && controller
+            .diff_page()
+            .is_some_and(|page| page.rows_settled())
+}
+
+fn close_dialog(window: &GitWindow) {
+    if let Some(dialog) = window.window().visible_dialog() {
+        dialog.close();
+    }
+}
+
+async fn steps(window: &Rc<GitWindow>, output: &Path) -> anyhow::Result<()> {
+    let controller = window.controller();
+    let projects = Rc::clone(&controller.ui().projects);
+    wait_until("the connection", || controller.connected()).await?;
+    controller.show_page(Page::Projects);
+    wait_until("the dashboard's statuses", || projects.statuses_loaded()).await?;
+    picture(window, output, "01-dashboard").await?;
+
+    let project = projects
+        .first_pushable()
+        .ok_or_else(|| anyhow::anyhow!("no project has commits to push"))?;
+    projects.open_project(&controller, &project);
+    wait_until("the project's diff", || {
+        controller.page() == Page::Diff && ready_rows(&controller)
+    })
+    .await?;
+    picture(window, output, "02-project-diff").await?;
+
+    controller.request_shell(|mut client| async move {
+        client
+            .set_preference(SetViewerPreference::Layout(ViewerDiffLayout::Split))
+            .await
+    });
+    wait_until("the split layout", || {
+        controller
+            .shell()
+            .is_some_and(|shell| shell.preferences.render_options.layout == ViewerDiffLayout::Split)
+            && ready_rows(&controller)
+    })
+    .await?;
+    picture(window, output, "03-split").await?;
+    controller.request_shell(|mut client| async move {
+        client
+            .set_preference(SetViewerPreference::Layout(ViewerDiffLayout::Unified))
+            .await
+    });
+
+    let page = controller
+        .diff_page()
+        .ok_or_else(|| anyhow::anyhow!("the diff page is missing"))?;
+    wait_until("the commits", || !page.commits().is_empty()).await?;
+    let commit = page.commits()[0].id.clone();
+    commits_sidebar::choose_commit(&page, commit.clone(), false);
+    wait_until("the selected commit", || {
+        controller.shell().is_some_and(|shell| {
+            matches!(&shell.active, ViewerActiveState::Ready { view }
+                if view.commit_selection == ViewerCommitSelection::Ready { id: commit.clone() })
+        }) && ready_rows(&controller)
+    })
+    .await?;
+    picture(window, output, "04-commit").await?;
+    commits_sidebar::choose_commit(&page, commit, false);
+
+    page.open_find();
+    page.search_text(&controller, "count");
+    wait_until("the find's matches", || page.find_settled()).await?;
+    picture(window, output, "05-find").await?;
+    page.search_text(&controller, "");
+
+    push::start(
+        &controller,
+        &push::PushSource::Project(project.path.clone()),
+    );
+    wait_until("the push confirmation", || {
+        window.window().visible_dialog().is_some()
+    })
+    .await?;
+    picture(window, output, "06-push-confirmation").await?;
+    close_dialog(window);
+
+    controller.show_page(Page::Projects);
+    wait_until("the dashboard", || projects.statuses_loaded()).await?;
+    picture(window, output, "07-dashboard").await?;
+    let finder = commit_search::open_for_project(&controller, &project);
+    wait_until("the commit finder's results", || finder.settled()).await?;
+    picture(window, output, "08-commit-finder").await?;
+    close_dialog(window);
+
+    edit_project::open(&controller, &projects, &project);
+    wait_until("the project editor", || {
+        window.window().visible_dialog().is_some()
+    })
+    .await?;
+    picture(window, output, "09-edit-project").await?;
+    close_dialog(window);
+    Ok(())
+}

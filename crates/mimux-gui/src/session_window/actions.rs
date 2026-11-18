@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use gtk4::{gio, glib, prelude::*};
 use mimux_application::ghostty::move_desktop_tabs::MoveDesktopTabs;
 use mimux_gui::{
-    quake::list::{QuakeContext, QuakeListCommand},
+    quake::list::QuakeListCommand,
     window_shell::{
         RequestedProfile, WindowShell,
         palette::{PaletteCommand, PalettePage},
@@ -17,7 +17,7 @@ use mimux_gui::{
     },
 };
 
-use super::{Chrome, SessionWindow};
+use super::SessionWindow;
 use crate::{tab_actions::TabAction, tab_row::tab_menu::TabMenuHooks};
 
 impl SessionWindow {
@@ -45,10 +45,14 @@ impl SessionWindow {
         }
     }
 
-    /// The quake's new-tab button toggles its session list, which steps aside for the other
-    /// actions.
+    /// The quake's new-tab button opens a local shell while the quake cannot use its server, and
+    /// otherwise toggles its session list, which steps aside for the other actions.
     fn activate(&self, action: TabAction, parameter: Option<&glib::Variant>) {
-        if action == TabAction::New && self.is_quake() {
+        if action == TabAction::New && self.shell.borrow().new_tab_opens_local_shell() {
+            self.open_local_shell();
+            return;
+        }
+        if action == TabAction::New && self.session_list.is_some() {
             if !self.shell.borrow().palette_shown() {
                 self.quake_command(QuakeListCommand::Toggle);
             }
@@ -61,35 +65,6 @@ impl SessionWindow {
             self.close_quake_list();
             self.refresh();
         }
-    }
-
-    /// Closes the quake's session list, unless the quake holds no session; redraw afterwards.
-    pub(super) fn close_quake_list(&self) {
-        if let Chrome::Quake(quake) = &self.chrome {
-            let shell = self.shell.borrow();
-            quake
-                .list
-                .borrow_mut()
-                .command(QuakeListCommand::Close, &QuakeContext::from_shell(&shell));
-        }
-    }
-
-    /// Runs a quake list command and applies its effect to the shell.
-    pub(super) fn quake_command(&self, command: QuakeListCommand) {
-        let Chrome::Quake(quake) = &self.chrome else {
-            return;
-        };
-        let effect = {
-            let shell = self.shell.borrow();
-            quake
-                .list
-                .borrow_mut()
-                .command(command, &QuakeContext::from_shell(&shell))
-        };
-        if let Some(effect) = effect {
-            effect.apply(&mut self.shell.borrow_mut());
-        }
-        self.refresh();
     }
 
     pub(super) fn palette_command(&self, command: PaletteCommand) {
@@ -131,8 +106,8 @@ impl SessionWindow {
         }
         self.close_quake_list();
         self.refresh();
-        if let (Some(key), Chrome::Main(main)) = (revealed, &self.chrome) {
-            main.agents.reveal(&key);
+        if let (Some(key), Some(agents)) = (revealed, &self.agents) {
+            agents.sidebar.reveal(&key);
         }
     }
 }

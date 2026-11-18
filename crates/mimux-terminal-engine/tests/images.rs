@@ -21,6 +21,7 @@ const STORAGE_BYTES_MAX: u32 = 1_000_000;
 const RED_BLUE_RGB: &str = "/wAAAAD/";
 const RED_RGB: &str = "/wAA";
 const BLUE_RGB: &str = "AAD/";
+const GREEN_RGB: &str = "AP8A";
 /// One half-transparent green pixel as a PNG.
 const GREEN_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/QAAADggGA8sg/+gAAAABJRU5ErkJggg==";
 
@@ -46,6 +47,7 @@ fn engine(storage_bytes_max: u32) -> TerminalEngine {
             cursor_shape: CursorShape::Block,
             cursor_blinking: false,
             image_storage_bytes_max: storage_bytes_max,
+            clipboard_write_bytes_max: usize::MAX,
         })
         .unwrap();
     engine
@@ -193,6 +195,7 @@ fn a_zero_storage_limit_refuses_images_and_lowering_it_deletes_them() {
         cursor_shape: CursorShape::Block,
         cursor_blinking: false,
         image_storage_bytes_max: 0,
+        clipboard_write_bytes_max: usize::MAX,
     };
     engine.set_defaults(&defaults).unwrap();
     engine.update_frame(&mut frame).unwrap();
@@ -213,6 +216,34 @@ fn a_zero_storage_limit_refuses_images_and_lowering_it_deletes_them() {
     engine.set_defaults(&defaults).unwrap();
     engine.update_frame(&mut frame).unwrap();
     assert_eq!(frame.images().placements().len(), 1);
+}
+
+#[test]
+fn a_held_frame_keeps_the_pixels_it_showed_when_the_hold_replaces_an_image() {
+    let mut engine = engine(STORAGE_BYTES_MAX);
+    engine.feed(&kitty("a=T,i=5,f=24,s=1,v=1,q=2", RED_RGB));
+    let mut frame = rendered(&mut engine);
+    let image = frame.images().placements()[0].image;
+    let shown = |frame: &RenderFrame| frame.images().pixels(image).unwrap().rgba().to_vec();
+    assert_eq!(shown(&frame), [255, 0, 0, 255]);
+
+    // The capture places green over red, and the hold replaces it with blue.
+    engine.feed(
+        &[
+            kitty("a=T,i=5,f=24,s=1,v=1,q=2", GREEN_RGB),
+            b"\x1b[?2026h".to_vec(),
+            kitty("a=T,i=5,f=24,s=1,v=1,q=2", BLUE_RGB),
+        ]
+        .concat(),
+    );
+    engine.update_frame(&mut frame).unwrap();
+    assert_eq!(frame.images().placements().len(), 1);
+    assert_eq!(shown(&frame), [255, 0, 0, 255]);
+
+    engine.feed(b"\x1b[?2026l");
+    engine.update_frame(&mut frame).unwrap();
+    assert_eq!(frame.images().placements().len(), 1);
+    assert_eq!(shown(&frame), [0, 0, 255, 255]);
 }
 
 #[test]
@@ -244,17 +275,17 @@ fn a_playing_animation_asks_for_its_next_frame_and_shows_it() {
     let shown = |frame: &RenderFrame| frame.images().pixels(image).unwrap().rgba().to_vec();
     let first = shown(&frame);
 
-    let due = engine.image_frame_due().unwrap();
+    let due = engine.frame_due().unwrap();
     std::thread::sleep(due.saturating_duration_since(Instant::now()));
     engine.update_frame(&mut frame).unwrap();
     let second = shown(&frame);
     assert_ne!(first, second);
     assert!(
-        engine.image_frame_due().is_some(),
+        engine.frame_due().is_some(),
         "a looping animation keeps playing"
     );
 
     engine.feed(&kitty("a=a,i=3,s=1,q=2", ""));
     engine.update_frame(&mut frame).unwrap();
-    assert!(engine.image_frame_due().is_none());
+    assert!(engine.frame_due().is_none());
 }

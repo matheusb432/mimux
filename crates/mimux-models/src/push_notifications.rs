@@ -1,3 +1,5 @@
+pub mod desk_presence;
+
 use thiserror::Error;
 
 use crate::{

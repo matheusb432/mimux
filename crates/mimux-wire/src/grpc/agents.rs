@@ -637,6 +637,7 @@ impl From<&AgentStatus> for pb::Agent {
             title: agent.title.as_ref().map(ToString::to_string),
             claude_home: agent.claude_home.as_ref().map(ToString::to_string),
             harness: encode_harness(agent.thread.harness),
+            silent_since_unix_micros: agent.silent_since.map(AgentTime::unix_micros),
         }
     }
 }
@@ -713,6 +714,9 @@ impl TryFrom<pb::Agent> for AgentStatus {
             context_tokens: agent.context_tokens.map(AgentContextTokens::new),
             title: optional_text(agent.title, "agent.title")?,
             claude_home: claude_home(agent.claude_home, "agent.claude_home")?,
+            silent_since: agent
+                .silent_since_unix_micros
+                .map(AgentTime::from_unix_micros),
         })
     }
 }

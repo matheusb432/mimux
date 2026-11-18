@@ -91,11 +91,11 @@ enum AgentsCommand {
     Threads,
     /// List closed threads, latest first, with their directories and resume commands.
     History(threads::HistoryArguments),
-    /// Wait until an agent in one of the named sessions on this machine waits on you, is done, or
-    /// failed, or its thread ends, then print the sessions' agents as JSON.
+    /// Wait until an agent in one of the named sessions on this machine waits on you, is done,
+    /// failed, or went silent, or its thread ends, then print the sessions' agents as JSON.
     ///
-    /// Returns at once when one already waits, is done, or failed, unless `--seen` names it at its
-    /// current revision and state. Each agent's `token` is what `--seen` takes.
+    /// Returns at once when one already waits, is done, failed, or silent, unless `--seen` names
+    /// it at its current revision and state. Each agent's `token` is what `--seen` takes.
     ///
     /// Exits 0 when an agent settles or a thread the wait saw ends, 3 when the timeout passes
     /// first, 5 when the server cannot be reached or ends the agent stream, as a server restart

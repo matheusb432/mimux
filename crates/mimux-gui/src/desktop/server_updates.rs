@@ -16,6 +16,7 @@ use std::{
 use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
+use gtl_models::projects::branches::ProjectBranchesSnapshot;
 use mimux_application::ghostty::{DesktopEvent, DesktopSubscription, require_persistent_sessions};
 use mimux_client::{
     MimuxClient, request,
@@ -59,6 +60,8 @@ pub(crate) enum ServerUpdate {
     AppItems(Vec<Arc<AppFeed>>),
     /// The configured apps' names, read once each connection opens.
     AppNames(Vec<(AppId, AppName)>),
+    /// Each project's branch state, whole, each time the git module sends it.
+    Branches(ProjectBranchesSnapshot),
 }
 
 /// What the task asks to follow; a change reaches the open connection's streams. Without a
@@ -71,6 +74,9 @@ pub(crate) struct Interests {
     pub usage: bool,
     /// Whether the window shows the apps' items, as the session window's Agents panel does.
     pub app_items: bool,
+    /// Whether the window shows each project's branch state, as the session window's Agents
+    /// panel does.
+    pub branches: bool,
 }
 
 /// Which agents a window follows.
@@ -102,9 +108,10 @@ pub(crate) async fn follow_server_updates(
                 link.reached();
                 let reached = Instant::now();
                 if interests.app_items {
-                    tokio::spawn(read_app_names(client, updates.clone()));
+                    tokio::spawn(read_app_names(client.clone(), updates.clone()));
                 }
-                let result = follow_streams(&connection, &mut interests, &updates, &link).await;
+                let result =
+                    follow_streams(&client, &connection, &mut interests, &updates, &link).await;
                 connection.close().await;
                 link.set_remote_hosts(Vec::new());
                 (result, Some(reached.elapsed()))
@@ -148,7 +155,7 @@ pub(crate) async fn follow_server_updates(
 /// [`RECONNECT_DELAY_MAX`] across failures, and starting over once a connection held for
 /// [`CONNECTION_STABLE_DURATION_MIN`] or the window asks for another attempt.
 #[derive(Debug)]
-struct ReconnectBackoff {
+pub(crate) struct ReconnectBackoff {
     delay_next: Duration,
 }
 
@@ -163,7 +170,7 @@ impl Default for ReconnectBackoff {
 impl ReconnectBackoff {
     /// The wait after a failure; `held` is how long the failed connection held, `None` when it
     /// never opened.
-    fn next_delay(&mut self, held: Option<Duration>) -> Duration {
+    pub(crate) fn next_delay(&mut self, held: Option<Duration>) -> Duration {
         if held.is_some_and(|held| held >= CONNECTION_STABLE_DURATION_MIN) {
             self.reset();
         }
@@ -172,7 +179,7 @@ impl ReconnectBackoff {
         delay
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.delay_next = RECONNECT_DELAY_MIN;
     }
 }
@@ -216,6 +223,7 @@ async fn read_app_names(client: MimuxClient, updates: mpsc::Sender<ServerUpdate>
 
 /// Forwards every stream's updates; `Ok` once the desktop stopped.
 async fn follow_streams(
+    client: &MimuxClient,
     connection: &StreamConnection,
     interests: &mut Interests,
     updates: &mpsc::Sender<ServerUpdate>,
@@ -247,6 +255,7 @@ async fn follow_streams(
     let mut followed_activity = TerminalActivitySnapshot::Unavailable;
     let mut usage = open_wanted(connection, interests.usage, USAGE_REQUEST).await?;
     let mut app_items = AppItemsFollower::open(connection, interests.app_items).await?;
+    let mut branches = BranchesFollower::open(client, interests.branches).await;
     loop {
         let update = tokio::select! {
             () = updates.closed() => return Ok(()),
@@ -296,6 +305,7 @@ async fn follow_streams(
                 ServerUpdate::Usage(ClaudeUsageSnapshot::try_from(snapshot)?)
             }
             feeds = app_items.next() => ServerUpdate::AppItems(feeds?),
+            snapshot = branches.next() => ServerUpdate::Branches(snapshot),
             message = remote_hosts.message::<pb::WatchRemoteHostsResponse>() => {
                 let hosts: Vec<_> = message?
                     .context("the remote host stream closed")?
@@ -416,6 +426,72 @@ fn decode_thread_history(threads: pb::AgentThreads) -> Option<AgentThreadHistory
             tracing::warn!(%error, "the agent thread history did not decode, so it was dropped");
         })
         .ok()
+}
+
+/// The wait before following branch state again after its stream failed, as on a server whose
+/// git module did not start.
+const BRANCHES_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// The git module's branch state, which its own stream on the client's channel sends whole each
+/// time it changes. A failure of that stream leaves the window's other streams following and
+/// tries again later.
+struct BranchesFollower {
+    client: Option<MimuxClient>,
+    stream: Option<tonic::Streaming<gtl_wire::v1::WatchProjectBranchesResponse>>,
+}
+
+impl BranchesFollower {
+    async fn open(client: &MimuxClient, wanted: bool) -> Self {
+        let mut follower = Self {
+            client: wanted.then(|| client.clone()),
+            stream: None,
+        };
+        follower.reopen().await;
+        follower
+    }
+
+    async fn reopen(&mut self) {
+        let Some(client) = &self.client else {
+            return;
+        };
+        self.stream = match client
+            .git_projects()
+            .watch_project_branches(gtl_wire::v1::WatchProjectBranchesRequest {})
+            .await
+        {
+            Ok(response) => Some(response.into_inner()),
+            Err(error) => {
+                tracing::debug!(error = %error.message(), "following branch state failed");
+                None
+            }
+        };
+    }
+
+    /// The next state; never resolves for a window that shows none.
+    async fn next(&mut self) -> ProjectBranchesSnapshot {
+        loop {
+            if self.client.is_none() {
+                return std::future::pending().await;
+            }
+            let Some(stream) = self.stream.as_mut() else {
+                tokio::time::sleep(BRANCHES_RETRY_DELAY).await;
+                self.reopen().await;
+                continue;
+            };
+            let failure = match stream.message().await {
+                Ok(Some(response)) => {
+                    match gtl_wire::proto::project_branches::decode_snapshot(response) {
+                        Ok(snapshot) => return snapshot,
+                        Err(error) => error.to_string(),
+                    }
+                }
+                Ok(None) => "the branch state stream closed".to_owned(),
+                Err(error) => error.message().to_owned(),
+            };
+            tracing::debug!(failure, "branch state stopped; following it again later");
+            self.stream = None;
+        }
+    }
 }
 
 const USAGE_REQUEST: pb::stream_open::Request =
@@ -547,7 +623,7 @@ mod tests {
             .ok()?;
         match reach.borrow_and_update().clone() {
             ServerReach::Lost { cause, retry_at } => Some((cause, retry_at)),
-            ServerReach::Reached => None,
+            ServerReach::Reached | ServerReach::Refused { .. } => None,
         }
     }
 
@@ -592,6 +668,7 @@ mod tests {
                 agents: AgentsInterest::None,
                 usage: false,
                 app_items: false,
+                branches: false,
             },
             updates,
         ));

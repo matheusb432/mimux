@@ -14,14 +14,15 @@ use std::{
     ops::Range,
 };
 
-use mimux_gui::terminal_cells::{CursorView, rebuild_cells};
+use glow::HasContext as _;
+use mimux_gui::{
+    headless_gl::{HeadlessGl, HeadlessGlError, OffscreenTarget},
+    terminal_cells::{CursorView, rebuild_cells},
+};
 use mimux_terminal_engine::{
     CellPixelSize, EngineOptions, GridSize, Padding, RenderFrame, SurfaceLayout, TerminalEngine,
 };
-use mimux_terminal_oracle::{
-    image::RgbaImage,
-    offscreen::{HeadlessGl, OffscreenRenderError, OffscreenTarget},
-};
+use mimux_terminal_oracle::{image::RgbaImage, offscreen::read_image};
 use mimux_terminal_renderer::{
     cells::{AlphaBlending, CellBuilder, CellSettings, TerminalCells},
     font::{FontGrid, FontGridConfig, FontSize},
@@ -144,6 +145,12 @@ impl<'gl> Scene<'gl> {
         strip: Option<GlassStrip>,
         panes: [Option<GlassPane>; GLASS_PANES_MAX],
     ) -> RgbaImage {
+        self.render(strip, panes);
+        read_image(&self.target, self.gl).expect("the frame reads back")
+    }
+
+    /// Draws into the framebuffer bound for drawing.
+    fn render(&mut self, strip: Option<GlassStrip>, panes: [Option<GlassPane>; GLASS_PANES_MAX]) {
         self.renderer
             .draw(
                 self.gl,
@@ -157,7 +164,6 @@ impl<'gl> Scene<'gl> {
                 },
             )
             .expect("the frame draws");
-        self.target.read(self.gl).expect("the frame reads back")
     }
 
     fn destroy(self) {
@@ -210,7 +216,7 @@ fn pane(rect: GlassRect, corner_radius: u32, strength: f32) -> GlassPane {
 /// The headless context, or `None` with a message on a host without EGL.
 fn headless() -> Option<HeadlessGl> {
     match HeadlessGl::new() {
-        Err(OffscreenRenderError::ContextUnavailable(reason)) => {
+        Err(HeadlessGlError::ContextUnavailable(reason)) => {
             eprintln!("skipping: {reason}");
             None
         }
@@ -670,4 +676,47 @@ fn a_pane_over_the_strip_blurs_the_shaders_picture_rather_than_the_strips_blur()
         "the strip blurred otherwise below the band"
     );
     scene.destroy();
+}
+
+#[test]
+fn a_larger_framebuffer_keeps_its_pixels_beyond_the_surface() {
+    const MARGIN: u32 = 24;
+    let Some(headless) = headless() else {
+        return;
+    };
+    let gl = headless.gl();
+    for blending in [AlphaBlending::Native, AlphaBlending::LinearCorrected] {
+        let Some(mut scene) = Scene::new(gl, &[STRIPES], blending) else {
+            return;
+        };
+        let strip = Some(strip(STRIP_WIDTH, 1.0));
+        let mut panes = [None; GLASS_PANES_MAX];
+        panes[0] = Some(pane(PANE, PANE_CORNER_RADIUS, 1.0));
+        let fitted = scene.draw_panes(strip, panes);
+        let SurfaceGeometry { width, height, .. } = scene.surface;
+        let larger = OffscreenTarget::new(gl, width + MARGIN, height + MARGIN).unwrap();
+        larger.bind(gl);
+        // SAFETY: the context is current, with `larger` bound.
+        unsafe {
+            gl.clear_color(0.2, 0.4, 0.6, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        let blank = read_image(&larger, gl).unwrap();
+        scene.render(strip, panes);
+        let drawn = read_image(&larger, gl).unwrap();
+        // GL counts rows from the bottom, so the surface covers the image's bottom left.
+        let in_surface = |x: u32, y: u32| x < width && y >= MARGIN;
+        assert_eq!(
+            pixels_where(&drawn, |x, y| !in_surface(x, y)),
+            pixels_where(&blank, |x, y| !in_surface(x, y)),
+            "{blending:?}: the frame drew beyond its surface"
+        );
+        assert_eq!(
+            pixels_where(&drawn, in_surface),
+            pixels_where(&fitted, |_, _| true),
+            "{blending:?}: the frame differs from one drawn into a framebuffer of its size"
+        );
+        larger.destroy(gl);
+        scene.destroy();
+    }
 }

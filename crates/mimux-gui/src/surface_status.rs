@@ -97,6 +97,7 @@ impl SurfaceStatus {
     pub(crate) fn show_stop(&self, stop: &TabStop) {
         let title = match stop {
             TabStop::SettingsFailed(_) => "Settings stopped",
+            TabStop::LocalShellFailed(_) => "Local shell stopped",
             _ => "Session stopped",
         };
         self.show(
@@ -164,6 +165,8 @@ fn stop_reason(stop: &TabStop) -> String {
         TabStop::SessionMissing => "The session is not running.".to_owned(),
         TabStop::AttachFailed => "The server could not attach the session.".to_owned(),
         TabStop::TerminalFailed(message) => format!("The terminal failed: {message}."),
-        TabStop::SettingsFailed(message) => format!("{}.", capitalized(message)),
+        TabStop::SettingsFailed(message) | TabStop::LocalShellFailed(message) => {
+            format!("{}.", capitalized(message))
+        }
     }
 }

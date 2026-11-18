@@ -26,6 +26,7 @@ use mimux_gui::{
         ProgramCommand, TabTerminal, TabTerminalEnd, TabTerminalEvent, TabTerminalEvents,
         UserInputSender,
     },
+    window_shell::TabStep,
 };
 use mimux_terminal_engine::{GridSize, SurfaceLayout};
 use tokio::signal::unix::{SignalKind, signal};
@@ -33,15 +34,16 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::{
     application,
     backend::{Backend, terminal_settings},
-    config_reload::ConfigReload,
+    config_reload::{ConfigReload, ConfigWatch},
     dev_pacing::{self, PacingCheckDuration, PacingVerdict},
     dev_scene,
     invocation::DevTerminalArguments,
     session_window,
+    shader_workshop::ShaderWorkshop,
     style::{self, ChromeColors},
     surface_layout::{FramebufferScale, SurfacePixels},
     terminal_clipboard,
-    terminal_config::{ConfigSource, TerminalConfig, TerminalConfigLoad},
+    terminal_config::{ConfigSource, EarlierLoads, TerminalConfig, TerminalConfigLoad},
     terminal_input::{BindingWindow, perform_toplevel_action},
     terminal_surface::{ShownTerminal, TerminalSurface},
     window_view::WINDOW_TITLE,
@@ -88,6 +90,7 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         .context("measuring the terminal font")?;
     loaded.log();
     let config_files = loaded.watched_files();
+    let config_earlier = loaded.earlier();
     let config = loaded.config;
     let metrics = config.initial_metrics();
     let layout = SurfaceLayout {
@@ -105,7 +108,7 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
     let size = window_size(layout, application::expected_scale());
 
     let shader_rate = config.ghostty.custom_shader_fps;
-    let pending = RefCell::new(Some((config, source, config_files)));
+    let pending = RefCell::new(Some((config, source, config_files, config_earlier)));
     let window = Rc::new(RefCell::new(None));
     application.connect_activate(glib::clone!(
         #[strong]
@@ -115,11 +118,13 @@ pub(crate) fn run(arguments: DevTerminalArguments) -> anyhow::Result<ExitCode> {
         #[strong]
         pacing_verdict,
         move |application| {
-            if let (Some((config, source, files)), Some(events)) = (pending.take(), events.take()) {
+            if let (Some((config, source, files, earlier)), Some(events)) =
+                (pending.take(), events.take())
+            {
                 let open = open_window(
                     application,
                     config,
-                    (source, &files),
+                    (source, &files, earlier),
                     &terminal,
                     events,
                     size,
@@ -196,7 +201,7 @@ fn close_on_signals(
 fn open_window(
     application: &libadwaita::Application,
     config: TerminalConfig,
-    (source, files): (ConfigSource, &[PathBuf]),
+    (source, files, earlier): (ConfigSource, &[PathBuf], EarlierLoads),
     terminal: &Rc<TabTerminal>,
     events: TabTerminalEvents,
     (width, height): (i32, i32),
@@ -221,9 +226,13 @@ fn open_window(
         terminal: Rc::downgrade(terminal),
         reload: RefCell::new(Weak::new()),
     });
+    surface.set_shader_workshop(Rc::new(ShaderWorkshop::new(&source)));
     let reload = ConfigReload::new(
-        source,
-        files,
+        ConfigWatch {
+            source,
+            files: files.to_vec(),
+            earlier,
+        },
         reload_handler(Rc::downgrade(&bindings), provider),
     );
     bindings.reload.replace(Rc::downgrade(&reload));
@@ -343,6 +352,9 @@ impl BindingWindow for DevBindings {
             | WindowAction::Paste(_) => false,
         }
     }
+
+    /// The development terminal has one tab.
+    fn swipe_tab(&self, _step: TabStep) {}
 
     fn terminals(&self) -> Vec<UserInputSender> {
         self.terminal

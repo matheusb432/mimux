@@ -209,6 +209,46 @@ async fn commands_start_new_project_sessions_whose_panes_read_back() {
 }
 
 #[tokio::test]
+async fn scratch_sessions_start_in_the_named_directory_with_or_without_a_command() {
+    let Some(fixture) = pane_fixture().await else {
+        return;
+    };
+    let mut terminal = fixture.terminal.clone();
+    let [plain, commanded] = ["plain", "commanded"].map(|name| {
+        let directory = fixture.cwd.path().join(name);
+        std::fs::create_dir(&directory).unwrap();
+        directory
+    });
+    let started = terminal
+        .start_scratch_terminal_session(pb::StartScratchTerminalSessionRequest {
+            name_base: "shell".to_owned(),
+            host: None,
+            directory: Some(plain.display().to_string()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(started.session_name, "shell");
+    let pane = eventually(|| shown_pane(&terminal, "shell")).await;
+    assert_eq!(pane.current_directory.as_deref(), plain.to_str());
+
+    let ran = terminal
+        .run_terminal_command(pb::RunTerminalCommandRequest {
+            directory: Some(commanded.display().to_string()),
+            ..run_request(
+                Target::ScratchNameBase("shell".to_owned()),
+                "printf ran > marker",
+            )
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((ran.session_name.as_str(), ran.created), ("shell-1", true));
+    eventually(|| async { marker(&commanded).then_some(()) }).await;
+    assert!(!marker(&plain));
+}
+
+#[tokio::test]
 async fn only_a_session_waiting_at_its_shell_takes_a_command() {
     let Some(fixture) = pane_fixture().await else {
         return;

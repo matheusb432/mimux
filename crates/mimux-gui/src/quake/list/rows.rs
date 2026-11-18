@@ -86,10 +86,10 @@ fn session_rows(
         .iter()
         .enumerate()
         .map(|(index, tab)| {
-            let project = context.project(tab.session);
+            let project = context.project(&tab.session);
             let title = tab.session.name().to_string();
             let own = tab.session.host();
-            let picked = SessionHostPick::on(session_host, tab.session)
+            let picked = SessionHostPick::on(session_host, &tab.session)
                 .filter(|pick| pick.host.as_ref() != own);
             let (verb, action) = picked.map_or_else(
                 || {
@@ -102,7 +102,7 @@ fn session_rows(
             );
             QuakeRow {
                 key: QuakeRowKey::Session(tab.session.clone()),
-                section: QuakeSection::Sessions(context.machine(tab.session)),
+                section: QuakeSection::Sessions(context.machine(&tab.session)),
                 icon: project.as_ref().map_or(QuakeRowIcon::Session, |project| {
                     QuakeRowIcon::Project {
                         icon: project.icon.clone(),
@@ -148,7 +148,7 @@ fn picked_host_action(
     let shown_there = context.tabs.iter().find(|tab| {
         tab.session.host() == host
             && context
-                .project(tab.session)
+                .project(&tab.session)
                 .is_some_and(|tab_project| tab_project.id == project.id)
     });
     match shown_there {
@@ -175,7 +175,7 @@ fn running_rows<'a>(context: &'a QuakeContext<'_>) -> impl Iterator<Item = Quake
     context
         .sessions_outside_projects
         .iter()
-        .filter(|session| !context.tabs.iter().any(|tab| tab.session == *session))
+        .filter(|session| !context.tabs.iter().any(|tab| &tab.session == *session))
         .map(|session| QuakeRow {
             key: QuakeRowKey::Session(session.clone()),
             section: QuakeSection::Running,

@@ -18,6 +18,7 @@ Cargo reads `[env]` only from the invoking directory's configuration, so configu
   The result lands in `${XDG_CACHE_HOME:-~/.cache}/mimux/ghostty-vt/<commit>` as `source-<first 16 digits of the patch digest>/` and the extracted packages in `zig-pkg/`.
   Every checkout and worktree shares it, and checkouts on different patch sets keep separate sources.
 - `patches/mouse-shift-capture.patch` adds `GHOSTTY_TERMINAL_DATA_MOUSE_SHIFT_CAPTURE` to the C API, which reports the XTSHIFTESCAPE request that Ghostty's own surface reads for `mouse-shift-capture`; `src/bindings.rs` carries its constant.
+- `patches/visibility.patch` adds `GHOSTTY_TERMINAL_OPT_VISIBLE` to the C API, which sets the visibility that mode 2033 and `CSI ? 998 n` report and sends a mode 2033 report when it changes, as Ghostty's own surface does from its occlusion state; `src/bindings.rs` carries its constant.
 - `build.rs` builds the static archive from that cache with `zig build --system <zig-pkg>`, so Zig cannot fetch, passes Cargo's `NUM_JOBS` as Zig's `-j`, uses `ReleaseFast` for every profile unless `LIBGHOSTTY_VT_SYS_OPTIMIZE` overrides it, and names the recipe when the cache is missing.
 - The build script, the recipe, and `.cargo/zig-cc` run `ZIG` if set, else `zig` on `PATH`.
   The script and the recipe reject any Zig that is not a release with the source's `minimum_zig_version` major.minor, such as a development build.

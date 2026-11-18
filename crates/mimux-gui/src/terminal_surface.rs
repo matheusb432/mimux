@@ -58,8 +58,8 @@ use mimux_terminal_renderer::{
     cells::{Preedit, TerminalCells},
     font::ContentScale,
     opengl::{
-        CellFrame, CellRenderer, CellRendererError, GLASS_PANES_MAX, GlassPane, SurfaceGeometry,
-        SurfacePadding,
+        CellFrame, CellRenderer, CellRendererError, CustomProgramBinary, GLASS_PANES_MAX,
+        GlassPane, SurfaceGeometry, SurfacePadding,
     },
     shadertoy::{CustomShader, cursor_motion::CursorMotion},
 };
@@ -68,6 +68,7 @@ use tokio::sync::{Notify, watch};
 use crate::{
     glass_look::{BandGlass, ColumnGlass, PanelGlass},
     shader_animation::{CursorHopFrames, ShaderAnimation, animation_allowed},
+    shader_workshop::{ShaderWorkshop, WorkshopError},
     stage_card_glass::StageCard,
     surface_layout::{StartColumn, SurfaceMetrics, SurfacePixels, surface_layout_below},
     terminal_canvas::{self, TerminalCanvas},
@@ -129,11 +130,13 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             }
         };
         let keybindings = config.keybindings.clone();
+        let tab_swipes = config.ghostty.gtk_horizontal_tab_scroll;
         let state = Rc::new(RefCell::new(SurfaceState {
             config,
             font,
             font_size_adjusted: false,
             shaders_changed: false,
+            links: ShaderLinks::new(&canvas),
             cursor_motion: None,
             start_column: StartColumn::default(),
             glass: None,
@@ -156,6 +159,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
                 state.try_borrow().ok()?.ime_cursor(pixels)
             }
         });
+        input.set_tab_swipes(tab_swipes);
         let rendered = Rc::new(Notify::new());
         let output_painted: OutputPaintedHook<Id> = Rc::default();
         canvas.connect_realize({
@@ -289,6 +293,7 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         match card {
             StageCard::Palette => panes.palette = glass,
             StageCard::TaskPicker => panes.task_picker = glass,
+            StageCard::ShaderStrip => panes.shader_strip = glass,
         }
         self.set_panes_glass(panes);
     }
@@ -435,10 +440,18 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
         self.canvas.queue_draw();
     }
 
+    /// Links the programs of new custom shaders in `workshop` from now on, so frames keep the
+    /// shaders that ran while they link.
+    pub(crate) fn set_shader_workshop(&self, workshop: Rc<ShaderWorkshop>) {
+        self.state.borrow_mut().links.workshop = Some(workshop);
+    }
+
     /// Draws every tab with a reloaded configuration from now on; the caller lays the shown
     /// terminal out again. A font that does not load keeps the previous one.
     pub(crate) fn apply_config(&self, config: TerminalConfig) {
         self.input.set_keybindings(config.keybindings.clone());
+        self.input
+            .set_tab_swipes(config.ghostty.gtk_horizontal_tab_scroll);
         {
             let mut state = self.state.borrow_mut();
             let state = &mut *state;
@@ -466,8 +479,10 @@ struct SurfaceState<Id> {
     font: Option<TerminalFont>,
     /// Whether a binding changed the font size, which a reloaded configuration keeps.
     font_size_adjusted: bool,
-    /// Whether the configuration's custom shaders changed since the GPU loaded them.
+    /// Whether the configuration's custom shaders changed since the GPU was asked for them.
     shaders_changed: bool,
+    /// Where the programs of asked shaders the GPU lacks link.
+    links: ShaderLinks,
     /// Moves the cursor custom shaders read while a shader preview asks for motion.
     cursor_motion: Option<CursorMotion>,
     /// The column over the canvas's start edge that every grid lies beside.
@@ -496,6 +511,7 @@ struct PanesGlass {
     panel: Option<PanelGlass>,
     palette: Option<PanelGlass>,
     task_picker: Option<PanelGlass>,
+    shader_strip: Option<PanelGlass>,
 }
 
 impl PanesGlass {
@@ -505,13 +521,19 @@ impl PanesGlass {
         band: Option<BandGlass>,
         pixels: SurfacePixels,
     ) -> [Option<GlassPane>; GLASS_PANES_MAX] {
-        let [panel, palette, task_picker] = [self.panel, self.palette, self.task_picker]
-            .map(|glass| glass.map(|glass| glass.pane(pixels)));
+        let [panel, palette, task_picker, shader_strip] = [
+            self.panel,
+            self.palette,
+            self.task_picker,
+            self.shader_strip,
+        ]
+        .map(|glass| glass.map(|glass| glass.pane(pixels)));
         [
             band.map(|band| band.pane(pixels)),
             panel,
             palette,
             task_picker,
+            shader_strip,
         ]
     }
 }
@@ -555,8 +577,11 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
             tabs.values().any(|cells| cells.identity() == identity)
         });
         if std::mem::take(&mut self.shaders_changed) {
-            gpu.set_custom_shaders(&self.config.custom_shaders);
+            let missing = gpu.ask_custom_shaders(&self.config.custom_shaders);
+            self.links.link(&self.config.custom_shaders, missing, gpu);
         }
+        self.links.take_answers(gpu);
+        gpu.advance_custom_shaders();
         let background = premultiplied_background(&self.config.ghostty);
         let (Some(shown), Some(font)) = (&self.shown, self.font.as_mut()) else {
             gpu.clear(background);
@@ -902,10 +927,35 @@ impl Gpu {
         })
     }
 
-    /// Runs the translated custom shaders after the cells; when the driver rejects one, the
-    /// cells draw without any.
+    /// Runs the translated custom shaders after the cells, linking here any program the renderer
+    /// lacks; when the driver rejects one, the cells draw without any.
     fn set_custom_shaders(&mut self, shaders: &[CustomShader]) {
         if let Err(error) = self.renderer.set_custom_shaders(&self.gl, shaders) {
+            eprintln!("custom shaders do not run: {error}");
+        }
+    }
+
+    /// Asks for the translated custom shaders to run once the renderer holds their programs,
+    /// keeping the ones that run until then; returns the shaders whose programs it lacks.
+    fn ask_custom_shaders(&mut self, shaders: &[CustomShader]) -> Vec<CustomShader> {
+        self.renderer
+            .ask_custom_shaders(&self.gl, shaders)
+            .unwrap_or_else(|error| {
+                eprintln!("custom shaders do not run: {error}");
+                Vec::new()
+            })
+    }
+
+    /// Links the asked shaders' missing programs here, waiting for the driver.
+    fn link_custom_programs(&mut self) {
+        if let Err(error) = self.renderer.link_custom_programs(&self.gl) {
+            eprintln!("custom shaders do not run: {error}");
+        }
+    }
+
+    /// Runs the asked shaders once the renderer holds their programs.
+    fn advance_custom_shaders(&mut self) {
+        if let Err(error) = self.renderer.advance_custom_shaders(&self.gl) {
             eprintln!("custom shaders do not run: {error}");
         }
     }
@@ -930,6 +980,129 @@ impl Gpu {
     /// Frees the GPU objects; requires the canvas's GL context to be current.
     fn destroy(self) {
         self.renderer.destroy(&self.gl);
+    }
+}
+
+/// A shader and what the workshop answered for it.
+type WorkshopAnswer = (CustomShader, Result<CustomProgramBinary, WorkshopError>);
+
+/// Keeps the workshop's `answer` for `shader` in `answers` once it arrives, and draws `canvas`'s
+/// next frame, which takes it.
+async fn hear_answer(
+    shader: CustomShader,
+    answer: tokio::sync::oneshot::Receiver<Result<CustomProgramBinary, WorkshopError>>,
+    answers: Rc<RefCell<Vec<WorkshopAnswer>>>,
+    canvas: glib::WeakRef<TerminalCanvas>,
+) {
+    let linked = answer.await.unwrap_or(Err(WorkshopError::Dropped));
+    answers.borrow_mut().push((shader, linked));
+    if let Some(canvas) = canvas.upgrade() {
+        canvas.queue_draw();
+    }
+}
+
+/// Links the programs of shaders the window asks for and the GPU lacks: in the
+/// [workshop](ShaderWorkshop), whose binaries the GPU loads while frames keep the shaders that ran,
+/// or on this thread without one, or once the GPU refused a workshop's binary.
+struct ShaderLinks {
+    workshop: Option<Rc<ShaderWorkshop>>,
+    /// The GLSL of shaders the workshop links.
+    linking: Vec<String>,
+    /// The workshop's answers, which the next render takes.
+    answers: Rc<RefCell<Vec<WorkshopAnswer>>>,
+    /// Draws the next frame once an answer arrives.
+    canvas: glib::WeakRef<TerminalCanvas>,
+}
+
+impl ShaderLinks {
+    fn new(canvas: &TerminalCanvas) -> Self {
+        Self {
+            workshop: None,
+            linking: Vec::new(),
+            answers: Rc::default(),
+            canvas: canvas.downgrade(),
+        }
+    }
+
+    /// Links `missing`, the shaders of `asked` the GPU lacks, in the workshop, dropping links it
+    /// has not reached for shaders no longer asked, or here, waiting for the driver, without one.
+    fn link(&mut self, asked: &[CustomShader], missing: Vec<CustomShader>, gpu: &mut Gpu) {
+        let Some(workshop) = self.workshop.as_ref() else {
+            if !missing.is_empty() {
+                gpu.link_custom_programs();
+            }
+            return;
+        };
+        let wanted: Vec<&str> = asked.iter().map(CustomShader::glsl).collect();
+        workshop.keep_links(&wanted);
+        for shader in missing {
+            if self.linking.iter().any(|glsl| glsl == shader.glsl()) {
+                continue;
+            }
+            self.linking.push(shader.glsl().to_owned());
+            let answer = workshop.link(&shader);
+            glib::spawn_future_local(hear_answer(
+                shader,
+                answer,
+                Rc::clone(&self.answers),
+                self.canvas.clone(),
+            ));
+        }
+    }
+
+    /// Hands the GPU the programs the workshop linked, and links here those it could not.
+    fn take_answers(&mut self, gpu: &mut Gpu) {
+        let answers = std::mem::take(&mut *self.answers.borrow_mut());
+        let mut link_here = false;
+        for (shader, linked) in answers {
+            self.linking.retain(|glsl| glsl != shader.glsl());
+            link_here |= self.take_answer(&shader, linked, gpu);
+        }
+        if link_here {
+            gpu.link_custom_programs();
+        }
+    }
+
+    /// Hands the GPU `shader`'s program the workshop `linked`; returns whether the window links
+    /// it itself.
+    fn take_answer(
+        &mut self,
+        shader: &CustomShader,
+        linked: Result<CustomProgramBinary, WorkshopError>,
+        gpu: &mut Gpu,
+    ) -> bool {
+        match linked {
+            Ok(binary) => {
+                match gpu
+                    .renderer
+                    .add_custom_program_binary(&gpu.gl, shader, &binary)
+                {
+                    Ok(true) => false,
+                    Ok(false) => {
+                        eprintln!(
+                            "the GPU refused the shader workshop's programs, so custom shaders link on the window's thread"
+                        );
+                        self.workshop = None;
+                        true
+                    }
+                    Err(error) => {
+                        eprintln!("custom shaders do not run: {error}");
+                        false
+                    }
+                }
+            }
+            Err(WorkshopError::Rejected(log)) => {
+                gpu.renderer.add_rejected_custom_shader(shader, log);
+                false
+            }
+            Err(WorkshopError::Unavailable(_)) => {
+                self.workshop = None;
+                true
+            }
+            // A newer ask left the shader out.
+            Err(WorkshopError::Dropped) => false,
+            Err(WorkshopError::Failed(_)) => true,
+        }
     }
 }
 

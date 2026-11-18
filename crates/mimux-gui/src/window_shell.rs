@@ -26,6 +26,7 @@
 pub mod agents;
 mod desktop_messages;
 pub mod host_monogram;
+pub mod local_shell;
 pub mod lost_server;
 pub mod palette;
 pub mod profile_selector;
@@ -64,13 +65,13 @@ use self::{
     tab_moves::TabMoveFailure,
     tabs::{ClosedTab, NativeTabId, Selection, WindowTabs},
     task_picker::TaskPicker,
-    terminals::TabRuntime,
+    terminals::{NewTabFolder, TabRuntime},
     uploads::Uploads,
 };
 pub use self::{
     desktop_messages::{
         DesktopStatus, LaunchTabs, ProfileChoice, RenderError, RenderRequest, Reply,
-        RequestedProfile, ShellCommand, ShellEvent,
+        RequestedProfile, ScratchFolder, ShellCommand, ShellEvent,
     },
     tab_navigation::TabStep,
     terminals::{PendingBell, TabStop, TerminalLauncher, TerminalNotice, TerminalNotices},
@@ -79,39 +80,8 @@ use crate::{
     server_link::ServerReach,
     summon_context::SummonTab,
     tab_terminal::{ClipboardRequest, InputSettings},
+    window_capabilities::WindowCapabilities,
 };
-
-/// Whose sessions a window shows: the selected profile's saved tabs, or sessions the window keeps
-/// itself, which belong to no profile.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WindowSessions {
-    ProfileTabs,
-    /// The quake's sessions. The palette then treats every project alike, and closing it may leave
-    /// no session tab.
-    Own,
-    /// The Ask window's conversations, which it keeps itself as the quake keeps its sessions.
-    Conversations,
-}
-
-impl WindowSessions {
-    /// The side panels the window offers: the quake and Ask windows have no Agents sidebar.
-    #[must_use]
-    pub const fn side_panels(self) -> &'static [SidePanel] {
-        match self {
-            Self::ProfileTabs => &[SidePanel::Agents, SidePanel::Appearance],
-            Self::Own | Self::Conversations => &[SidePanel::Appearance],
-        }
-    }
-
-    /// Whether the window keeps its sessions itself rather than showing a profile's tabs.
-    #[must_use]
-    pub const fn keeps_own_sessions(self) -> bool {
-        match self {
-            Self::ProfileTabs => false,
-            Self::Own | Self::Conversations => true,
-        }
-    }
-}
 
 /// What the window does that only the toolkit can.
 #[derive(Debug, Eq, PartialEq)]
@@ -126,9 +96,9 @@ pub enum WindowEffect {
     PickFiles(NativeTabId),
     /// Paths reached the shown terminal, which takes the keyboard back.
     FocusTerminal,
-    /// A thread resumed in this session outside every project, which the quake window shows, as
-    /// it keeps such sessions; the toolkit asks it and reports a failure with
-    /// [`WindowShell::quake_open_failed`].
+    /// A session outside every project, such as one a thread resumed in or a new shell runs in,
+    /// which the quake window shows, as it keeps such sessions; the toolkit asks it and reports a
+    /// failure with [`WindowShell::quake_open_failed`].
     OpenInQuake(HostSession),
 }
 
@@ -138,7 +108,7 @@ enum StartupTarget {
 }
 
 pub struct WindowShell {
-    sessions: WindowSessions,
+    capabilities: WindowCapabilities,
     tabs: WindowTabs,
     terminals: HashMap<NativeTabId, TabRuntime>,
     /// Closed terminals whose workers have not stopped; their surfaces stay until they do.
@@ -146,6 +116,7 @@ pub struct WindowShell {
     launcher: TerminalLauncher,
     /// The configured input settings, which every terminal applies.
     input_settings: InputSettings,
+    new_tab_folder: NewTabFolder,
     window_visible: bool,
     activity: TerminalActivityNotices,
     bells: HashSet<NativeTabId>,
@@ -186,17 +157,18 @@ impl WindowShell {
     pub fn new(
         launcher: TerminalLauncher,
         events: mpsc::UnboundedSender<ShellEvent>,
-        sessions: WindowSessions,
+        capabilities: WindowCapabilities,
     ) -> (Self, TerminalNotices) {
         let (notices, notices_receiver) = terminals::notice_channel();
         (
             Self {
-                sessions,
+                capabilities,
                 tabs: WindowTabs::with_startup_picker(),
                 terminals: HashMap::new(),
                 retiring: HashSet::new(),
                 launcher,
                 input_settings: InputSettings::default(),
+                new_tab_folder: NewTabFolder::Inherited,
                 window_visible: false,
                 activity: TerminalActivityNotices::default(),
                 bells: HashSet::new(),
@@ -209,7 +181,7 @@ impl WindowShell {
                 sessions_outside_projects: Vec::new(),
                 target_awaiting_connection: None,
                 agents: AgentsPanel::default(),
-                side_panel: SidePanelSlot::new(sessions.side_panels()),
+                side_panel: SidePanelSlot::new(capabilities.side_panels()),
                 uploads: Uploads::default(),
                 palette: Palette::default(),
                 // The startup picker shows the palette.
@@ -252,11 +224,24 @@ impl WindowShell {
             ShellCommand::SessionsOutsideProjects(sessions) => {
                 self.sessions_outside_projects = sessions;
             }
+            ShellCommand::OpenInQuake(session) => {
+                self.effects.push(WindowEffect::OpenInQuake(session));
+            }
             ShellCommand::ProfileSummaries(summaries) => self.profile_summaries = summaries,
-            ShellCommand::Agents(snapshot) => self.agents.observe(snapshot),
-            ShellCommand::AgentThreads(history) => self.agents.observe_threads(history),
+            ShellCommand::Agents(snapshot) => {
+                self.agents.observe(snapshot);
+                self.settle_agents_inbox();
+            }
+            ShellCommand::AgentThreads(history) => {
+                self.agents.observe_threads(history);
+                self.settle_agents_inbox();
+            }
             ShellCommand::Usage(snapshot) => self.agents.observe_usage(snapshot),
-            ShellCommand::AppItems(feeds) => self.agents.observe_app_items(feeds),
+            ShellCommand::Branches(snapshot) => self.agents.observe_branches(snapshot),
+            ShellCommand::AppItems(feeds) => {
+                self.agents.observe_app_items(feeds);
+                self.settle_agents_inbox();
+            }
             ShellCommand::AppNames(names) => self.agents.observe_app_names(names),
             ShellCommand::Agent(reply) => {
                 match self.agents.reply(reply, agents::current_agent_time()) {
@@ -267,6 +252,9 @@ impl WindowShell {
                     }
                     AgentReplyEffect::OpenResumed { session, kind } => {
                         self.open_resumed_session(session, kind);
+                    }
+                    AgentReplyEffect::OpenInQuake(session) => {
+                        self.effects.push(WindowEffect::OpenInQuake(session));
                     }
                 }
             }
@@ -280,6 +268,7 @@ impl WindowShell {
             }
             ShellCommand::TaskPicker(reply) => self.task_picker_reply(reply),
             ShellCommand::RestoreTaskPicker(state) => self.restore_task_picker(state),
+            ShellCommand::ServerConnected(connector) => self.server_connected(*connector),
         }
     }
 
@@ -318,6 +307,10 @@ impl WindowShell {
                 let result = self
                     .guard()
                     .map(|()| self.effects.push(WindowEffect::ReloadConfig));
+                let _ = reply.send(result);
+            }
+            RenderRequest::ShowsLocalShell(reply) => {
+                let result = self.guard().map(|()| self.shows_local_shell());
                 let _ = reply.send(result);
             }
         }
@@ -424,7 +417,7 @@ impl WindowShell {
         let closed = self.tabs.close(id)?;
         match &closed {
             ClosedTab::Session(tab) => self.retire(tab.id()),
-            ClosedTab::Settings => self.retire(id),
+            ClosedTab::LocalShell | ClosedTab::Settings => self.retire(id),
             ClosedTab::Picker => {}
         }
         self.after_selection();
@@ -440,6 +433,7 @@ impl WindowShell {
         if let Some(ClosedTab::Session(tab)) = self.close(id) {
             self.send(ShellEvent::Closed {
                 key: tab.key().to_owned(),
+                session: tab.session().clone(),
                 reason: NativeTabCloseReason::User,
             });
         }
@@ -477,11 +471,12 @@ impl WindowShell {
     /// Whether closing the picker leaves the window something to show: a session tab, or, in a
     /// window keeping its own sessions, its session list.
     fn picker_closable(&self) -> bool {
-        self.sessions.keeps_own_sessions() || self.tabs.picker_closable()
+        self.capabilities.keeps_own_sessions() || self.tabs.picker_closable()
     }
 
     /// Asks the desktop to open a stopped tab's session again; a stopped Settings tab runs its
-    /// picker again in a new tab in its place.
+    /// picker again in a new tab in its place, and a stopped local shell tab gives way to a new
+    /// one.
     pub fn reopen(&mut self, id: NativeTabId) {
         if self.closing {
             return;
@@ -491,6 +486,10 @@ impl WindowShell {
                 self.close(id);
                 self.open_settings();
             }
+            return;
+        }
+        if self.tabs.is_local_shell(id) {
+            self.reopen_local_shell(id);
             return;
         }
         if let Some(tab) = self.tabs.session(id) {
@@ -510,9 +509,25 @@ impl WindowShell {
     }
 
     /// Asks the desktop for a new session outside every project on this machine, or on `host`,
-    /// right after `insert_after`'s tab, or else after its machine's last.
-    pub fn start_scratch(&self, host: Option<RemoteHost>, insert_after: Option<HostSession>) {
-        self.send(ShellEvent::StartScratch { host, insert_after });
+    /// in `folder` there, right after `insert_after`'s tab, or else after its machine's last; an
+    /// inherited folder reads as the home folder while new tabs start there.
+    pub fn start_scratch(
+        &self,
+        host: Option<RemoteHost>,
+        insert_after: Option<HostSession>,
+        folder: ScratchFolder,
+    ) {
+        let folder = match folder {
+            ScratchFolder::Inherited(_) if self.new_tab_folder == NewTabFolder::Home => {
+                ScratchFolder::Home
+            }
+            folder => folder,
+        };
+        self.send(ShellEvent::StartScratch {
+            host,
+            insert_after,
+            folder,
+        });
     }
 
     /// Asks the desktop for the project's next free numbered session on this machine, or on

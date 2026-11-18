@@ -1,6 +1,7 @@
 version: v2
 modules:
   - path: crates/mimux-wire/proto
+  - path: crates/gtl-wire/proto
 lint:
   use:
     - STANDARD

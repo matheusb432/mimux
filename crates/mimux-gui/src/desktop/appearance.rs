@@ -187,6 +187,48 @@ impl AppearanceEditor {
     }
 }
 
+/// The desktop's end of an editor whose desktop has not started, as in a window that started
+/// without its server: until a desktop adopts it with
+/// [`DesktopTask::adopt_appearance_editor`](super::DesktopTask::adopt_appearance_editor), the
+/// editor shows the state it started with and its requests fail.
+pub struct AwaitingAppearanceRequests(pub(super) AppearanceRequests);
+
+/// An editor showing `state`, previewing as `owner`, whose desktop starts later.
+#[must_use]
+pub fn awaiting_desktop(
+    owner: PreviewOwner,
+    state: AppearanceState,
+) -> (AppearanceEditor, AwaitingAppearanceRequests) {
+    let (sender, receiver) = mpsc::channel(REQUEST_CAPACITY);
+    let (state_sender, state_receiver) = watch::channel(state);
+    (
+        AppearanceEditor {
+            requests: sender,
+            state: state_receiver,
+        },
+        AwaitingAppearanceRequests(AppearanceRequests {
+            receiver,
+            state: state_sender,
+            owner,
+        }),
+    )
+}
+
+impl AwaitingAppearanceRequests {
+    /// Answers the editor's next request with `reason` as its failure; `false` once the editor
+    /// is gone.
+    pub async fn refuse_next(&mut self, reason: &str) -> bool {
+        match self.0.next().await {
+            Some(request) => {
+                // The editor may have stopped waiting for the reply.
+                let _ = request.reply.send(Err(reason.to_owned()));
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 impl AppearanceRequests {
     /// The editor's next request; `None` once the editor is gone.
     pub(super) async fn next(&mut self) -> Option<AppearanceRequest> {

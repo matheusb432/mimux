@@ -20,13 +20,13 @@ const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// before the database recorded its machine's name, so they become the importing machine's tabs
 /// once its server names them. Agent threads stay, since each names its owner, but the agent
 /// store's identity and its peers' cursors go: a database that starts without them starts another
-/// incarnation, which its peers pull from the start. The workspace store goes first, which leaves
+/// incarnation, which its peers pull from the start. The replica store goes first, which leaves
 /// its triggers inert while the rest goes, and its records and peers go with it.
 const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 15] = [
-    "DELETE FROM workspace_store",
-    "DELETE FROM workspace_record",
-    "DELETE FROM workspace_peer",
-    "DELETE FROM workspace_parked",
+    "DELETE FROM replica_store",
+    "DELETE FROM replica_record",
+    "DELETE FROM replica_peer",
+    "DELETE FROM replica_parked",
     "DELETE FROM lan_configuration",
     "DELETE FROM pairing_grant",
     "DELETE FROM paired_device",
@@ -114,19 +114,19 @@ const MACHINE_STATE_COPY_STATEMENTS: [&str; 11] = [
        AND live_tab.project_id IN (SELECT project_id FROM main.project)",
     "INSERT INTO main.lan_configuration (singleton, enabled, port) \
      SELECT singleton, enabled, port FROM live.lan_configuration",
-    "INSERT INTO main.workspace_record \
+    "INSERT INTO main.replica_record \
      (kind, key, version_hlc, version_machine, sync_rev, deleted) \
      SELECT kind, key, version_hlc, version_machine, sync_rev, deleted \
-     FROM live.workspace_record",
-    "INSERT INTO main.workspace_peer (peer_machine, incarnation, sync_rev, joined_at, synced_at) \
-     SELECT peer_machine, incarnation, sync_rev, joined_at, synced_at FROM live.workspace_peer",
-    "INSERT INTO main.workspace_parked \
-     (kind, key, version_hlc, version_machine, record, reason, parked_at) \
-     SELECT kind, key, version_hlc, version_machine, record, reason, parked_at \
-     FROM live.workspace_parked",
-    "INSERT INTO main.workspace_store \
-     (workspace_store_id, incarnation, sync_rev, clock_hlc, restamp) \
-     SELECT workspace_store_id, incarnation, sync_rev, clock_hlc, 1 FROM live.workspace_store",
+     FROM live.replica_record",
+    "INSERT INTO main.replica_peer (peer_machine, incarnation, sync_rev, joined_at, synced_at) \
+     SELECT peer_machine, incarnation, sync_rev, joined_at, synced_at FROM live.replica_peer",
+    "INSERT INTO main.replica_parked \
+     (kind, key, version_hlc, version_machine, value, reason, parked_at) \
+     SELECT kind, key, version_hlc, version_machine, value, reason, parked_at \
+     FROM live.replica_parked",
+    "INSERT INTO main.replica_store \
+     (replica_store_id, incarnation, sync_rev, clock_hlc, restamp) \
+     SELECT replica_store_id, incarnation, sync_rev, clock_hlc, 1 FROM live.replica_store",
 ];
 
 #[derive(Debug, Eq, PartialEq)]

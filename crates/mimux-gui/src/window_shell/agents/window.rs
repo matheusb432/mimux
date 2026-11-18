@@ -5,7 +5,7 @@
 use mimux_models::{
     HostSession,
     agents::{AgentActivityRevision, AgentAnswer, AgentKey, AgentResumedSessionKind, AgentTime},
-    apps::AppLink,
+    apps::{AppActivationToken, AppLink},
     project::{ProjectAppearance, ProjectId},
 };
 
@@ -30,6 +30,11 @@ impl WindowShell {
         for item in view.items_mut() {
             if let Some(project) = &item.project {
                 item.appearance = self.project_appearance(project);
+            }
+        }
+        for row in &mut view.branches.rows {
+            if let Ok(project) = ProjectId::try_new(row.project.to_string()) {
+                row.appearance = self.project_appearance(&project);
             }
         }
         view
@@ -171,6 +176,39 @@ impl WindowShell {
         self.agents.restore_closed_open(open);
     }
 
+    /// Opens the Agents sidebar's Branches zone or folds it; returns whether it is open now.
+    pub fn toggle_branches(&mut self) -> bool {
+        self.agents.toggle_branches()
+    }
+
+    #[must_use]
+    pub const fn branches_open(&self) -> bool {
+        self.agents.branches_open()
+    }
+
+    /// Opens the Branches zone or folds it, as a previous launch left it.
+    pub const fn restore_branches_open(&mut self, open: bool) {
+        self.agents.restore_branches_open(open);
+    }
+
+    /// Pushes `project`'s branch to GitHub, unless a push of it is under way.
+    pub fn push_branch(&mut self, project: &gtl_models::projects::catalogue::ProjectId) {
+        self.send_agent_request(|agents| agents.push_branch(project));
+    }
+
+    /// Asks what Push all would push, for the owner to confirm.
+    pub fn ask_push_all(&mut self) {
+        self.send_agent_request(AgentsPanel::ask_push_all);
+    }
+
+    pub fn confirm_push_all(&mut self) {
+        self.send_agent_request(AgentsPanel::confirm_push_all);
+    }
+
+    pub fn cancel_push_all(&mut self) {
+        self.agents.cancel_push_all();
+    }
+
     /// Answers an agent as the panel showed it at `revision`, unless an answer to it is in flight.
     pub fn answer_agent(
         &mut self,
@@ -186,12 +224,14 @@ impl WindowShell {
         }
     }
 
-    /// Shows an agent's session: its tab while attached, otherwise the desktop opens it, which
-    /// reattaches a stopped tab as the palette does.
+    /// Shows an agent's session, a scratch companion's in its session's tab: the tab while
+    /// attached, otherwise the desktop opens it, which reattaches a stopped tab as the palette
+    /// does.
     pub fn open_agent_session(&mut self, session: HostSession) {
         if self.closing {
             return;
         }
+        let session = agent_tab_session(session);
         let tab = self
             .tabs
             .sessions()
@@ -201,7 +241,7 @@ impl WindowShell {
         match tab {
             Some(id) if self.stop(id).is_none() => self.select(id),
             // The quake keeps its own sessions and opens them itself.
-            Some(_) | None if self.sessions.keeps_own_sessions() => self.open_session(session),
+            Some(_) | None if self.capabilities.keeps_own_sessions() => self.open_session(session),
             Some(_) | None => {
                 let request = self.agents.open(session);
                 self.send(ShellEvent::Agent(request));
@@ -209,10 +249,16 @@ impl WindowShell {
         }
     }
 
-    /// Asks the item's app to show it at `link` in the app's own window.
-    pub fn reveal_app_item(&mut self, item: &AppItemKey, link: AppLink) {
+    /// Asks the item's app to show it at `link` in the app's own window, raising it with
+    /// `activation_token`.
+    pub fn reveal_app_item(
+        &mut self,
+        item: &AppItemKey,
+        link: AppLink,
+        activation_token: Option<AppActivationToken>,
+    ) {
         if !self.closing {
-            let request = self.agents.reveal(item, link);
+            let request = self.agents.reveal(item, link, activation_token);
             self.send(ShellEvent::Agent(request));
         }
     }
@@ -239,4 +285,11 @@ impl WindowShell {
     pub fn restore_agent_pins(&mut self, sessions: impl IntoIterator<Item = HostSession>) {
         self.agents.restore_pins(sessions);
     }
+}
+
+/// The session whose tab shows an agent running in `session`: the session itself, or the session
+/// a scratch companion accompanies, since a companion shows in its session's tab.
+#[must_use]
+pub fn agent_tab_session(session: HostSession) -> HostSession {
+    session.scratch_companion_base().unwrap_or(session)
 }

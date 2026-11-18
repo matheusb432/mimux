@@ -1,0 +1,155 @@
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use anyhow::Context as _;
+use gtl_infra::{
+    app_state::{
+        SqliteAppState,
+        legacy_import::{LegacyImport, import_legacy_database},
+    },
+    user_config::TomlSettingsStore,
+};
+use gtl_local_transport::LocalListener;
+
+use crate::{
+    DiffWindowCommand,
+    project_branches::{GitPeers, ProjectBranchesTasks},
+    server,
+    state::AppState,
+    viewer_runtime,
+};
+
+const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_secs(10);
+
+/// The gRPC services the module serves, without health and reflection.
+pub const SERVICE_NAMES: [&str; 7] = server::NATIVE_APPLICATION_SERVICE_NAMES;
+
+/// Where the git module reads and edits gtl's `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitSettings {
+    /// gtl's usual file: `GIT_TOOLS_CONFIG`, else `git-tools/config.toml` in the user's
+    /// configuration directory.
+    User,
+    /// A file of the caller's own, as a hermetic server keeps beside its data.
+    File(PathBuf),
+}
+
+impl GitSettings {
+    fn store(self) -> TomlSettingsStore {
+        match self {
+            Self::User => TomlSettingsStore::from_environment(),
+            Self::File(path) => TomlSettingsStore::new(Some(path)),
+        }
+    }
+}
+
+/// The started git module: its state, status watches and saved viewer tabs.
+pub struct GitModule {
+    pub(crate) state: AppState,
+    tab_saving: viewer_runtime::ViewerTabSaving,
+    branch_tasks: ProjectBranchesTasks,
+    legacy_import: LegacyImport,
+}
+
+impl GitModule {
+    /// Starts the module on the application database at `database_path`, whose git catalog is
+    /// applied, with gtl's data root holding its artifacts, diffs, project scope and the legacy
+    /// `gtl.db` this start imports. Branches are compared with `origin` and with the remotes
+    /// named after `peers`, the other boxes. `diff_window` shows the diffs `gtl diff` opens;
+    /// without it they render as artifacts.
+    ///
+    /// The caller owns gtl's local endpoint, so no legacy gtl-server writes `gtl.db` meanwhile.
+    /// Starting waits for the database and the status watches' first scans.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the database, the legacy import, the status watches or the saved
+    /// viewer tabs fail.
+    pub async fn start(
+        database_path: &Path,
+        data_root: &Path,
+        settings: GitSettings,
+        peers: GitPeers,
+        diff_window: Option<DiffWindowCommand>,
+    ) -> anyhow::Result<Self> {
+        Self::start_with_settings(
+            database_path,
+            data_root,
+            settings.store(),
+            peers,
+            diff_window,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_with_settings(
+        database_path: &Path,
+        data_root: &Path,
+        user_settings: TomlSettingsStore,
+        peers: GitPeers,
+        diff_window: Option<DiffWindowCommand>,
+    ) -> anyhow::Result<Self> {
+        let database = SqliteAppState::open(database_path).await?;
+        let legacy_import = import_legacy_database(&database, data_root)
+            .await
+            .context("importing gtl-server's legacy database")?;
+        let mut state = tokio::task::spawn_blocking({
+            let data_root = data_root.to_path_buf();
+            move || AppState::open(database, &data_root, user_settings, peers)
+        })
+        .await
+        .context("starting the git module's state")??;
+        state.diff_window = diff_window;
+        let tab_saving = viewer_runtime::restore_viewer_tabs(&state)
+            .await
+            .context("restoring saved viewer tabs")?;
+        let branch_tasks = ProjectBranchesTasks::start(&state);
+        Ok(Self {
+            state,
+            tab_saving,
+            branch_tasks,
+            legacy_import,
+        })
+    }
+
+    /// What this start found of gtl-server's legacy database.
+    #[must_use]
+    pub const fn legacy_import(&self) -> LegacyImport {
+        self.legacy_import
+    }
+
+    /// The module's gRPC services with their message limits, for a listener that adds its own
+    /// authentication, admission, health and reflection.
+    #[must_use]
+    pub fn routes(&self) -> tonic::service::Routes {
+        server::application_routes(&self.state)
+    }
+
+    /// Serves the module's services with health and reflection on gtl's local socket until
+    /// `shutdown` completes, then drains them within a bounded grace period.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the gRPC server fails or stops on its own.
+    pub fn serve_local(
+        &self,
+        listener: LocalListener,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send + 'static {
+        server::serve(
+            listener,
+            shutdown,
+            SHUTDOWN_GRACE_PERIOD,
+            self.state.clone(),
+        )
+    }
+
+    /// Stops following branch state and saving the viewer's tabs, after the listeners stopped.
+    pub async fn stop(self) {
+        self.branch_tasks.stop();
+        self.tab_saving.stop().await;
+    }
+}

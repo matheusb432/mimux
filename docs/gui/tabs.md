@@ -15,9 +15,14 @@ Sessions in both profiles keep their tabs and terminals; only sessions entering 
 Each tab names its session and, depending on the shared tab title setting, the title of the program it shows; the PWA's System settings and `mimux settings terminal-tab-title` change that setting.
 A project's tabs follow the tab title in its PWA appearance settings, as the PWA's tabs do: the project's icon in its color before the session's or the project's name, either name alone, or the icon alone.
 Neighboring tabs of one project share an underline in the project's color.
+The shown tab glows softly in its project's color, strongest just above its underline and fading out toward the tab's top, beneath its name and its fills, so a waiting or failed agent's amber or red tint lies over it; a shown tab outside every project and the Settings tab glow soft white, and a tab the pointer hovers takes no glow.
+The glow climbs in from the underline as a tab is shown, then rests still, while the tab shown before lets its glow fade, quicker than a glow climbs; a window's first tabs and restored tabs, and reduce animations, show and hide it at once, and it follows its tab as the tab grows, slides, closes, or is dragged.
+While the window is in the background, the glow dims to a faint trace and rises again once the window is active.
+In the quake, whose row runs along the window's bottom edge, it rises from the underline toward the terminal.
+[The tab glow](../../crates/mimux-gui/src/tab_row/tab_glow.rs) owns its look and timing.
 A tab outside every project shows a terminal glyph where a project tab shows its icon, and the Settings tab a gear.
 A tab on another host shows the host's monogram right after its name: a small rounded square holding its initial, or two letters when another configured host or this machine shares the initial, tinted by the host's place in the configuration, as [host monograms](../../crates/mimux-gui/src/window_shell/host_monogram.rs) decide; it turns into a dashed gray outline while the host does not answer, and the tab's tooltip names the host.
-While a tab shows its session's scratch companion, which Alt+w toggles on a herdr-core session, a pencil and `scratch` on a near-black pill follow its name, as tmux's status bar marks its own scratch popup, and its tooltip says so; they go once the session shows again or the tab reattaches, which shows the session.
+While a tab shows its session's scratch companion, which Alt+w toggles on a herdr-core session, a pencil and `scratch` on a near-black pill follow its name, as tmux's status bar marks its own scratch popup, and its tooltip says so, and an amber frame lines the terminal's edges, in the session window and the quake, over the terminal rather than taking room from its grid; they go once the session shows again or the tab reattaches, which shows the session.
 A tab carries one mark for whatever in its session most needs you:
 
 - An amber spark, with the whole tab tinted and ringed in amber, while a Claude Code agent there waits on you; it stays while you look at the tab, until the agent is answered, and the shown tab drops the ring so it still outranks the tabs asking for you.
@@ -29,7 +34,7 @@ Working agents mark nothing; the tab's tooltip names an agent's mark, and [the s
 Tabs share the row's whole width equally, so a few tabs stretch across it; a narrow tab first drops its program title, then its host monogram, and only then fades out the end of its name, while its mark, its project icon, its scratch pill, and, on the shown tab, the close button keep their room, as [the tab fit](../../crates/mimux-gui/src/tab_row/tab_fit.rs) decides.
 The shown tab keeps a close button, and the row scrolls once tabs would get less room than the shown tab's close button and mark need.
 Another tab shows its close button while the pointer is over it, in room its program title, monogram, and name give up rather than by widening, and goes without one when too narrow for it beside its mark and icon; clicking it closes that tab without showing it, as [the tab content](../../crates/mimux-gui/src/tab_row/tab_content.rs) lays out.
-Click a tab, or press a tab [keybinding](input.md#keybindings), such as Ctrl+Page Up and Ctrl+Page Down or Alt+1 through Alt+9, to switch tabs.
+Click a tab, press a tab [keybinding](input.md#keybindings), such as Ctrl+Page Up and Ctrl+Page Down or Alt+1 through Alt+9, or swipe sideways on a touchpad over the terminal, as [Input](input.md#input) describes, to switch tabs.
 
 Drag a project's tab past GTK's drag threshold to move it; the shown tab stays shown and keeps the keyboard, so a drag never redirects typing or a paste, while a click still switches tabs and a middle click still closes one.
 While the pointer stays within the tab's run of its project's tabs, the tab follows it and its siblings slide aside.
@@ -69,7 +74,7 @@ When the window loses its server, the header reads Server unreachable beside an 
 The window tries again after a growing delay, which [the server follower](../../crates/mimux-gui/src/desktop/server_updates.rs) bounds, and reattaches every tab once the server answers.
 Retry now tries at once; Start server starts the registered Mimux service, as `mimux up` does, then tries at once, or says why it could not, such as a service `mimux setup` never registered.
 A host that stops answering while the server does is not a lost server: its tabs show their own cards.
-The [quake](quake.md#quake-window) and [Ask](ask.md#ask-window) windows show the same panel; once the server answers, they reconnect their own requests too, and when that fails, their notice names why while they try again after a growing delay, which [their shared connection](../../crates/mimux-gui/src/controller.rs) bounds.
+The [quake](quake.md#quake-window) and [Ask](ask.md#ask-window) windows show the same panel, the quake's also offering a [local shell](quake.md#without-a-server); once the server answers, they reconnect their own requests too, and when that fails, their notice names why while they try again after a growing delay, which [their shared connection](../../crates/mimux-gui/src/controller.rs) bounds.
 
 Closing the window, `mimux-gui stop`, or losing the server keeps every saved tab and session.
 The window closes once its terminals have detached, or after a few seconds.

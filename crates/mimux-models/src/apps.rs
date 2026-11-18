@@ -285,6 +285,45 @@ impl Display for AppLink {
 )]
 pub struct AppLinkError;
 
+/// An xdg-activation token the compositor gave mimux-gui's window for the user's click, which lets
+/// the app's own window come forward on Wayland: 1 to 256 bytes without whitespace or control
+/// characters, as Heron accepts it.
+#[derive(Clone, Eq, PartialEq)]
+pub struct AppActivationToken(String);
+
+impl AppActivationToken {
+    pub const BYTES_MAX: usize = 256;
+
+    pub fn try_new(value: String) -> Result<Self, AppActivationTokenError> {
+        let is_token = (1..=Self::BYTES_MAX).contains(&value.len())
+            && !value
+                .chars()
+                .any(|character| character.is_whitespace() || character.is_control());
+        if is_token {
+            Ok(Self(value))
+        } else {
+            Err(AppActivationTokenError)
+        }
+    }
+}
+
+impl AsRef<str> for AppActivationToken {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Leaves the token out of logs: it grants focus while it is fresh.
+impl fmt::Debug for AppActivationToken {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AppActivationToken(..)")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("an activation token is 1 to 256 bytes without whitespace or control characters")]
+pub struct AppActivationTokenError;
+
 /// An absolute path as apps and mimux compare them, normalized lexically without touching the
 /// filesystem, since it may name another computer's files: repeated `/` collapse, and `.`
 /// segments and a trailing `/` go. A `..` segment is refused rather than resolved.
@@ -367,6 +406,24 @@ mod tests {
         for id in ["", "Heron", "app_2", "app 2", "é", &"a".repeat(33)] {
             assert!(AppId::try_new(id.to_owned()).is_err(), "{id}");
         }
+    }
+
+    #[test]
+    fn activation_tokens_are_short_visible_strings_kept_out_of_logs() {
+        for token in ["gnome-shell/Mimux/1234-5-host_TIME67", &"a".repeat(256)] {
+            assert!(
+                AppActivationToken::try_new(token.to_owned()).is_ok(),
+                "{token}"
+            );
+        }
+        for token in ["", "two words", "line\n", "tab\t", &"a".repeat(257)] {
+            assert!(
+                AppActivationToken::try_new(token.to_owned()).is_err(),
+                "{token}"
+            );
+        }
+        let token = AppActivationToken::try_new("secret".to_owned()).unwrap();
+        assert!(!format!("{token:?}").contains("secret"));
     }
 
     #[test]

@@ -4,9 +4,9 @@
 use mimux_models::{
     SessionName,
     agents::{
-        AgentActivity, AgentAnswer, AgentContextTokens, AgentEvent, AgentPending, AgentQuestion,
-        AgentQuestions, AgentSessionStartSource, AgentStatusLine, AgentSubagent, AgentSubagentId,
-        AgentText, AgentToolUseId, AgentTurnEnding,
+        AgentActivity, AgentAnswer, AgentContextTokens, AgentEvent, AgentFailure, AgentPending,
+        AgentQuestion, AgentQuestions, AgentSessionStartSource, AgentStatusLine, AgentSubagent,
+        AgentSubagentId, AgentText, AgentToolUseId, AgentTurnEnding,
     },
 };
 use tonic::Code;
@@ -95,6 +95,36 @@ async fn reported_agents_follow_their_hooks_and_take_answers() {
     snapshot_where(&mut stream, |snapshot| snapshot.local.as_slice().is_empty()).await;
     let gone = fixture.answer(None, revision, AgentAnswer::Deny).await;
     assert_eq!(gone.unwrap_err().code(), Code::NotFound);
+}
+
+#[tokio::test]
+async fn a_turn_that_lost_its_connection_continues_once_its_wait_passed() {
+    let fixture = fixture(None).await;
+    let mut stream = watch(&fixture, false).await;
+    fixture
+        .report(1, AgentEvent::PromptSubmitted)
+        .await
+        .unwrap();
+    // Reported long ago, so the wait after the failure has passed.
+    fixture
+        .report(
+            2,
+            AgentEvent::TurnFailed(AgentFailure {
+                kind: AgentText::from_text("server_error").unwrap(),
+                message: AgentText::from_text("API Error: Connection error."),
+            }),
+        )
+        .await
+        .unwrap();
+    snapshot_where(&mut stream, |snapshot| {
+        local_agent(snapshot).is_some_and(|agent| agent.activity == AgentActivity::Working)
+    })
+    .await;
+    assert!(
+        fixture.file("keys").contains("continue"),
+        "{}",
+        fixture.file("keys")
+    );
 }
 
 #[tokio::test]

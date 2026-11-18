@@ -19,8 +19,10 @@ use mimux_models::{
 use mimux_wire::{DecodeModelError, pb};
 
 use crate::{
+    pane_folder::{ShownTerminal, shown_pane_folder},
     server_access::ServerAccess,
     window_shell::{
+        ScratchFolder,
         palette::{ProfileProjects, ProfileProjectsUpdate},
         profile_selector::ProfileSummaries,
     },
@@ -51,10 +53,22 @@ pub enum TaskTrackerRequestError {
 /// The shell on this machine that [`RpcDesktopClient::run_command`] types into.
 #[derive(Clone, Copy, Debug)]
 pub enum CommandShell<'a> {
-    /// A new session of the project under its first free session name, in its directory.
-    NewProjectSession(&'a ProjectId),
+    /// `idle_session` when it is one of the project's sessions and nothing runs in it, or else a
+    /// new session of the project under its first free session name, in its directory.
+    ProjectSession {
+        project: &'a ProjectId,
+        idle_session: Option<&'a SessionName>,
+    },
     /// The pane the running session shows, which must wait at an idle shell.
     IdleSession(&'a SessionName),
+}
+
+/// The session [`RpcDesktopClient::run_command`] typed into.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommandSession {
+    pub session: SessionName,
+    /// Whether running the command started the session.
+    pub created: bool,
 }
 
 /// Why [`RpcDesktopClient::start_scratch_session_with_command`] did not run its command.
@@ -133,6 +147,21 @@ impl DesktopClient for RpcDesktopClient {
             .projects
             .into_iter()
             .map(Project::try_from)
+            .collect::<Result<_, _>>()?)
+    }
+
+    async fn local_sessions(&self) -> anyhow::Result<Vec<SessionName>> {
+        let response = self
+            .client
+            .terminal_sessions()
+            .list_terminal_sessions(request(pb::ListTerminalSessionsRequest {}))
+            .await
+            .map_err(rpc_error)?
+            .into_inner();
+        Ok(response
+            .session_names
+            .into_iter()
+            .map(SessionName::try_new)
             .collect::<Result<_, _>>()?)
     }
 
@@ -281,23 +310,57 @@ impl DesktopClient for RpcDesktopClient {
 
 impl RpcDesktopClient {
     /// Starts a session outside every project on this machine, or on `host`, named after `base`,
-    /// in the home directory there; returns the session the server started.
+    /// in `folder` there; returns the session the server started.
     pub async fn start_scratch_session(
         &self,
         base: &ScratchSessionBase,
         host: Option<&RemoteHost>,
+        folder: &ScratchFolder,
     ) -> anyhow::Result<HostSession> {
-        let session_name = self
-            .request_scratch_session(pb::StartScratchTerminalSessionRequest {
-                name_base: base.to_string(),
-                host: host.map(ToString::to_string),
-                directory: None,
-            })
-            .await?;
+        let directory = match folder {
+            ScratchFolder::Home => None,
+            ScratchFolder::Chosen(directory) => Some(directory.clone()),
+            ScratchFolder::Inherited(shown) => self.inherited_folder(shown).await,
+        };
+        let started = self
+            .request_scratch_session(scratch_request(base, host, directory.as_ref()))
+            .await;
+        let session_name = match (started, folder) {
+            (Err(error), ScratchFolder::Inherited(shown))
+                if directory.is_some() && refuses_inherited_folder(&error, host) =>
+            {
+                tracing::info!(
+                    %error,
+                    session = %shown.session.key(),
+                    "starting a new tab's shell in its inherited folder was refused; starting it \
+                     in the home folder"
+                );
+                self.request_scratch_session(scratch_request(base, host, None))
+                    .await?
+            }
+            (started, _) => started?,
+        };
         Ok(match host {
             Some(host) => HostSession::remote(host.clone(), session_name),
             None => HostSession::local(session_name),
         })
+    }
+
+    /// The folder of the pane `shown` shows, or `None` when the server names none or cannot
+    /// list its machine's panes.
+    async fn inherited_folder(&self, shown: &ShownTerminal) -> Option<ProjectPath> {
+        let folder = shown_pane_folder(&self.client, shown)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(
+                    %error,
+                    session = %shown.session.key(),
+                    "listing panes for a new tab's folder failed; starting it in the home folder"
+                );
+            })
+            .ok()
+            .flatten()?;
+        ProjectPath::try_new(folder.into_inner()).ok()
     }
 
     /// Starts a session outside every project on this machine, named after `base`, in
@@ -307,27 +370,24 @@ impl RpcDesktopClient {
         base: &ScratchSessionBase,
         directory: &ProjectPath,
     ) -> anyhow::Result<SessionName> {
-        self.request_scratch_session(pb::StartScratchTerminalSessionRequest {
-            name_base: base.to_string(),
-            host: None,
-            directory: Some(directory.to_string()),
-        })
-        .await
+        Ok(self
+            .request_scratch_session(scratch_request(base, None, Some(directory)))
+            .await?)
     }
 
     async fn request_scratch_session(
         &self,
         request: pb::StartScratchTerminalSessionRequest,
-    ) -> anyhow::Result<SessionName> {
+    ) -> Result<SessionName, RpcError> {
         let session_name = self
             .client
             .terminal_sessions()
             .start_scratch_terminal_session(host_request(request))
             .await
-            .map_err(rpc_error)?
+            .map_err(RpcError::from)?
             .into_inner()
             .session_name;
-        Ok(SessionName::try_new(session_name)?)
+        SessionName::try_new(session_name).map_err(|_| RpcError::invalid_response())
     }
 
     /// Starts a session outside every project on this machine, named after `base`, in
@@ -351,6 +411,7 @@ impl RpcDesktopClient {
                 command: command.as_ref().to_owned(),
                 busy_allowed: false,
                 posix_shell_required: true,
+                idle_session_name: None,
             }))
             .await
             .map_err(scratch_command_error)?
@@ -450,16 +511,21 @@ impl RpcDesktopClient {
         &self,
         shell: CommandShell<'_>,
         command: &TerminalCommandLine,
-    ) -> Result<SessionName, RpcError> {
-        let target = match shell {
-            CommandShell::NewProjectSession(project) => {
-                pb::run_terminal_command_request::Target::ProjectId(project.to_string())
-            }
-            CommandShell::IdleSession(session) => {
-                pb::run_terminal_command_request::Target::SessionName(session.to_string())
-            }
+    ) -> Result<CommandSession, RpcError> {
+        let (target, idle_session) = match shell {
+            CommandShell::ProjectSession {
+                project,
+                idle_session,
+            } => (
+                pb::run_terminal_command_request::Target::ProjectId(project.to_string()),
+                idle_session,
+            ),
+            CommandShell::IdleSession(session) => (
+                pb::run_terminal_command_request::Target::SessionName(session.to_string()),
+                None,
+            ),
         };
-        let session_name = self
+        let ran = self
             .client
             .terminal_sessions()
             .run_terminal_command(host_request(pb::RunTerminalCommandRequest {
@@ -469,27 +535,15 @@ impl RpcDesktopClient {
                 command: command.as_ref().to_owned(),
                 busy_allowed: false,
                 posix_shell_required: true,
+                idle_session_name: idle_session.map(ToString::to_string),
             }))
             .await?
-            .into_inner()
-            .session_name;
-        SessionName::try_new(session_name).map_err(|_| RpcError::invalid_response())
-    }
-
-    /// The sessions this machine runs.
-    pub async fn local_sessions(&self) -> anyhow::Result<Vec<SessionName>> {
-        let response = self
-            .client
-            .terminal_sessions()
-            .list_terminal_sessions(request(pb::ListTerminalSessionsRequest {}))
-            .await
-            .map_err(rpc_error)?
             .into_inner();
-        Ok(response
-            .session_names
-            .into_iter()
-            .map(SessionName::try_new)
-            .collect::<Result<_, _>>()?)
+        Ok(CommandSession {
+            session: SessionName::try_new(ran.session_name)
+                .map_err(|_| RpcError::invalid_response())?,
+            created: ran.created,
+        })
     }
 
     /// Sets what session tabs show for every client; the server's settings stream then reports
@@ -653,6 +707,32 @@ async fn saved_tab_count(
     Ok(tabs.tabs.len())
 }
 
+fn scratch_request(
+    base: &ScratchSessionBase,
+    host: Option<&RemoteHost>,
+    directory: Option<&ProjectPath>,
+) -> pb::StartScratchTerminalSessionRequest {
+    pb::StartScratchTerminalSessionRequest {
+        name_base: base.to_string(),
+        host: host.map(ToString::to_string),
+        directory: directory.map(ToString::to_string),
+    }
+}
+
+/// Whether the session's machine refused a new tab's inherited folder, such as one deleted since
+/// its pane last stood in it, so that the home folder there may serve instead. A host relays only
+/// its Mimux's message, so any refusal there but one saying its Mimux cannot start the session
+/// counts.
+fn refuses_inherited_folder(error: &RpcError, host: Option<&RemoteHost>) -> bool {
+    if error.code() != tonic::Code::FailedPrecondition {
+        return false;
+    }
+    match host {
+        None => error.reason() == Some(pb::ErrorReason::NotDirectory),
+        Some(_) => error.reason() != Some(pb::ErrorReason::HostMimuxUnsupported),
+    }
+}
+
 fn rpc_error(status: tonic::Status) -> anyhow::Error {
     mimux_client::RpcError::from(status).into()
 }
@@ -685,5 +765,71 @@ fn conflict_or_rpc_error(
         anyhow::anyhow!(conflict)
     } else {
         error.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use prost::Message as _;
+
+    use super::*;
+
+    fn refusal(code: tonic::Code, reason: Option<pb::ErrorReason>) -> RpcError {
+        let status = match reason {
+            Some(reason) => tonic::Status::with_details(
+                code,
+                "refused",
+                pb::ErrorDetail {
+                    reason: reason.into(),
+                    ..pb::ErrorDetail::default()
+                }
+                .encode_to_vec()
+                .into(),
+            ),
+            None => tonic::Status::new(code, "refused"),
+        };
+        RpcError::from(status)
+    }
+
+    #[test]
+    fn an_inherited_folder_falls_back_home_when_its_machine_refuses_the_folder() {
+        let laptop = RemoteHost::try_new("laptop".to_owned()).unwrap();
+        let precondition = tonic::Code::FailedPrecondition;
+        for (error, host, expected) in [
+            (
+                refusal(precondition, Some(pb::ErrorReason::NotDirectory)),
+                None,
+                true,
+            ),
+            (refusal(precondition, None), None, false),
+            (
+                refusal(
+                    tonic::Code::Unavailable,
+                    Some(pb::ErrorReason::NotDirectory),
+                ),
+                None,
+                false,
+            ),
+            (refusal(precondition, None), Some(&laptop), true),
+            (
+                refusal(precondition, Some(pb::ErrorReason::HostMimuxUnsupported)),
+                Some(&laptop),
+                false,
+            ),
+            (
+                refusal(
+                    tonic::Code::Unavailable,
+                    Some(pb::ErrorReason::TerminalUnavailable),
+                ),
+                Some(&laptop),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                refuses_inherited_folder(&error, host),
+                expected,
+                "{error} on {host:?}"
+            );
+        }
     }
 }

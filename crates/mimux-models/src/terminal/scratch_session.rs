@@ -114,6 +114,15 @@ pub fn scratch_companion_name(session: &SessionName) -> Option<SessionName> {
     ))
 }
 
+/// The session `companion` accompanies as its `scratch-<session>`, or none when `companion` is no
+/// session's scratch companion.
+#[must_use]
+pub fn scratch_companion_base_name(companion: &SessionName) -> Option<SessionName> {
+    let base = companion.as_ref().strip_prefix(COMPANION_PREFIX)?;
+    let base = SessionName::try_new(base.to_owned()).ok()?;
+    (!ScratchSessionBase::is_companion(&base)).then_some(base)
+}
+
 impl std::fmt::Display for ScratchSessionBase {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
@@ -146,6 +155,26 @@ mod tests {
                 None,
                 "{companion}"
             );
+        }
+    }
+
+    #[test]
+    fn a_companion_belongs_to_the_session_after_its_prefix() {
+        for session_name in ["mimux-2", "work"] {
+            let companion = scratch_companion_name(&session(session_name)).unwrap();
+            assert_eq!(
+                scratch_companion_base_name(&companion),
+                Some(session(session_name))
+            );
+        }
+        for name in [
+            "scratch",
+            "scratch-",
+            "scratch-scratch-work",
+            "work",
+            "my-scratch-work",
+        ] {
+            assert_eq!(scratch_companion_base_name(&session(name)), None, "{name}");
         }
     }
 

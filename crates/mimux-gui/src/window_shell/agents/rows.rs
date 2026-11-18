@@ -65,6 +65,18 @@ impl AgentTaskLine {
     }
 }
 
+/// How a row's time reads at a glance: tinted with its state, or plain where nothing runs or waits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AgentElapsedTone {
+    Working,
+    Waiting,
+    Errored,
+    /// The turn finished, so the time says how long ago.
+    Done,
+    /// Closed, stopped, or ended.
+    Plain,
+}
+
 /// How a row's menu reviews its thread.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentReviewAction {
@@ -73,6 +85,20 @@ pub enum AgentReviewAction {
 }
 
 impl AgentRowView {
+    #[must_use]
+    pub const fn elapsed_tone(&self) -> AgentElapsedTone {
+        match (self.zone, self.state) {
+            (AgentZone::Closed, _)
+            | (_, AgentState::Done(Some(AgentTurnEnding::Aborted)) | AgentState::Ended(_)) => {
+                AgentElapsedTone::Plain
+            }
+            (_, AgentState::Working) => AgentElapsedTone::Working,
+            (_, AgentState::Waiting) => AgentElapsedTone::Waiting,
+            (_, AgentState::Errored) => AgentElapsedTone::Errored,
+            (_, AgentState::Done(_)) => AgentElapsedTone::Done,
+        }
+    }
+
     /// How the row's menu reviews its thread: a thread to review or a failed one closes, and a
     /// closed one reopens.
     #[must_use]
@@ -144,10 +170,13 @@ pub(super) fn live_row(hosted: HostedAgent<'_>, zone: AgentZone, now: AgentTime)
         revision: agent.activity_revision,
         elapsed: elapsed(state, since, now),
         context_percent: agent.context.map(AgentContextUse::percent),
-        activity: if delegating {
-            delegating_line(agent.live_subagents, subagent_types())
-        } else {
-            activity_line(agent)
+        activity: match agent.silent_since {
+            Some(heard_at) => format!(
+                "Silent: nothing reported for {}",
+                elapsed_label(AgentElapsed::between(heard_at, now))
+            ),
+            None if delegating => delegating_line(agent.live_subagents, subagent_types()),
+            None => activity_line(agent),
         },
         task: agent.tasks.first().map(|task| AgentLinkedTask {
             id: task.id.clone(),
@@ -162,6 +191,7 @@ pub(super) fn live_row(hosted: HostedAgent<'_>, zone: AgentZone, now: AgentTime)
         reviewing: false,
         ask: None,
         resumable: false,
+        working_directory: None,
         freshness: AgentRowFreshness::Current,
         notice: None,
         project: ProjectAppearance::default(),
@@ -242,6 +272,7 @@ pub(super) fn listing_row(
         reviewing: false,
         ask: None,
         resumable: false,
+        working_directory: None,
         freshness: if listing.stale {
             AgentRowFreshness::Stale
         } else {

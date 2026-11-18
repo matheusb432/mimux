@@ -2,16 +2,15 @@
 //!
 //! [`render_offscreen`] draws with the passes mimux-gui's terminal surface uses: mimux-gui's
 //! [`rebuild_cells`] turns the frame into the renderer's cells, and the renderer's
-//! [`CellRenderer`] draws them, then any custom shaders, into an offscreen framebuffer of a
-//! [`HeadlessGl`] context on Mesa's surfaceless EGL platform, which needs no display. The structure
-//! gate keeps the renderer crate independent of the engine, so this harness composes the two the
-//! way mimux-gui does.
-
-use std::{ffi::c_void, mem::DropGuard};
+//! [`CellRenderer`] draws them, then any custom shaders, into an [`OffscreenTarget`] of a
+//! [`HeadlessGl`] context, which needs no display. The structure gate keeps the renderer crate
+//! independent of the engine, so this harness composes the two the way mimux-gui does.
 
 use anyhow::{Context as _, Result};
-use glow::HasContext as _;
-use mimux_gui::terminal_cells::{CursorView, rebuild_cells, terminal_defaults};
+use mimux_gui::{
+    headless_gl::{HeadlessGl, HeadlessGlError, OffscreenTarget},
+    terminal_cells::{CursorView, rebuild_cells, terminal_defaults},
+};
 use mimux_models::ghostty::config::GhosttyConfig;
 use mimux_terminal_engine::{
     EngineOptions, RenderFrame, SelectionShape, SurfaceLayout, TerminalEngine,
@@ -34,10 +33,6 @@ use crate::{
     image::RgbaImage,
 };
 
-/// `EGL_PLATFORM_SURFACELESS_MESA` from `EGL_MESA_platform_surfaceless`.
-const PLATFORM_SURFACELESS_MESA: khronos_egl::Enum = 0x31DD;
-const EGL_LIBRARY: &str = "libEGL.so.1";
-
 /// Everything one offscreen frame depends on.
 #[derive(Clone, Copy, Debug)]
 pub struct OffscreenScene<'a> {
@@ -59,6 +54,8 @@ pub enum OffscreenRenderError {
     /// driver is missing.
     #[error("no headless OpenGL context: {0}")]
     ContextUnavailable(String),
+    #[error("the offscreen framebuffer failed: {0}")]
+    Framebuffer(String),
     #[error("the configured font size is invalid: {0}")]
     FontSize(String),
     #[error("loading the configured fonts: {0}")]
@@ -67,6 +64,15 @@ pub enum OffscreenRenderError {
     Renderer(#[from] CellRendererError),
     #[error("reading back the frame: {0:#}")]
     Readback(anyhow::Error),
+}
+
+impl From<HeadlessGlError> for OffscreenRenderError {
+    fn from(error: HeadlessGlError) -> Self {
+        match error {
+            HeadlessGlError::ContextUnavailable(reason) => Self::ContextUnavailable(reason),
+            HeadlessGlError::Framebuffer(reason) => Self::Framebuffer(reason),
+        }
+    }
 }
 
 /// Draws `scene` into a premultiplied RGBA image of exactly the surface size, the grid plus
@@ -112,7 +118,7 @@ pub fn render_offscreen(scene: &OffscreenScene<'_>) -> Result<RgbaImage, Offscre
         Ok(target) => target,
         Err(error) => {
             renderer.destroy(gl);
-            return Err(error);
+            return Err(error.into());
         }
     };
     target.bind(gl);
@@ -129,10 +135,23 @@ pub fn render_offscreen(scene: &OffscreenScene<'_>) -> Result<RgbaImage, Offscre
     );
     let image = drawn
         .map_err(OffscreenRenderError::from)
-        .and_then(|()| target.read(gl).map_err(OffscreenRenderError::Readback));
+        .and_then(|()| read_image(&target, gl));
     target.destroy(gl);
     renderer.destroy(gl);
     image
+}
+
+/// Reads `target`'s pixels into an image with rows from top to bottom.
+pub fn read_image(
+    target: &OffscreenTarget,
+    gl: &glow::Context,
+) -> Result<RgbaImage, OffscreenRenderError> {
+    let pixels = target
+        .read(gl)
+        .map_err(|error| OffscreenRenderError::Readback(error.into()))?;
+    RgbaImage::new(pixels.width, pixels.height, pixels.bytes)
+        .context("wrapping the offscreen pixels")
+        .map_err(OffscreenRenderError::Readback)
 }
 
 /// The font grid the configuration selects at the oracle's unscaled resolution.
@@ -150,240 +169,6 @@ pub fn font_features(config: &GhosttyConfig) -> Vec<FontFeature> {
         .copied()
         .map(FontFeature::from)
         .collect()
-}
-
-/// An OpenGL 4.3 core context with no window or surface, on Mesa's surfaceless EGL platform.
-///
-/// libEGL is loaded at run time, so a host without it reports
-/// [`OffscreenRenderError::ContextUnavailable`] instead of failing to start. The context is
-/// current on the creating thread for the value's lifetime.
-pub struct HeadlessGl {
-    egl: khronos_egl::DynamicInstance<khronos_egl::EGL1_5>,
-    display: khronos_egl::Display,
-    context: khronos_egl::Context,
-    gl: glow::Context,
-}
-
-impl HeadlessGl {
-    /// Creates the context and makes it current on this thread.
-    pub fn new() -> Result<Self, OffscreenRenderError> {
-        let unavailable = |what: &str, error: &dyn std::fmt::Display| {
-            OffscreenRenderError::ContextUnavailable(format!("{what}: {error}"))
-        };
-        // SAFETY: libEGL.so.1 is the system's EGL loader, whose entry points match the EGL
-        // 1.5 API the instance declares.
-        let egl = unsafe {
-            khronos_egl::DynamicInstance::<khronos_egl::EGL1_5>::load_required_from_filename(
-                EGL_LIBRARY,
-            )
-        }
-        .map_err(|error| unavailable(&format!("loading {EGL_LIBRARY}"), &error))?;
-        // SAFETY: the surfaceless platform takes no native display.
-        let display = unsafe {
-            egl.get_platform_display(
-                PLATFORM_SURFACELESS_MESA,
-                khronos_egl::DEFAULT_DISPLAY,
-                &[khronos_egl::ATTRIB_NONE],
-            )
-        }
-        .map_err(|error| unavailable("opening the surfaceless EGL display", &error))?;
-        let terminating_display = DropGuard::new(display, |display| {
-            let _ = egl.terminate(display);
-        });
-        let context = Self::create_context(&egl, display)?;
-        // SAFETY: the context is current on this thread, and every pointer comes from
-        // eglGetProcAddress for that name or is null.
-        let gl = unsafe {
-            glow::Context::from_loader_function(|name| {
-                egl.get_proc_address(name)
-                    .map_or(std::ptr::null(), |function| function as *const c_void)
-            })
-        };
-        DropGuard::dismiss(terminating_display);
-        Ok(Self {
-            egl,
-            display,
-            context,
-            gl,
-        })
-    }
-
-    fn create_context(
-        egl: &khronos_egl::DynamicInstance<khronos_egl::EGL1_5>,
-        display: khronos_egl::Display,
-    ) -> Result<khronos_egl::Context, OffscreenRenderError> {
-        let unavailable = |what: &str, error: khronos_egl::Error| {
-            OffscreenRenderError::ContextUnavailable(format!("{what}: {error}"))
-        };
-        egl.initialize(display)
-            .map_err(|error| unavailable("initializing EGL", error))?;
-        egl.bind_api(khronos_egl::OPENGL_API)
-            .map_err(|error| unavailable("selecting desktop OpenGL", error))?;
-        let config = egl
-            .choose_first_config(
-                display,
-                &[
-                    khronos_egl::RENDERABLE_TYPE,
-                    khronos_egl::OPENGL_BIT,
-                    khronos_egl::SURFACE_TYPE,
-                    khronos_egl::PBUFFER_BIT,
-                    khronos_egl::NONE,
-                ],
-            )
-            .map_err(|error| unavailable("choosing an EGL configuration", error))?
-            .ok_or_else(|| {
-                OffscreenRenderError::ContextUnavailable(
-                    "no EGL configuration renders desktop OpenGL".to_owned(),
-                )
-            })?;
-        let context = egl
-            .create_context(
-                display,
-                config,
-                None,
-                &[
-                    khronos_egl::CONTEXT_MAJOR_VERSION,
-                    4,
-                    khronos_egl::CONTEXT_MINOR_VERSION,
-                    3,
-                    khronos_egl::CONTEXT_OPENGL_PROFILE_MASK,
-                    khronos_egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
-                    khronos_egl::NONE,
-                ],
-            )
-            .map_err(|error| unavailable("creating an OpenGL 4.3 core context", error))?;
-        if let Err(error) = egl.make_current(display, None, None, Some(context)) {
-            let _ = egl.destroy_context(display, context);
-            return Err(unavailable("making the context current", error));
-        }
-        Ok(context)
-    }
-
-    #[must_use]
-    pub fn gl(&self) -> &glow::Context {
-        &self.gl
-    }
-}
-
-impl Drop for HeadlessGl {
-    fn drop(&mut self) {
-        let _ = self.egl.make_current(self.display, None, None, None);
-        let _ = self.egl.destroy_context(self.display, self.context);
-        let _ = self.egl.terminate(self.display);
-    }
-}
-
-/// An RGBA8 framebuffer standing in for a window's drawable.
-pub struct OffscreenTarget {
-    framebuffer: glow::Framebuffer,
-    renderbuffer: glow::Renderbuffer,
-    width: u32,
-    height: u32,
-}
-
-impl OffscreenTarget {
-    /// Creates the framebuffer in the current context.
-    pub fn new(gl: &glow::Context, width: u32, height: u32) -> Result<Self, OffscreenRenderError> {
-        let length = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
-        // SAFETY: a context is current; the objects are freed on failure or by `destroy`.
-        unsafe {
-            let renderbuffer = gl
-                .create_renderbuffer()
-                .map_err(OffscreenRenderError::ContextUnavailable)?;
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer));
-            gl.renderbuffer_storage(
-                glow::RENDERBUFFER,
-                glow::RGBA8,
-                length(width),
-                length(height),
-            );
-            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
-            let framebuffer = match gl.create_framebuffer() {
-                Ok(framebuffer) => framebuffer,
-                Err(error) => {
-                    gl.delete_renderbuffer(renderbuffer);
-                    return Err(OffscreenRenderError::ContextUnavailable(error));
-                }
-            };
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-            gl.framebuffer_renderbuffer(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::RENDERBUFFER,
-                Some(renderbuffer),
-            );
-            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            let target = Self {
-                framebuffer,
-                renderbuffer,
-                width,
-                height,
-            };
-            if status != glow::FRAMEBUFFER_COMPLETE {
-                target.destroy(gl);
-                return Err(OffscreenRenderError::ContextUnavailable(format!(
-                    "the offscreen framebuffer is incomplete (status {status:#x})"
-                )));
-            }
-            Ok(target)
-        }
-    }
-
-    /// Binds the framebuffer for drawing and reading, as a GL area binds its own.
-    pub fn bind(&self, gl: &glow::Context) {
-        let length = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
-        // SAFETY: the framebuffer was created in the current context.
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
-            gl.viewport(0, 0, length(self.width), length(self.height));
-        }
-    }
-
-    /// Reads the framebuffer into an image with rows from top to bottom.
-    ///
-    /// The sRGB encoding of a premultiplied linear color can exceed its alpha, which a
-    /// premultiplied image cannot hold, so such channels are clamped to the alpha.
-    pub fn read(&self, gl: &glow::Context) -> Result<RgbaImage> {
-        let row_bytes = usize::try_from(self.width)? * 4;
-        let mut pixels = vec![0; row_bytes * usize::try_from(self.height)?];
-        let length = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
-        // SAFETY: the framebuffer was created in the current context and the buffer holds
-        // exactly `width × height` RGBA pixels with rows packed to four bytes.
-        unsafe {
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
-            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
-            gl.read_pixels(
-                0,
-                0,
-                length(self.width),
-                length(self.height),
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut pixels)),
-            );
-        }
-        let mut flipped = Vec::with_capacity(pixels.len());
-        for row in pixels.chunks_exact(row_bytes).rev() {
-            flipped.extend_from_slice(row);
-        }
-        for pixel in flipped.as_chunks_mut::<4>().0 {
-            let alpha = pixel[3];
-            for channel in &mut pixel[..3] {
-                *channel = (*channel).min(alpha);
-            }
-        }
-        RgbaImage::new(self.width, self.height, flipped).context("wrapping the offscreen pixels")
-    }
-
-    /// Frees the framebuffer; the context must be current.
-    pub fn destroy(self, gl: &glow::Context) {
-        // SAFETY: the objects were created in the current context and are deleted once.
-        unsafe {
-            gl.delete_framebuffer(self.framebuffer);
-            gl.delete_renderbuffer(self.renderbuffer);
-        }
-    }
 }
 
 /// Feeds a fixture's stream to a fresh engine sized like its surface, with the appearance's
@@ -615,7 +400,7 @@ mod tests {
     #[test]
     fn image_textures_last_while_their_tab_places_them() {
         let headless = match HeadlessGl::new() {
-            Err(OffscreenRenderError::ContextUnavailable(reason)) => {
+            Err(HeadlessGlError::ContextUnavailable(reason)) => {
                 eprintln!("skipping: {reason}");
                 return;
             }

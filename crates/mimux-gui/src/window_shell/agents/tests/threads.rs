@@ -49,7 +49,7 @@ fn local_key(name: &str) -> AgentKey {
 }
 
 /// `name`'s thread as `owner` holds it at `revision`, last active at `minute`.
-fn thread(
+pub(in crate::window_shell::agents) fn thread(
     name: &str,
     owner: &str,
     activity: AgentActivity,
@@ -101,11 +101,14 @@ fn listing(
     }
 }
 
-fn awaiting(thread: AgentThread) -> AgentThreadListing {
+pub(in crate::window_shell::agents) fn awaiting(thread: AgentThread) -> AgentThreadListing {
     listing(thread, AgentThreadReviewState::AwaitingReview, false)
 }
 
-fn closed_at(thread: AgentThread, minute: i64) -> AgentThreadListing {
+pub(in crate::window_shell::agents) fn closed_at(
+    thread: AgentThread,
+    minute: i64,
+) -> AgentThreadListing {
     listing(
         thread,
         AgentThreadReviewState::Closed { at: at(minute) },
@@ -114,7 +117,7 @@ fn closed_at(thread: AgentThread, minute: i64) -> AgentThreadListing {
 }
 
 /// This machine is `tower`, connected to `gus` and not to `atlas`.
-fn history(
+pub(in crate::window_shell::agents) fn history(
     unclosed: Vec<AgentThreadListing>,
     closed: Vec<AgentThreadListing>,
 ) -> AgentThreadHistory {

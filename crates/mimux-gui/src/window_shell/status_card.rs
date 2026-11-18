@@ -2,7 +2,7 @@
 //! Enter performs it instead of reaching the terminal.
 
 use super::{TabStop, WindowShell, tabs::NativeTabId};
-use crate::{server_link::ServerReach, tab_terminal::AttachmentState};
+use crate::tab_terminal::AttachmentState;
 
 /// What a tab's status card offers; its button and Enter perform it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,7 +117,7 @@ impl WindowShell {
         if self.closing
             || self.palette_shown()
             || self.task_picker_shown()
-            || matches!(self.server_reach, ServerReach::Lost { .. })
+            || self.lost_server_covers()
         {
             return None;
         }

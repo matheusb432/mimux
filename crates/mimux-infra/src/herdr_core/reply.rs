@@ -149,14 +149,11 @@ impl ListedTerminal {
 
     fn into_session_panes(self) -> Option<TerminalSessionPanes> {
         let (id, session_name) = self.local_session()?;
+        let program = launched_program(&self.argv);
         // hc reads a terminal's foreground about twice a second, so a new one has none yet and
         // still runs the program it started.
         let foreground = self.foreground.unwrap_or_else(|| ForegroundProcess {
-            name: self
-                .argv
-                .first()
-                .and_then(|program| Path::new(program).file_name())
-                .map(|name| name.to_string_lossy().into_owned()),
+            name: program.map(|program| program_name(program).to_owned()),
             ..ForegroundProcess::default()
         });
         let foreground_group = match (foreground.pid, self.pid) {
@@ -177,11 +174,7 @@ impl ListedTerminal {
                 .or(self.cwd)
                 .and_then(|directory| AbsolutePath::try_new(directory).ok()),
             title: self.title.as_deref().and_then(TerminalTitle::from_text),
-            default_shell: self
-                .argv
-                .into_iter()
-                .next()
-                .and_then(|program| AbsolutePath::try_new(program.into()).ok()),
+            default_shell: program.and_then(|program| AbsolutePath::try_new(program.into()).ok()),
             foreground_group,
         };
         Some(TerminalSessionPanes {
@@ -191,6 +184,39 @@ impl ListedTerminal {
             panes: vec![pane],
         })
     }
+}
+
+/// Programs that run the program their arguments name in their own process, as
+/// `systemd-run --scope -- zsh` runs zsh, so a terminal started through one runs that program.
+const PROGRAM_LAUNCHERS: [&str; 4] = ["env", "nohup", "setsid", "systemd-run"];
+
+/// The program a terminal's `argv` runs once its launchers ran it: past each of
+/// [`PROGRAM_LAUNCHERS`], the argument after the launcher's `--`, or without one its first
+/// argument that is neither an option nor an `env` assignment. herdr-core's `shell` setting can
+/// start the shell through `systemd-run`, as Harbor's does.
+fn launched_program(argv: &[String]) -> Option<&str> {
+    let mut rest = argv;
+    loop {
+        let (program, arguments) = rest.split_first()?;
+        if !PROGRAM_LAUNCHERS.contains(&program_name(program)) {
+            return Some(program);
+        }
+        let start = match arguments.iter().position(|argument| argument == "--") {
+            Some(separator) => separator + 1,
+            None => arguments
+                .iter()
+                .position(|argument| !argument.starts_with('-') && !argument.contains('='))?,
+        };
+        rest = &arguments[start..];
+    }
+}
+
+/// The file name of `program`, a path or a bare name.
+fn program_name(program: &str) -> &str {
+    Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program)
 }
 
 /// The API's `server.status`, reduced to the core's process and its holders'.
@@ -391,6 +417,53 @@ mod tests {
         assert_eq!(pane.foreground_command, "sh");
         assert_eq!(pane.foreground_group, TerminalPaneForegroundGroup::Unknown);
         assert!(pane.runs_shell());
+    }
+
+    #[test]
+    fn a_shell_started_through_a_launcher_is_the_terminals_shell() {
+        let listing: TerminalListing = serde_json::from_str(
+            r#"{"terminals":[{"address":"t1","argv":["/usr/bin/systemd-run","--user","--scope",
+                "--slice=agents.slice","--property=CPUWeight=100","--","/usr/bin/zsh","-l"],
+                "cwd":"/w","name":"new","pid":7,"state":"live","title":"","foreground":null}]}"#,
+        )
+        .unwrap();
+
+        let pane = &listing.local_panes()[0].panes[0];
+        assert_eq!(pane.foreground_command, "zsh");
+        assert_eq!(
+            pane.default_shell.as_ref().map(AbsolutePath::as_path),
+            Some(std::path::Path::new("/usr/bin/zsh"))
+        );
+        assert!(pane.runs_shell());
+        assert!(pane.has_posix_shell());
+    }
+
+    #[test]
+    fn launched_programs_are_found_past_each_launcher() {
+        let launched = |argv: &[&str]| {
+            let argv = argv
+                .iter()
+                .map(|&argument| argument.to_owned())
+                .collect::<Vec<_>>();
+            launched_program(&argv).map(str::to_owned)
+        };
+
+        assert_eq!(launched(&["/bin/sh", "-l"]).as_deref(), Some("/bin/sh"));
+        assert_eq!(
+            launched(&["systemd-run", "--user", "--", "/usr/bin/zsh", "-l"]).as_deref(),
+            Some("/usr/bin/zsh")
+        );
+        assert_eq!(
+            launched(&["/usr/bin/env", "LANG=C", "-i", "setsid", "fish"]).as_deref(),
+            Some("fish")
+        );
+        assert_eq!(
+            launched(&["nohup", "/usr/bin/systemd-run", "--scope", "--", "bash"]).as_deref(),
+            Some("bash")
+        );
+        assert_eq!(launched(&["systemd-run", "--user"]), None);
+        assert_eq!(launched(&["systemd-run", "--user", "--"]), None);
+        assert_eq!(launched(&[]), None);
     }
 
     #[test]

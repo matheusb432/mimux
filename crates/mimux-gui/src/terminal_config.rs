@@ -9,6 +9,7 @@ use std::{
     io::{self, Read as _},
     num::NonZeroU32,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -85,6 +86,40 @@ pub(crate) struct TerminalConfigLoad {
     shaders: CustomShaderLoad,
     /// How long translating the custom shaders took.
     shader_translation_duration: Duration,
+    earlier: EarlierLoads,
+}
+
+/// What loads made that a later load reuses: the shader translations, which the shader workshop
+/// shares, and the last measured font cell, kept for a configuration whose font settings did not
+/// change. Clones share them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EarlierLoads {
+    translations: TranslatedShaders,
+    font: Arc<Mutex<Option<(FontGridConfig, MeasuredCell)>>>,
+}
+
+impl EarlierLoads {
+    /// Reuses `translations`, such as a launch's made ahead.
+    pub(crate) fn from_translations(translations: TranslatedShaders) -> Self {
+        Self {
+            translations,
+            font: Arc::default(),
+        }
+    }
+
+    /// The cell a grid of `config` measures, measured again only when `config` differs from the
+    /// last one measured.
+    fn measured(&self, config: &FontGridConfig) -> Result<MeasuredCell, MeasureCellError> {
+        let mut font = self.font.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((measured_config, cell)) = font.as_ref()
+            && measured_config == config
+        {
+            return Ok(cell.clone());
+        }
+        let cell = MeasuredCell::from_grid(&mut FontGrid::new(config)?)?;
+        *font = Some((config.clone(), cell.clone()));
+        Ok(cell)
+    }
 }
 
 /// A digest of what a load read from each configuration and shader file, and of the files it found
@@ -93,6 +128,7 @@ pub(crate) struct TerminalConfigLoad {
 pub(crate) struct ConfigInputs(u64);
 
 /// A font grid's cell and the face that renders text in it.
+#[derive(Clone, Debug)]
 pub(crate) struct MeasuredCell {
     font_size: FontSize,
     pub(crate) cell: CellPixelSize,
@@ -126,17 +162,17 @@ impl ConfigSource {
     /// Reads the configuration and measures its font's cell at `scale`. It reads files and opens
     /// fonts, so call it off the GTK thread.
     pub(crate) fn load(&self, scale: ContentScale) -> Result<TerminalConfigLoad, MeasureCellError> {
-        self.load_translated(scale, &TranslatedShaders::default())
+        self.load_reusing(scale, &EarlierLoads::default())
     }
 
-    /// Loads as [`Self::load`] does, taking the translations `translated` holds of the shader
-    /// contents it reads.
-    pub(crate) fn load_translated(
+    /// Loads as [`Self::load`] does, reusing what `earlier` loads made: the translations of the
+    /// shader contents it reads, and the font cell when the font settings are the same.
+    pub(crate) fn load_reusing(
         &self,
         scale: ContentScale,
-        translated: &TranslatedShaders,
+        earlier: &EarlierLoads,
     ) -> Result<TerminalConfigLoad, MeasureCellError> {
-        load_config(&self.sources(), scale, translated)
+        load_config(&self.sources(), scale, earlier)
     }
 
     /// Translates the custom shaders the configuration names now on a thread of its own, so a
@@ -159,6 +195,37 @@ impl ConfigSource {
         ShaderPrefetch(translating)
     }
 
+    /// The file holding the window's appearance choices, which the appearance editor replaces in
+    /// one step.
+    pub(crate) fn appearance_file(&self) -> Option<&Path> {
+        match self {
+            Self::User { appearance } => Some(appearance),
+            Self::File(_) => None,
+        }
+    }
+
+    /// The `mimux-gui shader-workshop` arguments that name this source, which
+    /// [`Self::from_workshop_arguments`] reads back.
+    pub(crate) fn workshop_arguments(&self) -> Vec<std::ffi::OsString> {
+        match self {
+            Self::User { appearance } => vec!["--appearance".into(), appearance.into()],
+            Self::File(file) => vec!["--config".into(), file.into()],
+        }
+    }
+
+    /// The source `mimux-gui shader-workshop`'s arguments name: only `file`, or the user's
+    /// configuration with the appearance choices in `appearance`; `None` without either.
+    pub(crate) fn from_workshop_arguments(
+        appearance: Option<PathBuf>,
+        file: Option<PathBuf>,
+    ) -> Option<Self> {
+        match (appearance, file) {
+            (_, Some(file)) => Some(Self::File(file)),
+            (Some(appearance), None) => Some(Self::User { appearance }),
+            (None, None) => None,
+        }
+    }
+
     fn sources(&self) -> GhosttyConfigSources {
         match self {
             Self::User { appearance } => with_appearance_choices(user_sources(), appearance),
@@ -171,7 +238,9 @@ impl ConfigSource {
     }
 }
 
-/// Custom shaders translating on a thread of their own, ahead of a load.
+/// Custom shaders translating on a thread of their own, ahead of a load; by default none, so the
+/// load translates them itself.
+#[derive(Default)]
 pub(crate) struct ShaderPrefetch(Option<std::thread::JoinHandle<PrefetchedShaders>>);
 
 /// The custom shaders a [`ShaderPrefetch`] translated, and how long that took.
@@ -194,19 +263,19 @@ impl ShaderPrefetch {
 fn load_config(
     sources: &GhosttyConfigSources,
     scale: ContentScale,
-    translated: &TranslatedShaders,
+    earlier: &EarlierLoads,
 ) -> Result<TerminalConfigLoad, MeasureCellError> {
     let mut inputs = DefaultHasher::new();
     let loaded = load(sources, |path| {
         digested(&mut inputs, path, read_config_file(path))
     });
     let grid_config = FontGridConfig::from_ghostty_config(&loaded.config, scale)?;
-    let font = MeasuredCell::from_grid(&mut FontGrid::new(&grid_config)?)?;
+    let font = earlier.measured(&grid_config)?;
     let translation_started = Instant::now();
     let mut shaders = load_custom_shaders(
         &loaded.config.custom_shaders,
         |path| digested(&mut inputs, path, read_shader_file(path)),
-        translated,
+        &earlier.translations,
     );
     let shader_translation_duration = translation_started.elapsed();
     let (keybindings, keybinding_report) = Keybindings::from_directives(&loaded.config.keybinds);
@@ -226,6 +295,7 @@ fn load_config(
         font,
         shaders,
         shader_translation_duration,
+        earlier: earlier.clone(),
     })
 }
 
@@ -253,9 +323,9 @@ impl TerminalConfigLoad {
         self.shader_translation_duration
     }
 
-    /// Takes the translations of the shaders this load ran, which a later load reuses.
-    pub(crate) fn take_translations(&mut self) -> TranslatedShaders {
-        std::mem::take(&mut self.shaders.translations)
+    /// What this load and the loads before it made, which a later load reuses.
+    pub(crate) fn earlier(&self) -> EarlierLoads {
+        self.earlier.clone()
     }
 
     /// Every file whose change changes the configuration: the files read, the files looked for
@@ -560,7 +630,7 @@ mod tests {
         let load = load_config(
             &sources(&directories),
             ContentScale::UNSCALED,
-            &TranslatedShaders::default(),
+            &EarlierLoads::default(),
         )
         .unwrap();
 
@@ -604,13 +674,9 @@ mod tests {
         let directories = directories();
         let sources = sources(&directories);
         let inputs = || {
-            load_config(
-                &sources,
-                ContentScale::UNSCALED,
-                &TranslatedShaders::default(),
-            )
-            .unwrap()
-            .inputs()
+            load_config(&sources, ContentScale::UNSCALED, &EarlierLoads::default())
+                .unwrap()
+                .inputs()
         };
         let config = directories.config.join("config");
         let ripple = directories.config.join("ripple.glsl");

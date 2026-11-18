@@ -9,7 +9,7 @@ async fn an_empty_quake_starts_a_scratch_session_and_leaves_profile_tabs_alone()
     fixture
         .window
         .until("started and attached its scratch session", |shell| {
-            quake_keys(shell) == ["quake:quake"] && shows(shell, "quake", "ATTACHED quake")
+            quake_keys(shell) == ["quake"] && shows(shell, "quake", "ATTACHED quake")
         })
         .await;
     let shell = &fixture.window.shell;
@@ -51,7 +51,7 @@ async fn the_list_starts_closes_and_attaches_sessions_which_a_relaunch_restores(
     fixture
         .window
         .until("started a second scratch session", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:quake-1"]
+            quake_keys(shell) == ["quake", "quake-1"]
                 && selected(shell) == tab(shell, "quake-1")
                 && shows(shell, "quake-1", "ATTACHED quake-1")
         })
@@ -67,7 +67,7 @@ async fn the_list_starts_closes_and_attaches_sessions_which_a_relaunch_restores(
     fixture
         .window
         .until("closed quake-1 and listed it as running", |shell| {
-            quake_keys(shell) == ["quake:quake"]
+            quake_keys(shell) == ["quake"]
                 && shell
                     .sessions_outside_projects()
                     .contains(&local("quake-1"))
@@ -84,7 +84,7 @@ async fn the_list_starts_closes_and_attaches_sessions_which_a_relaunch_restores(
     fixture
         .window
         .until("attached and showed quake-1 again", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:quake-1"]
+            quake_keys(shell) == ["quake", "quake-1"]
                 && selected(shell) == tab(shell, "quake-1")
                 && shows(shell, "quake-1", "ATTACHED quake-1")
         })
@@ -94,7 +94,7 @@ async fn the_list_starts_closes_and_attaches_sessions_which_a_relaunch_restores(
     fixture
         .window
         .until("restored both sessions on the one shown last", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:quake-1"]
+            quake_keys(shell) == ["quake", "quake-1"]
                 && selected(shell) == tab(shell, "quake-1")
                 && shows(shell, "quake-1", "ATTACHED quake-1")
         })
@@ -123,7 +123,7 @@ async fn a_relaunch_opens_its_sessions_on_the_one_shown_last_before_its_task_ans
     fixture.relaunch(Controller::Quake).await;
     // The window has answered none of the task's requests yet.
     let shell = &fixture.window.shell;
-    assert_eq!(quake_keys(shell), ["quake:quake", "quake:quake-1"]);
+    assert_eq!(quake_keys(shell), ["quake", "quake-1"]);
     let opened: Vec<_> = ["quake", "quake-1"]
         .into_iter()
         .map(|session| tab(shell, session).unwrap())
@@ -158,7 +158,7 @@ async fn a_detached_session_keeps_its_tab_until_it_ends_and_its_list_then_stays_
     fixture
         .window
         .until("kept the detached session's tab, stopped", |shell| {
-            quake_keys(shell) == ["quake:quake"] && stopped(shell, "quake")
+            quake_keys(shell) == ["quake"] && stopped(shell, "quake")
         })
         .await;
 
@@ -166,7 +166,7 @@ async fn a_detached_session_keeps_its_tab_until_it_ends_and_its_list_then_stays_
     fixture
         .window
         .until("restored the detached session and attached it", |shell| {
-            quake_keys(shell) == ["quake:quake"]
+            quake_keys(shell) == ["quake"]
                 && !stopped(shell, "quake")
                 && shows(shell, "quake", "ATTACHED quake")
         })
@@ -182,7 +182,7 @@ async fn a_detached_session_keeps_its_tab_until_it_ends_and_its_list_then_stays_
     fixture
         .window
         .until("reopened the session in a fresh tab", |shell| {
-            quake_keys(shell) == ["quake:quake"]
+            quake_keys(shell) == ["quake"]
                 && !stopped(shell, "quake")
                 && shows(shell, "quake", "ATTACHED quake")
         })
@@ -204,7 +204,7 @@ async fn a_detached_session_keeps_its_tab_until_it_ends_and_its_list_then_stays_
         .window
         .until(
             "restored nothing and started a new scratch session",
-            |shell| quake_keys(shell) == ["quake:quake"] && shows(shell, "quake", "ATTACHED quake"),
+            |shell| quake_keys(shell) == ["quake"] && shows(shell, "quake", "ATTACHED quake"),
         )
         .await;
 }
@@ -256,14 +256,16 @@ async fn a_lost_server_reconnects_the_quake_with_its_sessions_and_requests_work_
             shell.status().connected && shell.status().message.is_empty()
         })
         .await;
-    assert_eq!(quake_keys(&fixture.window.shell), ["quake:quake"]);
+    assert_eq!(quake_keys(&fixture.window.shell), ["quake"]);
 
-    fixture.window.shell.start_scratch(None, None);
+    fixture
+        .window
+        .shell
+        .start_scratch(None, None, ScratchFolder::Home);
     fixture
         .window
         .until("started a session over the new connection", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:quake-1"]
-                && shows(shell, "quake-1", "ATTACHED quake-1")
+            quake_keys(shell) == ["quake", "quake-1"] && shows(shell, "quake-1", "ATTACHED quake-1")
         })
         .await;
 }
@@ -292,7 +294,99 @@ async fn a_failed_reconnect_stays_named_and_is_retried_until_the_quake_reconnect
             shell.status().connected && shell.status().message.is_empty()
         })
         .await;
-    assert_eq!(quake_keys(&fixture.window.shell), ["quake:quake"]);
+    assert_eq!(quake_keys(&fixture.window.shell), ["quake"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scratch_session_starts_in_the_folder_it_names_after_the_tab_it_came_from() {
+    let mut fixture = Fixture::start_quake("").await;
+    fixture.quake_attached().await;
+    let folder = tempfile::tempdir().unwrap();
+    let directory = mimux_models::ProjectPath::try_new(folder.path().to_path_buf()).unwrap();
+    fixture.window.shell.start_scratch(
+        None,
+        Some(local("quake")),
+        ScratchFolder::Chosen(directory),
+    );
+    fixture
+        .window
+        .until("started a session beside the quake's", |shell| {
+            quake_keys(shell) == ["quake", "quake-1"]
+        })
+        .await;
+    assert_eq!(
+        started_in(&fixture, "quake-1").as_deref(),
+        folder.path().to_str()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_new_tab_key_starts_a_shell_in_the_shown_panes_folder_or_else_home() {
+    let mut fixture = Fixture::start_quake_with(pane_folders, "").await;
+    fixture.quake_attached().await;
+    let folder = tempfile::tempdir().unwrap();
+    let pane_folder = fixture.executables.path().join("pane-folder");
+    std::fs::write(&pane_folder, folder.path().as_os_str().as_encoded_bytes()).unwrap();
+    let mut list = QuakeList::default();
+    list_command(
+        &mut fixture.window.shell,
+        &mut list,
+        QuakeListCommand::NewTab,
+    );
+    fixture
+        .window
+        .until("started a session beside the quake's", |shell| {
+            quake_keys(shell) == ["quake", "quake-1"]
+        })
+        .await;
+    assert_eq!(
+        started_in(&fixture, "quake-1").as_deref(),
+        folder.path().to_str()
+    );
+
+    let gone = folder.path().join("deleted worktree");
+    std::fs::write(&pane_folder, gone.as_os_str().as_encoded_bytes()).unwrap();
+    fixture
+        .window
+        .until("showed the new session", |shell| {
+            shows(shell, "quake-1", "ATTACHED quake-1")
+        })
+        .await;
+    list_command(
+        &mut fixture.window.shell,
+        &mut list,
+        QuakeListCommand::NewTab,
+    );
+    fixture
+        .window
+        .until("started a session in the home folder instead", |shell| {
+            quake_keys(shell) == ["quake", "quake-1", "quake-2"]
+        })
+        .await;
+    assert_eq!(
+        started_in(&fixture, "quake-2").map(PathBuf::from),
+        Some(fixture.server.home())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chosen_folder_that_is_gone_fails_the_new_session() {
+    let mut fixture = Fixture::start_quake("").await;
+    fixture.quake_attached().await;
+    let folder = tempfile::tempdir().unwrap();
+    let gone = mimux_models::ProjectPath::try_new(folder.path().join("gone")).unwrap();
+    fixture
+        .window
+        .shell
+        .start_scratch(None, Some(local("quake")), ScratchFolder::Chosen(gone));
+    fixture
+        .window
+        .until("said the folder is gone", |shell| {
+            shell.status().message.contains("starting a session in")
+        })
+        .await;
+    assert_eq!(quake_keys(&fixture.window.shell), ["quake"]);
+    assert_eq!(started_in(&fixture, "quake-1"), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -311,7 +405,10 @@ async fn a_full_quake_starts_no_session_it_could_not_hold() {
         })
         .await;
 
-    fixture.window.shell.start_scratch(None, None);
+    fixture
+        .window
+        .shell
+        .start_scratch(None, None, ScratchFolder::Home);
     fixture
         .window
         .until("said the quake is full", |shell| {
@@ -354,8 +451,7 @@ async fn the_list_attaches_and_kills_sessions_outside_every_project() {
     fixture
         .window
         .until("attached notes", |shell| {
-            quake_keys(shell) == ["quake:quake", "quake:notes"]
-                && shows(shell, "notes", "ATTACHED notes")
+            quake_keys(shell) == ["quake", "notes"] && shows(shell, "notes", "ATTACHED notes")
         })
         .await;
 
@@ -369,7 +465,7 @@ async fn the_list_attaches_and_kills_sessions_outside_every_project() {
     fixture
         .window
         .until("killed notes and closed its tab", |shell| {
-            quake_keys(shell) == ["quake:quake"]
+            quake_keys(shell) == ["quake"]
                 && !shell.sessions_outside_projects().contains(&local("notes"))
         })
         .await;

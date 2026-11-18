@@ -1,15 +1,17 @@
-//! The Agents panel's requests the desktop answers off its loop: answering an agent, which may
-//! wait on another host over SSH, closing, reopening, and resuming threads, and asking an app to
-//! show one of its items.
+//! The Agents panel's and the inbox's requests the desktop and the quake answer off their loops:
+//! answering an agent, which may wait on another host over SSH, closing, reopening, and resuming
+//! threads, asking an app to show one of its items, and reading the last lines of an agent's
+//! pane.
 
 use std::time::Duration;
 
 use anyhow::Context as _;
 use mimux_client::{RpcError, host_request, request};
 use mimux_models::{
-    RemoteHostSessions, SessionName,
+    HostSession, RemoteHostSessions, SessionName,
     agents::{AgentResumedSession, AgentThreadKey},
-    apps::{AppId, AppLink},
+    apps::{AppActivationToken, AppId, AppLink},
+    terminal_activity::TerminalPaneId,
 };
 use mimux_wire::{
     agents::{AgentAnswerRequest, AgentResumeRequest},
@@ -22,7 +24,10 @@ use crate::{
     server_access::ServerAccess,
     window_shell::{
         ShellCommand,
-        agents::{AgentOutcome, AgentReply, AgentRequestId, app_items::AppRevealFailure},
+        agents::{
+            AgentOutcome, AgentReply, AgentRequest, AgentRequestId, AgentRequestKind,
+            BranchPushResult, BranchPushStatus, PushAllResults, app_items::AppRevealFailure,
+        },
     },
 };
 
@@ -32,14 +37,172 @@ const AGENT_REQUEST_DURATION_MAX: Duration = Duration::from_secs(30);
 /// its tab needs before it opens.
 const RESUMED_LISTING_WAIT_MAX: Duration = Duration::from_secs(5);
 
+/// How many of a pane's last lines a peek reads.
+const PEEK_LINE_COUNT: u32 = 12;
+
+/// Answers `request` in the background, since an answer or a resume may wait on another host;
+/// returns an Open's session instead, which the caller's window opens as it keeps sessions.
+pub(crate) fn answer_off_loop(
+    access: &ServerAccess,
+    request: AgentRequest,
+    commands: &mpsc::Sender<ShellCommand>,
+) -> Option<(AgentRequestId, HostSession)> {
+    let (access, id, commands) = (access.clone(), request.id, commands.clone());
+    match request.kind {
+        AgentRequestKind::Open(session) => return Some((id, session)),
+        AgentRequestKind::Answer(request) => {
+            tokio::spawn(answer(access, id, request, commands));
+        }
+        AgentRequestKind::Reveal {
+            app,
+            link,
+            activation_token,
+        } => {
+            tokio::spawn(reveal(access, id, app, link, activation_token, commands));
+        }
+        AgentRequestKind::Close(thread) => {
+            tokio::spawn(review(access, id, Review::Close(thread), commands));
+        }
+        AgentRequestKind::Reopen(thread) => {
+            tokio::spawn(review(access, id, Review::Reopen(thread), commands));
+        }
+        AgentRequestKind::Resume(request) => {
+            tokio::spawn(resume(access, id, request, commands));
+        }
+        AgentRequestKind::Peek { session, pane } => {
+            tokio::spawn(peek(access, id, session, pane, commands));
+        }
+        AgentRequestKind::PushBranch(project) => {
+            tokio::spawn(push_branch(access, id, project, commands));
+        }
+        AgentRequestKind::PlanPushAll => {
+            tokio::spawn(push_all(access, id, GitEffect::DryRun, commands));
+        }
+        AgentRequestKind::PushAll => {
+            tokio::spawn(push_all(access, id, GitEffect::Apply, commands));
+        }
+    }
+    None
+}
+
+/// Bounds a push, which waits on GitHub over the network.
+const PUSH_DURATION_MAX: Duration = Duration::from_secs(120);
+
+/// Whether Push all pushes or only says what it would push.
+#[derive(Clone, Copy)]
+enum GitEffect {
+    Apply,
+    DryRun,
+}
+
+fn push_status(status: i32) -> BranchPushStatus {
+    use gtl_wire::v1::RepositorySyncStatus;
+    match RepositorySyncStatus::try_from(status) {
+        Ok(RepositorySyncStatus::Pushed) => BranchPushStatus::Pushed,
+        Ok(RepositorySyncStatus::WouldPush) => BranchPushStatus::WouldPush,
+        Ok(RepositorySyncStatus::UpToDate) => BranchPushStatus::UpToDate,
+        Ok(RepositorySyncStatus::Skip) => BranchPushStatus::Skipped,
+        Ok(RepositorySyncStatus::Warning) => BranchPushStatus::Warned,
+        _ => BranchPushStatus::Failed,
+    }
+}
+
+fn push_result(result: gtl_wire::v1::RepositorySyncResult) -> anyhow::Result<BranchPushResult> {
+    Ok(BranchPushResult {
+        project: gtl_models::paths::ProjectName::try_new(result.project_name)
+            .context("the server named no project")?,
+        branch: result
+            .branch
+            .and_then(|branch| gtl_models::git::BranchName::try_new(branch).ok()),
+        status: push_status(result.status),
+        detail: result.detail,
+    })
+}
+
+async fn push_branch(
+    access: ServerAccess,
+    id: AgentRequestId,
+    project: gtl_models::projects::catalogue::ProjectId,
+    commands: mpsc::Sender<ShellCommand>,
+) {
+    let pushed = async {
+        let client = access.connect().await?;
+        let mut request = tonic::Request::new(gtl_wire::v1::PushProjectBranchRequest {
+            project_id: project.to_string(),
+        });
+        request.set_timeout(PUSH_DURATION_MAX);
+        let result = client
+            .git_projects()
+            .push_project_branch(request)
+            .await
+            .map_err(|status| anyhow::anyhow!("{}", status.message()))?
+            .into_inner()
+            .result
+            .context("the server sent no push result")?;
+        push_result(result)
+    }
+    .await;
+    let outcome = match pushed {
+        Ok(result) => AgentOutcome::Pushed(result),
+        Err(error) => AgentOutcome::Failed(format!("{error:#}")),
+    };
+    let _ = commands
+        .send(ShellCommand::Agent(AgentReply { id, outcome }))
+        .await;
+}
+
+/// Pushes, or with `GitEffect::DryRun` plans, every project of the default scope that push-all
+/// exclusions leave in, as `gtl push` does.
+async fn push_all(
+    access: ServerAccess,
+    id: AgentRequestId,
+    effect: GitEffect,
+    commands: mpsc::Sender<ShellCommand>,
+) {
+    let pushed = async {
+        let client = access.connect().await?;
+        let mut request = tonic::Request::new(gtl_wire::v1::PushProjectRepositoriesRequest {
+            dry_run: matches!(effect, GitEffect::DryRun),
+            scope_filter: gtl_wire::v1::ProjectScopeFilter::DefaultScope as i32,
+        });
+        request.set_timeout(PUSH_DURATION_MAX);
+        let response = client
+            .git_projects()
+            .push_project_repositories(request)
+            .await
+            .map_err(|status| anyhow::anyhow!("{}", status.message()))?
+            .into_inner();
+        Ok::<_, anyhow::Error>(PushAllResults {
+            results: response
+                .selected
+                .into_iter()
+                .map(push_result)
+                .collect::<anyhow::Result<_>>()?,
+            excluded: response
+                .excluded_project_names
+                .into_iter()
+                .filter_map(|name| gtl_models::paths::ProjectName::try_new(name).ok())
+                .collect(),
+        })
+    }
+    .await;
+    let outcome = match pushed {
+        Ok(results) => AgentOutcome::PushedAll(results),
+        Err(error) => AgentOutcome::Failed(format!("{error:#}")),
+    };
+    let _ = commands
+        .send(ShellCommand::Agent(AgentReply { id, outcome }))
+        .await;
+}
+
 /// A review this host writes of a thread.
-pub(crate) enum Review {
+enum Review {
     Close(AgentThreadKey),
     Reopen(AgentThreadKey),
 }
 
 /// Closes or reopens a thread with this host's review and tells the window how that went.
-pub(crate) async fn review(
+async fn review(
     access: ServerAccess,
     id: AgentRequestId,
     review: Review,
@@ -71,7 +234,7 @@ pub(crate) async fn review(
 
 /// Resumes a thread on the host that owns it and tells the window the session it resumed in,
 /// once another host's listing shows that session, so its tab can open.
-pub(crate) async fn resume(
+async fn resume(
     access: ServerAccess,
     id: AgentRequestId,
     resume: AgentResumeRequest,
@@ -121,7 +284,7 @@ async fn wait_for_listing(
 }
 
 /// Answers an agent and tells the window how that went.
-pub(crate) async fn answer(
+async fn answer(
     access: ServerAccess,
     id: AgentRequestId,
     answer: AgentAnswerRequest,
@@ -141,13 +304,15 @@ pub(crate) async fn answer(
     reply(&commands, id, result).await;
 }
 
-/// Asks the server to have the app show `link` in its own window, and tells the window, which
-/// says on the item's row why when the app did not.
-pub(crate) async fn reveal(
+/// Asks the server to have the app show `link` in its own window, raising it with
+/// `activation_token`, and tells the window, which says on the item's row why when the app did
+/// not.
+async fn reveal(
     access: ServerAccess,
     id: AgentRequestId,
     app: AppId,
     link: AppLink,
+    activation_token: Option<AppActivationToken>,
     commands: mpsc::Sender<ShellCommand>,
 ) {
     let asked = tokio::time::timeout(AGENT_REQUEST_DURATION_MAX, async {
@@ -160,6 +325,7 @@ pub(crate) async fn reveal(
             .reveal_app(request(pb::RevealAppRequest {
                 app_id: app.to_string(),
                 link: link.to_string(),
+                activation_token: activation_token.map(|token| token.as_ref().to_owned()),
             }))
             .await;
         answer.map(drop).map_err(|status| {
@@ -180,6 +346,35 @@ pub(crate) async fn reveal(
     let _ = commands
         .send(ShellCommand::Agent(AgentReply { id, outcome }))
         .await;
+}
+
+/// Reads the last lines of `pane` in `session`, on whichever machine runs it, and tells the
+/// window.
+async fn peek(
+    access: ServerAccess,
+    id: AgentRequestId,
+    session: HostSession,
+    pane: TerminalPaneId,
+    commands: mpsc::Sender<ShellCommand>,
+) {
+    let result = bounded(async {
+        let response = access
+            .connect()
+            .await?
+            .terminal_sessions()
+            .capture_terminal_session(host_request(pb::CaptureTerminalSessionRequest {
+                session_name: session.name().to_string(),
+                host: session.host().map(ToString::to_string),
+                pane_id: Some(pane.get()),
+                line_count: Some(PEEK_LINE_COUNT),
+            }))
+            .await
+            .map_err(RpcError::from)?
+            .into_inner();
+        anyhow::Ok(AgentOutcome::Peeked(response.text))
+    })
+    .await;
+    reply(&commands, id, result).await;
 }
 
 /// Why `RevealApp` failed, from its status: the app's own answer when the server names one.

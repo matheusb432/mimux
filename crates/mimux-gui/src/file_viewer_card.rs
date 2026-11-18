@@ -1,9 +1,12 @@
-//! The main window's file viewer, after the MUX-0294 Centered card and Tree picks: a card over
-//! the dimmed terminal showing a path Ctrl+clicked in a tab. A file opens in the read-only viewer
+//! The file viewer, after the MUX-0294 Centered card and Tree picks: a card over the dimmed
+//! terminal showing a path Ctrl+clicked in a tab, which slims its margin and headers in a narrow
+//! window such as the quake. A file opens in the read-only viewer
 //! with its editor-style tab; a folder opens as a tree whose subfolders open beneath themselves
 //! and whose files open in the same viewer, with back returning to the tree. Esc steps back, or
 //! closes the card, as does a click outside it; [`FileViewer`] owns what shows. Open in app
-//! opens a file on this machine in place, and another host's file from a copy it brings here.
+//! opens a file on this machine in place, and another host's file from a copy it brings here;
+//! Open folder shows a file of this machine in the desktop's file manager; Open shell here
+//! starts a shell in the shown folder, or the shown file's, on the session's machine.
 
 mod viewer_header;
 
@@ -13,8 +16,9 @@ use std::{
 };
 
 use gtk4::{gdk, glib, pango, prelude::*};
+use libadwaita::prelude::BreakpointBinExt as _;
 use mimux_gui::{
-    file_viewer::{FileRead, FileViewer, FolderLoad, ViewerRequest},
+    file_viewer::{FileRead, FileViewer, FolderLoad, FolderOpening, ViewerRequest},
     folder_tree::{FolderTree, TreeNote, TreeRow, row_splice},
     key_classes::holds_chord_modifier,
     remote_file_copies::RemoteFileCopies,
@@ -40,9 +44,38 @@ const PAGE_FILE: &str = "file";
 const CARD_WIDTH_MAX: i32 = 1180;
 const CARD_HEIGHT_MAX: i32 = 820;
 const CARD_MARGIN: i32 = 32;
+/// Below this width, as in a narrow quake, the card keeps a slimmer margin and its headers drop
+/// their hints, so it fits down to the quake's narrowest terminal.
+const NARROW_CONDITION: &str = "max-width: 440sp";
+const NARROW_CARD_MARGIN: i32 = 8;
+/// The smallest stage the card lays itself out for.
+const CARD_SIZE_MIN_PX: (i32, i32) = (160, 160);
 const TREE_INDENT_PX: i32 = 20;
 /// The width of a folder's open or closed arrow, which files leave blank to stay aligned.
 const TREE_TWISTY_PX: i32 = 14;
+
+/// Slims the card's margin and its headers below [`NARROW_CONDITION`].
+fn narrow_with(
+    bin: &libadwaita::BreakpointBin,
+    clamp: &libadwaita::Clamp,
+    header: &ViewerHeader,
+    tree_header: &TreeHeader,
+) {
+    let condition = match libadwaita::BreakpointCondition::parse(NARROW_CONDITION) {
+        Ok(condition) => condition,
+        Err(error) => {
+            eprintln!("the file viewer keeps its wide layout at every width: {error}");
+            return;
+        }
+    };
+    let narrow = libadwaita::Breakpoint::new(condition);
+    for margin in ["margin-start", "margin-end", "margin-top", "margin-bottom"] {
+        narrow.add_setter(clamp, margin, Some(&NARROW_CARD_MARGIN.to_value()));
+    }
+    header.narrow_with(&narrow);
+    tree_header.narrow_with(&narrow);
+    bin.add_breakpoint(narrow);
+}
 
 pub(crate) struct FileViewerCard {
     layer: gtk4::Box,
@@ -64,11 +97,20 @@ pub(crate) struct FileViewerCard {
     /// Brings the shown file from its host for Open in app.
     copying: RefCell<Option<glib::JoinHandle<()>>>,
     on_close: Rc<dyn Fn()>,
+    on_shell: ShellOpened,
 }
 
+/// Opens a shell in a folder on the machine of the session whose card showed it.
+pub(crate) type ShellOpened = Rc<dyn Fn(HostSession, AbsoluteFilePath)>;
+
 impl FileViewerCard {
-    /// `on_close` runs once the card closes, so the window can give the keyboard back.
-    pub(crate) fn new(files: SessionFiles, on_close: Rc<dyn Fn()>) -> Rc<Self> {
+    /// `on_close` runs once the card closes, so the window can give the keyboard back, and
+    /// `on_shell` once Open shell here closed it.
+    pub(crate) fn new(
+        files: SessionFiles,
+        on_close: Rc<dyn Fn()>,
+        on_shell: ShellOpened,
+    ) -> Rc<Self> {
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let tree_header = TreeHeader::new();
             let tree = gtk4::ListBox::builder()
@@ -93,7 +135,12 @@ impl FileViewerCard {
                 .build();
             file_page.append(header.widget());
             file_page.append(preview.widget());
-            let pages = gtk4::Stack::builder().vexpand(true).hexpand(true).build();
+            // Only the shown page sets the width, so a narrow card fits the one it shows.
+            let pages = gtk4::Stack::builder()
+                .vexpand(true)
+                .hexpand(true)
+                .hhomogeneous(false)
+                .build();
             pages.add_named(&folder_page, Some(PAGE_FOLDER));
             pages.add_named(&file_page, Some(PAGE_FILE));
             let card = gtk4::Box::builder()
@@ -126,8 +173,17 @@ impl FileViewerCard {
                 .vexpand(true)
                 .css_classes(["file-viewer-layer"])
                 .build();
-            layer.append(&clamp);
-            let motion = Motion::rising_within(&layer, &clamp);
+            let (width, height) = CARD_SIZE_MIN_PX;
+            let bin = libadwaita::BreakpointBin::builder()
+                .width_request(width)
+                .height_request(height)
+                .hexpand(true)
+                .vexpand(true)
+                .child(&clamp)
+                .build();
+            narrow_with(&bin, &clamp, &header, &tree_header);
+            layer.append(&bin);
+            let motion = Motion::rising_within(&layer, &bin);
             Self {
                 layer,
                 motion,
@@ -145,6 +201,7 @@ impl FileViewerCard {
                 listing: RefCell::default(),
                 copying: RefCell::default(),
                 on_close,
+                on_shell,
             }
         })
         .connect()
@@ -173,6 +230,7 @@ impl FileViewerCard {
             .borrow_mut()
             .open(tab, session, path.path, path.kind);
         self.tree_header.open.set_visible(local);
+        self.header.folder.set_visible(local);
         self.tree_header.escape.show(&session_name);
         self.motion.open();
         match request {
@@ -182,6 +240,37 @@ impl FileViewerCard {
                 self.show_tree();
                 self.list(load);
             }
+        }
+    }
+
+    /// Opens the folder holding `path`, or the folder it names, which `tab`'s terminal showed for
+    /// `session`: on this machine in the desktop's file manager, leaving the card as it is, and
+    /// from another host as a tree in the card.
+    pub(crate) fn open_folder(
+        self: &Rc<Self>,
+        tab: NativeTabId,
+        session: HostSession,
+        path: ResolvedTerminalPath,
+    ) {
+        let report = |error: glib::Error| {
+            tracing::warn!(%error, "opening a terminal path's folder failed");
+        };
+        match FolderOpening::for_path(&session, path.path, path.kind) {
+            FolderOpening::RevealFile(file) => {
+                file_actions::open_containing_folder(&self.layer, file.as_path(), report);
+            }
+            FolderOpening::OpenFolder(folder) => {
+                file_actions::open_in_app(&self.layer, folder.as_path(), report);
+            }
+            FolderOpening::Viewer { path: shown, kind } => self.open(
+                tab,
+                session,
+                ResolvedTerminalPath {
+                    path: shown,
+                    kind,
+                    columns: path.columns,
+                },
+            ),
         }
     }
 
@@ -230,7 +319,22 @@ impl FileViewerCard {
             on_click(&button, self, open);
         }
         on_click(&self.header.copy, self, copy);
+        on_click(&self.header.folder, self, |card, button| {
+            card.open_containing_folder(button);
+        });
         on_click(&self.tree_header.copy, self, copy);
+        on_click(&self.header.shell, self, |card, _| card.open_shell());
+        on_click(&self.tree_header.shell, self, |card, _| card.open_shell());
+    }
+
+    /// Closes the card and opens a shell in the shown file's folder, or the tree's, on its
+    /// session's machine.
+    fn open_shell(&self) {
+        let Some((session, folder)) = self.state.borrow().shell_folder() else {
+            return;
+        };
+        self.close();
+        (self.on_shell)(session, folder);
     }
 
     /// Opens the shown file or folder on this machine in its default application; another host's
@@ -260,6 +364,28 @@ impl FileViewerCard {
             (false, Some(read), _) => self.open_copy(read),
             (_, None, _) => {}
         }
+    }
+
+    /// Opens the desktop's file manager on the shown file's folder with the file selected; another
+    /// host's files offer no Open folder.
+    fn open_containing_folder(self: &Rc<Self>, button: &gtk4::Button) {
+        let read = {
+            let state = self.state.borrow();
+            if state
+                .session()
+                .is_none_or(|session| session.host().is_some())
+            {
+                return;
+            }
+            state.shown_read().cloned()
+        };
+        let Some(read) = read else {
+            return;
+        };
+        let path = read.path().clone();
+        let subject = format!("the folder of {}", file_name(&path));
+        let on_failure = self.file_failure_handler(read, subject);
+        file_actions::open_containing_folder(button, path.as_path(), on_failure);
     }
 
     /// Copies `read`'s file from its host and opens the copy, which the header says meanwhile;

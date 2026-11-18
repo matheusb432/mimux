@@ -133,6 +133,28 @@ async fn grants_need_a_paired_device_and_work_only_at_their_address_until_revoke
 }
 
 #[tokio::test]
+async fn mounts_by_one_device_share_its_grant_so_frame_urls_stay_the_same() {
+    let fixture = StubFixture::start().await;
+    let grant = |url: &str| {
+        mimux_wire::apps::decode_mounted_url(url)
+            .unwrap()
+            .0
+            .expose()
+            .to_owned()
+    };
+    let first = fixture.mount("", None).await.unwrap();
+    let again = fixture.mount("events", None).await.unwrap();
+    assert_eq!(grant(&again), grant(&first));
+    assert!(again.ends_with("/events"), "{again}");
+
+    let (other_cookie, _) = pair(fixture.server.port(), &fixture.origin).await;
+    let other = mount(&fixture.origin, Some(&other_cookie), "stub", "", None)
+        .await
+        .unwrap();
+    assert_ne!(grant(&other), grant(&first));
+}
+
+#[tokio::test]
 async fn frames_carry_their_projects_path_and_never_one_the_browser_sends() {
     let fixture = StubFixture::start().await;
     let workspace = fixture.workspace.path();

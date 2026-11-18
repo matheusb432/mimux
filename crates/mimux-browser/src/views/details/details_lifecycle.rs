@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::details::DetailsUrgency;
+use mimux_models::{agents::AGENT_THREADS_CLOSED_SHOWN, details::DetailsUrgency};
 
 use crate::shared::{
     browser_storage::BrowserStorageKey,
@@ -55,7 +55,11 @@ pub(crate) fn ClosedThreadList(count: Signal<usize>, children: ChildrenFn) -> im
                 </ListRow>
                 <Show when=move || open.get()>
                     <p class="details-closed-note">
-                        {move || t_string!(i18n, details.closed_limit)}
+                        {move || {
+                            t_string!(
+                                i18n, details.closed_limit, shown = AGENT_THREADS_CLOSED_SHOWN
+                            )
+                        }}
                     </p>
                     {children.with_value(|children| children())}
                 </Show>

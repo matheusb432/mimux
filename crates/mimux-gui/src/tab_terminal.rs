@@ -50,8 +50,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 pub(crate) use user_input::KeyIdentity;
 pub use user_input::{
-    BindingAction, BindingInput, InputSettings, PointerAction, PointerInput, ScrollDistance,
-    ScrollInput, UserInput, ViewportScroll,
+    BindingAction, BindingInput, InputSettings, PointerAction, PointerInput, ScrollAxis,
+    ScrollDistance, ScrollInput, UserInput, ViewportScroll,
 };
 
 use self::{
@@ -399,6 +399,7 @@ impl TabTerminal {
             user_input: user_input_receiver,
             program_input: input,
             layout: layout_receiver,
+            visibility: visibility_receiver.clone(),
             dimensions,
             replies,
             events,

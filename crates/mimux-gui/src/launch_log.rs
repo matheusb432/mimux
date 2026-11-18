@@ -5,14 +5,19 @@ use std::{
 
 use mimux_models::connections::ConfiguredServerPort;
 
-use crate::window_role::WindowRole;
+use crate::window_role::WindowKind;
 
 /// Selects what the window logs, in `tracing`'s filter syntax, such as `mimux_gui=info`.
 const FILTER_ENVIRONMENT_VARIABLE: &str = "MIMUX_LOG";
 
 /// Log of one role on one port, under `gui/<port>/` beside the Mimux configuration.
-pub(crate) fn path(configuration: &Path, port: ConfiguredServerPort, role: WindowRole) -> PathBuf {
-    mimux_gui::port_directory::path(configuration, port).join(format!("{}.log", role.log_name()))
+pub(crate) fn path(
+    configuration: &Path,
+    port: ConfiguredServerPort,
+    kind: impl Into<WindowKind>,
+) -> PathBuf {
+    mimux_gui::port_directory::path(configuration, port)
+        .join(format!("{}.log", kind.into().log_name()))
 }
 
 /// Starts an empty log, keeping the previous launch's as `<name>.1` so the output of a window
@@ -56,6 +61,7 @@ mod tests {
     use std::io::Write as _;
 
     use super::*;
+    use crate::window_role::WindowRole;
 
     #[test]
     fn rotation_keeps_only_the_previous_launch() {

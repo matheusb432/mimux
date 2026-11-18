@@ -4,7 +4,11 @@ use mimux_models::{ghostty::config::TerminalColor, rgb_color::RgbColor};
 
 use super::{
     CustomShader, CustomShaderError, GlslangStep, PRELUDE, glslang, spirv_cross,
-    uniforms::{CursorGlyph, ShaderScreen, ShaderSurface, ShaderUniformState, ShadertoyUniforms},
+    uniforms::{
+        CursorGlyph, ShaderScreen, ShaderSurface, ShaderUniformState, ShadertoyUniforms,
+        TIME_AGE_MAX, TIME_AGE_REBASED, TIME_REBASE_IDLE_AGE_MIN, TIME_REBASE_IDLE_GAP_MIN,
+        shader_time_origin,
+    },
 };
 use crate::cells::{CellSettings, CursorShape, ScreenColors};
 
@@ -347,6 +351,158 @@ fn regaining_focus_stamps_the_next_frame_time() {
     );
     state.update_for_frame(start + Duration::from_secs(3), surface(), None);
     assert_eq!(state.uniforms().time_focus, 2.0);
+}
+
+fn earlier(instant: Instant, by: Duration) -> Instant {
+    instant.checked_sub(by).unwrap()
+}
+
+fn shorter(duration: Duration, by: Duration) -> Duration {
+    duration.checked_sub(by).unwrap()
+}
+
+#[test]
+fn the_time_origin_stays_below_the_idle_age_whatever_the_pause() {
+    let origin = Instant::now();
+    let now = origin + shorter(TIME_REBASE_IDLE_AGE_MIN, Duration::from_millis(1));
+    assert_eq!(shader_time_origin(origin, origin, now), origin);
+    assert_eq!(
+        shader_time_origin(origin, earlier(now, Duration::from_millis(1)), now),
+        origin
+    );
+}
+
+#[test]
+fn the_time_origin_stays_above_the_idle_age_while_frames_keep_coming() {
+    let origin = Instant::now();
+    let gap = shorter(TIME_REBASE_IDLE_GAP_MIN, Duration::from_millis(1));
+    for age in [
+        TIME_REBASE_IDLE_AGE_MIN,
+        shorter(TIME_AGE_MAX, Duration::from_millis(1)),
+    ] {
+        let now = origin + age;
+        assert_eq!(
+            shader_time_origin(origin, earlier(now, gap), now),
+            origin,
+            "{age:?}"
+        );
+    }
+}
+
+#[test]
+fn the_time_origin_moves_after_a_pause_or_at_the_maximum_age() {
+    let origin = Instant::now();
+    let now = origin + TIME_REBASE_IDLE_AGE_MIN;
+    assert_eq!(
+        shader_time_origin(origin, earlier(now, TIME_REBASE_IDLE_GAP_MIN), now),
+        earlier(now, TIME_AGE_REBASED)
+    );
+    let now = origin + TIME_AGE_MAX;
+    assert_eq!(
+        shader_time_origin(origin, earlier(now, Duration::from_millis(1)), now),
+        earlier(now, TIME_AGE_REBASED)
+    );
+}
+
+#[test]
+fn a_frame_after_a_pause_rebases_time_and_keeps_a_recent_cursor_changes_age() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    state.update_for_frame(start, surface(), Some(block_cursor(0, 0)));
+    let changed_at = start + shorter(TIME_REBASE_IDLE_AGE_MIN, Duration::from_secs(100));
+    state.update_for_frame(changed_at, surface(), Some(block_cursor(1, 0)));
+    state.update_for_frame(
+        start + TIME_REBASE_IDLE_AGE_MIN + Duration::from_secs(100),
+        surface(),
+        Some(block_cursor(1, 0)),
+    );
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.time, TIME_AGE_REBASED.as_secs_f32());
+    assert_eq!(uniforms.time - uniforms.cursor_change_time, 200.0);
+}
+
+#[test]
+fn a_rebase_reads_a_cursor_change_before_the_origin_as_zero() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    state.update_for_frame(start, surface(), Some(block_cursor(0, 0)));
+    state.update_for_frame(
+        start + Duration::from_secs(1),
+        surface(),
+        Some(block_cursor(1, 0)),
+    );
+    state.update_for_frame(start + TIME_AGE_MAX, surface(), Some(block_cursor(1, 0)));
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.cursor_change_time, 0.0);
+    assert!(uniforms.time >= TIME_AGE_REBASED.as_secs_f32());
+}
+
+#[test]
+fn a_rebase_measures_focus_gains_from_the_new_origin() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    state.update_for_frame(start, surface(), None);
+    state.set_focused(false);
+    state.update_for_frame(start + Duration::from_secs(1), surface(), None);
+    state.set_focused(true);
+    state.update_for_frame(start + Duration::from_secs(2), surface(), None);
+    let regained_at = start + TIME_REBASE_IDLE_AGE_MIN;
+    state.set_focused(false);
+    state.update_for_frame(
+        earlier(regained_at, Duration::from_secs(1)),
+        surface(),
+        None,
+    );
+    state.set_focused(true);
+    state.update_for_frame(regained_at, surface(), None);
+
+    state.update_for_frame(regained_at + Duration::from_secs(10), surface(), None);
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.time, TIME_AGE_REBASED.as_secs_f32());
+    assert_eq!(uniforms.time - uniforms.time_focus, 10.0);
+
+    state.update_for_frame(regained_at + TIME_AGE_MAX, surface(), None);
+    assert_eq!(state.uniforms().time_focus, 0.0);
+}
+
+#[test]
+fn frames_drawn_without_a_pause_rebase_at_the_maximum_age() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    let step = shorter(TIME_REBASE_IDLE_GAP_MIN, Duration::from_secs(1));
+    state.update_for_frame(start, surface(), None);
+    let mut now = start;
+    let mut previous = 0.0;
+    while now + step < start + TIME_AGE_MAX {
+        now += step;
+        state.update_for_frame(now, surface(), None);
+        let time = state.uniforms().time;
+        assert!(time > previous, "{time} after {previous}");
+        previous = time;
+    }
+    assert!(previous > TIME_AGE_MAX.as_secs_f32() - 5.0);
+    state.update_for_frame(start + TIME_AGE_MAX, surface(), None);
+    assert_eq!(state.uniforms().time, TIME_AGE_REBASED.as_secs_f32());
+}
+
+#[test]
+fn millisecond_frames_after_a_rebase_advance_time_every_frame() {
+    let week_seconds: f32 = 604_800.0;
+    assert_eq!(week_seconds + 0.001, week_seconds);
+
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    state.update_for_frame(start, surface(), None);
+    let mut now = start + Duration::from_hours(7 * 24);
+    state.update_for_frame(now, surface(), None);
+    let mut previous = state.uniforms().time;
+    for _ in 0..100 {
+        now += Duration::from_millis(1);
+        state.update_for_frame(now, surface(), None);
+        let time = state.uniforms().time;
+        assert!(time > previous, "{time} after {previous}");
+        previous = time;
+    }
 }
 
 fn screen(cursor_shape: CursorShape, cursor_color: Option<RgbColor>) -> ShaderScreen {

@@ -1,8 +1,9 @@
 //! The session window's Agents sidebar, after the MUX-0340 Lamp pick and the MUX-0343 lifecycle
 //! and glass decisions: glass over the terminal, with no shelf. Agents that need the owner are
 //! raised cards lit amber while they wait or coral once they failed, each showing its session,
-//! what it asks, and its answers; threads to review are plain glass rows the owner closes with
-//! their quiet ✓; working agents carry a faint blue light; and the newest closed threads sit dim
+//! what it asks, and its answers; threads to review are glass rows lit green or coral by how their
+//! turn ended, which the owner closes with their quiet ✓; working agents carry a blue light; each
+//! row's time is a pill tinted with its state; and the newest closed threads sit dim
 //! in a list the owner opens. Claude and Codex usage sits at the foot, with both windows and their
 //! resets in a panel beside it.
 //!
@@ -30,14 +31,15 @@ use std::{
 
 use gtk4::{gdk, prelude::*};
 use mimux_gui::window_shell::agents::{
-    AgentAskView, AgentLinkedTask, AgentReviewAction, AgentRowFreshness, AgentRowLines,
-    AgentRowTitle, AgentRowView, AgentState, AgentTaskLine, AgentZone, AgentsPanelView,
+    AgentAskView, AgentElapsedTone, AgentLinkedTask, AgentReviewAction, AgentRowFreshness,
+    AgentRowLines, AgentRowTitle, AgentRowView, AgentState, AgentTaskLine, AgentZone,
+    AgentsPanelView,
     app_items::{AppItemKey, AppItemRowView, NeedsYouRow},
 };
 use mimux_models::{
-    HostSession,
-    agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentKey},
-    apps::AppLink,
+    HostSession, ProjectPath,
+    agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentKey, AgentTurnEnding},
+    apps::{AppActivationToken, AppLink},
 };
 use mimux_wire::usage_display::SidebarAgentRows;
 
@@ -57,7 +59,8 @@ use crate::{
 };
 
 mod app_item_row;
-mod context_ring;
+mod branches;
+pub(crate) mod context_ring;
 pub(crate) mod row_column;
 mod row_mark;
 #[cfg(test)]
@@ -82,6 +85,14 @@ const ANSWER_WIDTH_CHARS_MAX: i32 = 40;
 /// The classes that say which zone a row sits in, which its glass and light follow.
 const ZONE_CLASSES: [&str; 4] = ["zone-needs", "zone-review", "zone-working", "zone-closed"];
 const STATE_CLASSES: [&str; 5] = ["working", "waiting", "done", "errored", "ended"];
+const ELAPSED_ICON_PX: i32 = 9;
+const ELAPSED_TONE_CLASSES: [&str; 5] = [
+    "tone-working",
+    "tone-waiting",
+    "tone-errored",
+    "tone-done",
+    "tone-plain",
+];
 
 /// What a click in the sidebar asks of the window.
 #[derive(Clone, Debug)]
@@ -93,10 +104,12 @@ pub(crate) enum AgentsPanelCommand {
     },
     Open(HostSession),
     TogglePin(HostSession),
-    /// Asks the item's app to show it in the app's own window.
+    /// Asks the item's app to show it in the app's own window, which the click's activation
+    /// token lets come forward.
     Reveal {
         item: AppItemKey,
         link: AppLink,
+        activation_token: Option<AppActivationToken>,
     },
     /// Closes the row's thread, as the row showed it at `revision`.
     Close {
@@ -106,10 +119,23 @@ pub(crate) enum AgentsPanelCommand {
     Reopen(AgentKey),
     /// Asks to confirm resuming the row's thread.
     AskResume(AgentKey),
+    /// Opens a shell in `directory` on the machine of the row's session.
+    OpenShell {
+        session: HostSession,
+        directory: ProjectPath,
+    },
     ConfirmResume,
     CancelResume,
     /// Opens the Closed list or folds it.
     ToggleClosed,
+    /// Opens the Branches zone or folds it.
+    ToggleBranches,
+    /// Pushes the project's branch to GitHub.
+    PushBranch(gtl_models::projects::catalogue::ProjectId),
+    /// Asks what Push all would push, for the owner to confirm.
+    AskPushAll,
+    ConfirmPushAll,
+    CancelPushAll,
 }
 
 pub(crate) type AgentsPanelHandler = Rc<dyn Fn(AgentsPanelCommand)>;
@@ -119,11 +145,10 @@ pub(crate) struct AgentsPanel {
     scroller: gtk4::ScrolledWindow,
     notice: gtk4::Label,
     needs: Zone,
-    /// Says nothing needs the owner, where the needs-you zone would show.
-    rest: gtk4::Label,
     review: Zone,
     working: Zone,
     closed: ClosedZone,
+    branches: Rc<branches::BranchesZone>,
     empty: gtk4::Label,
     unreachable: RowColumn,
     rows: RefCell<HashMap<AgentKey, Rc<AgentRow>>>,
@@ -148,15 +173,10 @@ impl AgentsPanel {
             .css_classes(["agents-notice"])
             .build();
         let needs = Zone::new(ZoneMark::None, "agents-zone-needs");
-        let rest = gtk4::Label::builder()
-            .label("Nothing needs you")
-            .xalign(0.0)
-            .visible(false)
-            .css_classes(["agents-zone-heading", "agents-rest"])
-            .build();
         let review = Zone::new(ZoneMark::None, "agents-zone-review");
         let working = Zone::new(ZoneMark::WorkingDot, "agents-zone-working");
         let closed = ClosedZone::new(&handler);
+        let branches = branches::BranchesZone::new(&handler);
         let empty = gtk4::Label::builder()
             .label("No agents are running")
             .xalign(0.0)
@@ -169,11 +189,11 @@ impl AgentsPanel {
             .css_classes(["agents-zones"])
             .build();
         column.append(&needs.root);
-        column.append(&rest);
         column.append(&review.root);
         column.append(&working.root);
         column.append(&empty);
         column.append(&closed.root);
+        column.append(&branches.root);
         column.append(&unreachable);
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -194,10 +214,10 @@ impl AgentsPanel {
             scroller,
             notice,
             needs,
-            rest,
             review,
             working,
             closed,
+            branches,
             empty,
             unreachable,
             rows: RefCell::default(),
@@ -238,13 +258,12 @@ impl AgentsPanel {
             1 => Some("1 needs you".to_owned()),
             count => Some(format!("{count} need you")),
         });
-        self.rest
-            .set_visible(view.needing_owner.is_empty() && view.active() > 0);
         self.review
             .show(count_heading(view.to_review.len(), "to review"));
         self.working
             .show(count_heading(view.working.len(), "working"));
         self.closed.show(view.closed.len(), view.closed_open);
+        self.branches.show(&view.branches);
         self.empty.set_visible(view.active() == 0);
         if previous.is_none_or(|drawn| drawn.unreachable != view.unreachable) {
             self.unreachable.clear();
@@ -261,6 +280,7 @@ impl AgentsPanel {
         }
         drop(drawn);
         self.drawn.replace(Some(AgentsPanelView {
+            branches: view.branches.clone(),
             usage: view.usage.clone(),
             needing_owner: view.needing_owner.clone(),
             to_review: view.to_review.clone(),
@@ -388,6 +408,7 @@ impl AgentsPanel {
 /// The Resume surface updates independently from the rows and usage line.
 fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
     let AgentsPanelView {
+        branches,
         usage,
         needing_owner,
         to_review,
@@ -400,6 +421,7 @@ fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
         agent_rows,
     } = view;
     (
+        branches,
         usage,
         needing_owner,
         to_review,
@@ -576,6 +598,9 @@ struct RowTop {
     inline_title: gtk4::Label,
     /// Holds the time at the line's end where no inline title does.
     push: gtk4::Box,
+    /// The time, in a pill tinted with the row's state.
+    elapsed_pill: gtk4::Box,
+    elapsed_icon: gtk4::Image,
     elapsed: gtk4::Label,
     close: gtk4::Button,
 }
@@ -608,10 +633,24 @@ impl RowTop {
         let inline_title = line_label("agent-inline-title");
         inline_title.set_hexpand(true);
         let push = gtk4::Box::builder().hexpand(true).build();
+        let elapsed_icon = gtk4::Image::builder()
+            .pixel_size(ELAPSED_ICON_PX)
+            .valign(gtk4::Align::Center)
+            .visible(false)
+            .css_classes(["agent-elapsed-icon"])
+            .build();
         let elapsed = gtk4::Label::builder()
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["agent-elapsed"])
             .build();
+        let elapsed_pill = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(4)
+            .valign(gtk4::Align::Center)
+            .css_classes(["agent-elapsed-pill"])
+            .build();
+        elapsed_pill.append(&elapsed_icon);
+        elapsed_pill.append(&elapsed);
         let close = gtk4::Button::builder()
             .child(
                 &gtk4::Image::builder()
@@ -635,7 +674,7 @@ impl RowTop {
         root.append(&stale);
         root.append(&inline_title);
         root.append(&push);
-        root.append(&elapsed);
+        root.append(&elapsed_pill);
         root.append(&close);
         Self {
             root,
@@ -647,6 +686,8 @@ impl RowTop {
             stale,
             inline_title,
             push,
+            elapsed_pill,
+            elapsed_icon,
             elapsed,
             close,
         }
@@ -667,6 +708,7 @@ impl RowTop {
                 .as_deref(),
         );
         self.elapsed.set_label(&view.elapsed);
+        self.show_elapsed_tone(view.elapsed_tone());
         self.inline_title.set_label(&view.title);
         self.inline_title.set_tooltip_text(Some(&view.title));
         let inline = lines.title == AgentRowTitle::Inline;
@@ -674,6 +716,20 @@ impl RowTop {
         self.push.set_visible(!inline);
         self.close.set_visible(lines.close_button);
         self.close.set_sensitive(!view.reviewing);
+    }
+
+    fn show_elapsed_tone(&self, tone: AgentElapsedTone) {
+        let tone_class = elapsed_tone_class(tone);
+        for class in ELAPSED_TONE_CLASSES {
+            set_class(&self.elapsed_pill, class, class == tone_class);
+        }
+        let icon = match tone {
+            AgentElapsedTone::Working => Some("media-playback-start-symbolic"),
+            AgentElapsedTone::Done => Some("object-select-symbolic"),
+            AgentElapsedTone::Waiting | AgentElapsedTone::Errored | AgentElapsedTone::Plain => None,
+        };
+        self.elapsed_icon.set_icon_name(icon);
+        self.elapsed_icon.set_visible(icon.is_some());
     }
 
     /// Shows the agent's maker's mark.
@@ -1034,6 +1090,11 @@ impl AgentRow {
             set_class(root, class, class == zone);
         }
         set_class(root, "stale", view.freshness == AgentRowFreshness::Stale);
+        set_class(
+            root,
+            "stopped",
+            view.state == AgentState::Done(Some(AgentTurnEnding::Aborted)),
+        );
         let lines = view.lines(mode);
         self.mark.show(
             view.project.icon(),
@@ -1269,8 +1330,9 @@ impl AnswerMenu {
     }
 }
 
-/// The menu a right click on a row opens: pin or unpin its session, and close, reopen, or resume
-/// its thread. One menu serves every row, filled for the row it opens on.
+/// The menu a right click on a row opens: pin or unpin its session, close, reopen, or resume
+/// its thread, and open a shell in its working directory. One menu serves every row, filled for the
+/// row it opens on.
 struct RowMenu {
     menu: ContextMenu,
     handler: AgentsPanelHandler,
@@ -1335,6 +1397,16 @@ impl RowMenu {
                 AgentsPanelCommand::AskResume(view.key.clone()),
             );
         }
+        if let Some(directory) = &view.working_directory {
+            self.item(
+                "utilities-terminal-symbolic",
+                "Open shell in working directory",
+                AgentsPanelCommand::OpenShell {
+                    session: view.session.clone(),
+                    directory: directory.clone(),
+                },
+            );
+        }
         self.menu
             .open(PanelAnchor::at_point(row, x, y, PanelSide::Below));
     }
@@ -1392,6 +1464,16 @@ const fn state_class(state: AgentState) -> &'static str {
         AgentState::Done(_) => "done",
         AgentState::Errored => "errored",
         AgentState::Ended(_) => "ended",
+    }
+}
+
+const fn elapsed_tone_class(tone: AgentElapsedTone) -> &'static str {
+    match tone {
+        AgentElapsedTone::Working => "tone-working",
+        AgentElapsedTone::Waiting => "tone-waiting",
+        AgentElapsedTone::Errored => "tone-errored",
+        AgentElapsedTone::Done => "tone-done",
+        AgentElapsedTone::Plain => "tone-plain",
     }
 }
 

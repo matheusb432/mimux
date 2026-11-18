@@ -488,6 +488,16 @@ impl<'alloc> RenderState<'alloc> {
         Ok(Snapshot(self))
     }
 
+    /// The [snapshot](Snapshot) the last update captured, without reading the
+    /// terminal again, such as the frame captured when a
+    /// [render hold](crate::Terminal::on_render_hold) began.
+    ///
+    /// The render state owns the data it captured, so the terminal may have
+    /// changed since. Before the first update the snapshot is empty.
+    pub fn snapshot(&mut self) -> Snapshot<'alloc, '_> {
+        Snapshot(self)
+    }
+
     /// Begin an update of a render state instance from a terminal.
     ///
     /// Every begin must be completed with [`Update::end`] before the render

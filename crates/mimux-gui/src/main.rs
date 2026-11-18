@@ -3,6 +3,8 @@
 #[cfg(target_os = "linux")]
 mod agents_column;
 #[cfg(target_os = "linux")]
+mod agents_inbox_sheet;
+#[cfg(target_os = "linux")]
 mod agents_panel;
 #[cfg(target_os = "linux")]
 mod agents_resume_modal;
@@ -33,6 +35,8 @@ mod dev_agents;
 #[cfg(target_os = "linux")]
 mod dev_ask;
 #[cfg(target_os = "linux")]
+mod dev_glass_light;
+#[cfg(target_os = "linux")]
 mod dev_input;
 #[cfg(target_os = "linux")]
 mod dev_pacing;
@@ -44,6 +48,8 @@ mod dev_scale_check;
 mod dev_scene;
 #[cfg(target_os = "linux")]
 mod dev_tab_drag;
+#[cfg(target_os = "linux")]
+mod dev_tab_glow;
 #[cfg(target_os = "linux")]
 mod dev_tab_menu;
 #[cfg(target_os = "linux")]
@@ -61,11 +67,19 @@ mod file_viewer_card;
 #[cfg(target_os = "linux")]
 mod gdk_environment;
 #[cfg(target_os = "linux")]
+mod git_window;
+#[cfg(target_os = "linux")]
+mod glass_light;
+#[cfg(target_os = "linux")]
 mod glass_look;
 #[cfg(target_os = "linux")]
 mod harness_icon;
 #[cfg(target_os = "linux")]
 mod host_edge;
+#[cfg(target_os = "linux")]
+mod inbox_keys;
+#[cfg(target_os = "linux")]
+mod input_activation;
 #[cfg(target_os = "linux")]
 mod instance;
 #[cfg(target_os = "linux")]
@@ -83,6 +97,8 @@ mod motion;
 #[cfg(target_os = "linux")]
 mod once_timer;
 #[cfg(target_os = "linux")]
+mod open_route;
+#[cfg(target_os = "linux")]
 mod overlay_layer;
 #[cfg(target_os = "linux")]
 mod palette_keys;
@@ -97,6 +113,8 @@ mod quake_notice;
 #[cfg(target_os = "linux")]
 mod quake_overlay;
 #[cfg(target_os = "linux")]
+mod scratch_frame;
+#[cfg(target_os = "linux")]
 mod sentence;
 #[cfg(target_os = "linux")]
 mod server_check;
@@ -110,6 +128,10 @@ mod session_palette;
 mod session_window;
 #[cfg(target_os = "linux")]
 mod shader_animation;
+#[cfg(target_os = "linux")]
+mod shader_pictures;
+#[cfg(target_os = "linux")]
+mod shader_workshop;
 #[cfg(target_os = "linux")]
 mod side_panel_view;
 #[cfg(target_os = "linux")]
@@ -171,7 +193,7 @@ fn main() -> std::process::ExitCode {
 /// A command about the port's running window, such as reporting or stopping it.
 #[cfg(target_os = "linux")]
 type InstanceCommand = fn(
-    window_role::WindowRole,
+    window_role::WindowKind,
     mimux_models::connections::ConfiguredServerPort,
 ) -> anyhow::Result<()>;
 
@@ -241,11 +263,17 @@ fn run_development(
 #[cfg(target_os = "linux")]
 enum RoleRequest {
     /// A command about the running window instead of a launch.
-    Instance(window_role::WindowRole, InstanceCommand),
+    Instance(window_role::WindowKind, InstanceCommand),
     /// Launches the window or raises the running one, which shows `session` when given.
     Launch {
         role: window_role::WindowRole,
         session: Option<mimux_models::HostSession>,
+    },
+    /// Launches the git window or raises the running one; a background launch leaves a running
+    /// window as it is and starts a new one minimized.
+    LaunchGit {
+        background: bool,
+        scene: Option<std::path::PathBuf>,
     },
 }
 
@@ -270,8 +298,10 @@ fn quake_request(arguments: invocation::QuakeArguments) -> anyhow::Result<RoleRe
     );
     Ok(match arguments.command {
         None => RoleRequest::launch(WindowRole::Quake),
-        Some(QuakeCommand::Status) => RoleRequest::Instance(WindowRole::Quake, instance::status),
-        Some(QuakeCommand::Stop) => RoleRequest::Instance(WindowRole::Quake, instance::stop),
+        Some(QuakeCommand::Status) => {
+            RoleRequest::Instance(WindowRole::Quake.into(), instance::status)
+        }
+        Some(QuakeCommand::Stop) => RoleRequest::Instance(WindowRole::Quake.into(), instance::stop),
         Some(QuakeCommand::Open(arguments)) => RoleRequest::Launch {
             role: WindowRole::Quake,
             session: Some(arguments.into_session()),
@@ -310,22 +340,98 @@ const fn starts_in_background(command: Option<&invocation::Command>) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn git_request(arguments: invocation::GitArguments) -> anyhow::Result<RoleRequest> {
+    use invocation::GitCommand;
+    use window_role::WindowKind;
+
+    anyhow::ensure!(
+        !arguments.background || arguments.command.is_none(),
+        "`--background` applies only when starting the git window"
+    );
+    Ok(match arguments.command {
+        None => RoleRequest::LaunchGit {
+            background: arguments.background,
+            scene: arguments.scene,
+        },
+        Some(GitCommand::Status) => RoleRequest::Instance(WindowKind::Git, instance::status),
+        Some(GitCommand::Stop) => RoleRequest::Instance(WindowKind::Git, instance::stop),
+    })
+}
+
+#[cfg(target_os = "linux")]
 fn ask_request(command: Option<&invocation::AskCommand>) -> RoleRequest {
     use invocation::AskCommand;
     use window_role::WindowRole;
 
     match command {
         None | Some(AskCommand::Toggle) => RoleRequest::launch(WindowRole::Ask),
-        Some(AskCommand::Status) => RoleRequest::Instance(WindowRole::Ask, instance::status),
-        Some(AskCommand::Stop) => RoleRequest::Instance(WindowRole::Ask, instance::stop),
+        Some(AskCommand::Status) => RoleRequest::Instance(WindowRole::Ask.into(), instance::status),
+        Some(AskCommand::Stop) => RoleRequest::Instance(WindowRole::Ask.into(), instance::stop),
     }
+}
+
+/// The window and command a launch asks for, given whether it named a `--profile`.
+#[cfg(target_os = "linux")]
+fn role_request(
+    command: Option<invocation::Command>,
+    profile: bool,
+) -> anyhow::Result<RoleRequest> {
+    use invocation::{AskArguments, Command};
+    use window_role::WindowRole;
+
+    Ok(match command {
+        Some(Command::Status) => RoleRequest::Instance(WindowRole::Main.into(), instance::status),
+        Some(Command::Stop) => RoleRequest::Instance(WindowRole::Main.into(), instance::stop),
+        Some(Command::Open(arguments)) => {
+            anyhow::ensure!(
+                !profile,
+                "`--profile` does not apply to `open`, which shows the session in the window's profile"
+            );
+            RoleRequest::Launch {
+                role: WindowRole::Main,
+                session: Some(arguments.into_session()),
+            }
+        }
+        Some(Command::Quake(arguments)) => {
+            anyhow::ensure!(
+                !profile,
+                "`--profile` does not apply to the quake window, which keeps its own sessions"
+            );
+            quake_request(arguments)?
+        }
+        Some(Command::Ask(AskArguments {
+            background,
+            command,
+        })) => {
+            anyhow::ensure!(
+                !profile,
+                "`--profile` does not apply to the Ask window, which keeps its own conversations"
+            );
+            anyhow::ensure!(
+                !background || command.is_none(),
+                "`--background` applies only when starting the Ask window"
+            );
+            ask_request(command.as_ref())
+        }
+        Some(Command::Git(arguments)) => {
+            anyhow::ensure!(
+                !profile,
+                "`--profile` does not apply to the git window, which follows the server's projects"
+            );
+            git_request(arguments)?
+        }
+        Some(Command::Settings) | None => RoleRequest::launch(WindowRole::Main),
+        Some(Command::Development(_) | Command::ShaderWorkshop(_)) => {
+            anyhow::bail!("this command does not open a window")
+        }
+    })
 }
 
 #[cfg(target_os = "linux")]
 fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::ExitCode> {
     use anyhow::Context as _;
     use clap::Parser as _;
-    use invocation::{AskArguments, Command};
+    use invocation::Command;
     use mimux_client::local_server;
     use window_role::WindowRole;
 
@@ -336,40 +442,15 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
     let background = starts_in_background(invocation.command.as_ref());
     let request = match invocation.command {
         Some(Command::Development(command)) => return run_development(command, serverless),
-        Some(Command::Status) => RoleRequest::Instance(WindowRole::Main, instance::status),
-        Some(Command::Stop) => RoleRequest::Instance(WindowRole::Main, instance::stop),
-        Some(Command::Open(arguments)) => {
-            anyhow::ensure!(
-                invocation.profile.is_none(),
-                "`--profile` does not apply to `open`, which shows the session in the window's profile"
-            );
-            RoleRequest::Launch {
-                role: WindowRole::Main,
-                session: Some(arguments.into_session()),
-            }
+        Some(Command::ShaderWorkshop(arguments)) => {
+            let source = terminal_config::ConfigSource::from_workshop_arguments(
+                arguments.appearance,
+                arguments.config,
+            )
+            .context("the shader workshop needs --appearance or --config")?;
+            return shader_workshop::run(&source);
         }
-        Some(Command::Quake(arguments)) => {
-            anyhow::ensure!(
-                invocation.profile.is_none(),
-                "`--profile` does not apply to the quake window, which keeps its own sessions"
-            );
-            quake_request(arguments)?
-        }
-        Some(Command::Ask(AskArguments {
-            background,
-            command,
-        })) => {
-            anyhow::ensure!(
-                invocation.profile.is_none(),
-                "`--profile` does not apply to the Ask window, which keeps its own conversations"
-            );
-            anyhow::ensure!(
-                !background || command.is_none(),
-                "`--background` applies only when starting the Ask window"
-            );
-            ask_request(command.as_ref())
-        }
-        Some(Command::Settings) | None => RoleRequest::launch(WindowRole::Main),
+        command => role_request(command, invocation.profile.is_some())?,
     };
     anyhow::ensure!(
         matches!(request, RoleRequest::Launch { .. }) || invocation.profile.is_none(),
@@ -388,6 +469,31 @@ fn run(timing: launch_timing::LaunchTiming) -> anyhow::Result<std::process::Exit
             return Ok(std::process::ExitCode::SUCCESS);
         }
         RoleRequest::Launch { role, session } => (role, session),
+        RoleRequest::LaunchGit {
+            scene: Some(output),
+            ..
+        } => {
+            return git_window::run_scene(port, output);
+        }
+        RoleRequest::LaunchGit {
+            background,
+            scene: None,
+        } => {
+            return git_window::run(&git_window::GitLaunch {
+                port,
+                background,
+                configuration,
+                executable: std::env::current_exe().context("locating the mimux-gui executable")?,
+                data: directories::BaseDirs::new()
+                    .context("the user data directory is unavailable")?
+                    .data_dir()
+                    .to_owned(),
+            });
+        }
+    };
+    let role = match (role, &session) {
+        (WindowRole::Main, Some(session)) => open_route::window_role_for_open(port, session),
+        (role, _) => role,
     };
     // The window in focus decides before the Ask window takes the focus.
     let summon = toggle.then(|| instance::summon_context(port)).transpose()?;

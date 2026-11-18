@@ -70,14 +70,33 @@ impl AppearanceChoices {
     }
 }
 
+/// Where the shaders an editor offers come from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ShaderFiles {
+    /// Ghostty's shader directory.
+    Ghostty,
+    /// Another directory, such as a scene's invented shaders.
+    Directory(PathBuf),
+}
+
 /// Reads every list for the user's Ghostty configuration and the shader catalog that the Mimux
-/// configuration at `configuration` names, each within [`CHOICE_READ_TIMEOUT`].
-pub async fn load_appearance_choices(configuration: PathBuf) -> AppearanceChoices {
+/// configuration at `configuration` names over `shaders`, each within [`CHOICE_READ_TIMEOUT`].
+pub async fn load_appearance_choices(
+    configuration: PathBuf,
+    shaders: ShaderFiles,
+) -> AppearanceChoices {
     let theme_directories = user_sources().theme_directories;
     let (themes, fonts, shaders) = tokio::join!(
         read_bounded(move || Ok(read_themes(&theme_directories))),
         read_bounded(read_monospace_fonts),
-        read_bounded(move || Ok(shader_catalog::load_shader_catalog(&configuration))),
+        read_bounded(move || {
+            Ok(match shaders {
+                ShaderFiles::Ghostty => shader_catalog::load_shader_catalog(&configuration),
+                ShaderFiles::Directory(directory) => {
+                    shader_catalog::load_shader_catalog_from(&configuration, Some(&directory))
+                }
+            })
+        }),
     );
     AppearanceChoices {
         themes,

@@ -15,10 +15,10 @@ use mimux_gui::{
 };
 
 use super::{
-    Chrome, SessionWindow,
+    SessionWindow,
     keyboard::{KeyboardHolders, KeyboardMoment, KeyboardTarget, Surface, keyboard_target},
 };
-use crate::{tab_actions::TabAction, window_view::Page};
+use crate::{inbox_keys::is_jump_chord, tab_actions::TabAction, window_view::Page};
 
 impl SessionWindow {
     pub(super) fn connect_keys(self: &Rc<Self>) {
@@ -41,6 +41,10 @@ impl SessionWindow {
                 // So does a panel on the overlay layer, which takes its own keys.
                 if session.layer.holds_keyboard() {
                     return glib::Propagation::Proceed;
+                }
+                if session.capabilities.agents_inbox && is_jump_chord(key, modifiers) {
+                    session.jump_to_waiting_agent();
+                    return glib::Propagation::Stop;
                 }
                 if let Some(routed) = session.task_picker_key(controller, key, keycode, modifiers) {
                     return routed;
@@ -142,10 +146,10 @@ impl SessionWindow {
         terminal_shown: bool,
         appearance_open: bool,
     ) {
-        let quake_list_open = match &self.chrome {
-            Chrome::Quake(quake) => quake.overlay.holds_keyboard(),
-            Chrome::Main(_) | Chrome::Ask(_) => false,
-        };
+        let quake_list_open = self
+            .session_list
+            .as_ref()
+            .is_some_and(|list| list.overlay.holds_keyboard());
         let holders = KeyboardHolders {
             terminal_shown,
             open: [
@@ -153,6 +157,7 @@ impl SessionWindow {
                 (Surface::TaskPicker, self.task_picker.is_open()),
                 (Surface::Palette, self.palette.is_open()),
                 (Surface::QuakeList, quake_list_open),
+                (Surface::Inbox, self.inbox_holds_keyboard()),
                 (Surface::Viewer, self.viewer_open()),
                 (Surface::Appearance, appearance_open),
             ]
@@ -165,8 +170,13 @@ impl SessionWindow {
             Some(KeyboardTarget::TaskPicker) => self.task_picker.focus(),
             Some(KeyboardTarget::Palette) => self.palette.focus(),
             Some(KeyboardTarget::QuakeList) => {
-                if let Chrome::Quake(quake) = &self.chrome {
-                    quake.overlay.focus();
+                if let Some(list) = &self.session_list {
+                    list.overlay.focus();
+                }
+            }
+            Some(KeyboardTarget::Inbox) => {
+                if let Some(sheet) = &self.inbox {
+                    sheet.focus();
                 }
             }
             None => {}

@@ -31,7 +31,12 @@ use self::{app_items::AppItemsFollowed, notices::Notice, requests::Pending, resu
 use super::tab_menu::TabMenuAgent;
 
 pub mod app_items;
+mod branches;
+pub mod desk_attention;
+pub mod inbox;
+mod jumps;
 mod notices;
+mod peek;
 mod requests;
 mod resume;
 mod rows;
@@ -39,15 +44,23 @@ pub mod usage;
 mod view;
 mod window;
 
+pub use branches::{
+    BranchMark, BranchPush, BranchPushResult, BranchPushStatus, BranchRowView, BranchesView,
+    PushAllResults, PushAllView, RemoteLabel, WorktreeLineView,
+};
+pub use peek::PeekScreen;
 pub use requests::{
     AgentOutcome, AgentReply, AgentReplyEffect, AgentRequest, AgentRequestId, AgentRequestKind,
 };
 pub use resume::{AgentResumePromptView, AgentResumeStage};
-pub use rows::{AgentReviewAction, AgentRowLines, AgentRowTask, AgentRowTitle, AgentTaskLine};
+pub use rows::{
+    AgentElapsedTone, AgentReviewAction, AgentRowLines, AgentRowTask, AgentRowTitle, AgentTaskLine,
+};
 pub use view::{
     AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentRowFreshness, AgentRowView, AgentState,
     AgentZone, AgentsPanelView,
 };
+pub use window::agent_tab_session;
 
 /// The most sessions the owner can pin; pinning another forgets the earliest pin.
 pub const PINNED_SESSIONS_MAX: usize = 64;
@@ -55,6 +68,8 @@ pub const PINNED_SESSIONS_MAX: usize = 64;
 #[derive(Debug, Default)]
 pub struct AgentsPanel {
     snapshot: AgentsSnapshot,
+    /// Whether the server sent its agents yet.
+    observed: bool,
     /// Absent until the server sends one; a server that predates threads never does.
     threads: Option<AgentThreadHistory>,
     reviews: LocalReviews,
@@ -72,12 +87,21 @@ pub struct AgentsPanel {
     resume: Option<ResumePrompt>,
     /// Threads resumed lately, the session each resumed in, and when.
     resumed: Vec<(AgentThreadKey, SessionName, AgentTime)>,
+    /// The last lines of the one agent's pane the inbox looks at.
+    peek: Option<peek::Peek>,
+    /// Where the jump to a waiting agent lands next.
+    jumps: jumps::AgentJumps,
+    /// The quake's needs-you sheet.
+    inbox: inbox::AgentsInbox,
+    /// The Branches zone's state.
+    branches: branches::BranchesFollowed,
 }
 
 impl AgentsPanel {
     pub fn observe(&mut self, snapshot: AgentsSnapshot) {
         self.thread_counts.take();
         self.snapshot = snapshot;
+        self.observed = true;
         self.reviews.settle(None, &self.snapshot);
     }
 
@@ -86,6 +110,11 @@ impl AgentsPanel {
         self.thread_counts.take();
         self.threads = Some(history);
         self.reviews.settle(self.threads.as_ref(), &self.snapshot);
+    }
+
+    #[must_use]
+    pub const fn observed(&self) -> bool {
+        self.observed
     }
 
     pub(super) fn remote_agents(&self) -> &[mimux_models::agents::RemoteHostAgents] {

@@ -126,8 +126,8 @@ async fn the_editor_previews_saves_and_reverts_and_dropping_it_reverts_its_previ
 
 #[tokio::test(flavor = "multi_thread")]
 async fn independent_editors_share_saved_choices_and_profile_saves_preserve_them() {
-    use mimux_gui::desktop::{DesktopOptions, DesktopTask};
-    use support::desktop::unconfigured_ghostty;
+    use mimux_gui::desktop::{DesktopOptions, DesktopTask, client::RpcDesktopClient};
+    use support::desktop::{tab_title_modes, unconfigured_ghostty};
 
     let mut fixture = Fixture::start().await;
     fixture.restored().await;
@@ -138,19 +138,24 @@ async fn independent_editors_share_saved_choices_and_profile_saves_preserve_them
         .await
         .unwrap();
 
-    let mut peer = DesktopTask::start_appearance(DesktopOptions {
-        access: fixture.access.clone(),
-        port: ConfiguredServerPort::try_new(fixture.server.port()).unwrap(),
-        profile: None,
-        configuration: fixture.configuration.path().join("config.toml"),
-        inherited: unconfigured_ghostty,
-    })
+    let mut peer = DesktopTask::start_appearance(
+        DesktopOptions {
+            access: fixture.access.clone(),
+            port: ConfiguredServerPort::try_new(fixture.server.port()).unwrap(),
+            profile: None,
+            configuration: fixture.configuration.path().join("config.toml"),
+            inherited: unconfigured_ghostty,
+        },
+        RpcDesktopClient::connect(fixture.access.clone())
+            .await
+            .unwrap(),
+    )
     .await
     .unwrap();
     let quake = peer.appearance_editor();
     assert_eq!(quake.state().appearance, font_size(18));
     let stop = tokio_util::sync::CancellationToken::new();
-    let task = tokio::spawn(peer.run_appearance(stop.clone()));
+    let task = tokio::spawn(peer.run_appearance(stop.clone(), tab_title_modes()));
 
     fixture
         .window
@@ -342,18 +347,23 @@ async fn a_held_preview_keeps_its_file_and_a_quiet_desktop_writes_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_quakes_editor_keeps_answering_after_it_fails_to_read_the_shared_appearance() {
-    use mimux_gui::desktop::{DesktopOptions, DesktopTask};
-    use support::desktop::unconfigured_ghostty;
+    use mimux_gui::desktop::{DesktopOptions, DesktopTask, client::RpcDesktopClient};
+    use support::desktop::{tab_title_modes, unconfigured_ghostty};
 
     let mut fixture = Fixture::start().await;
     fixture.restored().await;
-    let mut peer = DesktopTask::start_appearance(DesktopOptions {
-        access: fixture.access.clone(),
-        port: ConfiguredServerPort::try_new(fixture.server.port()).unwrap(),
-        profile: None,
-        configuration: fixture.configuration.path().join("config.toml"),
-        inherited: unconfigured_ghostty,
-    })
+    let mut peer = DesktopTask::start_appearance(
+        DesktopOptions {
+            access: fixture.access.clone(),
+            port: ConfiguredServerPort::try_new(fixture.server.port()).unwrap(),
+            profile: None,
+            configuration: fixture.configuration.path().join("config.toml"),
+            inherited: unconfigured_ghostty,
+        },
+        RpcDesktopClient::connect(fixture.access.clone())
+            .await
+            .unwrap(),
+    )
     .await
     .unwrap();
     let mut quake = peer.appearance_editor();
@@ -362,7 +372,7 @@ async fn the_quakes_editor_keeps_answering_after_it_fails_to_read_the_shared_app
     let preview = port_directory(&fixture).join("appearance-preview.json");
     fs::create_dir(&preview).unwrap();
     let stop = tokio_util::sync::CancellationToken::new();
-    let task = tokio::spawn(peer.run_appearance(stop.clone()));
+    let task = tokio::spawn(peer.run_appearance(stop.clone(), tab_title_modes()));
     let refreshed = fixture.window.during(quake.refresh()).await;
     assert!(
         matches!(refreshed, Err(AppearanceEditError::Failed(_))),
@@ -387,36 +397,34 @@ async fn the_quakes_editor_keeps_answering_after_it_fails_to_read_the_shared_app
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_quakes_editor_follows_a_tab_title_change_after_its_other_server_updates() {
-    use mimux_gui::desktop::{DesktopOptions, DesktopTask};
+async fn the_quakes_editor_follows_tab_title_changes_through_the_quake() {
     use mimux_models::TerminalTabTitleMode;
-    use support::desktop::unconfigured_ghostty;
+    use mimux_wire::pb;
 
-    let mut fixture = Fixture::start().await;
-    fixture.restored().await;
-    let main = fixture.appearance.take().unwrap();
-    let mut peer = DesktopTask::start_appearance(DesktopOptions {
-        access: fixture.access.clone(),
-        port: ConfiguredServerPort::try_new(fixture.server.port()).unwrap(),
-        profile: None,
-        configuration: fixture.configuration.path().join("config.toml"),
-        inherited: unconfigured_ghostty,
-    })
-    .await
-    .unwrap();
-    let mut quake = peer.appearance_editor();
-    let stop = tokio_util::sync::CancellationToken::new();
-    let task = tokio::spawn(peer.run_appearance(stop.clone()));
+    let mut fixture = Fixture::start_quake("").await;
+    fixture.quake_attached().await;
+    let mut quake = fixture.appearance.take().unwrap();
 
-    // The first change the editor follows shows its follower connected, which also brings the
-    // activity and remote hosts it ignores; the second follows those.
-    for mode in [
-        TerminalTabTitleMode::Terminal,
-        TerminalTabTitleMode::NameAndTerminal,
+    // The first change the quake follows also brings the activity and remote hosts it follows
+    // beside it; the second follows those.
+    for (mode, wire) in [
+        (
+            TerminalTabTitleMode::Terminal,
+            pb::TerminalTabTitleMode::Terminal,
+        ),
+        (
+            TerminalTabTitleMode::NameAndTerminal,
+            pb::TerminalTabTitleMode::NameAndTerminal,
+        ),
     ] {
+        let mut settings = fixture.client.system_settings();
         fixture
             .window
-            .during(main.set_tab_title_mode(mode))
+            .during(
+                settings.set_terminal_tab_title_mode(pb::SetTerminalTabTitleModeRequest {
+                    terminal_tab_title_mode: wire.into(),
+                }),
+            )
             .await
             .unwrap();
         published(&mut fixture, &mut quake, |state| {
@@ -424,7 +432,4 @@ async fn the_quakes_editor_follows_a_tab_title_change_after_its_other_server_upd
         })
         .await;
     }
-
-    stop.cancel();
-    fixture.window.during(task).await.unwrap().unwrap();
 }

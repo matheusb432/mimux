@@ -88,6 +88,7 @@ export class QuakeController {
   #monitors;
   #isDefault;
   #onStateChanged;
+  #onAttentionChanged;
   #link;
   #state = QuakeState.ABSENT;
   #window = null;
@@ -108,11 +109,18 @@ export class QuakeController {
   #buttonTimer = 0;
   #grabSize = null;
 
-  constructor({ applicationId, monitors, isDefault, onStateChanged }) {
+  constructor({
+    applicationId,
+    monitors,
+    isDefault,
+    onStateChanged,
+    onAttentionChanged,
+  }) {
     this.#applicationId = applicationId;
     this.#monitors = monitors;
     this.#isDefault = isDefault;
     this.#onStateChanged = onStateChanged;
+    this.#onAttentionChanged = onAttentionChanged;
     this.#link = new QuakeLink(applicationId, (names) =>
       this.#linkChanged(names),
     );
@@ -128,6 +136,16 @@ export class QuakeController {
 
   get window() {
     return this.#window;
+  }
+
+  /** The agents that need the owner, as the quake last listed them. */
+  get attention() {
+    return this.#link.attention;
+  }
+
+  /** The edge the quake docks to and the monitor it docks on, or null before it docked. */
+  get dock() {
+    return { edge: this.#link.placement.edge, monitor: this.#monitor };
   }
 
   destroy() {
@@ -165,6 +183,7 @@ export class QuakeController {
     const ranMs =
       this.#adoptedAtMs === null ? null : nowMs() - this.#adoptedAtMs;
     this.#link.reset();
+    this.#onAttentionChanged(this);
     this.#release();
     this.#clearLaunchTimer();
     this.#setState(QuakeState.ABSENT);
@@ -423,6 +442,24 @@ export class QuakeController {
     if (hideAction({ state: this.#state }) === "hide") {
       this.#slideOut();
     }
+  }
+
+  /**
+   * Shows the quake on the session of the attention entry `id`; a quake that predates
+   * `ShowAgent` lands on the agent that waited longest instead.
+   */
+  showAgent(id) {
+    this.#link.showAgent(id, (supported) =>
+      this.show(supported ? "request" : "waiting-agent"),
+    );
+  }
+
+  /**
+   * Answers the attention entry `entry` with the answer `key` it lists, calling
+   * `refused(error)` when the quake did not take it.
+   */
+  answerAgent(entry, key, refused) {
+    this.#link.answerAgent(entry, key, refused);
   }
 
   /** Starts the quake through its launcher entry; a background start comes up hidden. */
@@ -903,6 +940,9 @@ export class QuakeController {
   }
 
   #linkChanged(names) {
+    if (names.includes("Attention")) {
+      this.#onAttentionChanged(this);
+    }
     for (const [window, { fresh }] of this.#candidates) {
       if (this.#names(window)) {
         this.#adopt(window, { fresh });

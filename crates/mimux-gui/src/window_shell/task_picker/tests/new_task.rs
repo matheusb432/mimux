@@ -189,10 +189,11 @@ fn enter_adds_the_search_text_verbatim_then_starts_the_task_and_a_failed_start_s
     );
     assert_eq!(
         dispatch.target,
-        TaskPickerTarget::NewSession {
+        TaskPickerTarget::ProjectSession {
             project: project_id("ALP"),
             show: true,
             insert_after: Some(local("alpha")),
+            idle_session: Some(session_name("alpha")),
         }
     );
     assert_eq!(fixture.view().query, "ALP-0013");

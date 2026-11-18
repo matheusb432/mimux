@@ -2,19 +2,20 @@
 //! the Editing row, which picks the window whose values the rows edit, starting with the one that
 //! shows the panel, then titled groups of rows (Shaders, Text, Colors, Window, Tabs) where a
 //! custom value carries a `custom ↺` chip that returns it to Ghostty's and an amber bar marks an
-//! unsaved one, the shader stack in the order it runs with Add shader, font and theme lists that
-//! expand in place, and Revert and Save beside the unsaved count.
+//! unsaved one, the shader roles' rows, whose strip opens over the terminal, font and theme lists
+//! that expand in place, and Revert and Save beside the unsaved count.
 //!
 //! [`AppearancePanel`] decides; this view draws it, turns input into its commands, previews the
-//! draft [`PREVIEW_DEBOUNCE`] after it settles, and sends its requests to the window's
-//! [`AppearanceEditor`] one at a time. The panel takes the keyboard while it shows: arrows move
-//! between rows and step values, Enter expands a row's list, Backspace returns a value to
-//! Ghostty's, Ctrl+S saves, and Esc collapses a list and then closes the panel. Its errors show
-//! in the panel.
+//! draft once it settles, after [`AppearancePanel::preview_delay`], and sends its requests to the
+//! window's [`AppearanceEditor`] one at a time. The panel takes the keyboard while it shows: arrows
+//! move between rows and step values, Enter expands a row's list or opens a role's strip,
+//! Backspace returns a value to Ghostty's, Ctrl+S saves, and Esc closes the strip or collapses a
+//! list and then closes the panel. Its errors show in the panel.
 
 mod choice_list;
 mod rows;
 mod shader_list;
+mod shader_strip;
 mod swatch;
 
 use std::{
@@ -26,22 +27,28 @@ use std::{
 
 use gtk4::{gdk, glib, prelude::*};
 use mimux_gui::{
-    appearance_choices::{AppearanceChoices, ChoiceReadError, load_appearance_choices},
+    appearance_choices::{
+        AppearanceChoices, ChoiceReadError, ShaderFiles, load_appearance_choices,
+    },
     appearance_panel::{
         AppearanceCommand, AppearancePanel, AppearancePanelView, EditorRequest, ExpandedView,
-        PREVIEW_DEBOUNCE, PanelEffect, PanelNotice,
+        PanelEffect, PanelNotice,
     },
     desktop::appearance::AppearanceEditor,
     key_classes::{is_plain, main_key},
 };
 use mimux_models::ghostty::DesktopWindow;
 
+pub(crate) use self::shader_strip::ShaderStrip;
 use self::{
     choice_list::ChoiceList,
     rows::{Footer, Rows, heading},
     shader_list::ShaderList,
 };
-use crate::{overlay_layer::OverlayLayer, sentence::capitalized, side_panel_view::SlotPanel};
+use crate::{
+    overlay_layer::OverlayLayer, sentence::capitalized, shader_pictures::ShaderPictures,
+    side_panel_view::SlotPanel,
+};
 
 const PANEL_WIDTH_MIN_PX: i32 = 280;
 
@@ -52,6 +59,8 @@ pub(crate) struct AppearanceLink {
     pub(crate) editor: AppearanceEditor,
     /// Mimux's configuration, which names the shader catalog.
     pub(crate) configuration: PathBuf,
+    /// The shader files the catalog describes.
+    pub(crate) shader_files: ShaderFiles,
     /// Reads the choice lists off the GTK main thread.
     pub(crate) runtime: tokio::runtime::Handle,
     /// The window that shows the panel, whose values it edits first.
@@ -64,6 +73,11 @@ pub(crate) struct AppearanceHooks {
     pub(crate) close: Box<dyn Fn()>,
     /// Moves the cursor custom shaders read while a previewed shader follows it.
     pub(crate) cursor_motion: Box<dyn Fn(bool)>,
+    /// The strip over the window's terminal where shaders are chosen; without it, a role's row
+    /// opens nothing.
+    pub(crate) strip: Option<Rc<ShaderStrip>>,
+    /// The shaders' pictures, which the strip and the roles' rows show.
+    pub(crate) pictures: Option<Rc<ShaderPictures>>,
 }
 
 pub(crate) struct AppearancePanelWidget {
@@ -79,6 +93,7 @@ pub(crate) struct AppearancePanelWidget {
     panel: RefCell<AppearancePanel>,
     editor: AppearanceEditor,
     configuration: PathBuf,
+    shader_files: ShaderFiles,
     runtime: tokio::runtime::Handle,
     hooks: AppearanceHooks,
     /// Widgets change while drawing; their signals are not the user's.
@@ -103,6 +118,7 @@ impl AppearancePanelWidget {
         let AppearanceLink {
             editor,
             configuration,
+            shader_files,
             runtime,
             window,
         } = link;
@@ -111,7 +127,10 @@ impl AppearancePanelWidget {
             let close = close_handler(this.clone());
             let fonts = ChoiceList::new("Search fonts", &send);
             let themes = ChoiceList::new("Search themes", &send);
-            let shaders = ShaderList::new(&send);
+            let shaders = ShaderList::new(&send, hooks.pictures.clone());
+            if let Some(strip) = &hooks.strip {
+                strip.connect(&send, hooks.pictures.clone());
+            }
             let rows = Rows::new(layer, &send);
             let footer = Footer::new(&send);
             let notice = gtk4::Label::builder()
@@ -158,6 +177,7 @@ impl AppearancePanelWidget {
                 panel: RefCell::new(AppearancePanel::new(editor.state(), window)),
                 editor,
                 configuration,
+                shader_files,
                 runtime,
                 hooks,
                 drawing: Cell::new(false),
@@ -171,6 +191,7 @@ impl AppearancePanelWidget {
         });
         view.install_keys();
         view.follow(view.editor.clone());
+        view.follow_pictures();
         view
     }
 
@@ -231,7 +252,8 @@ impl AppearancePanelWidget {
             .is_some_and(|focus| within(&focus, &self.root))
     }
 
-    fn command(&self, command: AppearanceCommand) {
+    /// Applies `command` as the panel's keys and clicks do.
+    pub(crate) fn command(&self, command: AppearanceCommand) {
         if self.drawing.get() {
             return;
         }
@@ -262,7 +284,8 @@ impl AppearancePanelWidget {
         }
         // Earlier timers still fire; the panel ignores a revision that changed since.
         let this = self.this.clone();
-        glib::timeout_add_local_once(PREVIEW_DEBOUNCE, move || {
+        let delay = self.panel.borrow().preview_delay();
+        glib::timeout_add_local_once(delay, move || {
             if let Some(view) = this.upgrade() {
                 view.panel.borrow_mut().preview_due(revision);
                 view.send_requests();
@@ -321,6 +344,13 @@ impl AppearancePanelWidget {
         }
     }
 
+    /// Draws the roles' rows again as their pictures arrive.
+    fn follow_pictures(&self) {
+        if let Some(pictures) = &self.hooks.pictures {
+            pictures.connect_changed(drawn_while_open(self.this.clone()));
+        }
+    }
+
     /// Follows the states the desktop publishes while the panel lives.
     fn follow(&self, editor: AppearanceEditor) {
         glib::spawn_future_local(follow_editor(self.this.clone(), editor));
@@ -331,9 +361,10 @@ impl AppearancePanelWidget {
         if self.loading_choices.replace(true) {
             return;
         }
-        let reading = self
-            .runtime
-            .spawn(load_appearance_choices(self.configuration.clone()));
+        let reading = self.runtime.spawn(load_appearance_choices(
+            self.configuration.clone(),
+            self.shader_files.clone(),
+        ));
         let this = self.this.clone();
         glib::spawn_future_local(async move {
             let read = reading.await;
@@ -394,8 +425,8 @@ impl AppearancePanelWidget {
             Some(ExpandedView::Themes(list)) => Some(list),
             _ => None,
         };
-        let catalog = match &view.expanded {
-            Some(ExpandedView::Shaders(catalog)) => Some(catalog),
+        let strip = match &view.expanded {
+            Some(ExpandedView::Shaders(strip)) => Some(strip),
             _ => None,
         };
         match fonts {
@@ -408,12 +439,14 @@ impl AppearancePanelWidget {
         }
         self.rows.show_expanded(fonts.is_some(), themes.is_some());
         self.shaders.show(
-            &view.shaders.value,
+            &view.shaders,
             view.keyboard_row,
-            catalog,
             &self.scroller,
             follows_command,
         );
+        if let Some(shader_strip) = &self.hooks.strip {
+            shader_strip.show(strip.filter(|_| self.open.get()));
+        }
         let search = match (fonts, themes) {
             (Some(_), _) => Some(self.fonts.search()),
             (None, Some(_)) => Some(self.themes.search()),
@@ -460,6 +493,17 @@ impl SlotPanel for AppearancePanelWidget {
         self.open.set(false);
         self.panel.borrow_mut().close();
         self.changed();
+    }
+}
+
+/// Draws the panel again while it is open.
+fn drawn_while_open(view: Weak<AppearancePanelWidget>) -> impl Fn() {
+    move || {
+        if let Some(view) = view.upgrade()
+            && view.open.get()
+        {
+            view.draw();
+        }
     }
 }
 

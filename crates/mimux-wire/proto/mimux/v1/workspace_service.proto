@@ -49,6 +49,8 @@ message WorkspacePeerReplication {
   optional WorkspaceCursor cursor = 7;
   optional int64 joined_at_unix_millis = 8;
   optional int64 synced_at_unix_millis = 9;
+  // Each module's presence list the peer's stream last sent; empty while no stream lasts.
+  repeated WorkspacePresence presence = 10;
 }
 
 message WorkspacePeerPending {}

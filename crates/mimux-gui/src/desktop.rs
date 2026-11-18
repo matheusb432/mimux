@@ -7,9 +7,9 @@
 //! caller's Tokio runtime until the window closes. A failed picker request leaves its message in
 //! the window's [`DesktopStatus`] and the desktop carries on.
 
-mod agents;
+pub(crate) mod agents;
 pub mod appearance;
-pub(crate) mod client;
+pub mod client;
 pub(crate) mod renderer;
 pub mod requests;
 pub(crate) mod server_updates;
@@ -26,12 +26,13 @@ use mimux_application::ghostty::{
     initialize_desktop::{self, InitializeDesktop},
     kill_desktop_session,
     move_desktop_tabs::{self, MoveDesktopTabs},
-    open_available_desktop_session,
+    open_available_desktop_session::{self, OpenedAvailableSession},
     open_desktop_session::{self, OpenDesktopSession},
     select_desktop_profile::{self, SelectDesktopProfile},
 };
 use mimux_models::{
-    HostSession, Profile, ProfileId, RemoteHost,
+    HostSession, Profile, ProfileId, RemoteHost, ScratchSessionBase, SessionName,
+    TerminalTabTitleMode,
     connections::ConfiguredServerPort,
     ghostty::{InheritedAppearance, PreviewOwner},
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
@@ -46,7 +47,7 @@ use tokio::{
 use self::{
     appearance::{
         AppearanceEditor, AppearanceRequest, AppearanceRequestKind, AppearanceRequests,
-        change_watch::SharedAppearanceWatch, shared,
+        AwaitingAppearanceRequests, change_watch::SharedAppearanceWatch, shared,
     },
     client::RpcDesktopClient,
     renderer::ShellRenderer,
@@ -60,8 +61,8 @@ use crate::{
     server_access::ServerAccess,
     task_picker_state::TaskPickerStateFile,
     window_shell::{
-        DesktopStatus, ProfileChoice, RequestedProfile, ShellCommand, ShellEvent,
-        agents::{AgentOutcome, AgentReply, AgentRequest, AgentRequestKind},
+        DesktopStatus, ProfileChoice, RequestedProfile, ScratchFolder, ShellCommand, ShellEvent,
+        agents::{AgentOutcome, AgentReply, AgentRequest},
         palette::{PaletteOutcome, PaletteReply, PaletteRequest, PaletteRequestKind},
     },
 };
@@ -104,17 +105,24 @@ pub struct DesktopTask {
 impl DesktopTask {
     /// Connects, checks the terminal lifecycle, selects the profile, and reads its catalog.
     pub async fn start(options: DesktopOptions) -> anyhow::Result<Self> {
-        Self::start_with_settings(options, false).await
+        let client = RpcDesktopClient::connect(options.access.clone())
+            .await
+            .with_context(|| format!("connecting to the Mimux server on port {}", options.port))?;
+        Self::start_with_settings(options, client, false).await
     }
 
-    /// Initializes the quake's or Ask window's appearance editor without remembering a main-window
-    /// profile.
-    pub async fn start_appearance(options: DesktopOptions) -> anyhow::Result<Self> {
-        Self::start_with_settings(options, true).await
+    /// Initializes the quake's or Ask window's appearance editor on that window's `client`,
+    /// without remembering a main-window profile.
+    pub async fn start_appearance(
+        options: DesktopOptions,
+        client: RpcDesktopClient,
+    ) -> anyhow::Result<Self> {
+        Self::start_with_settings(options, client, true).await
     }
 
     async fn start_with_settings(
         options: DesktopOptions,
+        client: RpcDesktopClient,
         keep_profile: bool,
     ) -> anyhow::Result<Self> {
         let DesktopOptions {
@@ -124,9 +132,6 @@ impl DesktopTask {
             configuration,
             inherited: read_inherited,
         } = options;
-        let client = RpcDesktopClient::connect(access.clone())
-            .await
-            .with_context(|| format!("connecting to the Mimux server on port {port}"))?;
         let mut settings = DesktopSettingsFile::new(&configuration, port);
         let task_picker_state = TaskPickerStateFile::new(&configuration, port);
         if keep_profile {
@@ -159,6 +164,12 @@ impl DesktopTask {
     /// Answers settings pickers' `requests`, which the window's settings bus queues, while running.
     pub fn answer_requests(&mut self, requests: DesktopRequests) {
         self.requests = Some(requests);
+    }
+
+    /// Answers the editor that `awaiting` held for it, replacing the last editor, as
+    /// [`Self::appearance_editor`] does.
+    pub fn adopt_appearance_editor(&mut self, awaiting: AwaitingAppearanceRequests) {
+        self.appearance = Some(awaiting.0);
     }
 
     /// The window's appearance editor, which previews as this process. The desktop answers one
@@ -258,7 +269,7 @@ impl DesktopTask {
                 window.viewed = session;
                 Ok(())
             }
-            ShellEvent::Closed { key, reason } => {
+            ShellEvent::Closed { key, reason, .. } => {
                 self.apply(DesktopEvent::Closed { key, reason }, renderer)
                     .await
             }
@@ -290,10 +301,13 @@ impl DesktopTask {
                 self.answer_task_picker(request, window);
                 Ok(())
             }
+            ShellEvent::StartScratch { host, folder, .. } => {
+                self.start_shell_for_quake(host.as_ref(), &folder, renderer)
+                    .await
+            }
             // The session window starts sessions in projects through its palette, a window that
             // keeps its own sessions lists them, and only the Ask window is summoned.
-            ShellEvent::StartScratch { .. }
-            | ShellEvent::StartProjectShell { .. }
+            ShellEvent::StartProjectShell { .. }
             | ShellEvent::OpenProjectSession { .. }
             | ShellEvent::RefreshSessions
             | ShellEvent::Summon(_)
@@ -313,27 +327,16 @@ impl DesktopTask {
     }
 
     /// Answers the quake's or Ask window's editor without following or changing the main
-    /// window's saved tabs, until `stop`. Failing to follow the shared appearance is logged, once
+    /// window's saved tabs, until `stop`, taking the tab title setting from `tab_title_modes`,
+    /// which that window's task follows. Failing to follow the shared appearance is logged, once
     /// until the failure changes or ends, and the editor carries on, as the session window's
     /// desktop does; only failing to watch the shared appearance ends it early.
     pub async fn run_appearance(
         mut self,
         stop: tokio_util::sync::CancellationToken,
+        mut tab_title_modes: watch::Receiver<TerminalTabTitleMode>,
     ) -> anyhow::Result<()> {
-        let (_activity, activity_interest) =
-            watch::channel(TerminalActivitySubscriptions::default());
-        // The window's own follower reports whether it reaches the server; this one only
-        // learns the tab title setting.
-        let mut follower = ServerFollower::spawn(
-            self.access.with_separate_link(),
-            Interests {
-                subscription: None,
-                activity: activity_interest,
-                agents: AgentsInterest::None,
-                usage: false,
-                app_items: false,
-            },
-        );
+        let mut tab_title_modes_open = true;
         let shared_appearance = self.watch_shared_appearance().await?;
         let mut preview_liveness = preview_liveness_timer();
         let mut failures = FailureLog::default();
@@ -364,9 +367,14 @@ impl DesktopTask {
                     }
                     None => Some(self.release_appearance_editor().await),
                 },
-                Some(update) = follower.next() => {
-                    if let ServerUpdate::Desktop(DesktopEvent::TabTitleMode(mode)) = update {
-                        self.desktop.synchronize_tab_title_mode(mode);
+                changed = tab_title_modes.changed(), if tab_title_modes_open => {
+                    match changed {
+                        Ok(()) => {
+                            let mode = *tab_title_modes.borrow_and_update();
+                            self.desktop.synchronize_tab_title_mode(mode);
+                        }
+                        // The window's task stopped, which the window closing stops this next.
+                        Err(_) => tab_title_modes_open = false,
                     }
                     None
                 }
@@ -377,7 +385,6 @@ impl DesktopTask {
             };
         }
         self.end_preview().await;
-        follower.stop().await;
         Ok(())
     }
 
@@ -599,80 +606,40 @@ impl DesktopTask {
                 renderer.notify(ShellCommand::AppNames(names)).await;
                 Ok(())
             }
+            ServerUpdate::Branches(snapshot) => {
+                renderer.notify(ShellCommand::Branches(snapshot)).await;
+                Ok(())
+            }
         }
     }
 
     /// Opens an agent's session as the palette opens a session outside the profile, here and
-    /// now; answers, reviews, resumes, and task reads run in the background, since an answer or a
-    /// resume may wait on another host.
+    /// now, or says it runs outside every project, which the quake window shows; the rest runs in
+    /// the background, as [`agents::answer_off_loop`] does.
     async fn answer_agent_panel(
         &mut self,
         request: AgentRequest,
         renderer: &ShellRenderer,
         commands: &mpsc::Sender<ShellCommand>,
     ) {
-        match request.kind {
-            AgentRequestKind::Open(session) => {
-                let result = open_available_desktop_session::execute(
-                    OpenDesktopSession::new(session),
-                    &mut self.desktop,
-                    &self.client,
-                    renderer,
-                )
-                .await;
-                let outcome = match result {
-                    Ok(()) => AgentOutcome::Done,
-                    Err(error) => AgentOutcome::Failed(format!("{error:#}")),
-                };
-                renderer
-                    .notify(ShellCommand::Agent(AgentReply {
-                        id: request.id,
-                        outcome,
-                    }))
-                    .await;
-            }
-            AgentRequestKind::Answer(answer) => {
-                tokio::spawn(agents::answer(
-                    self.access.clone(),
-                    request.id,
-                    answer,
-                    commands.clone(),
-                ));
-            }
-            AgentRequestKind::Reveal { app, link } => {
-                tokio::spawn(agents::reveal(
-                    self.access.clone(),
-                    request.id,
-                    app,
-                    link,
-                    commands.clone(),
-                ));
-            }
-            AgentRequestKind::Close(thread) => {
-                tokio::spawn(agents::review(
-                    self.access.clone(),
-                    request.id,
-                    agents::Review::Close(thread),
-                    commands.clone(),
-                ));
-            }
-            AgentRequestKind::Reopen(thread) => {
-                tokio::spawn(agents::review(
-                    self.access.clone(),
-                    request.id,
-                    agents::Review::Reopen(thread),
-                    commands.clone(),
-                ));
-            }
-            AgentRequestKind::Resume(resume) => {
-                tokio::spawn(agents::resume(
-                    self.access.clone(),
-                    request.id,
-                    resume,
-                    commands.clone(),
-                ));
-            }
-        }
+        let Some((id, session)) = agents::answer_off_loop(&self.access, request, commands) else {
+            return;
+        };
+        let result = open_available_desktop_session::execute(
+            OpenDesktopSession::new(session),
+            &mut self.desktop,
+            &self.client,
+            renderer,
+        )
+        .await;
+        let outcome = match result {
+            Ok(OpenedAvailableSession::InProfile) => AgentOutcome::Done,
+            Ok(OpenedAvailableSession::OutsideEveryProject) => AgentOutcome::OutsideEveryProject,
+            Err(error) => AgentOutcome::Failed(format!("{error:#}")),
+        };
+        renderer
+            .notify(ShellCommand::Agent(AgentReply { id, outcome }))
+            .await;
     }
 
     /// Reads what the profile selector lists beyond the catalog in the background, so the
@@ -746,7 +713,7 @@ impl DesktopTask {
                 )
                 .await,
             ),
-            PaletteRequestKind::OpenAvailable(session) => done(
+            PaletteRequestKind::OpenAvailable(session) => done(opened_in_profile(
                 open_available_desktop_session::execute(
                     OpenDesktopSession::new(session),
                     &mut self.desktop,
@@ -754,7 +721,7 @@ impl DesktopTask {
                     renderer,
                 )
                 .await,
-            ),
+            )),
             PaletteRequestKind::Kill(session) => done(self.kill(session, renderer).await),
             PaletteRequestKind::LoadProfileProjects(profile_id) => self
                 .client
@@ -800,6 +767,27 @@ impl DesktopTask {
                 .await;
         }
         moved
+    }
+
+    /// Starts a session outside every project on this machine, or on `host`, in `folder` there,
+    /// and has the window ask the quake window to show it, since the session window keeps no such
+    /// sessions.
+    async fn start_shell_for_quake(
+        &self,
+        host: Option<&RemoteHost>,
+        folder: &ScratchFolder,
+        renderer: &ShellRenderer,
+    ) -> anyhow::Result<()> {
+        let base = ScratchSessionBase::try_new(SessionName::try_new(
+            crate::quake::SCRATCH_SESSION_BASE.to_owned(),
+        )?)?;
+        let session = self
+            .client
+            .start_scratch_session(&base, host, folder)
+            .await
+            .context("starting a shell for the quake window")?;
+        renderer.notify(ShellCommand::OpenInQuake(session)).await;
+        Ok(())
     }
 
     /// Ends a profile session on its machine, as the palette and a tab's menu ask.
@@ -879,6 +867,17 @@ struct WindowRequests {
     task_drafts: TaskDrafts,
 }
 
+/// Whether a palette's or the task picker's session opened in the profile; the catalogs they list
+/// hold only sessions of active projects.
+fn opened_in_profile(opened: anyhow::Result<OpenedAvailableSession>) -> anyhow::Result<()> {
+    match opened? {
+        OpenedAvailableSession::InProfile => Ok(()),
+        OpenedAvailableSession::OutsideEveryProject => {
+            anyhow::bail!("session belongs to no active project")
+        }
+    }
+}
+
 /// Follows the selected profile's saved tabs, the activity of the sessions the window shows,
 /// and every agent with the thread history, for the Agents panel.
 fn follow(
@@ -894,6 +893,7 @@ fn follow(
             agents: AgentsInterest::AgentsAndThreads,
             usage: true,
             app_items: true,
+            branches: true,
         },
     )
 }

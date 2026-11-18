@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub use continues::{AGENT_TURN_CONTINUES_MAX, AgentContinue};
 pub use reconciliation::{AgentProcessLiveness, ClaudeLiveSession, ClaudeSessionStatus};
 
 use super::{
@@ -19,7 +20,9 @@ use crate::{
     terminal_activity::{TerminalForeground, TerminalPaneId},
 };
 
+mod continues;
 mod reconciliation;
+mod silence;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentReportOutcome {
@@ -28,8 +31,8 @@ pub enum AgentReportOutcome {
     Ignored,
     Unchanged,
     Changed,
-    /// The agent started waiting on its owner, its turn failed, or it finished a turn with no
-    /// subagent left working for it.
+    /// The agent started waiting on its owner, its turn failed with no continue left to retry it,
+    /// or it finished a turn with no subagent left working for it.
     RaisesAttention,
 }
 
@@ -101,6 +104,8 @@ pub(super) struct AgentRecord {
     claude_home: Option<ClaudeHome>,
     first_seen_at: AgentTime,
     ended: Option<AgentThreadEnd>,
+    continues: continues::AgentTurnContinues,
+    silence: silence::AgentSilence,
 }
 
 /// What a drain persists of a record, but the context, tokens, and report time, which ride
@@ -147,6 +152,8 @@ impl AgentRecord {
             claude_home: None,
             first_seen_at: at,
             ended: None,
+            continues: continues::AgentTurnContinues::default(),
+            silence: silence::AgentSilence::new(at),
         }
     }
 
@@ -155,6 +162,7 @@ impl AgentRecord {
     fn registered(pane: TerminalPaneId, at: AgentTime, now: AgentTime) -> Self {
         Self {
             owner_epoch: AgentOwnerEpoch::default().after(now),
+            silence: silence::AgentSilence::new(now),
             ..Self::new(pane, at)
         }
     }
@@ -271,6 +279,7 @@ impl AgentRecord {
         self.activity = activity;
         self.revision = self.revision.next();
         self.activity_changed_at = at;
+        self.continues.due_at = None;
         (true, needs_owner)
     }
 
@@ -527,9 +536,9 @@ pub struct AgentRegistry {
 }
 
 impl AgentRegistry {
-    /// Applies a report, minting the epochs it takes threads up at as of its own time. A thread
-    /// that ended here since the last drain revives on activity after its end; any other thread
-    /// the registry does not hold registers as new when its event can.
+    /// Applies a report, minting the epochs it takes threads up at, and hearing the agent, as of
+    /// its own time. A thread that ended here since the last drain revives on activity after its
+    /// end; any other thread the registry does not hold registers as new when its event can.
     pub fn apply(&mut self, report: AgentReport) -> AgentReportOutcome {
         let now = report.observed_at;
         self.apply_adopting(report, AgentThreadAdoption::Fresh, now)
@@ -538,7 +547,8 @@ impl AgentRegistry {
     /// Applies a report for a thread the registry may not hold, taking it up as `adoption`
     /// decided from the thread's stored row. A thread that ended here since the last drain
     /// revives from what the registry holds instead, which is newer than its row. A thread it
-    /// registers or revives takes the epoch this host mints at `now`.
+    /// registers or revives takes the epoch this host mints at `now`, when this host hears the
+    /// agent.
     pub fn apply_adopting(
         &mut self,
         report: AgentReport,
@@ -657,6 +667,19 @@ impl AgentRegistry {
     }
 
     fn fold(&mut self, report: AgentReport, now: AgentTime) -> AgentReportOutcome {
+        let heard = self
+            .agents
+            .get_mut(&report.thread)
+            .is_some_and(|record| record.hear(&report.event, now));
+        let outcome = self.fold_event(report, now);
+        if heard && !outcome.changed() {
+            AgentReportOutcome::Changed
+        } else {
+            outcome
+        }
+    }
+
+    fn fold_event(&mut self, report: AgentReport, now: AgentTime) -> AgentReportOutcome {
         let AgentReport {
             thread,
             pane,
@@ -724,6 +747,7 @@ impl AgentRegistry {
             return AgentReportOutcome::Ignored;
         }
         let registered = !self.agents.contains_key(&thread);
+        let harness = thread.harness;
         let record = self
             .agents
             .entry(thread)
@@ -746,8 +770,11 @@ impl AgentRegistry {
         record.tasks = tasks;
         record.claude_home = claude_home;
         record.working_directory = working_directory;
+        let turn_move = continues::AgentTurnMove::from_event(&event);
         let (changed, raises_attention) = record.apply(event, observed_at);
-        if raises_attention {
+        let continuing = turn_move
+            .is_some_and(|turn_move| record.follow_continues(turn_move, harness, observed_at));
+        if raises_attention && !continuing {
             AgentReportOutcome::RaisesAttention
         } else if changed || environment_changed || pane_changed || inferred {
             AgentReportOutcome::Changed
@@ -1048,6 +1075,7 @@ impl AgentRegistry {
                     context_tokens: record.status_line.context_tokens,
                     title: record.status_line.session_name.clone(),
                     claude_home: record.claude_home.clone(),
+                    silent_since: record.silence.since(),
                 })
             })
             .collect();

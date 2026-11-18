@@ -1,32 +1,32 @@
-//! Joins two boxes' workspaces once: the other box becomes a copy of the joining box's workspace,
-//! keeping only its paired devices, which the joining box takes too, after both databases are
-//! backed up; then each joins the other.
+//! Joins two boxes once through the replica layer: the other box becomes a copy of the joining
+//! box's records of every module, keeping only its records of union kinds, such as its paired
+//! devices, which the joining box takes too, after both databases are backed up; then each joins
+//! the other.
 
 use std::time::Duration;
 
 use anyhow::Context as _;
-use mimux_application::workspace::{
-    add_workspace_devices::{self, AddWorkspaceDevices},
-    adopt_workspace::{self, AdoptWorkspace},
-    get_workspace_peers::{self, GetWorkspacePeers},
-    get_workspace_store::{self, GetWorkspaceStore},
-    join_workspace_peer::{self, JoinWorkspacePeer},
-    leave_workspace_peer::{self, LeaveWorkspacePeer},
-    list_workspace_records::{self, ListWorkspaceRecords},
-    workspace_store::WorkspaceApplyRefusal,
-};
 use mimux_infra::ssh::SshWorkspaceObserver;
-use mimux_models::{
-    MachineName, RemoteHost,
-    workspace::{
-        WorkspaceAnnouncement, WorkspaceRecord, WorkspaceRecordId, WorkspaceRecordKind,
-        WorkspaceReplacementKind, WorkspaceSyncRevision, replace_workspace,
-    },
+use mimux_models::{MachineName, RemoteHost};
+use mimux_replica_application::{
+    add_union_records::{self, AddUnionRecords},
+    adopt_replica_records::{self, AdoptReplicaRecords},
+    get_replica_peers::{self, GetReplicaPeers},
+    get_replica_store::{self, GetReplicaStore},
+    join_replica_peer::{self, JoinReplicaPeer},
+    leave_replica_peer::{self, LeaveReplicaPeer},
+    list_replica_records::{self, ListReplicaRecords},
+    plan_replica_join::{self, PlanReplicaJoin},
+    ports::JoinKindReport,
+};
+use mimux_replica_models::{
+    RecordEnvelope, RecordKindName, RecordName, ReplicaAnnouncement, ReplicaApplyRefusal,
+    ReplicaSyncRevision,
 };
 use mimux_wire::pb;
 use prost::Message as _;
 
-use super::{WorkspaceReplication, now_unix_millis, publish_kinds};
+use super::{WorkspaceReplication, now_unix_millis, publish_kinds, record_kinds};
 use crate::{connections::ConnectionSecurity, state::AppState};
 
 /// Bounds pulling a peer's whole workspace.
@@ -54,10 +54,9 @@ pub(crate) enum JoinError {
 #[derive(Debug, Default)]
 pub(crate) struct Joined {
     /// What the host loses and keeps, by kind.
-    pub(crate) host_kinds:
-        std::collections::BTreeMap<WorkspaceRecordKind, WorkspaceReplacementKind>,
-    /// The host's devices this box refused, after which neither box changed.
-    pub(crate) refused: Vec<(WorkspaceRecordId, WorkspaceApplyRefusal)>,
+    pub(crate) host_kinds: std::collections::BTreeMap<RecordKindName, JoinKindReport>,
+    /// The host's records of union kinds this box refused, after which neither box changed.
+    pub(crate) refused: Vec<(RecordName, ReplicaApplyRefusal)>,
     /// The writes the host refused, after which it did not change.
     pub(crate) peer_refused: Vec<PeerRefusal>,
     pub(crate) local_backup: Option<String>,
@@ -68,7 +67,7 @@ pub(crate) struct Joined {
 pub(crate) struct Adopted {
     pub(crate) adopted: usize,
     pub(crate) deleted: usize,
-    pub(crate) refused: Vec<(WorkspaceRecordId, WorkspaceApplyRefusal)>,
+    pub(crate) refused: Vec<(RecordName, ReplicaApplyRefusal)>,
     pub(crate) committed: bool,
 }
 
@@ -108,29 +107,24 @@ fn configured(state: &AppState, host: &str) -> Result<(MachineName, RemoteHost),
 }
 
 async fn joined(state: &AppState, peer: &MachineName) -> anyhow::Result<bool> {
-    let mut connection = state.database.acquire().await?;
-    Ok(
-        get_workspace_peers::execute(GetWorkspacePeers, &mut connection)
-            .await?
-            .iter()
-            .any(|joined| joined.machine == *peer),
-    )
+    Ok(get_replica_peers::execute(GetReplicaPeers, &state.db)
+        .await?
+        .iter()
+        .any(|joined| joined.machine == *peer))
 }
 
 /// Every record this box holds.
-async fn held_records(state: &AppState) -> anyhow::Result<Vec<WorkspaceRecord>> {
-    let mut connection = state.database.acquire().await?;
-    let through = get_workspace_store::execute(GetWorkspaceStore, &mut connection)
+async fn held_records(state: &AppState) -> anyhow::Result<Vec<RecordEnvelope>> {
+    let through = get_replica_store::execute(GetReplicaStore, &state.db)
         .await?
         .sync_rev;
+    let kinds = record_kinds(&state.db)?;
     let mut records = Vec::new();
-    let mut after = WorkspaceSyncRevision::default();
+    let mut after = ReplicaSyncRevision::default();
     while after < through {
-        let page = list_workspace_records::execute(
-            ListWorkspaceRecords { after, through },
-            &mut connection,
-        )
-        .await?;
+        let page =
+            list_replica_records::execute(ListReplicaRecords { after, through }, &state.db, &kinds)
+                .await?;
         after = page.through();
         records.extend(page.into_records());
     }
@@ -156,7 +150,7 @@ async fn pulled_records(
     state: &AppState,
     peer: &MachineName,
     host: &RemoteHost,
-) -> Result<Vec<WorkspaceRecord>, JoinError> {
+) -> Result<Vec<RecordEnvelope>, JoinError> {
     let pull = async {
         let mut observer = state
             .remote_hosts
@@ -165,10 +159,11 @@ async fn pulled_records(
             .map_err(JoinError::Unexpected)?;
         let announcement = match next_response(&mut observer).await? {
             pb::watch_workspace_response::Response::Announcement(announcement) => {
-                WorkspaceAnnouncement::try_from(announcement)
+                ReplicaAnnouncement::try_from(announcement)
                     .context("reading the peer's announcement")?
             }
-            pb::watch_workspace_response::Response::Records(_) => {
+            pb::watch_workspace_response::Response::Records(_)
+            | pb::watch_workspace_response::Response::Presence(_) => {
                 return Err(JoinError::Peer(format!(
                     "{host} sent records before announcing itself"
                 )));
@@ -181,13 +176,22 @@ async fn pulled_records(
                 announcement.machine
             )));
         }
+        if !announcement.readable() {
+            return Err(JoinError::Peer(format!(
+                "{host} streams records in format {} and this Mimux reads another; update both \
+                 boxes to one build before joining",
+                announcement.format.get()
+            )));
+        }
         let mut records = Vec::new();
-        let mut through = WorkspaceSyncRevision::default();
+        let mut through = ReplicaSyncRevision::default();
         while through < announcement.sync_rev {
-            let pb::watch_workspace_response::Response::Records(page) =
-                next_response(&mut observer).await?
-            else {
-                return Err(JoinError::Peer(format!("{host} announced itself twice")));
+            let page = match next_response(&mut observer).await? {
+                pb::watch_workspace_response::Response::Records(page) => page,
+                pb::watch_workspace_response::Response::Presence(_) => continue,
+                pb::watch_workspace_response::Response::Announcement(_) => {
+                    return Err(JoinError::Peer(format!("{host} announced itself twice")));
+                }
             };
             let page = mimux_wire::decode_workspace_records(page)
                 .map_err(|error| JoinError::Peer(format!("reading {host}'s records: {error}")))?;
@@ -232,18 +236,26 @@ impl WorkspaceReplication {
         }
         let peer_records = pulled_records(state, &peer, &remote).await?;
         let held = held_records(state).await?;
-        let replacement = replace_workspace(&held, &peer_records);
-        let rehearsal = add_workspace_devices::execute(
-            AddWorkspaceDevices {
-                devices: replacement.devices.clone(),
+        let kinds = record_kinds(&state.db)?;
+        let plan = plan_replica_join::execute(
+            PlanReplicaJoin {
+                source: &held,
+                copy: &peer_records,
+            },
+            &kinds,
+        )?;
+        let rehearsal = add_union_records::execute(
+            AddUnionRecords {
+                records: plan.union_records.clone(),
                 rehearse: true,
             },
             &state.db,
+            &kinds,
         )
         .await?;
         let peer_rehearsal = peer_adoption(state, &remote, true).await?;
         let mut joined = Joined {
-            host_kinds: replacement.kinds,
+            host_kinds: plan.report,
             refused: rehearsal.refused,
             peer_refused: peer_rehearsal.refused,
             ..Joined::default()
@@ -263,32 +275,28 @@ impl WorkspaceReplication {
             .await
             .map_err(|end| JoinError::Peer(format!("backing up {host}: {end}")))?;
         joined.peer_backup = Some(backup_path(&peer_backup));
-        let added = add_workspace_devices::execute(
-            AddWorkspaceDevices {
-                devices: replacement.devices,
+        let added = add_union_records::execute(
+            AddUnionRecords {
+                records: plan.union_records,
                 rehearse: false,
             },
             &state.db,
+            &kinds,
         )
         .await?;
         if !added.committed {
             joined.refused = added.refused;
             return Ok(joined);
         }
-        let added: Vec<_> = added
-            .applied
-            .into_iter()
-            .map(|applied| (WorkspaceRecordKind::PairedDevice, applied))
-            .collect();
-        publish_kinds(state, security, &added).await;
-        self.refresh(&state.database).await;
+        publish_kinds(state, security, &added.applied).await;
+        self.refresh(&state.db).await;
         let adoption = peer_adoption(state, &remote, false).await?;
         joined.peer_refused = adoption.refused;
         if !adoption.committed {
             return Ok(joined);
         }
-        join_workspace_peer::execute(
-            JoinWorkspacePeer {
+        join_replica_peer::execute(
+            JoinReplicaPeer {
                 peer,
                 now_unix_millis: now_unix_millis(),
             },
@@ -300,8 +308,8 @@ impl WorkspaceReplication {
         Ok(joined)
     }
 
-    /// Makes this box a copy of `host`'s workspace, keeping only its paired devices, then joins
-    /// it; a rehearsal only finds what this box would refuse.
+    /// Makes this box a copy of `host`'s records, keeping only its records of union kinds, such
+    /// as its paired devices, then joins it; a rehearsal only finds what this box would refuse.
     pub(crate) async fn adopt(
         &self,
         state: &AppState,
@@ -312,8 +320,8 @@ impl WorkspaceReplication {
         let (peer, remote) = configured(state, host)?;
         let peer_records = pulled_records(state, &peer, &remote).await?;
         let held = held_records(state).await?;
-        let adopted = adopt_workspace::execute(
-            AdoptWorkspace {
+        let adopted = adopt_replica_records::execute(
+            AdoptReplicaRecords {
                 peer,
                 peer_records,
                 held_records: held,
@@ -321,6 +329,7 @@ impl WorkspaceReplication {
                 now_unix_millis: now_unix_millis(),
             },
             &state.db,
+            &record_kinds(&state.db)?,
         )
         .await?;
         if adopted.committed {
@@ -340,13 +349,7 @@ impl WorkspaceReplication {
     pub(crate) async fn leave(&self, state: &AppState, host: &str) -> Result<bool, JoinError> {
         let peer = MachineName::try_new(host.to_owned())
             .map_err(|_| JoinError::UnknownHost(host.to_owned()))?;
-        let mut connection = state
-            .database
-            .acquire()
-            .await
-            .context("leaving a workspace peer")?;
-        let left =
-            leave_workspace_peer::execute(LeaveWorkspacePeer { peer }, &mut connection).await?;
+        let left = leave_replica_peer::execute(LeaveReplicaPeer { peer }, &state.db).await?;
         self.peers_changed();
         Ok(left)
     }

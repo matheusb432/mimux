@@ -27,6 +27,7 @@ use crate::{
     },
     geometry::{SurfaceLayout, SurfacePoint, ViewportPosition},
     input::{FocusChange, KeyInput, MouseAction, MouseInput, WheelTarget},
+    render_hold::{FrameSource, RenderHold},
     selection_gesture::SelectionGesture,
 };
 
@@ -87,12 +88,17 @@ pub struct TerminalDefaults {
     /// Bytes of kitty graphics images each screen keeps, as Ghostty's `image-storage-limit`;
     /// zero refuses images.
     pub image_storage_bytes_max: u32,
+    /// Decoded bytes one Kitty clipboard protocol (OSC 5522) write may carry, as Ghostty's
+    /// `clipboard-write-limit-bytes`; `usize::MAX` removes the limit.
+    pub clipboard_write_bytes_max: usize,
 }
 
 /// One terminal's emulator state; see the [crate documentation](crate) for its threading rules.
 pub struct TerminalEngine {
     pub(crate) terminal: Terminal<'static, 'static>,
-    render_state: RenderState<'static>,
+    /// Shared with the render hold effect, which captures the screen a hold keeps.
+    render_state: Rc<RefCell<RenderState<'static>>>,
+    render_hold: Rc<Cell<RenderHold>>,
     row_iterator: RowIterator<'static>,
     cell_iterator: CellIterator<'static>,
     image_iterator: ImageIterator<'static>,
@@ -133,6 +139,11 @@ impl TerminalEngine {
         let events = Rc::new(RefCell::new(Vec::new()));
         let layout = Rc::new(Cell::new(options.layout));
         register_effects(&mut terminal, &events, &layout)?;
+        let render_state = Rc::new(RefCell::new(
+            RenderState::new().during("create the render state")?,
+        ));
+        let render_hold = Rc::new(Cell::new(RenderHold::Released));
+        register_render_hold(&mut terminal, &render_state, &render_hold)?;
         terminal
             .set_mode(Mode::GRAPHEME_CLUSTER, true)
             .during("enable grapheme clustering")?;
@@ -148,7 +159,8 @@ impl TerminalEngine {
         install_png_decoder()?;
         let mut engine = Self {
             terminal,
-            render_state: RenderState::new().during("create the render state")?,
+            render_state,
+            render_hold,
             row_iterator: RowIterator::new().during("create the row iterator")?,
             cell_iterator: CellIterator::new().during("create the cell iterator")?,
             image_iterator: ImageIterator::new().during("create the image iterator")?,
@@ -227,8 +239,19 @@ impl TerminalEngine {
             .set_default_cursor_blink(Some(defaults.cursor_blinking))
             .during("set the default cursor blink")?
             .set_kitty_image_storage_limit(u64::from(defaults.image_storage_bytes_max))
-            .during("limit the kitty image storage")?;
+            .during("limit the kitty image storage")?
+            .set_clipboard_write_max_bytes(Some(defaults.clipboard_write_bytes_max))
+            .during("limit kitty clipboard writes")?;
         Ok(())
+    }
+
+    /// Records whether the terminal's view shows, as Ghostty's surface records its occlusion;
+    /// returns the visibility report (mode 2033) a change sends a program that asked for one.
+    pub fn set_visible(&mut self, visible: bool) -> Result<Vec<TerminalEvent>, EngineError> {
+        self.terminal
+            .set_visible(Some(visible))
+            .during("set the terminal's visibility")?;
+        Ok(self.take_events())
     }
 
     /// The title the program set, or an empty string.
@@ -261,15 +284,59 @@ impl TerminalEngine {
     /// damaged rows.
     ///
     /// Playing kitty animations advance to the frame due now first, at most one frame each, as
-    /// Ghostty's renderer advances them before each frame; see [`Self::image_frame_due`].
+    /// Ghostty's renderer advances them before each frame; see [`Self::frame_due`].
     ///
     /// A frame that has not seen this engine's current size is filled completely.
+    ///
+    /// While a program holds the screen with synchronized output (mode 2026), the frame shows the
+    /// screen the program left when the hold began, and animations pause, as Ghostty's renderer
+    /// skips its updates; a hold past its bound ends first, see [`Self::frame_due`].
     pub fn update_frame(&mut self, frame: &mut RenderFrame) -> Result<FrameDamage, EngineError> {
-        self.tick_animations()?;
-        let snapshot = self
-            .render_state
-            .update(&self.terminal)
-            .during("update the render state")?;
+        self.end_expired_render_hold(Instant::now())?;
+        let hold = self.render_hold.get();
+        let source = hold.frame_source();
+        match source {
+            FrameSource::Terminal => self.tick_animations()?,
+            FrameSource::Capture => {}
+            FrameSource::Unchanged => return Ok(FrameDamage::Clean),
+        }
+        let render_state = Rc::clone(&self.render_state);
+        let mut render_state = render_state.borrow_mut();
+        let snapshot = if source == FrameSource::Capture {
+            render_state.snapshot()
+        } else {
+            render_state
+                .update(&self.terminal)
+                .during("update the render state")?
+        };
+        let damage = self.copy_snapshot(&snapshot, frame, source == FrameSource::Capture)?;
+        if source == FrameSource::Capture {
+            self.render_hold.set(hold.capture_published());
+        }
+        Ok(damage)
+    }
+
+    /// Ends a render hold that has outlasted its bound at `now` by turning synchronized output
+    /// off, as Ghostty's `Termio.resetSynchronizedOutput` does; returns whether it ended one.
+    pub fn end_expired_render_hold(&mut self, now: Instant) -> Result<bool, EngineError> {
+        if !self.render_hold.get().is_expired(now) {
+            return Ok(false);
+        }
+        self.terminal
+            .set_mode(Mode::SYNC_OUTPUT, false)
+            .during("end synchronized output")?;
+        self.render_hold.set(RenderHold::Released);
+        Ok(true)
+    }
+
+    /// Copies `snapshot` into `frame`; a `captured` one is a render hold's capture, which the
+    /// terminal may have moved past.
+    fn copy_snapshot(
+        &mut self,
+        snapshot: &render::Snapshot<'static, '_>,
+        frame: &mut RenderFrame,
+        captured: bool,
+    ) -> Result<FrameDamage, EngineError> {
         let columns = snapshot.cols().during("read the render width")?;
         let rows = snapshot.rows().during("read the render height")?;
         let reshaped = frame.columns() != columns || frame.rows().len() != usize::from(rows);
@@ -279,11 +346,11 @@ impl TerminalEngine {
         let dirty = snapshot.dirty().during("read the render dirty state")?;
         // The render state's dirtiness covers cells only, so a cursor that moved over unchanged
         // cells, as a line editor's arrow keys move it, counts on its own.
-        let cursor = frame_cursor(&snapshot)?;
+        let cursor = frame_cursor(snapshot)?;
         let images_changed =
             frame
                 .images
-                .update(&snapshot, &self.terminal, &mut self.image_iterator)?;
+                .update(snapshot, &self.terminal, &mut self.image_iterator, captured)?;
         if dirty == render::Dirty::Clean && !reshaped && cursor == frame.cursor && !images_changed {
             return Ok(FrameDamage::Clean);
         }
@@ -300,7 +367,7 @@ impl TerminalEngine {
 
         let mut row_iteration = self
             .row_iterator
-            .update(&snapshot)
+            .update(snapshot)
             .during("iterate render rows")?;
         let mut row_index = 0;
         while let Some(row) = row_iteration.next() {
@@ -327,11 +394,18 @@ impl TerminalEngine {
         })
     }
 
-    /// When a playing kitty animation shows its next frame, for which the caller updates a frame
-    /// again; `None` while nothing plays.
+    /// Whether a program's render hold keeps frames from showing the output it draws.
     #[must_use]
-    pub const fn image_frame_due(&self) -> Option<Instant> {
-        self.image_frame_due
+    pub fn render_held(&self) -> bool {
+        self.render_hold.get() != RenderHold::Released
+    }
+
+    /// When the caller updates a frame again without new input: when a render hold reaches its
+    /// bound, or else when a playing kitty animation shows its next frame; `None` while neither
+    /// waits.
+    #[must_use]
+    pub fn frame_due(&self) -> Option<Instant> {
+        self.render_hold.get().expires_at().or(self.image_frame_due)
     }
 
     fn tick_animations(&mut self) -> Result<(), EngineError> {
@@ -594,6 +668,33 @@ fn register_effects(
             })
         })
         .during("register the size report effect")?;
+    Ok(())
+}
+
+/// Keeps the screen a program leaves when it starts a render hold: the effect runs before the
+/// terminal parses anything after the hold's start, so the render state captures that screen.
+fn register_render_hold(
+    terminal: &mut Terminal<'static, 'static>,
+    render_state: &Rc<RefCell<RenderState<'static>>>,
+    render_hold: &Rc<Cell<RenderHold>>,
+) -> Result<(), EngineError> {
+    let render_state = Rc::clone(render_state);
+    let render_hold = Rc::clone(render_hold);
+    terminal
+        .on_render_hold(move |terminal, held| {
+            let hold = if held {
+                // A panic here would abort, so a render state still borrowed keeps the frame
+                // published before instead.
+                let captured = render_state
+                    .try_borrow_mut()
+                    .is_ok_and(|mut state| state.update(terminal).is_ok());
+                RenderHold::begin(Instant::now(), captured)
+            } else {
+                RenderHold::Released
+            };
+            render_hold.set(hold);
+        })
+        .during("register the render hold effect")?;
     Ok(())
 }
 

@@ -13,8 +13,9 @@ use mimux_client::MimuxClient;
 use mimux_gui::{
     tab_terminal::TerminalStreamConnector,
     terminal_cells::terminal_defaults,
+    window_capabilities::WindowCapabilities,
     window_shell::{
-        RenderRequest, ShellCommand, ShellEvent, TerminalLauncher, WindowSessions, WindowShell,
+        RenderRequest, ShellCommand, ShellEvent, TerminalLauncher, WindowShell,
         host_monogram::HostMonograms,
         tabs::SessionTab,
         task_picker::{
@@ -41,13 +42,15 @@ use mimux_terminal_engine::{CellPixelSize, EngineOptions, GridSize, Padding, Sur
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
+    dev_glass_light,
     dev_scene::{self, SceneExit},
+    dev_tab_glow::TabGlowPreset,
     dev_tab_menu,
     invocation::{DevTabMenuScene, DevTaskPickerArguments, DevTaskPickerScene},
     motion,
     overlay_layer::{OverlayLayer, PanelSide},
     style::{self, ChromeColors},
-    tab_row::TabRow,
+    tab_row::{TabGlowLook, TabRow},
     task_picker_view::TaskPickerOverlay,
 };
 
@@ -82,8 +85,13 @@ pub(crate) fn run(arguments: &DevTaskPickerArguments) -> anyhow::Result<ExitCode
     let window = InventedWindow {
         size,
         outside_projects: matches!(arguments.scene, DevTaskPickerScene::NewOutside),
+        tab_glow: arguments
+            .tab_glow
+            .map_or(TabGlowLook::WINDOW, TabGlowPreset::look),
     };
+    let light = arguments.glass_light;
     dev_scene::run(APPLICATION_ID, move |application, exit| {
+        dev_glass_light::load_on_default_display(light);
         open_window(application, &view, &window, output, exit)
     })
 }
@@ -93,6 +101,7 @@ struct InventedWindow {
     size: (i32, i32),
     /// Whether the tab row shows a session outside every project.
     outside_projects: bool,
+    tab_glow: TabGlowLook,
 }
 
 fn open_window(
@@ -120,6 +129,7 @@ fn open_window(
         dev_tab_menu::invented_row(DevTabMenuScene::Live)?
     };
     let tab_row = TabRow::new(&layer, PanelSide::Below, row.hooks);
+    tab_row.set_glow_look(invented.tab_glow);
     tab_row.show(&row.entries, &HostMonograms::default());
     let terminal = dev_tab_menu::invented_terminal(false);
     let stage = gtk4::Overlay::builder()
@@ -230,7 +240,7 @@ pub(crate) fn with_headless_shell<T>(
     };
     let launcher = TerminalLauncher {
         runtime: runtime.handle().clone(),
-        connector,
+        connector: Some(connector),
         engine: EngineOptions {
             layout: SurfaceLayout {
                 grid: GridSize::new(
@@ -247,9 +257,10 @@ pub(crate) fn with_headless_shell<T>(
         },
         defaults: terminal_defaults(&GhosttyConfig::default()),
         settings: None,
+        local_shell: None,
     };
     let (events, mut requests) = mpsc::unbounded_channel();
-    let (mut shell, _notices) = WindowShell::new(launcher, events, WindowSessions::ProfileTabs);
+    let (mut shell, _notices) = WindowShell::new(launcher, events, WindowCapabilities::MAIN);
     let result = scene(&mut shell, &mut requests);
     drop(shell);
     runtime.shutdown_background();

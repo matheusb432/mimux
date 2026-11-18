@@ -158,9 +158,11 @@ fn ship_missing_commands_reports_bootstrap_recovery() {
 #[test]
 fn database_setup_without_sqlx_on_path_names_the_pinned_version() {
     let dir = tempfile::TempDir::new().unwrap();
-    let migrations = dir.path().join("crates/mimux-migrator/migrations");
-    std::fs::create_dir_all(&migrations).unwrap();
-    std::fs::write(migrations.join("0001_initial_schema.sql"), "SELECT 1;\n").unwrap();
+    for catalog in ["migrations", "migrations_git"] {
+        let migrations = dir.path().join("crates/mimux-migrator").join(catalog);
+        std::fs::create_dir_all(&migrations).unwrap();
+        std::fs::write(migrations.join("0001_initial_schema.sql"), "SELECT 1;\n").unwrap();
+    }
 
     Command::cargo_bin("xtask")
         .unwrap()
@@ -181,9 +183,11 @@ fn fake_build_tools(dir: &std::path::Path) -> String {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(dir.join("crates/mimux-server/browser-dist")).unwrap();
-    let migrations = dir.join("crates/mimux-migrator/migrations");
-    fs::create_dir_all(&migrations).unwrap();
-    fs::write(migrations.join("0001_initial_schema.sql"), "SELECT 1;\n").unwrap();
+    for catalog in ["migrations", "migrations_git"] {
+        let migrations = dir.join("crates/mimux-migrator").join(catalog);
+        fs::create_dir_all(&migrations).unwrap();
+        fs::write(migrations.join("0001_initial_schema.sql"), "SELECT 1;\n").unwrap();
+    }
     let sqlx = bin.join("sqlx");
     fs::write(
         &sqlx,

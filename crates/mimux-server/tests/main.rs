@@ -9,6 +9,7 @@ mod apps;
 mod claude_usage;
 mod connection_access;
 mod file_previews;
+mod git_module;
 mod grpc_endpoints;
 mod ops_cli;
 mod process_lifecycle;

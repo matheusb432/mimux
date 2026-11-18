@@ -47,10 +47,11 @@ impl PrivateHerdrCore {
             std::fs::create_dir(root.path().join(directory)).unwrap();
         }
         // As Harbor configures the user's, the core runs a configured shell whatever `SHELL` names.
+        // Tests wait for the `$ ` prompt set here rather than the box's default for `sh`.
         std::fs::create_dir(root.path().join("config/herdr-core")).unwrap();
         std::fs::write(
             root.path().join("config/herdr-core/config.toml"),
-            "shell = [\"/bin/sh\"]\n",
+            "shell = [\"/usr/bin/env\", \"PS1=$ \", \"/bin/sh\"]\n",
         )
         .unwrap();
         {
@@ -486,32 +487,6 @@ fn alt_w_flips_an_attachment_to_a_scratch_in_the_sessions_folder_that_keeps_runn
 }
 
 #[test]
-fn ctrl_backslash_reaches_the_program_and_keeps_the_attachment() {
-    let Some(core) = PrivateHerdrCore::new() else {
-        eprintln!("skipping herdr-core sessions: hc is not installed");
-        return;
-    };
-    let (_executable, client) = core.client();
-    let work = name("work");
-    client.create(&work, &core.project()).unwrap();
-    let attachment = Attachment::open(&client, &work);
-    attachment.wait_for("$ ");
-
-    // In raw mode the program reads Ctrl+\ as a byte rather than as its terminal's quit signal.
-    attachment.type_text(
-        "stty raw -echo; printf 'rea%s\\r\\n' dy; \
-         printf 'got-%s\\r\\n' \"$(dd bs=1 count=1 2>/dev/null | od -An -tx1 | tr -d ' \\n')\"; \
-         stty sane\r",
-    );
-    attachment.wait_for("ready");
-    attachment.type_text("\x1c");
-    attachment.wait_for("got-1c");
-    attachment.type_text("echo still-$((6 * 7))\r");
-    attachment.wait_for("still-42");
-    attachment.close();
-}
-
-#[test]
 fn a_core_restart_fails_the_stream_and_the_terminal_keeps_running() {
     let Some(core) = PrivateHerdrCore::new() else {
         eprintln!("skipping herdr-core sessions: hc is not installed");
@@ -538,6 +513,42 @@ fn a_core_restart_fails_the_stream_and_the_terminal_keeps_running() {
     reattached.type_text("echo after-$((6 * 7))\r");
     reattached.wait_for("after-42");
     reattached.close();
+}
+
+#[test]
+fn a_core_restart_while_the_scratch_shows_fails_the_stream() {
+    use mimux_models::terminal::AttachedTerminal;
+
+    let Some(core) = PrivateHerdrCore::new() else {
+        eprintln!("skipping herdr-core scratch: hc is not installed");
+        return;
+    };
+    let (_fixture, executable) = core.executable();
+    let client = MultiplexerAdapter::direct(core.driver(executable));
+    let work = name("work");
+    client.create(&work, &core.project()).unwrap();
+    let attachment = Attachment::open(&client, &work);
+    let attached_terminal = attachment.session.attached_terminal().unwrap();
+    attachment.wait_for("$ ");
+    attachment.type_text("\x1bw");
+    eventually(
+        || *attached_terminal.borrow() == AttachedTerminal::Scratch,
+        "the flip to the scratch",
+    );
+    attachment.type_text("echo scratch-$((6 * 7))\r");
+    attachment.wait_for("scratch-42");
+
+    let restart = std::process::Command::new(executable)
+        .args(["server", "restart"])
+        .output()
+        .unwrap();
+    assert!(restart.status.success(), "{restart:?}");
+
+    assert_eq!(attachment.wait_for_stop(), OutputStop::Failed);
+    attachment.close();
+    let mut sessions = client.session_names().unwrap();
+    sessions.sort_by(|left, right| left.as_ref().cmp(right.as_ref()));
+    assert_eq!(sessions, [name("scratch-work"), work]);
 }
 
 /// The size herdr-core gives `terminal`, as columns and rows.

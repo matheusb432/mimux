@@ -2,7 +2,7 @@
 //! waiting or failed agent asks, the unreachable hosts, and the usage at its foot.
 
 use mimux_models::{
-    HostSession, RemoteHost, RemoteHostTime,
+    HostSession, ProjectPath, RemoteHost, RemoteHostTime,
     agents::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentAnswerChoices, AgentHarness,
         AgentKey, AgentPending, AgentStatus, AgentTaskId, AgentThreadEndReason, AgentTime,
@@ -21,10 +21,23 @@ use super::{
 };
 
 impl AgentsPanel {
+    /// The folder the thread at `key` last reported working in, by the thread history.
+    fn thread_working_directory(&self, key: &AgentKey) -> Option<ProjectPath> {
+        let history = self.threads.as_ref()?;
+        let listing = history
+            .unclosed
+            .iter()
+            .chain(&history.closed)
+            .find(|listing| listing.thread.key == key.thread)?;
+        let directory = listing.thread.working_directory.as_ref()?;
+        ProjectPath::try_new(directory.as_ref().into()).ok()
+    }
+
     /// `agent`'s row in the needs-you zone at `now`, with what it asks.
     fn needs_row(&self, agent: HostedAgent<'_>, now: AgentTime) -> AgentRowView {
         let mut row = rows::live_row(agent, AgentZone::NeedsYou, now);
         row.pinned = self.pin_order(&row.session).is_some();
+        row.working_directory = self.thread_working_directory(&row.key);
         row.reviewing = self.reviewing(&row.key);
         let notice = self.notice_for(&NoticeTarget::Agent(row.key.clone()), now);
         let ask = ask_view(agent.status, notice, self.answering(&row.key));
@@ -61,6 +74,7 @@ impl AgentsPanel {
             }
         };
         row.pinned = self.pin_order(&row.session).is_some();
+        row.working_directory = self.thread_working_directory(&row.key);
         row.reviewing = self.reviewing(&row.key);
         row.notice = self.notice_for(&NoticeTarget::Agent(row.key.clone()), now);
         Some(row)
@@ -70,6 +84,30 @@ impl AgentsPanel {
     fn lead_with_pins(&self, mut rows: Vec<AgentRowView>) -> Vec<AgentRowView> {
         rows.sort_by_key(|row| self.pin_order(&row.session).unwrap_or(usize::MAX));
         rows
+    }
+
+    /// The needs-you zone's rows among `zones` at `now`: waiting agents and apps' waiting items,
+    /// oldest first, then failed agents, the pins leading.
+    fn needs_you_rows(&self, zones: &ThreadZones<'_>, now: AgentTime) -> Vec<NeedsYouRow> {
+        let mut needing_owner: Vec<_> = zones
+            .needs_owner
+            .iter()
+            .map(|agent| (self.needs_row(*agent, now), agent.since()))
+            .collect();
+        needing_owner.sort_by_key(|(row, _)| self.pin_order(&row.session).unwrap_or(usize::MAX));
+        let mut items = self.app_items.rows(now);
+        for item in &mut items {
+            item.notice = self.notice_for(&NoticeTarget::Item(item.key.clone()), now);
+        }
+        app_items::merge_needs_you(needing_owner, items)
+    }
+
+    /// The needs-you zone's rows at `now`, as the panel orders them.
+    #[must_use]
+    pub fn needs_you(&self, now: AgentTime) -> Vec<NeedsYouRow> {
+        let reviews = self.projected_reviews();
+        let zones = ThreadZones::new(&self.snapshot, self.threads.as_ref(), &reviews);
+        self.needs_you_rows(&zones, now)
     }
 
     /// What the panel draws at `now`.
@@ -82,12 +120,7 @@ impl AgentsPanel {
         let reviews = self.projected_reviews();
         let zones = ThreadZones::new(&self.snapshot, self.threads.as_ref(), &reviews);
         self.thread_counts.get_or_init(|| zones.counts());
-        let mut needing_owner: Vec<_> = zones
-            .needs_owner
-            .iter()
-            .map(|agent| (self.needs_row(*agent, now), agent.since()))
-            .collect();
-        needing_owner.sort_by_key(|(row, _)| self.pin_order(&row.session).unwrap_or(usize::MAX));
+        let needing_owner = self.needs_you_rows(&zones, now);
         let thread_rows = |threads: &[ZonedThread<'_>], zone| {
             threads
                 .iter()
@@ -105,11 +138,6 @@ impl AgentsPanel {
                 Some(row)
             })
             .collect();
-        let mut items = self.app_items.rows(now);
-        for item in &mut items {
-            item.notice = self.notice_for(&NoticeTarget::Item(item.key.clone()), now);
-        }
-        let needing_owner = app_items::merge_needs_you(needing_owner, items);
         let now_remote = RemoteHostTime::from_unix_millis(now.unix_micros().div_euclid(1000));
         let unreachable = self
             .snapshot
@@ -119,6 +147,7 @@ impl AgentsPanel {
             .map(|state| (state.host.clone(), "Reconnecting…".to_owned()))
             .collect();
         AgentsPanelView {
+            branches: self.branches_view(now),
             usage: UsageView::new(&self.usage, now, usage_choices),
             needing_owner,
             to_review,
@@ -136,6 +165,8 @@ impl AgentsPanel {
 /// What the panel draws.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AgentsPanelView {
+    /// Each project's branch state, below the agents' zones.
+    pub branches: super::BranchesView,
     pub usage: UsageView,
     /// Waiting agents and apps' waiting items, oldest first, then failed agents. In each zone the
     /// pins lead.
@@ -270,6 +301,8 @@ pub struct AgentRowView {
     pub ask: Option<AgentAskView>,
     /// The thread ended, so it can resume in a new session.
     pub resumable: bool,
+    /// The folder the thread works in on its session's machine, where a shell can open.
+    pub working_directory: Option<ProjectPath>,
     pub freshness: AgentRowFreshness,
     /// Why closing, reopening, or resuming its thread failed, on a row that asks nothing.
     pub notice: Option<String>,

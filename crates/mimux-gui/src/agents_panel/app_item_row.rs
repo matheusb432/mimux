@@ -16,7 +16,7 @@ use super::{
     AgentsPanelCommand, AgentsPanelHandler, MAKER_MARK_PX, PROJECT_ICON_PX, RowColumn, RowFrame,
     ask_detail_label, line_label, notice_label, show_text,
 };
-use crate::project_icon::ProjectIconImage;
+use crate::{input_activation, project_icon::ProjectIconImage};
 
 /// The mark an app without a usable icon wears.
 const APP_MARK_FALLBACK_ICON: &str = "application-x-executable-symbolic";
@@ -128,6 +128,9 @@ impl AppItemRow {
                     .map(|view| AgentsPanelCommand::Reveal {
                         item: view.key.clone(),
                         link: view.link.clone(),
+                        activation_token: input_activation::app_activation_token(
+                            &row.frame.root.display(),
+                        ),
                     })
             });
             let Some(command) = command else {

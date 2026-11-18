@@ -109,11 +109,10 @@ fn a_save_finishing_after_discard_preserves_a_subsequent_edit() {
 #[test]
 fn closing_releases_a_temporary_shader_preview_before_its_answer_or_publication() {
     let mut panel = panel();
-    panel.command(AppearanceCommand::ToggleList(AppearanceRow::AddShader));
-    panel.command(AppearanceCommand::HighlightShader(index(
-        &panel,
-        "ink-smear",
+    panel.command(AppearanceCommand::ToggleList(AppearanceRow::ShaderRole(
+        ShaderRole::Trail,
     )));
+    panel.command(AppearanceCommand::Right);
     let revision = panel.revision();
     panel.preview_due(revision);
     let appearance = previewed(panel.next_request());
@@ -138,11 +137,10 @@ fn closing_releases_a_temporary_shader_preview_before_its_answer_or_publication(
 #[test]
 fn a_closed_panels_preview_release_waits_for_a_peer_owner() {
     let mut panel = panel();
-    panel.command(AppearanceCommand::ToggleList(AppearanceRow::AddShader));
-    panel.command(AppearanceCommand::HighlightShader(index(
-        &panel,
-        "ink-smear",
+    panel.command(AppearanceCommand::ToggleList(AppearanceRow::ShaderRole(
+        ShaderRole::Trail,
     )));
+    panel.command(AppearanceCommand::Right);
     panel.preview_due(panel.revision());
     previewed(panel.next_request());
     panel.close();
@@ -159,11 +157,10 @@ fn a_closed_panels_preview_release_waits_for_a_peer_owner() {
 #[test]
 fn closing_releases_a_temporary_shader_after_its_reply_before_state_publication() {
     let mut panel = panel();
-    panel.command(AppearanceCommand::ToggleList(AppearanceRow::AddShader));
-    panel.command(AppearanceCommand::HighlightShader(index(
-        &panel,
-        "ink-smear",
+    panel.command(AppearanceCommand::ToggleList(AppearanceRow::ShaderRole(
+        ShaderRole::Trail,
     )));
+    panel.command(AppearanceCommand::Right);
     panel.preview_due(panel.revision());
     let appearance = previewed(panel.next_request());
     panel.finished(Ok(()));

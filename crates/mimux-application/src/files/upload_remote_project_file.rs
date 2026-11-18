@@ -48,10 +48,10 @@ pub async fn execute(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use mimux_models::{ScratchSessionBase, SessionName};
+    use mimux_models::{ProjectPath, ScratchSessionBase, SessionName};
 
     use super::*;
-    use crate::files::upload_remote_project_file;
+    use crate::{files::upload_remote_project_file, ports::RemoteScratchSessionError};
 
     const STORED_PATH: &str = "/srv/alpha/.mimux/uploaded/diagram (1).png";
 
@@ -97,8 +97,11 @@ mod tests {
             &self,
             _: &RemoteHost,
             _: &ScratchSessionBase,
-        ) -> impl Future<Output = anyhow::Result<SessionName>> + Send {
-            std::future::ready(Err(anyhow::anyhow!("uploading starts no session")))
+            _: Option<&ProjectPath>,
+        ) -> impl Future<Output = Result<SessionName, RemoteScratchSessionError>> + Send {
+            std::future::ready(Err(RemoteScratchSessionError::Failed(anyhow::anyhow!(
+                "uploading starts no session"
+            ))))
         }
 
         fn delete_session(

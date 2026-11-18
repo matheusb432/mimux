@@ -46,6 +46,47 @@ pub enum FileNotice {
     Failed(String),
 }
 
+/// Where Ctrl+right-click on a terminal path shows its folder: the folder holding a file, or a
+/// folder itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FolderOpening {
+    /// The desktop's file manager on the folder holding this machine's file, with the file
+    /// selected.
+    RevealFile(AbsoluteFilePath),
+    /// This machine's folder in its default application.
+    OpenFolder(AbsoluteFilePath),
+    /// The viewer, since the desktop opens no folder of another host: the folder holding a file
+    /// as a tree, or the file itself when its folder's path cannot be told.
+    Viewer {
+        path: AbsoluteFilePath,
+        kind: TerminalPathKind,
+    },
+}
+
+impl FolderOpening {
+    /// Where `path`, which a terminal of `session` showed, opens its folder.
+    #[must_use]
+    pub fn for_path(session: &HostSession, path: AbsoluteFilePath, kind: TerminalPathKind) -> Self {
+        match (session.host(), kind) {
+            (None, TerminalPathKind::File) => Self::RevealFile(path),
+            (None, TerminalPathKind::Directory) => Self::OpenFolder(path),
+            (Some(_), TerminalPathKind::Directory) => Self::Viewer { path, kind },
+            (Some(_), TerminalPathKind::File) => match parent_folder(&path) {
+                Some(folder) => Self::Viewer {
+                    path: folder,
+                    kind: TerminalPathKind::Directory,
+                },
+                None => Self::Viewer { path, kind },
+            },
+        }
+    }
+}
+
+fn parent_folder(path: &AbsoluteFilePath) -> Option<AbsoluteFilePath> {
+    let parent = path.as_path().parent()?.to_str()?;
+    AbsoluteFilePath::try_new(parent.to_owned()).ok()
+}
+
 #[derive(Debug, Default)]
 pub struct FileViewer {
     generation: u64,
@@ -250,6 +291,18 @@ impl FileViewer {
         self.opened.as_ref().and_then(|opened| opened.tree.as_ref())
     }
 
+    /// The folder a shell opened from the card starts in, the shown file's or else the tree's,
+    /// with the session whose machine holds it.
+    #[must_use]
+    pub fn shell_folder(&self) -> Option<(HostSession, AbsoluteFilePath)> {
+        let opened = self.opened.as_ref()?;
+        let folder = match self.file() {
+            Some(file) => parent_folder(file)?,
+            None => opened.tree.as_ref()?.root().clone(),
+        };
+        Some((opened.session.clone(), folder))
+    }
+
     fn next_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation
@@ -360,6 +413,23 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_starts_in_the_shown_files_folder_or_else_the_trees() {
+        let tab = NativeTabId::for_tests(1);
+        let mut viewer = FileViewer::default();
+        assert_eq!(viewer.shell_folder(), None);
+        viewer.open(tab, session(), path("notes/a.md"), TerminalPathKind::File);
+        assert_eq!(viewer.shell_folder(), Some((session(), path("notes"))));
+        viewer.open(tab, session(), path("tests"), TerminalPathKind::Directory);
+        assert_eq!(viewer.shell_folder(), Some((session(), path("tests"))));
+        viewer.select_file(path("tests/deep/rows.rs")).unwrap();
+        assert_eq!(viewer.shell_folder(), Some((session(), path("tests/deep"))));
+        assert!(viewer.back());
+        assert_eq!(viewer.shell_folder(), Some((session(), path("tests"))));
+        assert!(viewer.close());
+        assert_eq!(viewer.shell_folder(), None);
+    }
+
+    #[test]
     fn open_in_app_copies_another_hosts_file_once_and_reports_only_while_it_shows() {
         let tab = NativeTabId::for_tests(1);
         let mut viewer = FileViewer::default();
@@ -425,5 +495,37 @@ mod tests {
         assert!(viewer.follow_tab(Some(NativeTabId::for_tests(2))));
         assert!(viewer.session().is_none());
         assert!(!viewer.follow_tab(None));
+    }
+
+    #[test]
+    fn a_folder_opens_on_the_desktop_here_and_as_a_tree_from_another_host() {
+        let file = TerminalPathKind::File;
+        let folder = TerminalPathKind::Directory;
+        assert_eq!(
+            FolderOpening::for_path(&session(), path("a.md"), file),
+            FolderOpening::RevealFile(path("a.md"))
+        );
+        assert_eq!(
+            FolderOpening::for_path(&session(), path("docs"), folder),
+            FolderOpening::OpenFolder(path("docs"))
+        );
+        let remote = HostSession::remote(
+            notebook(),
+            SessionName::try_new("atlas".to_owned()).unwrap(),
+        );
+        assert_eq!(
+            FolderOpening::for_path(&remote, path("docs/a.md"), file),
+            FolderOpening::Viewer {
+                path: path("docs"),
+                kind: folder
+            }
+        );
+        assert_eq!(
+            FolderOpening::for_path(&remote, path("docs"), folder),
+            FolderOpening::Viewer {
+                path: path("docs"),
+                kind: folder
+            }
+        );
     }
 }

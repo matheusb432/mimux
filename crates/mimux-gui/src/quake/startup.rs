@@ -135,17 +135,12 @@ impl<'a> StartupScratchLaunch<'a> {
 
     /// The sessions this launch opened, then the remembered ones of other projects that this
     /// machine still runs, for a project that opens again at a later launch.
-    fn finish(self) -> StartupScratchSessions {
-        let running: Vec<StartupScratchSession> = self
-            .remembered
-            .as_slice()
-            .iter()
-            .filter(|entry| self.runs(&entry.session))
-            .cloned()
-            .collect();
-        let mut kept = self.opened;
-        for entry in running {
-            kept.insert(entry);
+    fn kept(&self) -> StartupScratchSessions {
+        let mut kept = self.opened.clone();
+        for entry in self.remembered.as_slice() {
+            if self.runs(&entry.session) {
+                kept.insert(entry.clone());
+            }
         }
         kept
     }
@@ -227,13 +222,14 @@ fn project_ids_joined(ids: &[ProjectId]) -> String {
 
 /// Reads the configured startup projects and opens a scratch session on this machine for each
 /// active one: the one `remembered` for the project while this machine runs it, else a new one
-/// named after `base` in the project's folder.
+/// named after `base` in the project's folder, which `remember` saves as soon as it starts.
 pub(super) async fn startup_sessions(
     client: &RpcDesktopClient,
     configuration: &Path,
     local_sessions: &[SessionName],
     base: &ScratchSessionBase,
     remembered: &StartupScratchSessions,
+    remember: impl Fn(&StartupScratchSessions) -> anyhow::Result<()>,
 ) -> StartupSessions {
     let mut startup = StartupSessions::default();
     let mut launch = StartupScratchLaunch::new(remembered, base, local_sessions);
@@ -241,7 +237,7 @@ pub(super) async fn startup_sessions(
         Ok(entries) => entries,
         Err(error) => {
             startup.report.failures.push(error);
-            startup.scratch = launch.finish();
+            startup.scratch = launch.kept();
             return startup;
         }
     };
@@ -253,18 +249,15 @@ pub(super) async fn startup_sessions(
                 continue;
             }
         };
-        let session = match launch.reusable(project.id()) {
-            Some(session) => session,
+        let (session, started) = match launch.reusable(project.id()) {
+            Some(session) => (session, false),
             None => match client
                 .start_scratch_session_in_directory(base, project.path())
                 .await
                 .with_context(|| {
                     format!("starting a session in {} at launch", project.display_name())
                 }) {
-                Ok(session) => {
-                    startup.started = true;
-                    session
-                }
+                Ok(session) => (session, true),
                 Err(error) => {
                     startup.report.failures.push(error);
                     continue;
@@ -272,9 +265,20 @@ pub(super) async fn startup_sessions(
             },
         };
         launch.record_opened(project.id().clone(), session.clone());
+        if started {
+            startup.started = true;
+            // Saved at once, so a launch that fails or is cancelled later opens it again rather
+            // than starting another.
+            if let Err(error) = remember(&launch.kept()) {
+                startup.report.failures.push(error.context(format!(
+                    "remembering the session started in {}",
+                    project.display_name()
+                )));
+            }
+        }
         startup.sessions.push(HostSession::local(session));
     }
-    startup.scratch = launch.finish();
+    startup.scratch = launch.kept();
     startup
 }
 
@@ -372,7 +376,7 @@ mod tests {
             "a project listed twice opens its session once"
         );
         assert_eq!(
-            launch.finish(),
+            launch.kept(),
             StartupScratchSessions::from_saved([
                 entry("DOC", "quake-1"),
                 entry("MUX", "quake-2"),

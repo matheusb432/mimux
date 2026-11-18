@@ -9,9 +9,11 @@
 //! [`TranslatedShaders`], while GTK starts.
 
 use std::{
+    collections::VecDeque,
     fs::File,
     io::{self, Read as _},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use mimux_models::ghostty::config;
@@ -19,6 +21,9 @@ use mimux_terminal_renderer::shadertoy::{self, CustomShaderError};
 
 /// Ghostty reads at most this much of a shader file.
 pub const SHADER_FILE_BYTES_MAX: u64 = 4 * 1024 * 1024;
+/// Translations [`TranslatedShaders`] keeps, the least recently used dropped first; a few
+/// windows' stacks and a role of the catalog the Appearance panel shows.
+const TRANSLATIONS_MAX: usize = 32;
 
 /// What loading the configured shaders produced.
 #[derive(Debug, Default)]
@@ -29,9 +34,6 @@ pub struct CustomShaderLoad {
     pub translated: Vec<PathBuf>,
     /// Every shader that failed.
     pub problems: Vec<CustomShaderProblem>,
-    /// The translation of each shader that translated, which a later load takes for the same
-    /// contents.
-    pub translations: TranslatedShaders,
 }
 
 /// A configured shader that could not run.
@@ -51,9 +53,13 @@ pub enum CustomShaderLoadError {
 }
 
 /// Custom shaders already translated, with the file contents each was translated from, which a
-/// later load takes in place of translating the same contents again.
-#[derive(Debug, Default)]
-pub struct TranslatedShaders(Vec<(Vec<u8>, shadertoy::CustomShader)>);
+/// later load or the shader workshop takes in place of translating the same contents again.
+/// Clones share the translations, of which they keep the latest [`TRANSLATIONS_MAX`].
+#[derive(Clone, Debug, Default)]
+pub struct TranslatedShaders(Arc<Mutex<VecDeque<Translation>>>);
+
+/// A shader file's contents and their translation.
+type Translation = (Vec<u8>, shadertoy::CustomShader);
 
 impl TranslatedShaders {
     /// Translates each of `configured` that `read` reads and that translates; a load reports the
@@ -62,29 +68,49 @@ impl TranslatedShaders {
         configured: &[config::CustomShader],
         mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     ) -> Self {
-        Self(
-            configured
-                .iter()
-                .filter_map(|shader| {
-                    let source = read(shader.path.as_ref()).ok()?;
-                    let translated = shadertoy::CustomShader::from_source(&source).ok()?;
-                    Some((source, translated))
-                })
-                .collect(),
-        )
+        let translated = Self::default();
+        for shader in configured {
+            if let Ok(source) = read(shader.path.as_ref()) {
+                // A load that follows reports the failure.
+                let _ = translated.translated(source);
+            }
+        }
+        translated
     }
 
-    /// The translation of `source`, when it was translated.
+    /// The translation of `source`, taken from earlier translations or made now and kept.
+    pub fn translated(
+        &self,
+        source: Vec<u8>,
+    ) -> Result<shadertoy::CustomShader, shadertoy::CustomShaderError> {
+        if let Some(shader) = self.get(&source) {
+            return Ok(shader);
+        }
+        let shader = shadertoy::CustomShader::from_source(&source)?;
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.len() >= TRANSLATIONS_MAX {
+            kept.pop_front();
+        }
+        kept.push_back((source, shader.clone()));
+        Ok(shader)
+    }
+
+    /// The translation of `source`, when it was translated, which becomes the most recently
+    /// used.
     fn get(&self, source: &[u8]) -> Option<shadertoy::CustomShader> {
-        self.0
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let position = kept
             .iter()
-            .find(|(translated_source, _)| translated_source == source)
-            .map(|(_, shader)| shader.clone())
+            .position(|(translated_source, _)| translated_source == source)?;
+        let entry = kept.remove(position)?;
+        let shader = entry.1.clone();
+        kept.push_back(entry);
+        Some(shader)
     }
 }
 
 /// Reads and translates `configured` through `read`, reporting every failure; a shader whose
-/// contents `translated` holds takes that translation.
+/// contents `translated` holds takes that translation, and `translated` keeps the new ones.
 pub fn load_custom_shaders(
     configured: &[config::CustomShader],
     mut read: impl FnMut(&Path) -> io::Result<Vec<u8>>,
@@ -97,17 +123,10 @@ pub fn load_custom_shaders(
         let translated = match read(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound && shader.optional => continue,
             Err(error) => Err(CustomShaderLoadError::Read(error)),
-            Ok(source) => translated
-                .get(&source)
-                .map_or_else(
-                    || shadertoy::CustomShader::from_source(&source).map_err(Into::into),
-                    Ok,
-                )
-                .map(|shader| (source, shader)),
+            Ok(source) => translated.translated(source).map_err(Into::into),
         };
         match translated {
-            Ok((source, translated)) => {
-                load.translations.0.push((source, translated.clone()));
+            Ok(translated) => {
                 shaders.push(translated);
                 load.translated.push(path.to_owned());
             }
@@ -229,15 +248,30 @@ mod tests {
         );
     }
 
+    /// Holds `kept` as earlier translations, by the contents each stands for.
+    fn translated_as(kept: Vec<(Vec<u8>, shadertoy::CustomShader)>) -> TranslatedShaders {
+        TranslatedShaders(Arc::new(Mutex::new(kept.into())))
+    }
+
+    fn kept_sources(translated: &TranslatedShaders) -> Vec<Vec<u8>> {
+        translated
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(source, _)| source.clone())
+            .collect()
+    }
+
     #[test]
-    fn a_load_takes_an_earlier_translation_only_of_the_same_contents() {
+    fn a_load_takes_an_earlier_translation_only_of_the_same_contents_and_keeps_its_own() {
         let translation =
             |source: &str| shadertoy::CustomShader::from_source(source.as_bytes()).unwrap();
         let reddish = TINTED.replace("1.0, 0.5, 0.5", "1.0, 0.25, 0.25");
         let greenish = TINTED.replace("1.0, 0.5, 0.5", "0.5, 1.0, 0.5");
         // Holds another shader's translation for TINTED's contents, so the load's result shows
         // which translation it took.
-        let earlier = TranslatedShaders(vec![(TINTED.as_bytes().to_vec(), translation(&reddish))]);
+        let earlier = translated_as(vec![(TINTED.as_bytes().to_vec(), translation(&reddish))]);
         let load = load_custom_shaders(
             &[
                 configured("/shaders/a.glsl", false),
@@ -251,18 +285,32 @@ mod tests {
             load.shaders,
             [translation(&reddish), translation(&greenish)]
         );
-
-        // The load hands on the translations it ran, the one it took included.
-        let next = load_custom_shaders(
-            &[configured("/shaders/a.glsl", false)],
-            files(&[("/shaders/a.glsl", TINTED)]),
-            &load.translations,
-        );
-        assert_eq!(next.shaders, [translation(&reddish)]);
         assert_eq!(
-            next.translations.0,
-            [(TINTED.as_bytes().to_vec(), translation(&reddish))]
+            kept_sources(&earlier),
+            [TINTED.as_bytes().to_vec(), greenish.as_bytes().to_vec()]
         );
+    }
+
+    #[test]
+    fn translations_keep_the_most_recently_used_within_their_bound() {
+        let sources: Vec<String> = (0..=TRANSLATIONS_MAX)
+            .map(|index| TINTED.replace("1.0, 0.5, 0.5", &format!("1.0, 0.5, 0.{index:02}")))
+            .collect();
+        let translated = TranslatedShaders::default();
+        for source in &sources[..TRANSLATIONS_MAX] {
+            translated.translated(source.as_bytes().to_vec()).unwrap();
+        }
+        // Using the oldest makes the second oldest the one a new translation drops.
+        translated
+            .translated(sources[0].as_bytes().to_vec())
+            .unwrap();
+        translated
+            .translated(sources[TRANSLATIONS_MAX].as_bytes().to_vec())
+            .unwrap();
+        let kept = kept_sources(&translated);
+        assert_eq!(kept.len(), TRANSLATIONS_MAX);
+        assert!(kept.contains(&sources[0].as_bytes().to_vec()));
+        assert!(!kept.contains(&sources[1].as_bytes().to_vec()));
     }
 
     #[test]
@@ -281,13 +329,7 @@ mod tests {
                 ),
             ]),
         );
-        assert_eq!(
-            translated.0,
-            [(
-                TINTED.as_bytes().to_vec(),
-                shadertoy::CustomShader::from_source(TINTED.as_bytes()).unwrap()
-            )]
-        );
+        assert_eq!(kept_sources(&translated), [TINTED.as_bytes().to_vec()]);
     }
 
     #[test]

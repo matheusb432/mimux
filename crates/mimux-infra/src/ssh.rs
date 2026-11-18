@@ -7,11 +7,12 @@ use std::{process::Stdio, time::Duration};
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    RemoteHostClient, RemoteProjectUploadError, terminal_activity_client::TerminalPaneInspection,
+    RemoteHostClient, RemoteProjectUploadError, RemoteScratchSessionError,
+    terminal_activity_client::TerminalPaneInspection,
 };
 use mimux_models::{
-    ProjectId, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes, UploadFileName,
-    files::AbsoluteFilePath,
+    ProjectId, ProjectPath, RemoteHost, ScratchSessionBase, SessionName, UploadFileBytes,
+    UploadFileName, files::AbsoluteFilePath,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -113,30 +114,42 @@ impl Ssh {
     }
 
     /// Starts a session outside every project through the host's own Mimux, which places it in
-    /// the home directory there and prints the name it took, without prompting for credentials.
+    /// `directory` there or else the home directory there and prints the name it took, without
+    /// prompting for credentials. Only a directory adds `--dir`, so hosts that predate it still
+    /// start sessions in their home directory.
     pub async fn start_scratch_session(
         &self,
         host: &RemoteHost,
         base: &ScratchSessionBase,
-    ) -> anyhow::Result<SessionName> {
+        directory: Option<&ProjectPath>,
+    ) -> Result<SessionName, RemoteScratchSessionError> {
+        let directory_text = directory.map(ToString::to_string);
+        let mut words = vec!["terminal", "scratch", base.as_session_name().as_ref()];
+        if let Some(directory_text) = &directory_text {
+            words.extend(["--dir", directory_text]);
+        }
         let output = self
-            .run_mimux(
-                host,
-                &["terminal", "scratch", base.as_session_name().as_ref()],
-            )
-            .await?;
-        let stderr = shown_stderr(&output.stderr);
+            .run_mimux(host, &words)
+            .await
+            .map_err(RemoteScratchSessionError::Failed)?;
         if !output.status.success() {
-            match output.status.code() {
-                Some(SSH_FAILURE_EXIT_CODE) => anyhow::bail!("cannot reach {host}: {stderr}"),
-                _ => anyhow::bail!("starting a {base} session on {host} failed: {stderr}"),
-            }
+            return Err(scratch_failure(
+                host,
+                base,
+                directory,
+                output.status.code(),
+                &shown_stderr(&output.stderr),
+            ));
         }
         let stdout = String::from_utf8_lossy(&output.stdout);
         let name = stdout.lines().last().unwrap_or_default().trim();
-        SessionName::try_new(name.to_owned()).with_context(|| {
-            format!("the Mimux on {host} started a {base} session without naming it: {stdout:?}")
-        })
+        SessionName::try_new(name.to_owned())
+            .with_context(|| {
+                format!(
+                    "the Mimux on {host} started a {base} session without naming it: {stdout:?}"
+                )
+            })
+            .map_err(RemoteScratchSessionError::Failed)
     }
 
     /// Ends a session through the host's own Mimux, which also closes its saved tabs there;
@@ -396,8 +409,9 @@ impl RemoteHostClient for SshRemoteHosts {
         &self,
         host: &RemoteHost,
         base: &ScratchSessionBase,
-    ) -> anyhow::Result<SessionName> {
-        self.ssh.start_scratch_session(host, base).await
+        directory: Option<&ProjectPath>,
+    ) -> Result<SessionName, RemoteScratchSessionError> {
+        self.ssh.start_scratch_session(host, base, directory).await
     }
 
     async fn delete_session(
@@ -458,6 +472,49 @@ fn upload_failure(host: &RemoteHost, code: Option<i32>, stderr: &str) -> RemoteP
         )),
         _ => RemoteProjectUploadError::Failed(anyhow::anyhow!(
             "uploading to {host} failed: {stderr}"
+        )),
+    }
+}
+
+/// Classifies why the host's Mimux did not start a session outside every project from its exit
+/// status. Its argument parser rejecting the invocation means the host predates `--dir` when
+/// one was passed, and `terminal scratch` otherwise.
+fn scratch_failure(
+    host: &RemoteHost,
+    base: &ScratchSessionBase,
+    directory: Option<&ProjectPath>,
+    code: Option<i32>,
+    stderr: &str,
+) -> RemoteScratchSessionError {
+    let explanation = stderr.trim_prefix(MIMUX_ERROR_PREFIX);
+    match code {
+        Some(SSH_FAILURE_EXIT_CODE) => {
+            RemoteScratchSessionError::Unavailable(format!("cannot reach {host}: {stderr}"))
+        }
+        Some(MIMUX_UNAVAILABLE_EXIT_CODE) => RemoteScratchSessionError::Unavailable(format!(
+            "the Mimux on {host} is unavailable: {explanation}"
+        )),
+        Some(MIMUX_INVALID_INVOCATION_EXIT_CODE) if !stderr.starts_with(MIMUX_ERROR_PREFIX) => {
+            let feature = if directory.is_some() {
+                "starting sessions in a directory"
+            } else {
+                "scratch sessions"
+            };
+            RemoteScratchSessionError::Unsupported(format!(
+                "the Mimux on {host} predates {feature}; update it there: {}",
+                stderr.lines().next().unwrap_or_default()
+            ))
+        }
+        Some(MIMUX_INVALID_INVOCATION_EXIT_CODE | MIMUX_CONFLICT_EXIT_CODE) => {
+            RemoteScratchSessionError::Refused(format!(
+                "the Mimux on {host} refused a {base} session: {explanation}"
+            ))
+        }
+        Some(SHELL_COMMAND_NOT_FOUND_EXIT_CODE) => RemoteScratchSessionError::Unsupported(format!(
+            "{host} has no mimux on its non-interactive PATH: {stderr}"
+        )),
+        _ => RemoteScratchSessionError::Failed(anyhow::anyhow!(
+            "starting a {base} session on {host} failed: {stderr}"
         )),
     }
 }
@@ -637,9 +694,10 @@ mod tests {
     async fn scratch_sessions_start_through_the_hosts_mimux_which_names_them() {
         let base =
             ScratchSessionBase::try_new(SessionName::try_new("quake".to_owned()).unwrap()).unwrap();
+        let work = ProjectPath::try_new("/srv/it's work".into()).unwrap();
         let (directory, ssh) = fake_ssh("echo 'quake-2'");
         assert_eq!(
-            ssh.start_scratch_session(&host(), &base)
+            ssh.start_scratch_session(&host(), &base, None)
                 .await
                 .unwrap()
                 .as_ref(),
@@ -649,12 +707,21 @@ mod tests {
             arguments(&directory).last().unwrap(),
             "'mimux' 'terminal' 'scratch' 'quake'"
         );
+        let (directory, ssh) = fake_ssh("echo 'quake-2'");
+        ssh.start_scratch_session(&host(), &base, Some(&work))
+            .await
+            .unwrap();
+        assert_eq!(
+            arguments(&directory).last().unwrap(),
+            r"'mimux' 'terminal' 'scratch' 'quake' '--dir' '/srv/it'\''s work'"
+        );
         for (body, message) in [
             ("exit 0", "without naming it"),
             ("echo 'bad name'", "without naming it"),
             (
-                "echo 'unrecognized subcommand' >&2; exit 2",
-                "starting a quake session on notebook failed: unrecognized subcommand",
+                "echo 'mimux: the directory /srv/missing does not exist' >&2; exit 4",
+                "the Mimux on notebook refused a quake session: the directory /srv/missing does \
+                 not exist",
             ),
             (
                 "echo 'Connection refused' >&2; exit 255",
@@ -662,9 +729,39 @@ mod tests {
             ),
         ] {
             let (_directory, ssh) = fake_ssh(body);
-            let error = ssh.start_scratch_session(&host(), &base).await.unwrap_err();
+            let error = ssh
+                .start_scratch_session(&host(), &base, Some(&work))
+                .await
+                .unwrap_err();
             assert!(format!("{error:#}").contains(message), "{body}: {error:#}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_host_whose_mimux_predates_the_directory_flag_refuses_rather_than_using_home() {
+        let base =
+            ScratchSessionBase::try_new(SessionName::try_new("quake".to_owned()).unwrap()).unwrap();
+        let work = ProjectPath::try_new("/srv/work".into()).unwrap();
+        let (_directory, ssh) =
+            fake_ssh("echo \"error: unexpected argument '--dir' found\" >&2; exit 2");
+        let error = ssh
+            .start_scratch_session(&host(), &base, Some(&work))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, RemoteScratchSessionError::Unsupported(message)
+            if message.starts_with(
+                "the Mimux on notebook predates starting sessions in a directory"
+            )),
+            "{error:#}"
+        );
+        let (_directory, ssh) = fake_ssh("echo 'mimux: invalid base' >&2; exit 2");
+        assert!(matches!(
+            ssh.start_scratch_session(&host(), &base, Some(&work))
+                .await
+                .unwrap_err(),
+            RemoteScratchSessionError::Refused(_)
+        ));
     }
 
     #[tokio::test]
