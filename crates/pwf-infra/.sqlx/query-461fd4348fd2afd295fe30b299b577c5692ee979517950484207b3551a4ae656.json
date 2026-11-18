@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM task_fold_choices WHERE project_id = ? AND task_number = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "461fd4348fd2afd295fe30b299b577c5692ee979517950484207b3551a4ae656"
+}

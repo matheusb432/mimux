@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT member.project_id AS \"project_id!\", member.task_number AS \"task_number!\",\n            task_group.name AS \"group_name!\"\n        FROM task_group_members AS member\n        JOIN task_groups AS task_group ON task_group.id = member.group_id\n        WHERE member.project_id IN (SELECT value FROM json_each(?))\n        ORDER BY member.project_id, member.task_number",
+  "describe": {
+    "columns": [
+      {
+        "name": "project_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_group_members",
+            "name": "project_id"
+          }
+        }
+      },
+      {
+        "name": "task_number!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_group_members",
+            "name": "task_number"
+          }
+        }
+      },
+      {
+        "name": "group_name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_groups",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3ae21f1a8bdedb9127d1117eaaa613e605cdc67b248e26e292788e4721036921"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE projects SET title = ?, tasks_path = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "af8fe464fffe67a7903dcf49761de12ce56f5dbbc327778ee33bd8f02a53d450"
+}

@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+enum Agent {
+  AGENT_UNSPECIFIED = 0;
+  AGENT_CLAUDE = 1;
+  AGENT_CODEX = 2;
+}
+
+enum SessionEffort {
+  SESSION_EFFORT_UNSPECIFIED = 0;
+  SESSION_EFFORT_LOW = 1;
+  SESSION_EFFORT_MEDIUM = 2;
+  SESSION_EFFORT_HIGH = 3;
+  SESSION_EFFORT_XHIGH = 4;
+  SESSION_EFFORT_MAX = 5;
+}

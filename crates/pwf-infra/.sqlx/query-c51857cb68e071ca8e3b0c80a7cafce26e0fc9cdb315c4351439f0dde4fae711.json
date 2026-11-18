@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE task_groups\n                SET parent_id = (SELECT parent_id FROM task_groups WHERE id = ?)\n                WHERE parent_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "c51857cb68e071ca8e3b0c80a7cafce26e0fc9cdb315c4351439f0dde4fae711"
+}

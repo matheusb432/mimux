@@ -1,0 +1,240 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+import "pwf/v1/confirmation.proto";
+import "pwf/v1/session_options.proto";
+import "pwf/v1/task_blocked_by.proto";
+import "pwf/v1/task_claim.proto";
+
+service SessionService {
+  rpc PlanSession(PlanSessionRequest) returns (PlanSessionResponse);
+  rpc DispatchSession(stream DispatchSessionRequest) returns (stream DispatchSessionResponse);
+  // Reports the setup command started in a task's session worktree, optionally waiting briefly
+  // for it to finish.
+  rpc GetSessionSetup(GetSessionSetupRequest) returns (GetSessionSetupResponse);
+  // Records that a frontend may start a session's setup command, replacing earlier progress for its
+  // tasks, unless a setup for the same tasks is still running; the frontend then starts nothing.
+  rpc ReportSessionSetupStarted(ReportSessionSetupStartedRequest) returns (ReportSessionSetupStartedResponse);
+  // Records how a session's setup command finished. Tasks whose recorded setup has another ID, or
+  // none since the server started, are left as they are.
+  rpc ReportSessionSetupFinished(ReportSessionSetupFinishedRequest) returns (ReportSessionSetupFinishedResponse);
+}
+
+// What one session asks for; dry-run and dispatch take the same request.
+message SessionRequest {
+  repeated string task_ids = 1;
+  optional string pushed_prompt = 2;
+  // User-configured snippet IDs appended to pushed_prompt in this order.
+  repeated string snippet_ids = 3;
+  // Unspecified uses the configured session agent.
+  Agent agent = 4;
+  // A configured account of the explicit agent; absence with an explicit agent runs its plain
+  // program.
+  optional string account = 5;
+  // Omission uses the configured model for the selected agent, or its live configuration.
+  optional string model_override = 6;
+  // Unspecified uses the configured session effort.
+  SessionEffort effort = 7;
+}
+
+message PlanSessionRequest {
+  SessionRequest session = 1;
+}
+
+// The agent a session runs, resolved once during planning, so that its confirmation and its launch
+// cannot differ.
+message ResolvedAgent {
+  Agent agent = 1;
+  // The configured account whose program runs the agent; absence runs the agent's plain program.
+  optional string account = 2;
+  // Absence lets the agent select its model from its live configuration.
+  optional string model = 3;
+  SessionEffort effort = 4;
+  // The program the frontend runs on its own host: the account's, or the agent's plain program.
+  string program = 5;
+}
+
+message AgentLaunch {
+  reserved 1, 6, 7, 8, 9, 10;
+  reserved "agent", "model", "effort", "session_name", "account", "program";
+  repeated string task_ids = 2;
+  string title = 3;
+  string project_path = 4;
+  string prompt = 5;
+  ResolvedAgent resolved_agent = 11;
+}
+
+message SessionPlan {
+  AgentLaunch launch = 1;
+  optional SessionWorktree worktree = 2;
+}
+
+// A Git worktree beside the project's checkout that the session starts in. The frontend creates
+// it on its own host after confirmation, before sending the decision.
+message SessionWorktree {
+  // Worktree root, `<checkout-parent>/<checkout-name>.<branch>`, or an existing one at the earlier
+  // `<checkout-parent>/<checkout-name>.worktrees/<branch>`.
+  string path = 1;
+  string branch = 2;
+  // Whether the server found this directory while planning. The frontend creates or reuses the
+  // worktree on its own host either way.
+  bool exists = 3;
+  // The configured command the frontend starts in the launch's working directory, the project's
+  // source directory inside the worktree, before launching the agent.
+  optional string setup = 4;
+  // Top-level directory of the project's main checkout, where the worktree is added.
+  string checkout = 5;
+}
+
+message SessionWarning {
+  oneof value {
+    BlockedByStatus blocked_by = 1;
+    BlockedByIssue blocked_by_metadata = 2;
+    // Another claimant is executing a selected task.
+    TaskClaim claimed = 3;
+  }
+}
+
+message PlanSessionResponse {
+  SessionPlan plan = 1;
+  reserved 2, 3;
+  reserved "argv", "probe";
+  repeated SessionWarning warnings = 4;
+}
+
+message DispatchConfirmation {
+  reserved 4, 5, 6, 8, 9, 10, 11, 14, 15;
+  reserved "agent", "model", "effort", "session_name", "snippet_ids", "account", "program";
+  repeated string task_ids = 1;
+  // Heading of the first task.
+  string title = 2;
+  // Creation date of the first task.
+  optional string created = 3;
+  // Whether the user pushed a prompt; selected snippets are listed in snippets.
+  bool has_pushed_prompt = 7;
+  optional SessionWorktree worktree = 12;
+  // Selected snippets in order, each with the text it adds or the action it takes.
+  repeated SessionSnippetSummary snippets = 13;
+  ResolvedAgent resolved_agent = 16;
+}
+
+message SessionSnippetSummary {
+  string id = 1;
+  string description = 2;
+}
+
+message SessionDispatchPreflight {
+  DispatchConfirmation confirmation = 1;
+  reserved 2;
+  reserved "probe";
+  repeated SessionWarning warnings = 3;
+}
+
+message DispatchSessionStart {
+  SessionRequest session = 1;
+}
+
+message AbortedSession {}
+
+// What the frontend starts on its own host. It finds the program and builds the process, including
+// any provider state such as a named Codex thread.
+message InlineLaunch {
+  reserved 1, 2;
+  reserved "argv", "working_directory";
+  // Variables the frontend adds to its own environment for the launched agent.
+  map<string, string> environment = 3;
+  // Command the frontend starts in the launch's project_path without waiting, just before the agent.
+  optional string setup = 4;
+  AgentLaunch launch = 5;
+}
+
+message DispatchedSession {
+  oneof outcome {
+    AbortedSession aborted = 1;
+    InlineLaunch inline_launch = 2;
+  }
+}
+
+message DispatchSessionRequest {
+  oneof value {
+    DispatchSessionStart start = 1;
+    ConfirmationDecision decision = 2;
+  }
+}
+
+message DispatchSessionResponse {
+  oneof value {
+    SessionDispatchPreflight preflight = 1;
+    DispatchedSession result = 2;
+  }
+}
+
+message GetSessionSetupRequest {
+  string task_id = 1;
+  // Waits up to this many seconds, at most 15, for a running setup to finish.
+  uint32 wait_seconds = 2;
+}
+
+message SessionSetupRunning {}
+
+message SessionSetupSucceeded {}
+
+message SessionSetupFailed {
+  // Present when the command exited with a code.
+  optional int32 exit_code = 1;
+}
+
+message SessionSetupAbandoned {}
+
+message SessionSetup {
+  // Combined standard output and error of the setup command.
+  string log_path = 1;
+  // RFC 3339 with the server's numeric offset.
+  string started_at = 2;
+  oneof state {
+    SessionSetupRunning running = 3;
+    SessionSetupSucceeded succeeded = 4;
+    SessionSetupFailed failed = 5;
+    // Nothing reported a finish within the setup time limit, so its supervisor is presumed dead.
+    SessionSetupAbandoned abandoned = 6;
+  }
+}
+
+message GetSessionSetupResponse {
+  // Absent when no setup started for the task since the server started.
+  optional SessionSetup setup = 1;
+}
+
+message ReportSessionSetupStartedRequest {
+  repeated string task_ids = 1;
+  // Combined standard output and error of the setup command on the frontend's host.
+  string log_path = 2;
+}
+
+message SessionSetupStarted {
+  // Echoed by the finish report, so a superseded setup cannot overwrite a newer one.
+  string setup_id = 1;
+}
+
+message SessionSetupAlreadyRunning {
+  string log_path = 1;
+}
+
+message ReportSessionSetupStartedResponse {
+  oneof outcome {
+    SessionSetupStarted started = 1;
+    SessionSetupAlreadyRunning already_running = 2;
+  }
+}
+
+message ReportSessionSetupFinishedRequest {
+  repeated string task_ids = 1;
+  string setup_id = 2;
+  oneof outcome {
+    SessionSetupSucceeded succeeded = 3;
+    SessionSetupFailed failed = 4;
+  }
+}
+
+message ReportSessionSetupFinishedResponse {}

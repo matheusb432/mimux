@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+// How `pwf task land` finishes a task's worktree in a project.
+message ProjectLanding {
+  oneof mode {
+    // Landing is refused, as for projects whose work merges through pull requests.
+    ProjectLandingOff off = 1;
+    // pwf fast-forwards main, synchronizes the peer boxes' main, and removes the worktree.
+    ProjectLandingBuiltin builtin = 2;
+    // This one-line shell command, run in the worktree, does all of that instead.
+    string command = 3;
+  }
+}
+
+message ProjectLandingOff {}
+
+message ProjectLandingBuiltin {}

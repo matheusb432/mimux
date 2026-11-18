@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE projects SET last_task_number = MAX(last_task_number, ?) + 1\n        WHERE id = ? AND MAX(last_task_number, ?) < 9999\n        RETURNING last_task_number AS \"number!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "projects",
+            "name": "last_task_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a6d8d371df8863c2d25d81c2abc4af22cfed00deb1eb768cc0d1929f9ad81e89"
+}

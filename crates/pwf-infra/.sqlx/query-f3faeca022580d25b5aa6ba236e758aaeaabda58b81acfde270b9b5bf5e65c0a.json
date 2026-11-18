@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (\n            SELECT task_group.name\n            FROM task_group_members AS member\n            JOIN task_groups AS task_group ON task_group.id = member.group_id\n            WHERE member.project_id = ? AND member.task_number = ?\n        ) AS \"group_name?\", (\n            SELECT followup FROM task_fold_choices\n            WHERE project_id = ? AND task_number = ?\n        ) AS \"followup?: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "group_name?",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_groups",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "followup?: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_fold_choices",
+            "name": "followup"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "f3faeca022580d25b5aa6ba236e758aaeaabda58b81acfde270b9b5bf5e65c0a"
+}

@@ -1,0 +1,198 @@
+//! Associates a Claude conversation with its dispatched tasks across agent process restarts.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, ensure};
+use pwf_client::agent_session::ClaudeSessionState;
+use pwf_models::{
+    claim::ConversationId,
+    session::{Agent, SessionLaunchContext},
+};
+
+const CONTEXT_BYTES_MAX: usize = 1024;
+
+pub(super) struct SessionContext {
+    pub(super) launch: SessionLaunchContext,
+    pub(super) takeover: bool,
+    base_commit: Option<String>,
+    path: Option<PathBuf>,
+}
+
+impl SessionContext {
+    pub(super) fn from_environment(conversation_id: Option<&ConversationId>) -> Option<Self> {
+        let launch = match std::env::var(SessionLaunchContext::ENVIRONMENT_VARIABLE) {
+            Ok(value) => match parse_launch(&value) {
+                Ok(launch) => Some(launch),
+                Err(error) => {
+                    eprintln!("pwf-mcp: ignoring PWF_SESSION: {error}");
+                    return None;
+                }
+            },
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => {
+                eprintln!("pwf-mcp: ignoring PWF_SESSION: {error}");
+                return None;
+            }
+        };
+        let path = conversation_id.and_then(|conversation_id| {
+            context_path(conversation_id)
+                .inspect_err(|error| {
+                    eprintln!("pwf-mcp: cannot restore the Claude session: {error:#}");
+                })
+                .ok()
+        });
+        Self::load(launch, path)
+    }
+
+    fn load(launch: Option<SessionLaunchContext>, path: Option<PathBuf>) -> Option<Self> {
+        if let Some(path) = &path {
+            match read_context(path) {
+                Ok(Some((saved, base_commit)))
+                    if launch.as_ref().is_none_or(|value| *value == saved) =>
+                {
+                    return Some(Self {
+                        launch: saved,
+                        takeover: false,
+                        base_commit,
+                        path: None,
+                    });
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("pwf-mcp: cannot restore {}: {error:#}", path.display()),
+            }
+        }
+        launch.map(|launch| Self {
+            path: (launch.agent == Agent::Claude).then_some(path).flatten(),
+            launch,
+            takeover: true,
+            base_commit: None,
+        })
+    }
+
+    /// Saves a fresh dispatch's baseline, or reuses the one recorded before a resume.
+    pub(super) async fn prepare_base_commit(&self) -> Option<String> {
+        if !self.takeover {
+            return self.base_commit.clone();
+        }
+        let base_commit = crate::claims::current_commit().await;
+        if let Some(path) = &self.path {
+            let stored = ClaudeSessionState {
+                launch: self.launch.to_string(),
+                base_commit: base_commit.clone(),
+            };
+            if let Err(error) = stored.store_to(path) {
+                eprintln!("pwf-mcp: cannot save {}: {error:#}", path.display());
+            }
+        }
+        base_commit
+    }
+}
+
+/// Reads the Claude conversation ID that Claude Code gives its MCP children.
+pub(super) fn claude_conversation_id() -> Option<ConversationId> {
+    let value = match std::env::var("CLAUDE_CODE_SESSION_ID") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return None,
+        Err(error) => {
+            eprintln!("pwf-mcp: ignoring CLAUDE_CODE_SESSION_ID: {error}");
+            return None;
+        }
+    };
+    ConversationId::try_new(value)
+        .inspect_err(|error| eprintln!("pwf-mcp: ignoring CLAUDE_CODE_SESSION_ID: {error}"))
+        .ok()
+}
+
+fn context_path(conversation_id: &ConversationId) -> anyhow::Result<PathBuf> {
+    let directory = ClaudeSessionState::directory().context("no platform state directory")?;
+    Ok(directory.join(format!("{conversation_id}.json")))
+}
+
+fn parse_launch(value: &str) -> anyhow::Result<SessionLaunchContext> {
+    ensure!(
+        value.len() <= CONTEXT_BYTES_MAX,
+        "session context is too large"
+    );
+    value.parse().map_err(Into::into)
+}
+
+fn read_context(path: &Path) -> anyhow::Result<Option<(SessionLaunchContext, Option<String>)>> {
+    let Some(stored) = ClaudeSessionState::load_from(path)? else {
+        return Ok(None);
+    };
+    let launch = parse_launch(&stored.launch)?;
+    ensure!(
+        launch.agent == Agent::Claude,
+        "saved context is not a Claude session"
+    );
+    ensure!(
+        stored
+            .base_commit
+            .as_ref()
+            .is_none_or(|value| (7..=64).contains(&value.len())
+                && value.bytes().all(|byte| byte.is_ascii_hexdigit())),
+        "invalid saved base commit"
+    );
+    Ok(Some((launch, stored.base_commit)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_matching_conversation_restores_a_saved_dispatch() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("conversation-1.json");
+        let launch = parse_launch("3f9c2e:claude:ALP-0001")?;
+        ClaudeSessionState {
+            launch: launch.to_string(),
+            base_commit: Some("aaaaaaaaaaaa".into()),
+        }
+        .store_to(&path)?;
+
+        assert!(
+            SessionContext::load(None, Some(directory.path().join("conversation-2.json")))
+                .is_none()
+        );
+        let resumed = SessionContext::load(None, Some(path.clone())).unwrap();
+        assert_eq!(resumed.launch, launch);
+        assert!(!resumed.takeover);
+        assert_eq!(resumed.base_commit.as_deref(), Some("aaaaaaaaaaaa"));
+
+        let restarted = SessionContext::load(Some(launch), Some(path.clone())).unwrap();
+        assert!(!restarted.takeover);
+
+        let new_dispatch = parse_launch("8ab57d:claude:ALP-0002")?;
+        let dispatched = SessionContext::load(Some(new_dispatch.clone()), Some(path)).unwrap();
+        assert_eq!(dispatched.launch, new_dispatch);
+        assert!(dispatched.takeover);
+        assert!(dispatched.base_commit.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_saved_context_does_not_restore_or_block_a_fresh_dispatch() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("conversation-1.json");
+        for source in [
+            "{".to_string(),
+            r#"{"launch":"invalid","base_commit":null}"#.into(),
+            r#"{"launch":"3f9c2e:codex:ALP-0001","base_commit":null}"#.into(),
+            r#"{"launch":"3f9c2e:claude:ALP-0001","base_commit":"HEAD~2"}"#.into(),
+            format!(
+                "{{\"launch\":\"3f9c2e:claude:ALP-0001\",\"base_commit\":null}}{}",
+                " ".repeat(CONTEXT_BYTES_MAX)
+            ),
+        ] {
+            std::fs::write(&path, source)?;
+            assert!(SessionContext::load(None, Some(path.clone())).is_none());
+            let launch = parse_launch("8ab57d:claude:ALP-0002")?;
+            let dispatched =
+                SessionContext::load(Some(launch.clone()), Some(path.clone())).unwrap();
+            assert_eq!(dispatched.launch, launch);
+            assert!(dispatched.takeover);
+        }
+        Ok(())
+    }
+}

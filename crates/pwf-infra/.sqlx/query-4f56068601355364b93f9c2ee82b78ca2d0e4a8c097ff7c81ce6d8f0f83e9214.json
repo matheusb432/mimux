@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT box_name AS \"box_name!\" FROM replica_peers",
+  "describe": {
+    "columns": [
+      {
+        "name": "box_name!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "replica_peers",
+            "name": "box_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "4f56068601355364b93f9c2ee82b78ca2d0e4a8c097ff7c81ce6d8f0f83e9214"
+}

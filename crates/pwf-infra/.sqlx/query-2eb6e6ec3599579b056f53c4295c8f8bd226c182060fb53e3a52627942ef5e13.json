@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM task_changes\n        WHERE recorded_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) OR seq <= ? - ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "2eb6e6ec3599579b056f53c4295c8f8bd226c182060fb53e3a52627942ef5e13"
+}

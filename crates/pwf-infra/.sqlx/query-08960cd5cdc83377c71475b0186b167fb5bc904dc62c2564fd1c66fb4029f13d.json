@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_fold_choices (project_id, task_number, followup) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "08960cd5cdc83377c71475b0186b167fb5bc904dc62c2564fd1c66fb4029f13d"
+}

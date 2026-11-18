@@ -1,0 +1,858 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+import "pwf/v1/confirmation.proto";
+import "pwf/v1/field_edit.proto";
+import "pwf/v1/task_blocked_by.proto";
+import "pwf/v1/task_claim.proto";
+import "pwf/v1/task_fold_choice.proto";
+import "pwf/v1/task_order.proto";
+import "pwf/v1/task_priority.proto";
+import "pwf/v1/task_status.proto";
+
+service TaskService {
+  rpc CreateTask(CreateTaskRequest) returns (CreateTaskResponse);
+  rpc CreateTaskFromFile(CreateTaskFromFileRequest) returns (CreateTaskFromFileResponse);
+  rpc CloneTask(CloneTaskRequest) returns (CloneTaskResponse);
+  rpc CancelTask(CancelTaskRequest) returns (CancelTaskResponse);
+  rpc BacklogTask(BacklogTaskRequest) returns (BacklogTaskResponse);
+  rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse);
+  rpc UpdateTask(UpdateTaskRequest) returns (UpdateTaskResponse);
+  rpc GetTask(GetTaskRequest) returns (GetTaskResponse);
+  rpc GetTaskInspection(GetTaskInspectionRequest) returns (GetTaskInspectionResponse);
+  rpc GetTaskRecord(GetTaskRecordRequest) returns (GetTaskRecordResponse);
+  rpc GetTaskDag(GetTaskDagRequest) returns (GetTaskDagResponse);
+  rpc GetTaskBodySections(GetTaskBodySectionsRequest) returns (GetTaskBodySectionsResponse);
+  // Parses shorthand into the title and Markdown body CreateTask would write for it, without
+  // creating, numbering, or recording anything.
+  rpc RenderTaskShorthand(RenderTaskShorthandRequest) returns (RenderTaskShorthandResponse);
+  rpc ListTasks(ListTasksRequest) returns (ListTasksResponse);
+  rpc SearchTasks(SearchTasksRequest) returns (stream SearchTasksResponse);
+  rpc DeleteTask(stream DeleteTaskRequest) returns (stream DeleteTaskResponse);
+  rpc ActivateTask(stream ActivateTaskRequest) returns (stream ActivateTaskResponse);
+  // Replays retained changes after a cursor, then streams live ones with periodic heartbeats.
+  rpc WatchTaskChanges(WatchTaskChangesRequest) returns (stream WatchTaskChangesResponse);
+  // Holds an exclusive claim on an active task for as long as the response stream stays open.
+  // The first event is granted or held. A granted stream ends with one released event when the
+  // claim is replaced or the task closes; closing the stream releases the claim.
+  rpc ClaimTask(ClaimTaskRequest) returns (stream ClaimTaskResponse);
+  // Lists live claims in task-ID order.
+  rpc ListTaskClaims(ListTaskClaimsRequest) returns (ListTaskClaimsResponse);
+}
+
+message ClaimTaskRequest {
+  string task_id = 1;
+  // Names the claiming agent, such as claude or codex.
+  string agent = 2;
+  // Replaces another claimant instead of reporting it as the holder.
+  bool takeover = 3;
+  // The dispatched session the claimant belongs to. A holder from the same session is reported
+  // and never replaced.
+  optional string session_id = 4;
+  // The agent conversation holding the claim, such as Claude Code's session ID.
+  optional string conversation_id = 5;
+}
+
+enum TaskClaimReleaseReason {
+  TASK_CLAIM_RELEASE_REASON_UNSPECIFIED = 0;
+  TASK_CLAIM_RELEASE_REASON_TAKEN_OVER = 1;
+  TASK_CLAIM_RELEASE_REASON_TASK_CLOSED = 2;
+  TASK_CLAIM_RELEASE_REASON_SERVER_STOPPING = 3;
+}
+
+message TaskClaimReleased {
+  TaskClaimReleaseReason reason = 1;
+  // The replacing claim after a takeover.
+  optional TaskClaim holder = 2;
+}
+
+message ClaimTaskResponse {
+  oneof event {
+    TaskClaim granted = 1;
+    // Another claimant holds the task; the stream ends.
+    TaskClaim held = 2;
+    TaskClaimReleased released = 3;
+  }
+}
+
+message ListTaskClaimsRequest {}
+
+message ListTaskClaimsResponse {
+  repeated TaskClaim claims = 1;
+}
+
+message WatchTaskChangesRequest {
+  // Replays changes after this sequence; omission starts at the current head. A cursor whose
+  // successors were pruned, or that is ahead of the head, returns OUT_OF_RANGE: reload current
+  // state and watch again without a cursor.
+  optional uint64 after_seq = 1;
+}
+
+enum TaskChangeKind {
+  TASK_CHANGE_KIND_UNSPECIFIED = 0;
+  TASK_CHANGE_KIND_CREATED = 1;
+  TASK_CHANGE_KIND_UPDATED = 2;
+  TASK_CHANGE_KIND_DELETED = 3;
+}
+
+enum TaskChangeOrigin {
+  TASK_CHANGE_ORIGIN_UNSPECIFIED = 0;
+  // A server request; box_name and request_id are present when the client sent them.
+  TASK_CHANGE_ORIGIN_REQUEST = 1;
+  // A task-file edit the server detected on disk.
+  TASK_CHANGE_ORIGIN_FILE = 2;
+}
+
+message TaskChange {
+  uint64 seq = 1;
+  string task_id = 2;
+  TaskChangeKind kind = 3;
+  // Absent when the resulting file's status could not be read.
+  optional TaskStatus status = 4;
+  // Opaque file revision; absent for deletions or when the file could not be read.
+  optional string revision = 5;
+  TaskChangeOrigin origin = 6;
+  optional string box_name = 7;
+  optional string request_id = 8;
+  // RFC 3339 UTC.
+  string recorded_at = 9;
+}
+
+// One or more consecutive changes in sequence order.
+message TaskChangeBatch {
+  repeated TaskChange changes = 1;
+}
+
+// Confirms that every change through through_seq was delivered. Sent once replay catches up and
+// then at every heartbeat interval.
+message TaskChangeHeartbeat {
+  uint64 through_seq = 1;
+}
+
+message WatchTaskChangesResponse {
+  oneof event {
+    TaskChangeBatch changes = 1;
+    TaskChangeHeartbeat heartbeat = 2;
+  }
+}
+
+// Omission selects the global preset; a supplied project applies its override.
+message GetTaskBodySectionsRequest {
+  optional string project_id = 1;
+}
+
+enum TaskBodyItemStyle {
+  TASK_BODY_ITEM_STYLE_UNSPECIFIED = 0;
+  TASK_BODY_ITEM_STYLE_BULLET = 1;
+  TASK_BODY_ITEM_STYLE_NUMBERED = 2;
+  TASK_BODY_ITEM_STYLE_PARAGRAPH = 3;
+}
+
+message TaskBodySection {
+  string marker = 1;
+  string header = 2;
+  // Markdown ATX heading level from 1 through 6.
+  uint32 heading_level = 3;
+  TaskBodyItemStyle item_style = 4;
+}
+
+// Lists the effective preset's sections in rendering order.
+message GetTaskBodySectionsResponse {
+  string preset = 1;
+  repeated TaskBodySection sections = 2;
+}
+
+// Uses the active project's preset, as CreateTask does.
+message RenderTaskShorthandRequest {
+  string project_id = 1;
+  string shorthand = 2;
+}
+
+message RenderTaskShorthandResponse {
+  string title = 1;
+  // Rendered Markdown; empty when the shorthand has only a title.
+  string body = 2;
+}
+
+enum EffortTier {
+  EFFORT_TIER_UNSPECIFIED = 0;
+  EFFORT_TIER_LOW = 1;
+  EFFORT_TIER_MEDIUM = 2;
+  EFFORT_TIER_HIGH = 3;
+  EFFORT_TIER_HIGHEST = 4;
+}
+
+message CreateTaskRequest {
+  reserved 4;
+  reserved "index_section";
+  string project_id = 1;
+  // Required: shorthand is parsed with the project preset; body is authored Markdown.
+  oneof content {
+    string shorthand = 2;
+    CreateTaskBody body = 10;
+  }
+  reserved 3;
+  reserved "structured";
+  repeated string blocked_by = 5;
+  optional EffortTier effort = 6;
+  repeated string tags = 7;
+  optional PriorityTier priority = 8;
+  reserved 9;
+  // Client-generated ID; retrying with the same ID and inputs returns the first result instead
+  // of applying the request again. Reusing it with other inputs returns ALREADY_EXISTS.
+  optional string request_id = 11;
+  // Group path such as `parent/child`; missing groups along the path are created.
+  optional string group = 12;
+  // Stored even without blockers; it applies once the task is blocked.
+  optional TaskFoldChoice fold_choice = 13;
+}
+
+message CreateTaskBody {
+  string title = 1;
+  // Verbatim Markdown; an empty value creates an empty body.
+  string body = 2;
+}
+
+message CreateTaskFromFileRequest {
+  string project_id = 1;
+  string source_file = 2;
+  // Omission derives the title from source_file's filename stem.
+  optional string title = 3;
+  // Client-generated ID; retrying with the same ID and inputs returns the first result instead
+  // of applying the request again. Reusing it with other inputs returns ALREADY_EXISTS.
+  optional string request_id = 4;
+}
+
+// Creates an active task with the source title, body, tags, tiers, and blockers.
+// Lifecycle timestamps and commits belong to the new task and are not copied.
+message CloneTaskRequest {
+  string id = 1;
+  // Omission uses the source task's project.
+  optional string project_id = 2;
+  reserved 3;
+  // Client-generated ID; retrying with the same ID and inputs returns the first result instead
+  // of applying the request again. Reusing it with other inputs returns ALREADY_EXISTS.
+  optional string request_id = 4;
+}
+
+message CancelTaskRequest {
+  reserved 4;
+  reserved "review";
+  string id = 1;
+  string report = 2;
+  repeated string commits = 3;
+  optional string expected_revision = 5;
+  reserved 6;
+  reserved "request_id";
+}
+
+// Defers an active task without closing it. Repeating this on backlog is a no-op.
+message BacklogTaskRequest {
+  string id = 1;
+}
+
+message CompleteTaskRequest {
+  reserved 4;
+  reserved "review";
+  string id = 1;
+  optional string report = 2;
+  repeated string commits = 3;
+  optional string expected_revision = 5;
+  reserved 6;
+  reserved "request_id";
+}
+
+message EffortEdit {
+  oneof operation {
+    EffortTier set = 1;
+    ClearField clear = 2;
+  }
+}
+
+message PriorityEdit {
+  oneof operation {
+    PriorityTier set = 1;
+    ClearField clear = 2;
+  }
+}
+
+message AppendTaskBody {
+  // Omitted leaves the title unchanged; a supplied value sets it and must be nonempty.
+  optional string title = 1;
+  string body = 2;
+}
+
+message ReplaceTaskBody {
+  // Omitted leaves the title unchanged; a supplied value sets it.
+  optional string title = 1;
+  // Verbatim Markdown; an empty value clears the body.
+  string body = 2;
+}
+
+message TaskContentEdit {
+  reserved 1;
+  reserved "structured";
+  oneof content {
+    AppendTaskBody append = 2;
+    string replace = 3;
+    // Sets a nonempty title and leaves the body unchanged.
+    string title = 4;
+    ReplaceTaskBody body = 5;
+  }
+}
+
+message UpdateTaskRequest {
+  string id = 1;
+  // Omitted leaves content unchanged; a supplied value applies the selected edit.
+  TaskContentEdit content = 2;
+  StringCollectionEdit blocked_by = 3;
+  EffortEdit effort = 4;
+  StringCollectionEdit tags = 5;
+  PriorityEdit priority = 6;
+  optional string expected_revision = 7;
+  reserved 8;
+  // Client-generated ID; retrying with the same ID and inputs returns the first result instead
+  // of applying the request again. Reusing it with other inputs returns ALREADY_EXISTS.
+  optional string request_id = 9;
+  // Replace a done or cancelled task's report or commits; open tasks reject both.
+  optional string report = 10;
+  repeated string commits = 11;
+  // Omitted leaves the group unchanged; set joins the group path, creating missing groups along
+  // it, and clear ungroups the task.
+  StringPatchField group = 12;
+  // Omitted leaves the fold choice unchanged.
+  optional TaskFoldChoice fold_choice = 13;
+}
+
+message GetTaskRequest {
+  reserved 2;
+  reserved "output";
+  string id = 1;
+}
+
+message GetTaskRecordRequest {
+  string id = 1;
+}
+
+message GetTaskInspectionRequest {
+  string id = 1;
+  // False omits the body; semantic metadata is checked in either mode.
+  bool include_body = 2;
+}
+
+enum TaskDagMode {
+  TASK_DAG_MODE_UNSPECIFIED = 0;
+  TASK_DAG_MODE_BLOCKED_BY = 1;
+  TASK_DAG_MODE_BLOCKS = 2;
+  TASK_DAG_MODE_FULL = 3;
+}
+
+message GetTaskDagRequest {
+  string id = 1;
+  optional uint32 depth = 2;
+  TaskStatusFilter status = 3;
+  TaskDagMode mode = 4;
+}
+
+enum ListDetail {
+  LIST_DETAIL_UNSPECIFIED = 0;
+  LIST_DETAIL_SUMMARY = 1;
+  LIST_DETAIL_DETAILED = 2;
+  // Body and metadata without exact file source or blocker-status enrichment.
+  LIST_DETAIL_PREVIEW = 3;
+}
+
+enum TaskStatusFilter {
+  TASK_STATUS_FILTER_UNSPECIFIED = 0;
+  TASK_STATUS_FILTER_ACTIVE = 1;
+  TASK_STATUS_FILTER_DONE = 2;
+  TASK_STATUS_FILTER_CANCELLED = 3;
+  TASK_STATUS_FILTER_ALL = 4;
+  TASK_STATUS_FILTER_BACKLOG = 5;
+}
+
+message ListTasksRequest {
+  optional string project_id = 1;
+  reserved 2, 12;
+  reserved "section";
+  bool all = 13;
+  optional uint64 number = 3;
+  optional EffortTier effort = 4;
+  repeated string tags = 5;
+  OrderSpec order = 6;
+  optional TaskStatusFilter status = 7;
+  ListDetail detail = 8;
+  optional PriorityTier priority = 9;
+  uint32 page_size = 10;
+  optional string page_token = 11;
+  // Restricts a global listing to these projects; empty means every eligible project.
+  // Conflicts with project_id. Unknown IDs match no tasks; paused projects require
+  // include_paused_projects.
+  repeated string project_scope = 14;
+  // Includes paused projects in both explicit and global selections. Defaults to active only.
+  bool include_paused_projects = 15;
+  // Restricts the listing to tasks with a live claim.
+  bool claimed = 16;
+  // Omission folds.
+  TaskListFolding folding = 17;
+  // Restricts a project listing to this group path's subtree and expands it; requires
+  // project_id. Unknown groups return NOT_FOUND.
+  optional string group = 18;
+}
+
+// Selects whether related tasks share rows.
+enum TaskListFolding {
+  // Folds, like TASK_LIST_FOLDING_FOLDED.
+  TASK_LIST_FOLDING_UNSPECIFIED = 0;
+  // One row per top-level group and per blocker with its folded dependents. Rows carry member
+  // counts and representatives without their members.
+  TASK_LIST_FOLDING_FOLDED = 1;
+  // Folded rows with their members and dependents nested inside.
+  TASK_LIST_FOLDING_TREE = 2;
+  // One row per task in `tasks`.
+  TASK_LIST_FOLDING_FLAT = 3;
+}
+
+message TaskMutationSummary {
+  string id = 1;
+  string title = 2;
+  TaskStatus status = 3;
+}
+
+message CreateTaskResponse {
+  string id = 1;
+  TaskMutationSummary task = 2;
+  // Paths of the groups the request created; empty when replayed.
+  repeated string created_groups = 3;
+}
+
+message CreateTaskFromFileResponse {
+  string id = 1;
+  TaskMutationSummary task = 2;
+}
+
+message CloneTaskResponse {
+  string id = 1;
+  TaskMutationSummary task = 2;
+  // Paths of the groups the request created; empty when replayed.
+  repeated string created_groups = 3;
+}
+
+message CancelTaskResponse {
+  reserved 1;
+  reserved "review_task_id";
+  TaskMutationSummary task = 2;
+}
+
+message CompleteTaskResponse {
+  reserved 1;
+  reserved "review_task_id";
+  TaskMutationSummary task = 2;
+}
+
+message UpdateTaskResponse {
+  TaskMutationSummary task = 1;
+  // Paths of the groups the request created; empty when replayed.
+  repeated string created_groups = 2;
+}
+
+message BackloggedTask {
+  TaskMutationSummary task = 1;
+}
+message AlreadyBackloggedTask {
+  TaskMutationSummary task = 1;
+}
+
+message BacklogTaskResponse {
+  oneof outcome {
+    BackloggedTask backlogged = 1;
+    AlreadyBackloggedTask already_backlogged = 2;
+  }
+}
+
+// A record retains raw metadata even when a consumer cannot interpret it.
+message TaskRecord {
+  string id = 1;
+  string title = 2;
+  TaskStatus status = 3;
+  optional string created_at = 4;
+  optional string completed_at = 5;
+  optional string commits = 6;
+  optional string tags = 7;
+  optional string effort = 8;
+  optional string priority = 9;
+  // Omitted means the property is absent.
+  StoredTaskBlockedBy blocked_by = 10;
+  reserved 11;
+  reserved "section";
+  string body = 12;
+  string source = 13;
+  string locator = 14;
+  reserved 15, 17, 18;
+  reserved "placement", "note_file", "missing_note";
+  string revision = 16;
+  // Absent when the server keeps no files beside its tasks.
+  optional TaskAttachments attachments = 19;
+}
+
+// Files kept beside a task file, reported whether or not they exist yet.
+message TaskAttachments {
+  // The task's plan, `<ID>.plan.md`.
+  string plan_path = 1;
+  bool plan_exists = 2;
+  // A directory for documents about the task, `<ID>/`.
+  string docs_path = 3;
+  bool docs_exists = 4;
+}
+
+message StoredTaskBlockedBy {
+  oneof value {
+    // A nonempty collection of canonical task IDs.
+    StringValues valid = 1;
+    MalformedTaskBlockedBy malformed = 2;
+  }
+}
+
+message MalformedTaskBlockedBy {
+  string raw = 1;
+  string reason = 2;
+}
+
+message GetTaskResponse {
+  reserved 1, 2, 3, 4;
+  reserved "revision", "markdown", "path", "data";
+  reserved 5;
+  Task task = 6;
+}
+
+message GetTaskRecordResponse {
+  TaskRecord record = 1;
+  // Present while the task has a live claim.
+  optional TaskClaim claim = 2;
+  // The task's group path; absent for ungrouped tasks.
+  optional string group = 3;
+  // Absent until the task is classified.
+  optional TaskFoldChoice fold_choice = 4;
+}
+
+message GetTaskInspectionResponse {
+  TaskInspection inspection = 1;
+  // Present while the task has a live claim.
+  optional TaskClaim claim = 2;
+}
+
+// A checked task projection, or enough information to repair its metadata in place.
+message TaskInspection {
+  string id = 1;
+  TaskStatus status = 2;
+  string revision = 3;
+  string locator = 4;
+  optional TaskAttachments attachments = 5;
+  optional string group = 6;
+  optional TaskFoldChoice fold_choice = 7;
+  // Absent means omitted; present empty means an empty authored body.
+  optional string body = 8;
+  oneof metadata {
+    TaskInspectionMetadata valid = 9;
+    TaskMetadataRepair repair = 10;
+  }
+}
+
+message TaskInspectionMetadata {
+  string title = 1;
+  optional string created_at = 2;
+  optional string completed_at = 3;
+  optional string commits = 4;
+  repeated string tags = 5;
+  optional EffortTier effort = 6;
+  optional PriorityTier priority = 7;
+  repeated string blocked_by = 8;
+}
+
+message TaskMetadataRepair {
+  string title_raw = 1;
+  string diagnostic = 2;
+}
+
+message Task {
+  string id = 1;
+  string title = 2;
+  TaskStatus status = 3;
+  string body = 4;
+  optional string created_at = 5;
+  optional string completed_at = 6;
+  optional string commits = 7;
+  repeated string tags = 8;
+  optional EffortTier effort = 9;
+  optional PriorityTier priority = 10;
+  repeated string blocked_by = 11;
+  reserved 12;
+  reserved "section";
+  string revision = 13;
+}
+
+message TaskDagTaskNode {
+  string id = 1;
+  string title = 2;
+  TaskStatus status = 3;
+}
+
+message TaskDagMissingNode {
+  string id = 1;
+}
+message TaskDagUnavailableNode {
+  string id = 1;
+}
+message TaskDagDepthLimitNode {}
+
+message TaskDagNode {
+  oneof value {
+    TaskDagTaskNode task = 1;
+    TaskDagMissingNode missing = 2;
+    TaskDagUnavailableNode unavailable = 3;
+    TaskDagDepthLimitNode depth_limit = 4;
+  }
+}
+
+message TaskDagEdge {
+  uint32 blocker_node_index = 1;
+  uint32 dependent_node_index = 2;
+}
+
+message GetTaskDagResponse {
+  string root_id = 1;
+  repeated TaskDagNode nodes = 2;
+  repeated TaskDagEdge edges = 3;
+}
+
+enum TaskIssueKind {
+  TASK_ISSUE_KIND_UNSPECIFIED = 0;
+  reserved 1;
+  reserved "TASK_ISSUE_KIND_MISSING_NOTE";
+  TASK_ISSUE_KIND_PLACEHOLDER_BODY = 2;
+}
+
+message TaskIssue {
+  TaskIssueKind kind = 1;
+  reserved 2;
+  reserved "path";
+}
+
+message ListedTask {
+  string id = 1;
+  string project = 2;
+  TaskStatus status = 3;
+  string heading = 4;
+  string body = 5;
+  optional string project_path = 6;
+  reserved 7;
+  reserved "location";
+  string file_path = 17;
+  repeated TaskIssue launch_issues = 8;
+  reserved 9;
+  reserved "section";
+  repeated string blocked_by = 10;
+  repeated BlockedByStatus blocked_by_statuses = 11;
+  repeated BlockedByIssue blocked_by_issues = 12;
+  optional EffortTier effort = 13;
+  optional string raw_tags = 14;
+  optional string created = 15;
+  optional PriorityTier priority = 16;
+  // Exact file contents, present only for detailed reads.
+  optional string source = 18;
+  optional string created_at = 19;
+  optional string completed_at = 20;
+  optional string commits = 21;
+  // Present while the task has a live claim.
+  optional TaskClaim claim = 22;
+  // Present for detailed and preview reads.
+  optional TaskAttachments attachments = 23;
+  // At least one existing direct blocker is active, backlogged, or cancelled. Set by ListTasks;
+  // SearchTasks results always leave it false.
+  bool blocked = 24;
+  // Group path such as `parent/child`; absent for ungrouped tasks.
+  optional string group = 25;
+  // Absent until the task is classified.
+  optional TaskFoldChoice fold_choice = 26;
+}
+
+// A task with the blocked tasks folded under it.
+message TaskListTaskRow {
+  ListedTask task = 1;
+  // Tasks folded below this one, nested ones included.
+  uint64 dependent_count = 2;
+  // Direct dependents in their container's row order; tree listings only.
+  repeated TaskListTaskRow dependents = 3;
+}
+
+// A group with its listed members, subgroups included.
+message TaskListGroupRow {
+  // Group path such as `parent/child`.
+  string path = 1;
+  // Listed tasks in the group and its subgroups.
+  uint64 member_count = 2;
+  // The member the group leads with: running, active, unblocked, and higher-priority members
+  // first, then the one most listed open tasks wait on, then the lowest task number.
+  ListedTask representative = 3;
+  // Member tasks and subgroups in list order, with list-order ties led by the members gating
+  // the most listed open tasks, then the lowest task numbers; tree listings only.
+  repeated TaskListRow members = 4;
+}
+
+message TaskListRow {
+  oneof row {
+    TaskListTaskRow task = 1;
+    TaskListGroupRow group = 2;
+  }
+}
+
+message ListTasksResponse {
+  // Flat listings only.
+  repeated ListedTask tasks = 1;
+  // Rows beyond the list cap; flat listings count tasks.
+  uint64 hidden = 2;
+  optional string project = 3;
+  optional string project_task_path = 4;
+  TaskStatusFilter status_filter = 5;
+  reserved 6;
+  reserved "layout";
+  ListDetail detail = 7;
+  optional string next_page_token = 8;
+  // Folded and tree listings only; pages count rows, and continuation tokens resume after a
+  // top-level row.
+  repeated TaskListRow rows = 9;
+}
+
+enum TaskSearchField {
+  TASK_SEARCH_FIELD_UNSPECIFIED = 0;
+  TASK_SEARCH_FIELD_ALL = 1;
+  TASK_SEARCH_FIELD_TITLE = 2;
+  TASK_SEARCH_FIELD_BODY = 3;
+}
+
+message SearchTasksRequest {
+  // Between 1 and 64 whitespace-separated words; at most 4096 UTF-8 bytes.
+  string text = 1;
+  TaskSearchField field = 2;
+  // Omission searches every project, including paused projects.
+  optional string project_id = 3;
+  // Omission includes every lifecycle status.
+  optional TaskStatusFilter status = 4;
+  // Omission uses the server's default_query_limit; valid values are 1 through 100000.
+  optional uint64 limit = 5;
+  ListDetail detail = 6;
+  bool claimed = 7;
+  // Restricts a project search to this group's subtree; requires project_id.
+  // Accepts a bare name or path. Unknown groups return NOT_FOUND.
+  optional string group = 8;
+}
+
+message FoundTask {
+  ListedTask task = 1;
+  // Sorted character offsets in the selected field, or ID + newline + title + newline + body.
+  repeated uint32 indices = 2;
+}
+
+// Ordered batches from one search. Only the final batch carries complete=true.
+// A failed or cancelled stream has no complete result and is safe to retry.
+message SearchTasksResponse {
+  repeated FoundTask found = 1;
+  uint64 hidden = 2;
+  bool complete = 3;
+}
+
+message DeleteTaskStart {
+  string id = 1;
+  reserved 2;
+  reserved "request_id";
+}
+
+message DeleteTaskConfirmation {
+  string task_id = 1;
+  string project = 2;
+  string title = 3;
+  TaskStatus status = 4;
+  string file_path = 5;
+  optional string obsidian_vault = 6;
+  optional string trash_folder = 7;
+  // Existing attachments that are removed or trashed with the task file.
+  repeated string attachments = 8;
+}
+
+message ActivateTaskConfirmation {
+  string task_id = 1;
+  string project = 2;
+  optional string completion_date = 3;
+  optional string commits = 4;
+  optional string report = 5;
+}
+
+message DeleteTaskPreflight {
+  DeleteTaskConfirmation confirmation = 1;
+}
+
+message DeletedTask {
+  TaskMutationSummary task = 1;
+}
+message AbortedTaskOperation {}
+
+message DeleteTaskResult {
+  oneof outcome {
+    DeletedTask deleted = 1;
+    AbortedTaskOperation aborted = 2;
+  }
+}
+
+message DeleteTaskRequest {
+  oneof value {
+    DeleteTaskStart start = 1;
+    ConfirmationDecision decision = 2;
+  }
+}
+
+message DeleteTaskResponse {
+  oneof value {
+    DeleteTaskPreflight preflight = 1;
+    DeleteTaskResult result = 2;
+  }
+}
+
+message ActivateTaskStart {
+  string id = 1;
+  reserved 2;
+  reserved "request_id";
+}
+
+message ActivateTaskPreflight {
+  ActivateTaskConfirmation confirmation = 1;
+}
+
+message ActivatedTask {
+  TaskMutationSummary task = 1;
+}
+message AlreadyActiveTask {
+  TaskMutationSummary task = 1;
+}
+
+message ActivateTaskResult {
+  oneof outcome {
+    ActivatedTask activated = 1;
+    AlreadyActiveTask already_active = 2;
+    AbortedTaskOperation aborted = 3;
+  }
+}
+
+message ActivateTaskRequest {
+  oneof value {
+    ActivateTaskStart start = 1;
+    ConfirmationDecision decision = 2;
+  }
+}
+
+message ActivateTaskResponse {
+  oneof value {
+    ActivateTaskPreflight preflight = 1;
+    ActivateTaskResult result = 2;
+  }
+}

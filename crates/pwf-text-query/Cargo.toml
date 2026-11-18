@@ -1,0 +1,20 @@
+[package]
+name = "pwf-text-query"
+version.workspace = true
+repository.workspace = true
+readme.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Word queries with contiguous substring matches and single-typo tolerance"
+
+[dependencies]
+memchr = "2.8.1"
+nucleo-matcher = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+strsim = { workspace = true }
+
+[lints]
+workspace = true

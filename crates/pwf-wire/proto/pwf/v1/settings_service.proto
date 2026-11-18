@@ -1,0 +1,88 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+import "pwf/v1/session_options.proto";
+import "pwf/v1/task_order.proto";
+import "pwf/v1/task_priority.proto";
+
+service SettingsService {
+  rpc GetUserSettings(GetUserSettingsRequest) returns (GetUserSettingsResponse);
+}
+
+message GetUserSettingsRequest {}
+
+message RgbColor {
+  uint32 red = 1;
+  uint32 green = 2;
+  uint32 blue = 3;
+}
+
+message TaskStatusColors {
+  RgbColor active = 1;
+  RgbColor done = 2;
+  RgbColor cancelled = 3;
+  RgbColor backlog = 4;
+  // Live session claim color; absence uses the client's default running color.
+  RgbColor running = 5;
+}
+
+message ProjectStatusColors {
+  RgbColor active = 1;
+  RgbColor paused = 2;
+}
+
+message NoteStatusColors {
+  RgbColor active = 1;
+  RgbColor verified = 2;
+}
+
+message TaskHeaderFields {
+  repeated string fields = 1;
+}
+
+message SessionSettings {
+  Agent agent = 1;
+  // Explicit model for this agent; absence leaves selection to the agent's live configuration.
+  optional string model = 2;
+  // Default when neither the session nor model_efforts selects one.
+  SessionEffort effort = 3;
+  map<string, string> snippets = 4;
+  // Default effort keyed by the exact name of the session's resolved model.
+  map<string, SessionEffort> model_efforts = 5;
+  // Account in `accounts` that runs the configured agent; absence runs the agent's plain program.
+  optional string account = 6;
+  AgentAccounts accounts = 7;
+}
+
+// Each agent's accounts: account name to the program that runs it, a command on PATH or an absolute path.
+message AgentAccounts {
+  map<string, string> claude = 1;
+  map<string, string> codex = 2;
+}
+
+message GetUserSettingsResponse {
+  TaskStatusColors task_status_colors = 1;
+  PriorityTier default_priority = 2;
+  OrderSpec default_sort_order = 3;
+  ProjectStatusColors project_status_colors = 4;
+  NoteStatusColors note_status_colors = 5;
+  string datetime_format = 6;
+  uint64 default_list_page_size = 7;
+  // Exact separator, including spaces. Absence uses " :: "; empty concatenates ID and title.
+  optional string task_title_separator = 8;
+  // Absence uses the default header; an empty selection shows only the ID.
+  TaskHeaderFields task_header_fields = 9;
+  SessionSettings session = 10;
+  // Absence uses local text ranking. API keys remain on the server's filesystem.
+  oneof search {
+    string search_model = 11;
+    string search_openai_api_key_file = 15;
+  }
+  // Absence uses five ranked task-query results; configured values are 1..100000.
+  optional uint64 default_query_limit = 12;
+  // Interactive task-body source line cap; absence or zero keeps the complete body.
+  optional uint64 task_body_lines_max = 13;
+  // The Claude model that proposes task groups and fold choices.
+  string grouping_model = 14;
+}

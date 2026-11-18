@@ -1,0 +1,2 @@
+{# Available variables: task_id, task_id_brief, task_title, project, effort, agent, title_separator. -#}
+{{ task_id_brief }}{{ title_separator }}{{ task_title -}}

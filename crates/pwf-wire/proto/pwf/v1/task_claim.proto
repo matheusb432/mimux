@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+// One live claim; it exists only while its claimant's stream stays open.
+message TaskClaim {
+  string task_id = 1;
+  string agent = 2;
+  // Present when the claimant's client sent a box name.
+  optional string box_name = 3;
+  optional string session_id = 4;
+  // RFC 3339 with the server's numeric offset.
+  string claimed_at = 5;
+  // The agent conversation holding the claim, such as Claude Code's session ID.
+  optional string conversation_id = 6;
+}

@@ -1,0 +1,2 @@
+# Optional companion to config.toml; overrides colors.task.running.
+color = "#F28500"

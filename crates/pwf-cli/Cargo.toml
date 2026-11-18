@@ -1,0 +1,74 @@
+[package]
+name = "pwf-cli"
+version.workspace = true
+repository.workspace = true
+readme.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Manages tasks and project notes across configured projects."
+autotests = false
+
+[lib]
+name = "pwf_cli"
+path = "src/lib.rs"
+
+[[test]]
+name = "binary"
+path = "tests/binary.rs"
+test = false
+
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"
+test = false
+
+[[bench]]
+name = "dag_render"
+harness = false
+
+[dependencies]
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+pwf-client = { workspace = true }
+pwf-land = { workspace = true }
+pwf-models = { workspace = true }
+strsim = { workspace = true }
+pwf-tui = { workspace = true }
+clap = { workspace = true }
+clap-cargo = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+shell-words = { workspace = true }
+tempfile = { workspace = true }
+uuid = { workspace = true }
+dialoguer = { workspace = true }
+mermaid-text = { workspace = true }
+anstyle = { workspace = true }
+toml = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "process", "sync", "time", "io-util"] }
+
+[dev-dependencies]
+pwf-local-transport = { workspace = true }
+allocation-counter = { workspace = true }
+assert_cmd = { workspace = true }
+criterion = { workspace = true }
+tempfile = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+expectrl = { workspace = true, features = ["close-range"] }
+tokio-stream = { workspace = true }
+tonic = { workspace = true, features = ["router", "transport"] }
+vt100 = "0.16.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+base64 = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1.10.1"
+
+[lints]
+workspace = true

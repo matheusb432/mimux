@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM replica_entries WHERE collection = ? AND resource_key = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1f9434b051406509397f10652a4460c8f323c478eca22c732aeba1cfe72f6510"
+}

@@ -1,0 +1,14 @@
+agent = "codex" # claude | codex, optionally :ACCOUNT, such as "claude:work"
+# model = "custom-model" # optional override; omitted: use the agent's live configuration
+effort = "high" # low | medium | high | xhigh | max
+
+# Programs that run an agent under another account; select one with --agent claude:work.
+# [accounts.claude]
+# work = "claude-work" # command on PATH or absolute path
+
+[snippets]
+g = "grill me."
+
+# Built-in snippet `w` (-w:w) starts a session in <checkout>.worktrees/<name>.
+[worktree.setup]
+pwf = "just setup" # project ID = command started in each worktree session

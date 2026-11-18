@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_group_members (project_id, task_number, group_id)\n            SELECT ?, ?, id FROM task_groups WHERE project_id = ? AND name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "28b42895014a49d9a9631b6514cc5eb75554794323495132437d375f64f2ed8c"
+}

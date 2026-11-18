@@ -1,0 +1,48 @@
+[package]
+name = "pwf-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish.workspace = true
+description = "CLI app to track pending work and study notes from your projects with as little effort as possible"
+
+[[bin]]
+name = "pwf"
+path = "src/bin/pwf.rs"
+
+[[bin]]
+name = "pwf-server"
+path = "src/bin/pwf-server.rs"
+
+[[bin]]
+name = "pwf-nvim"
+path = "src/bin/pwf-nvim.rs"
+required-features = ["nvim"]
+
+[[bin]]
+name = "pwf-mcp"
+path = "src/bin/pwf-mcp.rs"
+required-features = ["mcp"]
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+pwf-cli = { workspace = true }
+pwf-mcp = { workspace = true, optional = true }
+pwf-nvim = { workspace = true, optional = true }
+pwf-server = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = { workspace = true }
+
+[features]
+# Builds the `pwf-nvim` child process that the Neovim plugin starts.
+nvim = ["dep:pwf-nvim"]
+# Builds the `pwf-mcp` child process that coding agents start as an MCP server.
+mcp = ["dep:pwf-mcp"]
+
+[lints]
+workspace = true

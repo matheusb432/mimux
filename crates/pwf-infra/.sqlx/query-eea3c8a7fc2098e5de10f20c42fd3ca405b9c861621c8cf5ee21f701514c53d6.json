@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_requests (request_id, fingerprint, task_id, task_title, task_status)\n            VALUES (?, ?, ?, ?, ?)\n            ON CONFLICT (request_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "eea3c8a7fc2098e5de10f20c42fd3ca405b9c861621c8cf5ee21f701514c53d6"
+}

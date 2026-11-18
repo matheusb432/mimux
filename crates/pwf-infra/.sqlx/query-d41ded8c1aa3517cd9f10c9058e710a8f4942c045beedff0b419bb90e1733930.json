@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT seq AS \"seq!\", task_id AS \"task_id!\", kind AS \"kind!\", status,\n                    revision, origin AS \"origin!\", box_name, request_id,\n                    recorded_at AS \"recorded_at!\"\n                FROM task_changes\n                WHERE seq > ?\n                ORDER BY seq\n                LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "seq!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "name": "task_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "task_id"
+          }
+        }
+      },
+      {
+        "name": "kind!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "revision",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "revision"
+          }
+        }
+      },
+      {
+        "name": "origin!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "name": "box_name",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "box_name"
+          }
+        }
+      },
+      {
+        "name": "request_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "request_id"
+          }
+        }
+      },
+      {
+        "name": "recorded_at!",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_changes",
+            "name": "recorded_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "d41ded8c1aa3517cd9f10c9058e710a8f4942c045beedff0b419bb90e1733930"
+}

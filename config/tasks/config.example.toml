@@ -1,0 +1,43 @@
+datetime_format = "%d/%m/%Y %H:%M" # strftime; task timestamps retain their stored offset
+default_list_page_size = 10 # 1..100000; --number overrides, --all removes the default cap
+default_query_limit = 5 # 1..100000; task query -n overrides after ranking
+task_body_lines_max = 0 # interactive get/query --long bodies; 0 is unlimited; --body-lines overrides
+default_priority = "medium" # low | medium | high | highest
+# Task order in CLI lists and the TUI. Accepts field[:asc|desc].
+# Bare created/id/priority descend; project-id/effort/title ascend.
+default_sort_order = "id:desc" # created | id | project-id | priority | effort | title
+
+# Task titles use the companion personal config pwf/titles.toml (titles.example.toml):
+# [task]
+# separator = " :: " # exact text including spaces; " " renders ID title
+
+# Session defaults use the companion personal config pwf/session.toml (session.example.toml).
+
+[colors.task]
+running = "#F28500"
+active = "#6495ED"
+done = "#A3E635"
+cancelled = "#FF6B8A"
+backlog = "#EAB308"
+
+[colors.project]
+active = "#6495ED"
+paused = "#FF6B8A"
+
+[colors.note]
+active = "#6495ED"
+verified = "#A3E635"
+
+[task_body]
+preset = "default" # default | alt | a preset below; projects without an override use it
+
+[task_body.projects]
+app = "prompt" # project ID = preset name
+
+[task_body.presets.prompt]
+# level: heading level 1..6 (default 2); items: bullet (default) | numbered | paragraph
+sections = [
+  { marker = "/g", title = "Goals", level = 3, items = "numbered" },
+  { marker = "/c", title = "Context", level = 3, items = "paragraph" },
+  { marker = "/d", title = "Done When", level = 3 },
+]

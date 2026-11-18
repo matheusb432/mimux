@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+import "pwf/v1/field_edit.proto";
+import "pwf/v1/task_fold_choice.proto";
+
+// Manages per-project task groups and suggests groups and fold choices with a Claude model.
+service TaskGroupService {
+  // Lists a project's groups in tree order: each group follows its parent, siblings by name.
+  rpc ListTaskGroups(ListTaskGroupsRequest) returns (ListTaskGroupsResponse);
+  // Renames or moves one group; moves that would form a cycle are rejected.
+  rpc UpdateTaskGroup(UpdateTaskGroupRequest) returns (UpdateTaskGroupResponse);
+  // Removes one group, ungrouping its members and moving its subgroups to its parent.
+  rpc DeleteTaskGroup(DeleteTaskGroupRequest) returns (DeleteTaskGroupResponse);
+  // Asks the configured grouping model for proposals without changing anything. The stream
+  // opens at once and carries exactly one response when the model answers, within 120 seconds,
+  // so the call can outlast the unary deadline.
+  rpc ProposeTaskGrouping(ProposeTaskGroupingRequest) returns (stream ProposeTaskGroupingResponse);
+  // Applies accepted proposals in one transaction; proposals made stale by later changes are
+  // rejected with FAILED_PRECONDITION and nothing is applied.
+  rpc ApplyTaskGrouping(ApplyTaskGroupingRequest) returns (ApplyTaskGroupingResponse);
+}
+
+message ListTaskGroupsRequest {
+  string project_id = 1;
+}
+
+message TaskGroup {
+  // Path such as `parent/child`.
+  string path = 1;
+  // Active and backlogged tasks directly in this group.
+  uint64 open_member_count = 2;
+}
+
+message ListTaskGroupsResponse {
+  repeated TaskGroup groups = 1;
+}
+
+message UpdateTaskGroupRequest {
+  string project_id = 1;
+  string name = 2;
+  // Omitted keeps the name.
+  optional string new_name = 3;
+  // Omitted keeps the parent; set moves the group under that group, and clear makes it a root
+  // group. At least one of new_name and parent is required.
+  StringPatchField parent = 4;
+}
+
+message UpdateTaskGroupResponse {}
+
+message DeleteTaskGroupRequest {
+  string project_id = 1;
+  string name = 2;
+}
+
+message DeleteTaskGroupResponse {}
+
+message ProposeTaskGroupingRequest {
+  string project_id = 1;
+}
+
+message TaskFoldProposal {
+  string task_id = 1;
+  TaskFoldChoice choice = 2;
+  string reason = 3;
+}
+
+message TaskGroupProposal {
+  string name = 1;
+  // Parent for a new group; absent for root groups and existing groups.
+  optional string parent = 2;
+  // The group already exists.
+  bool existing = 3;
+  repeated string member_ids = 4;
+  string reason = 5;
+}
+
+message ProposeTaskGroupingResponse {
+  // Fold choices for blocked, ungrouped, unclassified open tasks.
+  repeated TaskFoldProposal folds = 1;
+  // Groups for related ungrouped open tasks.
+  repeated TaskGroupProposal groups = 2;
+}
+
+message AcceptedTaskFold {
+  string task_id = 1;
+  TaskFoldChoice choice = 2;
+}
+
+message AcceptedTaskGroup {
+  string name = 1;
+  // Parent for a group that does not exist yet.
+  optional string parent = 2;
+  repeated string member_ids = 3;
+}
+
+message ApplyTaskGroupingRequest {
+  string project_id = 1;
+  repeated AcceptedTaskFold folds = 2;
+  repeated AcceptedTaskGroup groups = 3;
+}
+
+message ApplyTaskGroupingResponse {}

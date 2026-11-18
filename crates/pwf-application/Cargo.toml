@@ -1,0 +1,42 @@
+[package]
+description = "Task, project and note operations for pwf"
+name = "pwf-application"
+version.workspace = true
+repository.workspace = true
+readme.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pwf_application"
+path = "src/lib.rs"
+
+[dependencies]
+pwf-search = { workspace = true }
+anyhow = { workspace = true }
+askama = { workspace = true }
+base64 = { workspace = true }
+blake3 = { workspace = true }
+pulldown-cmark = { workspace = true }
+pwf-marker-sections = { workspace = true }
+pwf-models = { workspace = true }
+pwf-wire = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+cqrsy = { workspace = true }
+futures = { workspace = true }
+lazy-regex = { workspace = true }
+nutype = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+# Keep the test adapter local so packaged crates do not contain a dependency cycle.
+pwf-infra = { path = "../pwf-infra" }
+sqlx = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,137 @@
+use pwf_client::PwfClient;
+use pwf_models::settings::{NoteStatusColors, ProjectStatusColors, UserSettings};
+
+use crate::{command, console::Console, note, project, settings, task};
+
+pub async fn run() {
+    let parsed = command::parse_argv(std::env::args().skip(1).collect())
+        .unwrap_or_else(|error| error.exit());
+    let console = Console::from_terminal();
+    let command::Cli {
+        command,
+        mut context,
+    } = parsed;
+    match dispatch(command, console).await {
+        Ok((output, success)) => {
+            print_output(&output);
+            if !success {
+                std::process::exit(1);
+            }
+        }
+        Err(error) => {
+            error.exit(&mut context);
+        }
+    }
+}
+
+fn print_output(output: &str) {
+    if !output.is_empty() {
+        println!("{output}");
+    }
+}
+
+async fn dispatch(
+    command: command::RootCommand,
+    console: Console,
+) -> Result<(String, bool), crate::error::Error> {
+    let output = match command {
+        command::RootCommand::Tui(arguments) => {
+            if !console.fullscreen_terminal() {
+                return Err(anyhow::anyhow!("pwf tui needs an interactive terminal; use `pwf task list` or `pwf note list` for redirected output").into());
+            }
+            pwf_tui::run(arguments).await?;
+            return Ok((String::new(), true));
+        }
+        command::RootCommand::Doctor(arguments) => {
+            let report = crate::doctor::inspect().await;
+            return Ok((arguments.render(&report, console)?, !report.failed()));
+        }
+        command::RootCommand::Server(arguments) => crate::server::run(arguments, console)
+            .await
+            .map_err(Into::into),
+        command::RootCommand::Data(arguments) => {
+            crate::data::run(arguments).await.map_err(Into::into)
+        }
+        command::RootCommand::Scope(arguments) => crate::scope::run(&arguments).map_err(Into::into),
+        command::RootCommand::SessionSetup(arguments) => {
+            task::session::setup::supervise(arguments).await;
+            return Ok((String::new(), true));
+        }
+        command::RootCommand::Project(arguments) if arguments.command.is_none() => {
+            Ok(command::project_help())
+        }
+        command::RootCommand::Project(arguments) => {
+            let client = connect().await?;
+            let project_client = client.project();
+            let human_output = match &arguments.command {
+                Some(project::Command::List(arguments)) => !arguments.json,
+                Some(project::Command::Add(arguments)) => !arguments.json,
+                Some(project::Command::AddVault(arguments)) => !arguments.json,
+                Some(project::Command::Edit(arguments)) => !arguments.json,
+                Some(project::Command::Pause(arguments)) => !arguments.json,
+                Some(project::Command::Rename(arguments)) => !arguments.json,
+                Some(project::Command::Resume(arguments)) => !arguments.json,
+                Some(project::Command::Get(_)) | None => false,
+            };
+            let colors = if human_output {
+                settings::load(&client.settings())
+                    .await?
+                    .project_status_colors()
+            } else {
+                ProjectStatusColors::default()
+            };
+            project::run(arguments, console, colors, &project_client)
+                .await
+                .map_err(Into::into)
+        }
+        command::RootCommand::Task(command) => {
+            let client = connect().await?;
+            let user_settings = if command.needs_settings(console) {
+                settings::load(&client.settings()).await?
+            } else {
+                UserSettings::default()
+            };
+            let task_client = client.task();
+            task::run(
+                &command,
+                console,
+                &user_settings,
+                &task_client,
+                &client.project(),
+            )
+            .await
+        }
+        command::RootCommand::Group(arguments) => {
+            let client = connect().await?;
+            crate::group::run(&arguments, console, &client.task(), &client.project()).await
+        }
+        command::RootCommand::Note(arguments) => {
+            let client = connect().await?;
+            let note_client = client.note();
+            let colors = if matches!(&arguments.command, note::Command::List(_)) {
+                settings::load(&client.settings())
+                    .await?
+                    .note_status_colors()
+            } else {
+                NoteStatusColors::default()
+            };
+            note::run(&arguments, console, colors, &note_client, &client.project()).await
+        }
+    }?;
+    Ok((output, true))
+}
+
+async fn connect() -> anyhow::Result<PwfClient> {
+    PwfClient::connect_local().await.map_err(|error| {
+        if let pwf_client::ConnectError::Config(error) = error {
+            return anyhow::Error::new(error);
+        }
+        let endpoint = pwf_client::local_endpoint_path().map_or_else(
+            |_| "the configured endpoint".to_string(),
+            |path| path.display().to_string(),
+        );
+        anyhow::Error::new(crate::error::ServerUnreachable::new(format!(
+            "Cannot connect to pwf-server at {endpoint}"
+        )))
+    })
+}

@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package pwf.v1;
+
+// Classifies how a blocked task lists while its blocker is unresolved.
+enum TaskFoldChoice {
+  TASK_FOLD_CHOICE_UNSPECIFIED = 0;
+  // A direct continuation of its blocker; folds under it.
+  TASK_FOLD_CHOICE_FOLLOWUP = 1;
+  // A new piece of work that only waits on its blocker; stays a top-level row.
+  TASK_FOLD_CHOICE_INDEPENDENT = 2;
+}
