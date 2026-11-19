@@ -162,6 +162,9 @@ message AgentQuestion {
   repeated string options = 4;
   // One per option, empty for an option without a description; none from earlier versions.
   repeated string option_descriptions = 5;
+  // Some option carries a preview, which Claude Code shows beside a single-select question's
+  // options; earlier versions send false.
+  bool option_previews = 6;
 }
 
 message AgentQuestions {

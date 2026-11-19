@@ -465,14 +465,22 @@ fn questions(tool_input: &Value) -> Option<AgentQuestions> {
                 .iter()
                 .map(|option| text_of(option.get("description")))
                 .collect();
-            AgentQuestion::try_new(
+            let option_previews = options
+                .iter()
+                .any(|option| option.get("preview").and_then(Value::as_str).is_some_and(|preview| !preview.is_empty()));
+            let asked = AgentQuestion::try_new(
                 text_of(question.get("header")),
                 text_of(question.get("question"))?,
                 question.get("multiSelect").and_then(Value::as_bool) == Some(true),
                 labels,
             )
             .and_then(|asked| asked.with_descriptions(descriptions))
-            .ok()
+            .ok()?;
+            Some(if option_previews {
+                asked.with_option_previews()
+            } else {
+                asked
+            })
         })
         .collect::<Option<Vec<_>>>()?;
     AgentQuestions::try_new(questions).ok()
@@ -634,6 +642,23 @@ mod tests {
                 tool_use: None,
             })
         );
+    }
+
+    #[test]
+    fn questions_note_options_that_carry_previews() {
+        let asked = decode(&hook(
+            "PreToolUse",
+            r#","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which layout?","options":[{"label":"Grid","preview":"+--+\n|a |"},{"label":"List"}],"multiSelect":false},{"question":"Which size?","options":[{"label":"Small","preview":""}],"multiSelect":false}]}"#,
+        ));
+        let Some(AgentEvent::QuestionsAsked { questions, .. }) = asked else {
+            panic!("{asked:?}");
+        };
+        let previews: Vec<_> = questions
+            .as_slice()
+            .iter()
+            .map(AgentQuestion::has_option_previews)
+            .collect();
+        assert_eq!(previews, [true, false]);
     }
 
     #[test]

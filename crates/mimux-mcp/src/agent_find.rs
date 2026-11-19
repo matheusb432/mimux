@@ -220,6 +220,9 @@ fn render_questions(questions: &AgentQuestions, text: &mut String) {
         if question.multi_select() {
             text.push_str(" (several options)");
         }
+        if question.shows_previews() {
+            text.push_str(" (options only, no text)");
+        }
         text.push_str(": ");
         if let Some(header) = question.header() {
             let _ = write!(text, "{header}: ");
@@ -361,7 +364,8 @@ mod tests {
         )
         .unwrap()
         .with_descriptions(vec![Some(text("the new one")), None])
-        .unwrap();
+        .unwrap()
+        .with_option_previews();
         let asking = fixtures::agent(
             "c-2",
             "mux",
@@ -407,7 +411,7 @@ mod tests {
              c-1 claude working session=mux pane=%3 revision=7 context=42% tool=Bash \
              step=\"Bash: cargo test\" tasks=MUX-0367 title=\"Ship the \\\"MCP\\\" server\" caller\n\
              c-2 claude waiting session=mux pane=%4 revision=7\n\
-             \x20 question 0: Scope: Which crate?\n\
+             \x20 question 0 (options only, no text): Scope: Which crate?\n\
              \x20   option 0: mimux-mcp - the new one\n\
              \x20   option 1: mimux-cli\n\
              \x20 answer option, or questions with one entry\n\

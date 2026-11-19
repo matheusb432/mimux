@@ -98,6 +98,9 @@ struct Question {
     multi_select: bool,
     options: Vec<String>,
     descriptions: Vec<Option<String>>,
+    /// Absent from rows written before previews were recorded, and while no option has one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    option_previews: bool,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -370,6 +373,7 @@ impl Pending {
                             .iter()
                             .map(|description| description.as_ref().map(text))
                             .collect(),
+                        option_previews: question.has_option_previews(),
                     })
                     .collect(),
             },
@@ -411,14 +415,19 @@ impl Question {
             .into_iter()
             .map(optional_text)
             .collect::<anyhow::Result<Vec<_>>>()?;
-        AgentQuestion::try_new(
+        let question = AgentQuestion::try_new(
             optional_text(self.header)?,
             agent_text(self.text)?,
             self.multi_select,
             options,
         )
         .and_then(|question| question.with_descriptions(descriptions))
-        .context("decoding a stored question")
+        .context("decoding a stored question")?;
+        Ok(if self.option_previews {
+            question.with_option_previews()
+        } else {
+            question
+        })
     }
 }
 

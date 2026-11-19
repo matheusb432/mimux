@@ -93,14 +93,15 @@ impl AgentQuestionAnswer {
     }
 
     /// Whether the answer fits the question: one choice for a single-select question, offered
-    /// options only.
+    /// options only, and an answer of its own only where the dialog has a field for it.
     fn fits(&self, question: &AgentQuestion) -> bool {
         let offered = self
             .options
             .iter()
             .all(|option| usize::from(*option) < question.options().len());
         let choices = self.options.len() + usize::from(self.free.is_some());
-        offered && (question.multi_select() || choices == 1)
+        let free_field = self.free.is_none() || !question.shows_previews();
+        offered && free_field && (question.multi_select() || choices == 1)
     }
 }
 
@@ -260,8 +261,9 @@ const SUBMIT_DIGIT: u8 = 1;
 
 /// The keys that answer `questions` as Claude Code 2.1's dialog reads them. Each question opens
 /// on its first option; its own-answer field follows the options, and a multi-select question's
-/// Submit item follows that. A single-select choice moves to the next question, and a review
-/// tab follows the last, except for a call of one single-select question.
+/// Submit item follows that. A single-select choice moves to the next question, but a question
+/// showing previews only moves to the option its digit names and takes Enter to choose it. A
+/// review tab follows the last question, except for a call of one single-select question.
 fn question_keystrokes(
     questions: &AgentQuestions,
     answers: &AgentQuestionAnswers,
@@ -279,7 +281,9 @@ fn question_keystrokes(
     for (question, answer) in pairs {
         let downs_to_free_field = question.options().len();
         keys.extend(answer.options().iter().copied().map(digit));
-        if let Some(free) = answer.free() {
+        if question.shows_previews() {
+            keys.push(AgentKeystroke::Enter);
+        } else if let Some(free) = answer.free() {
             keys.extend(std::iter::repeat_n(
                 AgentKeystroke::Down,
                 downs_to_free_field,
@@ -337,15 +341,20 @@ impl AgentRegistry {
                 AgentActivity::Waiting(AgentPending::Questions(questions)),
                 AgentAnswer::Option(index),
             ) => {
-                let options = questions
+                let question = questions
                     .single_choice()
-                    .ok_or(AgentAnswerError::Mismatched)?
-                    .options()
-                    .len();
-                if usize::from(*index) >= options {
+                    .ok_or(AgentAnswerError::Mismatched)?;
+                if usize::from(*index) >= question.options().len() {
                     return Err(AgentAnswerError::Mismatched);
                 }
-                AgentInput::Digit(index + 1)
+                if question.shows_previews() {
+                    AgentInput::Keystrokes(vec![
+                        AgentKeystroke::Digit(index + 1),
+                        AgentKeystroke::Enter,
+                    ])
+                } else {
+                    AgentInput::Digit(index + 1)
+                }
             }
             (
                 AgentActivity::Waiting(AgentPending::Questions(questions)),
@@ -591,10 +600,19 @@ mod tests {
     }
 
     fn asked(shapes: &[(bool, usize)]) -> AgentRegistry {
+        let shapes: Vec<_> = shapes
+            .iter()
+            .map(|&(multi_select, options)| (multi_select, options, false))
+            .collect();
+        asked_with_previews(&shapes)
+    }
+
+    /// Asks questions of `(multi_select, options, option_previews)`.
+    fn asked_with_previews(shapes: &[(bool, usize, bool)]) -> AgentRegistry {
         let questions = shapes
             .iter()
-            .map(|&(multi_select, options)| {
-                AgentQuestion::try_new(
+            .map(|&(multi_select, options, option_previews)| {
+                let question = AgentQuestion::try_new(
                     None,
                     text("Which?"),
                     multi_select,
@@ -602,7 +620,12 @@ mod tests {
                         .map(|index| text(&format!("O{index}")))
                         .collect(),
                 )
-                .unwrap()
+                .unwrap();
+                if option_previews {
+                    question.with_option_previews()
+                } else {
+                    question
+                }
             })
             .collect();
         registry_after(vec![
@@ -703,6 +726,70 @@ mod tests {
                 free("Clover"),
                 Enter
             ]))
+        );
+    }
+
+    /// The sequences Claude Code 2.1.328's dialog took in a disposable session, where a
+    /// single-select question whose options carry previews showed them beside its options.
+    #[test]
+    fn questions_showing_previews_take_enter_after_their_digit() {
+        use AgentKeystroke::{Digit, Down, Enter};
+        assert_eq!(
+            keystrokes(
+                &asked_with_previews(&[
+                    (false, 3, false),
+                    (false, 3, true),
+                    (true, 3, false),
+                    (false, 2, true)
+                ]),
+                &answers(&[(&[1], None), (&[1], None), (&[0, 2], None), (&[1], None)])
+            ),
+            Ok(AgentInput::Keystrokes(vec![
+                Digit(2),
+                Digit(2),
+                Enter,
+                Digit(1),
+                Digit(3),
+                Down,
+                Down,
+                Down,
+                Down,
+                Enter,
+                Digit(2),
+                Enter,
+                Digit(1),
+            ]))
+        );
+        assert_eq!(
+            keystrokes(
+                &asked_with_previews(&[(true, 2, true), (false, 2, false)]),
+                &answers(&[(&[1], None), (&[0], None)])
+            ),
+            Ok(AgentInput::Keystrokes(vec![
+                Digit(2),
+                Down,
+                Down,
+                Down,
+                Enter,
+                Digit(1),
+                Digit(1),
+            ])),
+            "a multi-select question shows no previews"
+        );
+        let lone = asked_with_previews(&[(false, 3, true)]);
+        assert_eq!(
+            keystrokes(&lone, &answers(&[(&[2], None)])),
+            Ok(AgentInput::Keystrokes(vec![Digit(3), Enter]))
+        );
+        assert_eq!(
+            lone.answer_input(&thread(), revision(&lone), &AgentAnswer::Option(2))
+                .map(|target| target.input),
+            Ok(AgentInput::Keystrokes(vec![Digit(3), Enter]))
+        );
+        assert_eq!(
+            keystrokes(&lone, &answers(&[(&[], Some("Moss"))])),
+            Err(AgentAnswerError::Mismatched),
+            "a dialog showing previews has no own-answer field"
         );
     }
 

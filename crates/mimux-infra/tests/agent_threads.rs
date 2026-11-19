@@ -171,7 +171,8 @@ async fn a_stored_thread_reads_back_with_every_durable_field() {
     )
     .unwrap()
     .with_descriptions(vec![Some(text("Sown in March")), None])
-    .unwrap();
+    .unwrap()
+    .with_option_previews();
     let waiting = AgentThread {
         version: version(3, 41),
         session: Some(SessionName::try_new("orchard".to_owned()).unwrap()),

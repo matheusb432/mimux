@@ -400,6 +400,8 @@ pub struct AgentQuestion {
     options: Vec<AgentText>,
     /// One per option.
     descriptions: Vec<Option<AgentText>>,
+    /// Whether some option carries a preview.
+    option_previews: bool,
 }
 
 impl AgentQuestion {
@@ -419,6 +421,7 @@ impl AgentQuestion {
             multi_select,
             options,
             descriptions,
+            option_previews: false,
         })
     }
 
@@ -434,6 +437,15 @@ impl AgentQuestion {
             descriptions,
             ..self
         })
+    }
+
+    /// Marks that some option carries a preview.
+    #[must_use]
+    pub fn with_option_previews(self) -> Self {
+        Self {
+            option_previews: true,
+            ..self
+        }
     }
 
     #[must_use]
@@ -460,6 +472,19 @@ impl AgentQuestion {
     #[must_use]
     pub fn descriptions(&self) -> &[Option<AgentText>] {
         &self.descriptions
+    }
+
+    #[must_use]
+    pub const fn has_option_previews(&self) -> bool {
+        self.option_previews
+    }
+
+    /// Whether Claude Code's dialog shows the question with a preview pane beside its options,
+    /// as it does for a single-select question whose options carry previews. That dialog offers
+    /// no own-answer field, and choosing an option there takes Enter after its digit.
+    #[must_use]
+    pub const fn shows_previews(&self) -> bool {
+        self.option_previews && !self.multi_select
     }
 }
 

@@ -210,6 +210,7 @@ impl From<&AgentQuestions> for pb::AgentQuestions {
                     text: question.text().to_string(),
                     multi_select: question.multi_select(),
                     options: question.options().iter().map(ToString::to_string).collect(),
+                    option_previews: question.has_option_previews(),
                     option_descriptions: question
                         .descriptions()
                         .iter()
@@ -240,6 +241,11 @@ fn decode_questions(
                     .collect::<Result<_, _>>()?,
             )
             .map_err(|_| DecodeModelError::InvalidField("questions.options"))?;
+            let asked = if question.option_previews {
+                asked.with_option_previews()
+            } else {
+                asked
+            };
             // Earlier versions describe no option.
             if question.option_descriptions.is_empty() {
                 return Ok(asked);
@@ -1214,7 +1220,8 @@ mod tests {
                 vec![agent_text("Red"), agent_text("Blue")],
             )
             .and_then(|question| question.with_descriptions(vec![Some(agent_text("Warm")), None]))
-            .unwrap(),
+            .unwrap()
+            .with_option_previews(),
         ])
         .unwrap()
     }
