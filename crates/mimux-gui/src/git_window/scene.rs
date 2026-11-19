@@ -12,8 +12,8 @@ use std::{
 
 use gtk4::glib;
 use gtl_wire::viewer::{
-    SetViewerPreference, ViewerActiveState, ViewerCommitSelection, ViewerDiffLayout,
-    ViewerRowSourceState,
+    RenameViewerSnapshot, SetViewerPreference, ViewerActiveState, ViewerCommitSelection,
+    ViewerDiffLayout, ViewerRowSourceState,
 };
 use libadwaita::prelude::*;
 use mimux_models::connections::ConfiguredServerPort;
@@ -21,7 +21,8 @@ use mimux_models::connections::ConfiguredServerPort;
 use super::{
     commit_search, commits_sidebar,
     controller::{Controller, Page},
-    edit_project, push,
+    diff_page::DiffPage,
+    edit_project, push, rename_tab,
     view::GitWindow,
 };
 use crate::dev_scene;
@@ -29,6 +30,7 @@ use crate::dev_scene;
 const STEP_WAIT_MAX: Duration = Duration::from_secs(20);
 const SETTLE: Duration = Duration::from_millis(800);
 const WORKER_THREADS: usize = 2;
+const RENAMED_TAB: &str = "Release review";
 
 pub(crate) fn run_scene(port: ConfiguredServerPort, output: PathBuf) -> anyhow::Result<ExitCode> {
     std::fs::create_dir_all(&output)?;
@@ -74,6 +76,42 @@ async fn picture(window: &GitWindow, output: &Path, name: &str) -> anyhow::Resul
         &output.join(format!("{name}.png")),
     )
     .await
+}
+
+/// Renames the shown tab through its dialog's request, picturing the dialog and the renamed tab.
+async fn rename_active_tab(
+    window: &GitWindow,
+    controller: &Rc<Controller>,
+    page: &DiffPage,
+    output: &Path,
+) -> anyhow::Result<()> {
+    let tab = page
+        .active_tab()
+        .ok_or_else(|| anyhow::anyhow!("no tab is shown"))?;
+    rename_tab::open(controller, &tab);
+    wait_until("the rename dialog", || {
+        window.window().visible_dialog().is_some()
+    })
+    .await?;
+    picture(window, output, "06-rename-tab").await?;
+    close_dialog(window);
+    rename_tab::rename(
+        controller,
+        RenameViewerSnapshot {
+            tab_id: tab.id,
+            name: RENAMED_TAB.to_owned(),
+        },
+    );
+    wait_until("the renamed tab", || {
+        controller.shell().is_some_and(|shell| {
+            shell.tabs.iter().any(|shown| {
+                shown.id == tab.id && shown.custom_name.as_deref() == Some(RENAMED_TAB)
+            })
+        })
+    })
+    .await?;
+    picture(window, output, "07-renamed-tab").await?;
+    Ok(())
 }
 
 fn ready_rows(controller: &Controller) -> bool {
@@ -154,6 +192,8 @@ async fn steps(window: &Rc<GitWindow>, output: &Path) -> anyhow::Result<()> {
     picture(window, output, "05-find").await?;
     page.search_text(&controller, "");
 
+    rename_active_tab(window, &controller, &page, output).await?;
+
     push::start(
         &controller,
         &push::PushSource::Project(project.path.clone()),
@@ -162,15 +202,15 @@ async fn steps(window: &Rc<GitWindow>, output: &Path) -> anyhow::Result<()> {
         window.window().visible_dialog().is_some()
     })
     .await?;
-    picture(window, output, "06-push-confirmation").await?;
+    picture(window, output, "08-push-confirmation").await?;
     close_dialog(window);
 
     controller.show_page(Page::Projects);
     wait_until("the dashboard", || projects.statuses_loaded()).await?;
-    picture(window, output, "07-dashboard").await?;
+    picture(window, output, "09-dashboard").await?;
     let finder = commit_search::open_for_project(&controller, &project);
     wait_until("the commit finder's results", || finder.settled()).await?;
-    picture(window, output, "08-commit-finder").await?;
+    picture(window, output, "10-commit-finder").await?;
     close_dialog(window);
 
     edit_project::open(&controller, &projects, &project);
@@ -178,7 +218,7 @@ async fn steps(window: &Rc<GitWindow>, output: &Path) -> anyhow::Result<()> {
         window.window().visible_dialog().is_some()
     })
     .await?;
-    picture(window, output, "09-edit-project").await?;
+    picture(window, output, "11-edit-project").await?;
     close_dialog(window);
     Ok(())
 }

@@ -36,7 +36,7 @@ use super::{
     controller::{Controller, Page},
     diff_canvas::{CanvasEvents, DiffCanvas},
     files_sidebar::FilesSidebar,
-    on, push,
+    on, push, rename_tab,
     segmented::Segmented,
 };
 
@@ -412,6 +412,11 @@ impl DiffPage {
                     close_tab(&controller, &tab);
                 }
             }
+            gdk::Key::F2 => {
+                if let Some(tab) = self.active_tab() {
+                    rename_tab::open(&controller, &tab);
+                }
+            }
             gdk::Key::b if control && alt => {
                 let visible = !self.commits.widget().is_visible();
                 self.commits.widget().set_visible(visible);
@@ -628,7 +633,7 @@ impl DiffPage {
         container
     }
 
-    fn active_tab(&self) -> Option<ViewerTab> {
+    pub(super) fn active_tab(&self) -> Option<ViewerTab> {
         let shell = self.shell.borrow().clone()?;
         let active = active_tab_id(&shell)?;
         shell.tabs.iter().find(|tab| tab.id == active).cloned()

@@ -164,7 +164,7 @@ ask-chrome output='.artifacts/ask-chrome' *args:
     just gui _contact-sheets "$output" "$started"
     exit "$status"
 
-# Run the git window's scene in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, against an isolated mimux-server holding two invented projects, after `gtl diff` asked for the window, and write a picture of each step into `output`/scene, with contact sheets of them: the dashboard, a project's diff, the side-by-side layout, one commit's diff, the find bar's matches, the push confirmation, the dashboard again, the commit finder, and the project editor; failing when a step does not come.
+# Run the git window's scene in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, against an isolated mimux-server holding two invented projects, after `gtl diff` asked for the window, and write a picture of each step into `output`/scene, with contact sheets of them: the dashboard, a project's diff, the side-by-side layout, one commit's diff, the find bar's matches, the rename dialog and the renamed tab, the push confirmation, the dashboard again, the commit finder, and the project editor; failing when a step does not come.
 [linux]
 [script('bash')]
 git-window output='.artifacts/git-window':

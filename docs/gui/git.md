@@ -31,7 +31,8 @@ Diff unpushed projects opens a diff of each project with commits to push.
 ## Diffs
 
 The tab row shows the module's tabs; clicking one shows it, its close button closes it, and a pinned tab shows a pin, which unpins it, instead.
-Ctrl+Tab and Ctrl+Shift+Tab move between tabs, Ctrl+W closes the shown one, Alt+P pins it, and Alt+O closes the others.
+Ctrl+Tab and Ctrl+Shift+Tab move between tabs, Ctrl+W closes the shown one, F2 renames it, Alt+P pins it, and Alt+O closes the others.
+The module keeps a tab's name with its saved snapshot, and refuses to rename a tab whose snapshot it has not saved yet.
 
 The toolbar picks the unified or side-by-side layout and Changes only or the full file, which the module keeps for every tab, collapses or expands every file, opens the find bar, makes the tab Live, which follows changes while you work, pins it, closes the other tabs, refreshes it, which resolves its comparison again, and pushes.
 In the diff, clicking a file's header folds it, and Mark reviewed at its right end, or Alt+R for the file at the top, marks it reviewed for its exact content, which the terminal pager shares.
