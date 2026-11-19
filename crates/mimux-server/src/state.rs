@@ -171,6 +171,7 @@ pub struct AppState {
     /// The git module's branch watches once it started.
     pub(crate) git: crate::git_module::GitSlot,
     pub(crate) claude_usage: ClaudeUsageMonitor,
+    pub(crate) usage_display: crate::usage_display::UsageDisplayFollower,
     /// The local apps the configuration listed at startup.
     pub(crate) apps: Arc<mimux_models::apps::LocalApps>,
     pub(crate) app_sockets: mimux_infra::apps::LocalAppSocketClient,
@@ -246,6 +247,7 @@ impl AppState {
             tasks,
             git: crate::git_module::GitSlot::default(),
             claude_usage: ClaudeUsageMonitor::new(Vec::new(), None, None),
+            usage_display: crate::usage_display::UsageDisplayFollower::new(None),
             apps: Arc::default(),
             app_sockets: mimux_infra::apps::LocalAppSocketClient,
             app_starter: mimux_infra::apps::LocalAppProcesses::direct(PathBuf::from("/")),
@@ -350,6 +352,16 @@ impl AppState {
         default_home: Option<mimux_models::agents::ClaudeHome>,
     ) -> Self {
         self.claude_usage = ClaudeUsageMonitor::new(accounts, client, default_home);
+        self
+    }
+
+    /// Follows the account choice native surfaces save in `file`.
+    #[must_use]
+    pub(crate) fn with_usage_display(
+        mut self,
+        file: Option<mimux_infra::usage_display::UsageDisplayFile>,
+    ) -> Self {
+        self.usage_display = crate::usage_display::UsageDisplayFollower::new(file);
         self
     }
 }

@@ -2,9 +2,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use mimux_models::claude_usage::{ClaudeAccountName, ClaudeAccountNameError};
+use mimux_models::claude_usage::{
+    ClaudeAccountName, ClaudeAccountNameError, ClaudeAccountUsage, ClaudeUsage,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
+
+#[cfg(feature = "grpc")]
+mod grpc;
+
+#[cfg(feature = "grpc")]
+pub use grpc::ShownUsage;
+
+/// The pet's state directory under `$XDG_STATE_HOME`, which holds [`USAGE_WIDGET_FILE_NAME`].
+pub const PET_STATE_DIRECTORY_NAME: &str = "mimux-pet";
+/// The pet's usage widget file, which saves the shared choices beside the pet's own fields.
+pub const USAGE_WIDGET_FILE_NAME: &str = "desk-usage.json";
+/// Larger than any file the pet saves in its state directory.
+pub const PET_STATE_FILE_BYTES_MAX: u64 = 4096;
 
 /// The saved field holding [`AccountsShown`].
 pub const ACCOUNTS_SHOWN_FIELD: &str = "accounts_shown";
@@ -145,6 +160,13 @@ impl AccountsShown {
         let mut shown = self.clone();
         shown.accounts.insert(name, visibility);
         shown
+    }
+
+    /// Whether a surface shows `account`; "current" means the account has a usage sample.
+    #[must_use]
+    pub fn shows(&self, account: &ClaudeAccountUsage) -> bool {
+        self.visibility(&account.account.name)
+            .allows(matches!(account.usage, ClaudeUsage::Sampled { .. }))
     }
 
     /// Before an account list arrives, a Show choice permits the loading or server message.

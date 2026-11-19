@@ -21,6 +21,7 @@ pub mod shell;
 pub mod snapshot;
 pub mod ssh;
 pub mod tmux;
+pub mod usage_display;
 pub mod web_push;
 
 pub mod agent_threads;

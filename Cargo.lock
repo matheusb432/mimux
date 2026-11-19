@@ -7069,6 +7069,7 @@ dependencies = [
  "mimux-replica-application",
  "mimux-replica-infra",
  "mimux-replica-models",
+ "mimux-wire",
  "portable-pty",
  "reqwest",
  "rustix 1.1.4",

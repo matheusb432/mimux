@@ -103,7 +103,7 @@ Hiding Clawd keeps the usage widget visible.
 
 Each tracked account has a choice in the Usage section of [mimux-gui's settings picker](gui/configuration.md#settings-picker), including when only one is tracked.
 It offers these choices and saves them whether or not Clawd runs; a running Clawd takes them up within about a second.
-These choices also control the native terminal’s Agents usage line and details, which an open sidebar redraws as soon as either saves them:
+These choices also control the native terminal’s Agents usage line and details, which an open sidebar redraws as soon as either saves them, and the usage strip of browsers connected to the server on the same machine, which follows them within a few seconds:
 
 - **Show** keeps its row visible, with a compact `—` after its usage expires.
 - **Hide** removes its row.

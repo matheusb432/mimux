@@ -1,6 +1,7 @@
-//! Claude and Codex usage pinned to the foot of the Agents screen, after the MUX-0325 One strip of
-//! chips pick: a chip per account with its fuller window tagged with its kind, on one line that
-//! scrolls sideways, which unfold upward into a row per account with both windows.
+//! Claude and Codex usage of the accounts the shared account choice shows, pinned to the foot of
+//! the Agents screen, after the MUX-0325 One strip of chips pick: a chip per account with its
+//! fuller window tagged with its kind, on one line that scrolls sideways, which unfold upward into
+//! a row per account with both windows.
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
@@ -29,7 +30,19 @@ pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
     let unfolded = RwSignal::new(false);
     let toggle = move || unfolded.update(bool::toggle);
     let accounts = Memo::new(move |_| {
-        usage.with(|usage| usage.known().map_or_default(|usage| usage.accounts.clone()))
+        usage.with(|usage| {
+            usage
+                .known()
+                .map_or_default(|usage| usage.shown_accounts().cloned().collect::<Vec<_>>())
+        })
+    });
+    // Names tell accounts apart whenever the server knows several, as on native surfaces.
+    let named = Memo::new(move |_| {
+        usage.with(|usage| {
+            usage
+                .known()
+                .is_some_and(|usage| usage.usage.accounts.len() > 1)
+        })
     });
     let loading = move || usage.with(|usage| *usage == UsageFeed::Loading);
     view! {
@@ -39,16 +52,16 @@ pub(crate) fn UsageStrip(now: ReadSignal<AgentTime>) -> impl IntoView {
         <Show when=move || accounts.with(|accounts| !accounts.is_empty())>
             <section class="usage-strip">
                 <Show when=move || unfolded.get()>
-                    <UsageRows accounts now />
+                    <UsageRows accounts named now />
                 </Show>
                 <div class="usage-bar">
                     // The toggle button is the accessible control; tapping the chips, which scroll
                     // sideways to stay on one line, toggles too.
                     <div class="usage-chips" on:click=move |_| toggle()>
                         {move || {
-                            let accounts = accounts.get();
-                            let named = accounts.len() > 1;
+                            let named = named.get();
                             accounts
+                                .get()
                                 .into_iter()
                                 .map(|account| view! { <UsageChip account named /> })
                                 .collect_view()
@@ -150,7 +163,11 @@ fn UsageChip(account: ClaudeAccountUsage, named: bool) -> impl IntoView {
 /// A row per account under a 5 hours and a Week column: each window's meter, share, and the time
 /// before it resets.
 #[component]
-fn UsageRows(accounts: Memo<Vec<ClaudeAccountUsage>>, now: ReadSignal<AgentTime>) -> impl IntoView {
+fn UsageRows(
+    accounts: Memo<Vec<ClaudeAccountUsage>>,
+    named: Memo<bool>,
+    now: ReadSignal<AgentTime>,
+) -> impl IntoView {
     let i18n = use_i18n();
     view! {
         <div class="usage-rows">
@@ -159,7 +176,7 @@ fn UsageRows(accounts: Memo<Vec<ClaudeAccountUsage>>, now: ReadSignal<AgentTime>
             <span class="usage-heading">{t_string!(i18n, agents.usage_week)}</span>
             {move || {
                 let accounts = accounts.get();
-                let named = accounts.len() > 1;
+                let named = named.get();
                 let locale = i18n.get_locale();
                 accounts
                     .into_iter()

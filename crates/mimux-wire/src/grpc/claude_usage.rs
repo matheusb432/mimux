@@ -143,6 +143,7 @@ impl From<&ClaudeUsageSnapshot> for pb::WatchUsageResponse {
                     },
                 })
                 .collect(),
+            accounts_shown: None,
         }
     }
 }
@@ -272,6 +273,7 @@ mod tests {
                 harness: 99,
                 usage: Some(Usage::Unavailable(99)),
             }],
+            accounts_shown: None,
         };
 
         let account = &ClaudeUsageSnapshot::try_from(response).unwrap().accounts[0];

@@ -9,13 +9,14 @@ use std::{path::Path, process::Child, time::Duration};
 use mimux_models::{
     agents::{AgentTime, ClaudeHome},
     claude_usage::{
-        ClaudeUsage, ClaudeUsageSnapshot, UsagePercent, UsageUnavailableReason, UsageWindow,
-        UsageWindows,
+        ClaudeAccountName, ClaudeUsage, ClaudeUsageSnapshot, UsagePercent, UsageUnavailableReason,
+        UsageWindow, UsageWindows,
     },
 };
 use mimux_wire::{
     claude_usage::ClaudeUsageReport,
     pb::{self, usage_service_client::UsageServiceClient},
+    usage_display::{AccountVisibility, ShownUsage},
 };
 
 use crate::support;
@@ -244,4 +245,37 @@ async fn a_listed_account_whose_login_expired_reads_usage_through_its_own_claude
         [alt.to_str().unwrap(), "unset"],
         "only the expired login's own Claude Code ran, with its stored login"
     );
+}
+
+#[tokio::test]
+async fn the_usage_stream_carries_the_account_choice_native_surfaces_save() {
+    const SAVED_PATH: &str = "xdg-state/mimux-pet/desk-usage.json";
+    let saved = |visibility: &str| {
+        format!(
+            r#"{{"accounts_shown":{{"mode_default":"show","accounts":{{"codex":"{visibility}"}}}}}}"#
+        )
+    };
+    let fixture = fixture("", &[(SAVED_PATH, &saved("hide"))]);
+    let codex = ClaudeAccountName::try_new("codex".to_owned()).unwrap();
+    let mut stream = fixture.watch().await;
+    let mut visibility = async || {
+        let response: pb::WatchUsageResponse = stream.message().await.unwrap().unwrap();
+        ShownUsage::try_from(response)
+            .unwrap()
+            .accounts_shown
+            .visibility(&codex)
+    };
+
+    assert_eq!(visibility().await, AccountVisibility::Hide);
+
+    std::fs::write(
+        fixture.root.path().join(SAVED_PATH),
+        saved("only-when-current"),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while visibility().await != AccountVisibility::OnlyWhenCurrent {}
+    })
+    .await
+    .unwrap();
 }

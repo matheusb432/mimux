@@ -61,10 +61,7 @@ impl UsageView {
         choices: &UsageDisplayChoices,
     ) -> Self {
         let visible = |account: &&mimux_models::claude_usage::ClaudeAccountUsage| {
-            choices
-                .accounts_shown
-                .visibility(&account.account.name)
-                .allows(matches!(account.usage, ClaudeUsage::Sampled { .. }))
+            choices.accounts_shown.shows(account)
         };
         let named = snapshot.accounts.len() > 1;
         let accounts = snapshot

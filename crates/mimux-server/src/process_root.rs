@@ -211,6 +211,25 @@ async fn ensure_herdr_core_login_environment(herdr_core: mimux_infra::herdr_core
     }
 }
 
+/// Follows the usage of `accounts` and the account choice native surfaces save on this machine.
+fn compose_usage(
+    state: AppState,
+    hermetic: bool,
+    accounts: Vec<mimux_models::claude_usage::ClaudeAccount>,
+) -> AppState {
+    let client = crate::claude_usage::compose_client(hermetic, &accounts);
+    let display_file = (!hermetic)
+        .then(mimux_infra::usage_display::UsageDisplayFile::from_environment)
+        .flatten();
+    state
+        .with_claude_usage(
+            accounts,
+            client,
+            mimux_infra::claude_usage::default_claude_home(),
+        )
+        .with_usage_display(display_file)
+}
+
 async fn serve(
     arguments: ServeArgs,
     working_directory: &std::path::Path,
@@ -281,14 +300,7 @@ async fn serve(
     let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
     let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);
     let state = compose_agents(state, local_machine.into(), &database_path, homes).await?;
-    let claude_usage_client =
-        crate::claude_usage::compose_client(arguments.hermetic, &claude_accounts);
-    let state = state
-        .with_claude_usage(
-            claude_accounts,
-            claude_usage_client,
-            mimux_infra::claude_usage::default_claude_home(),
-        )
+    let state = compose_usage(state, arguments.hermetic, claude_accounts)
         .with_apps(
             crate::apps::configured_apps(arguments.hermetic),
             crate::apps::compose_starter(arguments.hermetic, home),
@@ -847,12 +859,7 @@ async fn serve_application(
         state.committed_changes.subscribe(),
         activity_cancellation.clone(),
     ));
-    let claude_usage_worker = tokio::spawn(
-        state
-            .claude_usage
-            .clone()
-            .run(activity_cancellation.clone()),
-    );
+    let usage_worker = spawn_usage(&state, &activity_cancellation);
     let activity_worker = spawn_activity_monitor(
         LocalActivity {
             monitor: state.terminal_activity,
@@ -892,7 +899,10 @@ async fn serve_application(
         ("joining agent monitor", agents_worker),
         ("joining app items monitor", app_items_worker),
         ("joining app project paths", app_project_paths_worker),
-        ("joining Claude usage monitor", claude_usage_worker),
+        (
+            "joining the usage monitor and display follower",
+            usage_worker,
+        ),
         (
             "joining the workspace store follower",
             workspace_store_worker,
@@ -905,6 +915,18 @@ async fn serve_application(
 
 /// Joins every worker, so a failed one keeps none of the others from finishing, such as the
 /// agent monitor's last store; then reports the first failure, in the order given.
+/// Refreshes usage and follows the saved account choice until `cancellation`.
+fn spawn_usage(
+    state: &AppState,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let usage = state.claude_usage.clone().run(cancellation.clone());
+    let display = state.usage_display.clone().run(cancellation.clone());
+    tokio::spawn(async move {
+        tokio::join!(usage, display);
+    })
+}
+
 async fn join_workers(
     workers: impl IntoIterator<Item = (&'static str, tokio::task::JoinHandle<()>)>,
 ) -> anyhow::Result<()> {

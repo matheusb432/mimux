@@ -1,11 +1,14 @@
-//! Follows every Claude account's usage while the calling view lives and the page is visible.
+//! Follows every account's usage, with the account choice native surfaces saved on the server's
+//! machine, while the calling view lives and the page is visible.
 
 use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use mimux_client::MimuxClient;
-use mimux_models::claude_usage::ClaudeUsageSnapshot;
-use mimux_wire::pb::{WatchUsageRequest, WatchUsageResponse, stream_open};
+use mimux_wire::{
+    pb::{WatchUsageRequest, WatchUsageResponse, stream_open},
+    usage_display::ShownUsage,
+};
 
 use crate::shared::{
     error::log_warning,
@@ -26,13 +29,13 @@ const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 30_000;
 pub(crate) enum UsageFeed {
     #[default]
     Loading,
-    Known(ClaudeUsageSnapshot),
+    Known(ShownUsage),
     /// The server offers no usage, or its stream failed before the first update.
     Absent,
 }
 
 impl UsageFeed {
-    pub(crate) const fn known(&self) -> Option<&ClaudeUsageSnapshot> {
+    pub(crate) const fn known(&self) -> Option<&ShownUsage> {
         match self {
             Self::Known(usage) => Some(usage),
             Self::Loading | Self::Absent => None,
@@ -48,15 +51,19 @@ pub(crate) fn use_usage_feed() -> ReadSignal<UsageFeed> {
     let feed = RwSignal::new(
         snapshot
             .restore::<WatchUsageResponse>(USAGE_SNAPSHOT)
-            .and_then(|response| ClaudeUsageSnapshot::try_from(response).ok())
+            .and_then(|response| ShownUsage::try_from(response).ok())
             .map_or_default(UsageFeed::Known),
     );
     snapshot.follow(
         USAGE_SNAPSHOT,
         move || feed.track(),
         move || {
-            feed.try_with_untracked(|usage| usage.known().map(WatchUsageResponse::from))
-                .flatten()
+            feed.try_with_untracked(|usage| {
+                usage
+                    .known()
+                    .map(|usage| ShownUsage::encode(&usage.usage, &usage.accounts_shown))
+            })
+            .flatten()
         },
     );
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
@@ -122,7 +129,7 @@ async fn follow_usage(grpc_client: MimuxClient, feed: RwSignal<UsageFeed>) {
 async fn consume_usage(mut updates: Updates<WatchUsageResponse>, feed: RwSignal<UsageFeed>) {
     loop {
         match updates.message().await {
-            Ok(Some(response)) => match ClaudeUsageSnapshot::try_from(response) {
+            Ok(Some(response)) => match ShownUsage::try_from(response) {
                 Ok(snapshot) => feed.set(UsageFeed::Known(snapshot)),
                 Err(error) => {
                     log_warning("decoding usage failed", error);

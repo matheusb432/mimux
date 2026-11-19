@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const STATE_DIRECTORY_NAME: &str = "mimux-pet";
+const STATE_DIRECTORY_NAME: &str = mimux_wire::usage_display::PET_STATE_DIRECTORY_NAME;
 /// Where the `clawd-stage` binary kept the same files.
 const LEGACY_STATE_DIRECTORY_NAME: &str = "clawd-stage";
 
@@ -18,7 +18,7 @@ pub const SCALE_FILE_NAME: &str = "desk-scale.json";
 pub const MONITOR_FILE_NAME: &str = "desk-monitor.json";
 pub const POSITION_FILE_NAME: &str = "desk-position";
 pub const BOUNDS_FILE_NAME: &str = "desk-bounds.json";
-pub const USAGE_WIDGET_FILE_NAME: &str = "desk-usage.json";
+pub const USAGE_WIDGET_FILE_NAME: &str = mimux_wire::usage_display::USAGE_WIDGET_FILE_NAME;
 /// Every file the legacy binary saved, which the first writer copies.
 const LEGACY_FILE_NAMES: [&str; 5] = [
     SCALE_FILE_NAME,
@@ -27,8 +27,7 @@ const LEGACY_FILE_NAMES: [&str; 5] = [
     BOUNDS_FILE_NAME,
     USAGE_WIDGET_FILE_NAME,
 ];
-/// Larger than any file Clawd writes.
-pub const FILE_BYTES_MAX: u64 = 4096;
+pub const FILE_BYTES_MAX: u64 = mimux_wire::usage_display::PET_STATE_FILE_BYTES_MAX;
 
 /// The pet's state directory and the legacy one it replaced, inside one state home.
 #[derive(Clone, Debug, PartialEq, Eq)]

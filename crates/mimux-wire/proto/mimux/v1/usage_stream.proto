@@ -13,6 +13,24 @@ message WatchUsageRequest {}
 message WatchUsageResponse {
   // The listed accounts in configuration order, then homes only status lines report.
   repeated ClaudeAccountUsage accounts = 1;
+  // Which accounts to show, as the server machine's native surfaces saved the choice. Absent from
+  // an older server; a client then shows every account.
+  UsageAccountsShown accounts_shown = 2;
+}
+
+message UsageAccountsShown {
+  UsageAccountVisibility default_visibility = 1;
+  // Accounts whose visibility differs from or overrides the default, by account name.
+  map<string, UsageAccountVisibility> accounts = 2;
+}
+
+// A client reads a visibility it does not know as show.
+enum UsageAccountVisibility {
+  USAGE_ACCOUNT_VISIBILITY_UNSPECIFIED = 0;
+  USAGE_ACCOUNT_VISIBILITY_SHOW = 1;
+  USAGE_ACCOUNT_VISIBILITY_HIDE = 2;
+  // Shown only while the account has a current usage sample.
+  USAGE_ACCOUNT_VISIBILITY_ONLY_WHEN_CURRENT = 3;
 }
 
 // A Claude account, or a Codex account whose `claude_home` is its `CODEX_HOME`.
