@@ -219,7 +219,7 @@ fn build_release_precompresses_text_and_preserves_identical_assets() {
     let dir = tempfile::TempDir::new().unwrap();
     let log = dir.path().join("sequence.log");
     let path = fake_build_tools(dir.path());
-    let staged = dir.path().join(".artifacts/client-dist");
+    let staged = dir.path().join("target/client-dist");
     let embedded = dir.path().join("crates/mimux-server/browser-dist");
     fs::create_dir_all(staged.join("assets")).unwrap();
     fs::write(staged.join("index.html"), "new index").unwrap();
@@ -237,7 +237,7 @@ fn build_release_precompresses_text_and_preserves_identical_assets() {
     fs::write(embedded.join("assets/unchanged.woff2"), "same font").unwrap();
     fs::write(embedded.join("obsolete/old.js"), "old asset").unwrap();
     // The previous build encoded at release effort, so its current encodings stay.
-    let effort_record = dir.path().join(".artifacts/client-dist-encoding-effort");
+    let effort_record = dir.path().join("target/client-dist-encoding-effort");
     fs::write(&effort_record, "release").unwrap();
     let unchanged = [
         embedded.join("assets/unchanged.css.zst"),
@@ -305,6 +305,10 @@ fn build_release_precompresses_text_and_preserves_identical_assets() {
         b"kept brotli"
     );
     assert_eq!(fs::read_to_string(&effort_record).unwrap(), "development");
+    assert!(
+        !dir.path().join(".artifacts").exists(),
+        "task_land moves a worktree's .artifacts into the main checkout"
+    );
 }
 
 #[test]

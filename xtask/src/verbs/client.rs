@@ -16,8 +16,11 @@ mod precompress;
 
 /// Where the server embeds the built client from.
 const EMBEDDED_CLIENT_DIRECTORY: &str = "crates/mimux-server/browser-dist";
+/// Where Trunk writes the client before it is promoted into the embedded directory. It is build
+/// output, so it stays out of `.artifacts/`, which landing a worktree moves into the main checkout.
+const STAGED_CLIENT_DIRECTORY: &str = "target/client-dist";
 /// The effort that produced the embedded encodings, which identical content cannot reveal.
-const ENCODING_EFFORT_RECORD: &str = ".artifacts/client-dist-encoding-effort";
+const ENCODING_EFFORT_RECORD: &str = "target/client-dist-encoding-effort";
 
 /// Whether the server has a built client to embed, which its tests serve. `trunk serve` leaves the
 /// shell uncompressed; a client build leaves only its encodings.
@@ -30,7 +33,7 @@ pub(crate) fn is_built(root: &Path) -> bool {
 }
 
 pub(crate) fn build(root: &Path, arguments: &[String]) -> Result<()> {
-    let staged = root.join(".artifacts/client-dist");
+    let staged = root.join(STAGED_CLIENT_DIRECTORY);
     let mut args = vec![
         "--config".to_owned(),
         "crates/mimux-browser/Trunk.toml".to_owned(),
