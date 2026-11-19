@@ -57,6 +57,13 @@ mod views {
         pub(crate) mod task_lines;
         pub(crate) mod task_list;
     }
+    pub(crate) mod terminal {
+        pub(crate) mod ui {
+            pub(crate) mod terminal_tabs {
+                pub(crate) mod drawer_modes;
+            }
+        }
+    }
 }
 mod tab_rail_multi_option;
 mod xterm_preview;

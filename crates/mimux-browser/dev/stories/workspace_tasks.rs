@@ -1,19 +1,25 @@
-//! A project workspace's tasks sheet over its terminal, with invented projects, sessions, and
-//! tasks.
+//! A project workspace's tasks sheet over its terminal and its section row, with invented
+//! projects, sessions, and tasks.
 
 use holt_book::{story, variant};
 use leptos::prelude::*;
+use mimux_models::apps::items::{AppIcon, AppIconFormat};
 use pwf_models::task::{PriorityTier, TaskId};
 
 use crate::{
     preview::ComponentPreview,
     shared::ui::{
         glass_sheet::{GlassSheet, GlassSheetBody, GlassSheetHeader},
+        guided_tour::{GuidedTour, GuidedTourControl},
         lucide_icon::LucideIcon,
     },
-    views::tasks::{
-        task_lines::{TaskLines, TaskListHeading},
-        task_list::{TaskLine, TaskList, TaskSummary},
+    views::{
+        apps::app_mark::AppMark,
+        tasks::{
+            task_lines::{TaskLines, TaskListHeading},
+            task_list::{TaskLine, TaskList, TaskSummary},
+        },
+        terminal::ui::terminal_tabs::drawer_modes::{DrawerMode, DrawerModes},
     },
 };
 
@@ -40,6 +46,13 @@ const TERMINAL_LINES: &[&str] = &[
     "harbor on main took 9h12m",
     "> ",
 ];
+
+fn mark(color: &str, glyph: &str) -> Option<AppIcon> {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='4' fill='{color}'/><text x='8' y='12' font-size='10' text-anchor='middle' fill='#111' font-family='sans-serif'>{glyph}</text></svg>"
+    );
+    AppIcon::try_new(AppIconFormat::Svg, svg.into_bytes()).ok()
+}
 
 fn task(id: &str, title: &str) -> Option<TaskSummary> {
     Some(TaskSummary {
@@ -117,6 +130,32 @@ fn task_list() -> Option<TaskList> {
     })
 }
 
+/// The section row with the shown section's guide at its end.
+#[component]
+fn SectionRow(apps: Vec<(&'static str, Option<AppIcon>)>) -> impl IntoView {
+    let guide = GuidedTourControl::new(GuidedTour::new("story-workspace-sections", |_| Vec::new()));
+    view! {
+        <DrawerModes guide=Signal::stored(Some(guide)) on_guide=Callback::new(|()| {})>
+            <DrawerMode label="Terminal" selected=true on_select=Callback::new(|()| {})>
+                <LucideIcon icon=icondata::LuSquareTerminal size=17 />
+            </DrawerMode>
+            <DrawerMode label="Arquivos" selected=false on_select=Callback::new(|()| {})>
+                <LucideIcon icon=icondata::LuFolder size=17 />
+            </DrawerMode>
+            {apps
+                .into_iter()
+                .map(|(name, icon)| {
+                    view! {
+                        <DrawerMode label=name selected=false on_select=Callback::new(|()| {})>
+                            <AppMark icon=icon size=17 />
+                        </DrawerMode>
+                    }
+                })
+                .collect_view()}
+        </DrawerModes>
+    }
+}
+
 /// A floating control as the terminal places it, lit while `pressed`.
 #[component]
 fn Control(
@@ -142,7 +181,7 @@ fn Control(
 }
 
 #[component]
-fn Workspace(sheet: Option<bool>) -> impl IntoView {
+fn Workspace(apps: Vec<(&'static str, Option<AppIcon>)>, sheet: Option<bool>) -> impl IntoView {
     let open = sheet.is_some();
     let expanded = sheet.unwrap_or(false);
     view! {
@@ -155,6 +194,7 @@ fn Workspace(sheet: Option<bool>) -> impl IntoView {
                         <span>"harbor"</span>
                         <span style="color: var(--dim)">"lumen"</span>
                     </div>
+                    <SectionRow apps />
                     <div style="height: 2.75rem; border-bottom: 1px solid var(--line); display: flex; align-items: center; padding: 0 0.75rem; gap: 1rem; color: var(--accent); font-size: 0.875rem; font-weight: 600;">
                         <LucideIcon icon=icondata::LuSquareTerminal size=16 />
                         "1"
@@ -218,24 +258,40 @@ fn Workspace(sheet: Option<bool>) -> impl IntoView {
     }
 }
 
+fn one_app() -> Vec<(&'static str, Option<AppIcon>)> {
+    vec![("Heron", mark("#e0a03c", "P"))]
+}
+
 #[variant]
 fn terminal_with_the_tasks_button() -> AnyView {
-    view! { <Workspace sheet=None /> }.into_any()
+    view! { <Workspace apps=one_app() sheet=None /> }.into_any()
 }
 
 #[variant]
 fn tasks_at_half_height() -> AnyView {
-    view! { <Workspace sheet=Some(false) /> }.into_any()
+    view! { <Workspace apps=one_app() sheet=Some(false) /> }.into_any()
 }
 
 #[variant]
 fn tasks_at_full_height() -> AnyView {
-    view! { <Workspace sheet=Some(true) /> }.into_any()
+    view! { <Workspace apps=one_app() sheet=Some(true) /> }.into_any()
 }
 
-#[story(id = "workspace-tasks", name = "Workspace tasks")]
+#[variant]
+fn sections_with_two_apps() -> AnyView {
+    view! {
+        <Workspace
+            apps=vec![("Heron", mark("#e0a03c", "P")), ("Métricas", mark("#7fe0c0", "M"))]
+            sheet=None
+        />
+    }
+    .into_any()
+}
+
+#[story(id = "workspace-tasks", name = "Workspace tasks and sections")]
 const WORKSPACE_TASKS: () = &[
     terminal_with_the_tasks_button,
     tasks_at_half_height,
     tasks_at_full_height,
+    sections_with_two_apps,
 ];

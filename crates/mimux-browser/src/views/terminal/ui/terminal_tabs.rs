@@ -14,6 +14,7 @@ use crate::views::connections::{
 };
 
 mod drawer;
+pub(crate) mod drawer_modes;
 
 use super::{
     super::{

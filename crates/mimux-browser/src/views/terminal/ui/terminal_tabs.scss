@@ -2,33 +2,27 @@
 
 @mixin terminal-drawer-modes-components {
   .terminal-drawer-modes {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .terminal-drawer-mode-cell {
-    position: relative;
     display: flex;
     min-height: var(--spacing-touch-target);
-    min-width: 0;
-    justify-content: center;
+    align-items: stretch;
+    gap: 2px;
+    padding-left: ui.space(2);
+    padding-right: ui.space(1.5);
   }
 
   .terminal-drawer-mode {
     display: flex;
+    width: ui.space(15.5);
     min-width: 0;
+    flex: none;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: ui.space(2);
-    @include ui.type(caption);
+    gap: 2px;
+    font-size: var(--text-micro);
+    line-height: 0.75rem;
     font-weight: var(--font-weight-semibold);
-    color: var(--dim);
-
-    &::after {
-      position: absolute;
-      content: "";
-      inset: 0;
-    }
+    color: var(--faint);
 
     @media (hover: hover) {
       &:hover {
@@ -46,8 +40,23 @@
     }
   }
 
+  .terminal-drawer-mode-glyph {
+    display: grid;
+    width: ui.space(9);
+    height: ui.space(5.5);
+    place-items: center;
+    border-radius: ui.$round-radius;
+    color: var(--dim);
+
+    [data-selected="true"] > & {
+      @include ui.alpha(background-color, var(--accent), 15%);
+      box-shadow: inset 0 1px 0 #{'rgb(255 190 120 / 16%)'};
+      color: var(--accent);
+    }
+  }
+
   .terminal-drawer-mode-label {
-    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -57,8 +66,12 @@
     position: relative;
     display: grid;
     width: ui.space(8);
+    height: ui.space(8);
+    flex: none;
+    align-self: center;
+    margin-left: auto;
     place-items: center;
-    color: var(--dim);
+    color: var(--faint);
 
     @media (hover: hover) {
       &:hover {

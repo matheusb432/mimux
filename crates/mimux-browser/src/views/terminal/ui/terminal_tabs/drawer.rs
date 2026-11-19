@@ -4,11 +4,14 @@ use mimux_i18n::use_i18n;
 use mimux_models::apps::{AppId, items::AppIcon};
 use mimux_ui_contracts::test_ids;
 
-use super::VisibleTerminalTab;
+use super::{
+    VisibleTerminalTab,
+    drawer_modes::{DrawerMode, DrawerModes},
+};
 use crate::{
     shared::ui::{
         disclosure::Disclosure,
-        guided_tour::{GuidedTourControl, GuidedTourIcon, GuidedTourOverlay},
+        guided_tour::{GuidedTourControl, GuidedTourOverlay},
         lucide_icon::LucideIcon,
     },
     views::{
@@ -56,42 +59,45 @@ pub(super) fn TerminalDrawer(
     let tours = SectionTours::new();
     let apps = use_listed_apps();
 
+    let guide = Signal::derive(move || match active_section.get() {
+        ProjectSection::Terminal => Some(tours.terminal),
+        ProjectSection::Files => Some(tours.files),
+        ProjectSection::Settings | ProjectSection::App(_) => None,
+    });
+
     view! {
         <Show when=move || project.get().is_some()>
-            <div class="terminal-drawer-modes">
+            <DrawerModes guide on_guide=Callback::new(move |()| controls.close())>
                 <TerminalDrawerMode
                     section=ProjectSection::Terminal
                     label=Signal::derive(move || t_string!(i18n, navigation.terminal).to_owned())
                     active_section
-                    tour=Some(tours.terminal)
                     controls
                 >
-                    <LucideIcon icon=icondata::LuSquareTerminal size=16 />
+                    <LucideIcon icon=icondata::LuSquareTerminal size=17 />
                 </TerminalDrawerMode>
                 <TerminalDrawerMode
                     section=ProjectSection::Files
                     label=Signal::derive(move || t_string!(i18n, navigation.files).to_owned())
                     active_section
-                    tour=Some(tours.files)
                     controls
                     disabled=unavailable
                 >
-                    <LucideIcon icon=icondata::LuFolder size=16 />
+                    <LucideIcon icon=icondata::LuFolder size=17 />
                 </TerminalDrawerMode>
                 <For each=move || apps.get() key=|app| app.id.clone() let:app>
                     <TerminalDrawerMode
                         section=ProjectSection::App(app.id.clone())
                         label=Signal::stored(app.name.to_string())
                         active_section
-                        tour=None
                         controls
                         disabled=unavailable
                         test_id=test_ids::WORKSPACE_APP_MODE.value()
                     >
-                        <AppMark icon=listed_icon(apps, app.id) size=16 />
+                        <AppMark icon=listed_icon(apps, app.id) size=17 />
                     </TerminalDrawerMode>
                 </For>
-            </div>
+            </DrawerModes>
         </Show>
         <GuidedTourOverlay control=tours.terminal />
         <GuidedTourOverlay control=tours.files />
@@ -142,60 +148,35 @@ impl SectionTours {
     }
 }
 
+/// One section of the row, which shows it in the current context.
 #[component]
 fn TerminalDrawerMode(
     section: ProjectSection,
     label: Signal<String>,
     active_section: Memo<ProjectSection>,
-    tour: Option<GuidedTourControl>,
     controls: Disclosure,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional)] test_id: Option<&'static str>,
     /// The mode's icon.
     children: Children,
 ) -> impl IntoView {
-    let i18n = use_i18n();
     let workspace = expect_context::<ProjectWorkspaceNavigation>();
     let selected_section = section.clone();
-    let selected = Memo::new(move |_| active_section.with(|active| active == &selected_section));
+    let selected =
+        Signal::derive(move || active_section.with(|active| active == &selected_section));
     let section = StoredValue::new(section);
     view! {
-        <div class="terminal-drawer-mode-cell">
-            <button
-                type="button"
-                class="ui-tab-rail-control terminal-drawer-mode"
-                data-testid=test_id
-                aria-pressed=move || selected.get().to_string()
-                data-selected=move || selected.get().to_string()
-                prop:disabled=disabled
-                on:click=move |_| {
-                    if !disabled.get_untracked() {
-                        controls.close();
-                        workspace.select.run(section.get_value());
-                    }
-                }
-            >
-                {children()}
-                <span class="terminal-drawer-mode-label">{move || label.get()}</span>
-            </button>
-            {tour
-                .map(|tour| {
-                    view! {
-                        <Show when=move || selected.get()>
-                            <button
-                                type="button"
-                                class="ui-tab-rail-control terminal-drawer-guide"
-                                aria-label=move || t_string!(i18n, guided_tour.start)
-                                on:click=move |_| {
-                                    controls.close();
-                                    tour.start();
-                                }
-                            >
-                                <GuidedTourIcon control=tour />
-                            </button>
-                        </Show>
-                    }
-                })}
-        </div>
+        <DrawerMode
+            label
+            selected
+            disabled
+            test_id
+            on_select=Callback::new(move |()| {
+                controls.close();
+                workspace.select.run(section.get_value());
+            })
+        >
+            {children()}
+        </DrawerMode>
     }
 }
