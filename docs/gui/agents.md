@@ -64,7 +64,7 @@ A project gets a row while its checkout has uncommitted changes, commits ahead o
 A row shows the project's icon, name, and branch, then its marks: `●` and the count of uncommitted files, `↑` and `↓` commits against GitHub (`origin`) and the other box's remote as of their last fetch, or that a remote has no branch of that name, each with a tooltip saying it in words; each linked worktree follows on its own line with its divergence from the comparison branch and its changes.
 Push on a row pushes that branch to GitHub at once, never forcing, and shows while GitHub lacks commits the branch has and has none it lacks, or lacks the branch; the row then says how the push ended for a few seconds.
 Push all on the heading first lists the branches it would push and the projects gtl's push-all exclusions leave out, and pushes them once you confirm, as `gtl push` does; the zone then sums up what it pushed and what failed.
-[The zone's model](../../crates/mimux-gui/src/window_shell/agents/branches.rs) owns which projects get a row and what Push offers, and [its view](../../crates/mimux-gui/src/agents_panel/branches.rs) draws it.
+[The zone's model](../../crates/mimux-gui/src/window_shell/agents/branches.rs) builds its rows from [the branch state's rules](../../crates/gtl-models/src/projects/branches.rs) for which projects get one and when Push shows, and [its view](../../crates/mimux-gui/src/agents_panel/branches.rs) draws it.
 
 ## Claude and Codex usage
 

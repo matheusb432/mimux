@@ -322,21 +322,6 @@ fn remote_mark(remote: &RemoteBranch) -> BranchMark {
     }
 }
 
-/// Whether Push can send the branch to GitHub: `origin` lacks commits it has and has none it
-/// lacks, or lacks the branch.
-fn pushable(remotes: &[RemoteBranch]) -> bool {
-    remotes.iter().any(|remote| {
-        remote.remote == RemoteName::origin()
-            && match remote.divergence {
-                RemoteDivergence::Counted(AheadBehind { ahead, behind }) => {
-                    count(ahead) > 0 && count(behind) == 0
-                }
-                RemoteDivergence::Missing => true,
-                RemoteDivergence::Unavailable => false,
-            }
-    })
-}
-
 fn worktree_lines(linked: &LinkedWorktrees) -> Vec<WorktreeLineView> {
     linked
         .worktrees
@@ -373,20 +358,19 @@ fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView
         }],
         StatusChanges::Unavailable => vec![BranchMark::ChangesUnknown],
     };
-    let (branch, push_offered, head_needs_look) = match head {
+    let branch = match head {
         CheckoutHead::Branch { name, remotes } => {
             marks.extend(remotes.iter().map(remote_mark));
-            (name.to_string(), pushable(remotes), false)
+            name.to_string()
         }
-        CheckoutHead::Detached => ("detached".to_owned(), false, true),
-        CheckoutHead::Unavailable => ("unreadable".to_owned(), false, true),
+        CheckoutHead::Detached => "detached".to_owned(),
+        CheckoutHead::Unavailable => "unreadable".to_owned(),
     };
-    let worktrees = linked.as_ref().map_or_else(Vec::new, worktree_lines);
-    let needs_look =
-        head_needs_look || !worktrees.is_empty() || marks.iter().any(BranchMark::needs_look);
-    if !needs_look && !pushing {
+    if !project.checkout.needs_look() && !pushing {
         return None;
     }
+    let push_offered = head.pushable_to_origin();
+    let worktrees = linked.as_ref().map_or_else(Vec::new, worktree_lines);
     marks.retain(BranchMark::needs_look);
     Some(BranchRowView {
         project: project.id.clone(),
