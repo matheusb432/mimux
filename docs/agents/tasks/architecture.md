@@ -7,7 +7,7 @@ The process roots assemble the program, application interactors own use-case pol
 
 | Crate | Responsibility | Product dependencies |
 | -- | -- | -- |
-| `crates/pwf-app` | Installation package and thin executable entrypoints; opt-in `nvim` and `mcp` features enable their children | `pwf-cli`, `pwf-server`, optional `pwf-nvim` and `pwf-mcp` |
+| `crates/pwf-app` | Installation package and thin executable entrypoints; opt-in `nvim` and `mcp` features enable their children | `pwf-cli`, optional `pwf-nvim` and `pwf-mcp` |
 | `crates/pwf-models` | Shared entities, identifiers, revisions, settings values, and local validation | None |
 | `crates/pwf-wire` | Native operation contracts, protobuf source, generated bindings/descriptors, and mappings | `pwf-models` |
 | `crates/pwf-local-transport` | Platform-local endpoint resolution, private Unix sockets, and per-user Windows named pipes | None |
@@ -22,12 +22,11 @@ The process roots assemble the program, application interactors own use-case pol
 | `crates/pwf-land` | Task landing on the frontend's host, shared by the CLI and the MCP child: the worktree's Git, SSH, and rsync effects and the tasks' close | `pwf-client`, `pwf-models` |
 | `crates/pwf-search` | Pure task text preparation, matching, and bounded ranking | `pwf-text-query` |
 | `crates/pwf-tui` | Ratatui frontend: keyboard decisions, browsing, drafts, terminal lifecycle, and client operations | `pwf-client`, `pwf-models` |
-| `crates/pwf-server` | Resident RPC root, transport/status mapping, health/reflection, startup migrations, replication, and lifecycle | `pwf-application`, `pwf-infra`, `pwf-local-transport`, `pwf-migrator`, `pwf-models`, `pwf-wire` |
-| `crates/pwf-migrator` | Embedded startup migration library | `pwf-infra` |
-| `xtask` | Repository automation and architecture enforcement outside the product graph | None of the product crates |
+| `crates/pwf-server` | The tasks module mimux-server hosts: transport/status mapping, workers, release check, live claims, and in-process calls | `pwf-application`, `pwf-infra`, `pwf-local-transport`, `pwf-models`, `pwf-wire` |
+| `crates/pwf-tests` | Integration tests, process suites, and the test server they run | Any |
 
-`crates/pwf-cli/tests/binary.rs` owns CLI parsing, output, exit, confirmation, and subprocess integration contracts.
-`crates/pwf-cli/tests/e2e.rs` owns the small set of user journeys that cross release process boundaries.
+`crates/pwf-tests/tests/binary.rs` owns CLI parsing, output, exit, confirmation, and subprocess integration contracts.
+`crates/pwf-tests/tests/e2e.rs` owns the small set of user journeys that cross release process boundaries.
 
 ## Application interactors
 
@@ -42,7 +41,7 @@ Do not add mediators, generated handlers, application-state bags, pass-through s
 
 Application interactors receive the `ProjectStore` capability for project reads and registry mutations.
 `pwf-infra::project_store::SqliteProjectStore` owns every project query, row conversion, transaction, and result cache.
-Its checked queries retain literal SQL and the batched `json_each(?)` ID lookup; `just prepare` maintains the infrastructure crate's offline query metadata.
+Its checked queries retain literal SQL and the batched `json_each(?)` ID lookup, which compile against the development database.
 One shared store serves the process, with indexed project reads and ordered active/all lists bounded to 1024 projects and 1 MiB of accounted payload.
 Oversized results bypass retention.
 Registry writes clear the cache before issuing SQL, and cache access and SQL share one mutex and one dedicated SQLite connection.
@@ -86,7 +85,7 @@ Models validate individual values and local invariants; they do not coordinate r
 The `pwf-wire/proto/pwf/v1/` directory is the RPC-contract source.
 Each service has its own `<resource>_service.proto` file holding its RPCs and the messages only it uses; a type shared by several services gets its own concept-named file, such as `confirmation.proto`.
 Keep service files independent of each other.
-`just proto` regenerates the committed Rust and descriptors under `pwf-wire/src/generated`, and `just proto --check` detects drift.
+`pwf-wire`'s build script generates the Rust and descriptors from them.
 Generated Rust is exposed under `pwf_wire::pb`; regenerate it instead of editing it.
 Generated services and clients use the private `pwf_wire::codec::PresizedProstCodec`, which reserves each message's encoded length before encoding.
 Reserve enum zero for `UNSPECIFIED`.
@@ -126,10 +125,9 @@ The server's existing task-file worker prepares search text on project discovery
 
 ## Replication
 
-`pwf-application::replication` owns registry replication policy: `local_changes` versions registry writes by comparing the tables with recorded entries, `merge` plans a peer merge, and `get_replica_state` and `merge_peer_replica` are the interactors.
-Both run through the async `ReplicaStore` port, which `pwf-infra::project_store::replica::SqliteReplicaStore` implements on the project store's connection and mutex, so a merge clears the project cache like any registry write.
-The project and task-group stores wake the server's replication worker after each write.
-`pwf-server::replication` owns the `ReplicationService` change notices, the per-peer followers, and their gRPC clients over `pwf-local-transport`; the task-file worker resolves synchronizer conflict copies through `task::resolve_task_conflict_copies`.
+`pwf-infra::record_kinds` registers the module's record kinds with mimux's replica layer: reading each value from the registry tables, and applying a peer's value or tombstone inside the layer's transaction, with the group repair `task::group::repair_group_tree` decides.
+The project and task-group stores wake mimux-server after each write, so the replica layer serves it at once, and the module forgets its cached projects after the layer applies a page.
+Live claims travel as the module's presence list.
 [`replication.md`](replication.md) owns the contracts.
 
 ## Client boundary
@@ -193,7 +191,7 @@ External editors do not participate in this mutex, so infrastructure rechecks ev
 
 ## Local transport and installation
 
-`pwf-server` accepts only Unix domain sockets under `cfg(unix)` or Windows named pipes under `cfg(windows)`.
+The tasks module accepts only Unix domain sockets under `cfg(unix)` or Windows named pipes under `cfg(windows)`.
 `pwf-local-transport` owns both platform implementations and their common endpoint/listener API.
 Unix uses a deterministic `pwf.sock` inside a mode-0700 directory and a mode-0600 socket, with ownership checks, bounded stale-socket probing, and identity-guarded cleanup.
 Windows scopes pipe names to the current user's SID, restricts the pipe DACL to that user, rejects remote clients, and reserves the first pipe instance before accepting connections.
@@ -202,36 +200,19 @@ Unix defaults to the platform runtime directory, then the user's own logind dire
 Health, reflection, and product services share the OS access boundary.
 Requests, responses, concurrency, deadlines, and shutdown are bounded.
 Before draining, the server publishes `NOT_SERVING`.
-Installation uses the native user-service manager on Linux and macOS and a per-user sign-in scheduled task on Windows.
-`pwf-app` installs `pwf` and `pwf-server` into Cargo's install root, and `pwf-nvim` and `pwf-mcp` only with their `nvim` and `mcp` features.
-`pwf server` owns native registration, readiness and lifecycle commands inside the CLI, before any product connection.
-`xtask` enables the `nvim` and `mcp` features, builds the executables in a temporary Cargo install root and runs the staged CLI's `server install --check` before stopping the service.
-After preflight, it stops through that staged CLI, installs the cached builds through Cargo, then registers and starts the installed server.
-Failed binary placement restores the previous executables and reports that the service remains stopped.
-When the box-local client configuration sets `socket_path`, so that the box's clients use another box's server, `xtask` only installs the executables and leaves the server's registration as it is.
-`pwf doctor` owns read-only diagnostics; the registered server's `doctor --json` subprocess inspects SQLite and the migration catalog.
-The CLI does not open SQLite.
+mimux-server hosts the module and owns its installation and lifecycle; [the tasks guide](README.md#hosting) owns the socket it binds.
+`pwf-app` installs `pwf`, and `pwf-nvim` and `pwf-mcp` with their `nvim` and `mcp` features; mimux's `just update` installs all three.
+`pwf doctor` owns read-only diagnostics, reading the module's own checks through `SettingsService.Diagnose`; the CLI does not open SQLite.
 [CLI diagnostics](cli.md#server-diagnostics) owns report contents and recovery behavior.
-`pwf server install --check` inspects the intended sibling executable and installation environment without changing registration or stopping the service.
-Start and restart inspect the registered executable and configuration before invoking the service manager.
 Health and reflection accept callers from any release and report the server version.
 Product requests require matching release metadata before handler execution.
 Normal client connection makes no health RPC.
 
 ## Server runtime
 
-The resident server runs six runtime workers and at most eight blocking threads.
-With glibc it returns free heap pages to the OS every 30 seconds, because per-thread arenas otherwise retain their peaks; jemalloc and mimalloc measured higher burst peaks in `just bench-resources`.
-
-Server tracing goes to stderr and rotating JSONL.
-The durable sink is lossy under pressure, reports writer failures and dropped records, and records spans without request headers or protobuf bodies.
-
-`pwf-migrator` composes the infrastructure migration pool, catalog application, and ledger verification as a library called by server startup.
-The listener is reserved before database setup to reject a duplicate server, and Tonic starts accepting RPCs only after migrations succeed.
-[`migrations.md`](migrations.md) defines the embedded catalog and transaction rules.
+mimux-server owns the process, its runtime, and its tracing; the module's handlers keep blocking work on blocking threads.
 
 ## Enforcement
 
-`cargo run -p xtask -- check-architecture` reads Cargo metadata and rejects forbidden product dependency directions, including any reintroduction of application, infrastructure, SQLx, or domain-model dependencies into `pwf-client`.
-It does not enforce source layout or handler thickness.
-The ast-grep rules under `rules/` enforce narrow syntax policies; semantic ownership and locality remain review concerns.
+mimux's [architecture gate](../../../xtask/src/verbs/check_structure.rs) classifies the module's crates and rejects forbidden dependency directions, such as storage or backend crates in `pwf-client`.
+It does not enforce source layout or handler thickness; mimux's ast-grep rules enforce narrow syntax policies, and semantic ownership and locality remain review concerns.

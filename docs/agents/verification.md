@@ -25,6 +25,12 @@ The module's own crates test their SQL against the same catalog through gtl-infr
 [mimux-server's git module tests](../../crates/mimux-server/tests/git_module.rs) cover gtl's socket, the authenticated listener, and the legacy database import through the isolated server.
 `just check` runs `just git check-wasm`, which builds gtl-parser for wasm32 without its Tree-sitter grammars.
 
+## Tasks module changes
+
+[pwf-tests](../../crates/pwf-tests/tests/main.rs) runs pwf's application operations against its SQLite and file adapters and drives the module's services through `serve_alone` on a local endpoint of the test's own; the module's crates test their SQL against core's and the tasks catalog through pwf-infra's `testing` feature.
+[mimux-server's tasks module tests](../../crates/mimux-server/tests/tasks_module.rs) cover pwf's socket and the legacy database import through the isolated server, and [its task tracker tests](../../crates/mimux-server/tests/task_tracker.rs) the in-process tracker.
+`just tasks test-process` builds pwf's release binaries and [the test server](../../crates/pwf-tests/src/bin/pwf-test-server.rs) and runs pwf's process suites: the CLI contracts and user journeys, the Neovim plugin in headless Neovim, and the MCP server over stdio; `just test` leaves them out.
+
 ## MCP server changes
 
 [MCP verification](mcp.md#verification) owns the stdio contracts, the `tools/list` byte gate, and live checks of `mimux mcp`.

@@ -11,9 +11,9 @@ Follow [`architecture.md`](architecture.md) for ownership and [`verification.md`
 - Local IPC calls and stream protocols: the matching feature client under `crates/pwf-client/src/`.
 - Generated/native conversion: the matching module under `crates/pwf-wire/src/proto/`.
 - Transport checks and status mapping: the matching service under `crates/pwf-server/src/services/`.
-- Exact public command contract: the owning clap definitions and help from `target/release/pwf` after `just build`.
-- Binary behavior: `crates/pwf-cli/tests/binary.rs` and its modules.
-- Cross-process user journeys: `crates/pwf-cli/tests/e2e.rs` and its modules.
+- Exact public command contract: the owning clap definitions and help from the release `pwf` that `just tasks test-process` builds.
+- Binary behavior: `crates/pwf-tests/tests/binary.rs` and its modules.
+- Cross-process user journeys: `crates/pwf-tests/tests/e2e.rs` and its modules.
 - Managed-project persistence and migration behavior: [`migrations.md`](migrations.md).
 
 Use the checkout's release binary when inspecting help; the installed `pwf` may lag the source being changed.
@@ -44,26 +44,16 @@ Two transport outcomes have their own codes so that callers can decide whether a
 
 ## Server diagnostics
 
-`pwf doctor` works without a running server and reports a status, detail, and recovery action for each check.
+`pwf doctor` reports a status, detail, and recovery action for each check.
 `--json` writes only the report to stdout.
 Exit status 1 means at least one check failed; warnings alone return 0.
-Checks cover the executing CLI, registered server and configuration, local endpoints, user-settings validity, migration compatibility, the replication configuration, peers without a completed first sync, task conflict copies left for review, service state, and RPC health/version.
-An uninitialized database or compatible pending migrations are warnings because startup applies them.
-Incompatible history is a failure that requires a compatible release or reviewed recovery; doctor never repairs the ledger.
-On Linux, diagnostics read loaded systemd executable and environment properties, include recent failure logs, and classify auto-restart as failure.
-Unsupported registration configuration is reported explicitly.
-`pwf-server doctor [--json]` exposes startup checks directly and has the same report and exit convention.
-`pwf server install --check` checks the intended installation without stopping or changing the service.
+Checks cover the executing CLI, the local endpoint, RPC health and version, and the tasks module's own checks, which `SettingsService.Diagnose` answers: user-settings validity, the boxes it replicates with, and task conflict copies left for review.
+`pwf server status` reports whether the module answers; `pwf server install`, `start`, `restart`, `stop`, and `uninstall` point at `mimux up` and `mimux down`, since mimux-server hosts the module.
 Normal connection failures point to `pwf doctor`; detailed transport causes remain in its report.
 
 ## Portable data
 
-`pwf data export --to DIR` and `pwf data import --from DIR` form the installed cross-machine handoff contract that Harbor orchestrates.
-`pwf-server`'s own hidden `data` subcommands own the snapshot directory, `manifest.json`, and every SQLite and user-settings file operation; the CLI never opens the database and only stops and restarts the registered server around the swap.
-Snapshots include the personal settings files `config.toml`, `titles.toml`, `session.toml`, and `running.toml` when present.
-Import stages and validates these settings files with the database before stopping the service.
-Publication keeps originals and a recovery journal until all replacements succeed; startup recovers an interrupted publication before opening SQLite.
-SQLite companion files participate in rollback, settings omitted from a snapshot remain unchanged, and the CLI attempts to restore a previously running service after success or failure.
+`mimux data export` and `import` carry the tasks module's tables with mimux's database; pwf's settings files and task directories stay where they are.
 
 ## Task body input
 

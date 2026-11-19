@@ -16,7 +16,7 @@ Neovim owns ordinary text editing and saving; task creation, metadata actions, l
 - Child process: `crates/pwf-nvim`, built as the `pwf-nvim` binary of `pwf-app` with its opt-in `nvim` feature.
 - MessagePack-RPC framing: `msgpack_rpc.rs`; request parsing and replies: `protocol.rs`.
 - Combined summaries and content rows: `record_list.rs`; bounded server summary reads: `task_list.rs` and `note_list.rs`; project inference: `project_scope.rs`.
-- Process contracts: `crates/pwf-nvim/tests/plugin.rs`.
+- Process contracts: `crates/pwf-tests/tests/plugin.rs`.
 
 ## Picker
 
@@ -100,13 +100,13 @@ Build replies as explicit `rmpv` maps; structs serialize as arrays and string en
 
 Every request settles exactly once, with at most 16 in flight, a ten-second child deadline, and a fifteen-second Lua deadline.
 Child exit fails pending callbacks with recent stderr.
-The child connects to `pwf-server` on first use and retries failed connection setup on the next request.
+The child connects to the tasks module on pwf's socket on first use and retries failed connection setup on the next request.
 A release mismatch ends the child so the next request starts a fresh executable.
 Stdout carries protocol messages only; diagnostics go to stderr.
 
 ## Verification
 
-`just test-nvim` runs headless Neovim and fzf against release `pwf`, `pwf-server`, and `pwf-nvim` binaries and an isolated server.
+`just tasks test-process` runs `crates/pwf-tests/tests/plugin.rs` in headless Neovim and fzf against release `pwf` and `pwf-nvim` binaries and the isolated test server, loading the plugin from `crates/pwf-nvim/runtime`.
 Cover combined summaries and body rows, scope/status/cap behavior, source line locations, literal file contents, buffer protection, the read-only protocol, and child failures.
 Cover idle registration/setup, missing picker dependencies, concurrent child reuse, request bounds, cleanup after success, failure, or timeout, restart from callbacks, and closed-listing release.
 Cover opening before results arrive, cancellation during loading, and cancellation while another request shares the child.

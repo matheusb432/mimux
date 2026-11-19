@@ -15,6 +15,8 @@
 | Embedded migration catalog and ledger validation | [Migrator](../../crates/mimux-migrator/src/lib.rs) |
 | gtl's server role: services, project and worktree status watches, and the diff window's launch, which mimux-server starts and serves | [Git module](../../crates/gtl-server/src/lib.rs) and [its host](../../crates/mimux-server/src/git_module.rs); [Git](git/README.md) owns the module's crates |
 | gtl's installed command and terminal UI | [gtl CLI](../../crates/gtl-cli/src/lib.rs) and [terminal UI](../../crates/gtl-tui/src/lib.rs) |
+| pwf's server role: services, task-file and snapshot workers, record kinds, and live claims, which mimux-server starts and serves | [Tasks module](../../crates/pwf-server/src/lib.rs) and [its host](../../crates/mimux-server/src/tasks_module.rs); [Tasks](tasks/README.md) owns the module's crates |
+| pwf's installed commands: the CLI and terminal UI, the Neovim plugin's child, and the MCP server | [pwf distribution](../../crates/pwf-app/Cargo.toml) |
 | Replication between boxes, which every module replicates its records through: versions, envelopes, applying and parking, joins, the change sequence, and the record kind port | Replica module: [models](../../crates/mimux-replica-models/src/lib.rs), [operations](../../crates/mimux-replica-application/src/lib.rs), and [store](../../crates/mimux-replica-infra/src/lib.rs); [Backend](backend.md#replication) owns the contract |
 | Process composition, endpoints, embedded assets, and stream lifecycles | [Server](../../crates/mimux-server/src/main.rs) |
 | Installed command parsing, output, and process composition | [CLI](../../crates/mimux-cli/src/lib.rs) |

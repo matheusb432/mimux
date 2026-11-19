@@ -22,7 +22,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 | Project-directory and worktree capabilities | Capability traits under `crates/pwf-application/src/ports/` |
 | Setup progress reported since server start | `crates/pwf-application/src/task/session/session_setups.rs` |
 | Directory and Git checkout adapters | `crates/pwf-infra/src/session/` |
-| Process behavior | `crates/pwf-cli/tests/binary/session_confirmation.rs`, `crates/pwf-cli/tests/binary/session_dispatch.rs`, and `crates/pwf-cli/tests/e2e/session.rs` |
+| Process behavior | `crates/pwf-tests/tests/binary/session_confirmation.rs`, `crates/pwf-tests/tests/binary/session_dispatch.rs`, and `crates/pwf-tests/tests/e2e/session.rs` |
 
 ## Flow
 

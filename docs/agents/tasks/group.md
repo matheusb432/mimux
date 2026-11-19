@@ -38,7 +38,7 @@ Migration `0006_task_groups.sql` adds `task_groups`, `task_group_members`, and `
 Members and fold choices are keyed by project ID and task number, and every project reference uses `ON UPDATE CASCADE`, so a project-ID rename carries grouping in its transaction.
 Parent and member group references are composite with the project ID, so they cannot cross projects.
 Rows for deleted tasks remain and are ignored; task numbers are never reused, so a restored task keeps its grouping.
-`pwf data` snapshots carry the tables with the database.
+`mimux data` snapshots carry the tables with mimux's database.
 
 Grouping rows are authoritative for membership and fold choices; task files define existence, status, and `blocked_by`.
 

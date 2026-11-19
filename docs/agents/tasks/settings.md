@@ -254,7 +254,7 @@ Every key is optional.
 The socket's parent directory must be owned by the current user with mode 0700.
 Clients send `box_name` as `pwf-box-name` request metadata, and the server records it with each change it applies.
 Unknown keys, malformed TOML, a relative `socket_path`, and an invalid `box_name` or `default_project_scope` fail the command with the file path and cause before any request is sent.
-The server's own box name for replication comes from `pwf/replication.toml`, which [`replication.md`](replication.md) owns.
+The tasks module's own box name is mimux's machine name, as [the tasks guide](README.md#hosting) describes.
 Each client process reads the file once at connection.
 
 ## Terminal UI keys

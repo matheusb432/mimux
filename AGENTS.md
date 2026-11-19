@@ -1,6 +1,6 @@
 # Mimux
 
-Mimux is a phone terminal and file viewer with a Rust server, installed CLI, and Leptos CSR client; its server also hosts gtl's git module.
+Mimux is a phone terminal and file viewer with a Rust server, installed CLI, and Leptos CSR client; its server also hosts gtl's git module and pwf's tasks module.
 
 Use Cargo for Rust dependencies and `just` as the repository command interface.
 
@@ -29,12 +29,13 @@ Run desktop and GUI checks on a private headless display, as their recipes do; [
 `mimux-models` holds domain invariants, `mimux-wire` serialization, `mimux-application` use cases and capability ports, and `mimux-infra` external adapters; the server, CLI, MCP server, native terminal (`mimux-gui`), browser client, and desktop pet compose them, mostly through the shared gRPC client in `mimux-client`.
 The replica module's `mimux-replica-models`, `-application` and `-infra` replicate every module's records between boxes; modules reach them through their own layers.
 The git module's `gtl-*` crates are gtl's CLI, terminal UI, and server role, which mimux-server hosts; [Git](docs/agents/git/README.md) owns their boundaries.
+The tasks module's `pwf-*` crates are pwf's CLI, terminal UI, Neovim and MCP children, and server role, which mimux-server hosts; [Tasks](docs/agents/tasks/README.md) owns their boundaries.
 [The architecture gate](xtask/src/verbs/check_structure.rs) owns crate roles, modules, and allowed dependency edges, through its `PACKAGE_ROLES`, `module_of` and `allowed` definitions, and runs in `just check`; [crate instructions](crates/AGENTS.md) own the boundary rules.
 
 ## Rules
 
 - Never edit the [README](./README.md).
-- Run `just update` from the main checkout without asking once a verified change to the CLI, server, mimux-gui, Mimux Shell, gtl, or mimux-pet is committed on `main`.
+- Run `just update` from the main checkout without asking once a verified change to the CLI, server, mimux-gui, Mimux Shell, gtl, pwf, or mimux-pet is committed on `main`.
   It reinstalls them here and on the other box, gus or the tower, restarts a running server and Clawd on the new build, and stops a running quake window, which Mimux Shell starts again hidden, and a running Ask window, which the recipe starts again minimized when it ran in GNOME.
   This permits Clawd to redraw his windows on the live display, the quake and Ask windows to close, and the Ask window to start again minimized there; terminal sessions reattach, and the Ask window's conversations keep running in their sessions.
   A change to mimux-pet alone needs only `just pet update`, which updates this box.
@@ -61,6 +62,7 @@ Read the guide for the affected behavior and implementation boundary.
 - [MCP](docs/agents/mcp.md): the `mimux mcp` server coding agents use, its tools, output, and registration.
 - [Backend](docs/agents/backend.md): database lifecycle, stores, diagnostics, resource monitors, and adapters.
 - [Git](docs/agents/git/README.md): gtl's CLI and terminal UI, the git module mimux-server hosts, its database, and diff rendering.
+- [Tasks](docs/agents/tasks/README.md): pwf's CLI, terminal UI, Neovim plugin and MCP server, the tasks module mimux-server hosts, its database, and its replication.
 - [Client](docs/agents/client.md): workspace navigation and shared UI contracts.
 - [Desktop pet](docs/agents/pet.md): Clawd's recipes, server link, directories, and their legacy fallbacks.
 - [GNOME Shell](docs/agents/gnome-shell.md): Mimux Shell, the extension that docks the quake, its contract with mimux-gui, and its checks.

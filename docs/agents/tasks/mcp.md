@@ -12,7 +12,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 - Box-local association storage: `crates/pwf-client/src/agent_session.rs`.
 - Input vocabulary and task-ID parsing: `crates/pwf-mcp/src/vocabulary.rs`.
 - Executable: `crates/pwf-app/src/bin/pwf-mcp.rs`, built only with the opt-in `mcp` feature.
-- Process contracts: `crates/pwf-mcp/tests/stdio.rs`, run by `just test-mcp`.
+- Process contracts: `crates/pwf-tests/tests/stdio.rs`, run by `just tasks test-process`.
 
 ## Contracts
 
@@ -73,7 +73,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
 ## Registration
 
 Follow the [root installation policy](../../AGENTS.md#repository-rules).
-`just update` installs matching `pwf`, `pwf-server`, and `pwf-mcp` executables from this checkout.
+mimux's `just update` installs matching `pwf`, `pwf-mcp`, and mimux-server executables from this checkout.
 Register the executable once per box:
 
 ```sh

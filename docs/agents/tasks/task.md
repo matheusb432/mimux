@@ -222,7 +222,7 @@ A landing command runs through `sh -c` (`cmd /C` on Windows) in the worktree wit
 Then each active task closes as done with the report and the commit range `<main before>..<main after>`, in 12-character commit IDs, when `main` moved.
 
 Built-in landing then fast-forwards each peer's `main`, one peer at a time.
-The peers are those `replication.toml` names ([`replication.md`](replication.md#configuration)), whose box names are also SSH aliases, and the checkout sits at the same path below the home directory on every box.
+The peers are the boxes the tasks module replicates with, which `GetFleet` names ([the tasks guide](README.md#hosting)), whose box names are also SSH aliases, and the checkout sits at the same path below the home directory on every box.
 Every connection uses `BatchMode=yes` and a five-second connect timeout, and each step has its own time limit.
 Land first checks the peer answers over SSH; when the checkout's Git directory holds `lfs/objects`, it copies the missing ones with `rsync --ignore-existing` into the peer checkout's `.git/lfs/objects`.
 The peer then fetches `main` from this box by URL, `<box_name>:<checkout below home>`, so neither checkout needs a named remote, and fast-forwards the worktree that has `main` checked out, or else `main` alone.
@@ -452,7 +452,7 @@ The snapshot contains task checkbox links and a `### Notes` list, ordered by des
 Editing a snapshot never changes task or note state; a later refresh replaces those edits.
 Project rename moves the snapshot and its migration backup to their new directory-derived filenames without reading or rewriting their bytes.
 
-`pwf-server` refreshes enabled projects on startup and waits 60 seconds after each pass before starting another.
+The tasks module refreshes enabled projects when it starts and waits 60 seconds after each pass before starting another.
 Paused projects remain eligible when snapshot generation is enabled.
 One managed worker reads current task summaries and project notes before publishing each file through atomic replacement.
 The content is a deterministic function of those files, and a refresh that renders the current bytes leaves the file untouched, so servers on boxes that share a synchronized task directory converge on one file instead of rewriting it in turn.
