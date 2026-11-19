@@ -26,8 +26,7 @@ build *args:
 build-client *args:
     @just frontend build "$@"
 
-# Serve the development-only component preview gallery.
-# Holt locates its preview stylesheet output through an OUT_DIR ancestor named `target`.
+# Serve the development-only component preview gallery, building in the gallery's directory beside `_clippy`'s wasm32 runs.
 [group('build')]
 preview-components *args: _gallery-build-directory
     @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' NO_COLOR=true trunk --config crates/mimux-browser/dev/Trunk.toml serve {{ args }}

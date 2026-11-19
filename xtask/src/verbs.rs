@@ -4,6 +4,7 @@ pub mod check_structure;
 pub(crate) mod client;
 pub mod database;
 pub mod fonts;
+pub mod gallery_styles;
 pub mod icons;
 pub mod schema;
 pub(crate) mod shared_libraries;

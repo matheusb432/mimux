@@ -30,6 +30,7 @@ fn run(cli: cli::Cli) -> Result<()> {
         cli::Command::Up(args) => verbs::up::exec(&root, &args),
         cli::Command::UpdateFonts => verbs::fonts::exec(&root),
         cli::Command::Styles => verbs::styles::exec(&root),
+        cli::Command::GalleryStyles => verbs::gallery_styles::exec(&root),
         cli::Command::Icons => verbs::icons::exec(&root),
     }
 }

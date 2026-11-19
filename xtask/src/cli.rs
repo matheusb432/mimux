@@ -42,6 +42,8 @@ pub enum Command {
     UpdateFonts,
     /// Compile the client SCSS stylesheet with the native Rust compiler.
     Styles,
+    /// Copy holt-book's stylesheet where the component gallery's page links it.
+    GalleryStyles,
     /// Rasterize the hand-authored SVG icon into its committed PWA PNGs.
     Icons,
 }

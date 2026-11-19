@@ -36,3 +36,8 @@ command_arguments = [
 stage = "pre_build"
 command = "cargo"
 command_arguments = ["run", "--quiet", "--package", "xtask", "--", "styles"]
+
+[[hooks]]
+stage = "pre_build"
+command = "cargo"
+command_arguments = ["run", "--quiet", "--package", "xtask", "--", "gallery-styles"]
