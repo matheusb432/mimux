@@ -170,19 +170,34 @@ impl Fixture {
         ))
     }
 
-    pub fn wait_task_path(&self, id: &str, expected: &Path) -> anyhow::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            if self.task_path(id).is_ok_and(|path| path == expected) {
-                return Ok(());
-            }
-            anyhow::ensure!(
-                Instant::now() < deadline,
-                "task index did not observe {id} at {}",
-                expected.display()
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    /// Waits until the plugin's listing from `cwd` opens task `id` at `expected`. The server's
+    /// listing reuses its task index for a debounce window after file events, while `task get`
+    /// rescans when the indexed file is gone, so only the listing shows when the index caught up.
+    pub fn wait_task_path(&self, cwd: &Path, id: &str, expected: &Path) -> anyhow::Result<()> {
+        let expected = expected.to_str().context("task path is not UTF-8")?;
+        self.run_lua(
+            cwd,
+            &format!(
+                r#"
+                local records = require("pwf.records")
+                local deadline = vim.uv.hrtime() + 2e9
+                while true do
+                  local listing = await(function(done)
+                    records.list({{ status = "active", limit = 50 }}, done)
+                  end)
+                  if not listing.err and listing.value.files[ [==[{id}]==] ] == [==[{expected}]==] then
+                    return true
+                  end
+                  assert(
+                    vim.uv.hrtime() < deadline,
+                    "the picker listing did not observe {id} at {expected}: " .. vim.inspect(listing)
+                  )
+                  vim.wait(10)
+                end
+                "#
+            ),
+        )?;
+        Ok(())
     }
 
     /// Runs `script` as a Lua function body in headless Neovim with the plugin on the runtime

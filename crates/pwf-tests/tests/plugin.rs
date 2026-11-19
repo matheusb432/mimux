@@ -175,7 +175,7 @@ fn picker_hard_cap_skips_unselected_files_and_preserves_renamed_tasks() -> anyho
     }
     let renamed = directory.join("renamed task.md");
     fs::rename(directory.join("ALP-0060.md"), &renamed)?;
-    fixture.wait_task_path("ALP-0060", &renamed)?;
+    fixture.wait_task_path(&alpha.source, "ALP-0060", &renamed)?;
     let result = fixture.run_lua(
         &alpha.source,
         r#"
@@ -231,7 +231,7 @@ fn content_rows_share_the_listing_and_open_the_real_file_at_the_matching_line() 
         "excluded-body-needle\n",
     )?;
     fs::write(directory.join(".gitignore"), "*.md\n")?;
-    fixture.wait_task_path(&active, &renamed)?;
+    fixture.wait_task_path(&alpha.source, &active, &renamed)?;
     let result = fixture.run_lua(&alpha.source, include_str!("plugin/records.lua"))?;
     let names = result["listing"]["value"]["names"]
         .as_array()
