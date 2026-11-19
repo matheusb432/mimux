@@ -16,13 +16,9 @@ async fn get_task_returns_parsed_values_without_changing_the_body(pool: sqlx::Sq
     record.commits = Some("'a..b, a..b, c..d'".to_string());
     record.created_at = Some("2026-07-26T12:34:56Z".parse().unwrap());
     let store = InMemoryStore::default().with_project("foo", vec![record.clone()]);
-    let task = get_task::execute(
-        &record.id,
-        &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
-    )
-    .await
-    .unwrap();
+    let task = get_task::execute(&record.id, &store, &crate::support::project_store(&pool))
+        .await
+        .unwrap();
     assert_eq!(task.title.as_ref(), "Typed task");
     assert_eq!(task.body.as_ref(), record.body);
     assert_eq!(
@@ -67,7 +63,7 @@ async fn get_task_rejects_malformed_metadata_while_raw_lookup_preserves_it(pool:
             get_task_record::execute(
                 &record.id,
                 &store,
-                &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+                &crate::support::project_store(&pool),
                 &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone())
             )
             .await
@@ -75,14 +71,10 @@ async fn get_task_rejects_malformed_metadata_while_raw_lookup_preserves_it(pool:
             .record,
             record
         );
-        let error = get_task::execute(
-            &record.id,
-            &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
-        )
-        .await
-        .unwrap_err()
-        .to_string();
+        let error = get_task::execute(&record.id, &store, &crate::support::project_store(&pool))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(field), "{error}");
         assert!(
             error.contains(record.locator.to_string().as_str()),
@@ -95,7 +87,7 @@ async fn get_task_rejects_malformed_metadata_while_raw_lookup_preserves_it(pool:
                 include_body: false,
             },
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         )
         .await
@@ -124,7 +116,7 @@ async fn task_inspection_selects_the_body_without_weakening_metadata_checks(
                 include_body,
             },
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         )
         .await

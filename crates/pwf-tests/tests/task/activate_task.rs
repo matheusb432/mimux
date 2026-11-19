@@ -120,7 +120,7 @@ async fn activate_clears_the_note_completion_metadata(pool: sqlx::SqlitePool) {
     let out = activate_task::execute(
         &command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await
@@ -167,7 +167,7 @@ async fn activate_rejects_a_task_edited_after_preflight_without_mutation(pool: s
     let error = activate_task::execute(
         &command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await
@@ -202,7 +202,7 @@ async fn activate_accepts_a_cancelled_task_file(pool: sqlx::SqlitePool) {
     let out = activate_task::execute(
         &command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await
@@ -229,7 +229,7 @@ async fn activate_already_active_is_idempotent_skip(pool: sqlx::SqlitePool) {
     let out = activate_task::execute(
         &command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await
@@ -258,7 +258,7 @@ async fn declined_activate_preserves_every_completion_artifact(pool: sqlx::Sqlit
     let outcome = activate_task::execute(
         &command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await
@@ -286,7 +286,7 @@ async fn activate_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
     let error = activate_task::execute(
         &command("XYZ-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await
@@ -317,7 +317,7 @@ async fn activate_backlog_preserves_content_without_confirmation(pool: sqlx::Sql
     let result = activate_task::execute(
         &command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await

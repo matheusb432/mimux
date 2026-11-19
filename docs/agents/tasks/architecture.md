@@ -41,12 +41,18 @@ Do not add mediators, generated handlers, application-state bags, pass-through s
 
 Application interactors receive the `ProjectStore` capability for project reads and registry mutations.
 `pwf-infra::project_store::SqliteProjectStore` owns every project query, row conversion, transaction, and result cache.
+It composes the module's settings rows with the box's project catalogue, [a port](../../../crates/pwf-application/src/ports/project_catalogue.rs) over mimux's core project list: a pwf project is a catalogue project with a row of `tasks_project_settings`.
+The catalogue owns titles, directories, pause, creation times, and the active profile's projects, which are the default scope; the settings rows own task locations, vaults, snapshots, landings, and task-number counters, and reference no core table.
+[mimux-server implements the catalogue](../../../crates/mimux-server/src/tasks_module/catalogue.rs) over core's project and profile operations, and the module's tests and test server use [a fake](../../../crates/pwf-infra/src/project_catalogue_fake.rs) kept in the test database.
+Adding a project registers it in the catalogue, under the directory of its source or else of its tasks, or adopts the catalogue project with the same ID and title; pause, resume, title, and source changes write the catalogue, so mimux's views and other modules follow, and project IDs stay the catalogue's.
+A project's source is its catalogue directory, absent when that is its task directory.
+Every catalogue project that is not active reads as paused.
 Its checked queries retain literal SQL and the batched `json_each(?)` ID lookup, which compile against the development database.
 One shared store serves the process, with indexed project reads and ordered active/all lists bounded to 1024 projects and 1 MiB of accounted payload.
 Oversized results bypass retention.
 Registry writes clear the cache before issuing SQL, and cache access and SQL share one mutex and one dedicated SQLite connection.
 This ordering prevents an older read from refilling the cache after a write and keeps cancelled transactions ahead of subsequent reads on the same SQLite worker.
-Runtime registry writers use the shared store; the cache has no TTL or external database polling.
+Runtime registry writers use the shared store, and the cache clears after each catalogue change the port's subscription reports; it has no TTL or database polling.
 Rename filesystem staging and compensation remain application orchestration, with each registry change passing through the store.
 Task-body presets come from `TaskBodyPresetReader`, which the TOML settings adapter implements by reading the current settings file for each shorthand operation.
 External filesystem, clock, task-file, project-note, and session behavior crosses capability-named ports under `crates/pwf-application/src/ports/`; `pwf-infra` supplies their concrete adapters.
@@ -168,7 +174,7 @@ It must not depend directly on `pwf-wire`, `pwf-local-transport`, `pwf-applicati
 
 `pwf-cli` converts clap values into typed client requests, performs process-owned interaction, and renders typed outcomes.
 Project arguments accept a `ProjectSelector`: an ID, else a title matched ignoring ASCII case.
-`pwf scope` stores IDs, because it edits `client.toml` without the server.
+`pwf scope show` reads the default scope through `GetDefaultScope`, which the catalogue answers from the active mimux profile.
 `GetProject` resolves a selector through `project::select_project`, and its not-found error lists the eligible projects as `ID (title)`.
 Task and note commands resolve the selector with `GetProject` before their operation and reuse the ID across pages.
 On a missing eligible project, the CLI reads `ListProjects` once, lists the projects as possible values, and suggests the unique project whose ID or title is within one insertion, deletion, substitution, or adjacent transposition.

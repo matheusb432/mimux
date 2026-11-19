@@ -3,16 +3,17 @@
 use mimux_application::{
     profiles::{add_profile_projects, create_profile, list_profiles},
     projects::{
-        create_project, delete_project, get_project, list_projects, pause_project, resume_project,
-        set_project_appearance, update_project,
+        create_project, delete_project, get_project, list_projects, pause_project,
+        project_selection::{ProjectOutcome, ProjectSelection, ProjectStateOutcome},
+        resume_project, set_project_appearance, set_project_management, update_project,
     },
     push_notifications::list_push_targets,
 };
 use mimux_models::{
-    NewProject, PatchField, ProfileName, Project, ProjectChanges, ProjectColor,
-    ProjectFileIgnoreMode, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectPushNotifications, ProjectStatus, ProjectUpdateWarnings, SessionName, SetField,
-    ViewableFileExtensions,
+    NewProject, PatchField, ProfileName, Project, ProjectAffiliation, ProjectChanges, ProjectColor,
+    ProjectFileIgnoreMode, ProjectGroups, ProjectIcon, ProjectId, ProjectMuxSessionName,
+    ProjectName, ProjectPath, ProjectPauseSelector, ProjectPushNotifications, ProjectStatus,
+    ProjectUpdateWarnings, SessionName, SetField, ViewableFileExtensions,
 };
 
 struct TestDatabase {
@@ -158,7 +159,7 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
     database
         .db
         .projects()
-        .set_status(&project_id("MUX"), ProjectStatus::Paused, &mut tx)
+        .set_status(&project_id("MUX"), ProjectStatus::PAUSED, &mut tx)
         .await
         .unwrap();
     assert_eq!(
@@ -168,7 +169,7 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
             .status(&project_id("MUX"), &mut tx)
             .await
             .unwrap(),
-        Some(ProjectStatus::Paused)
+        Some(ProjectStatus::PAUSED)
     );
     let loading = list_projects::execute(list_projects::ListProjects, &database.db);
     tokio::pin!(loading);
@@ -187,7 +188,7 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
     database
         .db
         .projects()
-        .set_status(&project_id("MUX"), ProjectStatus::Paused, &mut tx)
+        .set_status(&project_id("MUX"), ProjectStatus::PAUSED, &mut tx)
         .await
         .unwrap();
     drop(tx);
@@ -405,7 +406,7 @@ async fn pause_retains_membership_without_order_resume_appends_and_delete_compac
 
     pause_project::execute(
         pause_project::PauseProject {
-            project_id: project_id("TWO"),
+            selection: ProjectSelection::Id(project_id("TWO")),
         },
         &database.db,
     )
@@ -437,20 +438,17 @@ async fn pause_retains_membership_without_order_resume_appends_and_delete_compac
     );
     let repeated = pause_project::execute(
         pause_project::PauseProject {
-            project_id: project_id("TWO"),
+            selection: ProjectSelection::Id(project_id("TWO")),
         },
         &database.db,
     )
     .await
-    .unwrap_err();
-    assert!(matches!(
-        repeated,
-        pause_project::PauseProjectError::AlreadyPaused { .. }
-    ));
+    .unwrap();
+    assert_eq!(repeated[0].outcome, ProjectStateOutcome::Unchanged);
 
     resume_project::execute(
         resume_project::ResumeProject {
-            project_id: project_id("TWO"),
+            selection: ProjectSelection::Id(project_id("TWO")),
         },
         &database.db,
     )
@@ -482,4 +480,190 @@ async fn pause_retains_membership_without_order_resume_appends_and_delete_compac
             .await
             .unwrap();
     assert_eq!(ordered, [("ONE".to_owned(), 0), ("TWO".to_owned(), 1)]);
+}
+
+async fn positions(connection: &mut sqlx::SqliteConnection) -> Vec<(String, Option<i64>)> {
+    sqlx::query_as("SELECT project_id, position FROM profile_project ORDER BY project_id")
+        .fetch_all(connection)
+        .await
+        .unwrap()
+}
+
+/// A profile listing ONE, TWO, TRI, and OWN, of which all but OWN are work projects grouped as
+/// clients.
+async fn seed_work_profile(database: &TestDatabase) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+    let mut connection = database.pool.acquire().await.unwrap();
+    let profile_id = create_profile::execute(
+        create_profile::CreateProfile {
+            profile_name: ProfileName::try_new("work".to_owned()).unwrap(),
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+    for id in ["ONE", "TWO", "TRI", "OWN"] {
+        create_project(&database.db, id, None).await;
+    }
+    for id in ["ONE", "TWO", "TRI"] {
+        update_project::execute(
+            update_project::UpdateProject {
+                project_id: project_id(id),
+                changes: ProjectChanges {
+                    affiliation: SetField::Set(ProjectAffiliation::Work),
+                    groups: SetField::Set(
+                        ProjectGroups::try_new(vec!["clients".to_owned()]).unwrap(),
+                    ),
+                    ..ProjectChanges::default()
+                },
+                acknowledged_warnings: ProjectUpdateWarnings::default(),
+            },
+            &database.db,
+        )
+        .await
+        .unwrap();
+    }
+    add_profile_projects::execute(
+        add_profile_projects::AddProfileProjects {
+            profile_id,
+            project_ids: ["ONE", "TWO", "TRI", "OWN"]
+                .into_iter()
+                .map(project_id)
+                .collect(),
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+    connection
+}
+
+fn outcome(id: &str, outcome: ProjectStateOutcome) -> ProjectOutcome {
+    ProjectOutcome {
+        project_id: project_id(id),
+        outcome,
+    }
+}
+
+async fn set_managed(database: &TestDatabase, id: &str, managed: bool) -> ProjectStateOutcome {
+    set_project_management::execute(
+        set_project_management::SetProjectManagement {
+            project_id: project_id(id),
+            managed,
+        },
+        &database.db,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pause_by_affiliation_skips_unmanaged_projects_and_resume_holds_those_paused_by_id() {
+    let database = database().await;
+    let mut connection = seed_work_profile(&database).await;
+    let pause =
+        |selection| pause_project::execute(pause_project::PauseProject { selection }, &database.db);
+    let resume = |selection| {
+        resume_project::execute(resume_project::ResumeProject { selection }, &database.db)
+    };
+
+    pause(ProjectSelection::Id(project_id("ONE")))
+        .await
+        .unwrap();
+    set_managed(&database, "TRI", false).await;
+    assert_eq!(
+        pause(ProjectSelection::Affiliation(ProjectAffiliation::Work))
+            .await
+            .unwrap(),
+        [
+            outcome("ONE", ProjectStateOutcome::Unchanged),
+            outcome("TWO", ProjectStateOutcome::Changed),
+        ]
+    );
+    let listed = list_projects::execute(list_projects::ListProjects, &database.db)
+        .await
+        .unwrap();
+    let statuses: Vec<_> = listed.iter().map(Project::status).collect();
+    assert_eq!(
+        statuses,
+        [
+            ProjectStatus::PAUSED,
+            ProjectStatus::Active,
+            ProjectStatus::Unmanaged { paused: None },
+            ProjectStatus::Paused {
+                by: ProjectPauseSelector::Affiliation
+            },
+        ]
+    );
+    assert_eq!(listed[0].groups().to_strings(), ["clients"]);
+
+    assert_eq!(
+        resume(ProjectSelection::Affiliation(ProjectAffiliation::Work))
+            .await
+            .unwrap(),
+        [
+            outcome("ONE", ProjectStateOutcome::Held),
+            outcome("TWO", ProjectStateOutcome::Changed),
+        ]
+    );
+    assert_eq!(
+        resume(ProjectSelection::Id(project_id("ONE")))
+            .await
+            .unwrap(),
+        [outcome("ONE", ProjectStateOutcome::Changed)]
+    );
+    assert_eq!(
+        positions(&mut connection).await,
+        [
+            ("ONE".to_owned(), Some(2)),
+            ("OWN".to_owned(), Some(0)),
+            ("TRI".to_owned(), None),
+            ("TWO".to_owned(), Some(1)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn unmanaging_hides_a_project_as_pausing_does_and_managing_restores_it_unless_paused() {
+    let database = database().await;
+    let mut connection = seed_work_profile(&database).await;
+
+    assert_eq!(
+        set_managed(&database, "TRI", false).await,
+        ProjectStateOutcome::Changed
+    );
+    assert_eq!(
+        set_managed(&database, "TRI", false).await,
+        ProjectStateOutcome::Unchanged
+    );
+    pause_project::execute(
+        pause_project::PauseProject {
+            selection: ProjectSelection::Id(project_id("ONE")),
+        },
+        &database.db,
+    )
+    .await
+    .unwrap();
+    set_managed(&database, "ONE", false).await;
+    assert_eq!(
+        positions(&mut connection).await,
+        [
+            ("ONE".to_owned(), None),
+            ("OWN".to_owned(), Some(1)),
+            ("TRI".to_owned(), None),
+            ("TWO".to_owned(), Some(0)),
+        ]
+    );
+
+    set_managed(&database, "ONE", true).await;
+    set_managed(&database, "TRI", true).await;
+    assert_eq!(
+        positions(&mut connection).await,
+        [
+            ("ONE".to_owned(), None),
+            ("OWN".to_owned(), Some(1)),
+            ("TRI".to_owned(), Some(2)),
+            ("TWO".to_owned(), Some(0)),
+        ],
+        "a project still paused stays hidden once managed again"
+    );
 }

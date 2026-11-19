@@ -6,50 +6,45 @@ fn stdout(output: &std::process::Output) -> String {
 
 #[test]
 #[cfg(unix)]
-fn scope_commands_edit_client_configuration_and_report_json() {
+fn scope_show_reports_the_active_mimux_profile_and_changes_point_at_mimux() {
     let fixture = ManagedProject::new(&project_id("FOO").unwrap(), "foo-bar").unwrap();
     let run = |arguments: &[&str]| fixture.database.command_args(arguments).output().unwrap();
-    let config = fixture
+    // A scope an earlier release kept in the client configuration is ignored.
+    fixture
         .database
-        .write_client_config("# kept\nbox_name = \"laptop\"\n")
+        .write_client_config("box_name = \"laptop\"\ndefault_project_scope = [\"FOO\"]\n")
         .unwrap();
 
     let shown = run(&["scope", "show", "--json"]);
     assert_success(&shown, "show an unset scope");
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&shown.stdout).unwrap(),
-        serde_json::json!({ "projects": null })
+        serde_json::json!({ "profile": null, "projects": null })
     );
-    let set = run(&["scope", "set", "bet", "alp", "--json"]);
-    assert_success(&set, "set a scope");
+    fixture
+        .database
+        .set_default_scope(Some(("work", &["BET", "ALP"])))
+        .unwrap();
+    let shown = run(&["scope", "show", "--json"]);
+    assert_success(&shown, "show the profile's scope");
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&set.stdout).unwrap(),
-        serde_json::json!({ "projects": ["BET", "ALP"] })
+        serde_json::from_slice::<serde_json::Value>(&shown.stdout).unwrap(),
+        serde_json::json!({ "profile": "work", "projects": ["BET", "ALP"] })
     );
     assert_eq!(
         stdout(&run(&["scope", "show"])).trim(),
-        "Default project scope: BET, ALP"
-    );
-    let source = std::fs::read_to_string(&config).unwrap();
-    assert!(
-        source.starts_with("# kept\nbox_name = \"laptop\"\n"),
-        "{source}"
+        "Default project scope, from the mimux profile work: BET, ALP"
     );
 
-    let duplicate = run(&["scope", "set", "bet", "BET"]);
-    assert_eq!(duplicate.status.code(), Some(1));
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), source);
-
-    let cleared = run(&["scope", "clear", "--json"]);
-    assert_success(&cleared, "clear the scope");
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&cleared.stdout).unwrap(),
-        serde_json::json!({ "projects": null })
-    );
-    assert_eq!(
-        std::fs::read_to_string(&config).unwrap(),
-        "# kept\nbox_name = \"laptop\"\n"
-    );
+    for arguments in [&["scope", "set", "foo"][..], &["scope", "clear"][..]] {
+        let refused = run(arguments);
+        assert_eq!(refused.status.code(), Some(1), "{arguments:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("mimux profile activate") && stderr.contains("mimux profile projects"),
+            "{arguments:?}: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -69,7 +64,10 @@ fn task_lists_default_to_the_scope_unless_a_project_or_all_is_requested() {
     for (project, title) in [("foo", "scoped task"), ("bar", "outside task")] {
         assert_success(&run(&["task", "add", project, title]), "add a task");
     }
-    assert_success(&run(&["scope", "set", "foo"]), "set the scope");
+    fixture
+        .database
+        .set_default_scope(Some(("work", &["FOO"])))
+        .unwrap();
 
     for arguments in [&["task", "list"][..], &["list"][..]] {
         let listed = stdout(&run(arguments));
@@ -136,7 +134,10 @@ fn task_lists_without_a_project_use_the_current_directory_before_the_scope() {
     };
 
     lists(&outside, &["task", "list"], &["FOO-0001", "BAR-0001"]);
-    assert_success(&run(&outside, &["scope", "set", "foo"]), "set the scope");
+    fixture
+        .database
+        .set_default_scope(Some(("work", &["FOO"])))
+        .unwrap();
     for arguments in [&["task", "list"][..], &["task", "ls"][..], &["list"][..]] {
         lists(&outside, arguments, &["FOO-0001"]);
         lists(&checkout_nested, arguments, &["BAR-0001"]);

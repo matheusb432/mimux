@@ -289,10 +289,13 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     let project_id_for_resume = RwSignal::new(project_id.clone());
     let project_id_for_delete = RwSignal::new(project_id);
     let active = project.is_active();
+    let managed = project.status().is_managed();
     let active_hint = StoredValue::new(if active {
         t_string!(i18n, project_detail.active_hint).to_owned()
-    } else {
+    } else if managed {
         t_string!(i18n, project_detail.paused_hint).to_owned()
+    } else {
+        t_string!(i18n, project_detail.unmanaged_hint).to_owned()
     });
     let app_bar_title = project.display_name().to_string();
     let pause_dialog_project_id = project_id_label.clone();
@@ -300,6 +303,8 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     let pause_confirmation_open = RwSignal::new(false);
     let active_pending =
         Signal::derive(move || pause_project.pending().get() || resume_project.pending().get());
+    // An unmanaged project returns through `mimux project manage`, not a resume.
+    let active_disabled = Signal::derive(move || !managed || active_pending.get());
     let metadata_save_disabled =
         Signal::derive(move || !metadata_dirty.get() || update_project.pending().get());
     let appearance_save_disabled = Signal::derive(move || {
@@ -446,7 +451,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                         active_tab.get() == ProjectEditorTab::Terminal
                     })
                     mode=ProjectFormMode::Update {
-                        project: project.clone(),
+                        project: Box::new(project.clone()),
                         on_submit: Callback::new(move |changes: ProjectChanges| {
                             if changes.is_unchanged() {
                                 toasts.warning(t_string!(i18n, project_detail.no_changes));
@@ -497,7 +502,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                                     </ListItemText>
                                     <Toggle
                                         checked=Signal::derive(move || active)
-                                        disabled=active_pending
+                                        disabled=active_disabled
                                         aria_busy=active_pending
                                         aria_label=t_string!(i18n, project_detail.active)
                                         test_id=test_ids::PROJECT_ACTIVE.value()

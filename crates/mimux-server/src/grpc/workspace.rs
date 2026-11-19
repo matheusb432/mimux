@@ -97,6 +97,7 @@ impl WorkspaceService for WorkspaceApi {
                 })
                 .collect(),
             tombstones: report.tombstones,
+            upstream: self.state.remote_hosts.upstream().map(ToString::to_string),
         }))
     }
 

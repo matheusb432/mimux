@@ -173,9 +173,19 @@ pub fn seed_tasks(data_home: &Path, project: &str, tasks: &Path, entries: &[(&st
             let pool = mimux_infra::db::build_migration_pool(&database_path)
                 .await
                 .unwrap();
+            // Core's project list holds the project, and the tasks module its settings.
             sqlx::query(
-                "INSERT OR IGNORE INTO tasks_projects (id, title, tasks_kind, tasks_path) \
-                 VALUES (?1, lower(?1), 'directory', ?2)",
+                "INSERT OR IGNORE INTO project (project_id, display_name, directory, mux_session_name) \
+                 VALUES (?1, lower(?1), ?2, lower(?1))",
+            )
+            .bind(&project)
+            .bind(&tasks)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT OR IGNORE INTO tasks_project_settings (project_id, tasks_kind, tasks_path) \
+                 VALUES (?1, 'directory', ?2)",
             )
             .bind(&project)
             .bind(&tasks)

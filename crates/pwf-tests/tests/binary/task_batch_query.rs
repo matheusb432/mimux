@@ -434,8 +434,8 @@ fn query_scope_prefers_explicit_project_then_deepest_directory_then_every_projec
         .command_args(&["project", "pause", "BAZ"])
         .success_stdout();
     database
-        .command_args(&["scope", "set", "FOO"])
-        .success_stdout();
+        .set_default_scope(Some(("work", &["FOO"])))
+        .unwrap();
     let query = ["task", "query", "needle", "--long=json"];
     let found = database
         .command_args(&query)

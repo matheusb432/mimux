@@ -1,15 +1,50 @@
 use anyhow::Context as _;
 use mimux_models::{
-    ProjectFileIgnoreMode, ProjectStatus, ViewableFileExtension, ViewableFileExtensions,
+    ProjectFileIgnoreMode, ProjectGroups, ProjectPauseSelector, ProjectStatus,
+    ViewableFileExtension, ViewableFileExtensions,
 };
 
-/// Decodes the `paused_at IS NOT NULL` flag; the timestamp itself carries no status.
-pub(super) const fn decode_project_status(paused: bool) -> ProjectStatus {
-    if paused {
-        ProjectStatus::Paused
-    } else {
-        ProjectStatus::Active
+/// Decodes `paused_by`, which is set exactly while the project is paused, and the
+/// `unmanaged_at IS NOT NULL` flag; the timestamps themselves carry no status.
+pub(super) fn decode_project_status(
+    paused_by: Option<&str>,
+    unmanaged: bool,
+) -> anyhow::Result<ProjectStatus> {
+    let paused = paused_by
+        .map(ProjectPauseSelector::try_from)
+        .transpose()
+        .context("validating stored project pause selector")?;
+    Ok(ProjectStatus::from_parts(paused, unmanaged))
+}
+
+/// Encodes a status as its `paused_by` value and whether it is unmanaged.
+pub(super) fn encode_project_status(status: ProjectStatus) -> (Option<&'static str>, bool) {
+    (
+        status.paused_by().map(ProjectPauseSelector::as_str),
+        !status.is_managed(),
+    )
+}
+
+/// Replaces a project's groups with `groups`.
+pub(super) async fn replace_project_groups(
+    connection: &mut sqlx::SqliteConnection,
+    id: &str,
+    groups: &ProjectGroups,
+) -> sqlx::Result<()> {
+    sqlx::query!("DELETE FROM project_group WHERE project_id = ?1", id)
+        .execute(&mut *connection)
+        .await?;
+    for group in groups.iter() {
+        let group = group.as_str();
+        sqlx::query!(
+            "INSERT INTO project_group (project_id, group_name) VALUES (?1, ?2)",
+            id,
+            group
+        )
+        .execute(&mut *connection)
+        .await?;
     }
+    Ok(())
 }
 
 pub(super) fn encode_viewable_extensions(

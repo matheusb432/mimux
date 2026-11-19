@@ -208,6 +208,12 @@ fn project_value(name: &str, paused: bool) -> ProjectValue {
         terminal_tab_title: "icon_session_name".to_owned(),
         quick_read_mode: "all".to_owned(),
         terminal_layout: None,
+        git_remote: None,
+        affiliation: "personal".to_owned(),
+        groups: Vec::new(),
+        include_in_full_export: true,
+        paused_by: paused.then(|| "id".to_owned()),
+        unmanaged_at: None,
     }
 }
 

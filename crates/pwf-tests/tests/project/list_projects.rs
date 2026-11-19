@@ -11,7 +11,7 @@ async fn active_list_filters_paused_projects_and_sorts_by_title(pool: sqlx::Sqli
 
     let projects = list_projects::execute(
         ProjectStatusFilter::ActiveOnly,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
     )
     .await
     .unwrap();

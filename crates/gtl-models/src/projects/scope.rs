@@ -1,19 +1,18 @@
-//! The machine-local default set of projects that batch workflows and the terminal UI cover.
+//! The machine-local default set of projects that batch workflows and the terminal UI cover: the
+//! active mimux profile's projects.
 
 use serde::{Deserialize, Serialize};
 
 use super::catalogue::{PROJECTS_MAX, ProjectCollectionError, ProjectId};
 
 /// Project IDs in ascending order, without duplicates, that callers cover unless they name projects
-/// or ask for all of them. IDs need not belong to this machine's catalogue.
+/// or ask for all of them. IDs need not belong to this machine's catalogue, and a profile without
+/// projects makes an empty scope that matches none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectScope(Vec<ProjectId>);
 
 impl ProjectScope {
     pub fn try_new(mut ids: Vec<ProjectId>) -> Result<Self, ProjectCollectionError> {
-        if ids.is_empty() {
-            return Err(ProjectCollectionError::Empty);
-        }
         if ids.len() > usize::from(PROJECTS_MAX) {
             return Err(ProjectCollectionError::TooMany);
         }
@@ -38,10 +37,10 @@ impl ProjectScope {
 /// Whether a project query applies the machine's default project scope.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectScopeFilter {
-    /// Cover the default scope's projects, or every project when no scope is set.
+    /// Cover the default scope's projects, or every project when no mimux profile is active.
     #[default]
     DefaultScope,
-    /// Cover only the default scope's projects, refusing when no scope is set.
+    /// Cover only the default scope's projects, refusing when no mimux profile is active.
     DefaultScopeOnly,
     /// Cover every project, ignoring the default scope.
     All,
@@ -68,11 +67,8 @@ mod tests {
     }
 
     #[test]
-    fn scope_rejects_empty_duplicate_and_oversized_sets() {
-        assert!(matches!(
-            ProjectScope::try_new(Vec::new()),
-            Err(ProjectCollectionError::Empty)
-        ));
+    fn scope_rejects_duplicate_and_oversized_sets() {
+        assert_eq!(ProjectScope::try_new(Vec::new()).unwrap().as_slice(), []);
         assert!(matches!(
             ProjectScope::try_new(ids(&["API", "WEB", "API"])),
             Err(ProjectCollectionError::Duplicate)

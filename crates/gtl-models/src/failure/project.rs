@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -45,12 +45,9 @@ pub enum ProjectFailure {
     AlreadyManaged,
     /// Git could not count the commits ahead of the comparison branch.
     CommitCountUnavailable,
-    /// The stored default project scope cannot be parsed.
-    ScopeInvalid {
-        path: PathBuf,
-        diagnostic: ExternalDiagnostic,
-    },
-    /// The operation covers only the default project scope, and none is set.
+    /// The default project scope follows the active mimux profile, which gtl does not change.
+    ScopeFollowsProfile,
+    /// The operation covers only the default project scope, and no mimux profile is active.
     ScopeUnset,
 }
 
@@ -85,9 +82,7 @@ impl ProjectFailure {
     #[must_use]
     pub const fn diagnostic(&self) -> Option<&ExternalDiagnostic> {
         match self {
-            Self::ScanFailed { diagnostic } | Self::ScopeInvalid { diagnostic, .. } => {
-                Some(diagnostic)
-            }
+            Self::ScanFailed { diagnostic } => Some(diagnostic),
             _ => None,
         }
     }
@@ -108,7 +103,7 @@ impl ProjectFailure {
             | Self::ComparisonBranchMissing { .. }
             | Self::RepositoryUnborn { .. }
             | Self::NoCommonAncestor { .. }
-            | Self::ScopeInvalid { .. }
+            | Self::ScopeFollowsProfile
             | Self::ScopeUnset => ErrorClass::FailedPrecondition,
         }
     }
@@ -177,12 +172,12 @@ impl fmt::Display for ProjectFailure {
             }
             Self::CommitCountUnavailable => formatter
                 .write_str("Git could not count the commits ahead of the comparison branch."),
-            Self::ScopeInvalid { path, .. } => write!(
-                formatter,
-                "The default project scope at {} is invalid. Set or clear the scope to replace it.",
-                path.display()
+            Self::ScopeFollowsProfile => formatter.write_str(
+                "The default project scope is the active mimux profile's projects. Choose it with `mimux profile activate` or change its projects with `mimux profile projects`.",
             ),
-            Self::ScopeUnset => formatter.write_str("No default project scope is set."),
+            Self::ScopeUnset => formatter.write_str(
+                "No default project scope is set: no mimux profile is active.",
+            ),
         }
     }
 }

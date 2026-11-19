@@ -39,7 +39,7 @@ async fn cancel_marks_item_cancelled(pool: sqlx::SqlitePool) {
     cancel_task::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -78,7 +78,7 @@ async fn cancel_uses_the_clock_timestamp(pool: sqlx::SqlitePool) {
     cancel_task::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -111,7 +111,7 @@ async fn cancel_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
     let error = cancel_task::execute(
         &command,
         &staged(),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await

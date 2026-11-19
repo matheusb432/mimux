@@ -18,9 +18,11 @@ gtl server status
 
 ## Data and config
 
-Projects and diff history live in Mimux's database, `mimux.db`, in the git module's tables.
+Projects are Mimux's projects, which every module shares; the git module keeps each project's
+gtl settings and the diff history in its tables of Mimux's database, `mimux.db`.
 gtl's own data directory, usually `~/.local/share/git-tools`, keeps the socket the CLI and
-terminal UI reach the server through, generated diff artifacts, and this box's default project scope.
+terminal UI reach the server through and generated diff artifacts. The default project scope is
+the active Mimux profile's projects.
 The first time mimux-server starts beside a `gtl.db` from gtl-server, it moves that database's
 rows into its own and keeps the file as `gtl.db.imported`.
 

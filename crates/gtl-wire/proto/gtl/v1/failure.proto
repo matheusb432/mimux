@@ -238,9 +238,11 @@ message ProjectFailure {
     ProjectFailureScanStale scan_stale = 11;
     ProjectFailureAlreadyManaged already_managed = 12;
     ProjectFailureCommitCountUnavailable commit_count_unavailable = 13;
-    ProjectFailureScopeInvalid scope_invalid = 14;
     ProjectFailureScopeUnset scope_unset = 15;
+    ProjectFailureScopeFollowsProfile scope_follows_profile = 16;
   }
+  reserved 14;
+  reserved "scope_invalid";
 }
 
 message ProjectFailureCatalogueUnavailable {}
@@ -296,10 +298,8 @@ message ProjectFailureAlreadyManaged {}
 
 message ProjectFailureCommitCountUnavailable {}
 
-message ProjectFailureScopeInvalid {
-  string path = 1;
-  string diagnostic = 2;
-}
+// The default project scope follows the active mimux profile, which gtl does not change.
+message ProjectFailureScopeFollowsProfile {}
 
 message ProjectFailureScopeUnset {}
 

@@ -682,7 +682,7 @@ mod tests {
             paused.mux_session_name().clone(),
             paused.path().clone(),
             None,
-            ProjectStatus::Paused,
+            ProjectStatus::PAUSED,
         );
         let catalog = [
             project("aaa"),

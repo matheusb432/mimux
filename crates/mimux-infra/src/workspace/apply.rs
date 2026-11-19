@@ -914,25 +914,29 @@ async fn put_system_settings(
     Ok(())
 }
 
-/// Writes a project; when that pauses or resumes it here, positions it in its profiles as pausing
-/// and resuming here would, and returns those profiles.
+/// Writes a project with its groups; when that makes it active or inactive here, positions it in
+/// its profiles as pausing and resuming here would, and returns those profiles.
 async fn put_project(
     connection: &mut SqliteConnection,
     id: &ProjectId,
     project: &ProjectValue,
 ) -> Written<Vec<ProfileId>> {
     let layout = optional_layout_id(&mut *connection, project.terminal_layout.as_ref()).await?;
-    let was_paused: Option<bool> =
-        sqlx::query_scalar("SELECT paused_at IS NOT NULL FROM project WHERE project_id = ?1")
-            .bind(id.as_ref())
-            .fetch_optional(&mut *connection)
-            .await?;
+    let was_inactive: Option<bool> = sqlx::query_scalar(
+        "SELECT paused_at IS NOT NULL OR unmanaged_at IS NOT NULL FROM project \
+         WHERE project_id = ?1",
+    )
+    .bind(id.as_ref())
+    .fetch_optional(&mut *connection)
+    .await?;
     sqlx::query(
         "INSERT INTO project (project_id, display_name, directory, mux_session_name, color, \
              appearance_icon, appearance_color_override, created_at, paused_at, \
              viewable_extensions, file_ignore_mode, upload_directory_kind, upload_directory, \
-             push_notifications_enabled, terminal_tab_title, quick_read_mode, terminal_layout_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
+             push_notifications_enabled, terminal_tab_title, quick_read_mode, terminal_layout_id, \
+             git_remote, affiliation, include_in_full_export, paused_by, unmanaged_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
+             ?18, ?19, ?20, ?21, ?22) \
          ON CONFLICT (project_id) DO UPDATE SET \
              display_name = excluded.display_name, directory = excluded.directory, \
              mux_session_name = excluded.mux_session_name, color = excluded.color, \
@@ -946,7 +950,10 @@ async fn put_project(
              push_notifications_enabled = excluded.push_notifications_enabled, \
              terminal_tab_title = excluded.terminal_tab_title, \
              quick_read_mode = excluded.quick_read_mode, \
-             terminal_layout_id = excluded.terminal_layout_id",
+             terminal_layout_id = excluded.terminal_layout_id, \
+             git_remote = excluded.git_remote, affiliation = excluded.affiliation, \
+             include_in_full_export = excluded.include_in_full_export, \
+             paused_by = excluded.paused_by, unmanaged_at = excluded.unmanaged_at",
     )
     .bind(id.as_ref())
     .bind(&project.display_name)
@@ -965,9 +972,26 @@ async fn put_project(
     .bind(&project.terminal_tab_title)
     .bind(&project.quick_read_mode)
     .bind(layout)
+    .bind(project.git_remote.as_deref())
+    .bind(&project.affiliation)
+    .bind(project.include_in_full_export)
+    .bind(project.paused_by.as_deref())
+    .bind(project.unmanaged_at.as_deref())
     .execute(&mut *connection)
     .await?;
-    if was_paused.is_none_or(|was_paused| was_paused == project.paused_at.is_some()) {
+    sqlx::query("DELETE FROM project_group WHERE project_id = ?1")
+        .bind(id.as_ref())
+        .execute(&mut *connection)
+        .await?;
+    for group in &project.groups {
+        sqlx::query("INSERT INTO project_group (project_id, group_name) VALUES (?1, ?2)")
+            .bind(id.as_ref())
+            .bind(group)
+            .execute(&mut *connection)
+            .await?;
+    }
+    let inactive = project.paused_at.is_some() || project.unmanaged_at.is_some();
+    if was_inactive.is_none_or(|was_inactive| was_inactive == inactive) {
         return Ok(Vec::new());
     }
     let profiles: Vec<i64> =
@@ -984,12 +1008,13 @@ async fn put_project(
 }
 
 /// Gives a profile's active projects consecutive positions in their order, those without one
-/// last, and its paused projects none, which is what pausing and resuming here leave.
+/// last, and its paused or unmanaged projects none, which is what pausing and resuming here leave.
 async fn position_profile_projects(connection: &mut SqliteConnection, profile: i64) -> Written {
     let active: Vec<String> = sqlx::query_scalar(
         "SELECT member.project_id FROM profile_project AS member \
          JOIN project ON project.project_id = member.project_id \
          WHERE member.profile_id = ?1 AND project.paused_at IS NULL \
+           AND project.unmanaged_at IS NULL \
          ORDER BY member.position IS NULL, member.position, member.project_id",
     )
     .bind(profile)
@@ -1178,16 +1203,18 @@ async fn put_profile_projects(
     )
     .await?
     .ok_or_else(|| missing(format!("profile {id}")))?;
-    // Whether each project is paused here decides its position, whatever the peer held, so a
+    // Whether each project is active here decides its position, whatever the peer held, so a
     // project paused on one box and moved on the other is neither shown paused nor hidden.
     let mut positioned = Vec::with_capacity(projects.shown.len() + projects.paused.len());
     let mut next_position = 0_i64;
     for project in projects.shown.iter().chain(&projects.paused) {
-        let paused: Option<bool> =
-            sqlx::query_scalar("SELECT paused_at IS NOT NULL FROM project WHERE project_id = ?1")
-                .bind(project.as_ref())
-                .fetch_optional(&mut *connection)
-                .await?;
+        let paused: Option<bool> = sqlx::query_scalar(
+            "SELECT paused_at IS NOT NULL OR unmanaged_at IS NOT NULL FROM project \
+             WHERE project_id = ?1",
+        )
+        .bind(project.as_ref())
+        .fetch_optional(&mut *connection)
+        .await?;
         let position = match paused {
             None => return Err(missing(format!("project {project}"))),
             Some(true) => None,

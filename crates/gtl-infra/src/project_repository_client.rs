@@ -16,6 +16,7 @@ use gtl_models::{
 
 use crate::app_state::SqliteAppState;
 
+/// The git projects' repositories: the catalogue's projects this module keeps settings for.
 #[derive(Clone, Debug)]
 pub struct ProjectRepositoryClient {
     database: SqliteAppState,
@@ -53,16 +54,20 @@ impl ProjectRepositoryClient {
             .connection()
             .await
             .map_err(ProjectCatalogueUnavailableError::Dependency)?;
-        let projects = list_projects::execute(filter, &mut connection)
-            .await
-            .map_err(|error| match error {
-                error @ ProjectCatalogueError::InvalidData(_) => ProjectClientError::InvalidData(
-                    ProjectCatalogueDataError::Dependency(error.into()),
-                ),
-                error => ProjectClientError::Unavailable(
-                    ProjectCatalogueUnavailableError::Dependency(error.into()),
-                ),
-            })?;
+        let projects = list_projects::execute(
+            filter,
+            self.database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .map_err(|error| match error {
+            error @ ProjectCatalogueError::InvalidData(_) => {
+                ProjectClientError::InvalidData(ProjectCatalogueDataError::Dependency(error.into()))
+            }
+            error => ProjectClientError::Unavailable(ProjectCatalogueUnavailableError::Dependency(
+                error.into(),
+            )),
+        })?;
         projects
             .into_iter()
             .filter(|project| {
@@ -100,8 +105,12 @@ impl ProjectClient for ProjectRepositoryClient {
 impl ViewerPushProject for ProjectRepositoryClient {
     fn project_name(&self, path: &RepositoryRoot) -> anyhow::Result<Option<ProjectName>> {
         self.database.block_on(async {
-            find_project_by_repository::project_name(path, &mut *self.database.connection().await?)
-                .await
+            find_project_by_repository::project_name(
+                path,
+                self.database.project_catalogue().as_ref(),
+                &mut *self.database.connection().await?,
+            )
+            .await
         })
     }
 }

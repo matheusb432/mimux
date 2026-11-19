@@ -12,6 +12,10 @@ service ProjectService {
   rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
   rpc PauseProject(PauseProjectRequest) returns (PauseProjectResponse);
   rpc ResumeProject(ResumeProjectRequest) returns (ResumeProjectResponse);
+  // Takes a project out of management, which hides it wherever a pause does, keeping its pause.
+  rpc UnmanageProject(UnmanageProjectRequest) returns (UnmanageProjectResponse);
+  // Brings an unmanaged project back under management.
+  rpc ManageProject(ManageProjectRequest) returns (ManageProjectResponse);
   rpc SetProjectAppearance(SetProjectAppearanceRequest) returns (SetProjectAppearanceResponse);
   rpc CreateProjectTerminalSessions(CreateProjectTerminalSessionsRequest) returns (CreateProjectTerminalSessionsResponse);
 }
@@ -75,6 +79,12 @@ message NewProject {
   ProjectPushNotifications push_notifications = 9;
   ProjectTerminalLayout terminal_layout = 10;
   optional ProjectQuickReadMode quick_read_mode = 11;
+  optional string git_remote = 12;
+  // Absent is personal.
+  optional ProjectAffiliation affiliation = 13;
+  repeated string groups = 14;
+  // Absent includes the project.
+  optional bool include_in_full_export = 15;
 }
 
 message CreateProjectResponse {}
@@ -101,6 +111,10 @@ message ProjectViewableExtensions {
   repeated string extensions = 1;
 }
 
+message ProjectGroups {
+  repeated string groups = 1;
+}
+
 // Every omitted field keeps its stored value; a present field replaces it.
 message ProjectChanges {
   reserved 4, 5, 8;
@@ -115,6 +129,11 @@ message ProjectChanges {
   optional ProjectPushNotifications push_notifications = 11;
   ProjectTerminalLayout terminal_layout = 12;
   optional ProjectQuickReadMode quick_read_mode = 13;
+  StringPatchField git_remote = 14;
+  optional ProjectAffiliation affiliation = 15;
+  // Replaces the project's groups as a whole; empty clears them.
+  ProjectGroups groups = 16;
+  optional bool include_in_full_export = 17;
 }
 
 message UpdateProjectResponse {}
@@ -125,17 +144,61 @@ message DeleteProjectRequest {
 
 message DeleteProjectResponse {}
 
+// One project by its ID, or every managed project with an affiliation.
 message PauseProjectRequest {
-  string project_id = 1;
+  oneof selection {
+    string project_id = 1;
+    ProjectAffiliation affiliation = 2;
+  }
 }
 
-message PauseProjectResponse {}
+// Each selected project's outcome in ID order.
+message PauseProjectResponse {
+  repeated ProjectStateOutcome outcomes = 1;
+}
 
+// One project by its ID, or every managed project with an affiliation; a resume by affiliation
+// holds projects paused by their ID.
 message ResumeProjectRequest {
+  oneof selection {
+    string project_id = 1;
+    ProjectAffiliation affiliation = 2;
+  }
+}
+
+message ResumeProjectResponse {
+  repeated ProjectStateOutcome outcomes = 1;
+}
+
+message ProjectStateOutcome {
+  string project_id = 1;
+  ProjectStateOutcomeKind outcome = 2;
+}
+
+enum ProjectStateOutcomeKind {
+  PROJECT_STATE_OUTCOME_KIND_UNSPECIFIED = 0;
+  PROJECT_STATE_OUTCOME_KIND_CHANGED = 1;
+  // Already in the requested state.
+  PROJECT_STATE_OUTCOME_KIND_UNCHANGED = 2;
+  // Paused by its ID, which a resume by affiliation leaves paused.
+  PROJECT_STATE_OUTCOME_KIND_HELD = 3;
+}
+
+message UnmanageProjectRequest {
   string project_id = 1;
 }
 
-message ResumeProjectResponse {}
+message UnmanageProjectResponse {
+  ProjectStateOutcome outcome = 1;
+}
+
+message ManageProjectRequest {
+  string project_id = 1;
+}
+
+message ManageProjectResponse {
+  ProjectStateOutcome outcome = 1;
+}
 
 message SetProjectAppearanceRequest {
   string project_id = 1;
@@ -162,6 +225,13 @@ message Project {
   ProjectPushNotifications push_notifications = 12;
   ProjectTerminalLayout terminal_layout = 13;
   optional ProjectQuickReadMode quick_read_mode = 14;
+  optional string git_remote = 15;
+  ProjectAffiliation affiliation = 16;
+  // In name order.
+  repeated string groups = 17;
+  bool include_in_full_export = 18;
+  // How the project was paused; present exactly while it is paused, whether or not it is managed.
+  optional ProjectPauseSelector paused_by = 19;
 }
 
 message ProjectUploadDirectory {
@@ -175,6 +245,20 @@ enum ProjectStatus {
   PROJECT_STATUS_UNSPECIFIED = 0;
   PROJECT_STATUS_ACTIVE = 1;
   PROJECT_STATUS_PAUSED = 2;
+  // Out of management, whatever its pause.
+  PROJECT_STATUS_UNMANAGED = 3;
+}
+
+enum ProjectAffiliation {
+  PROJECT_AFFILIATION_UNSPECIFIED = 0;
+  PROJECT_AFFILIATION_PERSONAL = 1;
+  PROJECT_AFFILIATION_WORK = 2;
+}
+
+enum ProjectPauseSelector {
+  PROJECT_PAUSE_SELECTOR_UNSPECIFIED = 0;
+  PROJECT_PAUSE_SELECTOR_ID = 1;
+  PROJECT_PAUSE_SELECTOR_AFFILIATION = 2;
 }
 
 enum ProjectFileIgnoreMode {

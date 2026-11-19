@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use pwf_client::{PwfClient, config::ClientConfig, pb};
+use pwf_client::{PwfClient, pb};
 use pwf_models::{
     note::NoteId,
     project::ProjectId,
@@ -44,13 +44,20 @@ pub(super) async fn load(
         projects.len() <= 1024,
         "Project listing exceeds 1024 projects."
     );
+    let default_scope = match scope {
+        ProjectScope::Directory(_) => client
+            .project()
+            .get_default_scope()
+            .await?
+            .projects()
+            .cloned(),
+        _ => None,
+    };
     let (mut projects, scope) = tokio::task::spawn_blocking(move || {
         let scope = match scope {
             ProjectScope::Directory(directory) => match infer_project(&projects, &directory)? {
                 Some(id) => ProjectScope::Project(id),
-                None => ClientConfig::load()?
-                    .default_project_scope
-                    .map_or(ProjectScope::All, ProjectScope::Projects),
+                None => default_scope.map_or(ProjectScope::All, ProjectScope::Projects),
             },
             resolved => resolved,
         };

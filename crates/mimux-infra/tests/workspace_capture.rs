@@ -155,6 +155,58 @@ async fn profile_and_project_writes_stamp_their_records_and_deletes_leave_tombst
 }
 
 #[tokio::test]
+async fn project_group_and_catalogue_writes_stamp_their_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = migrated_pool(directory.path()).await;
+    open_store(&pool).await;
+    run_statement(
+        &pool,
+        "INSERT INTO project (project_id, display_name, directory, mux_session_name) \
+         VALUES ('ALP', 'Alpha', '/projects/alpha', 'alpha')",
+    )
+    .await;
+
+    let project = record(&pool, "project", "ALP").await.unwrap();
+    run_statement(
+        &pool,
+        "INSERT INTO project_group (project_id, group_name) VALUES ('ALP', 'rust')",
+    )
+    .await;
+    let grouped = record(&pool, "project", "ALP").await.unwrap();
+    assert!(grouped > project, "adding a group stamps its project");
+    run_statement(
+        &pool,
+        "UPDATE project_group SET group_name = 'games' WHERE project_id = 'ALP'",
+    )
+    .await;
+    let renamed = record(&pool, "project", "ALP").await.unwrap();
+    assert!(renamed > grouped, "changing a group stamps its project");
+    run_statement(&pool, "DELETE FROM project_group WHERE project_id = 'ALP'").await;
+    assert!(
+        record(&pool, "project", "ALP").await.unwrap() > renamed,
+        "removing a group stamps its project"
+    );
+    run_statement(
+        &pool,
+        "UPDATE project SET affiliation = 'work', unmanaged_at = '2026-11-13T00:00:00.000Z' \
+         WHERE project_id = 'ALP'",
+    )
+    .await;
+    assert!(record(&pool, "project", "ALP").await.unwrap().0 > renamed.0);
+    run_statement(
+        &pool,
+        "INSERT INTO project_group (project_id, group_name) VALUES ('ALP', 'rust')",
+    )
+    .await;
+    run_statement(&pool, "DELETE FROM project WHERE project_id = 'ALP'").await;
+    assert_eq!(
+        record(&pool, "project", "ALP").await.map(|r| r.1),
+        Some(true),
+        "a cascaded group delete leaves the project's tombstone"
+    );
+}
+
+#[tokio::test]
 async fn terminal_configuration_writes_stamp_the_aggregate_that_owns_them() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
@@ -305,11 +357,27 @@ async fn only_shared_settings_and_device_writes_stamp_their_records() {
 
 /// The tables that hold no replicated record: each machine's own state, the replication
 /// bookkeeping, and fixed lookups.
-const UNREPLICATED_TABLES: [&str; 17] = [
+const UNREPLICATED_TABLES: [&str; 34] = [
     "agent_store",
     "agent_sync_peer",
     "agent_thread",
     "agent_thread_review",
+    "git_diff_file_reviews",
+    "git_diff_text_file_reviews",
+    "git_diff_texts",
+    "git_github_compare_diffs",
+    "git_legacy_imports",
+    "git_legacy_projects",
+    "git_project_settings_config_imports",
+    "git_project_status_index",
+    "git_recent_renders",
+    "git_render_errors",
+    "git_render_operations",
+    "git_render_sources",
+    "git_render_targets",
+    "git_repository_extension_filters",
+    "git_review_comments",
+    "git_viewer_tabs",
     "lan_configuration",
     "local_machine",
     "pairing_grant",
@@ -321,6 +389,7 @@ const UNREPLICATED_TABLES: [&str; 17] = [
     "replica_peer",
     "replica_record",
     "replica_store",
+    "tasks_legacy_projects",
     "tasks_task_changes",
     "tasks_task_requests",
 ];
@@ -357,10 +426,11 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
     let triggers = capture::stamping_triggers(&pool).await.unwrap();
-    let replicated: [(&str, &[&str]); 25] = [
+    let replicated: [(&str, &[&str]); 26] = [
         ("profile", &["insert", "update", "position", "delete"]),
         ("profile_project", &EVERY_WRITE),
         ("project", &EVERY_WRITE),
+        ("project_group", &EVERY_WRITE),
         ("project_terminal_tab", &EVERY_WRITE),
         ("terminal_action", &EVERY_WRITE),
         ("terminal_action_built_in", &["insert"]),
@@ -378,11 +448,11 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
         ("terminal_layout_controls", &EVERY_WRITE),
         ("system_settings", &["update"]),
         ("paired_device", &EVERY_WRITE),
-        ("tasks_projects", &EVERY_WRITE),
-        ("tasks_project_sources", &["update"]),
+        ("tasks_project_settings", &EVERY_WRITE),
         ("tasks_task_groups", &EVERY_WRITE),
         ("tasks_task_group_members", &EVERY_WRITE),
         ("tasks_task_fold_choices", &EVERY_WRITE),
+        ("git_project_settings", &EVERY_WRITE),
     ];
     let mut wanted: Vec<(String, String)> = replicated
         .iter()
@@ -403,8 +473,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     // Module tables carry their module's prefix and replicate through that module's record kinds.
     let mut tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' \
-         AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_sqlx_migrations*' \
-         AND name NOT GLOB 'git_*' ORDER BY name",
+         AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_sqlx_migrations*' ORDER BY name",
     )
     .fetch_all(&pool)
     .await

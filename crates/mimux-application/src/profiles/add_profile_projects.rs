@@ -58,7 +58,7 @@ pub async fn execute(
             )
             FROM project
             WHERE project_id = ?2
-              AND paused_at IS NULL
+              AND paused_at IS NULL AND unmanaged_at IS NULL
             ON CONFLICT (profile_id, project_id) DO NOTHING
             "#,
             profile_id,

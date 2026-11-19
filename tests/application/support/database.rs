@@ -50,15 +50,17 @@ impl TestDatabase {
     pub(crate) async fn insert_project(&self, fixture: ProjectFixture) {
         let normalized = fixture.project_id.as_ref().to_ascii_lowercase();
         let paused_at = fixture.paused.then_some("2026-09-18T00:00:00.000Z");
+        let paused_by = fixture.paused.then_some("id");
         sqlx::query(
             "INSERT INTO project (\
-                project_id, display_name, directory, mux_session_name, paused_at\
-             ) VALUES (?1, ?2, ?3, ?2, ?4)",
+                project_id, display_name, directory, mux_session_name, paused_at, paused_by\
+             ) VALUES (?1, ?2, ?3, ?2, ?4, ?5)",
         )
         .bind(fixture.project_id.as_ref())
         .bind(&normalized)
         .bind(format!("/projects/{normalized}"))
         .bind(paused_at)
+        .bind(paused_by)
         .execute(&self.pool)
         .await
         .unwrap();

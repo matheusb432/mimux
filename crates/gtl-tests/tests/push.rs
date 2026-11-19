@@ -159,29 +159,13 @@ fn push_modes_preserve_local_changes_and_commit_only_when_requested() -> Result<
 
     std::fs::write(
         &config,
-        r#"
-[[projects]]
-name = "unknown"
-excluded_from_push_all = true
-"#,
-    )
-    .context("write unknown exclusion config")?;
-    let report = managed_report(&fixture, &config)?;
-    assert_eq!(report["Selected"][0]["Name"], "repo");
-    assert_eq!(report["Excluded"], serde_json::json!([]));
-
-    std::fs::write(
-        &config,
-        r#"
+        "
 [push]
 confirm = false
-
-[[projects]]
-name = "repo"
-excluded_from_push_all = true
-"#,
+",
     )
     .context("write fixture config")?;
+    common::set_excluded_from_push_all("RP", true)?;
     let report = managed_report(&fixture, &config)?;
     assert_eq!(report["Selected"], serde_json::json!([]));
     assert_eq!(report["Excluded"], serde_json::json!(["repo"]));

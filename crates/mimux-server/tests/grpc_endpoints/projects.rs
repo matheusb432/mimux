@@ -209,7 +209,9 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
     assert_eq!(appearance.color, "#123456");
     projects
         .pause_project(PauseProjectRequest {
-            project_id: "LOM".to_owned(),
+            selection: Some(mimux_wire::pb::pause_project_request::Selection::ProjectId(
+                "LOM".to_owned(),
+            )),
         })
         .await
         .unwrap();
@@ -218,7 +220,9 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
     assert_eq!(listed[0].status, i32::from(ProjectStatus::Paused));
     projects
         .resume_project(ResumeProjectRequest {
-            project_id: "LOM".to_owned(),
+            selection: Some(
+                mimux_wire::pb::resume_project_request::Selection::ProjectId("LOM".to_owned()),
+            ),
         })
         .await
         .unwrap();

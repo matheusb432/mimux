@@ -1,23 +1,22 @@
 use gtl_models::projects::catalogue::{Project, ProjectId};
 use sqlx::SqliteConnection;
 
-use super::{ProjectCatalogueError, ProjectRow, read_project};
+use super::{ProjectCatalogueError, has_settings};
+use crate::ports::ProjectCatalogue;
 
+/// Gets a git project, active or paused.
 #[cqrsy::query]
 pub async fn execute(
     id: &ProjectId,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
 ) -> Result<Project, ProjectCatalogueError> {
-    let row = sqlx::query_as!(
-        ProjectRow,
-        r#"SELECT p.id AS "id!", p.title, s.source_kind, s.source_value,
-            p.git_remote, p.color, p.paused_at
-        FROM git_projects p JOIN git_project_sources s USING (source_id)
-        WHERE p.id = ?1 AND p.unmanaged_at IS NULL"#,
-        id.as_ref(),
-    )
-    .fetch_optional(&mut *connection)
-    .await?
-    .ok_or(ProjectCatalogueError::NotFound)?;
-    read_project(row, connection).await
+    let project = catalogue
+        .get_catalogue_project(id)
+        .await?
+        .ok_or(ProjectCatalogueError::NotFound)?;
+    if !has_settings(id.as_ref(), connection).await? {
+        return Err(ProjectCatalogueError::NotFound);
+    }
+    Ok(project)
 }

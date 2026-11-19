@@ -220,7 +220,7 @@ mod tests {
             project("TWO", "Second", ProjectStatus::Active),
             project("ONE", "First", ProjectStatus::Active),
             project("WEB", "Website", ProjectStatus::Active),
-            project("OFF", "Archive", ProjectStatus::Paused),
+            project("OFF", "Archive", ProjectStatus::PAUSED),
         ];
         let listed = |filter: &str| {
             draft

@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::Context as _;
 use prost::Message as _;
-use pwf_application::settings::get_user_settings;
+use pwf_application::{ports::project_catalogue::ProjectCatalogue, settings::get_user_settings};
 use pwf_infra::{
     database::legacy_import::{LegacyImport, import_legacy_database},
     record_kinds::TasksRecordKinds,
@@ -62,6 +62,8 @@ pub struct TasksModuleStart {
     pub fleet: watch::Receiver<Fleet>,
     /// pwf-server's database, which the first start beside it imports.
     pub legacy_database: Option<PathBuf>,
+    /// The box's project list, which mimux's core owns.
+    pub catalogue: Arc<dyn ProjectCatalogue>,
 }
 
 /// The started tasks module.
@@ -89,7 +91,13 @@ impl TasksModule {
                 .context("importing pwf-server's legacy database")?,
             None => LegacyImport::Absent,
         };
-        let state = AppState::new(start.pool, start.home, start.settings.store(), start.fleet);
+        let state = AppState::new(
+            start.pool,
+            start.home,
+            start.settings.store(),
+            start.fleet,
+            start.catalogue,
+        );
         Ok(Self::from_state(state, legacy_import))
     }
 

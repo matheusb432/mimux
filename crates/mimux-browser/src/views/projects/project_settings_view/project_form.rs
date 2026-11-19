@@ -246,7 +246,7 @@ pub(super) enum ProjectFormMode {
         on_submit: Callback<ValidatedProjectForm>,
     },
     Update {
-        project: Project,
+        project: Box<Project>,
         on_submit: Callback<ProjectChanges>,
     },
 }
@@ -266,7 +266,7 @@ pub(super) fn ProjectForm(
     let i18n = use_i18n();
     let (project, creating) = match &mode {
         ProjectFormMode::Create { .. } => (None, true),
-        ProjectFormMode::Update { project, .. } => (Some(project.clone()), false),
+        ProjectFormMode::Update { project, .. } => (Some(Project::clone(project)), false),
     };
     let mode = StoredValue::new(mode);
     let current_directory = RwSignal::new(project.as_ref().map(|project| project.path().clone()));

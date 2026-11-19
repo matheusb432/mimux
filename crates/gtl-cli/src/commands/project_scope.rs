@@ -64,7 +64,7 @@ fn render(scope: Option<&ProjectScope>, json: bool) -> Result<String> {
         })?);
     }
     Ok(scope.map_or_else(
-        || "No default project scope".to_owned(),
+        || "No default project scope: no mimux profile is active".to_owned(),
         |scope| {
             let ids = scope
                 .as_slice()
@@ -102,7 +102,10 @@ mod tests {
             render(Some(&scope), false).unwrap(),
             "Default project scope: API, WEB"
         );
-        assert_eq!(render(None, false).unwrap(), "No default project scope");
+        assert_eq!(
+            render(None, false).unwrap(),
+            "No default project scope: no mimux profile is active"
+        );
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&render(Some(&scope), true).unwrap())
                 .unwrap(),

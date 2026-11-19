@@ -1,15 +1,29 @@
-use gtl_models::repository::status::{RepositoryStatus, StatusChanges, StatusHead, StatusUpstream};
+use gtl_models::{
+    projects::catalogue::Project,
+    repository::status::{RepositoryStatus, StatusChanges, StatusHead, StatusUpstream},
+};
 use gtl_wire::viewer::projects::{
     ViewerProject, ViewerProjectBranchComparison, ViewerProjectStatus,
 };
 use sqlx::SqliteConnection;
 
+/// Records `project`'s status read, unless `catalogue` moved the project or its settings changed
+/// its comparison branch since the read.
 pub async fn record(
     project: &ViewerProject,
     status: Option<&ViewerProjectStatus>,
+    catalogue: &[Project],
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<()> {
-    let current = super::list_viewer_projects::get_project(&project.id, connection).await?;
+    let Some(source) = catalogue
+        .iter()
+        .find(|held| held.id == project.id)
+        .map(|held| held.metadata.source.to_string())
+    else {
+        return Ok(());
+    };
+    let current =
+        super::list_viewer_projects::get_project(&project.id, catalogue, connection).await?;
     if !current.is_some_and(|current| {
         current.path == project.path && current.comparison_branch == project.comparison_branch
     }) {
@@ -18,10 +32,10 @@ pub async fn record(
     if status.is_none() {
         let refreshed = sqlx::query!(
             "UPDATE git_project_status_index SET checked_at = unixepoch()
-             WHERE project_id = ?1 AND comparison_branch = ?2
-               AND source_id = (SELECT source_id FROM git_projects WHERE id = ?1)",
+             WHERE project_id = ?1 AND comparison_branch = ?2 AND source_value = ?3",
             project.id.as_ref(),
             project.comparison_branch.as_ref(),
+            source,
         )
         .execute(&mut *connection)
         .await?
@@ -70,11 +84,11 @@ pub async fn record(
         .transpose()?;
     sqlx::query!(
         "INSERT INTO git_project_status_index
-            (project_id, source_id, comparison_branch, branch, commits_ahead, tracked_changes, untracked_changes, checked_at)
-         SELECT id, source_id, comparison_branch, ?2, ?3, ?4, ?5, unixepoch()
-         FROM git_projects WHERE id = ?1 AND comparison_branch = ?6
+            (project_id, source_value, comparison_branch, branch, commits_ahead, tracked_changes, untracked_changes, checked_at)
+         SELECT project_id, ?7, comparison_branch, ?2, ?3, ?4, ?5, unixepoch()
+         FROM git_project_settings WHERE project_id = ?1 AND comparison_branch = ?6
          ON CONFLICT(project_id) DO UPDATE SET
-            source_id = excluded.source_id, comparison_branch = excluded.comparison_branch,
+            source_value = excluded.source_value, comparison_branch = excluded.comparison_branch,
             branch = excluded.branch, commits_ahead = excluded.commits_ahead,
             tracked_changes = excluded.tracked_changes, untracked_changes = excluded.untracked_changes,
             checked_at = excluded.checked_at",
@@ -84,6 +98,7 @@ pub async fn record(
         tracked,
         untracked,
         project.comparison_branch.as_ref(),
+        source,
     )
     .execute(&mut *connection)
     .await?;

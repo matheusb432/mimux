@@ -3,18 +3,10 @@
 //! The server never reads this file, so each box can reach a different server socket and
 //! identify itself independently of the shared registry.
 
-use std::{
-    io::Write as _,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
-use pwf_wire::{
-    change::BoxName,
-    project::{ProjectId, ProjectIdSet},
-};
+use pwf_wire::change::BoxName;
 use serde::Deserialize;
-
-const DEFAULT_PROJECT_SCOPE_KEY: &str = "default_project_scope";
 
 pub const CLIENT_CONFIG_FILE_NAME: &str = "client.toml";
 
@@ -25,9 +17,6 @@ pub struct ClientConfig {
     pub socket_path: Option<PathBuf>,
     /// Attributes this box's changes on the server.
     pub box_name: Option<BoxName>,
-    /// Limits task lists and the terminal UI to these projects unless a command names a project
-    /// or asks for everything.
-    pub default_project_scope: Option<ProjectIdSet>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -52,12 +41,6 @@ pub enum ClientConfigError {
         key: &'static str,
         reason: String,
     },
-    #[error("cannot write client configuration {}", path.display())]
-    Write {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
 }
 
 #[derive(Deserialize)]
@@ -65,7 +48,9 @@ pub enum ClientConfigError {
 struct ClientConfigFile {
     socket_path: Option<PathBuf>,
     box_name: Option<String>,
-    default_project_scope: Option<Vec<String>>,
+    /// Read and ignored: the active mimux profile sets the default project scope.
+    #[serde(rename = "default_project_scope")]
+    _default_project_scope: Option<toml::Value>,
 }
 
 pub fn client_config_path() -> Result<PathBuf, ClientConfigError> {
@@ -105,35 +90,6 @@ impl ClientConfig {
         })
     }
 
-    /// Sets or, with `None`, removes the default project scope while preserving the file's other
-    /// keys, comments, and formatting. The result is validated before an atomic replacement.
-    pub fn store_default_project_scope(
-        path: &Path,
-        scope: Option<&ProjectIdSet>,
-    ) -> Result<Self, ClientConfigError> {
-        let source = read_source(path)?.unwrap_or_default();
-        let mut document = source.parse::<toml_edit::DocumentMut>().map_err(|error| {
-            ClientConfigError::InvalidValue {
-                path: path.to_path_buf(),
-                key: DEFAULT_PROJECT_SCOPE_KEY,
-                reason: format!("cannot be edited because the file is invalid TOML: {error}"),
-            }
-        })?;
-        match scope {
-            Some(scope) => {
-                let ids: toml_edit::Array = scope.iter().map(AsRef::<str>::as_ref).collect();
-                document[DEFAULT_PROJECT_SCOPE_KEY] = toml_edit::value(ids);
-            }
-            None => {
-                document.remove(DEFAULT_PROJECT_SCOPE_KEY);
-            }
-        }
-        let updated = document.to_string();
-        let config = Self::parse(path, &updated)?;
-        write_atomically(path, &updated)?;
-        Ok(config)
-    }
-
     fn parse(path: &Path, source: &str) -> Result<Self, ClientConfigError> {
         let invalid = |key, reason: String| ClientConfigError::InvalidValue {
             path: path.to_path_buf(),
@@ -161,22 +117,9 @@ impl ClientConfig {
                 BoxName::try_new(box_name).map_err(|error| invalid("box_name", error.to_string()))
             })
             .transpose()?;
-        let default_project_scope = file
-            .default_project_scope
-            .map(|ids| {
-                let ids = ids
-                    .into_iter()
-                    .map(ProjectId::try_new)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(|error| invalid(DEFAULT_PROJECT_SCOPE_KEY, error.to_string()))?;
-                ProjectIdSet::try_new(ids)
-                    .map_err(|error| invalid(DEFAULT_PROJECT_SCOPE_KEY, error.to_string()))
-            })
-            .transpose()?;
         Ok(Self {
             socket_path,
             box_name,
-            default_project_scope,
         })
     }
 }
@@ -192,26 +135,9 @@ fn read_source(path: &Path) -> Result<Option<String>, ClientConfigError> {
     }
 }
 
-fn write_atomically(path: &Path, source: &str) -> Result<(), ClientConfigError> {
-    let write = || -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
-        file.write_all(source.as_bytes())?;
-        file.commit()
-    };
-    write().map_err(|source| ClientConfigError::Write {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-
-    use pwf_wire::project::{ProjectId, ProjectIdSet};
 
     use super::{ClientConfig, ClientConfigError};
 
@@ -259,51 +185,7 @@ mod tests {
             "default_project_scope = [\"BET\", \"BET\"]",
             "default_project_scope = [\"not a project\"]",
         ] {
-            assert!(
-                matches!(
-                    parse(source),
-                    Err(ClientConfigError::InvalidValue {
-                        key: "default_project_scope",
-                        ..
-                    })
-                ),
-                "{source}"
-            );
+            assert_eq!(parse(source).unwrap(), ClientConfig::default(), "{source}");
         }
-    }
-
-    #[test]
-    fn scope_edits_preserve_other_settings_and_comments() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("pwf").join("client.toml");
-        let id = |raw: &str| ProjectId::try_new(raw).unwrap();
-        let scope = ProjectIdSet::try_new([id("bet"), id("ALP")]).unwrap();
-
-        let created = ClientConfig::store_default_project_scope(&path, Some(&scope)).unwrap();
-        assert_eq!(created.default_project_scope.as_ref(), Some(&scope));
-
-        let source = std::fs::read_to_string(&path).unwrap();
-        std::fs::write(
-            &path,
-            format!("# forwarded from another box\nbox_name = \"laptop\"\n{source}"),
-        )
-        .unwrap();
-        let cleared = ClientConfig::store_default_project_scope(&path, None).unwrap();
-        assert_eq!(cleared.default_project_scope, None);
-        assert_eq!(cleared.box_name.unwrap().as_ref(), "laptop");
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "# forwarded from another box\nbox_name = \"laptop\"\n"
-        );
-        assert_eq!(
-            ClientConfig::load_from(&path)
-                .unwrap()
-                .default_project_scope,
-            None
-        );
-
-        std::fs::write(&path, "unknown = true\n").unwrap();
-        assert!(ClientConfig::store_default_project_scope(&path, Some(&scope)).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "unknown = true\n");
     }
 }

@@ -31,7 +31,7 @@ pub(super) async fn load_tabs(
         JOIN project ON project.project_id = project_terminal_tab.project_id
         WHERE profile_project.profile_id = ?1
           AND profile_project.position IS NOT NULL
-          AND project.paused_at IS NULL
+          AND project.paused_at IS NULL AND project.unmanaged_at IS NULL
         UNION ALL
         SELECT NULL, NULL, NULL, NULL, NULL, NULL FROM profile
         WHERE profile.profile_id = ?1
@@ -164,7 +164,7 @@ pub(super) async fn resolve_managed_project_session(
         r"
         SELECT project.project_id, project.mux_session_name
         FROM project
-        WHERE project.paused_at IS NULL
+        WHERE project.paused_at IS NULL AND project.unmanaged_at IS NULL
         ORDER BY project.project_id
         ",
     )

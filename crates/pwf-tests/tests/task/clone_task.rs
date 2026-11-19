@@ -44,7 +44,7 @@ async fn clone_keeps_the_source_project_title_and_authored_body(pool: sqlx::Sqli
     let result = clone_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &UnreadableTaskBodyPresets,
@@ -54,7 +54,7 @@ async fn clone_keeps_the_source_project_title_and_authored_body(pool: sqlx::Sqli
     let cloned = get_task::execute(
         &result.outcome.id,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
     )
     .await
     .unwrap();
@@ -78,7 +78,7 @@ async fn clone_rejects_an_invalid_source_without_writing(pool: sqlx::SqlitePool)
     let error = clone_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -131,7 +131,7 @@ async fn clone_copies_group_membership_and_fold_choice(pool: sqlx::SqlitePool) {
     let result = clone_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
         &FixedClock,
         &UnreadableTaskBodyPresets,

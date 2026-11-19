@@ -1,16 +1,16 @@
-use anyhow::Context as _;
+use std::collections::HashSet;
+
 use gtl_models::{
     failure::{ErrorMeta, Failure, ProjectFailure, Resource},
-    projects::catalogue::{
-        Project, ProjectGroups, ProjectId, ProjectMetadata, ProjectStatus, ProjectStatusFilter,
-    },
+    projects::catalogue::{Project, ProjectStatus, ProjectStatusFilter},
 };
-use sqlx::SqliteConnection;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+
+use crate::ports::{ProjectCatalogue, ProjectCatalogueAccessError};
 
 pub mod create_project;
 pub mod get_project;
 pub mod list_projects;
-pub mod set_project_membership;
 
 #[derive(Debug, thiserror::Error, ErrorMeta)]
 pub enum ProjectCatalogueError {
@@ -29,20 +29,12 @@ pub enum ProjectCatalogueError {
     #[error("project database operation failed")]
     #[meta(private(Internal))]
     Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    #[meta(transparent)]
+    Catalogue(#[from] ProjectCatalogueAccessError),
 }
 
-/// One catalogue row as stored, before its fields become domain values.
-struct ProjectRow {
-    id: String,
-    title: String,
-    source_kind: String,
-    source_value: String,
-    git_remote: Option<String>,
-    color: Option<String>,
-    paused_at: Option<String>,
-}
-
-/// The `paused_at IS NOT NULL` value `filter` selects, or `None` when it selects every status.
+/// The `paused` value `filter` selects, or `None` when it selects every status.
 pub(super) const fn paused_filter(filter: ProjectStatusFilter) -> Option<bool> {
     match filter {
         ProjectStatusFilter::Active => Some(false),
@@ -51,41 +43,70 @@ pub(super) const fn paused_filter(filter: ProjectStatusFilter) -> Option<bool> {
     }
 }
 
-async fn read_project(
-    row: ProjectRow,
+/// The catalogue's git projects, in project-ID order: those this module keeps settings for.
+pub(crate) async fn git_projects(
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
-) -> Result<Project, ProjectCatalogueError> {
-    let raw_groups = sqlx::query_scalar!(
-        "SELECT group_name FROM git_project_groups WHERE project_id = ?1 ORDER BY group_name LIMIT 65",
-        row.id,
+) -> Result<Vec<Project>, ProjectCatalogueError> {
+    let projects = catalogue.list_catalogue_projects().await?;
+    let settings = settings_ids(connection).await?;
+    let mut projects: Vec<Project> = projects
+        .into_iter()
+        .filter(|project| settings.contains(project.id.as_ref()))
+        .collect();
+    projects.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(projects)
+}
+
+/// Whether the module keeps settings for the project `id`.
+pub(crate) async fn has_settings(
+    id: &str,
+    connection: &mut SqliteConnection,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM git_project_settings WHERE project_id = ?1) AS "held!: bool""#,
+        id,
     )
-    .fetch_all(&mut *connection)
-    .await?;
-    let decode = || -> anyhow::Result<Project> {
-        let id: ProjectId = row.id.try_into()?;
-        anyhow::ensure!(
-            row.source_kind == "directory",
-            "invalid project source kind"
-        );
-        let groups = raw_groups
+    .fetch_one(connection)
+    .await
+}
+
+async fn settings_ids(connection: &mut SqliteConnection) -> Result<HashSet<String>, sqlx::Error> {
+    Ok(
+        sqlx::query_scalar!(r#"SELECT project_id AS "project_id!" FROM git_project_settings"#)
+            .fetch_all(connection)
+            .await?
             .into_iter()
-            .map(TryInto::try_into)
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Project {
-            id,
-            metadata: ProjectMetadata {
-                title: row.title.try_into()?,
-                source: row.source_value.try_into()?,
-                git_remote: row.git_remote.map(TryInto::try_into).transpose()?,
-                color: row.color.map(TryInto::try_into).transpose()?,
-                groups: ProjectGroups::try_new(groups).context("invalid project groups")?,
-            },
-            status: if row.paused_at.is_some() {
-                ProjectStatus::Paused
-            } else {
-                ProjectStatus::Active
-            },
-        })
-    };
-    decode().map_err(ProjectCatalogueError::InvalidData)
+            .collect(),
+    )
+}
+
+/// Starts a query whose `catalogue (id, title, source_value, paused)` table holds `projects`, so
+/// SQL joins the catalogue to the module's settings; a caller continues with another common table
+/// expression after a comma, or with its statement.
+pub(crate) fn with_catalogue(projects: &[Project]) -> QueryBuilder<Sqlite> {
+    let mut builder = QueryBuilder::new(
+        "WITH catalogue (id, title, source_value, paused) AS (
+            SELECT value ->> '$.id', value ->> '$.title', value ->> '$.source', value ->> '$.paused'
+            FROM json_each(",
+    );
+    builder.push_bind(catalogue_json(projects)).push("))");
+    builder
+}
+
+fn catalogue_json(projects: &[Project]) -> String {
+    serde_json::Value::Array(
+        projects
+            .iter()
+            .map(|project| {
+                serde_json::json!({
+                    "id": project.id.as_ref(),
+                    "title": project.metadata.title.as_ref(),
+                    "source": project.metadata.source.as_ref(),
+                    "paused": project.status == ProjectStatus::Paused,
+                })
+            })
+            .collect(),
+    )
+    .to_string()
 }

@@ -29,7 +29,7 @@ pub(super) async fn load(
          AND profile_project.position IS NOT NULL
         LEFT JOIN project
           ON project.project_id = profile_project.project_id
-         AND project.paused_at IS NULL
+         AND project.paused_at IS NULL AND project.unmanaged_at IS NULL
         WHERE profile.profile_id = ?1
         ORDER BY profile_project.position
         "#,

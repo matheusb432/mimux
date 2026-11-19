@@ -17,7 +17,7 @@ fn confirmations_and_results_follow_the_cli_contract() -> Result<()> {
     verify_push_review(&fixture)?;
     verify_tag_preview_and_publication(&fixture)?;
     verify_partial_failures(&fixture)?;
-    verify_project_selection(&fixture)?;
+    verify_project_selection()?;
     verify_recursive_push_preserves_changes()?;
     Ok(())
 }
@@ -118,7 +118,7 @@ fn verify_partial_failures(fixture: &CliFixture) -> Result<()> {
     Ok(())
 }
 
-fn verify_project_selection(settings: &CliFixture) -> Result<()> {
+fn verify_project_selection() -> Result<()> {
     let caller = CliFixture::new()?;
     let selected = CliFixture::managed("DEMO", "Selected project")?;
     caller.write_file("untouched.txt", "Caller change\n")?;
@@ -162,22 +162,16 @@ fn verify_project_selection(settings: &CliFixture) -> Result<()> {
     }
     assert_eq!(caller.head()?, caller_head);
     assert_eq!(caller.working_tree()?, "?? untouched.txt");
-    verify_project_batches(&caller, &selected, settings)?;
+    verify_project_batches(&caller, &selected)?;
     Ok(())
 }
 
-fn verify_project_batches(
-    caller: &CliFixture,
-    selected: &CliFixture,
-    settings: &CliFixture,
-) -> Result<()> {
+fn verify_project_batches(caller: &CliFixture, selected: &CliFixture) -> Result<()> {
     let excluded = CliFixture::managed("EXCL", "Excluded project")?;
     excluded.write_file("excluded.txt", "Excluded work\n")?;
     selected.commit_file("batch.txt", "Batch work\n", "Prepare batch push")?;
     selected.write_file("batch/nested.txt", "Batch work\n")?;
-    settings.write_settings(
-        "[[projects]]\nname = \"Excluded project\"\nexcluded_from_push_all = true\n",
-    )?;
+    crate::common::set_excluded_from_push_all("EXCL", true)?;
     let selected_head = selected.head()?;
     let excluded_head = excluded.head()?;
 

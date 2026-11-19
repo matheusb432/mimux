@@ -44,7 +44,7 @@ Failed validation must leave task files unchanged.
 
 Removing a task with direct dependents fails and lists every dependent ID.
 No reverse edge is persisted.
-Project ID changes reject incoming dependencies from other active or paused projects before staging files.
+A rename that changes the project ID is refused before staging files, since IDs are the project catalogue's.
 A rename that keeps the ID and title relocates the task directory: task files keep their exact bytes, only the generated snapshot follows the new directory name, and the registry keeps the task sequence.
 The destination must be missing or an empty directory, outside the current task directory, and not inside another registered project's task directory.
 Staging copies into a sibling of the destination, creating missing parents, so the final install is a same-filesystem rename even when the source lies on another filesystem.
@@ -274,7 +274,6 @@ Discovery ignores both because neither is a task file.
 
 - Removal lists existing attachments in its confirmation and handles them with the task file: hard deletion removes them, and trashing moves them beside the task file with one shared numbered suffix, such as `FOO-0001 (2).md`, `FOO-0001 (2).plan.md`, and `FOO-0001 (2)/`.
   The plan file joins the guarded file transaction; the documents directory moves after it commits, and a failure at that point leaves the directory for manual cleanup.
-- A project-ID change renames `<OLD>-NNNN.plan.md` with the other Markdown files and renames `<OLD>-NNNN/` directories; their contents keep their bytes except the usual wikilink and ID rewrites in Markdown.
 - Rich task reads add `Plan` and `Docs` fields when they exist, and the TUI adds them to task metadata.
   `pwf-mcp` always reports both paths so agents write them in the right place.
 
@@ -420,11 +419,11 @@ Unexpected database, filesystem, or process failures return `INTERNAL`.
 
 ## Task-ID allocation
 
-`ProjectStore` durably reserves IDs with an atomic `projects.last_task_number = MAX(last_task_number, floor) + 1`.
+`ProjectStore` durably reserves IDs with an atomic `tasks_project_settings.last_task_number = MAX(last_task_number, floor) + 1`.
 The floor includes IDs naming task files, plan files, documents directories, and Syncthing conflict copies in either task folder, including files delivered before the watcher indexes them.
 `TaskVault::highest_named_task_id` reads entry names rather than task contents.
 The first allocation also scans authoritative frontmatter to seed an uninitialized sequence, regardless of gaps or filenames.
-Later allocations read no task files; the sequence follows project renames and is bounded by the four-digit ID range.
+Later allocations read no task files; the sequence survives title and directory changes and is bounded by the four-digit ID range.
 Deletion and failed creation leave reservations and can create gaps.
 The sequence records allocation history; task files define existence and status.
 

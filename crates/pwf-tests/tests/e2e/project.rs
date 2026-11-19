@@ -1,7 +1,7 @@
 use std::fs;
 
 use crate::support::{
-    ProjectFixture, assert_project, assert_success, project_id, success_json,
+    ProjectFixture, assert_failure, assert_project, assert_success, project_id, success_json,
     write_project_rename_fixture,
 };
 
@@ -90,7 +90,7 @@ fn project_registry_lifecycle_is_observable_across_processes() {
 }
 
 #[test]
-fn project_rename_updates_registry_and_task_identity() {
+fn project_rename_updates_registry_and_keeps_task_identity() {
     let fixture = ProjectFixture::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
@@ -100,7 +100,7 @@ fn project_rename_updates_registry_and_task_identity() {
     let destination_tasks = directory.path().join("project-notes/projects/renamed-app");
     fs::create_dir_all(&source).unwrap();
     write_project_rename_fixture(&tasks).unwrap();
-    let destination_project_id = project_id("NEW").unwrap();
+    let destination_project_id = project_id("OLD").unwrap();
     let created = fixture
         .add_with_home(
             &project_id("OLD").unwrap(),
@@ -119,7 +119,7 @@ fn project_rename_updates_registry_and_task_identity() {
                     "rename",
                     "--json",
                     "OLD",
-                    "NEW",
+                    "OLD",
                     "--title",
                     "renamed-app",
                     "--source",
@@ -144,11 +144,24 @@ fn project_rename_updates_registry_and_task_identity() {
     assert_eq!(renamed["created_at"], created["created_at"]);
     assert_eq!(renamed["snapshot_enabled"], created["snapshot_enabled"]);
     assert_eq!(
-        success_json(fixture.run(&["project", "get", "NEW"]).unwrap()).unwrap(),
+        success_json(fixture.run(&["project", "get", "OLD"]).unwrap()).unwrap(),
         renamed
     );
+    let refused = fixture
+        .run(&[
+            "project",
+            "rename",
+            "OLD",
+            "NEW",
+            "--title",
+            "renamed-app",
+            "--tasks",
+            destination_tasks.to_str().unwrap(),
+        ])
+        .unwrap();
+    assert_failure(refused, &["keeps its ID"]).unwrap();
 
-    let task = fixture.run(&["get", "NEW-0079"]).unwrap();
+    let task = fixture.run(&["get", "OLD-0079"]).unwrap();
     assert!(task.status.success());
     let task = String::from_utf8(task.stdout).unwrap();
     assert!(task.contains("status: active"));

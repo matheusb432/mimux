@@ -29,29 +29,33 @@ fn home() -> HomeDirectory {
 }
 
 #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn matching_source_row_is_reused(pool: sqlx::SqlitePool) {
+async fn a_source_another_project_holds_is_refused(pool: sqlx::SqlitePool) {
     let home = home();
 
     add_project::execute(
         project("ONE", "one", "/work/shared", "/tasks/one"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
     .unwrap();
-    add_project::execute(
+    let error = add_project::execute(
         project("TWO", "two", "/work/shared", "/tasks/two"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
-    .unwrap();
+    .unwrap_err();
 
-    let source_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks_project_sources")
+    assert!(matches!(
+        error,
+        AddProjectError::DuplicateProjectDirectory { .. }
+    ));
+    let settings_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks_project_settings")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(source_count, 1);
+    assert_eq!(settings_count, 1);
     pool.close().await;
 }
 
@@ -60,7 +64,7 @@ async fn duplicate_project_id_is_classified(pool: sqlx::SqlitePool) {
     let home = home();
     add_project::execute(
         project("FOO", "foo", "/work/foo", "/tasks/foo"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
@@ -68,7 +72,7 @@ async fn duplicate_project_id_is_classified(pool: sqlx::SqlitePool) {
 
     let error = add_project::execute(
         project("foo", "other", "/work/other", "/tasks/other"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
@@ -87,7 +91,7 @@ async fn duplicate_project_title_is_classified(pool: sqlx::SqlitePool) {
     let home = home();
     add_project::execute(
         project("FOO", "foo", "/work/foo", "/tasks/foo"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
@@ -95,7 +99,7 @@ async fn duplicate_project_title_is_classified(pool: sqlx::SqlitePool) {
 
     let error = add_project::execute(
         project("ALT", "foo", "/work/other", "/tasks/other"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
@@ -110,11 +114,11 @@ async fn duplicate_project_title_is_classified(pool: sqlx::SqlitePool) {
 }
 
 #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn failed_project_insert_rolls_back_new_source(pool: sqlx::SqlitePool) {
+async fn a_refused_registration_leaves_no_project(pool: sqlx::SqlitePool) {
     let home = home();
     add_project::execute(
         project("FOO", "foo", "/work/foo", "/tasks/foo"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
@@ -122,7 +126,7 @@ async fn failed_project_insert_rolls_back_new_source(pool: sqlx::SqlitePool) {
 
     let error = add_project::execute(
         project("ALT", "foo", "/work/rolled-back", "/tasks/other"),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
@@ -132,13 +136,14 @@ async fn failed_project_insert_rolls_back_new_source(pool: sqlx::SqlitePool) {
         error,
         AddProjectError::DuplicateProjectTitle { .. }
     ));
-    let source_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM tasks_project_sources WHERE value = ?")
-            .bind("/work/rolled-back")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(source_count, 0);
+    let held: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM test_catalogue_project WHERE project_id = 'ALT') \
+             + (SELECT COUNT(*) FROM tasks_project_settings WHERE project_id = 'ALT')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(held, 0);
     pool.close().await;
 }
 
@@ -156,7 +161,7 @@ async fn runtime_alias_of_paused_project_is_rejected(pool: sqlx::SqlitePool) {
             "/work/ALT",
             &resolved_path.to_string_lossy(),
         ),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await

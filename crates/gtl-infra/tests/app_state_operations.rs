@@ -8,8 +8,9 @@ use gtl_application::{
         list_recent_render_page::{self, ListRecentRenderPage},
         record_render::{self, RecordRender, RecordRenderError},
     },
-    ports::Clock,
+    ports::{Clock, InMemoryProjectCatalogue},
     recipes::{Recipe, RecipeLabelParts, RecipeOp, RecipeSource, RecipeTarget},
+    utils::{add_git_project, catalogue_project},
     viewer::{
         ViewerState,
         saved_tabs::{self, SavedViewerTab},
@@ -106,9 +107,13 @@ async fn public_operations_use_the_migrated_schema() {
     }
     let history = {
         let mut connection = state.connection().await.unwrap();
-        list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-            .await
-            .unwrap()
+        list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            state.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .unwrap()
     };
     assert_eq!(history.entries.len(), 1);
     let id = history.entries[0].id;
@@ -279,8 +284,10 @@ async fn assert_viewer_project_status(
 ) -> anyhow::Result<()> {
     use gtl_application::projects::{get_viewer_project_status, list_viewer_projects};
     use gtl_infra::git_client::HybridGitClient;
+    let catalogue = InMemoryProjectCatalogue::default();
     register_viewer_project(
         connection,
+        &catalogue,
         "ALP",
         "Alpha",
         home.join("alpha").to_str().unwrap(),
@@ -288,6 +295,7 @@ async fn assert_viewer_project_status(
     .await?;
     let projects = list_viewer_projects::execute(
         &unscoped(gtl_wire::viewer::projects::ListViewerProjects::default()),
+        &catalogue.projects(),
         connection,
     )
     .await?;
@@ -329,23 +337,12 @@ fn unscoped(
 
 async fn register_viewer_project(
     connection: &mut sqlx::SqliteConnection,
+    catalogue: &InMemoryProjectCatalogue,
     id: &str,
     name: &str,
     source: &str,
 ) -> anyhow::Result<()> {
-    sqlx::query(
-        "INSERT INTO git_project_sources (source_kind, source_value) VALUES ('directory', ?1)",
-    )
-    .bind(source)
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query(
-        "INSERT INTO git_projects (id, title, source_id) VALUES (?1, ?2, last_insert_rowid())",
-    )
-    .bind(id)
-    .bind(name)
-    .execute(&mut *connection)
-    .await?;
+    add_git_project(catalogue, connection, catalogue_project(id, name, source)).await;
     Ok(())
 }
 
@@ -360,9 +357,11 @@ async fn viewer_projects_page_stored_sources_without_git_or_status_ordering() ->
     let directory = tempfile::tempdir()?;
     let state = SqliteAppState::open_for_test(directory.path()).await?;
     let mut connection = state.connection().await?;
+    let catalogue = InMemoryProjectCatalogue::default();
     for (id, name) in [("GAM", "Alpha"), ("BET", "Gamma"), ("ALP", "Beta")] {
         register_viewer_project(
             &mut connection,
+            &catalogue,
             id,
             name,
             directory.path().join(id).to_str().unwrap(),
@@ -376,7 +375,12 @@ async fn viewer_projects_page_stored_sources_without_git_or_status_ordering() ->
         status: ProjectStatusFilter::Active,
         scope: gtl_models::projects::scope::ProjectScopeFilter::All,
     };
-    let page = list_viewer_projects::execute(&unscoped(request.clone()), &mut connection).await?;
+    let page = list_viewer_projects::execute(
+        &unscoped(request.clone()),
+        &catalogue.projects(),
+        &mut connection,
+    )
+    .await?;
     assert_eq!(
         page.projects()
             .iter()
@@ -391,6 +395,7 @@ async fn viewer_projects_page_stored_sources_without_git_or_status_ordering() ->
             cursor: ViewerProjectsCursor::After("BET".try_into()?),
             ..request
         }),
+        &catalogue.projects(),
         &mut connection,
     )
     .await?;
@@ -414,9 +419,11 @@ async fn viewer_projects_page_only_the_scope_and_count_it_as_the_total() -> anyh
     let directory = tempfile::tempdir()?;
     let state = SqliteAppState::open_for_test(directory.path()).await?;
     let mut connection = state.connection().await?;
+    let catalogue = InMemoryProjectCatalogue::default();
     for id in ["AAA", "BBB", "CCC", "DDD", "EEE"] {
         register_viewer_project(
             &mut connection,
+            &catalogue,
             id,
             id,
             &format!("//fixture.invalid/repositories/repos/{id}"),
@@ -451,6 +458,7 @@ async fn viewer_projects_page_only_the_scope_and_count_it_as_the_total() -> anyh
                     },
                     scope: Some(scope.clone()),
                 },
+                &catalogue.projects(),
                 &mut connection,
             )
             .await?;
@@ -469,6 +477,7 @@ async fn viewer_projects_page_only_the_scope_and_count_it_as_the_total() -> anyh
     let candidates = list_viewer_projects::status_refresh_candidates(
         ProjectStatusFilter::Active,
         Some(&scope),
+        &catalogue.projects(),
         &mut connection,
     )
     .await?;
@@ -483,6 +492,10 @@ async fn viewer_projects_page_only_the_scope_and_count_it_as_the_total() -> anyh
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario walks every status filter and sort"
+)]
 async fn viewer_projects_select_paused_projects_by_status() -> anyhow::Result<()> {
     use gtl_application::projects::list_viewer_projects;
     use gtl_models::{projects::catalogue::ProjectStatus, settings::ProjectsSort};
@@ -493,25 +506,26 @@ async fn viewer_projects_select_paused_projects_by_status() -> anyhow::Result<()
     let directory = tempfile::tempdir()?;
     let state = SqliteAppState::open_for_test(directory.path()).await?;
     let mut connection = state.connection().await?;
-    for id in ["ACT", "PAU", "UNM"] {
+    let catalogue = InMemoryProjectCatalogue::default();
+    for id in ["ACT", "PAU"] {
         register_viewer_project(
             &mut connection,
+            &catalogue,
             id,
             id,
             &format!("//fixture.invalid/repositories/repos/{id}"),
         )
         .await?;
     }
-    sqlx::query(
-        "UPDATE git_projects SET paused_at = '2026-01-01T00:00:00.000Z' WHERE id IN ('PAU', 'UNM')",
-    )
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query(
-        "UPDATE git_projects SET unmanaged_at = '2026-01-01T00:00:00.000Z' WHERE id = 'UNM'",
-    )
-    .execute(&mut *connection)
-    .await?;
+    // A core project the git module keeps no settings for is not one of its projects.
+    catalogue.insert(catalogue_project(
+        "UNM",
+        "UNM",
+        "//fixture.invalid/repositories/repos/UNM",
+    ));
+    let mut paused = catalogue_project("PAU", "PAU", "//fixture.invalid/repositories/repos/PAU");
+    paused.status = ProjectStatus::Paused;
+    catalogue.insert(paused);
     for sort in [None, Some(ProjectsSort::Changes)] {
         for (status, expected) in [
             (
@@ -538,6 +552,7 @@ async fn viewer_projects_select_paused_projects_by_status() -> anyhow::Result<()
                     status,
                     scope: gtl_models::projects::scope::ProjectScopeFilter::All,
                 }),
+                &catalogue.projects(),
                 &mut connection,
             )
             .await?;
@@ -550,9 +565,13 @@ async fn viewer_projects_select_paused_projects_by_status() -> anyhow::Result<()
                 "{sort:?} {status:?}"
             );
             assert_eq!(page.total() as usize, expected.len());
-            let candidates =
-                list_viewer_projects::status_refresh_candidates(status, None, &mut connection)
-                    .await?;
+            let candidates = list_viewer_projects::status_refresh_candidates(
+                status,
+                None,
+                &catalogue.projects(),
+                &mut connection,
+            )
+            .await?;
             assert_eq!(
                 candidates
                     .iter()
@@ -563,15 +582,23 @@ async fn viewer_projects_select_paused_projects_by_status() -> anyhow::Result<()
         }
     }
     assert_eq!(
-        list_viewer_projects::get_project(&"PAU".try_into()?, &mut connection)
-            .await?
-            .map(|project| project.status),
+        list_viewer_projects::get_project(
+            &"PAU".try_into()?,
+            &catalogue.projects(),
+            &mut connection
+        )
+        .await?
+        .map(|project| project.status),
         Some(ProjectStatus::Paused)
     );
     assert!(
-        list_viewer_projects::get_project(&"UNM".try_into()?, &mut connection)
-            .await?
-            .is_none()
+        list_viewer_projects::get_project(
+            &"UNM".try_into()?,
+            &catalogue.projects(),
+            &mut connection
+        )
+        .await?
+        .is_none()
     );
     Ok(())
 }
@@ -588,7 +615,8 @@ async fn sqlite_sorts_every_change_combination_before_project_pagination() -> an
     let directory = tempfile::tempdir()?;
     let state = SqliteAppState::open_for_test(directory.path()).await?;
     let mut connection = state.connection().await?;
-    register_project_status_combinations(&mut connection).await?;
+    let catalogue = InMemoryProjectCatalogue::default();
+    register_project_status_combinations(&mut connection, &catalogue).await?;
     let mut assert_page =
         async |sort, cursor, expected: &[&str], count_before| -> anyhow::Result<()> {
             let request = ListViewerProjects {
@@ -598,8 +626,12 @@ async fn sqlite_sorts_every_change_combination_before_project_pagination() -> an
                 status: ProjectStatusFilter::Active,
                 scope: gtl_models::projects::scope::ProjectScopeFilter::All,
             };
-            let page =
-                list_viewer_projects::execute(&unscoped(request.clone()), &mut connection).await?;
+            let page = list_viewer_projects::execute(
+                &unscoped(request.clone()),
+                &catalogue.projects(),
+                &mut connection,
+            )
+            .await?;
             assert_eq!(
                 page.projects()
                     .iter()
@@ -646,6 +678,7 @@ async fn sqlite_sorts_every_change_combination_before_project_pagination() -> an
     let candidates = list_viewer_projects::status_refresh_candidates(
         ProjectStatusFilter::Active,
         None,
+        &catalogue.projects(),
         &mut connection,
     )
     .await?;
@@ -673,7 +706,8 @@ async fn favorites_precede_every_secondary_sort_across_pages() -> anyhow::Result
     let directory = tempfile::tempdir()?;
     let state = SqliteAppState::open_for_test(directory.path()).await?;
     let mut connection = state.connection().await?;
-    register_project_status_combinations(&mut connection).await?;
+    let catalogue = InMemoryProjectCatalogue::default();
+    register_project_status_combinations(&mut connection, &catalogue).await?;
     for id in ["AA", "CC", "FF", "ZZ"] {
         update_project_favorite::execute(
             &UpdateProjectFavorite {
@@ -728,6 +762,7 @@ async fn favorites_precede_every_secondary_sort_across_pages() -> anyhow::Result
                     status: ProjectStatusFilter::All,
                     scope: gtl_models::projects::scope::ProjectScopeFilter::All,
                 }),
+                &catalogue.projects(),
                 &mut connection,
             )
             .await?;
@@ -763,6 +798,7 @@ async fn favorites_precede_every_secondary_sort_across_pages() -> anyhow::Result
 
 async fn register_project_status_combinations(
     connection: &mut sqlx::SqliteConnection,
+    catalogue: &InMemoryProjectCatalogue,
 ) -> anyhow::Result<()> {
     use gtl_application::projects::{list_viewer_projects, status_index};
     use gtl_models::repository::{
@@ -784,14 +820,16 @@ async fn register_project_status_combinations(
     for (index, (id, ahead, tracked, untracked)) in cases.into_iter().enumerate() {
         register_viewer_project(
             connection,
+            catalogue,
             id,
             &format!("Project {:02}", 20 - index),
             &format!("//fixture.invalid/repositories/repos/{id}"),
         )
         .await?;
-        let project = list_viewer_projects::get_project(&id.try_into()?, connection)
-            .await?
-            .unwrap();
+        let project =
+            list_viewer_projects::get_project(&id.try_into()?, &catalogue.projects(), connection)
+                .await?
+                .unwrap();
         let status = ViewerProjectStatus {
             project_id: project.id.clone(),
             comparison_branch: project.comparison_branch.clone(),
@@ -809,11 +847,12 @@ async fn register_project_status_combinations(
                 commits_ahead: gtl_models::git::CommitCount::new(ahead),
             },
         };
-        status_index::record(&project, Some(&status), connection).await?;
-        status_index::record(&project, None, connection).await?;
+        status_index::record(&project, Some(&status), &catalogue.projects(), connection).await?;
+        status_index::record(&project, None, &catalogue.projects(), connection).await?;
     }
     register_viewer_project(
         connection,
+        catalogue,
         "ZZ",
         "Unavailable",
         "//fixture.invalid/repositories/repos/ZZ",
@@ -829,35 +868,40 @@ async fn project_status_index_ignores_results_for_replaced_repositories() -> any
     let directory = tempfile::tempdir()?;
     let database = SqliteAppState::open_for_test(directory.path()).await?;
     let mut connection = database.connection().await?;
+    let catalogue = InMemoryProjectCatalogue::default();
     register_viewer_project(
         &mut connection,
+        &catalogue,
         "AA",
         "Original",
         "//fixture.invalid/repositories/repos/original",
     )
     .await?;
-    let replacement = sqlx::query(
-        "INSERT INTO git_project_sources (source_kind, source_value) VALUES ('directory', '//fixture.invalid/repositories/repos/replacement')",
+    let original = list_viewer_projects::get_project(
+        &"AA".try_into()?,
+        &catalogue.projects(),
+        &mut connection,
     )
-    .execute(&mut *connection)
     .await?
-    .last_insert_rowid();
-    let original = list_viewer_projects::get_project(&"AA".try_into()?, &mut connection)
-        .await?
-        .unwrap();
-    sqlx::query("UPDATE git_projects SET source_id = ?1 WHERE id = 'AA'")
-        .bind(replacement)
-        .execute(&mut *connection)
-        .await?;
-    status_index::record(&original, None, &mut connection).await?;
+    .unwrap();
+    catalogue.insert(catalogue_project(
+        "AA",
+        "Original",
+        "//fixture.invalid/repositories/repos/replacement",
+    ));
+    status_index::record(&original, None, &catalogue.projects(), &mut connection).await?;
     let indexed: u32 = sqlx::query_scalar("SELECT count(*) FROM git_project_status_index")
         .fetch_one(&mut *connection)
         .await?;
     assert_eq!(indexed, 0);
-    let current = list_viewer_projects::get_project(&"AA".try_into()?, &mut connection)
-        .await?
-        .unwrap();
-    status_index::record(&current, None, &mut connection).await?;
+    let current = list_viewer_projects::get_project(
+        &"AA".try_into()?,
+        &catalogue.projects(),
+        &mut connection,
+    )
+    .await?
+    .unwrap();
+    status_index::record(&current, None, &catalogue.projects(), &mut connection).await?;
     let indexed: u32 = sqlx::query_scalar("SELECT count(*) FROM git_project_status_index")
         .fetch_one(&mut *connection)
         .await?;

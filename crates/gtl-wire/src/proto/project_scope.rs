@@ -76,8 +76,14 @@ mod tests {
         .unwrap();
 
         assert_eq!(encode_scope(&scope).project_ids, ["API", "WEB"]);
+        assert_eq!(
+            decode_scope(v1::ProjectScope {
+                project_ids: Vec::new()
+            })
+            .map(|scope| scope.as_slice().len()),
+            Ok(0)
+        );
         for project_ids in [
-            Vec::new(),
             vec!["api".to_owned()],
             vec!["API".to_owned(), "API".to_owned()],
         ] {

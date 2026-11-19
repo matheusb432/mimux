@@ -197,9 +197,11 @@ impl ProjectSelection {
         {
             return Ok(Self::project(&id, true));
         }
-        let scope = pwf_client::config::ClientConfig::load()
+        let scope = projects
+            .get_default_scope()
+            .await
             .map_err(anyhow::Error::new)?
-            .default_project_scope
+            .projects()
             .map_or_default(|scope| scope.iter().map(ToString::to_string).collect());
         Ok(Self::everything(scope))
     }

@@ -25,20 +25,16 @@ async fn backlog_preserves_task_content_and_repeating_it_does_not_write(pool: sq
         .with_project("foo-bar", vec![original.clone()])
         .with_failure(InMemoryStoreFailure::ListTasks);
 
-    let result = backlog_task::execute(
-        &id,
-        &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
-    )
-    .await
-    .unwrap();
+    let result = backlog_task::execute(&id, &store, &crate::support::project_store(&pool))
+        .await
+        .unwrap();
 
     assert_eq!(result.outcome, BacklogTaskOutcome::Backlogged);
     assert_eq!(result.task.unwrap().status, TaskStatus::Backlog);
     let record = get_task_record::execute(
         &id,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
     )
     .await
@@ -50,19 +46,15 @@ async fn backlog_preserves_task_content_and_repeating_it_does_not_write(pool: sq
     assert_eq!(record.created_at, original.created_at);
     assert_eq!(record.completed_at, original.completed_at);
 
-    let result = backlog_task::execute(
-        &id,
-        &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
-    )
-    .await
-    .unwrap();
+    let result = backlog_task::execute(&id, &store, &crate::support::project_store(&pool))
+        .await
+        .unwrap();
     assert_eq!(result.outcome, BacklogTaskOutcome::AlreadyBacklogged);
     assert_eq!(
         get_task_record::execute(
             &id,
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone())
         )
         .await
@@ -90,13 +82,9 @@ async fn backlog_rejects_closed_tasks_without_changing_them(pool: sqlx::SqlitePo
             ..task_record(id.as_ref())
         };
         let store = InMemoryStore::default().with_project("foo-bar", vec![record.clone()]);
-        let error = backlog_task::execute(
-            &id,
-            &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
-        )
-        .await
-        .unwrap_err();
+        let error = backlog_task::execute(&id, &store, &crate::support::project_store(&pool))
+            .await
+            .unwrap_err();
         assert!(matches!(
             error,
             backlog_task::BacklogTaskError::ClosedTask { .. }
@@ -105,7 +93,7 @@ async fn backlog_rejects_closed_tasks_without_changing_them(pool: sqlx::SqlitePo
             get_task_record::execute(
                 &id,
                 &store,
-                &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+                &crate::support::project_store(&pool),
                 &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone())
             )
             .await

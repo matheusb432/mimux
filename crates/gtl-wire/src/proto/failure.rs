@@ -430,11 +430,8 @@ pub fn encode_project_failure(failure: &ProjectFailure) -> v1::ProjectFailure {
         ProjectFailure::AlreadyManaged => {
             Reason::AlreadyManaged(v1::ProjectFailureAlreadyManaged {})
         }
-        ProjectFailure::ScopeInvalid { path, diagnostic } => {
-            Reason::ScopeInvalid(v1::ProjectFailureScopeInvalid {
-                path: path.to_string_lossy().into_owned(),
-                diagnostic: diagnostic.to_string(),
-            })
+        ProjectFailure::ScopeFollowsProfile => {
+            Reason::ScopeFollowsProfile(v1::ProjectFailureScopeFollowsProfile {})
         }
         ProjectFailure::ScopeUnset => Reason::ScopeUnset(v1::ProjectFailureScopeUnset {}),
     };
@@ -483,10 +480,7 @@ pub fn decode_project_failure(failure: v1::ProjectFailure) -> Option<ProjectFail
         Reason::ScanStale(_) => ProjectFailure::ScanStale,
         Reason::AlreadyManaged(_) => ProjectFailure::AlreadyManaged,
         Reason::CommitCountUnavailable(_) => ProjectFailure::CommitCountUnavailable,
-        Reason::ScopeInvalid(value) => ProjectFailure::ScopeInvalid {
-            path: PathBuf::from(value.path),
-            diagnostic: ExternalDiagnostic::from(value.diagnostic),
-        },
+        Reason::ScopeFollowsProfile(_) => ProjectFailure::ScopeFollowsProfile,
         Reason::ScopeUnset(_) => ProjectFailure::ScopeUnset,
     })
 }
@@ -736,10 +730,7 @@ mod tests {
                 ),
             }),
             Failure::Project(ProjectFailure::CatalogueFull { projects_max: 4096 }),
-            Failure::Project(ProjectFailure::ScopeInvalid {
-                path: "//fixture.invalid/data/project-scope.json".into(),
-                diagnostic: ExternalDiagnostic::new("expected value at line 1 column 1"),
-            }),
+            Failure::Project(ProjectFailure::ScopeFollowsProfile),
             Failure::Project(ProjectFailure::ScopeUnset),
             Failure::Repository(RepositoryFailure::SearchFailed {
                 path: "//fixture.invalid/repositories/work".into(),

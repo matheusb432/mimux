@@ -115,22 +115,27 @@ async fn the_frozen_release_database_moves_into_the_git_tables_and_stays_beside_
         .unwrap();
     writer.close().await.unwrap();
 
-    assert_eq!(outcome, LegacyImport::Imported { rows: 7 });
+    assert_eq!(outcome, LegacyImport::Imported { rows: 6 });
     let mut connection = fixture.state.connection().await.unwrap();
-    let project: (String, String, bool, String) = sqlx::query_as(
-        "SELECT p.title, p.comparison_branch, p.favorite, s.source_value \
-         FROM git_projects p JOIN git_project_sources s USING (source_id) WHERE p.id = 'EX'",
+    let settings: (String, bool) = sqlx::query_as(
+        "SELECT comparison_branch, favorite FROM git_project_settings WHERE project_id = 'EX'",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(settings, ("develop".into(), true));
+    let legacy: (String, String, String) = sqlx::query_as(
+        "SELECT title, source_value, groups_json FROM git_legacy_projects WHERE id = 'EX'",
     )
     .fetch_one(&mut *connection)
     .await
     .unwrap();
     assert_eq!(
-        project,
+        legacy,
         (
             "Example".into(),
-            "develop".into(),
-            true,
-            "/repositories/example".into()
+            "/repositories/example".into(),
+            r#"["tools"]"#.into()
         )
     );
     let tab_history: i64 = sqlx::query_scalar("SELECT history_id FROM git_viewer_tabs")
@@ -184,7 +189,7 @@ async fn another_schema_version_is_refused_and_left_in_place() {
         "{error:?}"
     );
     assert!(fixture.legacy_path().exists());
-    assert_eq!(fixture.count("git_projects").await, 0);
+    assert_eq!(fixture.count("git_project_settings").await, 0);
 }
 
 #[tokio::test]
@@ -192,8 +197,8 @@ async fn a_failed_copy_leaves_the_git_tables_and_the_legacy_file_unchanged() {
     let fixture = Fixture::new().await;
     drop(fixture.write_legacy(LEGACY_ROWS).await);
     sqlx::raw_sql(
-        "INSERT INTO git_project_sources (source_id, source_kind, source_value)
-         VALUES (4, 'directory', '/repositories/already-here');",
+        "INSERT INTO git_legacy_projects (id, title, source_value, created_at)
+         VALUES ('EX', 'Already here', '/repositories/already-here', '2026-01-01T00:00:00.000Z');",
     )
     .execute(&mut *fixture.state.connection().await.unwrap())
     .await
@@ -205,8 +210,8 @@ async fn a_failed_copy_leaves_the_git_tables_and_the_legacy_file_unchanged() {
 
     assert!(matches!(error, LegacyImportError::Copy { .. }), "{error:?}");
     assert!(fixture.legacy_path().exists());
-    assert_eq!(fixture.count("git_project_sources").await, 1);
-    assert_eq!(fixture.count("git_projects").await, 0);
+    assert_eq!(fixture.count("git_legacy_projects").await, 1);
+    assert_eq!(fixture.count("git_project_settings").await, 0);
     assert_eq!(fixture.count("git_legacy_imports").await, 0);
 }
 
@@ -224,6 +229,6 @@ async fn a_start_after_an_interrupted_rename_renames_without_copying_again() {
         .unwrap();
 
     assert_eq!(outcome, LegacyImport::Renamed);
-    assert_eq!(fixture.count("git_projects").await, 1);
+    assert_eq!(fixture.count("git_project_settings").await, 1);
     assert!(!fixture.legacy_path().exists());
 }

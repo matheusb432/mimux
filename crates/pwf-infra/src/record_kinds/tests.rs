@@ -60,7 +60,10 @@ async fn apply(
     .unwrap()
 }
 
-const PROJECT: &str = r#"{"title":"foo","source":{"kind":"directory","value":"~/projects/foo"},
+const PROJECT: &str =
+    r#"{"tasks_kind":"directory","tasks_path":"~/tasks/foo","obsidian_vault":"~/notes"}"#;
+/// A box on an older release also sends the project's title, source, and creation time.
+const PROJECT_OLDER: &str = r#"{"title":"foo","source":{"kind":"directory","value":"~/projects/foo"},
     "tasks_kind":"directory","tasks_path":"~/tasks/foo","obsidian_vault":null,
     "created_at":"2026-07-26T00:00:00.000Z"}"#;
 
@@ -83,19 +86,41 @@ async fn a_project_applies_and_reads_back_its_home_relative_paths(pool: SqlitePo
     apply(&mut connection, &project, Some(PROJECT), 5)
         .await
         .unwrap();
-    sqlx::query("UPDATE tasks_projects SET tasks_path = '/home/u/tasks/foo'")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE tasks_project_settings \
+         SET tasks_path = '/home/u/tasks/foo', obsidian_vault = '/home/u/notes'",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
 
     let read = RecordKindReads::read(&kinds(), &project, &mut *connection)
         .await
         .unwrap()
         .unwrap();
-    let read: ProjectRecordValue = decode_record_value(read.as_bytes()).unwrap();
+    let read: ProjectSettingsRecordValue = decode_record_value(read.as_bytes()).unwrap();
     assert_eq!(read.tasks_path, "~/tasks/foo");
-    assert_eq!(read.source.unwrap().value, "~/projects/foo");
+    assert_eq!(read.obsidian_vault.as_deref(), Some("~/notes"));
     assert_eq!(local_stamps(&mut connection).await, Vec::new());
+}
+
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
+async fn an_older_boxs_project_value_applies_its_settings(pool: SqlitePool) {
+    let mut connection = applying(&pool).await;
+    apply(
+        &mut connection,
+        &name(TasksRecordKind::Project, "FOO"),
+        Some(PROJECT_OLDER),
+        5,
+    )
+    .await
+    .unwrap();
+    let held: (String, Option<String>) =
+        sqlx::query_as("SELECT tasks_path, obsidian_vault FROM tasks_project_settings")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+    assert_eq!(held, ("~/tasks/foo".to_owned(), None));
 }
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
@@ -249,7 +274,7 @@ async fn a_deleted_project_takes_its_records_with_the_deletions_version(pool: Sq
         removed.contains(&("tasks.task_group".into(), 9, true)),
         "{removed:?}"
     );
-    let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks_projects")
+    let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks_project_settings")
         .fetch_one(&mut *connection)
         .await
         .unwrap();
@@ -274,7 +299,7 @@ async fn task_numbers_merge_by_maximum(pool: SqlitePool) {
         .unwrap();
     apply(&mut connection, &number, Some("7"), 7).await.unwrap();
 
-    let held: i64 = sqlx::query_scalar("SELECT last_task_number FROM tasks_projects")
+    let held: i64 = sqlx::query_scalar("SELECT last_task_number FROM tasks_project_settings")
         .fetch_one(&mut *connection)
         .await
         .unwrap();

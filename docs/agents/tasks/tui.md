@@ -5,7 +5,7 @@ A task ID, such as `PWF-0001` or `pwf1`, browses its project with the task's sta
 Every other start opens in browsing mode with an empty search; `/` opens the search prompt.
 An explicit project wins; otherwise startup selects the active project whose registered task or session/source directory contains the working directory.
 The deepest containing directory wins, including through symlinks and home shorthand.
-Outside registered directories it browses the box's `default_project_scope` from `client.toml`, or all active projects without one.
+Outside registered directories it browses the [default scope](cli.md#default-project-scope), the active mimux profile's projects, or all active projects without one.
 The in-app project picker can switch to all projects, bypassing the default scope; refresh retains that choice.
 Browsing is borderless so the top of the record list and the selected record get the space.
 One header row shows the scope, status, a non-default kind filter, and the search on the left, and pending work, the edited record, or record counts and the change feed on the right.

@@ -1,13 +1,7 @@
 use std::path::PathBuf;
 
-use pwf_models::{
-    project::{HomeDirectory, ProjectId, ProjectIdentity, ProjectName, ProjectTasks},
-    task::TaskId,
-};
-use pwf_wire::{
-    project::{GetProject, ProjectFields, ProjectStatusFilter, RenameProject},
-    task::StoredBlockedBy,
-};
+use pwf_models::project::{HomeDirectory, ProjectId, ProjectIdentity, ProjectName, ProjectTasks};
+use pwf_wire::project::{GetProject, ProjectFields, ProjectStatusFilter, RenameProject};
 
 use super::{
     Project, TaskLocationError,
@@ -19,20 +13,10 @@ use crate::ports::{
     project_task_files::{
         ProjectTaskFilesClient, ProjectTaskFilesRenameCommit, StagedProjectTaskFilesRename,
     },
-    task_vault::TaskVault,
 };
 
 #[derive(Debug, thiserror::Error)]
 pub enum RenameProjectError {
-    #[error("cannot change project {project_id} ID while other projects reference it; dependent tasks: {}", dependents.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "))]
-    ExternalDependents {
-        project_id: ProjectId,
-        dependents: Vec<TaskId>,
-    },
-    #[error(
-        "cannot verify project rename dependencies: task {task} has malformed blocked_by metadata"
-    )]
-    MalformedDependencies { task: TaskId },
     #[error("project rename failed: project not found: {id}")]
     SourceProjectNotFound { id: ProjectId },
     #[error("project rename failed: project changed while task files were staged: {id}")]
@@ -41,6 +25,13 @@ pub enum RenameProjectError {
     DestinationProjectIdExists { id: ProjectId },
     #[error("project rename failed: project title already exists: {title}")]
     DestinationProjectTitleExists { title: ProjectName },
+    #[error("project rename failed: project {id} keeps its ID, which mimux's project list owns")]
+    ProjectIdFixed { id: ProjectId },
+    #[error(
+        "project rename failed: another project in mimux's project list has the directory {}",
+        directory.display()
+    )]
+    DestinationDirectoryExists { directory: PathBuf },
     #[error(
         "project task directory {} lies inside project {project}'s task directory",
         path.display()
@@ -94,13 +85,13 @@ pub enum RenameProjectError {
     },
 }
 
-/// Replaces one managed project's registry identity, locations, and task files.
+/// Replaces one managed project's title, locations, and task files; its ID is the catalogue's and
+/// stays.
 #[cqrsy::command]
 pub async fn execute(
     command: RenameProject,
     project_store: &impl ProjectStore,
     task_files: &impl ProjectTaskFilesClient,
-    tasks: &impl TaskVault,
     home: &HomeDirectory,
 ) -> Result<Project, RenameProjectError> {
     let current = get_project::execute(
@@ -113,7 +104,7 @@ pub async fn execute(
     .await
     .map_err(get_project_error)?;
     if current.id != command.fields.id {
-        reject_external_dependents(&current.id, project_store, tasks).await?;
+        return Err(RenameProjectError::ProjectIdFixed { id: current.id });
     }
     let source_tasks = resolve_tasks_path(&current.id, &current.tasks, home)?;
     let destination_tasks = resolve_tasks_path(&command.fields.id, &command.fields.tasks, home)?;
@@ -188,50 +179,6 @@ pub async fn execute(
             }
         }
     }
-}
-
-async fn reject_external_dependents(
-    project_id: &ProjectId,
-    projects: &impl ProjectStore,
-    tasks: &impl TaskVault,
-) -> Result<(), RenameProjectError> {
-    let projects = projects
-        .list_projects(ProjectStatusFilter::IncludingPaused)
-        .await
-        .map_err(|source| RenameProjectError::Unexpected {
-            context: "listing projects for dependency checks",
-            source: anyhow::Error::new(source),
-        })?;
-    let mut dependents = Vec::new();
-    for project in projects.iter().filter(|project| &project.id != project_id) {
-        let records = tasks.list_task_dependencies(project).map_err(|source| {
-            RenameProjectError::Unexpected {
-                context: "reading external task dependencies",
-                source: anyhow::Error::new(source),
-            }
-        })?;
-        for (id, record) in records {
-            match record.blocked_by {
-                StoredBlockedBy::Valid(blockers)
-                    if blockers.iter().any(|id| id.project_id() == project_id) =>
-                {
-                    dependents.push(id);
-                }
-                StoredBlockedBy::Malformed { .. } => {
-                    return Err(RenameProjectError::MalformedDependencies { task: id });
-                }
-                StoredBlockedBy::Absent | StoredBlockedBy::Valid(_) => {}
-            }
-        }
-    }
-    if dependents.is_empty() {
-        return Ok(());
-    }
-    dependents.sort_unstable();
-    Err(RenameProjectError::ExternalDependents {
-        project_id: project_id.clone(),
-        dependents,
-    })
 }
 
 /// Compares resolved paths lexically, so each project owns the subtree below its directory.

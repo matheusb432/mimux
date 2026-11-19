@@ -24,7 +24,7 @@ async fn retrieval_preserves_malformed_metadata(pool: sqlx::SqlitePool) {
     let result = get_task_record::execute(
         &record.id,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
     )
     .await
@@ -40,7 +40,7 @@ async fn retrieval_preserves_source_and_revision(pool: sqlx::SqlitePool) {
     let record = get_task_record::execute(
         &"FOO-0001".parse().unwrap(),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
     )
     .await
@@ -59,7 +59,7 @@ async fn absent_tasks_and_ineligible_projects_are_not_found(pool: sqlx::SqlitePo
         let error = get_task_record::execute(
             &id.parse().unwrap(),
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         )
         .await
@@ -84,7 +84,7 @@ async fn ungrouped_reads_reject_an_unrelated_invalid_group_tree(pool: sqlx::Sqli
         .unwrap();
     let record = task_record("FOO-0001");
     let tasks = InMemoryStore::default().with_project("foo", vec![record.clone()]);
-    let projects = pwf_infra::project_store::SqliteProjectStore::new(pool.clone());
+    let projects = crate::support::project_store(&pool);
     let groups = pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool);
     let record_error = get_task_record::execute(&record.id, &tasks, &projects, &groups)
         .await

@@ -18,7 +18,7 @@ fn rename_commit_failure_rolls_back_and_allows_retry() {
     fs::create_dir_all(&source).unwrap();
     write_project_rename_fixture(&tasks).unwrap();
     let source_project_id = project_id("OLD").unwrap();
-    let destination_project_id = project_id("NEW").unwrap();
+    let destination_project_id = project_id("OLD").unwrap();
     fixture
         .add_with_home(
             &source_project_id,
@@ -58,7 +58,6 @@ fn rename_commit_failure_rolls_back_and_allows_retry() {
         success_json(fixture.run(&["project", "get", "OLD"]).unwrap()).unwrap(),
         created
     );
-    assert_failure(fixture.run(&["project", "get", "NEW"]).unwrap(), &["NEW"]).unwrap();
     assert!(fixture.run(&["get", "OLD-0079"]).unwrap().status.success());
 
     let retried = success_json(fixture.run_with_home(&rename_arguments, &home).unwrap()).unwrap();
@@ -72,7 +71,7 @@ fn rename_commit_failure_rolls_back_and_allows_retry() {
         destination_tasks.to_str().unwrap(),
         false,
     );
-    assert!(fixture.run(&["get", "NEW-0079"]).unwrap().status.success());
+    assert!(fixture.run(&["get", "OLD-0079"]).unwrap().status.success());
 }
 
 #[cfg(unix)]

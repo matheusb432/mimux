@@ -204,7 +204,7 @@ mod tests {
         let projects = [
             alpha.clone(),
             project("ALT", "alpha-2", ProjectStatus::Active),
-            project("PAU", "alpha-3", ProjectStatus::Paused),
+            project("PAU", "alpha-3", ProjectStatus::PAUSED),
         ];
         let next = |running: &[&str]| {
             let running: Vec<SessionName> = running.iter().map(|running| name(running)).collect();

@@ -10,6 +10,12 @@ pub enum AddProjectError {
     DuplicateProjectId { id: ProjectId },
     #[error("project title already exists: {title}")]
     DuplicateProjectTitle { title: ProjectName },
+    #[error(
+        "mimux's project list already has project {id}, titled {title}; add it with that title to track its tasks"
+    )]
+    CatalogueTitleDiffers { id: ProjectId, title: ProjectName },
+    #[error("another project in mimux's project list has the directory {}", directory.display())]
+    DuplicateProjectDirectory { directory: std::path::PathBuf },
     #[error(transparent)]
     TaskLocation(#[from] TaskLocationError),
     #[error("{context}: {source}")]

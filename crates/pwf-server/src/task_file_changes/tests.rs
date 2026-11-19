@@ -14,7 +14,10 @@ use pwf_application::{
         task_claims::{ClaimGrant, ClaimOutcome},
     },
 };
-use pwf_infra::{obsidian::TaskDirectoryWatcher, user_settings::TomlSettingsStore};
+use pwf_infra::{
+    obsidian::TaskDirectoryWatcher, project_catalogue_fake::FakeProjectCatalogue,
+    user_settings::TomlSettingsStore,
+};
 use pwf_models::{
     project::{HomeDirectory, ProjectId},
     task::TaskStatus,
@@ -39,7 +42,7 @@ async fn fixture() -> anyhow::Result<Fixture> {
     let root = tempfile::tempdir()?;
     let database = root.path().join("pwf.sqlite3");
     crate::state::migrate_test_database(&database).await?;
-    let state = AppState::new(
+    let state = AppState::with_test_catalogue(
         pwf_infra::database::build_pool(&database).await?,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
@@ -47,11 +50,15 @@ async fn fixture() -> anyhow::Result<Fixture> {
     );
     let directory = root.path().join("tasks");
     fs::create_dir(&directory)?;
-    sqlx::query(
-        "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', ?)",
+    FakeProjectCatalogue::insert_tracked(
+        &state.pool,
+        "FOO",
+        "foo",
+        directory
+            .to_str()
+            .context("task directory is not Unicode")?,
+        false,
     )
-    .bind(directory.to_str().context("task directory is not Unicode")?)
-    .execute(&state.pool)
     .await?;
     write_task(&directory, "FOO-0001", "active")?;
     write_task(&directory, "FOO-0002", "active")?;
@@ -317,7 +324,7 @@ async fn imports_file_finished_tasks_into_done_including_paused_projects() -> an
     let root = tempfile::tempdir()?;
     let database = root.path().join("pwf.sqlite3");
     crate::state::migrate_test_database(&database).await?;
-    let state = AppState::new(
+    let state = AppState::with_test_catalogue(
         pwf_infra::database::build_pool(&database).await?,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
@@ -330,19 +337,15 @@ async fn imports_file_finished_tasks_into_done_including_paused_projects() -> an
         ("BAR", &paused, Some("2026-01-01T00:00:00Z")),
     ] {
         fs::create_dir(directory)?;
-        sqlx::query(
-            "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path, paused_at)
-            VALUES (?, ?, 'directory', ?, ?)",
-        )
-        .bind(id)
-        .bind(id.to_lowercase())
-        .bind(
+        FakeProjectCatalogue::insert_tracked(
+            &state.pool,
+            id,
+            &id.to_lowercase(),
             directory
                 .to_str()
                 .context("task directory is not Unicode")?,
+            paused_at.is_some(),
         )
-        .bind(paused_at)
-        .execute(&state.pool)
         .await?;
     }
     write_task(&active, "FOO-0001", "active")?;

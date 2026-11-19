@@ -209,32 +209,63 @@ pub enum ProjectCommand {
     },
     /// Upload a file to the project's upload destination and print where it went.
     Upload(crate::file::ProjectUploadArguments),
-    /// List all projects, including paused projects, in project-ID order.
+    /// Clone the missing checkout of one managed project, or of every managed project, from its
+    /// git remote; paused projects are included and existing directories are left alone.
+    Clone(crate::project::clone::Arguments),
+    /// Archive a managed project's working tree as tar+zstd, honoring its ignore files, or every
+    /// active project that includes itself in full exports into one tar.
+    Export(Box<crate::project::export::Arguments>),
+    /// List all projects, including paused and unmanaged projects, in project-ID order.
     List {
         /// Emit complete project records as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Get one complete project record as JSON.
+    /// Print `directory<TAB>ID<TAB>display name` for each active project, in ID order.
+    #[command(name = "ls")]
+    Ls {
+        /// List a profile's active projects in the profile's order: this box's active profile, or
+        /// the named profile.
+        #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
+        profile: Option<String>,
+    },
+    /// Get one complete project record as JSON, or one of its values.
     Get {
         /// Project ID.
         #[arg(value_parser = parse_project_id)]
         project_id: ProjectId,
+        /// Print only this value.
+        #[arg(long, value_enum)]
+        field: Option<crate::project::ProjectField>,
     },
-    /// Pause one project and hide it from profiles, Files, and Terminal.
-    Pause {
-        /// Project ID.
+    /// Pause one project, or every managed project of a kind, and hide them from profiles, Files,
+    /// and Terminal.
+    Pause(crate::project::SelectionArguments),
+    /// Resume one project, or the projects of a kind that a pause by kind paused, and restore
+    /// their retained profile memberships; projects paused by ID stay paused until resumed by ID.
+    Resume(crate::project::SelectionArguments),
+    /// Take a project out of management, hiding it wherever a paused project is hidden.
+    Unmanage {
         #[arg(value_parser = parse_project_id)]
         project_id: ProjectId,
         /// Emit the result as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Resume one project and restore its retained profile memberships.
-    Resume {
-        /// Project ID.
+    /// Bring an unmanaged project back under management.
+    Manage {
         #[arg(value_parser = parse_project_id)]
         project_id: ProjectId,
+        /// Emit the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace a project's groups; no groups clears them.
+    Groups {
+        #[arg(value_parser = parse_project_id)]
+        project_id: ProjectId,
+        #[arg(value_name = "GROUP")]
+        groups: Vec<String>,
         /// Emit the result as JSON.
         #[arg(long)]
         json: bool,

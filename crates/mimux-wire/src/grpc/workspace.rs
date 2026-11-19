@@ -542,6 +542,12 @@ fn encode_project(project: &ProjectValue) -> pb::WorkspaceProject {
         terminal_tab_title: project.terminal_tab_title.clone(),
         quick_read_mode: project.quick_read_mode.clone(),
         terminal_layout: project.terminal_layout.as_ref().map(ToString::to_string),
+        git_remote: project.git_remote.clone(),
+        affiliation: project.affiliation.clone(),
+        groups: project.groups.clone(),
+        include_in_full_export: project.include_in_full_export,
+        paused_by: project.paused_by.clone(),
+        unmanaged_at: project.unmanaged_at.clone(),
     }
 }
 
@@ -764,6 +770,12 @@ fn decode_project(project: pb::WorkspaceProject) -> Result<ProjectValue, DecodeM
             .terminal_layout
             .map(|layout| shared_id(layout, "project.terminal_layout"))
             .transpose()?,
+        git_remote: project.git_remote,
+        affiliation: project.affiliation,
+        groups: project.groups,
+        include_in_full_export: project.include_in_full_export,
+        paused_by: project.paused_by,
+        unmanaged_at: project.unmanaged_at,
     })
 }
 

@@ -18,8 +18,9 @@ use mimux_models::{
     CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
     CmdPaletteMenuTarget, FileIconTheme, HostSession, NewProject, PatchField, Profile,
     ProfileFileFilter, ProfileId, ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project,
-    ProjectAppearance, ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
-    ProjectMoveDirection, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ProjectAffiliation, ProjectAppearance, ProjectChanges, ProjectColor, ProjectFileIgnoreMode,
+    ProjectGitRemote, ProjectGroups, ProjectIcon, ProjectId, ProjectMoveDirection,
+    ProjectMuxSessionName, ProjectName, ProjectPath, ProjectPauseSelector,
     ProjectPushNotifications, ProjectQuickReadMode, ProjectStatus, ProjectUpdateWarning,
     ProjectUpdateWarnings, RemoteHost, SessionName, SetField, TerminalAction,
     TerminalActionAppearance, TerminalActionConfiguration, TerminalActionDefinition,
@@ -115,6 +116,14 @@ impl From<&Project> for pb::Project {
             mux_session_name: project.mux_session_name().to_string(),
             color: project.configured_color().map(|color| color.to_string()),
             status: i32::from(pb::ProjectStatus::from(project.status())),
+            paused_by: project
+                .status()
+                .paused_by()
+                .map(|selector| i32::from(pb::ProjectPauseSelector::from(selector))),
+            git_remote: project.git_remote().map(ToString::to_string),
+            affiliation: i32::from(pb::ProjectAffiliation::from(project.affiliation())),
+            groups: project.groups().to_strings(),
+            include_in_full_export: project.include_in_full_export(),
             appearance: Some(project.appearance().into()),
             viewable_extensions: project
                 .viewable_extensions()
@@ -163,8 +172,16 @@ impl TryFrom<pb::Project> for Project {
                     .appearance
                     .ok_or(DecodeModelError::MissingField("project.appearance"))?,
             )?,
-            decode_project_status(project.status)?,
+            decode_project_status(project.status, project.paused_by)?,
         )
+        .with_git_remote(decode_git_remote(project.git_remote, "project.git_remote")?)
+        .with_affiliation(match project.affiliation {
+            // A server that predates affiliations sends none; its projects are personal.
+            0 => ProjectAffiliation::Personal,
+            value => decode_project_affiliation(value, "project.affiliation")?,
+        })
+        .with_groups(decode_groups(project.groups, "project.groups")?)
+        .with_include_in_full_export(project.include_in_full_export)
         .with_terminal_layout(
             project
                 .terminal_layout
@@ -211,6 +228,10 @@ impl From<&NewProject> for pb::NewProject {
                 project.push_notifications,
             )),
             terminal_layout: Some(project.terminal_layout.into()),
+            git_remote: project.git_remote.as_ref().map(ToString::to_string),
+            affiliation: Some(i32::from(pb::ProjectAffiliation::from(project.affiliation))),
+            groups: project.groups.to_strings(),
+            include_in_full_export: Some(project.include_in_full_export),
         }
     }
 }
@@ -253,6 +274,14 @@ impl TryFrom<pb::NewProject> for NewProject {
                 .terminal_layout
                 .ok_or(DecodeModelError::MissingField("project.terminal_layout"))?
                 .try_into()?,
+            git_remote: decode_git_remote(project.git_remote, "project.git_remote")?,
+            affiliation: project
+                .affiliation
+                .map(|value| decode_project_affiliation(value, "project.affiliation"))
+                .transpose()?
+                .unwrap_or_default(),
+            groups: decode_groups(project.groups, "project.groups")?,
+            include_in_full_export: project.include_in_full_export.unwrap_or(true),
         })
     }
 }
@@ -305,6 +334,19 @@ impl From<&ProjectChanges> for pb::ProjectChanges {
                 .push_notifications
                 .map(|setting| i32::from(pb::ProjectPushNotifications::from(setting)))
                 .into_option(),
+            git_remote: encode_string_patch(changes.git_remote.as_ref().map(ToString::to_string)),
+            affiliation: changes
+                .affiliation
+                .map(|affiliation| i32::from(pb::ProjectAffiliation::from(affiliation)))
+                .into_option(),
+            groups: changes
+                .groups
+                .as_ref()
+                .map(|groups| pb::ProjectGroups {
+                    groups: groups.to_strings(),
+                })
+                .into_option(),
+            include_in_full_export: changes.include_in_full_export.into_option(),
         }
     }
 }
@@ -358,8 +400,68 @@ impl TryFrom<pb::ProjectChanges> for ProjectChanges {
                 .map(|value| decode_project_push_notifications(value, "push_notifications"))
                 .transpose()?
                 .into(),
+            git_remote: decode_string_patch(changes.git_remote, "git_remote", |value| {
+                ProjectGitRemote::try_new(value).ok()
+            })?,
+            affiliation: changes
+                .affiliation
+                .map(|value| decode_project_affiliation(value, "affiliation"))
+                .transpose()?
+                .into(),
+            groups: decode_set_field(changes.groups, "groups", |groups| {
+                ProjectGroups::try_new(groups.groups).ok()
+            })?,
+            include_in_full_export: changes.include_in_full_export.into(),
         })
     }
+}
+
+impl From<ProjectAffiliation> for pb::ProjectAffiliation {
+    fn from(affiliation: ProjectAffiliation) -> Self {
+        match affiliation {
+            ProjectAffiliation::Personal => Self::Personal,
+            ProjectAffiliation::Work => Self::Work,
+        }
+    }
+}
+
+pub fn decode_project_affiliation(
+    value: i32,
+    field: &'static str,
+) -> Result<ProjectAffiliation, DecodeModelError> {
+    match pb::ProjectAffiliation::try_from(value) {
+        Ok(pb::ProjectAffiliation::Personal) => Ok(ProjectAffiliation::Personal),
+        Ok(pb::ProjectAffiliation::Work) => Ok(ProjectAffiliation::Work),
+        Ok(pb::ProjectAffiliation::Unspecified) | Err(_) => {
+            Err(DecodeModelError::UnknownEnum(field))
+        }
+    }
+}
+
+impl From<ProjectPauseSelector> for pb::ProjectPauseSelector {
+    fn from(selector: ProjectPauseSelector) -> Self {
+        match selector {
+            ProjectPauseSelector::Id => Self::Id,
+            ProjectPauseSelector::Affiliation => Self::Affiliation,
+        }
+    }
+}
+
+fn decode_git_remote(
+    value: Option<String>,
+    field: &'static str,
+) -> Result<Option<ProjectGitRemote>, DecodeModelError> {
+    value
+        .map(ProjectGitRemote::try_new)
+        .transpose()
+        .map_err(|_| DecodeModelError::InvalidField(field))
+}
+
+fn decode_groups(
+    values: Vec<String>,
+    field: &'static str,
+) -> Result<ProjectGroups, DecodeModelError> {
+    ProjectGroups::try_new(values).map_err(|_| DecodeModelError::InvalidField(field))
 }
 
 impl From<ProjectQuickReadMode> for pb::ProjectQuickReadMode {
@@ -430,7 +532,8 @@ impl From<ProjectStatus> for pb::ProjectStatus {
     fn from(status: ProjectStatus) -> Self {
         match status {
             ProjectStatus::Active => Self::Active,
-            ProjectStatus::Paused => Self::Paused,
+            ProjectStatus::Paused { .. } => Self::Paused,
+            ProjectStatus::Unmanaged { .. } => Self::Unmanaged,
         }
     }
 }
@@ -596,13 +699,32 @@ pub fn decode_terminal_tab_title_mode(
     }
 }
 
-fn decode_project_status(value: i32) -> Result<ProjectStatus, DecodeModelError> {
+fn decode_project_status(
+    value: i32,
+    paused_by: Option<i32>,
+) -> Result<ProjectStatus, DecodeModelError> {
+    let paused_by = paused_by
+        .map(|value| match pb::ProjectPauseSelector::try_from(value) {
+            Ok(pb::ProjectPauseSelector::Id) => Ok(ProjectPauseSelector::Id),
+            Ok(pb::ProjectPauseSelector::Affiliation) => Ok(ProjectPauseSelector::Affiliation),
+            Ok(pb::ProjectPauseSelector::Unspecified) | Err(_) => {
+                Err(DecodeModelError::UnknownEnum("project.paused_by"))
+            }
+        })
+        .transpose()?;
     match pb::ProjectStatus::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("project.status"))?
     {
         pb::ProjectStatus::Unspecified => Err(DecodeModelError::UnknownEnum("project.status")),
+        pb::ProjectStatus::Active if paused_by.is_some() => {
+            Err(DecodeModelError::InvalidField("project.paused_by"))
+        }
         pb::ProjectStatus::Active => Ok(ProjectStatus::Active),
-        pb::ProjectStatus::Paused => Ok(ProjectStatus::Paused),
+        // A server that predates pause selectors paused every project by its ID.
+        pb::ProjectStatus::Paused => Ok(ProjectStatus::Paused {
+            by: paused_by.unwrap_or(ProjectPauseSelector::Id),
+        }),
+        pb::ProjectStatus::Unmanaged => Ok(ProjectStatus::Unmanaged { paused: paused_by }),
     }
 }
 
@@ -1605,11 +1727,62 @@ mod tests {
             ProjectStatus::Active,
         )
         .with_file_ignore_mode(ProjectFileIgnoreMode::ShowAll)
-        .with_push_notifications(ProjectPushNotifications::Enabled);
+        .with_push_notifications(ProjectPushNotifications::Enabled)
+        .with_git_remote(Some(
+            ProjectGitRemote::try_new("git@example.com:me/mimux.git".to_owned()).unwrap(),
+        ))
+        .with_affiliation(ProjectAffiliation::Work)
+        .with_groups(ProjectGroups::try_new(vec!["rust".to_owned()]).unwrap())
+        .with_include_in_full_export(false);
 
-        let decoded = Project::try_from(pb::Project::from(&project)).unwrap();
+        for status in [
+            ProjectStatus::Active,
+            ProjectStatus::Paused {
+                by: ProjectPauseSelector::Affiliation,
+            },
+            ProjectStatus::Unmanaged { paused: None },
+            ProjectStatus::Unmanaged {
+                paused: Some(ProjectPauseSelector::Id),
+            },
+        ] {
+            let project = Project::new_with_appearance(
+                project.id().clone(),
+                project.display_name().clone(),
+                project.mux_session_name().clone(),
+                project.path().clone(),
+                project.configured_color(),
+                project.appearance().clone(),
+                status,
+            )
+            .with_file_ignore_mode(project.file_ignore_mode())
+            .with_push_notifications(project.push_notifications())
+            .with_git_remote(project.git_remote().cloned())
+            .with_affiliation(project.affiliation())
+            .with_groups(project.groups().clone())
+            .with_include_in_full_export(project.include_in_full_export());
+            let decoded = Project::try_from(pb::Project::from(&project)).unwrap();
+            assert_eq!(decoded, project);
+        }
+    }
 
-        assert_eq!(decoded, project);
+    #[test]
+    fn a_project_from_an_older_server_is_personal_and_paused_by_its_id() {
+        let project = Project::new(
+            ProjectId::try_new("MUX".to_owned()).unwrap(),
+            ProjectName::try_new("mimux".to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+            ProjectPath::try_new("/srv/mimux".into()).unwrap(),
+            None,
+            ProjectStatus::PAUSED,
+        );
+        let older = pb::Project {
+            affiliation: 0,
+            paused_by: None,
+            ..pb::Project::from(&project)
+        };
+        let decoded = Project::try_from(older).unwrap();
+        assert_eq!(decoded.affiliation(), ProjectAffiliation::Personal);
+        assert_eq!(decoded.status(), ProjectStatus::PAUSED);
     }
 
     #[test]
@@ -1897,13 +2070,23 @@ mod tests {
             file_ignore_mode: SetField::Set(ProjectFileIgnoreMode::ShowAll),
             upload_directory: SetField::Set(ProjectUploadDirectory::default()),
             push_notifications: SetField::Set(ProjectPushNotifications::Disabled),
+            git_remote: PatchField::Set(
+                ProjectGitRemote::try_new("git@example.com:me/mimux.git".to_owned()).unwrap(),
+            ),
+            affiliation: SetField::Set(ProjectAffiliation::Work),
+            groups: SetField::Set(
+                ProjectGroups::try_new(["rust", "apps"].map(str::to_owned).to_vec()).unwrap(),
+            ),
+            include_in_full_export: SetField::Set(false),
         };
-        let cleared_color = ProjectChanges {
+        let cleared = ProjectChanges {
             color: PatchField::Clear,
+            git_remote: PatchField::Clear,
+            groups: SetField::Set(ProjectGroups::default()),
             ..ProjectChanges::default()
         };
 
-        for expected in [changes, cleared_color, ProjectChanges::default()] {
+        for expected in [changes, cleared, ProjectChanges::default()] {
             let decoded = ProjectChanges::try_from(pb::ProjectChanges::from(&expected)).unwrap();
             assert_eq!(decoded, expected);
         }

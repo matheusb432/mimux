@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 stage-trace = ["gtl-stage-trace/enabled"]
 # The test harness that serves the module on a local endpoint, for other packages' tests.
-testing = ["gtl-infra/testing"]
+testing = ["gtl-application/testing", "gtl-infra/testing"]
 
 [dependencies]
 anyhow.workspace = true

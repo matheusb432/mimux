@@ -74,9 +74,13 @@ fn decode_project(project: pb::Project) -> Result<Project, ToolError> {
     })
 }
 
-/// `MUX [paused] Mimux`, the line that starts both forms.
+/// `MUX [paused] Mimux`, or `[unmanaged]`, the line that starts both forms.
 fn heading(project: &Project) -> String {
-    let paused = if project.is_active() { "" } else { " [paused]" };
+    let paused = if project.is_active() {
+        String::new()
+    } else {
+        format!(" [{}]", project.status().as_str())
+    };
     format!("{}{paused} {}", project.id(), project.display_name())
 }
 
@@ -153,7 +157,7 @@ mod tests {
         assert_eq!(
             render_projects(&[
                 project("MUX", "Mimux", ProjectStatus::Active),
-                project("PWF", "Pwf", ProjectStatus::Paused),
+                project("PWF", "Pwf", ProjectStatus::PAUSED),
             ]),
             "MUX Mimux: /src/mimux\nPWF [paused] Pwf: /src/pwf\n"
         );

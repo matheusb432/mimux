@@ -182,6 +182,7 @@ sqlx = { version = "0.9.0", default-features = false, features = [
     "migrate",
     "sqlx-toml",
 ] }
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 thiserror = "2.0.19"
 tokio = "1"
@@ -208,6 +209,7 @@ wasm-bindgen-futures = "0.4"
 web-push-native = { version = "=0.5.0", default-features = false, features = ["vapid"] }
 web-sys = "0.3"
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+zstd = { version = "0.13.3", default-features = false }
 mimux-wire = { version = "=0.1.0", path = "crates/mimux-wire" }
 mimux-models = { version = "=0.1.0", path = "crates/mimux-models" }
 mimux-ast-parser = { version = "=0.1.0", path = "crates/mimux-ast-parser" }

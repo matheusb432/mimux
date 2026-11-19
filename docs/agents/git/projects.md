@@ -1,7 +1,9 @@
 # Managed projects
 
-Git Tools stores its catalogue in `gtl.db`.
-CLI batch operations and Diff unpushed projects use active, managed entries.
+Core's `project` table is the one project list; the git module keeps only `git_project_settings`, one row per project ID, and reads titles, directories, remotes, colors, groups and pause through [the project catalogue port](../../../crates/gtl-application/src/ports/project_catalogue.rs), which [the host](../../../crates/mimux-server/src/git_module/catalogue.rs) implements over core's operations.
+A git project is a catalogue project with a settings row: core's other projects stay out of gtl, and a settings row whose project core lacks waits for it.
+SQL that orders or pages projects joins the settings to the catalogue's projects through the `catalogue` table expression [`with_catalogue`](../../../crates/gtl-application/src/projects/catalogue.rs) binds; no foreign key crosses to core.
+CLI batch operations and Diff unpushed projects use active git projects.
 The dashboard uses server-side filtering, sorting, and pagination.
 `gtl.v1.ProjectService` owns creation and lifecycle, including the dashboard's pause toggle; `ViewerService` owns desktop discovery, import, comparisons, and status.
 
@@ -32,16 +34,23 @@ Project IDs are two to four uppercase ASCII letters.
 Directory sources use absolute paths, including repositories outside the home directory.
 The domain types own collection limits.
 
-Pause and resume preserve membership.
-Unmanage preserves metadata, groups, and paused state; manage restores membership without resuming.
+`CreateProject` registers the project in core's list when core lacks it, or adopts core's project of that ID when its title matches, then keeps its settings; another project holding the ID, title or directory refuses it.
+Pause and resume change core's project through the port, so every module and the GUI follow; core's other non-active states read as paused here.
+`ManageProjects` and `UnmanageProjects` answer `UNIMPLEMENTED` naming `mimux project manage` and `mimux project unmanage`, since core owns membership.
 These operations do not change repository files.
 Preview reports a prospective change; apply commits before responding.
-Membership batches are atomic.
 
-`project_sources` owns catalogue origins.
-Diff history uses `render_sources`, which can include remote sources.
+Each settings row is a `git.project_settings` record that [the module's record kinds](../../../crates/gtl-infra/src/record_kinds.rs) replicate between boxes; capture triggers in the git catalog stamp local writes, and mimux-server registers the kinds with the replica layer beside core's and the tasks module's.
+`git_legacy_projects` holds what core needs to register the projects this module held before core's list replaced its catalogue; mimux-server's startup registration reads and empties it.
+Diff history uses `render_sources`, which can include remote sources, and records the project whose directory a render read without a foreign key.
 History pruning must only remove render sources.
-The schema snapshot is `crates/gtl-infra/db/schema.sql`.
+The schema snapshot is `crates/gtl-infra/schema.sql`.
+
+## Project settings
+
+A project's comparison branch, favorite, push-all exclusion and tag patterns live in its settings row.
+Push and tag operations read the exclusion by project title and the tag patterns by checkout directory name through [`ProjectSettingsReader`](../../../crates/gtl-application/src/projects/project_settings.rs), which applies them to the user's settings.
+gtl ignores the `[[projects]]` entries of `config.toml`: the module's first start after the move imported each entry naming a git project's checkout directory or title, recorded the import in `git_project_settings_config_imports`, and each start warns while the file still lists entries.
 
 ## Desktop discovery and import
 
@@ -52,7 +61,7 @@ Submodule checkouts count as repositories.
 It does not read remotes.
 
 Results start unchecked.
-New repositories can be created; unmanaged ones can be restored; active and paused entries are shown but unavailable.
+New repositories can be created; core's projects without git settings show as unmanaged and can be restored, which keeps their settings; active and paused entries are shown but unavailable.
 `ImportProjectRepositories` rechecks selected paths and returns an independent result for each row.
 Failed rows remain available for correction.
 
@@ -103,7 +112,7 @@ Use `gtl project add --help` for the payload schema and output options.
 Without a scope, `ls`, `pull`, and `diff` cover every active project, while `push` exits with a usage error until `--all` is given.
 `project pause PROJECT_ID` and `project resume PROJECT_ID` change a managed project's status and report whether it changed.
 Repository commands use the current directory unless `--id PROJECT_ID` selects a managed directory source.
-Explicit selection includes paused projects; an unknown or unmanaged ID fails without falling back.
+Explicit selection includes paused projects; an unknown ID, or one without git settings, fails without falling back.
 CLI IDs are case-insensitive.
 
 Batch and recursive pushes publish existing commits only; they do not stage or commit working-tree changes.
@@ -112,10 +121,9 @@ Use CLI help for current syntax.
 
 ## Default scope
 
-`gtl project scope show`, `set`, and `clear` manage a machine-local default set of project IDs through `ProjectService.GetProjectScope` and `UpdateProjectScope`.
-The git module stores it in `project-scope.json` in gtl's data root, outside the database and `config.toml`, so `mimux data export` omits it and `mimux data import` keeps the receiving machine's scope.
-`ProjectScopeFilter::DefaultScope` covers every active project without a scope; `DefaultScopeOnly`, which `project push` sends, refuses with `ProjectFailure::ScopeUnset` so a missing scope never widens a push.
+The default scope is the active mimux profile's shown projects, which the port reads through core's `get_active_profile`; without an active profile there is none.
+`gtl project scope show` and `ProjectService.GetProjectScope` report it; `gtl project scope set` and `clear` and `UpdateProjectScope` fail with `ProjectFailure::ScopeFollowsProfile`, which names `mimux profile activate` and `mimux profile projects`.
+`ProjectScopeFilter::DefaultScope` covers every active project without an active profile; `DefaultScopeOnly`, which `project push` sends, refuses with `ProjectFailure::ScopeUnset` so a missing scope never widens a push.
 The terminal UI's Projects screen and pending Overview apply the scope through `ListViewerProjects`; the desktop dashboard and Diff unpushed projects always cover every project.
 Batch requests carry a required `ProjectScopeFilter`; the server resolves it with `get_project_scope::resolve`, and `ProjectClient::list_projects` narrows the catalogue to the result.
-Selection is soft: IDs need not be managed on this machine, unknown IDs match nothing, and the scope never refuses an explicit `--id`.
-An unreadable file fails scoped reads with `ProjectFailure::ScopeInvalid` until the scope is set or cleared; `--all` never reads it.
+Selection is soft: IDs need not be git projects, unknown IDs match nothing, a profile without projects makes an empty scope, and the scope never refuses an explicit `--id`.

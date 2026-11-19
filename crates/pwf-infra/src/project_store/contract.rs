@@ -34,6 +34,12 @@ fn fields(raw: &str) -> ProjectFields {
         snapshot_enabled: false,
     }
 }
+fn titled(raw: &str, title: &str) -> ProjectFields {
+    ProjectFields {
+        title: pwf_models::project::ProjectName::try_new(title).unwrap(),
+        ..fields(raw)
+    }
+}
 fn update(raw: &str, enabled: bool) -> UpdateProject {
     UpdateProject {
         id: id(raw),
@@ -46,7 +52,7 @@ fn update(raw: &str, enabled: bool) -> UpdateProject {
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn reads_share_project_values_and_batch_only_missing_ids(pool: sqlx::SqlitePool) {
-    let store = SqliteProjectStore::new(pool);
+    let store = SqliteProjectStore::with_test_catalogue(pool, home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.add_project(fields("BAR"), &home()).await.unwrap();
     let foo = store.get_project(query("FOO")).await.unwrap();
@@ -81,7 +87,7 @@ async fn reads_share_project_values_and_batch_only_missing_ids(pool: sqlx::Sqlit
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn all_mutations_invalidate_lists_and_individual_reads(pool: sqlx::SqlitePool) {
-    let store = SqliteProjectStore::new(pool);
+    let store = SqliteProjectStore::with_test_catalogue(pool, home());
     assert_eq!(
         store
             .list_projects(ProjectStatusFilter::IncludingPaused)
@@ -136,20 +142,20 @@ async fn all_mutations_invalidate_lists_and_individual_reads(pool: sqlx::SqliteP
         .rename_project(
             RenameProject {
                 current_id: id("FOO"),
-                fields: fields("BAR"),
+                fields: titled("FOO", "Renamed"),
             },
             &current,
             &home(),
         )
         .await
         .unwrap();
-    assert!(store.get_project(query("FOO")).await.is_err());
-    assert_eq!(store.get_project(query("BAR")).await.unwrap(), renamed);
+    assert_eq!(renamed.title.as_ref(), "Renamed");
+    assert_eq!(store.get_project(query("FOO")).await.unwrap(), renamed);
     // A compensating rename is another committed registry mutation.
     store
         .rename_project(
             RenameProject {
-                current_id: id("BAR"),
+                current_id: id("FOO"),
                 fields: fields("FOO"),
             },
             &renamed,
@@ -157,20 +163,20 @@ async fn all_mutations_invalidate_lists_and_individual_reads(pool: sqlx::SqliteP
         )
         .await
         .unwrap();
-    assert!(store.get_project(query("BAR")).await.is_err());
     assert_eq!(
         store
             .list_projects(ProjectStatusFilter::IncludingPaused)
             .await
             .unwrap()[0]
-            .id,
-        id("FOO")
+            .title
+            .as_ref(),
+        "FOO"
     );
 }
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn concurrent_cold_reads_execute_one_query(pool: sqlx::SqlitePool) {
-    let store = SqliteProjectStore::new(pool);
+    let store = SqliteProjectStore::with_test_catalogue(pool, home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     let mut readers = tokio::task::JoinSet::new();
     for _ in 0..16 {
@@ -185,7 +191,7 @@ async fn concurrent_cold_reads_execute_one_query(pool: sqlx::SqlitePool) {
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx::SqlitePool) {
-    let store = SqliteProjectStore::new(pool.clone());
+    let store = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     let original = store.get_project(query("FOO")).await.unwrap();
     assert!(store.add_project(fields("FOO"), &home()).await.is_err());
@@ -204,11 +210,12 @@ async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx
         .await
         .unwrap()
         .unwrap();
-    let committed: bool =
-        sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_projects WHERE id = 'FOO'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let committed: bool = sqlx::query_scalar(
+        "SELECT snapshot_enabled FROM tasks_project_settings WHERE project_id = 'FOO'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(observed.snapshot_enabled, committed);
     assert_eq!(store.get_project(query("FOO")).await.unwrap(), observed);
     store.update_project(update("FOO", true)).await.unwrap();
@@ -223,10 +230,10 @@ async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn unrelated_invalid_rows_do_not_poison_selective_reads(pool: sqlx::SqlitePool) {
-    let store = SqliteProjectStore::new(pool.clone());
+    let store = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.add_project(fields("BAD"), &home()).await.unwrap();
-    sqlx::query("UPDATE tasks_projects SET created_at = 'invalid' WHERE id = 'BAD'")
+    sqlx::query("UPDATE tasks_project_settings SET tasks_path = '' WHERE project_id = 'BAD'")
         .execute(&pool)
         .await
         .unwrap();
@@ -248,7 +255,7 @@ async fn unrelated_invalid_rows_do_not_poison_selective_reads(pool: sqlx::Sqlite
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn source_changes_invalidate_the_joined_projection(pool: sqlx::SqlitePool) {
     use pwf_models::project::{ProjectSource, ProjectSourceKind, ProjectSourceValue};
-    let store = SqliteProjectStore::new(pool);
+    let store = SqliteProjectStore::with_test_catalogue(pool, home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     assert!(
         store
@@ -292,8 +299,8 @@ async fn source_changes_invalidate_the_joined_projection(pool: sqlx::SqlitePool)
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn task_sequence_reservations_are_unique_across_connections(pool: sqlx::SqlitePool) {
-    let first = SqliteProjectStore::new(pool.clone());
-    let second = SqliteProjectStore::new(pool);
+    let first = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
+    let second = SqliteProjectStore::with_test_catalogue(pool, home());
     first.add_project(fields("FOO"), &home()).await.unwrap();
     assert!(
         first
@@ -346,9 +353,9 @@ async fn task_sequence_reservations_are_unique_across_connections(pool: sqlx::Sq
 }
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn task_sequence_survives_rename_and_stops_at_the_id_limit(pool: sqlx::SqlitePool) {
+async fn task_sequence_survives_a_title_change_and_stops_at_the_id_limit(pool: sqlx::SqlitePool) {
     use pwf_application::ports::project_store::TaskSequenceError;
-    let store = SqliteProjectStore::new(pool);
+    let store = SqliteProjectStore::with_test_catalogue(pool, home());
     let original = store.add_project(fields("FOO"), &home()).await.unwrap();
     store
         .advance_task_sequence(&id("FOO"), Some(&"FOO-9998".parse().unwrap()))
@@ -358,7 +365,7 @@ async fn task_sequence_survives_rename_and_stops_at_the_id_limit(pool: sqlx::Sql
         .rename_project(
             RenameProject {
                 current_id: id("FOO"),
-                fields: fields("BAR"),
+                fields: titled("FOO", "Renamed"),
             },
             &original,
             &home(),
@@ -367,24 +374,24 @@ async fn task_sequence_survives_rename_and_stops_at_the_id_limit(pool: sqlx::Sql
         .unwrap();
     assert_eq!(
         store
-            .reserve_task_id(&id("BAR"), None)
+            .reserve_task_id(&id("FOO"), None)
             .await
             .unwrap()
             .unwrap()
             .as_ref(),
-        "BAR-9999"
+        "FOO-9999"
     );
     assert!(matches!(
-        store.reserve_task_id(&id("BAR"), None).await,
+        store.reserve_task_id(&id("FOO"), None).await,
         Err(TaskSequenceError::Exhausted { .. })
     ));
     assert!(matches!(
-        store.reserve_task_id(&id("FOO"), None).await,
+        store.reserve_task_id(&id("BAR"), None).await,
         Err(TaskSequenceError::ProjectNotFound { .. })
     ));
-    store.advance_task_sequence(&id("BAR"), None).await.unwrap();
+    store.advance_task_sequence(&id("FOO"), None).await.unwrap();
     assert!(matches!(
-        store.reserve_task_id(&id("BAR"), None).await,
+        store.reserve_task_id(&id("FOO"), None).await,
         Err(TaskSequenceError::Exhausted { .. })
     ));
 }
@@ -432,7 +439,7 @@ async fn creation_seeds_once_and_reopened_stores_do_not_scan_or_reuse_ids() {
     let database = directory.path().join("projects.sqlite3");
     let pool = database::build_pool(&database).await.unwrap();
     database::migrate_database(&pool).await.unwrap();
-    let projects = SqliteProjectStore::new(pool.clone());
+    let projects = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     projects
         .add_project(
             ProjectFields {
@@ -456,7 +463,7 @@ async fn creation_seeds_once_and_reopened_stores_do_not_scan_or_reuse_ids() {
     pool.close().await;
 
     let pool = database::build_pool(&database).await.unwrap();
-    let projects = SqliteProjectStore::new(pool.clone());
+    let projects = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     let store = ObsidianStore::new(HomeDirectory::new(directory.path().to_path_buf()));
     let scans = crate::obsidian::task_directory_scan_count();
     let result = create_foo_task(&store, &projects, &pool).await.unwrap();
@@ -507,12 +514,12 @@ async fn creation_seeds_once_and_reopened_stores_do_not_scan_or_reuse_ids() {
 
 #[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn failed_reservation_commit_does_not_return_an_id(pool: sqlx::SqlitePool) {
-    let store = SqliteProjectStore::new(pool.clone());
+    let store = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.advance_task_sequence(&id("FOO"), None).await.unwrap();
     sqlx::raw_sql(
-        "CREATE TABLE reservation_guard (project_id TEXT REFERENCES tasks_projects(id) DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER fail_reservation AFTER UPDATE OF last_task_number ON tasks_projects
+        "CREATE TABLE reservation_guard (project_id TEXT REFERENCES tasks_project_settings(project_id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_reservation AFTER UPDATE OF last_task_number ON tasks_project_settings
          BEGIN INSERT INTO reservation_guard VALUES ('MISSING'); END;",
     )
     .execute(&pool)
@@ -532,4 +539,75 @@ async fn failed_reservation_commit_does_not_return_an_id(pool: sqlx::SqlitePool)
             .as_ref(),
         "FOO-0001"
     );
+}
+
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
+async fn adding_adopts_a_catalogue_project_of_the_same_title_and_refuses_another(
+    pool: sqlx::SqlitePool,
+) {
+    use pwf_application::project::add_project::AddProjectError;
+
+    use crate::project_catalogue_fake::FakeProjectCatalogue;
+
+    FakeProjectCatalogue::insert(&pool, "FOO", "foo", "/work/foo", false)
+        .await
+        .unwrap();
+    FakeProjectCatalogue::insert(&pool, "BAR", "Elsewhere", "/work/bar", false)
+        .await
+        .unwrap();
+    let store = SqliteProjectStore::with_test_catalogue(pool, home());
+    assert_eq!(
+        store
+            .list_projects(ProjectStatusFilter::IncludingPaused)
+            .await
+            .unwrap(),
+        Vec::<pwf_models::project::Project>::new()
+    );
+    let adopted = store.add_project(fields("FOO"), &home()).await.unwrap();
+    assert_eq!(adopted.title.as_ref(), "foo");
+    assert_eq!(
+        adopted.source.map(|source| source.value().to_string()),
+        Some("/work/foo".to_owned())
+    );
+    assert!(matches!(
+        store.add_project(fields("BAR"), &home()).await,
+        Err(AddProjectError::CatalogueTitleDiffers { .. })
+    ));
+    assert!(matches!(
+        store.add_project(titled("BAZ", "Elsewhere"), &home()).await,
+        Err(AddProjectError::DuplicateProjectTitle { .. })
+    ));
+}
+
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
+async fn catalogue_changes_reach_cached_reads_and_ids_stay(pool: sqlx::SqlitePool) {
+    use pwf_application::project::rename_project::RenameProjectError;
+
+    let store = SqliteProjectStore::with_test_catalogue(pool, home());
+    let added = store.add_project(fields("FOO"), &home()).await.unwrap();
+    assert!(!store.get_project(query("FOO")).await.unwrap().is_paused);
+    store.catalogue().project_pause(&id("FOO")).await.unwrap();
+    assert!(store.get_project(query("FOO")).await.unwrap().is_paused);
+    assert_eq!(
+        store
+            .list_projects(ProjectStatusFilter::ActiveOnly)
+            .await
+            .unwrap(),
+        Vec::<pwf_models::project::Project>::new()
+    );
+    let paused = store.get_project(query("FOO")).await.unwrap();
+    assert!(matches!(
+        store
+            .rename_project(
+                RenameProject {
+                    current_id: id("FOO"),
+                    fields: fields("BAR"),
+                },
+                &paused,
+                &home(),
+            )
+            .await,
+        Err(RenameProjectError::ProjectIdFixed { .. })
+    ));
+    assert_eq!(added.id, paused.id);
 }

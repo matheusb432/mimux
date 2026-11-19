@@ -452,6 +452,13 @@ pub struct ProjectValue {
     pub terminal_tab_title: String,
     pub quick_read_mode: String,
     pub terminal_layout: Option<SharedId>,
+    pub git_remote: Option<String>,
+    pub affiliation: String,
+    /// The project's groups in name order.
+    pub groups: Vec<String>,
+    pub include_in_full_export: bool,
+    pub paused_by: Option<String>,
+    pub unmanaged_at: Option<String>,
 }
 
 /// A saved tab by the machine that runs its session.

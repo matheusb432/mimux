@@ -2,7 +2,7 @@ use std::{fs, time::Duration};
 
 use anyhow::Context as _;
 use pwf_application::{project::get_project, task::complete_task};
-use pwf_infra::user_settings::TomlSettingsStore;
+use pwf_infra::{project_catalogue_fake::FakeProjectCatalogue, user_settings::TomlSettingsStore};
 use pwf_models::project::{HomeDirectory, ProjectId};
 use pwf_wire::{
     change::TaskChangeKind,
@@ -24,7 +24,7 @@ async fn claims_wait_for_task_mutations_and_revalidate_the_resulting_status() ->
     let root = tempfile::tempdir()?;
     let database = root.path().join("pwf.sqlite3");
     crate::state::migrate_test_database(&database).await?;
-    let state = AppState::new(
+    let state = AppState::with_test_catalogue(
         pwf_infra::database::build_pool(&database).await?,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
@@ -32,11 +32,15 @@ async fn claims_wait_for_task_mutations_and_revalidate_the_resulting_status() ->
     );
     let directory = root.path().join("tasks");
     fs::create_dir(&directory)?;
-    sqlx::query(
-        "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', ?)",
+    FakeProjectCatalogue::insert_tracked(
+        &state.pool,
+        "FOO",
+        "foo",
+        directory
+            .to_str()
+            .context("task directory is not Unicode")?,
+        false,
     )
-    .bind(directory.to_str().context("task directory is not Unicode")?)
-    .execute(&state.pool)
     .await?;
     fs::write(
         directory.join("FOO-0001.md"),

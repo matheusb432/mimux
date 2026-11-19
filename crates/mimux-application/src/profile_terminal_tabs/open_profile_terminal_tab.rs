@@ -139,7 +139,7 @@ async fn ensure_capacity(
              WHERE project_id = ?1 AND position IS NOT NULL \
          ) \
            AND profile_project.position IS NOT NULL \
-           AND project.paused_at IS NULL \
+           AND project.paused_at IS NULL AND project.unmanaged_at IS NULL \
          GROUP BY profile_project.profile_id",
     )
     .bind(project_id.as_ref())

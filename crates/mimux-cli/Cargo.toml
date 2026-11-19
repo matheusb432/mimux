@@ -26,7 +26,8 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 clap-cargo = "0.18.3"
 futures-util = { version = "0.3", features = ["sink"] }
-jiff = { workspace = true }
+ignore = { workspace = true }
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 mimux-client = { workspace = true, features = ["desktop-bus", "local-server", "native-streaming"] }
 mimux-mcp = { workspace = true }
 mimux-models = { workspace = true }
@@ -36,12 +37,17 @@ prost = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sqlx = { workspace = true }
+tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 toml_edit = "0.25.13"
 tonic = { workspace = true }
 wait-timeout = { workspace = true }
+zstd = { workspace = true, features = ["zstdmt"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 listeners = "0.6.1"

@@ -22,8 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::state::AppState;
 
+mod catalogue;
 mod tracker;
 
+pub(crate) use catalogue::CoreProjectCatalogue;
 pub(crate) use tracker::ModuleTaskTracker;
 
 /// pwf's clients find the module's socket in this directory, as they found pwf-server's.
@@ -126,7 +128,7 @@ impl TasksModuleHost {
     /// imports. When the socket stays taken or the module cannot start, the error explains why
     /// and the application serves without the tasks module.
     pub(crate) async fn start(
-        pool: sqlx::SqlitePool,
+        state: &AppState,
         paths: &TasksPaths,
         fleet: watch::Receiver<Fleet>,
         shutdown: &CancellationToken,
@@ -134,12 +136,16 @@ impl TasksModuleHost {
         let endpoint = LocalEndpoint::from_root(&paths.runtime)
             .with_context(|| format!("locating pwf's socket under {}", paths.runtime.display()))?;
         let listener = bind_listener(&endpoint).await?;
+        let catalogue = CoreProjectCatalogue::new(state.clone());
+        let catalogue_follower = catalogue.follow_changes(shutdown.clone());
+        let catalogue_for_registration = catalogue.clone();
         let module = TasksModule::start(TasksModuleStart {
-            pool,
+            pool: state.database.clone(),
             home: user_home()?,
             settings: paths.settings.clone(),
             fleet,
             legacy_database: paths.legacy_database.clone(),
+            catalogue: Arc::new(catalogue.clone()),
         })
         .await
         .context("starting the tasks module")?;
@@ -153,6 +159,12 @@ impl TasksModuleHost {
                 tracing::info!("renamed pwf-server's already imported database");
             }
             LegacyImport::Absent => {}
+        }
+        if let Err(error) = catalogue_for_registration
+            .register_legacy_projects(user_home()?.as_path())
+            .await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "registering the tasks module's legacy projects in core failed");
         }
         let module = Arc::new(module);
         let local_listener = tokio::spawn(module.serve_local(listener, {
@@ -170,7 +182,7 @@ impl TasksModuleHost {
         Ok(Self {
             module,
             local_listener,
-            followers: Vec::new(),
+            followers: vec![catalogue_follower],
         })
     }
 

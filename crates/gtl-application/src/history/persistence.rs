@@ -452,6 +452,7 @@ mod tests {
     use super::*;
     use crate::{
         history::{list_recent_render_page, record_render},
+        ports::InMemoryProjectCatalogue,
         utils::FixedClock,
     };
 
@@ -476,6 +477,7 @@ mod tests {
 
         let entries = list_recent_render_page::execute(
             &list_recent_render_page::ListRecentRenderPage::default(),
+            &InMemoryProjectCatalogue::default(),
             &mut connection,
         )
         .await

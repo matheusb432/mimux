@@ -49,7 +49,12 @@ async fn dispatch(
         command::RootCommand::Server(arguments) => crate::server::run(arguments, console)
             .await
             .map_err(Into::into),
-        command::RootCommand::Scope(arguments) => crate::scope::run(&arguments).map_err(Into::into),
+        command::RootCommand::Scope(arguments) => {
+            let client = connect().await?;
+            crate::scope::run(&arguments, &client.project())
+                .await
+                .map_err(Into::into)
+        }
         command::RootCommand::SessionSetup(arguments) => {
             task::session::setup::supervise(arguments).await;
             return Ok((String::new(), true));

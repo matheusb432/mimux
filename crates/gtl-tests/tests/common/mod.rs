@@ -1,9 +1,48 @@
 use std::{
     path::Path,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail};
+
+/// The project catalogue the test process's module reads, which stands in for core's.
+static CATALOGUE: OnceLock<Arc<gtl_server::InMemoryProjectCatalogue>> = OnceLock::new();
+
+fn catalogue() -> &'static Arc<gtl_server::InMemoryProjectCatalogue> {
+    CATALOGUE.get_or_init(Arc::default)
+}
+
+/// Sets the box's default project scope, as activating a mimux profile with `ids` would; `None`
+/// leaves no profile active.
+pub fn set_default_scope(ids: Option<&[&str]>) -> Result<()> {
+    let scope = ids
+        .map(|ids| {
+            gtl_models::projects::scope::ProjectScope::try_new(
+                ids.iter()
+                    .map(|id| gtl_models::projects::catalogue::ProjectId::try_new(*id))
+                    .collect::<Result<_, _>>()?,
+            )
+            .map_err(anyhow::Error::from)
+        })
+        .transpose()?;
+    catalogue().set_default_scope(scope);
+    Ok(())
+}
+
+/// Sets whether `project push --all` leaves the project `id` out.
+pub fn set_excluded_from_push_all(id: &str, excluded: bool) -> Result<()> {
+    let data_root = std::env::var_os("GIT_TOOLS_DATA_DIR").context("harness data directory")?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let database =
+            gtl_infra::app_state::SqliteAppState::open_for_test(Path::new(&data_root)).await?;
+        let mut connection = database.connection().await?;
+        gtl_infra::testing::set_excluded_from_push_all(&mut connection, id, excluded).await
+    })
+}
 
 pub fn cli_binary() -> std::ffi::OsString {
     std::env::var_os("GTL_CLI_TEST_BINARY")
@@ -61,10 +100,14 @@ fn run_server(data_root: &Path, settings_path: &Path) -> Result<()> {
         .build()
         .context("build git module test runtime")?;
     runtime.block_on(async {
-        let _server =
-            gtl_server::ServerHarness::start(data_root, Some(settings_path.to_path_buf()))
-                .await
-                .context("start the git module for a CLI integration test")?;
+        let _server = gtl_server::ServerHarness::start_with_catalogue(
+            data_root,
+            Some(settings_path.to_path_buf()),
+            gtl_server::GitPeers::default(),
+            catalogue().clone(),
+        )
+        .await
+        .context("start the git module for a CLI integration test")?;
         std::future::pending::<()>().await;
         Ok(())
     })

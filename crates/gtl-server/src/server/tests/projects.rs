@@ -43,12 +43,7 @@ async fn viewer_discovers_and_imports_repositories_with_independent_row_results(
             mode: v1::ProjectOperationMode::Apply as i32,
         })
         .await?;
-    projects
-        .unmanage_projects(v1::UnmanageProjectsRequest {
-            project_ids: vec!["UNM".into()],
-            mode: v1::ProjectOperationMode::Apply as i32,
-        })
-        .await?;
+    forget_settings(directory.path(), "UNM").await?;
 
     let mut viewer = v1::viewer_service_client::ViewerServiceClient::new(server.native_channel());
     let discover = || v1::DiscoverProjectRepositoriesRequest {
@@ -564,6 +559,17 @@ async fn wait_for_registrations(
     Ok(())
 }
 
+/// Drops the module's settings for the project `id`, as a peer's deletion would, so the project
+/// stays in core's list but leaves the git module.
+async fn forget_settings(directory: &std::path::Path, id: &str) -> TestResult {
+    let database = SqliteAppState::open_for_test(directory).await?;
+    sqlx::query("DELETE FROM git_project_settings WHERE project_id = ?1")
+        .bind(id)
+        .execute(&mut *database.connection().await?)
+        .await?;
+    Ok(())
+}
+
 fn creation(id: &str, title: &str) -> v1::CreateProjectRequest {
     v1::CreateProjectRequest {
         project_id: id.into(),
@@ -757,58 +763,25 @@ async fn manages_its_own_projects_through_private_grpc() -> TestResult {
             .status(),
         v1::ProjectStatus::Paused
     );
-    let unmanage = |ids: Vec<String>, mode: v1::ProjectOperationMode| v1::UnmanageProjectsRequest {
-        project_ids: ids,
-        mode: mode.into(),
-    };
-    client
-        .unmanage_projects(unmanage(
-            vec!["GTL".into()],
-            v1::ProjectOperationMode::Preview,
-        ))
-        .await?;
-    client
-        .get_project(v1::GetProjectRequest {
-            project_id: "GTL".into(),
-        })
-        .await?;
-    client
-        .unmanage_projects(unmanage(
-            vec!["GTL".into()],
-            v1::ProjectOperationMode::Apply,
-        ))
-        .await?;
-    let error = client
-        .get_project(v1::GetProjectRequest {
-            project_id: "GTL".into(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::NotFound);
-    let error = client
-        .resume_project(v1::ResumeProjectRequest {
-            project_id: "GTL".into(),
-            mode: v1::ProjectOperationMode::Apply.into(),
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::NotFound);
-    client
-        .manage_projects(v1::ManageProjectsRequest {
-            project_ids: vec!["GTL".into()],
-            mode: v1::ProjectOperationMode::Apply.into(),
-        })
-        .await?;
-    assert_eq!(
+    for error in [
         client
-            .get_project(v1::GetProjectRequest {
-                project_id: "GTL".into()
+            .unmanage_projects(v1::UnmanageProjectsRequest {
+                project_ids: vec!["GTL".into()],
+                mode: v1::ProjectOperationMode::Apply.into(),
             })
-            .await?
-            .into_inner()
-            .status(),
-        v1::ProjectStatus::Paused
-    );
+            .await
+            .unwrap_err(),
+        client
+            .manage_projects(v1::ManageProjectsRequest {
+                project_ids: vec!["GTL".into()],
+                mode: v1::ProjectOperationMode::Apply.into(),
+            })
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.code(), tonic::Code::Unimplemented);
+        assert!(error.message().contains("mimux project"), "{error:?}");
+    }
     let resumed = client
         .resume_project(v1::ResumeProjectRequest {
             project_id: "GTL".into(),
@@ -818,22 +791,15 @@ async fn manages_its_own_projects_through_private_grpc() -> TestResult {
         .into_inner();
     assert_eq!(resumed.outcome(), v1::ProjectMutationOutcome::Changed);
     assert_eq!(resumed.target_status(), v1::ProjectStatus::Active);
-    // The first update must roll back when a later ID is missing.
-    let error = client
-        .unmanage_projects(unmanage(
-            vec!["GTL".into(), "ZZ".into()],
-            v1::ProjectOperationMode::Apply,
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::NotFound);
-    client
-        .get_project(v1::GetProjectRequest {
-            project_id: "GTL".into(),
-        })
-        .await?;
+    let catalogue = server.project_catalogue().clone();
     server.stop().await?;
-    let restarted = ServerHarness::start(directory.path(), None).await?;
+    let restarted = ServerHarness::start_with_catalogue(
+        directory.path(),
+        None,
+        crate::GitPeers::default(),
+        catalogue,
+    )
+    .await?;
     let mut client = ProjectServiceClient::new(restarted.native_channel());
     assert_eq!(
         client
@@ -888,34 +854,13 @@ async fn rejects_invalid_project_requests_and_rolls_back_duplicate_creation() ->
             .code(),
         tonic::Code::InvalidArgument
     );
-    for ids in [
-        vec![],
-        vec!["GTL".into(), "GTL".into()],
-        vec!["GTL".into(); 257],
-    ] {
-        assert_eq!(
-            client
-                .manage_projects(v1::ManageProjectsRequest {
-                    project_ids: ids,
-                    mode: v1::ProjectOperationMode::Apply.into()
-                })
-                .await
-                .unwrap_err()
-                .code(),
-            tonic::Code::InvalidArgument
-        );
-    }
+    assert_eq!(server.project_catalogue().projects().len(), 1);
     let database = SqliteAppState::open_for_test(directory.path()).await?;
     let mut connection = database.connection().await?;
-    let sources: i64 = sqlx::query_scalar("SELECT count(*) FROM git_project_sources")
+    let settings: i64 = sqlx::query_scalar("SELECT count(*) FROM git_project_settings")
         .fetch_one(&mut *connection)
         .await?;
-    assert_eq!(sources, 1);
-    let export: bool =
-        sqlx::query_scalar("SELECT export_include_in_all FROM git_projects WHERE id = 'GTL'")
-            .fetch_one(&mut *connection)
-            .await?;
-    assert!(export);
+    assert_eq!(settings, 1);
     let foreign_key_failures: i64 =
         sqlx::query_scalar("SELECT count(*) FROM pragma_foreign_key_check")
             .fetch_one(&mut *connection)
@@ -975,12 +920,7 @@ async fn resolves_managed_project_sources_including_paused_projects() -> TestRes
         Vec::<v1::Project>::new()
     );
 
-    client
-        .unmanage_projects(v1::UnmanageProjectsRequest {
-            project_ids: vec!["DEMO".into()],
-            mode: v1::ProjectOperationMode::Apply.into(),
-        })
-        .await?;
+    forget_settings(directory.path(), "DEMO").await?;
     assert_eq!(
         client
             .get_project_repository(request())
@@ -1183,12 +1123,7 @@ async fn viewer_projects_require_id_cursors_and_fetch_status_independently() -> 
             mode: v1::ProjectOperationMode::Apply.into(),
         })
         .await?;
-    projects
-        .unmanage_projects(v1::UnmanageProjectsRequest {
-            project_ids: vec!["BB".into()],
-            mode: v1::ProjectOperationMode::Apply.into(),
-        })
-        .await?;
+    forget_settings(directory.path(), "BB").await?;
     let page = viewer
         .list_viewer_projects(page_request(2, Cursor::AfterProjectId("BB".into())))
         .await?
@@ -1343,9 +1278,16 @@ async fn project_favorites_persist_and_update_only_the_selected_project() -> Tes
             favorite: Some(true),
         })
         .await?;
+    let catalogue = server.project_catalogue().clone();
     server.stop().await?;
 
-    let server = ServerHarness::start(directory.path(), None).await?;
+    let server = ServerHarness::start_with_catalogue(
+        directory.path(),
+        None,
+        crate::GitPeers::default(),
+        catalogue,
+    )
+    .await?;
     let mut projects = ProjectServiceClient::new(server.native_channel());
     let mut viewer = v1::viewer_service_client::ViewerServiceClient::new(server.native_channel());
     let all = || v1::ListViewerProjectsRequest {
@@ -1395,12 +1337,7 @@ async fn project_favorites_reject_invalid_or_unavailable_projects() -> TestResul
         );
     }
     projects.create_project(creation("ZZ", "Zulu")).await?;
-    projects
-        .unmanage_projects(v1::UnmanageProjectsRequest {
-            project_ids: vec!["ZZ".into()],
-            mode: v1::ProjectOperationMode::Apply.into(),
-        })
-        .await?;
+    forget_settings(directory.path(), "ZZ").await?;
     assert_eq!(
         projects
             .update_project_favorite(v1::UpdateProjectFavoriteRequest {
@@ -1418,8 +1355,11 @@ async fn project_favorites_reject_invalid_or_unavailable_projects() -> TestResul
 
 #[tokio::test]
 #[serial(server_tracing)]
-async fn project_scope_is_set_cleared_and_validated_through_private_grpc() -> TestResult {
-    use gtl_models::failure::{Failure, ProjectFailure};
+async fn project_scope_reads_the_active_profile_and_refuses_changes() -> TestResult {
+    use gtl_models::{
+        failure::{Failure, ProjectFailure},
+        projects::{catalogue::ProjectId, scope::ProjectScope},
+    };
     use gtl_wire::proto::failure::{StatusFailure, decode_status};
     use v1::update_project_scope_request::Update;
 
@@ -1435,46 +1375,37 @@ async fn project_scope_is_set_cleared_and_validated_through_private_grpc() -> Te
                 .map(|response| response.into_inner().scope)
         }
     };
-    let update = |update: Option<Update>| v1::UpdateProjectScopeRequest { update };
     assert_eq!(scope(&mut client).await?, None);
 
-    client
-        .update_project_scope(update(Some(Update::Scope(v1::ProjectScope {
-            project_ids: vec!["WEB".into(), "API".into(), "ZZZ".into()],
-        }))))
-        .await?;
+    server
+        .project_catalogue()
+        .set_default_scope(Some(ProjectScope::try_new(
+            ["WEB", "API", "ZZZ"]
+                .into_iter()
+                .map(ProjectId::try_new)
+                .collect::<Result<_, _>>()?,
+        )?));
     assert_eq!(
         scope(&mut client).await?.map(|scope| scope.project_ids),
         Some(vec!["API".into(), "WEB".into(), "ZZZ".into()])
     );
 
-    for (request, field) in [
-        (update(None), "update"),
-        (
-            update(Some(Update::Scope(v1::ProjectScope {
-                project_ids: Vec::new(),
-            }))),
-            "scope",
-        ),
-        (
-            update(Some(Update::Scope(v1::ProjectScope {
-                project_ids: vec!["API".into(), "API".into()],
-            }))),
-            "scope",
-        ),
-        (
-            update(Some(Update::Scope(v1::ProjectScope {
-                project_ids: vec!["api".into()],
-            }))),
-            "scope",
-        ),
+    for update in [
+        Some(Update::Scope(v1::ProjectScope {
+            project_ids: vec!["API".into()],
+        })),
+        Some(Update::Clear(v1::Empty {})),
     ] {
-        let error = client.update_project_scope(request).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        let error = client
+            .update_project_scope(v1::UpdateProjectScopeRequest { update })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert!(matches!(
             decode_status(&error),
-            StatusFailure::Decoded(Failure::InvalidRequest { field: decoded }) if decoded == field
+            StatusFailure::Decoded(Failure::Project(ProjectFailure::ScopeFollowsProfile))
         ));
+        assert!(error.message().contains("mimux profile activate"));
     }
     assert_eq!(
         scope(&mut client)
@@ -1482,24 +1413,6 @@ async fn project_scope_is_set_cleared_and_validated_through_private_grpc() -> Te
             .map(|scope| scope.project_ids.len()),
         Some(3)
     );
-
-    let scope_path = directory.path().join("project-scope.json");
-    std::fs::write(&scope_path, "{\"project_ids\": [\"API\"")?;
-    let error = scope(&mut client).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(matches!(
-        decode_status(&error),
-        StatusFailure::Decoded(Failure::Project(ProjectFailure::ScopeInvalid { path, .. }))
-            if path == scope_path
-    ));
-
-    for _ in 0..2 {
-        client
-            .update_project_scope(update(Some(Update::Clear(v1::Empty {}))))
-            .await?;
-        assert_eq!(scope(&mut client).await?, None);
-    }
-    assert!(!scope_path.exists());
     server.stop().await?;
     Ok(())
 }
@@ -1507,9 +1420,12 @@ async fn project_scope_is_set_cleared_and_validated_through_private_grpc() -> Te
 #[tokio::test]
 #[serial(server_tracing)]
 async fn project_batches_cover_the_default_scope_unless_a_caller_asks_for_all() -> TestResult {
-    use gtl_models::failure::{Failure, ProjectFailure};
+    use gtl_models::{
+        failure::{Failure, ProjectFailure},
+        projects::{catalogue::ProjectId, scope::ProjectScope},
+    };
     use gtl_wire::proto::failure::{StatusFailure, decode_status};
-    use v1::{ProjectScopeFilter, update_project_scope_request::Update};
+    use v1::ProjectScopeFilter;
 
     async fn status_names(
         client: &mut ProjectServiceClient<tonic::transport::Channel>,
@@ -1553,13 +1469,14 @@ async fn project_batches_cover_the_default_scope_unless_a_caller_asks_for_all() 
         StatusFailure::Decoded(Failure::Project(ProjectFailure::ScopeUnset))
     ));
 
-    client
-        .update_project_scope(v1::UpdateProjectScopeRequest {
-            update: Some(Update::Scope(v1::ProjectScope {
-                project_ids: vec!["WEB".into(), "API".into(), "ZZZ".into()],
-            })),
-        })
-        .await?;
+    server
+        .project_catalogue()
+        .set_default_scope(Some(ProjectScope::try_new(
+            ["WEB", "API", "ZZZ"]
+                .into_iter()
+                .map(ProjectId::try_new)
+                .collect::<Result<_, _>>()?,
+        )?));
     assert_eq!(
         status_names(&mut client, ProjectScopeFilter::DefaultScope).await?,
         ["api", "web"]
@@ -1638,14 +1555,13 @@ async fn project_batches_cover_the_default_scope_unless_a_caller_asks_for_all() 
         StatusFailure::Decoded(Failure::InvalidRequest { field }) if field == "scope_filter"
     ));
 
-    std::fs::write(directory.path().join("project-scope.json"), "[]")?;
-    let error = status_names(&mut client, ProjectScopeFilter::DefaultScope)
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        decode_status(&error),
-        StatusFailure::Decoded(Failure::Project(ProjectFailure::ScopeInvalid { .. }))
-    ));
+    server
+        .project_catalogue()
+        .set_default_scope(Some(ProjectScope::try_new(Vec::new())?));
+    assert_eq!(
+        status_names(&mut client, ProjectScopeFilter::DefaultScope).await?,
+        Vec::<String>::new()
+    );
     assert_eq!(
         status_names(&mut client, ProjectScopeFilter::All).await?,
         everything

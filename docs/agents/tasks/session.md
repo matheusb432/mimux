@@ -150,7 +150,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 
 ## Context
 
-- `pwf_client::project::project_for_directory` also treats a directory inside a worktree beside its checkout as its matching directory in the checkout: `<checkout>.<branch>/<rest>`, the layout of session and Loom branch worktrees, and `<checkout>.worktrees/<name>/<rest>`, the earlier layout, infer what `<checkout>/<rest>` does, so a frontend started in a worktree infers the same project, including for a source nested inside its checkout.
+- `pwf_client::project::project_for_directory` also treats a directory inside a worktree beside its checkout as its matching directory in the checkout: `<checkout>.<branch>/<rest>`, the layout of session branch worktrees, and `<checkout>.worktrees/<name>/<rest>`, the earlier layout, infer what `<checkout>/<rest>` does, so a frontend started in a worktree infers the same project, including for a source nested inside its checkout.
   A component counts as a worktree only when a project root lies in its `<checkout>` sibling; every `.` in it is tried as the split, since branch names can contain dots, longest `<checkout>` first.
   When several path components look like worktrees, the innermost one that maps onto a project root counts.
   The mapping is lexical; a project registered inside the worktree outranks a mapped match at any depth, while one at an ancestor of the worktree competes with it by depth, so it still loses to a mapped nested source.

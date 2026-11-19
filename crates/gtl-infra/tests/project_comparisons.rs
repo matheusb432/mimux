@@ -75,16 +75,17 @@ impl Fixture {
                 },
                 include_in_full_export: true,
             },
+            self.database.project_catalogue().as_ref(),
             &mut self.database.connection().await.unwrap(),
         )
         .await
         .unwrap();
     }
 
-    async fn set_branch(&self, title: &str, previous: &str, branch: &str) {
+    async fn set_branch(&self, id: &str, previous: &str, branch: &str) {
         update_project_comparison::execute(
             update_project_comparison::UpdateProjectComparison {
-                project_name: title.to_owned().try_into().unwrap(),
+                project_id: id.to_owned().try_into().unwrap(),
                 comparison_branch: FieldUpdate::Update(ComparisonBranch::try_new(branch).unwrap()),
                 expected_comparison_branch: ComparisonBranch::try_new(previous).unwrap(),
             },
@@ -170,7 +171,7 @@ async fn persisted_settings_inherit_across_worktrees_and_explicit_registration_w
         Some(ComparisonBranch::default())
     );
     repository.git(&["branch", "develop", "main"]);
-    fixture.set_branch("project", "main", "develop").await;
+    fixture.set_branch("PRJ", "main", "develop").await;
     let linked = fixture.directory.path().join("linked");
     repository.git(&["worktree", "add", "-qb", "review", linked.to_str().unwrap()]);
     let linked = RepositoryRoot::try_new(linked.canonicalize().unwrap()).unwrap();
@@ -189,9 +190,12 @@ async fn persisted_settings_inherit_across_worktrees_and_explicit_registration_w
             project: Some(linked.clone()),
         }
     );
-    let reopened = SqliteAppState::open_for_test(&fixture.directory.path().join("state"))
-        .await
-        .unwrap();
+    let reopened = SqliteAppState::open_for_test_with_catalogue(
+        &fixture.directory.path().join("state"),
+        fixture.database.project_catalogue().clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         reopened.comparison_branch(&root).unwrap().unwrap().as_ref(),
         "develop"
@@ -205,7 +209,7 @@ async fn upstream_wins_and_tags_cannot_satisfy_a_local_comparison_branch() {
     let root = repository.root();
     fixture.register("PRJ", "project", &root).await;
     repository.git(&["tag", "only-tag"]);
-    fixture.set_branch("project", "main", "only-tag").await;
+    fixture.set_branch("PRJ", "main", "only-tag").await;
     assert!(matches!(
         comparison::resolve(&root, &HybridGitClient, &fixture.database),
         Err(comparison::ComparisonError::MissingBranch { project: Some(project), .. })
@@ -262,7 +266,7 @@ async fn live_tabs_follow_setting_and_base_tip_changes_while_other_tabs_stay_pin
         prepare(),
         refresh_live_view::LiveViewCheck::Unchanged
     ));
-    fixture.set_branch("project", "main", "develop").await;
+    fixture.set_branch("PRJ", "main", "develop").await;
     let refresh_live_view::LiveViewCheck::Prepared(publication) = prepare() else {
         anyhow::bail!("setting change must update the live tab")
     };
@@ -319,7 +323,7 @@ async fn invalid_comparisons_are_reported_and_skipped_in_batches() {
     repository.git(&["checkout", "--orphan", "unrelated"]);
     repository.commit_all("unrelated root");
     repository.git(&["checkout", "-q", "feature"]);
-    fixture.set_branch("project", "main", "unrelated").await;
+    fixture.set_branch("PRJ", "main", "unrelated").await;
     assert!(matches!(
         comparison::resolve(&root, &HybridGitClient, &fixture.database),
         Err(comparison::ComparisonError::NoCommonAncestor { .. })
@@ -341,7 +345,7 @@ async fn invalid_comparisons_are_reported_and_skipped_in_batches() {
     assert_eq!(result.notes.len(), 1);
     let conflict = update_project_comparison::execute(
         update_project_comparison::UpdateProjectComparison {
-            project_name: "project".to_owned().try_into().unwrap(),
+            project_id: "PRJ".to_owned().try_into().unwrap(),
             comparison_branch: FieldUpdate::Update(ComparisonBranch::default()),
             expected_comparison_branch: ComparisonBranch::default(),
         },

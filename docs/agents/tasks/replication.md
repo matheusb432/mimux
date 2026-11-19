@@ -1,6 +1,6 @@
 # Replication
 
-The tasks module replicates its project registry and task grouping between joined boxes through mimux's replica layer, which [Backend](../backend.md#replication) owns: its versions, change stream, parking, joins, and presence lists.
+The tasks module replicates its project settings and task grouping between joined boxes through mimux's replica layer, which [Backend](../backend.md#replication) owns: its versions, change stream, parking, joins, and presence lists.
 The task files themselves sync through Syncthing; [Shared task files](#shared-task-files) covers how each box reads them.
 
 | Topic | Code |
@@ -18,8 +18,7 @@ The module registers these kinds, in the order a page applies them:
 
 | Kind | Key | Value |
 | -- | -- | -- |
-| `tasks.project` | project ID | title, source, tasks location, Obsidian vault, creation time |
-| `tasks.project_pause` | project ID | paused or not |
+| `tasks.project` | project ID | tasks location and Obsidian vault |
 | `tasks.project_snapshot` | project ID | generated snapshot enabled or not |
 | `tasks.project_landing` | project ID | built-in or the landing command; off is the record's absence |
 | `tasks.task_number` | project ID | the task-ID allocation counter |
@@ -28,10 +27,11 @@ The module registers these kinds, in the order a page applies them:
 | `tasks.task_fold_choice` | task ID | follow-up or independent |
 
 Values travel as JSON.
-Pause state, the snapshot setting, the landing, and the counter are records of their own, so a change to one never carries the other box's copy of the rest.
+A project's title, directory, and pause are core's project list's, which replicates them as core's records; [the architecture](architecture.md#application-interactors) describes the catalogue the module reads them through.
+A `tasks.project` value from a box on an older release also carries the title, source, and creation time, which the module ignores.
+The snapshot setting, the landing, and the counter are records of their own, so a change to one never carries the other box's copy of the rest.
 Turning a landing off records a tombstone, so a box that never set one records nothing that could replace the peer's choice.
 Paths below the home directory travel in the `~/` form, so each box resolves them against its own home.
-A project-ID rename tombstones the old project's records and versions the new one's, and its groups, members, and fold choices follow.
 Group names are at most 59 characters, so a group's key fits the layer's key bound.
 
 Box-local state does not replicate: settings files, `client.toml`, the task change log, stored request results, and session associations.
@@ -42,7 +42,8 @@ Each box records the task-file edits it detects in its own change log.
 The layer keeps the newer version of each record, as for every module; the tasks module adds these rules:
 
 - A project, group, member, or fold choice whose project or group has not arrived waits parked until it has.
-- A peer's project whose title, compared without ASCII case, or task directory another project here holds parks as a clash until the user renames one of them.
+- A peer's project settings whose task directory another project here holds park as a clash until the user moves one of them.
+- Settings whose project core's list lacks here apply and stay hidden until core's record of the project arrives.
 - Task-number counters merge by maximum, so an ID either box allocated is never reused.
 - Concurrent edits can leave a group whose parent is cyclic or deeper than eight levels: each cycle detaches its first group by name, and the ancestor at the depth limit becomes a root.
   A removed group's children become roots and its members ungrouped.

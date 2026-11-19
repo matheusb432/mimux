@@ -5,6 +5,10 @@ use std::{
 };
 
 use anyhow::Context as _;
+use gtl_application::{
+    ports::SharedProjectCatalogue,
+    projects::import_config_project_settings::{self, ImportConfigProjectSettingsOk},
+};
 use gtl_infra::{
     app_state::{
         SqliteAppState,
@@ -56,10 +60,13 @@ pub struct GitModule {
 
 impl GitModule {
     /// Starts the module on the application database at `database_path`, whose git catalog is
-    /// applied, with gtl's data root holding its artifacts, diffs, project scope and the legacy
-    /// `gtl.db` this start imports. Branches are compared with `origin` and with the remotes
-    /// named after `peers`, the other boxes. `diff_window` shows the diffs `gtl diff` opens;
-    /// without it they render as artifacts.
+    /// applied, for the projects `catalogue` lists, with gtl's data root holding its artifacts,
+    /// diffs and the legacy `gtl.db` this start imports. Branches are compared with `origin` and
+    /// with the remotes named after `peers`, the other boxes. `diff_window` shows the diffs
+    /// `gtl diff` opens; without it they render as artifacts.
+    ///
+    /// The first start after the module's settings moved out of config.toml imports its
+    /// `[[projects]]` entries into the git projects' settings; gtl ignores them from then on.
     ///
     /// The caller owns gtl's local endpoint, so no legacy gtl-server writes `gtl.db` meanwhile.
     /// Starting waits for the database and the status watches' first scans.
@@ -70,6 +77,7 @@ impl GitModule {
     /// viewer tabs fail.
     pub async fn start(
         database_path: &Path,
+        catalogue: SharedProjectCatalogue,
         data_root: &Path,
         settings: GitSettings,
         peers: GitPeers,
@@ -77,6 +85,7 @@ impl GitModule {
     ) -> anyhow::Result<Self> {
         Self::start_with_settings(
             database_path,
+            catalogue,
             data_root,
             settings.store(),
             peers,
@@ -87,15 +96,17 @@ impl GitModule {
 
     pub(crate) async fn start_with_settings(
         database_path: &Path,
+        catalogue: SharedProjectCatalogue,
         data_root: &Path,
         user_settings: TomlSettingsStore,
         peers: GitPeers,
         diff_window: Option<DiffWindowCommand>,
     ) -> anyhow::Result<Self> {
-        let database = SqliteAppState::open(database_path).await?;
+        let database = SqliteAppState::open(database_path, catalogue).await?;
         let legacy_import = import_legacy_database(&database, data_root)
             .await
             .context("importing gtl-server's legacy database")?;
+        import_config_projects(&database, &user_settings).await;
         let mut state = tokio::task::spawn_blocking({
             let data_root = data_root.to_path_buf();
             move || AppState::open(database, &data_root, user_settings, peers)
@@ -157,5 +168,60 @@ impl GitModule {
     pub async fn stop(self) {
         self.branch_tasks.stop();
         self.tab_saving.stop().await;
+    }
+}
+
+/// Moves config.toml's `[[projects]]` entries into the git projects' settings on the first start
+/// that can, and warns while the file still lists any, since gtl ignores them.
+async fn import_config_projects(database: &SqliteAppState, user_settings: &TomlSettingsStore) {
+    let entries = match user_settings.load_config_project_settings() {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "gtl's config.toml [[projects]] entries could not be read for the git module's \
+                 project settings; gtl ignores them"
+            );
+            return;
+        }
+    };
+    let imported = async {
+        let mut connection = database.connection().await?;
+        import_config_project_settings::execute(
+            &entries,
+            database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .map_err(anyhow::Error::from)
+    }
+    .await;
+    match imported {
+        Ok(ImportConfigProjectSettingsOk::Imported { matched, unmatched })
+            if !entries.is_empty() =>
+        {
+            tracing::info!(
+                matched,
+                unmatched = ?unmatched,
+                "moved gtl's config.toml [[projects]] entries into the git module's project settings"
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "gtl's config.toml [[projects]] entries could not move into the git module's \
+                 project settings; the next start tries again"
+            );
+            return;
+        }
+    }
+    if !entries.is_empty() {
+        tracing::warn!(
+            entries = entries.len(),
+            path = ?user_settings.path(),
+            "gtl ignores the [[projects]] entries of its config.toml: each project's push-all \
+             exclusion and tag patterns live in the git module's project settings"
+        );
     }
 }

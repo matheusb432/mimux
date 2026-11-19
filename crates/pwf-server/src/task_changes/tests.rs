@@ -17,7 +17,7 @@ async fn state() -> anyhow::Result<(tempfile::TempDir, AppState)> {
     let database_path = root.path().join("pwf.sqlite3");
     crate::state::migrate_test_database(&database_path).await?;
     let pool = pwf_infra::database::build_pool(&database_path).await?;
-    let state = AppState::new(
+    let state = AppState::with_test_catalogue(
         pool,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),

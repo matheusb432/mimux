@@ -132,9 +132,23 @@ async fn a_snapshot_from_before_the_git_module_gains_the_git_catalog_on_import()
         staged_snapshot.snapshot_schema_version,
         staged_snapshot.schema_version
     );
+    let git_migrations = std::fs::read_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mimux-migrator/migrations_git"
+    ))
+    .unwrap()
+    .filter(|entry| {
+        entry.as_ref().is_ok_and(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "sql")
+        })
+    })
+    .count();
     assert_eq!(
         count_on(&staged, "SELECT count(*) FROM _sqlx_migrations_git").await,
-        1
+        i64::try_from(git_migrations).unwrap()
     );
 }
 

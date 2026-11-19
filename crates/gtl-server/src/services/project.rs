@@ -4,34 +4,32 @@ use gtl_application::{
     ports::{ProjectCatalogueDataError, ProjectCatalogueUnavailableError, ProjectClientError},
     projects::{
         RepoSyncResult, SyncExit, SyncStatus,
-        catalogue::{
-            ProjectCatalogueError, create_project, get_project, list_projects,
-            set_project_membership::{self, ProjectMembership, SetProjectMembership},
-        },
+        catalogue::{ProjectCatalogueError, create_project, get_project, list_projects},
         get_project_repository::{self, GetProjectRepository},
         get_project_scope::{self, GetProjectScope},
-        list_viewer_projects, pull_repositories, push_repositories,
+        list_viewer_projects,
+        project_settings::{self, ProjectSettingsReader},
+        pull_repositories, push_repositories,
         set_project_status::{self, SetProjectStatus},
-        update_project_scope::{self, UpdateProjectScope},
     },
 };
 use gtl_models::{
+    failure::ProjectFailure,
     git::GitEffectMode,
     paths::ProjectName,
     projects::{
-        catalogue::{ProjectIds, ProjectStatus, ProjectStatusFilter},
+        catalogue::{ProjectStatus, ProjectStatusFilter},
         scope::{ProjectScope, ProjectScopeFilter},
     },
 };
 use gtl_wire::{
-    proto::project_scope::{decode_scope, decode_scope_filter, encode_scope},
+    proto::project_scope::{decode_scope_filter, encode_scope},
     v1::{self, project_service_server::ProjectService},
 };
 use tonic::{Request, Response, Status};
 
 use super::{
     repository::status_results,
-    run_blocking,
     status::{GrpcResultExt as _, invalid_request, status},
 };
 use crate::state::AppState;
@@ -88,11 +86,15 @@ impl ProjectService for ProjectGrpcService {
             .connection()
             .await
             .map_err(|error| catalogue::lock_error(&error))?;
-        let id = create_project::execute(&request, &mut connection)
-            .await
-            .into_grpc()?;
+        create_project::execute(
+            &request,
+            self.state.database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .into_grpc()?;
         Ok(Response::new(v1::CreateProjectResponse {
-            project_id: id.to_string(),
+            project_id: request.id.to_string(),
         }))
     }
 
@@ -111,9 +113,13 @@ impl ProjectService for ProjectGrpcService {
             .connection()
             .await
             .map_err(|error| catalogue::lock_error(&error))?;
-        let project = get_project::execute(&id, &mut connection)
-            .await
-            .into_grpc()?;
+        let project = get_project::execute(
+            &id,
+            self.state.database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .into_grpc()?;
         Ok(Response::new(catalogue::get_response(project)))
     }
 
@@ -134,9 +140,13 @@ impl ProjectService for ProjectGrpcService {
             .connection()
             .await
             .map_err(|error| catalogue::lock_error(&error))?;
-        let repository = get_project_repository::execute(&request, &mut connection)
-            .await
-            .into_grpc()?;
+        let repository = get_project_repository::execute(
+            &request,
+            self.state.database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .into_grpc()?;
         Ok(Response::new(v1::GetProjectRepositoryResponse {
             repository_root: repository.to_string(),
         }))
@@ -152,9 +162,13 @@ impl ProjectService for ProjectGrpcService {
             .connection()
             .await
             .map_err(|error| catalogue::lock_error(&error))?;
-        let projects = list_projects::execute(ProjectStatusFilter::Active, &mut connection)
-            .await
-            .into_grpc()?;
+        let projects = list_projects::execute(
+            ProjectStatusFilter::Active,
+            self.state.database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .into_grpc()?;
         Ok(Response::new(v1::ListActiveProjectsResponse {
             projects: projects.into_iter().map(catalogue::project).collect(),
         }))
@@ -179,9 +193,13 @@ impl ProjectService for ProjectGrpcService {
             .connection()
             .await
             .map_err(|error| catalogue::lock_error(&error))?;
-        let result = set_project_status::execute(&request, &mut connection)
-            .await
-            .into_grpc()?;
+        let result = set_project_status::execute(
+            &request,
+            self.state.database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .into_grpc()?;
         Ok(Response::new(v1::PauseProjectResponse {
             outcome: catalogue::outcome(result.outcome),
             target_status: catalogue::status(result.target_status),
@@ -207,9 +225,13 @@ impl ProjectService for ProjectGrpcService {
             .connection()
             .await
             .map_err(|error| catalogue::lock_error(&error))?;
-        let result = set_project_status::execute(&request, &mut connection)
-            .await
-            .into_grpc()?;
+        let result = set_project_status::execute(
+            &request,
+            self.state.database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await
+        .into_grpc()?;
         Ok(Response::new(v1::ResumeProjectResponse {
             outcome: catalogue::outcome(result.outcome),
             target_status: catalogue::status(result.target_status),
@@ -218,62 +240,20 @@ impl ProjectService for ProjectGrpcService {
 
     async fn manage_projects(
         &self,
-        request: Request<v1::ManageProjectsRequest>,
+        _request: Request<v1::ManageProjectsRequest>,
     ) -> Result<Response<v1::ManageProjectsResponse>, Status> {
-        let request = request.into_inner();
-        let ids = request
-            .project_ids
-            .into_iter()
-            .map(TryInto::try_into)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| invalid_request("project_ids"))?;
-        let request = SetProjectMembership {
-            ids: ProjectIds::try_new(ids).map_err(|_| invalid_request("project_ids"))?,
-            membership: ProjectMembership::Managed,
-            mode: catalogue::mode(request.mode)?,
-        };
-        let mut connection = self
-            .state
-            .database
-            .connection()
-            .await
-            .map_err(|error| catalogue::lock_error(&error))?;
-        let mutations = set_project_membership::execute(&request, &mut connection)
-            .await
-            .into_grpc()?;
-        Ok(Response::new(v1::ManageProjectsResponse {
-            mutations: catalogue::mutations(mutations),
-        }))
+        Err(Status::unimplemented(
+            "core's project list owns membership: run `mimux project manage`",
+        ))
     }
 
     async fn unmanage_projects(
         &self,
-        request: Request<v1::UnmanageProjectsRequest>,
+        _request: Request<v1::UnmanageProjectsRequest>,
     ) -> Result<Response<v1::UnmanageProjectsResponse>, Status> {
-        let request = request.into_inner();
-        let ids = request
-            .project_ids
-            .into_iter()
-            .map(TryInto::try_into)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| invalid_request("project_ids"))?;
-        let request = SetProjectMembership {
-            ids: ProjectIds::try_new(ids).map_err(|_| invalid_request("project_ids"))?,
-            membership: ProjectMembership::Unmanaged,
-            mode: catalogue::mode(request.mode)?,
-        };
-        let mut connection = self
-            .state
-            .database
-            .connection()
-            .await
-            .map_err(|error| catalogue::lock_error(&error))?;
-        let mutations = set_project_membership::execute(&request, &mut connection)
-            .await
-            .into_grpc()?;
-        Ok(Response::new(v1::UnmanageProjectsResponse {
-            mutations: catalogue::mutations(mutations),
-        }))
+        Err(Status::unimplemented(
+            "core's project list owns membership: run `mimux project unmanage`",
+        ))
     }
 
     async fn push_project_repositories(
@@ -286,12 +266,13 @@ impl ProjectService for ProjectGrpcService {
             scope: resolve_scope(&self.state, request.scope_filter).await?,
         };
         let state = self.state.clone();
+        let user_settings = project_settings_reader(&state).await?;
         let result = push_repositories::execute(
             request,
             &state.git,
             &state.projects,
             &state.clock,
-            &state.user_settings,
+            &user_settings,
         )
         .await
         .into_grpc()?;
@@ -386,11 +367,12 @@ impl ProjectService for ProjectGrpcService {
         &self,
         _request: Request<v1::GetProjectScopeRequest>,
     ) -> Result<Response<v1::GetProjectScopeResponse>, Status> {
-        let state = self.state.clone();
-        let scope = run_blocking(move || {
-            get_project_scope::execute(GetProjectScope, &state.project_scope).into_grpc()
-        })
-        .await??;
+        let scope = get_project_scope::execute(
+            GetProjectScope,
+            self.state.database.project_catalogue().as_ref(),
+        )
+        .await
+        .into_grpc()?;
         Ok(Response::new(v1::GetProjectScopeResponse {
             scope: scope.as_ref().map(encode_scope),
         }))
@@ -398,25 +380,9 @@ impl ProjectService for ProjectGrpcService {
 
     async fn update_project_scope(
         &self,
-        request: Request<v1::UpdateProjectScopeRequest>,
+        _request: Request<v1::UpdateProjectScopeRequest>,
     ) -> Result<Response<v1::UpdateProjectScopeResponse>, Status> {
-        use v1::update_project_scope_request::Update;
-
-        let request = UpdateProjectScope {
-            scope: match request.into_inner().update {
-                Some(Update::Scope(scope)) => {
-                    Some(decode_scope(scope).map_err(|_| invalid_request("scope"))?)
-                }
-                Some(Update::Clear(_)) => None,
-                None => return Err(invalid_request("update")),
-            },
-        };
-        let state = self.state.clone();
-        run_blocking(move || {
-            update_project_scope::execute(&request, &state.project_scope).into_grpc()
-        })
-        .await??;
-        Ok(Response::new(v1::UpdateProjectScopeResponse {}))
+        Err(status(&ProjectFailure::ScopeFollowsProfile))
     }
 }
 
@@ -433,29 +399,59 @@ pub(super) async fn scope_for_filter(
     state: &AppState,
     filter: ProjectScopeFilter,
 ) -> Result<Option<ProjectScope>, Status> {
-    let store = state.project_scope.clone();
-    run_blocking(move || get_project_scope::resolve(filter, &store).into_grpc()).await?
+    get_project_scope::resolve(filter, state.database.project_catalogue().as_ref())
+        .await
+        .into_grpc()
+}
+
+/// The user's settings with the git projects' push-all exclusions and tag patterns applied.
+pub(super) async fn project_settings_reader(
+    state: &AppState,
+) -> Result<ProjectSettingsReader<gtl_infra::user_config::TomlSettingsStore>, Status> {
+    let mut connection = state
+        .database
+        .connection()
+        .await
+        .map_err(|error| catalogue::lock_error(&error))?;
+    let overlay = project_settings::load_overlay(
+        state.database.project_catalogue().as_ref(),
+        &mut connection,
+    )
+    .await
+    .into_grpc()?;
+    Ok(ProjectSettingsReader::new(
+        state.user_settings.clone(),
+        overlay,
+    ))
 }
 
 async fn active_viewer_projects(
     state: &AppState,
     scope: Option<&ProjectScope>,
 ) -> Result<Vec<gtl_wire::viewer::projects::ViewerProject>, ProjectClientError> {
+    let catalogue = state.database.catalogue_projects().await.map_err(|error| {
+        ProjectClientError::Unavailable(ProjectCatalogueUnavailableError::Dependency(error.into()))
+    })?;
     let mut connection = state
         .database
         .connection()
         .await
         .map_err(ProjectCatalogueUnavailableError::Dependency)?;
-    list_viewer_projects::by_status(ProjectStatusFilter::Active, scope, &mut connection)
-        .await
-        .map_err(|error| match error {
-            error @ ProjectCatalogueError::InvalidData(_) => {
-                ProjectClientError::InvalidData(ProjectCatalogueDataError::Dependency(error.into()))
-            }
-            error => ProjectClientError::Unavailable(ProjectCatalogueUnavailableError::Dependency(
-                error.into(),
-            )),
-        })
+    list_viewer_projects::by_status(
+        ProjectStatusFilter::Active,
+        scope,
+        &catalogue,
+        &mut connection,
+    )
+    .await
+    .map_err(|error| match error {
+        error @ ProjectCatalogueError::InvalidData(_) => {
+            ProjectClientError::InvalidData(ProjectCatalogueDataError::Dependency(error.into()))
+        }
+        error => ProjectClientError::Unavailable(ProjectCatalogueUnavailableError::Dependency(
+            error.into(),
+        )),
+    })
 }
 
 const fn effect_mode(dry_run: bool) -> GitEffectMode {

@@ -346,9 +346,11 @@ fn warm_catalogue(
     stopped: &mpsc::Receiver<()>,
 ) -> anyhow::Result<()> {
     let projects = database.block_on(async {
+        let catalogue = database.catalogue_projects().await?;
         list_viewer_projects::by_status(
             ProjectStatusFilter::Active,
             None,
+            &catalogue,
             &mut *database.connection().await?,
         )
         .await
@@ -742,21 +744,19 @@ mod tests {
         repository.write("tracked", "initial");
         repository.commit_all("initial");
         let data = tempfile::tempdir()?;
-        let database = SqliteAppState::open_for_test(data.path()).await?;
-        {
-            let mut connection = database.connection().await?;
-            sqlx::query(
-                "INSERT INTO git_project_sources (source_kind, source_value) VALUES ('directory', ?1)",
-            )
-            .bind(repository.path().to_string_lossy())
-            .execute(&mut *connection)
-            .await?;
-            sqlx::query(
-                "INSERT INTO git_projects (id, source_id, title) VALUES ('TST', last_insert_rowid(), 'Test')",
-            )
-            .execute(&mut *connection)
-            .await?;
-        }
+        let catalogue = Arc::new(gtl_application::ports::InMemoryProjectCatalogue::default());
+        let database =
+            SqliteAppState::open_for_test_with_catalogue(data.path(), catalogue.clone()).await?;
+        gtl_application::utils::add_git_project(
+            &catalogue,
+            &mut *database.connection().await?,
+            gtl_application::utils::catalogue_project(
+                "TST",
+                "Test",
+                &repository.path().to_string_lossy(),
+            ),
+        )
+        .await;
         let groups = Arc::new(Mutex::new(Groups(BTreeMap::new())));
         let workers = StatusWorkers::start()?;
         let (_running, stopped) = mpsc::channel::<()>();

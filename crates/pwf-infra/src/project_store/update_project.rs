@@ -1,49 +1,58 @@
 use std::error::Error;
 
-use pwf_application::project::update_project::UpdateProjectError;
+use pwf_application::{
+    ports::project_catalogue::{CatalogueConflict, ProjectCatalogueError},
+    project::update_project::UpdateProjectError,
+};
+use pwf_models::project::ProjectTasksPath;
 use pwf_wire::{patch_field::PatchField, project::UpdateProject, set_field::SetField};
-use sqlx::Connection as _;
 
-use super::source_record;
+use super::{SqliteProjectStore, settings_rows};
+
+/// Moves the catalogue project's directory to a changed source, or to the task directory when the
+/// source is cleared, then writes pwf's settings.
 pub(super) async fn execute(
+    store: &SqliteProjectStore,
     command: UpdateProject,
     connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), UpdateProjectError> {
-    if let PatchField::Set(source) = &command.source {
-        let mut transaction = connection
-            .begin_with("BEGIN IMMEDIATE")
+    let row = settings_rows::get(&command.id, connection)
+        .await
+        .map_err(|error| unexpected("reading project settings", error))?
+        .ok_or_else(|| UpdateProjectError::ProjectNotFound {
+            id: command.id.clone(),
+        })?;
+    let source = match &command.source {
+        PatchField::NoAction => None,
+        PatchField::Clear => Some(None),
+        PatchField::Set(source) => Some(Some(source)),
+    };
+    if let Some(source) = source {
+        let tasks = ProjectTasksPath::try_new(row.tasks_path)
+            .map_err(|error| unexpected("reading the project's task location", error))?;
+        let directory =
+            super::catalogue_directory(source, &tasks, &store.home).map_err(|error| {
+                UpdateProjectError::Unexpected {
+                    context: "resolving the project directory",
+                    source: error,
+                }
+            })?;
+        store
+            .catalogue
+            .project_directory_set(&command.id, directory.clone())
             .await
-            .map_err(|error| unexpected("starting project update transaction", error))?;
-        let source_id = source_record::get_or_insert(&mut transaction, source)
-            .await
-            .map_err(|error| unexpected("resolving project source", error))?;
-        match execute_update(command, Some(source_id), &mut transaction).await {
-            Err(error @ UpdateProjectError::ProjectNotFound { .. }) => {
-                transaction
-                    .rollback()
-                    .await
-                    .map_err(|error| unexpected("rolling back missing project update", error))?;
-                Err(error)
-            }
-            result => {
-                result?;
-                transaction
-                    .commit()
-                    .await
-                    .map_err(|error| unexpected("committing project update", error))
-            }
-        }
-    } else {
-        execute_update(command, None, connection).await
+            .map_err(|error| match error {
+                ProjectCatalogueError::ProjectNotFound { id } => {
+                    UpdateProjectError::ProjectNotFound { id }
+                }
+                ProjectCatalogueError::Conflict {
+                    field: CatalogueConflict::Directory,
+                } => UpdateProjectError::DuplicateProjectDirectory {
+                    directory: directory.into_path(),
+                },
+                error => unexpected("moving the project's directory in the catalogue", error),
+            })?;
     }
-}
-
-async fn execute_update(
-    command: UpdateProject,
-    source_id: Option<i64>,
-    connection: &mut sqlx::SqliteConnection,
-) -> Result<(), UpdateProjectError> {
-    let update_source = !matches!(command.source, PatchField::NoAction);
     let project_id = command.id.as_ref();
     let (update_vault, obsidian_vault) = match &command.obsidian_vault {
         PatchField::NoAction => (false, None),
@@ -62,9 +71,7 @@ async fn execute_update(
         }
     };
     let update = sqlx::query!(
-        "UPDATE tasks_projects SET project_source_id = CASE WHEN ? THEN ? ELSE project_source_id END, obsidian_vault = CASE WHEN ? THEN ? ELSE obsidian_vault END, snapshot_enabled = COALESCE(?, snapshot_enabled), landing_mode = CASE WHEN ? THEN ? ELSE landing_mode END, landing_command = CASE WHEN ? THEN ? ELSE landing_command END WHERE id = ?",
-        update_source,
-        source_id,
+        "UPDATE tasks_project_settings SET obsidian_vault = CASE WHEN ? THEN ? ELSE obsidian_vault END, snapshot_enabled = COALESCE(?, snapshot_enabled), landing_mode = CASE WHEN ? THEN ? ELSE landing_mode END, landing_command = CASE WHEN ? THEN ? ELSE landing_command END WHERE project_id = ?",
         update_vault,
         obsidian_vault,
         snapshot_enabled,

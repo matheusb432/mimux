@@ -52,11 +52,11 @@ async fn load_profiles(
              SELECT 1
              FROM project
              WHERE project.project_id = profile_project.project_id
-               AND project.paused_at IS NULL
+               AND project.paused_at IS NULL AND project.unmanaged_at IS NULL
          )
         LEFT JOIN project
           ON project.project_id = profile_project.project_id
-         AND project.paused_at IS NULL
+         AND project.paused_at IS NULL AND project.unmanaged_at IS NULL
         ORDER BY profile.position, profile_project.position
         "#,
     )

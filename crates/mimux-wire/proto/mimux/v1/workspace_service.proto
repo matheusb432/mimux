@@ -30,6 +30,8 @@ message GetWorkspaceReplicationResponse {
   repeated WorkspacePeerReplication peers = 2;
   repeated WorkspaceParkedRecord parked = 3;
   uint64 tombstones = 4;
+  // The configured host whose branches this box's checkouts track, `remote.upstream`.
+  optional string upstream = 5;
 }
 
 // How this box replicates a peer it joined.

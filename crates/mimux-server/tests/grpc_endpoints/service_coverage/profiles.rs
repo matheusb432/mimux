@@ -128,17 +128,29 @@ async fn profile_service_rpcs_manage_profiles_and_follow_project_pauses() {
 
     projects
         .pause_project(PauseProjectRequest {
-            project_id: "TWO".to_owned(),
+            selection: Some(mimux_wire::pb::pause_project_request::Selection::ProjectId(
+                "TWO".to_owned(),
+            )),
         })
         .await
         .unwrap();
     let already_paused = projects
         .pause_project(PauseProjectRequest {
-            project_id: "TWO".to_owned(),
+            selection: Some(mimux_wire::pb::pause_project_request::Selection::ProjectId(
+                "TWO".to_owned(),
+            )),
         })
         .await
-        .unwrap_err();
-    assert_eq!(already_paused.code(), Code::FailedPrecondition);
+        .unwrap()
+        .into_inner()
+        .outcomes;
+    assert_eq!(
+        already_paused
+            .iter()
+            .map(|outcome| (outcome.project_id.as_str(), outcome.outcome()))
+            .collect::<Vec<_>>(),
+        [("TWO", mimux_wire::pb::ProjectStateOutcomeKind::Unchanged)]
+    );
     let active_profile_project_ids = profiles
         .list_profiles(ListProfilesRequest {})
         .await
@@ -152,7 +164,9 @@ async fn profile_service_rpcs_manage_profiles_and_follow_project_pauses() {
     assert_eq!(active_profile_project_ids, ["ONE"]);
     projects
         .resume_project(ResumeProjectRequest {
-            project_id: "TWO".to_owned(),
+            selection: Some(
+                mimux_wire::pb::resume_project_request::Selection::ProjectId("TWO".to_owned()),
+            ),
         })
         .await
         .unwrap();

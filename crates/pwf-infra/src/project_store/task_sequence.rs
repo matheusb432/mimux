@@ -11,8 +11,8 @@ pub(super) async fn reserve(
     let floor = i64::from(floor.map_or(0, TaskId::number));
     // Consume SQLITE_DONE so commit errors cannot be lost when the returning row arrives.
     let number = sqlx::query_scalar!(
-        r#"UPDATE tasks_projects SET last_task_number = MAX(last_task_number, ?) + 1
-        WHERE id = ? AND MAX(last_task_number, ?) < 9999
+        r#"UPDATE tasks_project_settings SET last_task_number = MAX(last_task_number, ?) + 1
+        WHERE project_id = ? AND MAX(last_task_number, ?) < 9999
         RETURNING last_task_number AS "number!: i64""#,
         floor,
         id,
@@ -28,7 +28,7 @@ pub(super) async fn reserve(
             .map_err(|source| TaskSequenceError::Unexpected(source.into()));
     }
     let row = sqlx::query!(
-        "SELECT last_task_number FROM tasks_projects WHERE id = ?",
+        "SELECT last_task_number FROM tasks_project_settings WHERE project_id = ?",
         id
     )
     .fetch_optional(connection)
@@ -56,7 +56,7 @@ pub(super) async fn advance(
     let id = project.as_ref();
     let number = i64::from(highest.map_or(0, TaskId::number));
     let result = sqlx::query!(
-        "UPDATE tasks_projects SET last_task_number = MAX(COALESCE(last_task_number, 0), ?) WHERE id = ?",
+        "UPDATE tasks_project_settings SET last_task_number = MAX(COALESCE(last_task_number, 0), ?) WHERE project_id = ?",
         number,
         id,
     )

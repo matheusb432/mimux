@@ -4,6 +4,7 @@ pub mod add_project;
 pub mod add_vault_project;
 pub mod get_active_project;
 pub mod get_project;
+pub mod get_project_scope_default;
 pub mod get_projects;
 pub mod list_projects;
 pub mod pause_project;

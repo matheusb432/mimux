@@ -1,6 +1,9 @@
-use std::{collections::BTreeMap, string::FromUtf8Error};
+use std::string::FromUtf8Error;
 
-use gtl_application::settings::{UserSettingsFieldUpdate, UserSettingsPatch};
+use gtl_application::{
+    projects::project_settings::ConfigProjectSettings,
+    settings::{UserSettingsFieldUpdate, UserSettingsPatch},
+};
 use gtl_models::{
     paths::{ProjectName, ProjectNameError},
     settings::{
@@ -464,6 +467,16 @@ struct RawUserSettingsDocument {
     tui: RawTuiSettingsDocument,
     #[serde(default)]
     tags: Option<RawTagSettingsDocument>,
+    /// `[[projects]]` entries, which the git module moved into its project settings; gtl reads
+    /// them only for that import.
+    #[serde(default)]
+    #[expect(dead_code, reason = "the entries are accepted and ignored")]
+    projects: Vec<toml::Table>,
+}
+
+/// The `[[projects]]` entries alone, as the git module's one import reads them.
+#[derive(Debug, Default, Deserialize)]
+struct RawConfigProjectsDocument {
     #[serde(default)]
     projects: Vec<RawProjectSettingsDocument>,
 }
@@ -661,15 +674,13 @@ fn parse_settings(
         .tags
         .map(|tags| tag_pattern_set(TagPatternScope::UserDefault, tags))
         .transpose()?;
-    let projects = project_settings(document.projects)?;
-
     Ok((
         UserSettings::new(
             theme,
             RenderOptions::new(layout, density).with_wrap_lines(wrap_lines),
             keybindings,
             push_confirmation.cli_required,
-            projects.push_all_exclusions,
+            PushAllExclusions::default(),
         )
         .with_viewer_push_no_confirmation_projects(document.viewer_push_no_confirmation_projects)
         .with_viewer_push_confirmation_required(push_confirmation.viewer_required)
@@ -684,10 +695,7 @@ fn parse_settings(
         .with_copy_with_line_context(copy_with_line_context)
         .with_diff_files_sort(document.diff_files_sort)
         .with_sidebar_visibility(sidebars)
-        .with_tag_patterns(TagPatternSettings::new(
-            tag_patterns_default,
-            projects.tag_patterns,
-        )),
+        .with_tag_patterns(TagPatternSettings::new(tag_patterns_default, [])),
         ProjectsPreferences {
             sort: document.projects_sort,
             page_size: document
@@ -955,16 +963,20 @@ fn optional_bool(
         .transpose()
 }
 
-struct ProjectSettingsDocuments {
-    push_all_exclusions: PushAllExclusions,
-    tag_patterns: BTreeMap<ProjectName, TagPatternSet>,
+/// Reads the `[[projects]]` entries of a config.toml, which named each project by its checkout
+/// directory's name.
+pub(super) fn parse_config_project_settings(
+    raw: &str,
+) -> Result<Vec<ConfigProjectSettings>, UserSettingsDocumentError> {
+    let document = toml::from_str::<RawConfigProjectsDocument>(raw)
+        .map_err(UserSettingsDocumentError::TomlSchema)?;
+    project_settings(document.projects)
 }
 
 fn project_settings(
     projects: Vec<RawProjectSettingsDocument>,
-) -> Result<ProjectSettingsDocuments, UserSettingsDocumentError> {
-    let mut push_all_exclusions = Vec::new();
-    let mut tag_patterns = BTreeMap::new();
+) -> Result<Vec<ConfigProjectSettings>, UserSettingsDocumentError> {
+    let mut entries = Vec::with_capacity(projects.len());
     let mut project_names = std::collections::BTreeSet::new();
 
     for (index, project) in projects.into_iter().enumerate() {
@@ -984,26 +996,23 @@ fn project_settings(
             });
         }
 
-        if let Some(tags) = project.tags {
-            tag_patterns.insert(
-                name.clone(),
-                tag_pattern_set(TagPatternScope::Project { index }, tags)?,
-            );
-        }
-        if optional_bool(
+        let tag_patterns = project
+            .tags
+            .map(|tags| tag_pattern_set(TagPatternScope::Project { index }, tags))
+            .transpose()?;
+        let excluded_from_push_all = optional_bool(
             UserSettingsDocumentKey::ProjectExcludedFromPushAll { index },
             project.excluded_from_push_all,
         )?
-        .unwrap_or(false)
-        {
-            push_all_exclusions.push(name);
-        }
+        .unwrap_or(false);
+        entries.push(ConfigProjectSettings {
+            name,
+            excluded_from_push_all,
+            tag_patterns,
+        });
     }
 
-    Ok(ProjectSettingsDocuments {
-        push_all_exclusions: PushAllExclusions::new(push_all_exclusions),
-        tag_patterns,
-    })
+    Ok(entries)
 }
 
 fn apply_settings_patch(document: &mut DocumentMut, patch: UserSettingsPatch) {
@@ -1268,7 +1277,7 @@ mod tests {
 
     use super::{
         UserSettingsDocument, UserSettingsDocumentEdit, UserSettingsDocumentError,
-        UserSettingsDocumentKey,
+        UserSettingsDocumentKey, parse_config_project_settings,
     };
 
     #[test]
@@ -1320,11 +1329,7 @@ excluded_from_push_all = true
             RenderOptions::new(DiffLayout::Split, DiffDensity::Full)
         );
         assert!(!settings.push_confirmation_required());
-        assert!(
-            settings
-                .push_all_exclusions()
-                .contains(&ProjectName::try_from("git-tools").unwrap())
-        );
+        assert!(settings.push_all_exclusions().is_empty());
     }
 
     #[test]
@@ -1374,7 +1379,7 @@ excluded_from_push_all = true
             UserSettingsDocumentError::TomlSchema(_)
         ));
         assert!(matches!(
-            UserSettingsDocument::parse(b"[[projects]]\nexcluded_from_push_all = true\n".to_vec())
+            parse_config_project_settings("[[projects]]\nexcluded_from_push_all = true\n")
                 .err()
                 .unwrap(),
             UserSettingsDocumentError::MissingField {
@@ -1391,7 +1396,7 @@ excluded_from_push_all = true
             }
         ));
         assert!(matches!(
-            UserSettingsDocument::parse(b"[[projects]]\nname = \"\"\n".to_vec())
+            parse_config_project_settings("[[projects]]\nname = \"\"\n")
                 .err()
                 .unwrap(),
             UserSettingsDocumentError::InvalidProjectName {
@@ -1400,8 +1405,8 @@ excluded_from_push_all = true
             }
         ));
         assert!(matches!(
-            UserSettingsDocument::parse(
-                b"[[projects]]\nname = \"same\"\n[[projects]]\nname = \"same\"\n".to_vec()
+            parse_config_project_settings(
+                "[[projects]]\nname = \"same\"\n[[projects]]\nname = \"same\"\n"
             )
             .err()
             .unwrap(),
@@ -1413,9 +1418,8 @@ excluded_from_push_all = true
     }
 
     #[test]
-    fn parse_reads_user_and_project_tag_patterns() {
-        let document = UserSettingsDocument::parse(
-            br#"
+    fn parse_reads_user_tag_patterns_and_the_import_reads_project_ones() {
+        let raw = r#"
 [tags]
 patterns = { bare = "{major}.{minor}.{patch}" }
 
@@ -1426,21 +1430,20 @@ default = "dev"
 [projects.tags.patterns]
 dev = "{major}.{minor}.{patch}"
 release = "release-{major}.{minor}.{patch}"
-"#
-            .to_vec(),
-        )
-        .unwrap();
+"#;
+        let document = UserSettingsDocument::parse(raw.as_bytes().to_vec()).unwrap();
         let settings = document.into_viewer_settings().0;
         let tag_patterns = settings.tag_patterns();
 
         let (name, template) = tag_patterns
-            .for_project_or_default(&ProjectName::try_from("other").unwrap())
+            .for_project_or_default(&ProjectName::try_from("example-project").unwrap())
             .select(None)
             .unwrap();
         assert_eq!(name.as_ref(), "bare");
         assert_eq!(template.to_string(), "{major}.{minor}.{patch}");
-        let project_patterns =
-            tag_patterns.for_project_or_default(&ProjectName::try_from("example-project").unwrap());
+        let entries = parse_config_project_settings(raw).unwrap();
+        assert_eq!(entries[0].name.as_str(), "example-project");
+        let project_patterns = entries[0].tag_patterns.as_ref().unwrap();
         assert_eq!(project_patterns.select(None).unwrap().0.as_ref(), "dev");
         assert_eq!(
             project_patterns
@@ -1489,15 +1492,14 @@ release = "release-{major}.{minor}.{patch}"
             }
         ));
         assert!(matches!(
-            UserSettingsDocument::parse(
-                br#"
+            parse_config_project_settings(
+                r#"
 [[projects]]
 name = "example-project"
 [projects.tags]
 default = "release"
 patterns = { dev = "{n}" }
 "#
-                .to_vec()
             )
             .err()
             .unwrap(),

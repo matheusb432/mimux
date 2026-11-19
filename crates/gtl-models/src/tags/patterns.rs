@@ -172,6 +172,18 @@ impl TagPatternSettings {
         }
     }
 
+    /// These settings with `projects`' patterns in place of the projects' patterns they held.
+    #[must_use]
+    pub fn with_projects(
+        self,
+        projects: impl IntoIterator<Item = (ProjectName, TagPatternSet)>,
+    ) -> Self {
+        Self {
+            default: self.default,
+            projects: projects.into_iter().collect(),
+        }
+    }
+
     #[must_use]
     pub fn for_project_or_default(&self, project: &ProjectName) -> &TagPatternSet {
         self.projects.get(project).unwrap_or(&self.default)

@@ -1,5 +1,4 @@
 use pwf_application::project::{select_project, select_project::SelectProjectError};
-use pwf_infra::project_store::SqliteProjectStore;
 use pwf_wire::project::{ProjectStatusFilter, SelectProject};
 
 use crate::support::insert_project;
@@ -14,7 +13,7 @@ async fn select(
             selector: selector.parse().unwrap(),
             status,
         },
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(pool),
     )
     .await
     .map(|project| project.id.to_string())

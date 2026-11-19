@@ -354,7 +354,7 @@ async fn status(port: ConfiguredServerPort, json_output: bool) -> Result<Outcome
             ExitCode::Success,
             &json!({
                 "machine": store.machine, "sync_rev": store.sync_rev, "peers": peers,
-                "parked": parked, "tombstones": report.tombstones,
+                "parked": parked, "tombstones": report.tombstones, "upstream": report.upstream,
             }),
         );
     }
@@ -362,6 +362,9 @@ async fn status(port: ConfiguredServerPort, json_output: bool) -> Result<Outcome
         "{}: {} changes, {} tombstones\n",
         store.machine, store.sync_rev, report.tombstones
     );
+    if let Some(upstream) = &report.upstream {
+        let _ = writeln!(text, "upstream: {upstream}");
+    }
     if report.peers.is_empty() {
         text.push_str("joined no host; `mimux workspace join <host>` makes one a copy of this box's workspace\n");
     }

@@ -1,5 +1,7 @@
 use crate::terminal_layout::ProjectTerminalLayout;
+pub mod catalogue;
 pub mod changes;
+pub mod checkout;
 pub mod new_project;
 pub mod quick_read;
 pub mod reference;
@@ -15,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use catalogue::{ProjectAffiliation, ProjectGitRemote, ProjectGroups, ProjectPauseSelector};
 use quick_read::ProjectQuickReadMode;
 use thiserror::Error;
 use upload_directory::ProjectUploadDirectory;
@@ -418,10 +421,17 @@ pub enum ProjectMuxSessionNameError {
     PredicateViolated,
 }
 
+/// Whether a project is active, paused, or out of management. Pause and management are
+/// independent in storage; an unmanaged project shows as unmanaged whatever its pause.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ProjectStatus {
     Active,
-    Paused,
+    Paused {
+        by: ProjectPauseSelector,
+    },
+    Unmanaged {
+        paused: Option<ProjectPauseSelector>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -541,18 +551,90 @@ impl From<ProjectPushNotifications> for Option<bool> {
 }
 
 impl ProjectStatus {
+    /// A project paused by its ID, as pausing one project leaves it.
+    pub const PAUSED: Self = Self::Paused {
+        by: ProjectPauseSelector::Id,
+    };
+
+    /// Combines the stored pause and management states.
+    #[must_use]
+    pub const fn from_parts(paused: Option<ProjectPauseSelector>, unmanaged: bool) -> Self {
+        match (paused, unmanaged) {
+            (_, true) => Self::Unmanaged { paused },
+            (Some(by), false) => Self::Paused { by },
+            (None, false) => Self::Active,
+        }
+    }
+
     #[must_use]
     pub const fn is_active(self) -> bool {
         matches!(self, Self::Active)
     }
 
     #[must_use]
+    pub const fn is_managed(self) -> bool {
+        !matches!(self, Self::Unmanaged { .. })
+    }
+
+    /// How the project was paused, whether or not it is managed.
+    #[must_use]
+    pub const fn paused_by(self) -> Option<ProjectPauseSelector> {
+        match self {
+            Self::Active => None,
+            Self::Paused { by } => Some(by),
+            Self::Unmanaged { paused } => paused,
+        }
+    }
+
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Active => "active",
-            Self::Paused => "paused",
+            Self::Paused { .. } => "paused",
+            Self::Unmanaged { .. } => "unmanaged",
         }
     }
+
+    /// The status after a pause that selected the project `by`, or `None` when it stays as it
+    /// is: a pause by ID takes over a pause by affiliation, which only a resume by ID then ends.
+    #[must_use]
+    pub const fn paused(self, by: ProjectPauseSelector) -> Option<Self> {
+        match (self.paused_by(), by) {
+            (None, _) | (Some(ProjectPauseSelector::Affiliation), ProjectPauseSelector::Id) => {
+                Some(Self::from_parts(Some(by), !self.is_managed()))
+            }
+            (Some(_), _) => None,
+        }
+    }
+
+    /// What a resume that selected the project `by` does to it.
+    #[must_use]
+    pub const fn resumed(self, by: ProjectPauseSelector) -> ProjectResume {
+        match (self.paused_by(), by) {
+            (None, _) => ProjectResume::Unchanged,
+            (Some(ProjectPauseSelector::Id), ProjectPauseSelector::Affiliation) => {
+                ProjectResume::Held
+            }
+            (Some(_), _) => ProjectResume::Resumed(Self::from_parts(None, !self.is_managed())),
+        }
+    }
+
+    /// The status with management set, keeping the pause.
+    #[must_use]
+    pub const fn with_managed(self, managed: bool) -> Self {
+        Self::from_parts(self.paused_by(), !managed)
+    }
+}
+
+/// What resuming a project does to it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectResume {
+    /// The project's pause ends, leaving this status.
+    Resumed(ProjectStatus),
+    /// The project was not paused.
+    Unchanged,
+    /// The project was paused by its ID, which a resume by affiliation leaves paused.
+    Held,
 }
 
 /// Identifies an absolute managed-project filesystem path.
@@ -671,6 +753,10 @@ pub struct Project {
     upload_directory: ProjectUploadDirectory,
     push_notifications: ProjectPushNotifications,
     terminal_layout: ProjectTerminalLayout,
+    git_remote: Option<ProjectGitRemote>,
+    affiliation: ProjectAffiliation,
+    groups: ProjectGroups,
+    include_in_full_export: bool,
     status: ProjectStatus,
 }
 
@@ -723,8 +809,57 @@ impl Project {
             upload_directory: ProjectUploadDirectory::default(),
             push_notifications: ProjectPushNotifications::default(),
             terminal_layout: ProjectTerminalLayout::default(),
+            git_remote: None,
+            affiliation: ProjectAffiliation::default(),
+            groups: ProjectGroups::default(),
+            include_in_full_export: true,
             status,
         }
+    }
+
+    #[must_use]
+    pub fn with_git_remote(mut self, git_remote: Option<ProjectGitRemote>) -> Self {
+        self.git_remote = git_remote;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_affiliation(mut self, affiliation: ProjectAffiliation) -> Self {
+        self.affiliation = affiliation;
+        self
+    }
+
+    #[must_use]
+    pub fn with_groups(mut self, groups: ProjectGroups) -> Self {
+        self.groups = groups;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_include_in_full_export(mut self, include: bool) -> Self {
+        self.include_in_full_export = include;
+        self
+    }
+
+    #[must_use]
+    pub const fn git_remote(&self) -> Option<&ProjectGitRemote> {
+        self.git_remote.as_ref()
+    }
+
+    #[must_use]
+    pub const fn affiliation(&self) -> ProjectAffiliation {
+        self.affiliation
+    }
+
+    #[must_use]
+    pub const fn groups(&self) -> &ProjectGroups {
+        &self.groups
+    }
+
+    /// Whether a full export of every project includes this one.
+    #[must_use]
+    pub const fn include_in_full_export(&self) -> bool {
+        self.include_in_full_export
     }
 
     #[must_use]
@@ -909,6 +1044,45 @@ mod tests {
         assert_eq!(project.viewable_extensions().as_slice()[0].as_str(), "md");
         assert_eq!(project.file_ignore_mode(), ProjectFileIgnoreMode::GitIgnore);
         assert_eq!(project.status(), ProjectStatus::Active);
+    }
+
+    #[test]
+    fn pause_by_id_takes_over_a_pause_by_affiliation_and_resume_by_affiliation_holds_it() {
+        use super::{
+            ProjectResume,
+            catalogue::ProjectPauseSelector::{Affiliation, Id},
+        };
+        let by_id = ProjectStatus::Paused { by: Id };
+        let by_affiliation = ProjectStatus::Paused { by: Affiliation };
+        assert_eq!(
+            ProjectStatus::Active.paused(Affiliation),
+            Some(by_affiliation)
+        );
+        assert_eq!(by_affiliation.paused(Id), Some(by_id));
+        assert_eq!(by_id.paused(Affiliation), None);
+        assert_eq!(by_id.paused(Id), None);
+        assert_eq!(by_id.resumed(Affiliation), ProjectResume::Held);
+        assert_eq!(
+            by_id.resumed(Id),
+            ProjectResume::Resumed(ProjectStatus::Active)
+        );
+        assert_eq!(
+            by_affiliation.resumed(Affiliation),
+            ProjectResume::Resumed(ProjectStatus::Active)
+        );
+        assert_eq!(ProjectStatus::Active.resumed(Id), ProjectResume::Unchanged);
+    }
+
+    #[test]
+    fn an_unmanaged_project_keeps_its_pause_independently() {
+        use super::catalogue::ProjectPauseSelector::Id;
+        let unmanaged = ProjectStatus::Active.with_managed(false);
+        assert_eq!(unmanaged, ProjectStatus::Unmanaged { paused: None });
+        assert!(!unmanaged.is_active());
+        assert_eq!(unmanaged.as_str(), "unmanaged");
+        let paused = unmanaged.paused(Id).unwrap();
+        assert_eq!(paused, ProjectStatus::Unmanaged { paused: Some(Id) });
+        assert_eq!(paused.with_managed(true), ProjectStatus::Paused { by: Id });
     }
 
     #[test]

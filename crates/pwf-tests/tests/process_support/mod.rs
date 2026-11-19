@@ -92,6 +92,23 @@ impl DatabaseFixture {
     }
 
     /// Kills the fixture server, as when another box's forward or server goes away.
+    /// Makes `projects` the active mimux profile's in the test server's catalogue, or, with
+    /// `None`, leaves no profile active.
+    pub fn set_default_scope(&self, scope: Option<(&str, &[&str])>) -> anyhow::Result<()> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let pool = pwf_infra::database::build_pool(&self.path).await?;
+            pwf_infra::project_catalogue_fake::FakeProjectCatalogue::scope_default_set(
+                &pool, scope,
+            )
+            .await?;
+            pool.close().await;
+            Ok(())
+        })
+    }
+
     pub fn stop_server(&mut self) {
         let _ = self.server.child.kill();
         let _ = self.server.child.wait();

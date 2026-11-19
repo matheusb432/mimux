@@ -1,18 +1,25 @@
+use gtl_models::projects::catalogue::Project;
 use sqlx::SqliteConnection;
 
+use crate::projects::catalogue::with_catalogue;
+
+/// Associates each unassociated render with the git project among `projects` whose directory it
+/// read.
 #[cqrsy::command]
-pub async fn execute(_request: (), connection: &mut SqliteConnection) -> anyhow::Result<()> {
-    sqlx::query!(
-        "UPDATE git_recent_renders SET project_id = (
-            SELECT p.id FROM git_projects p
-            JOIN git_project_sources s ON s.source_id = p.source_id
-            JOIN git_render_sources r ON r.kind = s.source_kind
-                AND r.value = s.source_value
+pub async fn execute(
+    projects: &[Project],
+    connection: &mut SqliteConnection,
+) -> anyhow::Result<()> {
+    let mut builder = with_catalogue(projects);
+    builder.push(
+        " UPDATE git_recent_renders SET project_id = (
+            SELECT catalogue.id FROM catalogue
+            JOIN git_project_settings settings ON settings.project_id = catalogue.id
+            JOIN git_render_sources r ON r.kind = 'directory' AND r.value = catalogue.source_value
             WHERE r.id = git_recent_renders.source_id
-        ) WHERE project_id IS NULL"
-    )
-    .execute(&mut *connection)
-    .await?;
+        ) WHERE project_id IS NULL",
+    );
+    builder.build().execute(&mut *connection).await?;
     Ok(())
 }
 
@@ -26,44 +33,53 @@ mod tests {
             list_recent_render_page::{self, ListRecentRenderPage},
             persistence::seed_recent_render,
         },
-        utils::database::git_catalog_connection,
+        ports::InMemoryProjectCatalogue,
+        utils::{add_git_project, catalogue_project, database::git_catalog_connection},
     };
 
     #[tokio::test]
     async fn associations_use_exact_absolute_paths_and_survive_repeated_backfills() {
         let mut connection = git_catalog_connection().await;
         seed_recent_render(&mut connection, 1, "snapshot").await;
-        sqlx::raw_sql(
-            "INSERT INTO git_project_sources (source_id, source_kind, source_value)
-             VALUES (1, 'directory', '//fixture.invalid/repositories/other-home/gt');
-             INSERT INTO git_projects (id, source_id, title) VALUES ('GT', 1, 'git-tools');",
+        let catalogue = InMemoryProjectCatalogue::default();
+        add_git_project(
+            &catalogue,
+            &mut connection,
+            catalogue_project(
+                "GT",
+                "git-tools",
+                "//fixture.invalid/repositories/other-home/gt",
+            ),
         )
-        .execute(&mut connection)
-        .await
-        .unwrap();
-        associate_render_projects::execute((), &mut connection)
+        .await;
+        associate_render_projects::execute(&catalogue.projects(), &mut connection)
             .await
             .unwrap();
-        let all =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await
-                .unwrap();
+        let all = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            &catalogue,
+            &mut connection,
+        )
+        .await
+        .unwrap();
         assert!(all.entries[0].project_id.is_none());
-        sqlx::raw_sql(
-            "UPDATE git_project_sources SET source_value = '//fixture.invalid/repositories/repos/gt'",
-        )
-        .execute(&mut connection)
-        .await
-        .unwrap();
-        associate_render_projects::execute((), &mut connection)
+        catalogue.insert(catalogue_project(
+            "GT",
+            "git-tools",
+            "//fixture.invalid/repositories/repos/gt",
+        ));
+        associate_render_projects::execute(&catalogue.projects(), &mut connection)
             .await
             .unwrap();
-        let all =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await
-                .unwrap();
+        let all = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            &catalogue,
+            &mut connection,
+        )
+        .await
+        .unwrap();
         assert_eq!(all.entries[0].project_id.as_ref().unwrap().as_ref(), "GT");
-        associate_render_projects::execute((), &mut connection)
+        associate_render_projects::execute(&catalogue.projects(), &mut connection)
             .await
             .unwrap();
         let filtered = list_recent_render_page::execute(
@@ -73,6 +89,7 @@ mod tests {
                 },
                 ..Default::default()
             },
+            &catalogue,
             &mut connection,
         )
         .await
@@ -86,6 +103,7 @@ mod tests {
                 filter: ViewerHistoryFilter::Unassociated,
                 ..Default::default()
             },
+            &catalogue,
             &mut connection,
         )
         .await

@@ -40,7 +40,7 @@ async fn add_from_file_uses_the_filename_and_authored_body(pool: sqlx::SqlitePoo
     let added = add_task_from_file::execute(
         prepared,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &crate::support::FixedTaskBodyPresets::default(),

@@ -192,6 +192,13 @@ message WorkspaceProject {
   string terminal_tab_title = 14;
   string quick_read_mode = 15;
   optional string terminal_layout = 16;
+  optional string git_remote = 17;
+  string affiliation = 18;
+  // In name order.
+  repeated string groups = 19;
+  bool include_in_full_export = 20;
+  optional string paused_by = 21;
+  optional string unmanaged_at = 22;
 }
 
 message WorkspaceProjectTab {

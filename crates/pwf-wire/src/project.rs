@@ -68,6 +68,14 @@ impl ProjectStatusFilter {
     }
 }
 
+/// The projects task lists and the terminal UI cover by default: the box's active mimux profile's
+/// shown projects, in its order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectScopeDefault {
+    pub profile_name: String,
+    pub projects: Vec<ProjectId>,
+}
+
 /// Describes the current project and whether a requested state transition changed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectStateChange {

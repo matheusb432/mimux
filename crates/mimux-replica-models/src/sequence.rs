@@ -50,8 +50,8 @@ impl ReplicaFormat {
 }
 
 /// The format this build streams and reads: kinds named `<module>.<kind>` with values as their
-/// module's bytes.
-pub const REPLICA_FORMAT: ReplicaFormat = ReplicaFormat::new(2);
+/// module's bytes, and core's projects with their catalogue fields and groups.
+pub const REPLICA_FORMAT: ReplicaFormat = ReplicaFormat::new(3);
 
 /// How far a box pulled a peer's records.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use anyhow::Context as _;
 use mimux_models::{
-    Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectPushNotifications, ProjectQuickReadMode,
+    Project, ProjectAffiliation, ProjectAppearance, ProjectColor, ProjectGitRemote, ProjectGroups,
+    ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ProjectPushNotifications, ProjectQuickReadMode,
     project::{
         terminal_tab_title::ProjectTerminalTabTitle,
         upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
@@ -29,12 +32,31 @@ struct ProjectRow {
     upload_directory_kind: String,
     upload_directory: String,
     push_notifications_enabled: Option<bool>,
-    paused: bool,
+    git_remote: Option<String>,
+    affiliation: String,
+    include_in_full_export: bool,
+    paused_by: Option<String>,
+    unmanaged: bool,
 }
 
 pub(super) async fn load_projects(
     connection: &mut sqlx::SqliteConnection,
 ) -> anyhow::Result<Vec<Project>> {
+    let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+    for row in sqlx::query!(
+        r#"SELECT project_id AS "project_id!", group_name AS "group_name!"
+           FROM project_group
+           ORDER BY project_id, group_name"#
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .context("listing persisted project groups")?
+    {
+        groups
+            .entry(row.project_id)
+            .or_default()
+            .push(row.group_name);
+    }
     sqlx::query_as!(
         ProjectRow,
         r#"
@@ -54,7 +76,11 @@ pub(super) async fn load_projects(
             upload_directory_kind AS "upload_directory_kind!",
             upload_directory AS "upload_directory!",
             push_notifications_enabled AS "push_notifications_enabled: bool",
-            paused_at IS NOT NULL AS "paused!: bool"
+            git_remote,
+            affiliation AS "affiliation!",
+            include_in_full_export AS "include_in_full_export!: bool",
+            paused_by,
+            unmanaged_at IS NOT NULL AS "unmanaged!: bool"
         FROM project
         ORDER BY project_id
 "#
@@ -63,11 +89,14 @@ pub(super) async fn load_projects(
     .await
     .context("listing persisted projects")?
     .into_iter()
-    .map(decode_project)
+    .map(|row| {
+        let project_groups = groups.remove(&row.project_id).unwrap_or_default();
+        decode_project(row, project_groups)
+    })
     .collect()
 }
 
-fn decode_project(row: ProjectRow) -> anyhow::Result<Project> {
+fn decode_project(row: ProjectRow, groups: Vec<String>) -> anyhow::Result<Project> {
     let configured_color = row
         .color
         .map(|value| ProjectColor::try_new(&value))
@@ -102,8 +131,20 @@ fn decode_project(row: ProjectRow) -> anyhow::Result<Project> {
             .context("validating stored project directory")?,
         configured_color,
         appearance,
-        decode_project_status(row.paused),
+        decode_project_status(row.paused_by.as_deref(), row.unmanaged)?,
     )
+    .with_git_remote(
+        row.git_remote
+            .map(ProjectGitRemote::try_new)
+            .transpose()
+            .context("validating stored project git remote")?,
+    )
+    .with_affiliation(
+        ProjectAffiliation::try_from(row.affiliation.as_str())
+            .context("validating stored project affiliation")?,
+    )
+    .with_groups(ProjectGroups::try_new(groups).context("validating stored project groups")?)
+    .with_include_in_full_export(row.include_in_full_export)
     .with_terminal_layout(decode_terminal_layout(row.terminal_layout_id)?)
     .with_viewable_extensions(viewable_extensions)
     .with_quick_read_mode(

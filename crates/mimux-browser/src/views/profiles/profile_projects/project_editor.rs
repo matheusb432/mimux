@@ -410,7 +410,7 @@ mod tests {
         let projects = [
             project("ONE", "/one", ProjectStatus::Active),
             project("TWO", "/two", ProjectStatus::Active),
-            project("OFF", "/off", ProjectStatus::Paused),
+            project("OFF", "/off", ProjectStatus::PAUSED),
         ];
         let selected = [
             ProjectId::try_new("TWO".to_owned()).unwrap(),

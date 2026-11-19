@@ -169,7 +169,10 @@ fn ProjectGroups(
         };
         return view! { <StatusState message variant=StatusStateVariant::Empty /> }.into_any();
     }
-    let (active, paused): (Vec<_>, Vec<_>) = projects.into_iter().partition(Project::is_active);
+    let (active, inactive): (Vec<_>, Vec<_>) = projects.into_iter().partition(Project::is_active);
+    let (paused, unmanaged): (Vec<_>, Vec<_>) = inactive
+        .into_iter()
+        .partition(|project| project.status().is_managed());
     view! {
         <ProjectGroup
             title=t_string!(i18n, project_overview.active)
@@ -181,6 +184,11 @@ fn ProjectGroups(
             title=t_string!(i18n, project_overview.paused)
             tour_anchor=project_overview_tour::PAUSED_ANCHOR
             projects=paused
+            app_navigation
+        />
+        <ProjectGroup
+            title=t_string!(i18n, project_overview.unmanaged)
+            projects=unmanaged
             app_navigation
         />
     }
@@ -208,7 +216,7 @@ fn filter_projects(projects: Vec<Project>, query: &str) -> Vec<Project> {
 #[component]
 fn ProjectGroup(
     #[prop(into)] title: String,
-    tour_anchor: GuidedTourAnchor,
+    #[prop(optional)] tour_anchor: Option<GuidedTourAnchor>,
     projects: Vec<Project>,
     app_navigation: AppNavigation,
 ) -> impl IntoView {
@@ -219,7 +227,10 @@ fn ProjectGroup(
 
     view! {
         <Eyebrow>{title}</Eyebrow>
-        <Card attr:data-tour=tour_anchor.value() presentation=CardPresentation::List>
+        <Card
+            attr:data-tour=tour_anchor.map(GuidedTourAnchor::value)
+            presentation=CardPresentation::List
+        >
             <For each=move || projects.clone() key=|project| project.id().clone() let:project>
                 {
                     let project_id = project.id().clone();

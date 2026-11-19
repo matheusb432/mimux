@@ -226,10 +226,9 @@ Rich `task get` and `--long` output add `Group` and `Fold` fields when present.
 
 ## Default project scope
 
-`pwf scope show`, `pwf scope set PROJECT...`, and `pwf scope clear` read and edit the box-local `default_project_scope` in `client.toml` without connecting to the server; [`settings.md`](settings.md) owns the file.
-`set` validates the IDs' syntax, rejects repeats, and keeps their order; unregistered or paused projects match no tasks.
-Each command prints the resulting scope, and `--json` prints `{"projects": ["ALP", "BET"]}` or `{"projects": null}`.
-Editing fails without writing when the existing file is invalid.
+The default scope is the projects the box's active mimux profile shows, in its order, which the server reports through `GetDefaultScope`; while no profile is active, or the profile shows none, it covers every active project.
+`pwf scope show` prints it, and `--json` prints `{"profile": "work", "projects": ["ALP", "BET"]}`, with nulls without a profile or projects.
+`pwf scope set` and `pwf scope clear` exit 1 naming `mimux profile activate` and `mimux profile projects`, which change the scope.
 
 The current directory's project, which task lists, `pwf task query`, and `pwf group list` use without a project, is the one whose registered source or task directory most deeply contains it, active or paused, including through symlinks and through worktrees beside a checkout as [`session.md`](session.md#context) maps them.
 Task lists, `pwf task list` and `pwf list`, send that project as `ListTasksRequest.project_id`, and outside registered directories send the scope as `ListTasksRequest.project_scope`.
@@ -260,7 +259,7 @@ An empty registry produces no text rows.
 
 ## Task directory relocation
 
-`pwf project edit ID --tasks PATH` moves the project's task directory and updates the registry through `RenameProject` with the current ID and title, so the server stages the copy, holds the mutation guard, and keeps the old directory intact until both the registry and files commit.
+`pwf project edit ID --tasks PATH` moves the project's task directory and updates the registry through `RenameProject` with the current ID and title; a `RenameProject` that changes the ID is refused, since IDs are the project catalogue's, so the server stages the copy, holds the mutation guard, and keeps the old directory intact until both the registry and files commit.
 Task IDs, task-file bytes, and the next task number are unchanged.
 It may accompany the other `edit` flags, which apply after the move.
 A destination that holds files, lies inside the current task directory, or lies inside another project's task directory is refused with exit 1 before any file changes.

@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use assert_cmd::Command;
 use predicates::str::contains;
 
@@ -52,11 +52,15 @@ fn project_scope_commands_manage_the_scope_that_batch_commands_cover() -> Result
     );
 
     assert_push_without_a_scope_requires_all()?;
-    set_and_show_the_scope()?;
+    show_the_profile_scope()?;
     assert_batches_cover_the_scope_unless_asked_for_all()?;
-    assert_invalid_arguments_leave_the_scope_unchanged()?;
-    assert_an_invalid_scope_blocks_only_scoped_commands()?;
-    clear_the_scope()?;
+    assert_scope_changes_name_the_profile_commands()?;
+    assert_an_empty_profile_scope_covers_no_project()?;
+    common::set_default_scope(None)?;
+    assert_eq!(
+        result_names(&["project", "ls", "--json"], |json| json)?,
+        EVERY_PROJECT
+    );
     assert_help_describes_the_scope();
     Ok(())
 }
@@ -70,8 +74,9 @@ fn assert_push_without_a_scope_requires_all() -> Result<()> {
             .assert()
             .code(2)
             .stdout("")
-            .stderr(contains("No default project scope is set."))
-            .stderr(contains("Pass --all"));
+            .stderr(contains("No default project scope is set"))
+            .stderr(contains("mimux profile activate"))
+            .stderr(contains("pass --all"));
     }
     assert_eq!(
         result_names(&["project", "push", "--all", "--dry", "--json"], |json| {
@@ -82,7 +87,7 @@ fn assert_push_without_a_scope_requires_all() -> Result<()> {
     Ok(())
 }
 
-fn set_and_show_the_scope() -> Result<()> {
+fn show_the_profile_scope() -> Result<()> {
     assert_eq!(
         json_stdout(&["project", "scope", "show", "--json"])?,
         serde_json::json!({"project_ids": null})
@@ -90,11 +95,12 @@ fn set_and_show_the_scope() -> Result<()> {
     command(&["project", "scope", "show"])
         .assert()
         .success()
-        .stdout("No default project scope\n")
+        .stdout("No default project scope: no mimux profile is active\n")
         .stderr("");
 
+    common::set_default_scope(Some(&["WEB", "API"]))?;
     assert_eq!(
-        json_stdout(&["project", "scope", "set", "web", "API", "WEB", "--json"])?,
+        json_stdout(&["project", "scope", "show", "--json"])?,
         serde_json::json!({"project_ids": ["API", "WEB"]})
     );
     command(&["project", "scope", "show"])
@@ -141,20 +147,17 @@ fn assert_batches_cover_the_scope_unless_asked_for_all() -> Result<()> {
     Ok(())
 }
 
-fn assert_invalid_arguments_leave_the_scope_unchanged() -> Result<()> {
-    for (arguments, error) in [
-        (&["project", "scope", "set"][..], "PROJECT_ID"),
-        (
-            &["project", "scope", "set", "API", "toolong"],
-            "project ID must contain",
-        ),
-        (&["project", "scope", "show", "API"], "unexpected argument"),
+fn assert_scope_changes_name_the_profile_commands() -> Result<()> {
+    for arguments in [
+        &["project", "scope", "set", "DOCS"][..],
+        &["project", "scope", "clear"],
     ] {
         command(arguments)
             .assert()
-            .code(2)
+            .failure()
             .stdout("")
-            .stderr(contains(error));
+            .stderr(contains("mimux profile activate"))
+            .stderr(contains("mimux profile projects"));
     }
     assert_eq!(
         json_stdout(&["project", "scope", "show", "--json"])?,
@@ -163,46 +166,14 @@ fn assert_invalid_arguments_leave_the_scope_unchanged() -> Result<()> {
     Ok(())
 }
 
-fn assert_an_invalid_scope_blocks_only_scoped_commands() -> Result<()> {
-    let data_root = std::env::var_os("GIT_TOOLS_DATA_DIR").context("harness data directory")?;
-    std::fs::write(
-        std::path::Path::new(&data_root).join("project-scope.json"),
-        "{}",
-    )?;
-    for arguments in [
-        &["project", "ls"][..],
-        &["project", "diff", "--raw"],
-        &["project", "scope", "show"],
-    ] {
-        command(arguments)
-            .assert()
-            .code(3)
-            .stdout("")
-            .stderr(contains("The default project scope at"))
-            .stderr(contains("is invalid"));
-    }
-    command(&["project", "ls", "--all", "--json"])
-        .assert()
-        .success()
-        .stderr("");
-    command(&["project", "diff", "--all", "--raw"])
-        .assert()
-        .success();
-    Ok(())
-}
-
-fn clear_the_scope() -> Result<()> {
-    assert_eq!(
-        json_stdout(&["project", "scope", "clear", "--json"])?,
-        serde_json::json!({"project_ids": null})
-    );
-    command(&["project", "scope", "clear"])
-        .assert()
-        .success()
-        .stdout("No default project scope\n")
-        .stderr("");
+fn assert_an_empty_profile_scope_covers_no_project() -> Result<()> {
+    common::set_default_scope(Some(&[]))?;
     assert_eq!(
         result_names(&["project", "ls", "--json"], |json| json)?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        result_names(&["project", "ls", "--all", "--json"], |json| json)?,
         EVERY_PROJECT
     );
     Ok(())
@@ -214,14 +185,7 @@ fn assert_help_describes_the_scope() {
         .success()
         .stderr("")
         .stdout(contains("Usage: git-tools project scope <COMMAND>"))
-        .stdout(contains("`data export` omits it"));
-    command(&["project", "scope", "set", "--help"])
-        .assert()
-        .success()
-        .stderr("")
-        .stdout(contains(
-            "Usage: git-tools project scope set [OPTIONS] <PROJECT_ID>...",
-        ));
+        .stdout(contains("`mimux profile activate`"));
     command(&["project", "push", "--help"])
         .assert()
         .success()

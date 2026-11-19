@@ -17,7 +17,7 @@ use mimux_infra::{
     pty::ChildSpec,
     tmux::Tmux,
 };
-use mimux_models::{ProfileId, RemoteHost, TerminalShellLifecycle, apps::AppId};
+use mimux_models::{ProfileId, TerminalShellLifecycle, apps::AppId};
 use tokio::sync::broadcast;
 
 use crate::{
@@ -303,10 +303,10 @@ impl AppState {
     #[must_use]
     pub fn with_remote_hosts(
         mut self,
-        hosts: Vec<RemoteHost>,
+        hosts: mimux_infra::remote_hosts::RemoteHostsConfig,
         client: mimux_infra::ssh::SshRemoteHosts,
     ) -> Self {
-        self.remote_hosts = RemoteHosts::new(hosts, client);
+        self.remote_hosts = RemoteHosts::new(hosts.hosts, client).with_upstream(hosts.upstream);
         self
     }
 

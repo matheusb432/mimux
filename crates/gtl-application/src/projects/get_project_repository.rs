@@ -2,6 +2,7 @@ use gtl_models::{paths::RepositoryRoot, projects::catalogue::ProjectId};
 use sqlx::SqliteConnection;
 
 use super::catalogue::{ProjectCatalogueError, get_project};
+use crate::ports::ProjectCatalogue;
 
 pub struct GetProjectRepository {
     pub id: ProjectId,
@@ -10,9 +11,10 @@ pub struct GetProjectRepository {
 #[cqrsy::query]
 pub async fn execute(
     request: &GetProjectRepository,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
 ) -> Result<RepositoryRoot, ProjectCatalogueError> {
-    let project = get_project::execute(&request.id, connection).await?;
+    let project = get_project::execute(&request.id, catalogue, connection).await?;
     project
         .metadata
         .source

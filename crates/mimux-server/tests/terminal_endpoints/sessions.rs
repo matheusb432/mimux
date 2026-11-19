@@ -69,7 +69,9 @@ esac
     }
     projects
         .pause_project(PauseProjectRequest {
-            project_id: "PAU".to_owned(),
+            selection: Some(mimux_wire::pb::pause_project_request::Selection::ProjectId(
+                "PAU".to_owned(),
+            )),
         })
         .await
         .unwrap();

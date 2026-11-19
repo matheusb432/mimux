@@ -3,40 +3,41 @@ use gtl_models::{
     projects::scope::{ProjectScope, ProjectScopeFilter},
 };
 
-use crate::ports::{ProjectScopeLoadError, ProjectScopeStore};
+use crate::ports::{ProjectCatalogue, ProjectCatalogueAccessError};
 
 #[derive(Debug, Clone, Copy)]
 pub struct GetProjectScope;
 
-/// Returns `None` when no default scope is stored.
+/// Returns the active mimux profile's projects, or `None` when no profile is active.
 #[cqrsy::query]
-pub fn execute(
+pub async fn execute(
     _: GetProjectScope,
-    store: &impl ProjectScopeStore,
-) -> Result<Option<ProjectScope>, ProjectScopeLoadError> {
-    store.load()
+    catalogue: &dyn ProjectCatalogue,
+) -> Result<Option<ProjectScope>, ProjectCatalogueAccessError> {
+    catalogue.get_catalogue_default_scope().await
 }
 
 #[derive(Debug, thiserror::Error, ErrorMeta)]
 pub enum ResolveProjectScopeError {
     #[error(transparent)]
     #[meta(transparent)]
-    Load(#[from] ProjectScopeLoadError),
-    #[error("no default project scope is set")]
+    Catalogue(#[from] ProjectCatalogueAccessError),
+    #[error("no mimux profile is active")]
     #[meta(failure = ProjectFailure::ScopeUnset)]
     Unset,
 }
 
 /// Returns the scope that narrows a query using `filter`, or `None` when it covers every project.
-/// `ProjectScopeFilter::All` never reads the store, so an unreadable scope cannot block it.
-pub fn resolve(
+/// `ProjectScopeFilter::All` never reads the catalogue's scope.
+pub async fn resolve(
     filter: ProjectScopeFilter,
-    store: &impl ProjectScopeStore,
+    catalogue: &dyn ProjectCatalogue,
 ) -> Result<Option<ProjectScope>, ResolveProjectScopeError> {
     match filter {
-        ProjectScopeFilter::DefaultScope => Ok(store.load()?),
-        ProjectScopeFilter::DefaultScopeOnly => store
-            .load()?
+        ProjectScopeFilter::DefaultScope => Ok(catalogue.get_catalogue_default_scope().await?),
+        ProjectScopeFilter::DefaultScopeOnly => catalogue
+            .get_catalogue_default_scope()
+            .await?
             .map(Some)
             .ok_or(ResolveProjectScopeError::Unset),
         ProjectScopeFilter::All => Ok(None),
@@ -48,32 +49,7 @@ mod tests {
     use gtl_models::projects::catalogue::ProjectId;
 
     use super::*;
-
-    #[derive(Clone)]
-    struct StoredScope(Option<ProjectScope>);
-
-    impl ProjectScopeStore for StoredScope {
-        fn load(&self) -> Result<Option<ProjectScope>, ProjectScopeLoadError> {
-            Ok(self.0.clone())
-        }
-
-        fn replace(&self, _: Option<&ProjectScope>) -> anyhow::Result<()> {
-            anyhow::bail!("resolving a scope never writes it")
-        }
-    }
-
-    #[derive(Clone)]
-    struct UnreadableScope;
-
-    impl ProjectScopeStore for UnreadableScope {
-        fn load(&self) -> Result<Option<ProjectScope>, ProjectScopeLoadError> {
-            Err(anyhow::anyhow!("scope file is unreadable").into())
-        }
-
-        fn replace(&self, _: Option<&ProjectScope>) -> anyhow::Result<()> {
-            anyhow::bail!("resolving a scope never writes it")
-        }
-    }
+    use crate::ports::InMemoryProjectCatalogue;
 
     fn scope(ids: &[&str]) -> ProjectScope {
         ProjectScope::try_new(
@@ -84,40 +60,55 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn default_scope_filter_uses_the_stored_scope_or_covers_every_project_without_one() {
-        let stored = StoredScope(Some(scope(&["API", "WEB"])));
+    fn catalogue(scope: Option<ProjectScope>) -> InMemoryProjectCatalogue {
+        let catalogue = InMemoryProjectCatalogue::default();
+        catalogue.set_default_scope(scope);
+        catalogue
+    }
 
+    #[tokio::test]
+    async fn default_scope_filter_uses_the_profile_scope_or_covers_every_project_without_one() {
         assert_eq!(
-            resolve(ProjectScopeFilter::DefaultScope, &stored).unwrap(),
+            resolve(
+                ProjectScopeFilter::DefaultScope,
+                &catalogue(Some(scope(&["API", "WEB"])))
+            )
+            .await
+            .unwrap(),
             Some(scope(&["API", "WEB"]))
         );
         assert_eq!(
-            resolve(ProjectScopeFilter::DefaultScope, &StoredScope(None)).unwrap(),
+            resolve(ProjectScopeFilter::DefaultScope, &catalogue(None))
+                .await
+                .unwrap(),
             None
         );
     }
 
-    #[test]
-    fn default_scope_only_filter_requires_a_stored_scope() {
-        let stored = StoredScope(Some(scope(&["API"])));
-
+    #[tokio::test]
+    async fn default_scope_only_filter_requires_an_active_profile() {
         assert_eq!(
-            resolve(ProjectScopeFilter::DefaultScopeOnly, &stored).unwrap(),
+            resolve(
+                ProjectScopeFilter::DefaultScopeOnly,
+                &catalogue(Some(scope(&["API"])))
+            )
+            .await
+            .unwrap(),
             Some(scope(&["API"]))
         );
         assert!(matches!(
-            resolve(ProjectScopeFilter::DefaultScopeOnly, &StoredScope(None)),
+            resolve(ProjectScopeFilter::DefaultScopeOnly, &catalogue(None)).await,
             Err(ResolveProjectScopeError::Unset)
         ));
     }
 
-    #[test]
-    fn all_filter_ignores_the_stored_scope_without_reading_it() {
+    #[tokio::test]
+    async fn all_filter_ignores_the_profile_scope() {
         assert_eq!(
-            resolve(ProjectScopeFilter::All, &UnreadableScope).unwrap(),
+            resolve(ProjectScopeFilter::All, &catalogue(Some(scope(&["API"]))))
+                .await
+                .unwrap(),
             None
         );
-        assert!(resolve(ProjectScopeFilter::DefaultScope, &UnreadableScope).is_err());
     }
 }

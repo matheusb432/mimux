@@ -2,6 +2,8 @@ pub mod clock;
 pub mod database;
 mod file_transaction;
 pub mod obsidian;
+#[cfg(any(test, feature = "testing"))]
+pub mod project_catalogue_fake;
 pub mod project_store;
 pub mod record_kinds;
 pub mod session;

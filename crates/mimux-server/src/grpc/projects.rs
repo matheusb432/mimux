@@ -8,8 +8,10 @@ use mimux_application::projects::{
     get_project::{self, GetProjectError},
     list_projects::{self, ListProjectsError},
     pause_project::{self, PauseProjectError},
+    project_selection::{ProjectOutcome, ProjectSelection, ProjectStateOutcome},
     resume_project::{self, ResumeProjectError},
     set_project_appearance::{self, SetProjectAppearanceError},
+    set_project_management::{self, SetProjectManagementError},
     update_project::{self, UpdateProjectError},
 };
 use mimux_models::{
@@ -22,9 +24,11 @@ use mimux_wire::{
         CreateProjectRequest, CreateProjectResponse, CreateProjectTerminalSessionsRequest,
         CreateProjectTerminalSessionsResponse, DeleteProjectRequest, DeleteProjectResponse,
         ErrorDetail, ErrorReason, GetProjectRequest, GetProjectResponse, ListProjectsRequest,
-        ListProjectsResponse, PauseProjectRequest, PauseProjectResponse, ResumeProjectRequest,
-        ResumeProjectResponse, SetProjectAppearanceRequest, SetProjectAppearanceResponse,
-        UpdateProjectRequest, UpdateProjectResponse, project_service_server::ProjectService,
+        ListProjectsResponse, ManageProjectRequest, ManageProjectResponse, PauseProjectRequest,
+        PauseProjectResponse, ProjectStateOutcomeKind, ResumeProjectRequest, ResumeProjectResponse,
+        SetProjectAppearanceRequest, SetProjectAppearanceResponse, UnmanageProjectRequest,
+        UnmanageProjectResponse, UpdateProjectRequest, UpdateProjectResponse,
+        pause_project_request, project_service_server::ProjectService, resume_project_request,
     },
 };
 use tonic::{Code, Request, Response, Status};
@@ -50,6 +54,37 @@ impl ProjectApi {
         self.state
             .committed_changes
             .publish(CommittedChange::ProjectCatalog);
+    }
+
+    fn publish_if_changed(&self, outcomes: &[ProjectOutcome]) {
+        if outcomes
+            .iter()
+            .any(|outcome| outcome.outcome == ProjectStateOutcome::Changed)
+        {
+            self.publish_project_catalog_change();
+        }
+    }
+
+    async fn set_management(
+        &self,
+        project_id: ProjectId,
+        managed: bool,
+    ) -> Result<mimux_wire::pb::ProjectStateOutcome, Status> {
+        let outcome = set_project_management::execute(
+            set_project_management::SetProjectManagement {
+                project_id: project_id.clone(),
+                managed,
+            },
+            &self.state.db,
+        )
+        .await
+        .map_err(set_project_management_status)?;
+        let outcome = ProjectOutcome {
+            project_id,
+            outcome,
+        };
+        self.publish_if_changed(std::slice::from_ref(&outcome));
+        Ok(encode_outcome(&outcome))
     }
 }
 
@@ -131,24 +166,68 @@ impl ProjectService for ProjectApi {
         &self,
         request: Request<PauseProjectRequest>,
     ) -> Result<Response<PauseProjectResponse>, Status> {
-        let project_id = decode_project_id(request.into_inner().project_id)?;
-        pause_project::execute(pause_project::PauseProject { project_id }, &self.state.db)
-            .await
-            .map_err(pause_project_status)?;
-        self.publish_project_catalog_change();
-        Ok(Response::new(PauseProjectResponse {}))
+        let selection = match request.into_inner().selection {
+            Some(pause_project_request::Selection::ProjectId(id)) => {
+                ProjectSelection::Id(decode_project_id(id)?)
+            }
+            Some(pause_project_request::Selection::Affiliation(affiliation)) => {
+                ProjectSelection::Affiliation(decode_affiliation(affiliation)?)
+            }
+            None => return Err(invalid_argument("selection")),
+        };
+        let outcomes =
+            pause_project::execute(pause_project::PauseProject { selection }, &self.state.db)
+                .await
+                .map_err(pause_project_status)?;
+        self.publish_if_changed(&outcomes);
+        Ok(Response::new(PauseProjectResponse {
+            outcomes: outcomes.iter().map(encode_outcome).collect(),
+        }))
     }
 
     async fn resume_project(
         &self,
         request: Request<ResumeProjectRequest>,
     ) -> Result<Response<ResumeProjectResponse>, Status> {
+        let selection = match request.into_inner().selection {
+            Some(resume_project_request::Selection::ProjectId(id)) => {
+                ProjectSelection::Id(decode_project_id(id)?)
+            }
+            Some(resume_project_request::Selection::Affiliation(affiliation)) => {
+                ProjectSelection::Affiliation(decode_affiliation(affiliation)?)
+            }
+            None => return Err(invalid_argument("selection")),
+        };
+        let outcomes =
+            resume_project::execute(resume_project::ResumeProject { selection }, &self.state.db)
+                .await
+                .map_err(resume_project_status)?;
+        self.publish_if_changed(&outcomes);
+        Ok(Response::new(ResumeProjectResponse {
+            outcomes: outcomes.iter().map(encode_outcome).collect(),
+        }))
+    }
+
+    async fn unmanage_project(
+        &self,
+        request: Request<UnmanageProjectRequest>,
+    ) -> Result<Response<UnmanageProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        resume_project::execute(resume_project::ResumeProject { project_id }, &self.state.db)
-            .await
-            .map_err(resume_project_status)?;
-        self.publish_project_catalog_change();
-        Ok(Response::new(ResumeProjectResponse {}))
+        let outcome = self.set_management(project_id, false).await?;
+        Ok(Response::new(UnmanageProjectResponse {
+            outcome: Some(outcome),
+        }))
+    }
+
+    async fn manage_project(
+        &self,
+        request: Request<ManageProjectRequest>,
+    ) -> Result<Response<ManageProjectResponse>, Status> {
+        let project_id = decode_project_id(request.into_inner().project_id)?;
+        let outcome = self.set_management(project_id, true).await?;
+        Ok(Response::new(ManageProjectResponse {
+            outcome: Some(outcome),
+        }))
     }
 
     async fn set_project_appearance(
@@ -253,6 +332,21 @@ fn decode_error_status(error: DecodeModelError) -> Status {
 
 fn decode_project_id(value: String) -> Result<ProjectId, Status> {
     ProjectId::try_new(value).map_err(|_| invalid_argument("project_id"))
+}
+
+fn decode_affiliation(value: i32) -> Result<mimux_models::ProjectAffiliation, Status> {
+    mimux_wire::decode_project_affiliation(value, "affiliation").map_err(decode_error_status)
+}
+
+fn encode_outcome(outcome: &ProjectOutcome) -> mimux_wire::pb::ProjectStateOutcome {
+    mimux_wire::pb::ProjectStateOutcome {
+        project_id: outcome.project_id.to_string(),
+        outcome: i32::from(match outcome.outcome {
+            ProjectStateOutcome::Changed => ProjectStateOutcomeKind::Changed,
+            ProjectStateOutcome::Unchanged => ProjectStateOutcomeKind::Unchanged,
+            ProjectStateOutcome::Held => ProjectStateOutcomeKind::Held,
+        }),
+    }
 }
 
 fn decode_session_names(values: Vec<String>) -> Result<Vec<SessionName>, Status> {
@@ -375,17 +469,20 @@ fn delete_project_status(error: DeleteProjectError) -> Status {
     }
 }
 
+fn set_project_management_status(error: SetProjectManagementError) -> Status {
+    match error {
+        SetProjectManagementError::NotFound { project_id } => project_not_found(project_id),
+        SetProjectManagementError::Unexpected(error) => unexpected(
+            "changing project management failed",
+            &error,
+            "project management could not be changed",
+        ),
+    }
+}
+
 fn pause_project_status(error: PauseProjectError) -> Status {
     match error {
         PauseProjectError::NotFound { project_id } => project_not_found(project_id),
-        PauseProjectError::AlreadyPaused { project_id } => status(
-            Code::FailedPrecondition,
-            "project is already paused",
-            ErrorDetail {
-                project_id: Some(project_id.into_inner()),
-                ..error_detail(ErrorReason::ProjectAlreadyPaused)
-            },
-        ),
         PauseProjectError::Unexpected(error) => unexpected(
             "pausing project failed",
             &error,
@@ -397,14 +494,6 @@ fn pause_project_status(error: PauseProjectError) -> Status {
 fn resume_project_status(error: ResumeProjectError) -> Status {
     match error {
         ResumeProjectError::NotFound { project_id } => project_not_found(project_id),
-        ResumeProjectError::AlreadyActive { project_id } => status(
-            Code::FailedPrecondition,
-            "project is already active",
-            ErrorDetail {
-                project_id: Some(project_id.into_inner()),
-                ..error_detail(ErrorReason::ProjectAlreadyActive)
-            },
-        ),
         ResumeProjectError::Unexpected(error) => unexpected(
             "resuming project failed",
             &error,

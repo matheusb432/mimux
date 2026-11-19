@@ -1,13 +1,12 @@
 use gtl_models::{
     failure::{ErrorMeta, Failure},
-    paths::ProjectName,
-    projects::comparison::ComparisonBranch,
+    projects::{catalogue::ProjectId, comparison::ComparisonBranch},
 };
 use gtl_wire::viewer::FieldUpdate;
 use sqlx::SqliteConnection;
 
 pub struct UpdateProjectComparison {
-    pub project_name: ProjectName,
+    pub project_id: ProjectId,
     pub comparison_branch: FieldUpdate<ComparisonBranch>,
     pub expected_comparison_branch: ComparisonBranch,
 }
@@ -33,10 +32,10 @@ pub async fn execute(
         FieldUpdate::Unchanged => return Ok(()),
     };
     let changed = sqlx::query!(
-        "UPDATE git_projects SET comparison_branch = ?1
-         WHERE title = ?2 AND comparison_branch = ?3 AND unmanaged_at IS NULL",
+        "UPDATE git_project_settings SET comparison_branch = ?1
+         WHERE project_id = ?2 AND comparison_branch = ?3",
         branch.as_ref(),
-        request.project_name.as_str(),
+        request.project_id.as_ref(),
         request.expected_comparison_branch.as_ref(),
     )
     .execute(&mut *connection)

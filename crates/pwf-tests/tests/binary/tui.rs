@@ -378,7 +378,7 @@ mod terminal {
         assert_success(&output, "create task outside the scope");
         fixture
             .database
-            .write_client_config("default_project_scope = [\"FOO\"]\n")
+            .set_default_scope(Some(("work", &["FOO"])))
             .unwrap();
 
         let mut command = fixture.database.command();

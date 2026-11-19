@@ -3,6 +3,7 @@ use pwf_application::project::{
     add_project::{self, AddProjectError},
     add_vault_project::{self, AddVaultProjectError},
     get_project::GetProjectError,
+    get_project_scope_default,
     list_projects::{self, ListProjectsError},
     pause_project::{self, PauseProjectError},
     rename_project::{self, RenameProjectError},
@@ -81,6 +82,17 @@ impl ProjectService for ProjectGrpcService {
         }))
     }
 
+    async fn get_default_scope(
+        &self,
+        _request: Request<pb::GetDefaultScopeRequest>,
+    ) -> Result<Response<pb::GetDefaultScopeResponse>, Status> {
+        get_project_scope_default::execute(self.state.projects.catalogue().as_ref())
+            .await
+            .map(proto::project::get_default_scope_response)
+            .map(Response::new)
+            .map_err(|error| Status::unavailable(error.to_string()))
+    }
+
     async fn get_project(
         &self,
         request: Request<pb::GetProjectRequest>,
@@ -131,7 +143,6 @@ impl ProjectService for ProjectGrpcService {
                 command,
                 &state.projects,
                 &ObsidianProjectTaskFilesClient,
-                &state.store,
                 &state.home,
             ))
         })
@@ -175,7 +186,9 @@ fn task_location_status(error: &TaskLocationError) -> Status {
 fn add_project_status(error: AddProjectError) -> Status {
     match error {
         AddProjectError::DuplicateProjectId { .. }
-        | AddProjectError::DuplicateProjectTitle { .. } => {
+        | AddProjectError::DuplicateProjectTitle { .. }
+        | AddProjectError::CatalogueTitleDiffers { .. }
+        | AddProjectError::DuplicateProjectDirectory { .. } => {
             Status::already_exists(error.to_string())
         }
         AddProjectError::TaskLocation(error) => task_location_status(&error),
@@ -210,8 +223,7 @@ fn pause_project_status(error: &PauseProjectError) -> Status {
 
 fn rename_project_status(error: RenameProjectError) -> Status {
     match error {
-        RenameProjectError::ExternalDependents { .. }
-        | RenameProjectError::MalformedDependencies { .. }
+        RenameProjectError::ProjectIdFixed { .. }
         | RenameProjectError::DestinationInsideProject { .. }
         | RenameProjectError::DestinationInsideSource { .. }
         | RenameProjectError::DestinationOccupied { .. } => {
@@ -220,7 +232,8 @@ fn rename_project_status(error: RenameProjectError) -> Status {
         RenameProjectError::SourceProjectNotFound { .. } => Status::not_found(error.to_string()),
         RenameProjectError::SourceProjectChanged { .. } => Status::aborted(error.to_string()),
         RenameProjectError::DestinationProjectIdExists { .. }
-        | RenameProjectError::DestinationProjectTitleExists { .. } => {
+        | RenameProjectError::DestinationProjectTitleExists { .. }
+        | RenameProjectError::DestinationDirectoryExists { .. } => {
             Status::already_exists(error.to_string())
         }
         RenameProjectError::TaskLocation(error) => task_location_status(&error),
@@ -246,6 +259,9 @@ fn resume_project_status(error: ResumeProjectError) -> Status {
 fn update_project_status(error: &UpdateProjectError) -> Status {
     match error {
         UpdateProjectError::ProjectNotFound { .. } => Status::not_found(error.to_string()),
+        UpdateProjectError::DuplicateProjectDirectory { .. } => {
+            Status::already_exists(error.to_string())
+        }
         UpdateProjectError::Unexpected { .. } => Status::internal(error.to_string()),
     }
 }

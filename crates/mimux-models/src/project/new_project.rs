@@ -1,7 +1,9 @@
 use super::{
     ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
     ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
-    quick_read::ProjectQuickReadMode, upload_directory::ProjectUploadDirectory,
+    catalogue::{ProjectAffiliation, ProjectGitRemote, ProjectGroups},
+    quick_read::ProjectQuickReadMode,
+    upload_directory::ProjectUploadDirectory,
 };
 use crate::terminal_layout::ProjectTerminalLayout;
 
@@ -23,6 +25,10 @@ pub struct NewProject {
     pub upload_directory: ProjectUploadDirectory,
     pub terminal_layout: ProjectTerminalLayout,
     pub push_notifications: ProjectPushNotifications,
+    pub git_remote: Option<ProjectGitRemote>,
+    pub affiliation: ProjectAffiliation,
+    pub groups: ProjectGroups,
+    pub include_in_full_export: bool,
 }
 
 impl NewProject {
@@ -46,6 +52,10 @@ impl NewProject {
             upload_directory: ProjectUploadDirectory::default(),
             terminal_layout: ProjectTerminalLayout::default(),
             push_notifications: ProjectPushNotifications::default(),
+            git_remote: None,
+            affiliation: ProjectAffiliation::default(),
+            groups: ProjectGroups::default(),
+            include_in_full_export: true,
         }
     }
 }

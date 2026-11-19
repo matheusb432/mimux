@@ -786,6 +786,12 @@ mod tests {
                 terminal_tab_title: "icon_session_name".to_owned(),
                 quick_read_mode: "all".to_owned(),
                 terminal_layout: None,
+                git_remote: None,
+                affiliation: "personal".to_owned(),
+                groups: Vec::new(),
+                include_in_full_export: true,
+                paused_by: None,
+                unmanaged_at: None,
             })),
         ));
         copy.push(record(

@@ -29,17 +29,26 @@ impl Fixture {
         for id in ["FOO", "AUX", "BAD"] {
             let path = directory.path().join(id);
             std::fs::create_dir(&path).unwrap();
-            sqlx::query("INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path, paused_at) VALUES (?, ?, 'directory', ?, ?)")
-                .bind(id).bind(id.to_lowercase()).bind(path.to_string_lossy().as_ref())
-                .bind((id == "AUX").then_some("2026-09-13T00:00:00Z"))
-                .execute(&pool).await.unwrap();
+            crate::project_catalogue_fake::FakeProjectCatalogue::insert_tracked(
+                &pool,
+                id,
+                &id.to_lowercase(),
+                &path.to_string_lossy(),
+                id == "AUX",
+            )
+            .await
+            .unwrap();
         }
         let store =
             ObsidianStore::with_watched_tasks(HomeDirectory::new(directory.path().to_path_buf()));
+        let projects = crate::project_store::SqliteProjectStore::with_test_catalogue(
+            pool.clone(),
+            HomeDirectory::new(directory.path().to_path_buf()),
+        );
         let fixture = Self {
             directory,
-            projects: crate::project_store::SqliteProjectStore::new(pool.clone()),
             pool,
+            projects,
             store,
         };
         fixture.write("FOO-0001", "");

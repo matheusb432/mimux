@@ -27,7 +27,7 @@ pub async fn execute(
             push_notifications_enabled AS "push_notifications_enabled: bool"
         FROM (SELECT 1 FROM push_subscription LIMIT 1) AS subscribed
         CROSS JOIN project
-        WHERE paused_at IS NULL
+        WHERE paused_at IS NULL AND unmanaged_at IS NULL
         ORDER BY project_id
         "#,
     )

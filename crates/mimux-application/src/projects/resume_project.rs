@@ -1,50 +1,68 @@
 use anyhow::Context;
-use mimux_models::{ProjectId, ProjectStatus};
+use mimux_models::{ProjectId, ProjectResume};
 use thiserror::Error;
 
 use crate::{
     ports::app_db::{AppDb, AppDbTransaction},
-    profiles::profile_project_store::ProfileProjectStore,
-    projects::project_store::ProjectWriteStore,
+    projects::{
+        pause_project::{self, PauseProjectError},
+        project_selection::{ProjectOutcome, ProjectSelection, ProjectStateOutcome},
+        project_store::ProjectWriteStore,
+        project_visibility,
+    },
 };
 
 #[derive(Debug)]
 pub struct ResumeProject {
-    pub project_id: ProjectId,
+    pub selection: ProjectSelection,
 }
 
 #[derive(Debug, Error)]
 pub enum ResumeProjectError {
     #[error("project not found: {project_id}")]
     NotFound { project_id: ProjectId },
-    #[error("project is already active: {project_id}")]
-    AlreadyActive { project_id: ProjectId },
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Resumes a project and appends each retained profile membership.
+/// Resumes the selected projects, appending each retained profile membership of those that become
+/// active; a resume by affiliation holds projects paused by their ID. Reports each selected
+/// project's outcome in ID order.
 #[cqrsy::command]
-pub async fn execute(command: ResumeProject, db: &impl AppDb) -> Result<(), ResumeProjectError> {
+pub async fn execute(
+    command: ResumeProject,
+    db: &impl AppDb,
+) -> Result<Vec<ProjectOutcome>, ResumeProjectError> {
     let mut tx = db.begin_write().await.context("starting project resume")?;
-    let status = db
-        .projects()
-        .status(&command.project_id, &mut tx)
-        .await?
-        .ok_or_else(|| ResumeProjectError::NotFound {
-            project_id: command.project_id.clone(),
+    let selector = command.selection.selector();
+    let selected = pause_project::select(&command.selection, db, &mut tx)
+        .await
+        .map_err(|error| match error {
+            PauseProjectError::NotFound { project_id } => {
+                ResumeProjectError::NotFound { project_id }
+            }
+            PauseProjectError::Unexpected(error) => ResumeProjectError::Unexpected(error),
         })?;
-    if status.is_active() {
-        return Err(ResumeProjectError::AlreadyActive {
-            project_id: command.project_id,
+    let mut outcomes = Vec::with_capacity(selected.len());
+    for (project_id, status) in selected {
+        let outcome = match status.resumed(selector) {
+            ProjectResume::Unchanged => ProjectStateOutcome::Unchanged,
+            ProjectResume::Held => ProjectStateOutcome::Held,
+            ProjectResume::Resumed(resumed) => {
+                db.projects()
+                    .set_status(&project_id, resumed, &mut tx)
+                    .await?;
+                if resumed.is_active() {
+                    project_visibility::show(db, &project_id, &mut tx).await?;
+                }
+                ProjectStateOutcome::Changed
+            }
+        };
+        outcomes.push(ProjectOutcome {
+            project_id,
+            outcome,
         });
     }
-    db.projects()
-        .set_status(&command.project_id, ProjectStatus::Active, &mut tx)
-        .await?;
-    db.profiles()
-        .append_project_positions(&command.project_id, &mut tx)
-        .await?;
     tx.commit().await.context("committing project resume")?;
-    Ok(())
+    Ok(outcomes)
 }

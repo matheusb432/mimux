@@ -135,7 +135,7 @@ async fn selected_long_list_resolves_blockers_from_paused_projects(pool: sqlx::S
     let result = list_tasks::execute(
         &query,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &list_tasks::ListTasksSnapshots::default(),
         &FixedSettings::default(),
@@ -197,7 +197,7 @@ async fn run_with_snapshots(
     list_tasks::execute(
         query,
         store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         snapshots,
         &FixedSettings::default(),
@@ -1320,7 +1320,7 @@ async fn detailed_page_reads_only_its_referenced_projects(pool: sqlx::SqlitePool
     let first = list_tasks::execute(
         &query,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &snapshots,
         &FixedSettings::default(),
@@ -1333,7 +1333,7 @@ async fn detailed_page_reads_only_its_referenced_projects(pool: sqlx::SqlitePool
     let second = list_tasks::execute(
         &query,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &snapshots,
         &FixedSettings::default(),
@@ -1465,7 +1465,7 @@ mod folding {
         list_tasks::execute(
             &query,
             store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(pool),
             &SqliteTaskGroupStore::new(pool.clone()),
             &list_tasks::ListTasksSnapshots::default(),
             &FixedSettings::default(),
@@ -1720,7 +1720,7 @@ mod folding {
                 list_tasks::execute(
                     &query,
                     store,
-                    &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+                    &crate::support::project_store(&pool),
                     &SqliteTaskGroupStore::new(pool),
                     snapshots,
                     &FixedSettings::default(),

@@ -193,7 +193,7 @@ fetch-ghostty-vt:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, gtl, and pwf with its Neovim and MCP children on Linux, retiring gtl-server and pwf-server, whose git and tasks modules the server now hosts, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal, its GNOME Shell extension, the desktop pet, gtl, and pwf with its Neovim and MCP children on Linux, retiring gtl-server and pwf-server, whose git and tasks modules the server now hosts, loom-server and its profile reconciler, whose catalogue core's projects now hold, and gtl-viewer, whose diffs the native terminal's git window shows, restarting a running server on its new build and a running Clawd, stopping a running quake and Ask window, and starting an Ask window that ran in GNOME again minimized, then on the other box, gus or the tower, which installs this box's built files without compiling when it fast-forwards to this commit and builds its own otherwise; `--force` replaces a build there with commits this checkout lacks, and other arguments reach the Cargo build.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -252,6 +252,18 @@ update *args:
         fi
         rm -f "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/pwf-server" "$HOME/.local/bin/pwf-server" \
             "${XDG_CONFIG_HOME:-$HOME/.config}/pwf/replication.toml"
+        # Likewise loom-server, whose catalogue, profiles and replicated state core's projects
+        # import on the server's next start, and the profile reconciler that applied loom's profiles.
+        # The loom CLI stays for `loom box update`, which needs no server.
+        for unit in loom-profile-reconcile.service loom-server.service; do
+            if systemctl --user cat "$unit" >/dev/null 2>&1; then
+                systemctl --user disable --now "$unit"
+                rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
+                systemctl --user daemon-reload
+            fi
+        done
+        rm -f "$HOME/.local/bin/loom-server" "$HOME/.local/bin/loom-mux-style" \
+            "${XDG_CONFIG_HOME:-$HOME/.config}/loom/replication.toml" "${XDG_CONFIG_HOME:-$HOME/.config}/loom/client.toml"
     fi
     # A running quake or Ask window keeps the build it started from, so it stops; the quake's
     # extension starts the new build hidden, and so does this recipe for an Ask window that ran in

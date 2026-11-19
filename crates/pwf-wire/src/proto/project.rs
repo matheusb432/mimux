@@ -226,6 +226,19 @@ pub fn get_project_response(project: Project) -> pb::GetProjectResponse {
     }
 }
 
+#[must_use]
+pub fn get_default_scope_response(
+    scope: Option<project::ProjectScopeDefault>,
+) -> pb::GetDefaultScopeResponse {
+    match scope {
+        Some(scope) => pb::GetDefaultScopeResponse {
+            profile_name: Some(scope.profile_name),
+            project_ids: scope.projects.iter().map(ToString::to_string).collect(),
+        },
+        None => pb::GetDefaultScopeResponse::default(),
+    }
+}
+
 pub fn list_projects_response(projects: Vec<Project>) -> pb::ListProjectsResponse {
     pb::ListProjectsResponse {
         projects: projects.into_iter().map(project_message).collect(),

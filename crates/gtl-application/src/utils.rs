@@ -35,6 +35,57 @@ use gtl_models::{
     viewer::{DiffDensity, DiffLayout, RenderOptions, Theme},
 };
 
+/// An active catalogue project with directory `source`.
+///
+/// # Panics
+///
+/// Panics when a value is invalid.
+#[must_use]
+#[allow(
+    clippy::unwrap_used,
+    reason = "test fixtures report setup failures by panicking"
+)]
+pub fn catalogue_project(
+    id: &str,
+    title: &str,
+    source: &str,
+) -> gtl_models::projects::catalogue::Project {
+    use gtl_models::projects::catalogue::{Project, ProjectGroups, ProjectMetadata, ProjectStatus};
+    Project {
+        id: id.to_owned().try_into().unwrap(),
+        metadata: ProjectMetadata {
+            title: title.to_owned().try_into().unwrap(),
+            source: source.to_owned().try_into().unwrap(),
+            git_remote: None,
+            color: None,
+            groups: ProjectGroups::default(),
+        },
+        status: ProjectStatus::Active,
+    }
+}
+
+/// Makes `project` a git project: holds it in `catalogue` and keeps default settings for it.
+///
+/// # Panics
+///
+/// Panics when the settings row cannot be written.
+#[allow(
+    clippy::unwrap_used,
+    reason = "test fixtures report setup failures by panicking"
+)]
+pub async fn add_git_project(
+    catalogue: &crate::ports::InMemoryProjectCatalogue,
+    connection: &mut sqlx::SqliteConnection,
+    project: gtl_models::projects::catalogue::Project,
+) {
+    sqlx::query("INSERT INTO git_project_settings (project_id) VALUES (?1)")
+        .bind(project.id.to_string())
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    catalogue.insert(project);
+}
+
 #[cfg(test)]
 #[must_use]
 pub(crate) fn repository_root(path: &str) -> RepositoryRoot {

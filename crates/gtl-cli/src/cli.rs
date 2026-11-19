@@ -263,19 +263,20 @@ pub enum ProjectCommand {
     Pull(ProjectPullArgs),
     /// View diffs for active projects in the default scope with unpushed changes.
     Diff(ProjectDiffArgs),
-    /// Show or change this machine's default project scope.
+    /// Show this machine's default project scope: the active mimux profile's projects.
     Scope(ProjectScopeArgs),
 }
 
 #[derive(Debug, Args)]
 #[command(after_long_help = "\
+The scope is the projects of this machine's active mimux profile, which `mimux profile activate`
+chooses and `mimux profile projects` changes; `set` and `clear` refuse and name them.
 `project ls`, `pull`, and `diff` and the terminal UI's Projects screen cover the projects in the
-scope, or every project without one. `project push` covers only the scope and, without one,
-refuses unless `--all` is given. `--all` ignores the scope, and `--id` selects any managed project.
-Project IDs need not be managed on this machine; unknown IDs match nothing.
-The scope stays on this machine: `data export` omits it and `data import` keeps it.
+scope, or every project when no profile is active. `project push` covers only the scope and,
+without one, refuses unless `--all` is given. `--all` ignores the scope, and `--id` selects any
+managed project.
 
-JSON output is the resulting scope, with null project_ids when none is set:
+JSON output is the scope, with null project_ids when no profile is active:
   {\"project_ids\": [\"API\", \"WEB\"]}")]
 pub struct ProjectScopeArgs {
     #[command(subcommand)]
@@ -286,9 +287,9 @@ pub struct ProjectScopeArgs {
 pub enum ProjectScopeCommand {
     /// Print the default project scope.
     Show(ProjectScopeOutputArgs),
-    /// Replace the default project scope.
+    /// Refuses: `mimux profile activate` and `mimux profile projects` change the scope.
     Set(ProjectScopeSetArgs),
-    /// Remove the default project scope so defaults cover every active project.
+    /// Refuses: `mimux profile activate` and `mimux profile projects` change the scope.
     Clear(ProjectScopeOutputArgs),
 }
 

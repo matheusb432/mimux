@@ -12,7 +12,6 @@ use gtl_infra::{
     file_system::LocalFileSystemClient,
     git_client::{HybridGitClient, status_workers::StatusWorkers},
     project_repository_client::ProjectRepositoryClient,
-    project_scope_file::ProjectScopeFile,
     text_editor::GitTextEditorClient,
     user_config::TomlSettingsStore,
 };
@@ -37,7 +36,6 @@ pub(crate) struct AppState {
     pub(crate) renderer: ArtifactRenderer,
     pub(crate) clock: SystemClock,
     pub(crate) projects: ProjectRepositoryClient,
-    pub(crate) project_scope: ProjectScopeFile,
     pub(crate) database: SqliteAppState,
     pub(crate) user_settings: TomlSettingsStore,
     pub(crate) file_system: LocalFileSystemClient,
@@ -92,7 +90,6 @@ impl AppState {
             renderer: ArtifactRenderer,
             clock: SystemClock,
             projects: ProjectRepositoryClient::new(database.clone()),
-            project_scope: ProjectScopeFile::in_data_root(data_root),
             database,
             user_settings,
             file_system: LocalFileSystemClient,

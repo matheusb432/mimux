@@ -8,10 +8,7 @@ use pwf_application::{
     },
     task::search_tasks::{self, TaskSearchCache},
 };
-use pwf_infra::{
-    obsidian::ObsidianStore, project_store::SqliteProjectStore,
-    task_group_store::SqliteTaskGroupStore,
-};
+use pwf_infra::{obsidian::ObsidianStore, task_group_store::SqliteTaskGroupStore};
 use pwf_models::{
     project::HomeDirectory,
     settings::{TaskSearchBackend, UserSettings},
@@ -113,7 +110,7 @@ async fn semantic_queries_keep_heading_matches_and_prefer_active_before_the_limi
         .unwrap();
     }
     let store = ObsidianStore::new(HomeDirectory::new(directory.path().to_path_buf()));
-    let projects = SqliteProjectStore::new(pool.clone());
+    let projects = crate::support::project_store(&pool);
     let groups = SqliteTaskGroupStore::new(pool);
     let cache = TaskSearchCache::default();
     let model_ids = vec![
@@ -185,7 +182,7 @@ async fn semantic_no_match_is_empty_while_provider_errors_keep_local_matches(
     )
     .unwrap();
     let store = ObsidianStore::new(HomeDirectory::new(directory.path().to_path_buf()));
-    let projects = SqliteProjectStore::new(pool.clone());
+    let projects = crate::support::project_store(&pool);
     let groups = SqliteTaskGroupStore::new(pool);
     let cache = TaskSearchCache::default();
     for (query, answer, expected) in [
@@ -292,7 +289,7 @@ async fn semantic_candidates_and_projected_paths_share_the_group_selection(pool:
             task_ids: None,
         },
         &ObsidianStore::new(HomeDirectory::new(directory.path().to_path_buf())),
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
         &SemanticSettings,
         &MovingRanker {

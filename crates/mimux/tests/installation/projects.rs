@@ -59,20 +59,107 @@ fn project_commands_drive_the_authenticated_catalog_and_state_changes() -> TestR
     let paused = fixture.project_command(server.port, &["pause", "MUX", "--json"])?;
     assert!(paused.status.success(), "{}", stderr(&paused));
     let state: serde_json::Value = serde_json::from_slice(&paused.stdout)?;
-    assert_eq!(state, serde_json::json!({"id": "MUX", "status": "paused"}));
+    assert_eq!(
+        state,
+        serde_json::json!([{"id": "MUX", "outcome": "changed"}])
+    );
     let listed = fixture.project_command(server.port, &["list", "--json"])?;
     assert!(listed.status.success(), "{}", stderr(&listed));
     let projects: serde_json::Value = serde_json::from_slice(&listed.stdout)?;
     assert_eq!(projects[0]["status"], "paused");
+    assert_eq!(projects[0]["paused_by"], "id");
 
     let repeated = fixture.project_command(server.port, &["pause", "MUX"])?;
-    assert_eq!(repeated.status.code(), Some(4), "{}", stderr(&repeated));
-    assert_eq!(repeated.stdout, b"");
-    assert_ne!(repeated.stderr, b"");
+    assert!(repeated.status.success(), "{}", stderr(&repeated));
+    assert_eq!(
+        String::from_utf8(repeated.stdout)?,
+        "Kept MUX: already paused\nPaused 0 projects, 1 unchanged\n"
+    );
+    let held = fixture.project_command(server.port, &["resume", "--kind", "personal"])?;
+    assert!(held.status.success(), "{}", stderr(&held));
+    assert!(String::from_utf8(held.stdout)?.ends_with("Resumed 0 projects, 0 unchanged, 1 held\n"));
+    let neither = fixture.project_command(server.port, &["resume"])?;
+    assert_eq!(neither.status.code(), Some(2), "{}", stderr(&neither));
 
     let resumed = fixture.project_command(server.port, &["resume", "MUX"])?;
     assert!(resumed.status.success(), "{}", stderr(&resumed));
-    assert_eq!(String::from_utf8(resumed.stdout)?, "Resumed project: MUX\n");
+    assert_eq!(
+        String::from_utf8(resumed.stdout)?,
+        "Resumed MUX\nResumed 1 project, 0 unchanged\n"
+    );
+    Ok(())
+}
+
+#[test]
+fn project_catalogue_commands_set_groups_management_and_print_fields() -> TestResult {
+    let fixture = Fixture::new()?;
+    let directory = fixture.directory.path().join("project");
+    fs::create_dir_all(&directory)?;
+    let server = fixture.start_server()?;
+    let payload = serde_json::json!({
+        "id": "MUX",
+        "display_name": "Mimux",
+        "directory": directory,
+        "mux_session_name": "mimux",
+        "git_remote": "git@example.com:me/mimux.git",
+        "affiliation": "work",
+        "groups": ["rust", "apps", "rust"],
+        "include_in_full_export": false,
+    })
+    .to_string();
+    let added = fixture.project_command(server.port, &["add", &payload])?;
+    assert!(added.status.success(), "{}", stderr(&added));
+    let field = |name: &str| -> Result<String, Box<dyn std::error::Error>> {
+        let output = fixture.project_command(server.port, &["get", "MUX", "--field", name])?;
+        assert!(output.status.success(), "{}", stderr(&output));
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    assert_eq!(field("git-remote")?, "git@example.com:me/mimux.git\n");
+    assert_eq!(field("affiliation")?, "work\n");
+    assert_eq!(field("mux-session-name")?, "mimux\n");
+
+    let got = fixture.project_command(server.port, &["get", "MUX"])?;
+    let project: serde_json::Value = serde_json::from_slice(&got.stdout)?;
+    assert_eq!(project["groups"], serde_json::json!(["apps", "rust"]));
+    assert_eq!(project["include_in_full_export"], false);
+    assert_eq!(project["paused_by"], serde_json::Value::Null);
+
+    let grouped = fixture.project_command(server.port, &["groups", "MUX", "games"])?;
+    assert!(grouped.status.success(), "{}", stderr(&grouped));
+    let edited = fixture.project_command(
+        server.port,
+        &[
+            "edit",
+            "MUX",
+            r#"{"git_remote":null,"affiliation":"personal"}"#,
+        ],
+    )?;
+    assert!(edited.status.success(), "{}", stderr(&edited));
+    let got = fixture.project_command(server.port, &["get", "MUX"])?;
+    let project: serde_json::Value = serde_json::from_slice(&got.stdout)?;
+    assert_eq!(project["groups"], serde_json::json!(["games"]));
+    assert_eq!(project["git_remote"], serde_json::Value::Null);
+    assert_eq!(project["affiliation"], "personal");
+
+    let listed = fixture.project_command(server.port, &["ls"])?;
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(
+        String::from_utf8(listed.stdout)?,
+        format!("{}\tMUX\tMimux\n", directory.display())
+    );
+    let unmanaged = fixture.project_command(server.port, &["unmanage", "MUX", "--json"])?;
+    assert!(unmanaged.status.success(), "{}", stderr(&unmanaged));
+    let state: serde_json::Value = serde_json::from_slice(&unmanaged.stdout)?;
+    assert_eq!(
+        state,
+        serde_json::json!([{"id": "MUX", "outcome": "changed"}])
+    );
+    assert_eq!(field("status")?, "unmanaged\n");
+    let listed = fixture.project_command(server.port, &["ls"])?;
+    assert_eq!(listed.stdout, b"");
+    let managed = fixture.project_command(server.port, &["manage", "MUX"])?;
+    assert!(managed.status.success(), "{}", stderr(&managed));
+    assert_eq!(field("status")?, "active\n");
     Ok(())
 }
 

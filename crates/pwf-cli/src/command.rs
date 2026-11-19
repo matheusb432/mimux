@@ -93,7 +93,8 @@ enum ParsedRootCommand {
     Server(crate::server::Arguments),
     /// Manages registered projects.
     Project(project::Arguments),
-    /// Shows or changes this box's default project scope for task lists and the terminal UI.
+    /// Shows this box's default project scope for task lists and the terminal UI, which the
+    /// active mimux profile sets.
     Scope(scope::Arguments),
     #[command(flatten)]
     Task(task::Command),

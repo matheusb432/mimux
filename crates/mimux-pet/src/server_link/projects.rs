@@ -67,7 +67,7 @@ pub(crate) mod tests {
         let catalog = ProjectCatalog::new([
             project("ORC", "Orchard", "orchard", ProjectStatus::Active),
             project("ORS", "Orchard spare", "orchard-1", ProjectStatus::Active),
-            project("SHED", "Shed", "shed", ProjectStatus::Paused),
+            project("SHED", "Shed", "shed", ProjectStatus::PAUSED),
         ]);
 
         assert_eq!(named(&catalog, "orchard"), Some("Orchard"));

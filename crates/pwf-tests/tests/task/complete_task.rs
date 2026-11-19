@@ -52,7 +52,7 @@ async fn done_changes_only_the_target_without_listing_other_notes(pool: sqlx::Sq
     let result = complete_task::execute(
         &done_command("FOO-0008"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -84,7 +84,7 @@ async fn done_uses_the_clock_timestamp(pool: sqlx::SqlitePool) {
     complete_task::execute(
         &done_command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -116,7 +116,7 @@ async fn done_rejects_a_stale_note_revision_without_mutating(pool: sqlx::SqliteP
     let error = complete_task::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -145,7 +145,7 @@ async fn done_on_missing_item_reports_item_not_found(pool: sqlx::SqlitePool) {
     let error = complete_task::execute(
         &done_command("FOO-9999"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -176,7 +176,7 @@ async fn done_on_a_closed_task_points_to_amending_it(pool: sqlx::SqlitePool) {
     let error = complete_task::execute(
         &done_command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -206,7 +206,7 @@ async fn done_on_a_backlogged_task_points_to_activating_it(pool: sqlx::SqlitePoo
     let error = complete_task::execute(
         &done_command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -239,7 +239,7 @@ async fn done_does_not_validate_an_unreturned_persisted_title(pool: sqlx::Sqlite
     complete_task::execute(
         &done_command("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -264,7 +264,7 @@ async fn done_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
     let error = complete_task::execute(
         &done_command("XYZ-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await

@@ -12,9 +12,9 @@ mod extension_filter_store;
 mod file_system_client;
 mod git_client;
 mod html_renderer;
+mod project_catalogue;
 mod project_client;
 mod project_comparison_reader;
-mod project_scope_store;
 mod repository_preference_reader;
 mod review_comment_reader;
 mod text_editor_client;
@@ -40,13 +40,16 @@ pub use html_renderer::{
     ArtifactCurrentReviewComment, ArtifactFileReview, ArtifactReview, ArtifactReviewComment,
     HtmlRenderer,
 };
+#[cfg(any(test, feature = "testing"))]
+pub use project_catalogue::InMemoryProjectCatalogue;
+pub use project_catalogue::{
+    NewCatalogueProject, ProjectCatalogue, ProjectCatalogueAccessError,
+    RegisterCatalogueProjectError, SetCatalogueProjectStatusError, SharedProjectCatalogue,
+};
 pub use project_client::{
     ProjectCatalogueDataError, ProjectCatalogueUnavailableError, ProjectClient, ProjectClientError,
 };
 pub use project_comparison_reader::ProjectComparisonReader;
-pub use project_scope_store::{
-    ProjectScopeDocumentError, ProjectScopeLoadError, ProjectScopeStore,
-};
 pub use repository_preference_reader::RepositoryPreferenceReader;
 pub use review_comment_reader::ReviewCommentReader;
 pub use text_editor_client::TextEditorClient;

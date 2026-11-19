@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Context as _;
 use pwf_application::project::update_project;
-use pwf_infra::user_settings::TomlSettingsStore;
+use pwf_infra::{project_catalogue_fake::FakeProjectCatalogue, user_settings::TomlSettingsStore};
 use pwf_models::project::HomeDirectory;
 use tokio::{sync::watch, task::JoinHandle};
 
@@ -25,11 +25,12 @@ async fn startup_skips_disabled_projects_and_observes_opt_in_and_paused_projects
     let paused = register_project(&state, "PAU").await?;
     write_task(&disabled, "OFF-0001", "active")?;
     write_task(&paused, "PAU-0001", "active")?;
-    sqlx::query(
-        "UPDATE tasks_projects SET snapshot_enabled = 1, paused_at = '2026-09-10T00:00:00Z' WHERE id = 'PAU'",
-    )
-    .execute(&state.pool)
-    .await?;
+    sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = 1 WHERE project_id = 'PAU'")
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("UPDATE test_catalogue_project SET paused = 1 WHERE project_id = 'PAU'")
+        .execute(&state.pool)
+        .await?;
     let (shutdown, receiver) = watch::channel(false);
     let worker = tokio::spawn(super::run(state.clone(), REFRESH_INTERVAL_TEST, receiver));
 
@@ -90,7 +91,7 @@ async fn periodic_refresh_observes_external_task_and_note_changes_until_shutdown
     let directory = register_project(&state, "EXT").await?;
     write_task(&directory, "EXT-0001", "active")?;
     replace_file(&directory.join("EXT-NOTE-0001.md"), "# Original note\n")?;
-    sqlx::query("UPDATE tasks_projects SET snapshot_enabled = 1")
+    sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = 1")
         .execute(&state.pool)
         .await?;
     let (shutdown, receiver) = watch::channel(false);
@@ -139,7 +140,7 @@ async fn project_failure_preserves_previous_snapshot_and_other_projects_keep_ref
     let healthy = register_project(&state, "GOOD").await?;
     write_task(&broken, "BAD-0001", "active")?;
     write_task(&healthy, "GOOD-0001", "active")?;
-    sqlx::query("UPDATE tasks_projects SET snapshot_enabled = 1")
+    sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = 1")
         .execute(&state.pool)
         .await?;
     let (shutdown, receiver) = watch::channel(false);
@@ -195,7 +196,7 @@ async fn state() -> anyhow::Result<(tempfile::TempDir, AppState)> {
     let database_path = root.path().join("pwf.sqlite3");
     crate::state::migrate_test_database(&database_path).await?;
     let pool = pwf_infra::database::build_pool(&database_path).await?;
-    let state = AppState::new(
+    let state = AppState::with_test_catalogue(
         pool,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
@@ -207,13 +208,13 @@ async fn state() -> anyhow::Result<(tempfile::TempDir, AppState)> {
 async fn register_project(state: &AppState, id: &str) -> anyhow::Result<PathBuf> {
     let directory = state.home.as_path().join(id);
     fs::create_dir_all(&directory)?;
-    sqlx::query(
-        "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES (?, ?, 'directory', ?)",
+    FakeProjectCatalogue::insert_tracked(
+        &state.pool,
+        id,
+        id,
+        directory.to_str().context("project path is not Unicode")?,
+        false,
     )
-    .bind(id)
-    .bind(id)
-    .bind(directory.to_str().context("project path is not Unicode")?)
-    .execute(&state.pool)
     .await?;
     Ok(directory)
 }

@@ -78,7 +78,7 @@ async fn plan(
     Ok(plan_session::execute(
         command,
         store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(pool),
         &HomeDirectory::new("/home/dev".into()),
         clients,
     )
@@ -245,7 +245,7 @@ async fn planning_uses_one_compound_identity_and_keeps_task_body_order(
     let dry_run = plan_session::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
     )
@@ -365,7 +365,7 @@ async fn planning_classifies_missing_ambiguous_closed_and_invalid_tasks(pool: sq
             plan_session::execute(
                 &command(None),
                 &store,
-                &pwf_infra::project_store::SqliteProjectStore::new(pool),
+                &crate::support::project_store(&pool),
                 &HomeDirectory::new("/home/dev".into()),
                 clients,
             )
@@ -439,7 +439,7 @@ async fn unknown_project_id_preserves_the_resolution_error(pool: sqlx::SqlitePoo
     let error = plan_session::execute(
         &command,
         &InMemoryStore::default(),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
     )
@@ -461,7 +461,7 @@ async fn claimed_tasks_warn_without_blocking_the_plan(
 ) -> anyhow::Result<()> {
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     let store = InMemoryStore::default().with_project("foo", vec![task_record("FOO-0001")]);
-    let project_store = pwf_infra::project_store::SqliteProjectStore::new(pool.clone());
+    let project_store = crate::support::project_store(&pool);
     let claims = std::sync::Arc::new(TaskClaims::default());
     claim_task::execute(
         pwf_wire::task::claim::ClaimTask {
@@ -516,7 +516,7 @@ async fn a_prompt_that_cannot_be_one_process_argument_fails_planning(pool: sqlx:
     let error = plan_session::execute(
         &command(None),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
     )
@@ -611,7 +611,7 @@ async fn plan_worktree_session(
     plan_session::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
     )
@@ -779,7 +779,7 @@ async fn an_unknown_snippet_fails_before_any_project_or_task_read(pool: sqlx::Sq
     let error = plan_session::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
     )
@@ -806,7 +806,7 @@ async fn confirmation_reports_a_pushed_prompt_only_when_the_user_pushed_one(
     let clients = test_clients(TomlSettingsStore::new(Some(
         directory.path().join("config.toml"),
     )));
-    let project_store = pwf_infra::project_store::SqliteProjectStore::new(pool.clone());
+    let project_store = crate::support::project_store(&pool);
     let home = HomeDirectory::new("/home/dev".into());
 
     let mut snippet_only = command(None);

@@ -1,6 +1,8 @@
 use super::{
     ProjectColor, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectPushNotifications, ViewableFileExtensions, quick_read::ProjectQuickReadMode,
+    ProjectPushNotifications, ViewableFileExtensions,
+    catalogue::{ProjectAffiliation, ProjectGitRemote, ProjectGroups},
+    quick_read::ProjectQuickReadMode,
     upload_directory::ProjectUploadDirectory,
 };
 use crate::{PatchField, SetField, terminal_layout::ProjectTerminalLayout};
@@ -18,6 +20,11 @@ pub struct ProjectChanges {
     pub upload_directory: SetField<ProjectUploadDirectory>,
     pub terminal_layout: SetField<ProjectTerminalLayout>,
     pub push_notifications: SetField<ProjectPushNotifications>,
+    pub git_remote: PatchField<ProjectGitRemote>,
+    pub affiliation: SetField<ProjectAffiliation>,
+    /// Replaces the project's groups as a whole.
+    pub groups: SetField<ProjectGroups>,
+    pub include_in_full_export: SetField<bool>,
 }
 
 impl ProjectChanges {
@@ -33,6 +40,10 @@ impl ProjectChanges {
             && self.upload_directory.is_unchanged()
             && self.push_notifications.is_unchanged()
             && self.terminal_layout.is_unchanged()
+            && self.git_remote.is_unchanged()
+            && self.affiliation.is_unchanged()
+            && self.groups.is_unchanged()
+            && self.include_in_full_export.is_unchanged()
     }
 }
 

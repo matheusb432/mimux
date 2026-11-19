@@ -13,7 +13,7 @@ use pwf_models::{
     },
     task::{FoldChoice, TaskGroupName, TaskId},
 };
-use pwf_wire::project::{GetProject, ProjectFields, ProjectStatusFilter, RenameProject};
+use pwf_wire::project::ProjectFields;
 
 use super::SqliteTaskGroupStore;
 use crate::project_store::SqliteProjectStore;
@@ -72,7 +72,7 @@ async fn grouping(store: &SqliteTaskGroupStore, raw: &str) -> ProjectGroupingRec
 }
 
 async fn projects(pool: &sqlx::SqlitePool, ids: &[&str]) -> SqliteProjectStore {
-    let projects = SqliteProjectStore::new(pool.clone());
+    let projects = SqliteProjectStore::with_test_catalogue(pool.clone(), home());
     for id in ids {
         projects.add_project(fields(id), &home()).await.unwrap();
     }
@@ -356,78 +356,4 @@ async fn failed_change_sets_leave_groups_unchanged(pool: sqlx::SqlitePool) {
             ProjectGroupingRecords::default()
         );
     }
-}
-
-#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
-async fn grouping_follows_project_renames_and_their_compensation(pool: sqlx::SqlitePool) {
-    let projects = projects(&pool, &["FOO"]).await;
-    let store = SqliteTaskGroupStore::new(pool);
-    store
-        .apply_task_group_changes(
-            &project_id("FOO"),
-            &[
-                create("release_prep", None),
-                create("docs", Some("release_prep")),
-                TaskGroupChange::Assign {
-                    task: task("FOO-0007"),
-                    group: Some(name("docs")),
-                },
-                TaskGroupChange::ChooseFold {
-                    task: task("FOO-0007"),
-                    choice: Some(FoldChoice::Followup),
-                },
-            ],
-        )
-        .await
-        .unwrap();
-    let current = projects
-        .get_project(GetProject::new(
-            project_id("FOO"),
-            ProjectStatusFilter::IncludingPaused,
-        ))
-        .await
-        .unwrap();
-
-    let renamed = projects
-        .rename_project(
-            RenameProject {
-                current_id: project_id("FOO"),
-                fields: fields("BAR"),
-            },
-            &current,
-            &home(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        grouping(&store, "FOO").await,
-        ProjectGroupingRecords::default()
-    );
-    let moved = grouping(&store, "BAR").await;
-    assert_eq!(moved.members, [(task("BAR-0007"), name("docs"))]);
-    assert_eq!(
-        moved.fold_choices,
-        [(task("BAR-0007"), FoldChoice::Followup)]
-    );
-
-    projects
-        .rename_project(
-            RenameProject {
-                current_id: project_id("BAR"),
-                fields: fields("FOO"),
-            },
-            &renamed,
-            &home(),
-        )
-        .await
-        .unwrap();
-    let restored = grouping(&store, "FOO").await;
-    assert_eq!(
-        restored.groups,
-        [
-            group("docs", Some("release_prep")),
-            group("release_prep", None)
-        ]
-    );
-    assert_eq!(restored.members, [(task("FOO-0007"), name("docs"))]);
 }

@@ -54,16 +54,12 @@ impl ProjectMetadata {
     pub(crate) fn into_new_project(self, id: ProjectId) -> NewProject {
         NewProject {
             quick_read_mode: self.quick_read_mode,
-            id,
-            display_name: self.display_name,
-            directory: self.directory,
-            mux_session_name: self.mux_session_name,
-            color: None,
             viewable_extensions: self.viewable_extensions,
             file_ignore_mode: self.file_ignore_mode,
             upload_directory: self.upload_directory,
             terminal_layout: self.terminal_layout,
             push_notifications: self.push_notifications,
+            ..NewProject::new(id, self.display_name, self.directory, self.mux_session_name)
         }
     }
 
@@ -129,7 +125,7 @@ mod tests {
     fn product_catalog_excludes_paused_projects() {
         let projects = [
             project("AA", ProjectStatus::Active),
-            project("BB", ProjectStatus::Paused),
+            project("BB", ProjectStatus::PAUSED),
         ];
 
         assert_eq!(

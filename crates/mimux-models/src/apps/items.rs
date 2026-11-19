@@ -402,7 +402,7 @@ mod tests {
             project(
                 "PA",
                 "/home/ana/games/birdsong/paused",
-                ProjectStatus::Paused,
+                ProjectStatus::PAUSED,
             ),
         ];
         let projects = AppProjectPaths::new(&catalog, &[]);

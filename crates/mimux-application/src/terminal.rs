@@ -138,7 +138,7 @@ async fn project_shell_target(
             mux_session_name AS "mux_session_name!",
             directory AS "directory!"
         FROM project
-        WHERE paused_at IS NULL
+        WHERE paused_at IS NULL AND unmanaged_at IS NULL
         ORDER BY project_id
         "#,
     )
@@ -198,7 +198,8 @@ mod tests {
                 project_id TEXT PRIMARY KEY,\
                 mux_session_name TEXT NOT NULL,\
                 directory TEXT NOT NULL,\
-                paused_at INTEGER\
+                paused_at INTEGER,\
+                unmanaged_at TEXT\
             )",
         )
         .execute(&pool)

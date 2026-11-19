@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use mimux_models::{NewProject, Project, ProjectChanges, ProjectId, ProjectStatus};
+use mimux_models::{
+    NewProject, Project, ProjectAffiliation, ProjectChanges, ProjectId, ProjectStatus,
+};
 use thiserror::Error;
 
 use crate::projects::set_project_appearance::SetProjectAppearance;
@@ -25,6 +27,12 @@ pub trait ProjectReadStore<Database>: Send + Sync {
 #[allow(async_fn_in_trait)]
 pub trait ProjectWriteStore<T>: Send + Sync {
     async fn status(&self, id: &ProjectId, tx: &mut T) -> anyhow::Result<Option<ProjectStatus>>;
+    /// Each managed project with the affiliation and its status, in ID order.
+    async fn managed_statuses_by_affiliation(
+        &self,
+        affiliation: ProjectAffiliation,
+        tx: &mut T,
+    ) -> anyhow::Result<Vec<(ProjectId, ProjectStatus)>>;
     async fn insert(&self, project: &NewProject, tx: &mut T) -> Result<(), ProjectWriteError>;
     async fn update(
         &self,
@@ -37,6 +45,7 @@ pub trait ProjectWriteStore<T>: Send + Sync {
         appearance: &SetProjectAppearance,
         tx: &mut T,
     ) -> anyhow::Result<bool>;
+    /// Stores the project's pause and management, stamping when each began.
     async fn set_status(
         &self,
         id: &ProjectId,

@@ -638,14 +638,18 @@ async fn resuming_a_paused_project_restores_its_pushes() {
 
     projects
         .pause_project(PauseProjectRequest {
-            project_id: "WRK".to_owned(),
+            selection: Some(mimux_wire::pb::pause_project_request::Selection::ProjectId(
+                "WRK".to_owned(),
+            )),
         })
         .await
         .unwrap();
     wait_for_scans_to_stop(fixture.path()).await;
     projects
         .resume_project(ResumeProjectRequest {
-            project_id: "WRK".to_owned(),
+            selection: Some(
+                mimux_wire::pb::resume_project_request::Selection::ProjectId("WRK".to_owned()),
+            ),
         })
         .await
         .unwrap();

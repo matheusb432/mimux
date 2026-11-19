@@ -418,12 +418,7 @@ mod tests {
 
     #[test]
     fn reset_preserves_invalid_bytes_and_restores_defaults() {
-        for raw in [
-            b"theme = {{{".as_slice(),
-            b"theme = 7",
-            b"\xff\xfe",
-            b"[[projects]]\nname = \"snake-game\"\nexclude_from_push_all = true",
-        ] {
+        for raw in [b"theme = {{{".as_slice(), b"theme = 7", b"\xff\xfe"] {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("config.toml");
             std::fs::write(&path, raw).unwrap();

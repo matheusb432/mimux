@@ -27,3 +27,4 @@ pub mod diff_review;
 pub mod diff_target;
 pub mod diff_text;
 pub mod doctor;
+pub mod replica;

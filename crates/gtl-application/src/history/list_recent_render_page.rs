@@ -1,15 +1,22 @@
 //! The keyset-paginated query for the desktop viewer's recent render history.
 
-use gtl_models::viewer::{
-    HistoryPage, HistoryPageCount, HistoryPageNumber, HistoryPagePosition, HistoryRenderCount,
-    RenderHistoryId,
+use gtl_models::{
+    projects::catalogue::Project,
+    viewer::{
+        HistoryPage, HistoryPageCount, HistoryPageNumber, HistoryPagePosition, HistoryRenderCount,
+        RenderHistoryId,
+    },
 };
 use gtl_wire::viewer::ViewerHistoryFilter;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
 
-use crate::history::{
-    RecentRenderRecord, RecentRenderRowError,
-    persistence::{RECENT_RENDER_SELECT, RecentRenderRow},
+use crate::{
+    history::{
+        RecentRenderRecord, RecentRenderRowError,
+        persistence::{RECENT_RENDER_SELECT, RecentRenderRow},
+    },
+    ports::ProjectCatalogue,
+    projects::catalogue::git_projects,
 };
 
 pub const RECENT_RENDER_PAGE_SIZE: usize = 30;
@@ -56,20 +63,27 @@ pub enum ListRecentRenderPageError {
 
 pub async fn execute(
     query: &ListRecentRenderPage,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
 ) -> Result<ListRecentRenderPageOk, ListRecentRenderPageError> {
+    let git_projects = git_projects(catalogue, connection)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let filter = HistoryFilter::new(&query.filter, &git_projects);
     let mut count_query =
         QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM git_recent_renders r WHERE ");
-    push_history_filter(&mut count_query, &query.filter);
+    push_history_filter(&mut count_query, &filter);
     let total_count = count_query
         .build_query_scalar::<i64>()
         .fetch_one(&mut *connection)
         .await
         .map_err(anyhow::Error::from)?;
-    let projects = sqlx::query_scalar!("SELECT title FROM git_projects ORDER BY title LIMIT 4096")
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(anyhow::Error::from)?
+    let mut titles: Vec<String> = git_projects
+        .iter()
+        .map(|project| project.metadata.title.to_string())
+        .collect();
+    titles.sort();
+    let projects = titles
         .into_iter()
         .map(gtl_models::paths::ProjectName::try_new)
         .collect::<Result<Vec<_>, _>>()
@@ -78,7 +92,7 @@ pub async fn execute(
     let query_total_count = usize::try_from(total_count).map_err(anyhow::Error::from)?;
     let page_count = query_total_count.div_ceil(RECENT_RENDER_PAGE_SIZE);
     let (entries, has_newer, has_older) =
-        list_page(connection, query.cursor, &query.filter, query_total_count).await?;
+        list_page(connection, query.cursor, &filter, query_total_count).await?;
     let page_number = match query.cursor {
         RecentRenderPageCursor::Newest => usize::from(query_total_count > 0),
         RecentRenderPageCursor::OlderThan { page, .. }
@@ -113,18 +127,41 @@ fn history_page_position(
     Ok(HistoryPagePosition::Page(page))
 }
 
-fn push_history_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ViewerHistoryFilter) {
+/// A history filter with its project resolved to the ID renders record.
+enum HistoryFilter {
+    All,
+    Unassociated,
+    /// The project's ID, or `None` when no git project has the filter's title.
+    Project(Option<String>),
+}
+
+impl HistoryFilter {
+    fn new(filter: &ViewerHistoryFilter, projects: &[Project]) -> Self {
+        match filter {
+            ViewerHistoryFilter::All => Self::All,
+            ViewerHistoryFilter::Unassociated => Self::Unassociated,
+            ViewerHistoryFilter::Project { name } => Self::Project(
+                projects
+                    .iter()
+                    .find(|project| project.metadata.title.as_ref() == name.as_str())
+                    .map(|project| project.id.to_string()),
+            ),
+        }
+    }
+}
+
+fn push_history_filter(builder: &mut QueryBuilder<Sqlite>, filter: &HistoryFilter) {
     builder.push("r.render_status = 'success'");
     match filter {
-        ViewerHistoryFilter::All => {}
-        ViewerHistoryFilter::Unassociated => {
+        HistoryFilter::All => {}
+        HistoryFilter::Unassociated => {
             builder.push(" AND r.project_id IS NULL");
         }
-        ViewerHistoryFilter::Project { name } => {
-            builder
-                .push(" AND r.project_id = (SELECT id FROM git_projects WHERE title = ")
-                .push_bind(name.to_string())
-                .push(")");
+        HistoryFilter::Project(Some(id)) => {
+            builder.push(" AND r.project_id = ").push_bind(id.clone());
+        }
+        HistoryFilter::Project(None) => {
+            builder.push(" AND FALSE");
         }
     }
 }
@@ -132,7 +169,7 @@ fn push_history_filter(builder: &mut QueryBuilder<Sqlite>, filter: &ViewerHistor
 async fn list_page(
     connection: &mut SqliteConnection,
     cursor: RecentRenderPageCursor,
-    project_filter: &ViewerHistoryFilter,
+    project_filter: &HistoryFilter,
     total_count: usize,
 ) -> Result<(Vec<RecentRenderRecord>, bool, bool), ListRecentRenderPageError> {
     let last_page_size = match total_count % RECENT_RENDER_PAGE_SIZE {
@@ -201,6 +238,7 @@ mod tests {
     use super::*;
     use crate::{
         history::{list_recent_render_page, persistence::seed_recent_render},
+        ports::InMemoryProjectCatalogue,
         utils::database::git_catalog_connection,
     };
 
@@ -236,10 +274,13 @@ mod tests {
         let mut connection = git_catalog_connection().await;
         seed_history(&mut connection, 65).await;
 
-        let first =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await
-                .unwrap();
+        let first = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            &InMemoryProjectCatalogue::default(),
+            &mut connection,
+        )
+        .await
+        .unwrap();
         assert_eq!(ids(&first), (36..=65).rev().collect::<Vec<_>>());
         assert_eq!(first.position, page_position(1, 3));
         assert_eq!(first.total_count, HistoryRenderCount::new(65));
@@ -254,6 +295,7 @@ mod tests {
                     page: page_number(2),
                 },
             },
+            &InMemoryProjectCatalogue::default(),
             &mut connection,
         )
         .await
@@ -267,6 +309,7 @@ mod tests {
                 filter: ViewerHistoryFilter::All,
                 cursor: RecentRenderPageCursor::Oldest,
             },
+            &InMemoryProjectCatalogue::default(),
             &mut connection,
         )
         .await
@@ -284,6 +327,7 @@ mod tests {
                     page: page_number(2),
                 },
             },
+            &InMemoryProjectCatalogue::default(),
             &mut connection,
         )
         .await
@@ -295,15 +339,21 @@ mod tests {
     async fn filters_apply_to_counts_and_every_page() {
         let mut connection = git_catalog_connection().await;
         seed_history(&mut connection, 65).await;
-        sqlx::raw_sql(
-            "INSERT INTO git_project_sources (source_id, source_kind, source_value)
-             VALUES (1, 'directory', '//fixture.invalid/repositories/repos/gt');
-             INSERT INTO git_projects (id, source_id, title) VALUES ('GT', 1, 'git-tools');
-             UPDATE git_recent_renders SET project_id = 'GT' WHERE id % 2 = 1;",
+        let catalogue = InMemoryProjectCatalogue::default();
+        crate::utils::add_git_project(
+            &catalogue,
+            &mut connection,
+            crate::utils::catalogue_project(
+                "GT",
+                "git-tools",
+                "//fixture.invalid/repositories/repos/gt",
+            ),
         )
-        .execute(&mut connection)
-        .await
-        .unwrap();
+        .await;
+        sqlx::raw_sql("UPDATE git_recent_renders SET project_id = 'GT' WHERE id % 2 = 1;")
+            .execute(&mut connection)
+            .await
+            .unwrap();
         let filter = ViewerHistoryFilter::Project {
             name: crate::utils::project_name("git-tools"),
         };
@@ -312,6 +362,7 @@ mod tests {
                 filter: filter.clone(),
                 ..Default::default()
             },
+            &catalogue,
             &mut connection,
         )
         .await
@@ -332,6 +383,7 @@ mod tests {
                     page: page_number(2),
                 },
             },
+            &catalogue,
             &mut connection,
         )
         .await
@@ -343,6 +395,7 @@ mod tests {
                 filter: ViewerHistoryFilter::Unassociated,
                 ..Default::default()
             },
+            &catalogue,
             &mut connection,
         )
         .await
@@ -360,10 +413,13 @@ mod tests {
     async fn empty_history_has_no_pages_or_navigation() {
         let mut connection = git_catalog_connection().await;
 
-        let page =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await
-                .unwrap();
+        let page = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            &InMemoryProjectCatalogue::default(),
+            &mut connection,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(
             page.entries,
@@ -406,10 +462,13 @@ mod tests {
         let mut connection = git_catalog_connection().await;
         seed_recent_render(&mut connection, 0, "invalid").await;
 
-        let error =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await
-                .unwrap_err();
+        let error = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            &InMemoryProjectCatalogue::default(),
+            &mut connection,
+        )
+        .await
+        .unwrap_err();
 
         assert!(matches!(
             error,
@@ -428,10 +487,13 @@ mod tests {
         .await
         .unwrap();
 
-        let error =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await
-                .unwrap_err();
+        let error = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            &InMemoryProjectCatalogue::default(),
+            &mut connection,
+        )
+        .await
+        .unwrap_err();
 
         assert!(matches!(
             error,

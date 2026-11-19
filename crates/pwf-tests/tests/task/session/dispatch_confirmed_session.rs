@@ -112,7 +112,7 @@ async fn worktree_dispatch_hands_the_worktree_setup_to_the_frontend(
     let dispatched = dispatch_confirmed_session::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
         &"3f9c2e".parse()?,
@@ -153,7 +153,7 @@ async fn assert_stale_dispatch(
     let error = dispatch_confirmed_session::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
         &"3f9c2e".parse().unwrap(),
@@ -224,7 +224,7 @@ async fn accepted_dispatch_rechecks_revisions_only_after_locking_the_task_writer
     let error = dispatch_confirmed_session::execute(
         &command(["FOO-0001"]),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
         &"3f9c2e".parse().unwrap(),
@@ -288,7 +288,7 @@ async fn declined_dispatch_neither_locks_the_task_writers_nor_commits(
     let dispatched = dispatch_confirmed_session::execute(
         &command(["FOO-0001"]),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &HomeDirectory::new("/home/dev".into()),
         &clients,
         &"3f9c2e".parse()?,

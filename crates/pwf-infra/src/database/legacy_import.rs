@@ -4,6 +4,9 @@
 //! The replicated rows keep the versions pwf's replication gave them, as `tasks.*` records of the
 //! replica layer; rows pwf never versioned take a version when the replica store next opens. The
 //! legacy file stays beside its directory as `pwf.sqlite3.imported` for rollback.
+//!
+//! Each legacy project's settings move to the module's settings table, and its title, source,
+//! and pause wait in `tasks_legacy_projects` for mimux-server to register in core's project list.
 
 use std::path::{Path, PathBuf};
 
@@ -16,45 +19,54 @@ pub const IMPORTED_SUFFIX: &str = ".imported";
 const IMPORTED_COPIES_MAX: u32 = 16;
 const LEGACY_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Each legacy table, the tasks table it moves to, and their shared columns, parents first.
-const LEGACY_TABLES: [(&str, &str, &str); 7] = [
+/// Each tasks table, its columns, and the legacy rows it takes, parents first.
+const LEGACY_TABLES: [(&str, &str, &str); 6] = [
     (
-        "project_sources",
-        "tasks_project_sources",
-        "id, kind, value, created_at",
+        "tasks_project_settings",
+        "project_id, tasks_kind, tasks_path, obsidian_vault, snapshot_enabled, last_task_number, \
+         landing_mode, landing_command",
+        "SELECT id, tasks_kind, tasks_path, obsidian_vault, snapshot_enabled, last_task_number, \
+         landing_mode, landing_command FROM legacy.projects",
     ),
     (
-        "projects",
-        "tasks_projects",
-        "id, project_source_id, title, tasks_kind, tasks_path, created_at, paused_at, \
-         obsidian_vault, snapshot_enabled, last_task_number, landing_mode, landing_command",
-    ),
-    (
-        "task_groups",
         "tasks_task_groups",
         "id, project_id, parent_id, name, created_at",
+        "SELECT id, project_id, parent_id, name, created_at FROM legacy.task_groups",
     ),
     (
-        "task_group_members",
         "tasks_task_group_members",
         "project_id, task_number, group_id",
+        "SELECT project_id, task_number, group_id FROM legacy.task_group_members",
     ),
     (
-        "task_fold_choices",
         "tasks_task_fold_choices",
         "project_id, task_number, followup",
+        "SELECT project_id, task_number, followup FROM legacy.task_fold_choices",
     ),
     (
-        "task_changes",
         "tasks_task_changes",
         "seq, task_id, kind, status, revision, origin, box_name, request_id, recorded_at",
+        "SELECT seq, task_id, kind, status, revision, origin, box_name, request_id, recorded_at \
+         FROM legacy.task_changes",
     ),
     (
-        "task_requests",
         "tasks_task_requests",
         "request_id, fingerprint, task_id, task_title, task_status, recorded_at",
+        "SELECT request_id, fingerprint, task_id, task_title, task_status, recorded_at \
+         FROM legacy.task_requests",
     ),
 ];
+
+/// What core needs to register each legacy project, which mimux-server's startup registration
+/// reads; the project's settings rows count among the imported rows.
+const LEGACY_PROJECTS: &str = "\
+    INSERT INTO tasks_legacy_projects \
+        (project_id, title, source_directory, tasks_path, created_at, paused_at) \
+    SELECT project.id, project.title, source.value, project.tasks_path, project.created_at, \
+        project.paused_at \
+    FROM legacy.projects AS project \
+    LEFT JOIN legacy.project_sources AS source ON source.id = project.project_source_id \
+    ON CONFLICT (project_id) DO NOTHING";
 
 /// What the import found of pwf-server's database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +184,8 @@ async fn checkpoint_legacy_database(legacy_path: &Path) -> Result<(), LegacyImpo
 
 async fn has_imported(connection: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM tasks_projects) OR EXISTS (SELECT 1 FROM tasks_task_changes)",
+        "SELECT EXISTS (SELECT 1 FROM tasks_project_settings) \
+         OR EXISTS (SELECT 1 FROM tasks_task_changes)",
     )
     .fetch_one(connection)
     .await
@@ -194,17 +207,21 @@ async fn copy_legacy_database(
         .execute(&mut *transaction)
         .await?;
     let mut rows = 0;
-    for (legacy, table, columns) in LEGACY_TABLES {
+    for (table, columns, select) in LEGACY_TABLES {
         // Every name is one of this module's constants.
         rows += sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {table} ({columns}) SELECT {columns} FROM legacy.{legacy}"
+            "INSERT INTO {table} ({columns}) {select}"
         )))
         .execute(&mut *transaction)
         .await?
         .rows_affected();
     }
+    sqlx::query(LEGACY_PROJECTS)
+        .execute(&mut *transaction)
+        .await?;
     // pwf versioned each write as a clock reading and its box's name, the same as the replica
     // layer; rows from before replication carry no box and take a version when the store opens.
+    // Pause is core's now, so pwf's pause records stay behind.
     let versions = sqlx::query(
         "INSERT INTO replica_record (kind, key, version_hlc, version_machine, sync_rev, deleted) \
          SELECT 'tasks.' || entry.collection, entry.resource_key, entry.version_clock, \
@@ -215,6 +232,7 @@ async fn copy_legacy_database(
              entry.value IS NULL \
          FROM legacy.replica_entries AS entry \
          WHERE entry.version_clock > 0 AND entry.version_origin IS NOT NULL \
+             AND entry.collection <> 'project_pause' \
          ORDER BY entry.collection, entry.resource_key \
          ON CONFLICT (kind, key) DO NOTHING",
     )

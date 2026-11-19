@@ -99,6 +99,18 @@ async fn gtl_clients_reach_the_module_on_their_socket_and_the_listener_serves_it
             .collect::<Vec<_>>(),
         ["EX"]
     );
+    let core = mimux_wire::pb::project_service_client::ProjectServiceClient::new(
+        support::connect(server.port()).await,
+    )
+    .list_projects(mimux_wire::pb::ListProjectsRequest {})
+    .await
+    .unwrap()
+    .into_inner()
+    .projects;
+    assert!(
+        core.iter().any(|project| project.id == "EX"),
+        "the git module registers its projects in core's list"
+    );
     let unauthenticated =
         tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
             .unwrap()
@@ -182,15 +194,38 @@ async fn the_first_start_imports_gtl_servers_database_and_keeps_it_renamed() {
 
     let _server = hermetic_server(root.path());
 
-    let project = local_projects(root.path())
+    let listed = local_projects(root.path())
         .await
-        .get_project(v1::GetProjectRequest {
-            project_id: "OLD".into(),
-        })
+        .list_active_projects(v1::ListActiveProjectsRequest {})
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(project.title, "Before the import");
+    let database = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(sqlx::sqlite::SqliteConnectOptions::new().filename(
+            mimux_infra::db::database_path_in(&root.path().join(".run/dev-state/data")),
+        ))
+        .await
+        .unwrap();
+    // The project registered in core's project list under its gtl title, its settings kept.
+    let registered: (String, String) = sqlx::query_as(
+        "SELECT project.display_name, settings.comparison_branch FROM project \
+         JOIN git_project_settings AS settings ON settings.project_id = project.project_id \
+         WHERE project.project_id = 'OLD'",
+    )
+    .fetch_one(&database)
+    .await
+    .unwrap();
+    assert_eq!(registered, ("Before the import".into(), "main".into()));
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM git_legacy_projects")
+        .fetch_one(&database)
+        .await
+        .unwrap();
+    assert_eq!(waiting, 0);
+    assert!(
+        format!("{listed:?}").contains("OLD"),
+        "the registered project is listed: {listed:?}"
+    );
     assert!(!data_root.join("gtl.db").exists());
     assert!(data_root.join("gtl.db.imported").exists());
 }

@@ -134,10 +134,13 @@ async fn restored_and_reopened_tabs_reuse_history_and_its_comparison_branch() ->
     server.stop().await?;
     let original = {
         let mut connection = database.connection().await?;
-        let entries =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await?
-                .entries;
+        let entries = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await?
+        .entries;
         assert_eq!(entries.len(), 1);
         assert_eq!(
             entries[0]
@@ -177,10 +180,13 @@ async fn restored_and_reopened_tabs_reuse_history_and_its_comparison_branch() ->
         assert_eq!(reopened.tabs[0].label, initial.tabs[0].label);
         server.stop().await?;
         let mut connection = database.connection().await?;
-        let entries =
-            list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-                .await?
-                .entries;
+        let entries = list_recent_render_page::execute(
+            &ListRecentRenderPage::default(),
+            database.project_catalogue().as_ref(),
+            &mut connection,
+        )
+        .await?
+        .entries;
         assert_eq!(entries.as_slice(), std::slice::from_ref(&original));
         assert_eq!(
             saved_tabs::load(&mut connection).await?[0].history_id,
@@ -204,10 +210,13 @@ async fn restored_and_reopened_tabs_reuse_history_and_its_comparison_branch() ->
     super::wait_for_history(&mut client).await?;
     server.stop().await?;
     let mut connection = database.connection().await?;
-    let entries =
-        list_recent_render_page::execute(&ListRecentRenderPage::default(), &mut connection)
-            .await?
-            .entries;
+    let entries = list_recent_render_page::execute(
+        &ListRecentRenderPage::default(),
+        database.project_catalogue().as_ref(),
+        &mut connection,
+    )
+    .await?
+    .entries;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].comparison_name, original.comparison_name);
     assert_eq!(

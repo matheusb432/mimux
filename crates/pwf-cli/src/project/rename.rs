@@ -20,7 +20,7 @@ pub struct Arguments {
     /// Existing project ID or name.
     #[arg(value_parser = parse_project_selector)]
     pub current_id: ProjectSelector,
-    /// Replacement project ID.
+    /// Project ID, which stays the current one: mimux's project list owns IDs.
     #[arg(value_parser = parse_project_id)]
     pub destination_id: ProjectId,
     /// Replacement project title.

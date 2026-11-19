@@ -1,118 +1,142 @@
 use std::error::Error;
 
-use pwf_application::project::add_project::AddProjectError;
+use pwf_application::{
+    ports::project_catalogue::{
+        CatalogueConflict, CatalogueProject, CatalogueProjectRegistration, ProjectCatalogueError,
+    },
+    project::{add_project::AddProjectError, task_location},
+};
 use pwf_models::project::{HomeDirectory, Project};
 use pwf_wire::project::ProjectFields;
-use sqlx::{Connection as _, error::ErrorKind};
+use sqlx::error::ErrorKind;
 
-use super::{source_record, task_location};
+use super::{SqliteProjectStore, settings_rows};
+
+/// Registers the project in the catalogue unless it holds one with this ID and title, which pwf
+/// adopts, then records pwf's settings for it.
 pub(super) async fn execute(
+    store: &SqliteProjectStore,
     fields: ProjectFields,
     connection: &mut sqlx::SqliteConnection,
     home: &HomeDirectory,
 ) -> Result<Project, AddProjectError> {
-    let mut transaction = connection
-        .begin_with("BEGIN IMMEDIATE")
+    if settings_rows::get(&fields.id, connection)
         .await
-        .map_err(|error| unexpected("starting project creation transaction", error))?;
-    let existing = super::other_task_locations(&mut transaction, &fields.id)
+        .map_err(|error| unexpected("reading project settings", error))?
+        .is_some()
+    {
+        return Err(AddProjectError::DuplicateProjectId {
+            id: fields.id.clone(),
+        });
+    }
+    let existing = super::other_task_locations(connection, &fields.id)
         .await
         .map_err(|error| AddProjectError::Unexpected {
             context: error.context,
             source: error.source,
         })?;
     task_location::reject_collision(&fields.id, fields.tasks.path(), existing, home)?;
-    let source_id = match &fields.source {
-        Some(source) => Some(
-            source_record::get_or_insert(&mut transaction, source)
-                .await
-                .map_err(|error| unexpected("resolving project source", error))?,
-        ),
-        None => None,
-    };
-
+    let catalogue_project = catalogue_project(store, &fields, home).await?;
     let id = fields.id.as_ref();
-    let title = fields.title.as_ref();
     let tasks_kind = fields.tasks.kind().to_string();
     let tasks_path = fields.tasks.path().as_ref();
     let obsidian_vault = fields.obsidian_vault.as_ref().map(AsRef::as_ref);
     let snapshot_enabled = fields.snapshot_enabled;
-    let inserted_rows = project_returning!(
+    let inserted = sqlx::query!(
         r#"
-        INSERT INTO tasks_projects (id, project_source_id, title, tasks_kind, tasks_path, obsidian_vault, snapshot_enabled)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path, obsidian_vault, snapshot_enabled)
+        VALUES (?, ?, ?, ?, ?)
         "#,
         id,
-        source_id,
-        title,
         tasks_kind,
         tasks_path,
         obsidian_vault,
         snapshot_enabled,
     )
-    .fetch_all(&mut *transaction)
+    .execute(&mut *connection)
     .await;
-    let mut inserted_rows = match inserted_rows {
-        Ok(rows) => rows,
-        Err(error) => {
-            return Err(project_insertion_error(&mut transaction, &fields, error).await);
+    if let Err(error) = inserted {
+        if error
+            .as_database_error()
+            .is_some_and(|database_error| database_error.kind() == ErrorKind::UniqueViolation)
+        {
+            return Err(AddProjectError::DuplicateProjectId {
+                id: fields.id.clone(),
+            });
         }
-    };
-    let row = inserted_rows.pop().ok_or_else(|| {
-        unexpected(
-            "inserting project",
-            std::io::Error::other("project insert returned no row"),
-        )
-    })?;
-    let project = super::project_from_row(row)
-        .map_err(|error| unexpected("converting created project", error))?;
-    transaction
-        .commit()
+        return Err(unexpected("inserting project settings", error));
+    }
+    let row = settings_rows::get(&fields.id, connection)
         .await
-        .map_err(|error| unexpected("committing project creation", error))?;
-    Ok(project)
+        .map_err(|error| unexpected("reading created project settings", error))?
+        .ok_or_else(|| {
+            unexpected(
+                "reading created project settings",
+                std::io::Error::other("project settings insert left no row"),
+            )
+        })?;
+    super::compose(row, &catalogue_project, &store.home)
+        .map_err(|error| unexpected("converting created project", error))
 }
 
-async fn project_insertion_error(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+async fn catalogue_project(
+    store: &SqliteProjectStore,
     fields: &ProjectFields,
-    error: sqlx::Error,
-) -> AddProjectError {
-    if !error
-        .as_database_error()
-        .is_some_and(|database_error| database_error.kind() == ErrorKind::UniqueViolation)
-    {
-        return unexpected("inserting project", error);
+    home: &HomeDirectory,
+) -> Result<CatalogueProject, AddProjectError> {
+    let held = store
+        .catalogue
+        .project_get(&fields.id)
+        .await
+        .map_err(|error| unexpected("reading the project catalogue", error))?;
+    match held {
+        Some(project)
+            if project
+                .title
+                .as_ref()
+                .eq_ignore_ascii_case(fields.title.as_ref()) =>
+        {
+            Ok(project)
+        }
+        Some(project) => Err(AddProjectError::CatalogueTitleDiffers {
+            id: project.id,
+            title: project.title,
+        }),
+        None => {
+            let directory =
+                super::catalogue_directory(fields.source.as_ref(), fields.tasks.path(), home)
+                    .map_err(|error| AddProjectError::Unexpected {
+                        context: "resolving the project directory",
+                        source: error,
+                    })?;
+            store
+                .catalogue
+                .project_register(CatalogueProjectRegistration {
+                    id: fields.id.clone(),
+                    title: fields.title.clone(),
+                    directory: directory.clone(),
+                })
+                .await
+                .map_err(|error| match error {
+                    ProjectCatalogueError::Conflict {
+                        field: CatalogueConflict::Id,
+                    } => AddProjectError::DuplicateProjectId {
+                        id: fields.id.clone(),
+                    },
+                    ProjectCatalogueError::Conflict {
+                        field: CatalogueConflict::Title,
+                    } => AddProjectError::DuplicateProjectTitle {
+                        title: fields.title.clone(),
+                    },
+                    ProjectCatalogueError::Conflict {
+                        field: CatalogueConflict::Directory,
+                    } => AddProjectError::DuplicateProjectDirectory {
+                        directory: directory.into_path(),
+                    },
+                    error => unexpected("registering the project in the catalogue", error),
+                })
+        }
     }
-
-    let id = fields.id.as_ref();
-    let title = fields.title.as_ref();
-    let conflicts = sqlx::query!(
-        r#"
-        SELECT
-            EXISTS(SELECT 1 FROM tasks_projects WHERE id = ?) AS "id_exists!: bool",
-            EXISTS(SELECT 1 FROM tasks_projects WHERE title = ?) AS "title_exists!: bool"
-        "#,
-        id,
-        title,
-    )
-    .fetch_one(&mut **transaction)
-    .await;
-    let conflicts = match conflicts {
-        Ok(conflicts) => conflicts,
-        Err(query_error) => return unexpected("classifying project conflict", query_error),
-    };
-    if conflicts.id_exists {
-        return AddProjectError::DuplicateProjectId {
-            id: fields.id.clone(),
-        };
-    }
-    if conflicts.title_exists {
-        return AddProjectError::DuplicateProjectTitle {
-            title: fields.title.clone(),
-        };
-    }
-    unexpected("inserting project", error)
 }
 
 fn unexpected(

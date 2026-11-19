@@ -1,160 +1,114 @@
 use std::error::Error;
 
-use pwf_application::project::rename_project::RenameProjectError;
+use pwf_application::{
+    ports::project_catalogue::{CatalogueConflict, ProjectCatalogueError},
+    project::{rename_project::RenameProjectError, task_location},
+};
 use pwf_models::project::{HomeDirectory, Project};
 use pwf_wire::project::RenameProject;
-use sqlx::Connection as _;
 
-use super::{source_record, task_location};
+use super::{SqliteProjectStore, settings_rows};
+
+/// Replaces a project's title and directory in the catalogue and its task location and vault in
+/// pwf's settings. Project IDs are the catalogue's and stay as they are.
 pub(super) async fn execute(
+    store: &SqliteProjectStore,
     command: RenameProject,
     expected_current: &Project,
     connection: &mut sqlx::SqliteConnection,
     home: &HomeDirectory,
 ) -> Result<Project, RenameProjectError> {
-    let mut transaction = connection
-        .begin_with("BEGIN IMMEDIATE")
+    if command.fields.id != command.current_id {
+        return Err(RenameProjectError::ProjectIdFixed {
+            id: command.current_id,
+        });
+    }
+    let id = &command.current_id;
+    let not_found = || RenameProjectError::SourceProjectNotFound { id: id.clone() };
+    let row = settings_rows::get(id, connection)
         .await
-        .map_err(|error| unexpected("starting project rename transaction", error))?;
-    validate_identity(&mut transaction, &command, expected_current).await?;
-    let existing = super::other_task_locations(&mut transaction, &command.current_id)
+        .map_err(|error| unexpected("reading source project settings", error))?
+        .ok_or_else(not_found)?;
+    let catalogue_current = store
+        .catalogue
+        .project_get(id)
+        .await
+        .map_err(|error| unexpected("reading the project catalogue", error))?
+        .ok_or_else(not_found)?;
+    let current = super::compose(row, &catalogue_current, &store.home)
+        .map_err(|error| unexpected("converting source project", error))?;
+    if current != *expected_current {
+        return Err(RenameProjectError::SourceProjectChanged { id: id.clone() });
+    }
+    let existing = super::other_task_locations(connection, id)
         .await
         .map_err(|error| RenameProjectError::Unexpected {
             context: error.context,
             source: error.source,
         })?;
-    task_location::reject_collision(
-        &command.fields.id,
+    task_location::reject_collision(id, command.fields.tasks.path(), existing, home)?;
+    let directory = super::catalogue_directory(
+        command.fields.source.as_ref(),
         command.fields.tasks.path(),
-        existing,
-        home,
-    )?;
-    let source_id = match &command.fields.source {
-        Some(source) => Some(
-            source_record::get_or_insert(&mut transaction, source)
-                .await
-                .map_err(|error| unexpected("resolving destination project source", error))?,
-        ),
-        None => None,
-    };
-    let row = replace_project_row(&mut transaction, &command, source_id).await?;
-    let project = super::project_from_row(row)
-        .map_err(|error| unexpected("converting renamed project", error))?;
-    transaction
-        .commit()
-        .await
-        .map_err(|error| unexpected("committing project rename", error))?;
-    Ok(project)
-}
-
-async fn replace_project_row(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    command: &RenameProject,
-    source_id: Option<i64>,
-) -> Result<super::ProjectRow, RenameProjectError> {
-    let current_id = command.current_id.as_ref();
-    let destination_id = command.fields.id.as_ref();
-    let destination_title = command.fields.title.as_ref();
+        &store.home,
+    )
+    .map_err(|error| RenameProjectError::Unexpected {
+        context: "resolving the project directory",
+        source: error,
+    })?;
+    let mut catalogue_next = catalogue_current.clone();
+    if command.fields.title != catalogue_current.title {
+        catalogue_next = store
+            .catalogue
+            .project_title_set(id, command.fields.title.clone())
+            .await
+            .map_err(|error| match error {
+                ProjectCatalogueError::Conflict { .. } => {
+                    RenameProjectError::DestinationProjectTitleExists {
+                        title: command.fields.title.clone(),
+                    }
+                }
+                ProjectCatalogueError::ProjectNotFound { .. } => not_found(),
+                error @ ProjectCatalogueError::Unexpected(_) => {
+                    unexpected("renaming the project in the catalogue", error)
+                }
+            })?;
+    }
+    if directory != catalogue_current.directory {
+        catalogue_next = store
+            .catalogue
+            .project_directory_set(id, directory.clone())
+            .await
+            .map_err(|error| match error {
+                ProjectCatalogueError::Conflict {
+                    field: CatalogueConflict::Directory,
+                } => RenameProjectError::DestinationDirectoryExists {
+                    directory: directory.clone().into_path(),
+                },
+                ProjectCatalogueError::ProjectNotFound { .. } => not_found(),
+                error => unexpected("moving the project's directory in the catalogue", error),
+            })?;
+    }
+    let project_id = id.as_ref();
     let tasks_kind = command.fields.tasks.kind().to_string();
     let tasks_path = command.fields.tasks.path().as_ref();
     let obsidian_vault = command.fields.obsidian_vault.as_ref().map(AsRef::as_ref);
-    let rows = project_returning!(
-        r#"
-        UPDATE tasks_projects
-        SET
-            id = ?,
-            project_source_id = ?,
-            title = ?,
-            tasks_kind = ?,
-            tasks_path = ?,
-            obsidian_vault = ?
-        WHERE id = ?
-        "#,
-        destination_id,
-        source_id,
-        destination_title,
+    sqlx::query!(
+        "UPDATE tasks_project_settings SET tasks_kind = ?, tasks_path = ?, obsidian_vault = ? WHERE project_id = ?",
         tasks_kind,
         tasks_path,
         obsidian_vault,
-        current_id,
+        project_id,
     )
-    .fetch_all(&mut **transaction)
+    .execute(&mut *connection)
     .await
-    .map_err(|error| unexpected("updating project", error))?;
-    if rows.len() > 1 {
-        let count = rows.len();
-        return Err(unexpected(
-            "updating project",
-            std::io::Error::other(format!(
-                "project rename updated {count} rows; expected exactly one"
-            )),
-        ));
-    }
-    rows.into_iter()
-        .next()
-        .ok_or_else(|| RenameProjectError::SourceProjectNotFound {
-            id: command.current_id.clone(),
-        })
-}
-
-async fn validate_identity(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    command: &RenameProject,
-    expected_current: &Project,
-) -> Result<(), RenameProjectError> {
-    let current_id = command.current_id.as_ref();
-    let current_row = project_query!("WHERE tasks_projects.id = ?", current_id)
-        .fetch_optional(&mut **transaction)
+    .map_err(|error| unexpected("updating project settings", error))?;
+    let row = settings_rows::get(id, connection)
         .await
-        .map_err(|error| unexpected("reading source project", error))?;
-    let Some(current_row) = current_row else {
-        return Err(RenameProjectError::SourceProjectNotFound {
-            id: command.current_id.clone(),
-        });
-    };
-    let current = super::project_from_row(current_row)
-        .map_err(|error| unexpected("converting source project", error))?;
-    if current != *expected_current {
-        return Err(RenameProjectError::SourceProjectChanged {
-            id: command.current_id.clone(),
-        });
-    }
-
-    let destination_id = command.fields.id.as_ref();
-    let destination_title = command.fields.title.as_ref();
-    let conflicts = sqlx::query!(
-        r#"
-        SELECT
-            EXISTS(
-                SELECT 1
-                FROM tasks_projects
-                WHERE id = ? AND id != ?
-            ) AS "id_exists!: bool",
-            EXISTS(
-                SELECT 1
-                FROM tasks_projects
-                WHERE title = ? AND id != ?
-            ) AS "title_exists!: bool"
-        "#,
-        destination_id,
-        current_id,
-        destination_title,
-        current_id,
-    )
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(|error| unexpected("classifying project rename conflicts", error))?;
-    if conflicts.id_exists {
-        return Err(RenameProjectError::DestinationProjectIdExists {
-            id: command.fields.id.clone(),
-        });
-    }
-    if conflicts.title_exists {
-        return Err(RenameProjectError::DestinationProjectTitleExists {
-            title: command.fields.title.clone(),
-        });
-    }
-    Ok(())
+        .map_err(|error| unexpected("reading renamed project settings", error))?
+        .ok_or_else(not_found)?;
+    super::compose(row, &catalogue_next, &store.home)
+        .map_err(|error| unexpected("converting renamed project", error))
 }
 
 fn unexpected(

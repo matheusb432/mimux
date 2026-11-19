@@ -24,6 +24,9 @@ gtl-models.workspace = true
 gtl-parser = { workspace = true, features = ["syntax"] }
 gtl-stage-trace.workspace = true
 gix.workspace = true
+gtl-wire.workspace = true
+mimux-replica-application.workspace = true
+mimux-replica-models.workspace = true
 notify.workspace = true
 parking_lot.workspace = true
 sqlx.workspace = true
@@ -46,7 +49,6 @@ notify = { workspace = true, features = ["macos_fsevent"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 flate2.workspace = true
-gtl-wire.workspace = true
 gtl-application = { workspace = true, features = ["testing"] }
 gtl-infra = { workspace = true, features = ["testing"] }
 

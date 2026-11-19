@@ -277,7 +277,7 @@ async fn invalid_settings_can_be_inspected_and_reset_without_restarting_the_serv
     use gtl_wire::v1::{GetSettingsRecoveryRequest, ResetSettingsRequest};
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("config.toml");
-    let raw = "[[projects]]\nname = \"snake-game\"\nexclude_from_push_all = true\n";
+    let raw = "[push]\nconfrm = true\n";
     std::fs::write(&path, raw)?;
     let server = ServerHarness::start(directory.path(), Some(path.clone())).await?;
     let mut client = ViewerServiceClient::new(server.native_channel());
@@ -285,23 +285,13 @@ async fn invalid_settings_can_be_inspected_and_reset_without_restarting_the_serv
         .get_viewer_shell(GetViewerShellRequest {})
         .await
         .unwrap_err();
-    assert!(
-        error
-            .message()
-            .contains("unknown field `exclude_from_push_all`")
-    );
+    assert!(error.message().contains("unknown field `confrm`"));
     let recovery = client
         .get_settings_recovery(GetSettingsRecoveryRequest {})
         .await?
         .into_inner();
     assert_eq!(recovery.configuration_path, path.display().to_string());
-    assert!(
-        recovery
-            .diagnostic
-            .as_ref()
-            .unwrap()
-            .contains("excluded_from_push_all")
-    );
+    assert!(recovery.diagnostic.as_ref().unwrap().contains("confirm"));
     let stale = ResetSettingsRequest {
         revision: "0".repeat(64),
     };

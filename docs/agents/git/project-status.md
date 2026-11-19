@@ -3,14 +3,14 @@
 Read this when changing Projects status, watches, cache behavior, sorting, or pagination.
 The application and server operations live under `crates/gtl-application/src/projects/` and `crates/gtl-server/src/services/viewer/`.
 
-`ListViewerProjects` orders the full managed catalogue in SQLite before selecting a bounded page.
+`ListViewerProjects` orders every git project in SQLite, joining the settings to the catalogue's projects, before selecting a bounded page.
 The UI retains the selected page and its saved view and sort preferences.
 Favorites always sort first, followed by the selected sort and project-ID tie breaking within each group.
 Changing sort or a favorite starts at the first page.
 Keep project-ID tie breaking deterministic.
 
 From startup, `crates/gtl-server/src/project_statuses.rs` keeps every active project's status warm behind filesystem watches; reconciliation covers missed or unavailable watches.
-Its monitor sleeps until the next reconciliation, debounced change, or catalogue refresh is due; watch events, catalogue writes on the server's own connection, and foreground requests wake it early, and a 60-second catalogue refresh recovers writes from any other connection.
+Its monitor sleeps until the next reconciliation, debounced change, or catalogue refresh is due; watch events, settings writes on the server's own connection, changes to core's projects and profiles, which the catalogue port's subscription reports, and foreground requests wake it early, and a 60-second catalogue refresh recovers settings writes from any other connection, such as a peer's replicated settings.
 `gtl ls`, the dashboards, and status sorting read that cache and recompute only projects with pending watch events, changed Git metadata stamps, missing watches, or changed catalogue entries.
 `gtl s` and `gtl prompt` resolve their directory's repository and read that cache when it holds a project at the repository's top level, matched by exact path; other repositories, including linked worktrees, get a fresh read, as do requests the monitor rejects.
 The stamps cover `HEAD`, the index, configuration, packed refs, and the branch, upstream, and comparison refs, so Git operations are seen before their events arrive.

@@ -309,7 +309,7 @@ pub(super) mod tests {
                 project("GTW", "Gateway", ProjectStatus::Active),
                 project("NTS", "Notes", ProjectStatus::Active),
                 project("WEB", "Website", ProjectStatus::Active),
-                project("OFF", "Archive", ProjectStatus::Paused),
+                project("OFF", "Archive", ProjectStatus::PAUSED),
             ],
         )
     }

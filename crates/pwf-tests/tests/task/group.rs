@@ -14,7 +14,7 @@ use pwf_application::{
         delete_task_group, list_task_groups, propose_task_grouping,
     },
 };
-use pwf_infra::{project_store::SqliteProjectStore, task_group_store::SqliteTaskGroupStore};
+use pwf_infra::task_group_store::SqliteTaskGroupStore;
 use pwf_models::{
     session::AgentModel,
     settings::UserSettings,
@@ -114,7 +114,7 @@ async fn group_lists_follow_tree_order_and_count_open_members(pool: sqlx::Sqlite
     let listed = list_task_groups::execute(
         "FOO".parse().unwrap(),
         &store,
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
     )
     .await
@@ -136,7 +136,7 @@ async fn group_lists_follow_tree_order_and_count_open_members(pool: sqlx::Sqlite
             project_id: "FOO".parse().unwrap(),
             name: name("release_prep"),
         },
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
     )
     .await
@@ -144,7 +144,7 @@ async fn group_lists_follow_tree_order_and_count_open_members(pool: sqlx::Sqlite
     let listed = list_task_groups::execute(
         "FOO".parse().unwrap(),
         &store,
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
     )
     .await
@@ -176,7 +176,7 @@ async fn proposals_ask_about_open_ungrouped_tasks_and_validate_the_answer(pool: 
     let proposals = propose_task_grouping::execute(
         "FOO".parse().unwrap(),
         &store,
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
         &DefaultSettings,
         &advisor,
@@ -225,7 +225,7 @@ async fn applying_proposals_writes_them_once_and_rejects_stale_repeats(pool: sql
     apply_task_grouping::execute(
         command.clone(),
         &store,
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
     )
     .await
@@ -233,7 +233,7 @@ async fn applying_proposals_writes_them_once_and_rejects_stale_repeats(pool: sql
     let listed = list_task_groups::execute(
         "FOO".parse().unwrap(),
         &store,
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
     )
     .await
@@ -244,7 +244,7 @@ async fn applying_proposals_writes_them_once_and_rejects_stale_repeats(pool: sql
     let error = apply_task_grouping::execute(
         command,
         &store,
-        &SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &groups,
     )
     .await

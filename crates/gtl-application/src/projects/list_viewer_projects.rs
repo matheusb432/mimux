@@ -2,7 +2,8 @@ use anyhow::Context as _;
 use gtl_models::{
     projects::{
         catalogue::{
-            PROJECTS_MAX, ProjectDirectorySource, ProjectId, ProjectStatus, ProjectStatusFilter,
+            PROJECTS_MAX, Project, ProjectDirectorySource, ProjectId, ProjectStatus,
+            ProjectStatusFilter,
         },
         scope::ProjectScope,
     },
@@ -13,7 +14,7 @@ use gtl_wire::viewer::projects::{
 };
 use sqlx::{Connection as _, QueryBuilder, Sqlite, SqliteConnection};
 
-use super::catalogue::paused_filter;
+use super::catalogue::{ProjectCatalogueError, paused_filter, with_catalogue};
 
 /// One managed project row as stored, before its fields become domain values.
 #[derive(sqlx::FromRow)]
@@ -36,8 +37,8 @@ struct ViewerProjectPageRow {
 
 const fn status_predicate(filter: ProjectStatusFilter) -> &'static str {
     match filter {
-        ProjectStatusFilter::Active => "p.paused_at IS NULL",
-        ProjectStatusFilter::Paused => "p.paused_at IS NOT NULL",
+        ProjectStatusFilter::Active => "p.paused = 0",
+        ProjectStatusFilter::Paused => "p.paused = 1",
         ProjectStatusFilter::All => "TRUE",
     }
 }
@@ -58,10 +59,12 @@ fn push_scope_predicate(builder: &mut QueryBuilder<Sqlite>, scope: Option<&Proje
 async fn count_projects(
     filter: ProjectStatusFilter,
     scope: Option<&ProjectScope>,
+    catalogue: &[Project],
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<u32> {
-    let mut builder = QueryBuilder::<Sqlite>::new(
-        "SELECT count(*) FROM git_projects p WHERE p.unmanaged_at IS NULL AND ",
+    let mut builder = with_catalogue(catalogue);
+    builder.push(
+        " SELECT count(*) FROM catalogue p JOIN git_project_settings s ON s.project_id = p.id WHERE ",
     );
     builder.push(status_predicate(filter));
     push_scope_predicate(&mut builder, scope);
@@ -72,70 +75,75 @@ async fn count_projects(
     Ok(u32::try_from(count)?)
 }
 
-/// Lists every managed project matching `filter`, and `scope` when one is given, in project-ID
-/// order.
+/// The git projects' rows, joined to their settings and, when `stale_only`, only those whose
+/// indexed status is missing or stale, in the order the status index wants them refreshed.
+async fn project_rows(
+    catalogue: &[Project],
+    stale_only: bool,
+    connection: &mut SqliteConnection,
+) -> Result<Vec<ViewerProjectRow>, sqlx::Error> {
+    let mut builder = with_catalogue(catalogue);
+    builder.push(
+        " SELECT p.id, p.title, p.source_value, s.comparison_branch, p.paused, s.favorite
+        FROM catalogue p JOIN git_project_settings s ON s.project_id = p.id",
+    );
+    if stale_only {
+        builder.push(
+            " LEFT JOIN git_project_status_index i ON i.project_id = p.id
+            WHERE i.project_id IS NULL OR i.source_value != p.source_value
+               OR i.comparison_branch != s.comparison_branch OR i.checked_at < unixepoch() - 60
+            ORDER BY i.checked_at, p.id",
+        );
+    } else {
+        builder.push(" ORDER BY p.id");
+    }
+    builder
+        .push(" LIMIT ")
+        .push_bind(i64::from(PROJECTS_MAX) + 1)
+        .build_query_as::<ViewerProjectRow>()
+        .fetch_all(connection)
+        .await
+}
+
+fn select_projects(
+    rows: Vec<ViewerProjectRow>,
+    filter: ProjectStatusFilter,
+    scope: Option<&ProjectScope>,
+) -> anyhow::Result<Vec<ViewerProject>> {
+    let paused = paused_filter(filter);
+    let mut projects = rows
+        .into_iter()
+        .filter(|row| paused.is_none_or(|paused| row.paused == paused))
+        .map(read_project)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    projects.retain(|project| scope.is_none_or(|scope| scope.contains(&project.id)));
+    Ok(projects)
+}
+
+/// Lists every git project among `catalogue` matching `filter`, and `scope` when one is given,
+/// in project-ID order.
 pub async fn by_status(
     filter: ProjectStatusFilter,
     scope: Option<&ProjectScope>,
+    catalogue: &[Project],
     connection: &mut SqliteConnection,
-) -> Result<Vec<ViewerProject>, super::catalogue::ProjectCatalogueError> {
-    use super::catalogue::ProjectCatalogueError;
-    let paused = paused_filter(filter);
-    let projects_max_plus_one = i64::from(PROJECTS_MAX) + 1;
-    let rows = sqlx::query_as!(
-        ViewerProjectRow,
-        r#"SELECT p.id AS "id!", p.title, s.source_value, p.comparison_branch,
-            p.paused_at IS NOT NULL AS "paused!: bool", p.favorite AS "favorite!: bool"
-        FROM git_projects p JOIN git_project_sources s USING (source_id)
-        WHERE p.unmanaged_at IS NULL AND s.source_kind = 'directory'
-          AND (?2 IS NULL OR (p.paused_at IS NOT NULL) = ?2)
-        ORDER BY p.id LIMIT ?1"#,
-        projects_max_plus_one,
-        paused,
-    )
-    .fetch_all(&mut *connection)
-    .await?;
+) -> Result<Vec<ViewerProject>, ProjectCatalogueError> {
+    let rows = project_rows(catalogue, false, connection).await?;
     if rows.len() > usize::from(PROJECTS_MAX) {
         return Err(ProjectCatalogueError::LimitExceeded);
     }
-    let mut projects = rows
-        .into_iter()
-        .map(read_project)
-        .collect::<anyhow::Result<Vec<_>>>()
-        .map_err(ProjectCatalogueError::InvalidData)?;
-    projects.retain(|project| scope.is_none_or(|scope| scope.contains(&project.id)));
-    Ok(projects)
+    select_projects(rows, filter, scope).map_err(ProjectCatalogueError::InvalidData)
 }
 
 /// Lists the projects matching `filter` and `scope` whose indexed status is missing or stale.
 pub async fn status_refresh_candidates(
     filter: ProjectStatusFilter,
     scope: Option<&ProjectScope>,
+    catalogue: &[Project],
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<Vec<ViewerProject>> {
-    let paused = paused_filter(filter);
-    let projects_max = i64::from(PROJECTS_MAX);
-    let rows = sqlx::query_as!(
-        ViewerProjectRow,
-        r#"SELECT p.id AS "id!", p.title, s.source_value, p.comparison_branch,
-            p.paused_at IS NOT NULL AS "paused!: bool", p.favorite AS "favorite!: bool"
-        FROM git_projects p JOIN git_project_sources s USING (source_id)
-        LEFT JOIN git_project_status_index i ON i.project_id = p.id
-        WHERE p.unmanaged_at IS NULL AND (?2 IS NULL OR (p.paused_at IS NOT NULL) = ?2)
-          AND (i.project_id IS NULL OR i.source_id != p.source_id
-               OR i.comparison_branch != p.comparison_branch OR i.checked_at < unixepoch() - 60)
-        ORDER BY i.checked_at, p.id LIMIT ?1"#,
-        projects_max,
-        paused,
-    )
-    .fetch_all(&mut *connection)
-    .await?;
-    let mut projects = rows
-        .into_iter()
-        .map(read_project)
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    projects.retain(|project| scope.is_none_or(|scope| scope.contains(&project.id)));
-    Ok(projects)
+    let rows = project_rows(catalogue, true, connection).await?;
+    select_projects(rows, filter, scope)
 }
 
 /// Pages through `request`, narrowed to `scope` when one is given.
@@ -169,11 +177,12 @@ const fn sort_order(sort: Option<ProjectsSort>) -> &'static str {
 #[cqrsy::query]
 pub async fn execute(
     query: &ScopedViewerProjects,
+    catalogue: &[Project],
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<ViewerProjectPage> {
     let (request, scope) = (&query.request, query.scope.as_ref());
     let mut transaction = connection.begin().await?;
-    let total = count_projects(request.status, scope, &mut transaction).await?;
+    let total = count_projects(request.status, scope, catalogue, &mut transaction).await?;
     let page_size = request.page_size.into_inner();
     let (cursor, reverse, limit) = match &request.cursor {
         ViewerProjectsCursor::First => (None, false, page_size),
@@ -181,18 +190,19 @@ pub async fn execute(
         ViewerProjectsCursor::Before(id) => (Some(("<", id)), true, page_size),
         ViewerProjectsCursor::Last => (None, true, (total.saturating_sub(1) % page_size) + 1),
     };
-    let mut builder = QueryBuilder::<Sqlite>::new(
-        "WITH indexed AS (
-            SELECT p.id, p.title, s.source_value, p.comparison_branch,
-                p.paused_at IS NOT NULL AS paused, p.favorite, i.branch, i.commits_ahead,
+    let mut builder = with_catalogue(catalogue);
+    builder.push(
+        ", indexed AS (
+            SELECT p.id, p.title, p.source_value, s.comparison_branch,
+                p.paused, s.favorite, i.branch, i.commits_ahead,
                 CASE WHEN i.commits_ahead > 0 OR i.tracked_changes = 1 OR i.untracked_changes = 1
                      THEN 4 * coalesce(i.commits_ahead > 0, 0) + 2 * coalesce(i.tracked_changes, 0) + coalesce(i.untracked_changes, 0)
                      WHEN i.commits_ahead IS NOT NULL AND i.tracked_changes IS NOT NULL THEN 0
                      ELSE -1 END AS changes_priority
-            FROM git_projects p JOIN git_project_sources s USING (source_id)
-            LEFT JOIN git_project_status_index i ON i.project_id = p.id AND i.source_id = p.source_id
-                AND i.comparison_branch = p.comparison_branch
-            WHERE p.unmanaged_at IS NULL AND ",
+            FROM catalogue p JOIN git_project_settings s ON s.project_id = p.id
+            LEFT JOIN git_project_status_index i ON i.project_id = p.id
+                AND i.source_value = p.source_value AND i.comparison_branch = s.comparison_branch
+            WHERE ",
     );
     builder.push(status_predicate(request.status));
     push_scope_predicate(&mut builder, scope);
@@ -211,7 +221,7 @@ pub async fn execute(
             builder
                 .push(" WHERE (-favorite, id) ")
                 .push(comparison)
-                .push(" (-coalesce((SELECT favorite FROM git_projects WHERE id = ")
+                .push(" (-coalesce((SELECT favorite FROM git_project_settings WHERE project_id = ")
                 .push_bind(id.to_owned())
                 .push("), 0), ")
                 .push_bind(id.to_owned())
@@ -255,22 +265,34 @@ pub async fn execute(
         .context("invalid sorted project page")
 }
 
+/// The git project `id` among `catalogue`, active or paused.
 pub async fn get_project(
     id: &ProjectId,
+    catalogue: &[Project],
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<Option<ViewerProject>> {
-    sqlx::query_as!(
-        ViewerProjectRow,
-        r#"SELECT p.id AS "id!", p.title, s.source_value, p.comparison_branch,
-            p.paused_at IS NOT NULL AS "paused!: bool", p.favorite AS "favorite!: bool"
-        FROM git_projects p JOIN git_project_sources s USING (source_id)
-        WHERE p.unmanaged_at IS NULL AND s.source_kind = 'directory' AND p.id = ?1"#,
+    let Some(project) = catalogue.iter().find(|project| project.id == *id) else {
+        return Ok(None);
+    };
+    let settings = sqlx::query!(
+        r#"SELECT comparison_branch, favorite AS "favorite!: bool"
+        FROM git_project_settings WHERE project_id = ?1"#,
         id.as_ref(),
     )
     .fetch_optional(&mut *connection)
-    .await?
-    .map(read_project)
-    .transpose()
+    .await?;
+    settings
+        .map(|settings| {
+            read_project(ViewerProjectRow {
+                id: project.id.to_string(),
+                title: project.metadata.title.to_string(),
+                source_value: project.metadata.source.to_string(),
+                comparison_branch: settings.comparison_branch,
+                paused: project.status == ProjectStatus::Paused,
+                favorite: settings.favorite,
+            })
+        })
+        .transpose()
 }
 
 fn read_project(row: ViewerProjectRow) -> anyhow::Result<ViewerProject> {

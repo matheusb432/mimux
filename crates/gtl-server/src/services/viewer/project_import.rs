@@ -55,6 +55,7 @@ pub(super) async fn discover(
             root: root.to_string_lossy().into_owned(),
             repositories,
         },
+        state.database.project_catalogue().as_ref(),
         &mut connection,
     )
     .await
@@ -112,7 +113,12 @@ pub(super) async fn import(
         .connection()
         .await
         .map_err(|error| unexpected(error, "open project catalogue for import"))?;
-    let attempts = import_project_repositories::execute(request, &mut connection).await;
+    let attempts = import_project_repositories::execute(
+        request,
+        state.database.project_catalogue().as_ref(),
+        &mut connection,
+    )
+    .await;
     let results = attempts
         .into_iter()
         .map(|attempt| ProjectImportResult {

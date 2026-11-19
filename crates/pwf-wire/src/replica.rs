@@ -4,23 +4,16 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A project's identity and locations; its pause, snapshot setting, landing, and task-number
-/// counter are records of their own, so a change to one never carries another box's copy of the
-/// rest.
+/// The tasks module's settings for a project: its task location and Obsidian vault. Its title,
+/// directory, and pause are the project catalogue's, which replicates them as core's records; its
+/// snapshot setting, landing, and task-number counter are records of their own, so a change to one
+/// never carries another box's copy of the rest. A value a box on an older release wrote also
+/// carries the project's title, source, and creation time, which this value ignores.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectRecordValue {
-    pub title: String,
-    pub source: Option<ProjectSourceRecordValue>,
+pub struct ProjectSettingsRecordValue {
     pub tasks_kind: String,
     pub tasks_path: String,
     pub obsidian_vault: Option<String>,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProjectSourceRecordValue {
-    pub kind: String,
-    pub value: String,
 }
 
 /// A landing that is on; off is the record's absence.

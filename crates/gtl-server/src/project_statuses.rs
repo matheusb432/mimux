@@ -197,9 +197,26 @@ impl MonitorWake {
         }
     }
 
+    fn monitor_stopped(&self) -> bool {
+        self.requests.strong_count() == 0
+    }
+
     /// Call before reading whatever the wake announced, so a later change wakes again.
     fn received(&self) {
         self.queued.store(false, Ordering::Release);
+    }
+}
+
+/// Marks the catalogue stale and wakes the monitor after each change to core's projects or
+/// profiles, until the monitor stops.
+async fn follow_catalogue_changes(
+    mut changes: tokio::sync::watch::Receiver<u64>,
+    catalogue_stale: Arc<AtomicBool>,
+    wake: MonitorWake,
+) {
+    while changes.changed().await.is_ok() && !wake.monitor_stopped() {
+        catalogue_stale.store(true, Ordering::Release);
+        wake.send();
     }
 }
 
@@ -234,6 +251,12 @@ impl ProjectStatusMonitor {
                 wake.send();
             }
         });
+        // Core's catalogue changes on connections of its own, which the write hook never sees.
+        tokio::spawn(follow_catalogue_changes(
+            database.project_catalogue().subscribe_catalogue_changes(),
+            catalogue_stale.clone(),
+            wake.clone(),
+        ));
         let observations = Observations::default();
         let cached = CachedStatuses::default();
         let monitor = Monitor {
@@ -590,9 +613,11 @@ impl Monitor {
         // Cleared first, so a write during this read is read again.
         self.catalogue_stale.store(false, Ordering::Release);
         let projects = self.database.block_on(async {
+            let catalogue = self.database.catalogue_projects().await?;
             list_viewer_projects::by_status(
                 ProjectStatusFilter::All,
                 None,
+                &catalogue,
                 &mut *self.database.connection().await?,
             )
             .await
@@ -785,12 +810,13 @@ impl Monitor {
         checks: &[Result<ProjectStatusCheck, Error>],
     ) {
         let recorded = self.database.block_on(async {
+            let catalogue = self.database.catalogue_projects().await?;
             let mut connection = self.database.connection().await?;
             let mut transaction =
                 sqlx::Connection::begin_with(&mut *connection, "BEGIN IMMEDIATE").await?;
             for (project, check) in projects.iter().zip(checks) {
                 let status = check.as_ref().ok().and_then(|check| check.viewer.as_ref());
-                status_index::record(project, status, &mut transaction).await?;
+                status_index::record(project, status, &catalogue, &mut transaction).await?;
             }
             transaction.commit().await?;
             Ok::<_, anyhow::Error>(())
@@ -858,6 +884,7 @@ impl Subscriber {
 
 #[cfg(test)]
 mod tests {
+    use gtl_application::ports::InMemoryProjectCatalogue;
     use gtl_models::projects::comparison::ComparisonBranch;
 
     use super::*;
@@ -982,9 +1009,11 @@ mod tests {
 
     async fn monitor_with_catalogue_recovery(
         data_root: &std::path::Path,
+        catalogue: &Arc<InMemoryProjectCatalogue>,
         interval: Duration,
     ) -> anyhow::Result<(ProjectStatusMonitor, SqliteAppState)> {
-        let database = SqliteAppState::open_for_test(data_root).await?;
+        let database =
+            SqliteAppState::open_for_test_with_catalogue(data_root, catalogue.clone()).await?;
         let monitor = ProjectStatusMonitor::start_with_catalogue_recovery(
             HybridGitClient,
             StatusWorkers::start()?,
@@ -1007,22 +1036,31 @@ mod tests {
         Ok(())
     }
 
-    async fn insert_project(
-        database: &SqliteAppState,
+    /// A catalogue that holds the repository's project, which the module keeps no settings for
+    /// yet.
+    fn catalogue_with(
         repository: &gtl_infra::testing::TestRepository,
-    ) -> anyhow::Result<()> {
-        let mut connection = database.connection().await?;
-        sqlx::query(
-            "INSERT INTO git_project_sources (source_kind, source_value) VALUES ('directory', ?1)",
+    ) -> Arc<InMemoryProjectCatalogue> {
+        let catalogue = Arc::new(InMemoryProjectCatalogue::default());
+        catalogue.insert(test_project(repository));
+        catalogue
+    }
+
+    fn test_project(
+        repository: &gtl_infra::testing::TestRepository,
+    ) -> gtl_models::projects::catalogue::Project {
+        gtl_application::utils::catalogue_project(
+            "TST",
+            "Test",
+            &repository.path().to_string_lossy(),
         )
-        .bind(repository.path().to_string_lossy())
-        .execute(&mut *connection)
-        .await?;
-        sqlx::query(
-            "INSERT INTO git_projects (id, source_id, title) VALUES ('TST', last_insert_rowid(), 'Test')",
-        )
-        .execute(&mut *connection)
-        .await?;
+    }
+
+    /// Keeps settings for the test project, making it a git project.
+    async fn insert_settings(database: &SqliteAppState) -> anyhow::Result<()> {
+        sqlx::query("INSERT INTO git_project_settings (project_id) VALUES ('TST')")
+            .execute(&mut *database.connection().await?)
+            .await?;
         Ok(())
     }
 
@@ -1041,10 +1079,14 @@ mod tests {
         let data = tempfile::tempdir()?;
         let repository = gtl_infra::testing::TestRepository::new();
         repository.commit_all("initial");
-        let (monitor, database) =
-            monitor_with_catalogue_recovery(data.path(), Duration::from_secs(3600)).await?;
+        let (monitor, database) = monitor_with_catalogue_recovery(
+            data.path(),
+            &catalogue_with(&repository),
+            Duration::from_secs(3600),
+        )
+        .await?;
         assert_eq!(monitor.catalogue_reads(), 1);
-        insert_project(&database, &repository).await?;
+        insert_settings(&database).await?;
         wait_until(|| monitor.observations().0 > 0)?;
         wait_until(|| status_index_rows(&database) == 1)?;
         let catalogue_reads = monitor.catalogue_reads();
@@ -1060,11 +1102,12 @@ mod tests {
         repository.commit_all("initial");
 
         let data = tempfile::tempdir()?;
+        let catalogue = catalogue_with(&repository);
         let (without_recovery, _database) =
-            monitor_with_catalogue_recovery(data.path(), Duration::from_secs(3600)).await?;
-        insert_project(
-            &SqliteAppState::open_for_test(data.path()).await?,
-            &repository,
+            monitor_with_catalogue_recovery(data.path(), &catalogue, Duration::from_secs(3600))
+                .await?;
+        insert_settings(
+            &SqliteAppState::open_for_test_with_catalogue(data.path(), catalogue).await?,
         )
         .await?;
         std::thread::sleep(Duration::from_millis(300));
@@ -1072,14 +1115,38 @@ mod tests {
         assert_eq!(without_recovery.observations().0, 0);
 
         let data = tempfile::tempdir()?;
+        let catalogue = catalogue_with(&repository);
         let (with_recovery, _database) =
-            monitor_with_catalogue_recovery(data.path(), Duration::from_millis(100)).await?;
-        insert_project(
-            &SqliteAppState::open_for_test(data.path()).await?,
-            &repository,
+            monitor_with_catalogue_recovery(data.path(), &catalogue, Duration::from_millis(100))
+                .await?;
+        insert_settings(
+            &SqliteAppState::open_for_test_with_catalogue(data.path(), catalogue).await?,
         )
         .await?;
         wait_until(|| with_recovery.observations().0 > 0)?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn core_catalogue_changes_wake_the_monitor() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let repository = gtl_infra::testing::TestRepository::new();
+        repository.commit_all("initial");
+        let catalogue = Arc::new(InMemoryProjectCatalogue::default());
+        let (monitor, database) =
+            monitor_with_catalogue_recovery(data.path(), &catalogue, Duration::from_secs(3600))
+                .await?;
+        insert_settings(
+            &SqliteAppState::open_for_test_with_catalogue(data.path(), catalogue.clone()).await?,
+        )
+        .await?;
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(monitor.observations().0, 0);
+
+        catalogue.insert(test_project(&repository));
+
+        wait_until(|| monitor.observations().0 > 0)?;
+        wait_until(|| status_index_rows(&database) == 1)?;
         Ok(())
     }
 
@@ -1088,8 +1155,12 @@ mod tests {
         let data = tempfile::tempdir()?;
         let repository = gtl_infra::testing::TestRepository::new();
         repository.commit_all("initial");
-        let (monitor, _database) =
-            monitor_with_catalogue_recovery(data.path(), Duration::from_secs(3600)).await?;
+        let (monitor, _database) = monitor_with_catalogue_recovery(
+            data.path(),
+            &Arc::default(),
+            Duration::from_secs(3600),
+        )
+        .await?;
         let ticks = monitor.ticks();
         let project = ViewerProject {
             id: ProjectId::try_new("TST")?,

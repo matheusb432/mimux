@@ -23,7 +23,7 @@ async fn runtime_alias_of_other_paused_project_is_rejected(pool: sqlx::SqlitePoo
 
     let error = resume_project::execute(
         ProjectId::try_new("FOO").unwrap(),
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &home,
     )
     .await
@@ -36,11 +36,11 @@ async fn runtime_alias_of_other_paused_project_is_rejected(pool: sqlx::SqlitePoo
             resolved_path.display()
         )
     );
-    let paused_at: Option<String> =
-        sqlx::query_scalar("SELECT paused_at FROM tasks_projects WHERE id = 'FOO'")
+    let paused: bool =
+        sqlx::query_scalar("SELECT paused FROM test_catalogue_project WHERE project_id = 'FOO'")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(paused_at.is_some());
+    assert!(paused);
     pool.close().await;
 }

@@ -174,7 +174,9 @@ async fn frames_carry_their_projects_path_and_never_one_the_browser_sends() {
     }
     projects
         .pause_project(PauseProjectRequest {
-            project_id: "PA".to_owned(),
+            selection: Some(mimux_wire::pb::pause_project_request::Selection::ProjectId(
+                "PA".to_owned(),
+            )),
         })
         .await
         .unwrap();

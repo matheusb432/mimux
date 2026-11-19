@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use mimux_client::{MimuxClient, request};
 use mimux_models::ProjectId;
-use mimux_wire::pb::ResumeProjectRequest;
+use mimux_wire::pb::{ResumeProjectRequest, resume_project_request};
 
 use super::project_mutation::use_project_mutation;
 use crate::shared::grpc::RequestError;
@@ -13,7 +13,9 @@ async fn resume_project(
     grpc_client
         .projects()
         .resume_project(request(ResumeProjectRequest {
-            project_id: project_id.to_string(),
+            selection: Some(resume_project_request::Selection::ProjectId(
+                project_id.to_string(),
+            )),
         }))
         .await?;
     Ok(())

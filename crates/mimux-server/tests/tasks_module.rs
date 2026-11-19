@@ -155,21 +155,31 @@ async fn the_first_start_imports_pwf_servers_database_with_its_versions() {
         .unwrap();
     pool.close().await;
     let _server = spawn(root.path());
-
-    let project = projects(&data_home)
+    let listed = projects(&data_home)
         .await
-        .get_project(pb::GetProjectRequest {
-            project: "FOO".into(),
+        .list_projects(pb::ListProjectsRequest {
             status: pb::ProjectStatusFilter::IncludingPaused as i32,
         })
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(project.title, "foo");
     assert!(!legacy.exists());
     assert!(data_home.join("pwf").join("pwf.sqlite3.imported").exists());
+    // The project registered in core's project list under its pwf title.
+    assert!(
+        listed
+            .projects
+            .iter()
+            .any(|project| project.id == "FOO" && project.title == "foo"),
+        "FOO is listed under its pwf title: {listed:?}"
+    );
 
     let database = database(&data_home).await;
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks_legacy_projects")
+        .fetch_one(&database)
+        .await
+        .unwrap();
+    assert_eq!(waiting, 0);
     let versions: Vec<(String, String, i64, String, bool)> = sqlx::query_as(
         "SELECT kind, key, version_hlc, version_machine, deleted FROM replica_record \
          WHERE kind GLOB 'tasks.*' ORDER BY kind, key",
@@ -191,8 +201,7 @@ async fn the_first_start_imports_pwf_servers_database_with_its_versions() {
         imported("tasks.task_group", "FOO/gone"),
         Some((117_641_746_720_489_476, "gus".into(), true))
     );
-    let (_, machine, deleted) = imported("tasks.project_pause", "FOO").unwrap();
-    assert_eq!((machine.as_str(), deleted), (support::HOST_NAME, false));
+    assert_eq!(imported("tasks.project_pause", "FOO"), None);
     assert!(imported("tasks.task_number", "FOO").is_some());
     let changes: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks_task_changes")
         .fetch_one(&database)

@@ -136,7 +136,7 @@ async fn changed_vault_after_confirmation_preserves_the_task(pool: sqlx::SqliteP
     insert_project(&pool, "FOO", "foo", "/projects/foo", "/tasks/foo", false).await;
     let store = staged(TaskStatus::Active);
     let before = store.tasks("foo");
-    let projects = pwf_infra::project_store::SqliteProjectStore::new(pool.clone());
+    let projects = crate::support::project_store(&pool);
     let error = run(
         &task_id("FOO-0001"),
         &store,
@@ -159,7 +159,7 @@ async fn remove_deletes_the_task_file(pool: sqlx::SqlitePool) {
     let outcome = run(
         &task_id("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut Accepted,
     )
     .await
@@ -182,7 +182,7 @@ async fn remove_rejects_a_task_edited_after_preflight_without_unlinking(pool: sq
     let error = run(
         &id,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut confirmation,
     )
     .await
@@ -226,7 +226,7 @@ async fn remove_reports_all_dependents_including_paused_projects_without_mutatin
     let error = run(
         &task_id("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut Accepted,
     )
     .await
@@ -258,7 +258,7 @@ async fn remove_rejects_an_invalid_persisted_title_before_mutation(pool: sqlx::S
     let error = run(
         &task_id("FOO-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut Accepted,
     )
     .await
@@ -277,7 +277,7 @@ async fn remove_deletes_closed_items(pool: sqlx::SqlitePool) {
         let outcome = run(
             &task_id("FOO-0001"),
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &mut Accepted,
         )
         .await
@@ -296,7 +296,7 @@ async fn remove_missing_item_preserves_requested_id(pool: sqlx::SqlitePool) {
     let error = run(
         &task_id("FOO-9999"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut Accepted,
     )
     .await
@@ -316,7 +316,7 @@ async fn remove_reports_an_unknown_project_id(pool: sqlx::SqlitePool) {
     let error = run(
         &task_id("XYZ-0001"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut Accepted,
     )
     .await
@@ -341,7 +341,7 @@ mod confirmed_removal {
         let outcome = run(
             &task_id("FOO-0001"),
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &mut StaticInteraction { accepted: true },
         )
         .await
@@ -358,7 +358,7 @@ mod confirmed_removal {
         let outcome = run(
             &task_id("FOO-0001"),
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &mut StaticInteraction { accepted: false },
         )
         .await
@@ -381,7 +381,7 @@ async fn removal_returns_the_task_summary_and_reports_missing_on_repeat(pool: sq
     let removed = remove_task::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut Accepted,
     )
     .await
@@ -400,7 +400,7 @@ async fn removal_returns_the_task_summary_and_reports_missing_on_repeat(pool: sq
     let error = remove_task::execute(
         &command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &mut Accepted,
     )
     .await

@@ -39,6 +39,9 @@ impl TestServer {
         let pool = pwf_infra::database::build_pool(&database_path).await?;
         let home_path = root.path().join("home");
         std::fs::create_dir_all(&home_path)?;
+        let catalogue = std::sync::Arc::new(
+            pwf_infra::project_catalogue_fake::FakeProjectCatalogue::new(pool.clone()),
+        );
         let state = configure(AppState::new(
             pool,
             HomeDirectory::new(home_path),
@@ -47,6 +50,7 @@ impl TestServer {
                 pwf_models::change::BoxName::try_new("test")?,
             ))
             .1,
+            catalogue,
         ));
 
         let endpoint = LocalEndpoint::from_root(root.path().join("runtime"))?;

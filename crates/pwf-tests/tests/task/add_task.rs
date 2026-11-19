@@ -48,7 +48,7 @@ async fn add_inserts_task_file_and_returns_its_summary(pool: sqlx::SqlitePool) {
     let added = add_task::execute(
         command(),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -82,7 +82,7 @@ async fn shorthand_add_accepts_only_a_title_and_normalizes_it_once(pool: sqlx::S
     let added = add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -109,7 +109,7 @@ async fn shorthand_add_uses_the_configured_preset_layout(pool: sqlx::SqlitePool)
     add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::selecting(&[
@@ -137,7 +137,7 @@ async fn add_reports_a_blocked_by_id_from_an_unknown_project(pool: sqlx::SqliteP
     let error = add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -173,7 +173,7 @@ async fn add_accepts_a_blocker_from_a_paused_project(pool: sqlx::SqlitePool) {
     let added = add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -200,7 +200,7 @@ async fn add_rejects_a_cycle_through_its_prospective_id_without_writing(pool: sq
     let error = add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -240,7 +240,7 @@ async fn add_uses_project_id_even_when_another_project_has_that_title(pool: sqlx
     let added = add_task::execute(
         command(),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -258,7 +258,7 @@ async fn snapshots_only_reached_projects_once_including_paused_projects(pool: sq
     insert_project(&pool, "FOO", "foo", "/work/foo", "/tasks/foo", false).await;
     insert_project(&pool, "AUX", "aux", "/work/aux", "/tasks/aux", true).await;
     insert_project(&pool, "BAD", "bad", "/work/bad", "/tasks/bad", false).await;
-    sqlx::query("UPDATE tasks_projects SET tasks_path = '' WHERE id = 'BAD'")
+    sqlx::query("UPDATE tasks_project_settings SET tasks_path = '' WHERE project_id = 'BAD'")
         .execute(&pool)
         .await
         .unwrap();
@@ -279,7 +279,7 @@ async fn snapshots_only_reached_projects_once_including_paused_projects(pool: sq
     let error = add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -304,7 +304,7 @@ async fn missing_projects_and_task_files_do_not_supply_dependencies(pool: sqlx::
     let error = add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -329,7 +329,7 @@ async fn dependency_read_failures_keep_the_task_id_and_source(pool: sqlx::Sqlite
     let error = add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -351,7 +351,7 @@ async fn seeded_configuration_preserves_the_current_markers_and_headers(pool: sq
     add_task::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -375,7 +375,7 @@ async fn shorthand_add_renders_explicit_empty_sections_once(pool: sqlx::SqlitePo
     add_task::execute(
         empty_context,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -389,7 +389,7 @@ async fn shorthand_add_renders_explicit_empty_sections_once(pool: sqlx::SqlitePo
     add_task::execute(
         repeated_context,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -411,7 +411,7 @@ async fn invalid_task_body_settings_reject_creation(pool: sqlx::SqlitePool) {
     let error = add_task::execute(
         command(),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &InvalidTaskBodyPresets,
@@ -434,7 +434,7 @@ async fn shorthand_still_requires_a_title(pool: sqlx::SqlitePool) {
         let error = add_task::execute(
             command,
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
             &FixedClock,
             &FixedTaskBodyPresets::default(),
@@ -455,7 +455,7 @@ async fn repeated_creation_allocates_distinct_task_files(pool: sqlx::SqlitePool)
     let first = add_task::execute(
         command(),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -465,7 +465,7 @@ async fn repeated_creation_allocates_distinct_task_files(pool: sqlx::SqlitePool)
     let second = add_task::execute(
         command(),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         &FixedClock,
         &FixedTaskBodyPresets::default(),
@@ -502,7 +502,7 @@ mod grouping {
         let added = add_task::execute(
             command,
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &groups,
             &FixedClock,
             &FixedTaskBodyPresets::default(),
@@ -558,7 +558,7 @@ mod grouping {
         let error = add_task::execute(
             command,
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &groups,
             &FixedClock,
             &FixedTaskBodyPresets::default(),

@@ -14,8 +14,7 @@ pub async fn execute(
         FieldUpdate::Unchanged => None,
     };
     let changed = sqlx::query!(
-        "UPDATE git_projects SET favorite = coalesce(?2, favorite)
-         WHERE id = ?1 AND unmanaged_at IS NULL",
+        "UPDATE git_project_settings SET favorite = coalesce(?2, favorite) WHERE project_id = ?1",
         request.project_id.as_ref(),
         favorite,
     )

@@ -37,25 +37,49 @@ CREATE TABLE git_legacy_imports (
     rows INTEGER NOT NULL CHECK (rows >= 0)
 ) STRICT;
 
-CREATE TABLE git_project_groups (
-    [project_id] TEXT NOT NULL
-        REFERENCES git_projects ([id]) ON DELETE CASCADE,
-    [group_name] TEXT NOT NULL
-        CHECK ([group_name] = trim([group_name]) AND length([group_name]) > 0),
-    PRIMARY KEY ([project_id], [group_name])
+CREATE TABLE git_legacy_projects (
+    id TEXT PRIMARY KEY
+        CHECK (length(id) BETWEEN 2 AND 4 AND id NOT GLOB '*[^A-Z]*'),
+    title TEXT NOT NULL,
+    source_value TEXT NOT NULL,
+    git_remote TEXT,
+    color TEXT,
+    export_include_in_all INTEGER CHECK (export_include_in_all IS NULL OR export_include_in_all IN (0, 1)),
+    groups_json TEXT NOT NULL DEFAULT '[]'
+        CHECK (json_valid(groups_json) AND json_type(groups_json) = 'array'),
+    created_at TEXT NOT NULL,
+    paused_at TEXT,
+    unmanaged_at TEXT
 ) STRICT;
 
-CREATE TABLE git_project_sources (
-    [source_id] INTEGER PRIMARY KEY,
-    [source_kind] TEXT NOT NULL,
-    [source_value] TEXT NOT NULL,
-    UNIQUE ([source_kind], [source_value]),
-    CHECK ([source_kind] = 'directory')
+CREATE TABLE git_project_settings (
+    project_id TEXT PRIMARY KEY
+        CHECK (length(project_id) BETWEEN 2 AND 4 AND project_id NOT GLOB '*[^A-Z]*'),
+    comparison_branch TEXT NOT NULL DEFAULT 'main'
+        CHECK (
+            length(comparison_branch) BETWEEN 1 AND 1024
+            AND comparison_branch = trim(comparison_branch)
+        ),
+    favorite INTEGER NOT NULL DEFAULT 0 CHECK (favorite IN (0, 1)),
+    excluded_from_push_all INTEGER NOT NULL DEFAULT 0 CHECK (excluded_from_push_all IN (0, 1)),
+    -- The project's tag patterns as gtl's settings model them: an object whose `patterns` maps
+    -- each pattern name to its template and whose optional `default` names one of them.
+    tag_patterns_json TEXT
+        CHECK (
+            tag_patterns_json IS NULL
+            OR (json_valid(tag_patterns_json) AND json_type(tag_patterns_json) = 'object')
+        )
 ) STRICT;
 
-CREATE TABLE git_project_status_index (
-    project_id TEXT PRIMARY KEY REFERENCES git_projects (id) ON DELETE CASCADE,
-    source_id INTEGER NOT NULL REFERENCES git_project_sources (source_id),
+CREATE TABLE git_project_settings_config_imports (
+    imported_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    entries INTEGER NOT NULL CHECK (entries >= 0)
+) STRICT;
+
+CREATE TABLE "git_project_status_index" (
+    project_id TEXT PRIMARY KEY
+        REFERENCES git_project_settings (project_id) ON DELETE CASCADE,
+    source_value TEXT NOT NULL,
     comparison_branch TEXT NOT NULL,
     branch TEXT,
     commits_ahead INTEGER CHECK (commits_ahead >= 0),
@@ -64,41 +88,7 @@ CREATE TABLE git_project_status_index (
     checked_at INTEGER NOT NULL
 ) STRICT;
 
-CREATE TABLE git_projects (
-    [id] TEXT PRIMARY KEY
-        CHECK (length([id]) BETWEEN 2 AND 4 AND [id] NOT GLOB '*[^A-Z]*'),
-    [source_id] INTEGER NOT NULL UNIQUE
-        REFERENCES git_project_sources ([source_id]),
-    [title] TEXT NOT NULL COLLATE NOCASE UNIQUE
-        CHECK ([title] = trim([title]) AND length([title]) > 0),
-    [git_remote] TEXT
-        CHECK ([git_remote] IS NULL OR ([git_remote] = trim([git_remote]) AND length([git_remote]) > 0)),
-    [color] TEXT
-        CHECK (
-            [color] IS NULL
-            OR (
-                length([color]) = 7
-                AND substr([color], 1, 1) = '#'
-                AND substr([color], 2) NOT GLOB '*[^0-9a-f]*'
-            )
-        ),
-    [export_include_in_all] INTEGER
-        CHECK (
-            [export_include_in_all] IS NULL
-            OR [export_include_in_all] IN (0, 1)
-        ),
-    [created_at] TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-        CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', [created_at]) IS [created_at]),
-    [paused_at] TEXT
-        CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', [paused_at]) IS [paused_at]),
-    [unmanaged_at] TEXT
-        CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', [unmanaged_at]) IS [unmanaged_at]),
-    [comparison_branch] TEXT NOT NULL DEFAULT 'main'
-        CHECK (length([comparison_branch]) BETWEEN 1 AND 1024 AND [comparison_branch] = trim([comparison_branch])),
-    [favorite] INTEGER NOT NULL DEFAULT 0 CHECK ([favorite] IN (0, 1))
-) STRICT;
-
-CREATE TABLE git_recent_renders (
+CREATE TABLE "git_recent_renders" (
     id              INTEGER PRIMARY KEY,
     source_id       INTEGER NOT NULL REFERENCES git_render_sources (id),
     operation_id    INTEGER NOT NULL REFERENCES git_render_operations (id),
@@ -113,7 +103,9 @@ CREATE TABLE git_recent_renders (
     merge_branch    TEXT,
     merge_upstream  TEXT,
     rendered_at     TEXT NOT NULL,
-    project_id      TEXT REFERENCES git_projects (id),
+    -- The core project whose directory the render read, kept when the project leaves.
+    project_id      TEXT
+        CHECK (project_id IS NULL OR (length(project_id) BETWEEN 2 AND 4 AND project_id NOT GLOB '*[^A-Z]*')),
     render_status   TEXT NOT NULL DEFAULT 'success'
         CHECK (render_status IN ('pending', 'success', 'error')),
     comparison_name TEXT
@@ -226,16 +218,22 @@ CREATE INDEX git_review_comments_comparison_path_idx ON git_review_comments (com
 
 CREATE UNIQUE INDEX git_viewer_tabs_active_idx ON git_viewer_tabs (active) WHERE active = 1;
 
-CREATE VIEW git_active_projects AS
-SELECT
-    git_projects.[id],
-    git_projects.[title],
-    git_project_sources.[source_kind],
-    git_project_sources.[source_value],
-    git_projects.[git_remote],
-    git_projects.[color],
-    git_projects.[created_at]
-FROM git_projects
-JOIN git_project_sources USING ([source_id])
-WHERE git_projects.[paused_at] IS NULL
-  AND git_projects.[unmanaged_at] IS NULL;
+CREATE TRIGGER git_project_settings_replica_delete AFTER DELETE ON git_project_settings
+BEGIN
+    INSERT INTO replica_touch (kind, key, deleted)
+    VALUES ('git.project_settings', OLD.project_id, 1);
+END;
+
+CREATE TRIGGER git_project_settings_replica_insert AFTER INSERT ON git_project_settings
+BEGIN
+    INSERT INTO replica_touch (kind, key, deleted)
+    VALUES ('git.project_settings', NEW.project_id, 0);
+END;
+
+CREATE TRIGGER git_project_settings_replica_update AFTER UPDATE ON git_project_settings
+BEGIN
+    INSERT INTO replica_touch SELECT 'git.project_settings', OLD.project_id, 1
+    WHERE OLD.project_id <> NEW.project_id;
+    INSERT INTO replica_touch (kind, key, deleted)
+    VALUES ('git.project_settings', NEW.project_id, 0);
+END;

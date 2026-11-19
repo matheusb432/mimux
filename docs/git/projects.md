@@ -61,8 +61,10 @@ gtl project push --all --dry # previews pushes
 gtl project push --all
 ```
 
-Batch pushes use existing commits. They also respect each project's `excluded_from_push_all`
-setting in [config.toml](../../config/git/config.example.toml).
+Batch pushes use existing commits. They also leave out each project whose settings exclude it
+from push-all; the git module keeps that setting, and each project's tag patterns, beside the
+project in Mimux's database. The first start after they moved there imported them from the
+`[[projects]]` entries of config.toml, which gtl now ignores.
 
 See [diffs](diffs.md) for comparisons and [Git workflows](git-workflows.md) for push and pull
 behavior.

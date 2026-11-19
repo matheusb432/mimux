@@ -221,7 +221,21 @@ CREATE TABLE "project" (
         ),
     terminal_layout_id        INTEGER REFERENCES terminal_layout ON DELETE SET NULL
 , quick_read_mode TEXT NOT NULL DEFAULT 'all'
-CHECK (quick_read_mode IN ('all', 'include', 'exclude', 'disabled'))) STRICT;
+CHECK (quick_read_mode IN ('all', 'include', 'exclude', 'disabled')), paused_by TEXT
+    CHECK (paused_by IN ('id', 'affiliation'))
+    CHECK ((paused_by IS NULL) = (paused_at IS NULL)), git_remote TEXT
+    CHECK (git_remote IS NULL OR (git_remote = trim(git_remote) AND length(git_remote) > 0)), affiliation TEXT NOT NULL DEFAULT 'personal'
+    CHECK (affiliation IN ('personal', 'work')), include_in_full_export INTEGER NOT NULL DEFAULT 1
+    CHECK (include_in_full_export IN (0, 1)), unmanaged_at TEXT
+    CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', unmanaged_at) IS unmanaged_at)) STRICT;
+
+CREATE TABLE project_group (
+    project_id TEXT NOT NULL
+        REFERENCES project (project_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    group_name TEXT NOT NULL
+        CHECK (group_name = trim(group_name) AND length(group_name) > 0),
+    PRIMARY KEY (project_id, group_name)
+) STRICT;
 
 CREATE TABLE "project_terminal_tab" (
     project_id   TEXT NOT NULL REFERENCES project (project_id) ON DELETE CASCADE,
@@ -738,6 +752,24 @@ CREATE TRIGGER profile_shared_id_mint AFTER INSERT ON profile
 WHEN NEW.shared_id IS NULL
 BEGIN
     UPDATE profile SET shared_id = lower(hex(randomblob(16))) WHERE profile_id = NEW.profile_id;
+END;
+
+CREATE TRIGGER project_group_replica_delete AFTER DELETE ON project_group
+BEGIN
+    INSERT INTO replica_touch SELECT 'core.project', project_id, 0 FROM project
+    WHERE project_id = OLD.project_id;
+END;
+
+CREATE TRIGGER project_group_replica_insert AFTER INSERT ON project_group
+BEGIN
+    INSERT INTO replica_touch SELECT 'core.project', project_id, 0 FROM project
+    WHERE project_id = NEW.project_id;
+END;
+
+CREATE TRIGGER project_group_replica_update AFTER UPDATE ON project_group
+BEGIN
+    INSERT INTO replica_touch SELECT 'core.project', project_id, 0 FROM project
+    WHERE project_id IN (OLD.project_id, NEW.project_id);
 END;
 
 CREATE TRIGGER project_replica_delete AFTER DELETE ON project

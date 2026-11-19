@@ -51,7 +51,8 @@ impl TestDatabase {
                 appearance_icon TEXT NOT NULL DEFAULT 'folder-git-2',
                 appearance_color_override TEXT,
                 file_ignore_mode TEXT NOT NULL DEFAULT 'gitignore',
-                paused_at TEXT
+                paused_at TEXT,
+                unmanaged_at TEXT
             ) STRICT",
             "CREATE TABLE profile_project (
                 profile_project_id INTEGER PRIMARY KEY,

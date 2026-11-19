@@ -8,7 +8,7 @@ async fn a_peers_claims_show_from_its_presence_list_until_its_stream_ends() -> a
     let root = tempfile::tempdir()?;
     let database = root.path().join("mimux.db");
     crate::state::migrate_test_database(&database).await?;
-    let state = AppState::new(
+    let state = AppState::with_test_catalogue(
         pwf_infra::database::build_pool(&database).await?,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),

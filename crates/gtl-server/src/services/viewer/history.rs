@@ -44,6 +44,7 @@ pub(super) async fn list_viewer_history(
                 cursor,
                 filter: decoded.filter,
             },
+            state.database.project_catalogue().as_ref(),
             &mut connection,
         )
         .await

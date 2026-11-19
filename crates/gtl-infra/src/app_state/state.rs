@@ -6,6 +6,8 @@ use std::{
 };
 
 use anyhow::Context as _;
+use gtl_application::ports::{ProjectCatalogueAccessError, SharedProjectCatalogue};
+use gtl_models::projects::catalogue::Project;
 use parking_lot::Mutex;
 use sqlx::{
     Sqlite, SqlitePool,
@@ -17,7 +19,8 @@ const DATABASE_WAIT_MAX: Duration = Duration::from_secs(5);
 
 type CatalogueWriteListener = Box<dyn FnMut() + Send>;
 
-/// Shares one connection to the application database between every clone.
+/// Shares one connection to the application database between every clone, beside the project
+/// catalogue the module's settings belong to.
 ///
 /// One connection serializes the module's statements, and a connection is released only after
 /// its transaction ends.
@@ -31,6 +34,7 @@ struct SqliteAppStateInner {
     database_path: PathBuf,
     runtime: tokio::runtime::Handle,
     catalogue_write_listener: Arc<Mutex<Option<CatalogueWriteListener>>>,
+    project_catalogue: SharedProjectCatalogue,
 }
 
 impl std::fmt::Debug for SqliteAppState {
@@ -43,15 +47,19 @@ impl std::fmt::Debug for SqliteAppState {
 }
 
 impl SqliteAppState {
-    /// Opens the application database at `database_path`, whose git catalog is applied.
+    /// Opens the application database at `database_path`, whose git catalog is applied, for the
+    /// projects `project_catalogue` lists.
     ///
     /// # Examples
     ///
     /// ```no_run
     /// # async fn open() -> anyhow::Result<()> {
-    /// let state =
-    ///     gtl_infra::app_state::SqliteAppState::open(std::path::Path::new("/var/lib/mimux/mimux.db"))
-    ///         .await?;
+    /// # let catalogue: gtl_application::ports::SharedProjectCatalogue = unimplemented!();
+    /// let state = gtl_infra::app_state::SqliteAppState::open(
+    ///     std::path::Path::new("/var/lib/mimux/mimux.db"),
+    ///     catalogue,
+    /// )
+    /// .await?;
     /// let state_clone = state.clone();
     /// # drop(state_clone);
     /// # Ok(())
@@ -62,12 +70,16 @@ impl SqliteAppState {
     ///
     /// Returns an error when the database is missing, lacks the git catalog, or refuses the
     /// connection's pragmas.
-    pub async fn open(database_path: &Path) -> anyhow::Result<Self> {
-        Self::open_with_wait_max(database_path, DATABASE_WAIT_MAX).await
+    pub async fn open(
+        database_path: &Path,
+        project_catalogue: SharedProjectCatalogue,
+    ) -> anyhow::Result<Self> {
+        Self::open_with_wait_max(database_path, project_catalogue, DATABASE_WAIT_MAX).await
     }
 
     async fn open_with_wait_max(
         database_path: &Path,
+        project_catalogue: SharedProjectCatalogue,
         connection_wait_max: Duration,
     ) -> anyhow::Result<Self> {
         let catalogue_write_listener = Arc::default();
@@ -89,19 +101,50 @@ impl SqliteAppState {
                 database_path: database_path.to_path_buf(),
                 runtime: tokio::runtime::Handle::current(),
                 catalogue_write_listener,
+                project_catalogue,
             }),
         })
     }
 
-    /// Opens `mimux.db` in `directory`, creating it with the git catalog when it is absent.
+    /// Opens `mimux.db` in `directory`, creating it with the git catalog when it is absent, for
+    /// an empty catalogue held in memory.
     #[cfg(any(test, feature = "testing"))]
     pub async fn open_for_test(directory: &Path) -> anyhow::Result<Self> {
+        Self::open_for_test_with_catalogue(
+            directory,
+            Arc::new(gtl_application::ports::InMemoryProjectCatalogue::default()),
+        )
+        .await
+    }
+
+    /// Opens `mimux.db` in `directory`, creating it with the git catalog when it is absent, for
+    /// the projects `project_catalogue` lists.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn open_for_test_with_catalogue(
+        directory: &Path,
+        project_catalogue: SharedProjectCatalogue,
+    ) -> anyhow::Result<Self> {
         std::fs::create_dir_all(directory)?;
         let database_path = directory.join("mimux.db");
         if !database_path.exists() {
             crate::testing::apply_git_catalog(&database_path).await;
         }
-        Self::open(&database_path).await
+        Self::open(&database_path, project_catalogue).await
+    }
+
+    /// The project catalogue the module's settings belong to.
+    #[must_use]
+    pub fn project_catalogue(&self) -> &SharedProjectCatalogue {
+        &self.inner.project_catalogue
+    }
+
+    /// Every project in the catalogue.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the catalogue cannot answer.
+    pub async fn catalogue_projects(&self) -> Result<Vec<Project>, ProjectCatalogueAccessError> {
+        self.inner.project_catalogue.list_catalogue_projects().await
     }
 
     /// Waits for the module's connection, which one caller holds at a time.
@@ -134,7 +177,7 @@ impl SqliteAppState {
         }
     }
 
-    /// Calls `written` for each project catalogue row this state's connection writes, replacing
+    /// Calls `written` for each project settings row this state's connection writes, replacing
     /// any earlier listener.
     ///
     /// It runs inside the writer's statement, so it must not block or touch this state. A reader
@@ -174,7 +217,7 @@ async fn connect(
         .await?;
     let catalog_applied = sqlx::query_scalar!(
         r#"SELECT EXISTS(
-            SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'git_projects'
+            SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'git_project_settings'
         ) AS "applied!: bool""#
     )
     .fetch_one(&pool)
@@ -188,7 +231,7 @@ async fn connect(
 }
 
 fn report_catalogue_write(listener: &Mutex<Option<CatalogueWriteListener>>, table: &str) {
-    if matches!(table, "git_projects" | "git_project_sources")
+    if table == "git_project_settings"
         && let Some(written) = listener.lock().as_mut()
     {
         written();
@@ -205,6 +248,8 @@ mod tests {
         time::Duration,
     };
 
+    use gtl_application::ports::SharedProjectCatalogue;
+
     use super::SqliteAppState;
 
     #[tokio::test]
@@ -212,7 +257,13 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let database_path = directory.path().join("mimux.db");
 
-        assert!(SqliteAppState::open(&database_path).await.is_err());
+        let catalogue: SharedProjectCatalogue =
+            Arc::new(gtl_application::ports::InMemoryProjectCatalogue::default());
+        assert!(
+            SqliteAppState::open(&database_path, catalogue.clone())
+                .await
+                .is_err()
+        );
         assert!(!database_path.exists());
 
         let mut connection = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(
@@ -227,11 +278,15 @@ mod tests {
             .await
             .unwrap();
         drop(connection);
-        let error = SqliteAppState::open(&database_path).await.unwrap_err();
+        let error = SqliteAppState::open(&database_path, catalogue.clone())
+            .await
+            .unwrap_err();
         assert!(format!("{error:#}").contains("git catalog"), "{error:#}");
 
         crate::testing::apply_git_catalog(&database_path).await;
-        SqliteAppState::open(&database_path).await.unwrap();
+        SqliteAppState::open(&database_path, catalogue)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -263,7 +318,12 @@ mod tests {
         let database_path = directory.path().join("not-a-database");
         std::fs::write(&database_path, "this file is not SQLite").unwrap();
 
-        let error = SqliteAppState::open(&database_path).await.unwrap_err();
+        let error = SqliteAppState::open(
+            &database_path,
+            Arc::new(gtl_application::ports::InMemoryProjectCatalogue::default()),
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -286,6 +346,7 @@ mod tests {
             .unwrap();
         let state = SqliteAppState::open_with_wait_max(
             &directory.path().join("mimux.db"),
+            Arc::new(gtl_application::ports::InMemoryProjectCatalogue::default()),
             Duration::from_millis(10),
         )
         .await
@@ -313,13 +374,10 @@ mod tests {
             writes_listener.fetch_add(1, Ordering::Relaxed);
         });
 
-        sqlx::query(
-            "INSERT INTO git_project_sources (source_kind, source_value) \
-             VALUES ('directory', '/fixture/repository')",
-        )
-        .execute(&mut *state.connection().await.unwrap())
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO git_project_settings (project_id) VALUES ('FIX')")
+            .execute(&mut *state.connection().await.unwrap())
+            .await
+            .unwrap();
 
         assert_eq!(writes.load(Ordering::Relaxed), 1);
     }

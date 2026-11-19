@@ -40,7 +40,7 @@ async fn maximum_suffix_allocates_the_next_identifier(pool: sqlx::SqlitePool) {
         let added = add_note::execute(
             command(project_id),
             &store,
-            &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+            &crate::support::project_store(&pool),
             &FixedClock,
         )
         .await
@@ -63,7 +63,7 @@ async fn explicit_date_overrides_the_clock(pool: sqlx::SqlitePool) {
     add_note::execute(
         command("foo"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -85,7 +85,7 @@ async fn absent_date_uses_the_clock_once(pool: sqlx::SqlitePool) {
     add_note::execute(
         command,
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await
@@ -106,7 +106,7 @@ async fn exhausted_four_digit_suffix_is_reported_without_inserting(pool: sqlx::S
     let error = add_note::execute(
         command("foo"),
         &store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &FixedClock,
     )
     .await

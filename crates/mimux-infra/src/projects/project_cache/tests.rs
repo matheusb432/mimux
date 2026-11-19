@@ -146,9 +146,9 @@ async fn writes_complete_while_refetch_is_blocked_and_background_work_warms_the_
     );
     let loading = db.state.project_cache.loading.lock().await;
     for status in [
-        ProjectStatus::Paused,
+        ProjectStatus::PAUSED,
         ProjectStatus::Active,
-        ProjectStatus::Paused,
+        ProjectStatus::PAUSED,
     ] {
         let mut tx = db.begin_write().await.unwrap();
         db.projects()
@@ -208,7 +208,7 @@ async fn cancelled_commit_caller_cannot_release_readers_before_sqlite_finishes()
     db.projects().list(&db).await.unwrap();
     let mut tx = db.begin_write().await.unwrap();
     db.projects()
-        .set_status(&project_id(), ProjectStatus::Paused, &mut tx)
+        .set_status(&project_id(), ProjectStatus::PAUSED, &mut tx)
         .await
         .unwrap();
     let (entered, waiting) = oneshot::channel();
@@ -257,7 +257,7 @@ async fn rejected_commit_does_not_publish_the_mutation() {
     db.projects().list(&db).await.unwrap();
     let mut tx = db.begin_write().await.unwrap();
     db.projects()
-        .set_status(&project_id(), ProjectStatus::Paused, &mut tx)
+        .set_status(&project_id(), ProjectStatus::PAUSED, &mut tx)
         .await
         .unwrap();
     tx.connection()
@@ -282,7 +282,7 @@ async fn project_status_reads_see_their_write_transaction() {
         Some(ProjectStatus::Active)
     );
     db.projects()
-        .set_status(&project_id(), ProjectStatus::Paused, &mut write)
+        .set_status(&project_id(), ProjectStatus::PAUSED, &mut write)
         .await
         .unwrap();
     assert_eq!(
@@ -290,7 +290,7 @@ async fn project_status_reads_see_their_write_transaction() {
             .status(&project_id(), &mut write)
             .await
             .unwrap(),
-        Some(ProjectStatus::Paused)
+        Some(ProjectStatus::PAUSED)
     );
     write.commit().await.unwrap();
     assert!(!db.projects().list(&db).await.unwrap()[0].is_active());

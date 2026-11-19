@@ -1,5 +1,6 @@
 pub mod clock;
 pub mod confirmation;
+pub mod project_catalogue;
 pub mod project_directory;
 pub mod project_note;
 pub mod project_snapshot;

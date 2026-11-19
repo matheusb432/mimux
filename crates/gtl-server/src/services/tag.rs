@@ -46,11 +46,11 @@ impl TagService for TagGrpcService {
     ) -> Result<Response<v1::PlanTagBumpResponse>, Status> {
         let request = plan_request(request.into_inner())?;
         let state = self.state.clone();
-        let result = run_blocking(move || {
-            dry_run_tag_bump::execute(request, &state.git, &state.user_settings)
-        })
-        .await?
-        .into_grpc()?;
+        let user_settings = super::project::project_settings_reader(&state).await?;
+        let result =
+            run_blocking(move || dry_run_tag_bump::execute(request, &state.git, &user_settings))
+                .await?
+                .into_grpc()?;
 
         Ok(Response::new(plan_response(result)))
     }

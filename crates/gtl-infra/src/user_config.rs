@@ -14,6 +14,7 @@ use gtl_application::{
         UserSettingsConfigurationError, UserSettingsEditError, UserSettingsEditOutcome,
         UserSettingsEditor, UserSettingsLoadError, UserSettingsReader,
     },
+    projects::project_settings::ConfigProjectSettings,
     settings::UserSettingsPatch,
 };
 use gtl_models::settings::{ProjectsPreferences, UserSettings, UserSettingsRevision};
@@ -93,6 +94,23 @@ impl TomlSettingsStore {
             cache.viewer_settings.clone(),
             file_editor::revision(&cache.bytes),
         ))
+    }
+
+    /// Reads the `[[projects]]` entries of the settings file, which gtl's settings ignore once the
+    /// git module moved them into its project settings; none when the file is absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file is unreadable or its entries are invalid.
+    pub fn load_config_project_settings(&self) -> anyhow::Result<Vec<ConfigProjectSettings>> {
+        let Some(path) = self.path() else {
+            return Ok(Vec::new());
+        };
+        let bytes = file_editor::read_document_bytes(path)?;
+        let raw = String::from_utf8(bytes)
+            .with_context(|| format!("reading {} as UTF-8", path.display()))?;
+        document::parse_config_project_settings(&raw)
+            .with_context(|| format!("reading the [[projects]] entries of {}", path.display()))
     }
 
     fn required_path(&self) -> anyhow::Result<&Path> {
@@ -175,7 +193,6 @@ mod tests {
         UserSettingsFieldUpdate, UserSettingsPatch, remove_setting_key, set_setting_key,
     };
     use gtl_models::{
-        paths::ProjectName,
         settings::{DiffFilesSort, ProjectsPageSize, ProjectsSort},
         viewer::{
             DiffDensity, DiffLayout, RenderOptions, Theme, ViewerKeybinding,
@@ -261,9 +278,6 @@ mod tests {
             "[push]\nconfrm = false\n",
             "[diff]\nexclude = [\"md\"]\n",
             "[keybindings]\nsearch_files = false\n",
-            "[[projects]]\nexcluded_from_push_all = true\n",
-            "[[projects]]\nname = \"repo\"\nexcluded_from_push_all = \"yes\"\n",
-            "[[projects]]\nname = \"repo\"\ndiff = { exclude = [\"md\"] }\n",
         ] {
             std::fs::write(file.path(), raw).unwrap();
             assert!(matches!(
@@ -344,47 +358,54 @@ search_text_in_all_files = "ctrl+f"
         assert!(message.contains("conflict"));
     }
 
-    #[test]
-    fn strict_project_settings_map_push_exclusions() {
-        let settings = parse_settings(
-            Path::new("config.toml"),
-            r#"
+    const PROJECT_ENTRIES: &str = r#"
 [[projects]]
 name = "git-tools"
 excluded_from_push_all = true
 
 [[projects]]
 name = "example-project"
-"#,
-        )
-        .unwrap();
-        let git_tools = ProjectName::try_from("git-tools").unwrap();
-        let example_project = ProjectName::try_from("example-project").unwrap();
+"#;
 
-        assert!(settings.push_all_exclusions().contains(&git_tools));
-        assert!(!settings.push_all_exclusions().contains(&example_project));
+    #[test]
+    fn project_entries_leave_the_settings_untouched() {
+        let settings = parse_settings(Path::new("config.toml"), PROJECT_ENTRIES).unwrap();
+
+        assert!(settings.push_all_exclusions().is_empty());
     }
 
     #[test]
-    fn duplicate_project_settings_are_invalid() {
-        let error = parse_settings(
-            Path::new("config.toml"),
-            r#"
-[[projects]]
-name = "git-tools"
+    fn the_import_reads_each_project_entry() {
+        let file = NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), PROJECT_ENTRIES).unwrap();
 
-[[projects]]
-name = "git-tools"
-excluded_from_push_all = true
-"#,
-        )
-        .unwrap_err();
+        let entries = TomlSettingsStore::new(Some(file.path().to_path_buf()))
+            .load_config_project_settings()
+            .unwrap();
 
-        assert!(
-            error
-                .to_string()
-                .contains("duplicate project name `git-tools`")
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry.excluded_from_push_all))
+                .collect::<Vec<_>>(),
+            [("git-tools", true), ("example-project", false)]
         );
+    }
+
+    #[test]
+    fn the_import_refuses_duplicate_project_entries() {
+        let file = NamedTempFile::new().unwrap();
+        std::fs::write(
+            file.path(),
+            "[[projects]]\nname = \"git-tools\"\n\n[[projects]]\nname = \"git-tools\"\n",
+        )
+        .unwrap();
+
+        let error = TomlSettingsStore::new(Some(file.path().to_path_buf()))
+            .load_config_project_settings()
+            .unwrap_err();
+
+        assert!(format!("{error:#}").contains("duplicate project name `git-tools`"));
     }
 
     #[test]
@@ -411,8 +432,6 @@ excluded_from_push_all = true
         assert_eq!(settings.viewer_render_options(), RenderOptions::DEFAULT);
         assert_eq!(settings.viewer_keybindings(), ViewerKeybindings::default());
         assert!(settings.push_confirmation_required());
-        let git_tools = ProjectName::try_from("git-tools").unwrap();
-        assert!(settings.push_all_exclusions().contains(&git_tools));
     }
 
     #[test]

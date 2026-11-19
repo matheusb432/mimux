@@ -3,8 +3,9 @@ use std::str::FromStr;
 use clap::Args;
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    NewProject, ProfileId, ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectPushNotifications, ProjectStatus, ViewableFileExtensions,
+    NewProject, ProfileId, ProjectAffiliation, ProjectColor, ProjectFileIgnoreMode,
+    ProjectGitRemote, ProjectGroups, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ProjectPushNotifications, ProjectStatus, ViewableFileExtensions,
     project::{
         quick_read::ProjectQuickReadMode,
         upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
@@ -22,10 +23,12 @@ use crate::{error::Error, output::Outcome, rpc};
   mimux project add '{"id":"MUX","display_name":"Mimux","directory":"/srv/mimux","mux_session_name":"mimux"}'
 
 Optional fields: color, viewable_extensions, quick_read_mode, file_ignore_mode, upload_directory,
-push_notifications, terminal_layout, profile_id.
+push_notifications, terminal_layout, git_remote, affiliation ("personal" or "work"), groups,
+include_in_full_export, profile_id.
 
 Defaults: md extensions, gitignore filtering, .mimux/uploaded uploads,
-device push setting, user terminal layout, and no profile membership."#)]
+device push setting, user terminal layout, no git remote, personal, no groups,
+included in full exports, and no profile membership."#)]
 pub(crate) struct Arguments {
     /// Emit the project ID and active state as JSON.
     #[arg(long)]
@@ -69,6 +72,10 @@ struct ProjectAddJson {
     upload_directory: Option<UploadDirectoryJson>,
     push_notifications: Option<String>,
     terminal_layout: Option<TerminalLayoutJson>,
+    git_remote: Option<String>,
+    affiliation: Option<String>,
+    groups: Option<Vec<String>>,
+    include_in_full_export: Option<bool>,
     profile_id: Option<i64>,
 }
 
@@ -134,6 +141,23 @@ impl TryFrom<ProjectAddJson> for ProjectAddPayload {
                 TerminalLayoutId::try_new(id)
                     .map_err(|error| format!("invalid terminal_layout_id: {error}"))?,
             );
+        }
+        if let Some(remote) = json.git_remote {
+            project.git_remote = Some(
+                ProjectGitRemote::try_new(remote)
+                    .map_err(|error| format!("invalid git_remote: {error}"))?,
+            );
+        }
+        if let Some(affiliation) = json.affiliation {
+            project.affiliation = ProjectAffiliation::try_from(affiliation.as_str())
+                .map_err(|error| format!("invalid affiliation: {error}"))?;
+        }
+        if let Some(groups) = json.groups {
+            project.groups = ProjectGroups::try_new(groups)
+                .map_err(|error| format!("invalid groups: {error}"))?;
+        }
+        if let Some(include) = json.include_in_full_export {
+            project.include_in_full_export = include;
         }
         let profile_id = json
             .profile_id

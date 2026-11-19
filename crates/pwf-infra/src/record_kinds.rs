@@ -4,8 +4,8 @@
 //!
 //! Concurrent edits on two boxes can leave a group whose parent is gone, cyclic, or too deep, or a
 //! member of a removed group; applying repairs them the same way on every box, as new writes of
-//! the applying box. A peer's project whose title or task directory another project here holds
-//! parks until the user renames one of them.
+//! the applying box. A peer's project settings whose task directory another project here holds
+//! park until the user moves one of them.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -24,15 +24,14 @@ use mimux_replica_models::{
 use pwf_application::task::group::repair_group_tree::repair_group_tree;
 use pwf_models::{
     project::{
-        HomeDirectory, ObsidianVault, ProjectCreatedAt, ProjectId, ProjectLandingCommand,
-        ProjectName, ProjectSourceKind, ProjectSourceValue, ProjectTasksKind, ProjectTasksPath,
+        HomeDirectory, ObsidianVault, ProjectId, ProjectLandingCommand, ProjectTasksKind,
+        ProjectTasksPath,
     },
     task::{TaskGroupName, TaskId},
 };
 use pwf_wire::replica::{
-    ProjectLandingRecordValue, ProjectRecordValue, ProjectSourceRecordValue,
-    TaskFoldChoiceRecordValue, TaskGroupMemberRecordValue, TaskGroupRecordValue,
-    decode_record_value, encode_record_value,
+    ProjectLandingRecordValue, ProjectSettingsRecordValue, TaskFoldChoiceRecordValue,
+    TaskGroupMemberRecordValue, TaskGroupRecordValue, decode_record_value, encode_record_value,
 };
 use sqlx::{Row as _, SqliteConnection};
 
@@ -41,7 +40,6 @@ use sqlx::{Row as _, SqliteConnection};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum TasksRecordKind {
     Project,
-    ProjectPause,
     ProjectSnapshot,
     ProjectLanding,
     TaskNumber,
@@ -51,9 +49,8 @@ pub enum TasksRecordKind {
 }
 
 impl TasksRecordKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 7] = [
         Self::Project,
-        Self::ProjectPause,
         Self::ProjectSnapshot,
         Self::ProjectLanding,
         Self::TaskNumber,
@@ -66,7 +63,6 @@ impl TasksRecordKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Project => "tasks.project",
-            Self::ProjectPause => "tasks.project_pause",
             Self::ProjectSnapshot => "tasks.project_snapshot",
             Self::ProjectLanding => "tasks.project_landing",
             Self::TaskNumber => "tasks.task_number",
@@ -152,11 +148,11 @@ impl RecordKinds for TasksRecordKinds {
 }
 
 const LIVE_RECORDS: &str = "\
-    SELECT 'tasks.project', id FROM tasks_projects \
-    UNION ALL SELECT 'tasks.project_pause', id FROM tasks_projects \
-    UNION ALL SELECT 'tasks.project_snapshot', id FROM tasks_projects \
-    UNION ALL SELECT 'tasks.project_landing', id FROM tasks_projects WHERE landing_mode <> 'off' \
-    UNION ALL SELECT 'tasks.task_number', id FROM tasks_projects \
+    SELECT 'tasks.project', project_id FROM tasks_project_settings \
+    UNION ALL SELECT 'tasks.project_snapshot', project_id FROM tasks_project_settings \
+    UNION ALL SELECT 'tasks.project_landing', project_id FROM tasks_project_settings \
+        WHERE landing_mode <> 'off' \
+    UNION ALL SELECT 'tasks.task_number', project_id FROM tasks_project_settings \
         WHERE last_task_number IS NOT NULL \
     UNION ALL SELECT 'tasks.task_group', project_id || '/' || name FROM tasks_task_groups \
     UNION ALL SELECT 'tasks.task_group_member', \
@@ -190,7 +186,6 @@ impl<C: ReplicaConnection> RecordKindReads<C> for TasksRecordKinds {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "one arm reads each kind's value")]
 async fn read_value(
     kind: TasksRecordKind,
     key: &str,
@@ -198,45 +193,23 @@ async fn read_value(
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<Option<Vec<u8>>> {
     let encoded = match kind {
-        TasksRecordKind::Project => sqlx::query(
-            "SELECT project.title, source.kind, source.value, project.tasks_kind, \
-                 project.tasks_path, project.obsidian_vault, project.created_at \
-             FROM tasks_projects AS project \
-             LEFT JOIN tasks_project_sources AS source ON source.id = project.project_source_id \
-             WHERE project.id = ?1",
+        TasksRecordKind::Project => sqlx::query_as::<_, (String, String, Option<String>)>(
+            "SELECT tasks_kind, tasks_path, obsidian_vault FROM tasks_project_settings \
+             WHERE project_id = ?1",
         )
         .bind(key)
         .fetch_optional(connection)
         .await?
-        .map(|row| -> anyhow::Result<_> {
-            let source_kind: Option<String> = row.try_get(1)?;
-            let source_value: Option<String> = row.try_get(2)?;
-            let vault: Option<String> = row.try_get(5)?;
-            Ok(encode_record_value(&ProjectRecordValue {
-                title: row.try_get(0)?,
-                source: source_kind.zip(source_value).map(|(kind, value)| {
-                    ProjectSourceRecordValue {
-                        kind,
-                        value: home_relative_path(&value, home),
-                    }
-                }),
-                tasks_kind: row.try_get(3)?,
-                tasks_path: home_relative_path(&row.try_get::<String, _>(4)?, home),
+        .map(|(tasks_kind, tasks_path, vault)| {
+            encode_record_value(&ProjectSettingsRecordValue {
+                tasks_kind,
+                tasks_path: home_relative_path(&tasks_path, home),
                 obsidian_vault: vault.map(|vault| home_relative_path(&vault, home)),
-                created_at: row.try_get(6)?,
-            })?)
+            })
         })
         .transpose()?,
-        TasksRecordKind::ProjectPause => sqlx::query_scalar::<_, bool>(
-            "SELECT paused_at IS NOT NULL FROM tasks_projects WHERE id = ?1",
-        )
-        .bind(key)
-        .fetch_optional(connection)
-        .await?
-        .map(|paused| encode_record_value(&paused))
-        .transpose()?,
         TasksRecordKind::ProjectSnapshot => sqlx::query_scalar::<_, bool>(
-            "SELECT snapshot_enabled FROM tasks_projects WHERE id = ?1",
+            "SELECT snapshot_enabled FROM tasks_project_settings WHERE project_id = ?1",
         )
         .bind(key)
         .fetch_optional(connection)
@@ -244,8 +217,8 @@ async fn read_value(
         .map(|enabled| encode_record_value(&enabled))
         .transpose()?,
         TasksRecordKind::ProjectLanding => sqlx::query_as::<_, (String, Option<String>)>(
-            "SELECT landing_mode, landing_command FROM tasks_projects \
-             WHERE id = ?1 AND landing_mode <> 'off'",
+            "SELECT landing_mode, landing_command FROM tasks_project_settings \
+             WHERE project_id = ?1 AND landing_mode <> 'off'",
         )
         .bind(key)
         .fetch_optional(connection)
@@ -253,8 +226,8 @@ async fn read_value(
         .map(|(mode, command)| encode_record_value(&ProjectLandingRecordValue { mode, command }))
         .transpose()?,
         TasksRecordKind::TaskNumber => sqlx::query_scalar::<_, i64>(
-            "SELECT last_task_number FROM tasks_projects \
-             WHERE id = ?1 AND last_task_number IS NOT NULL",
+            "SELECT last_task_number FROM tasks_project_settings \
+             WHERE project_id = ?1 AND last_task_number IS NOT NULL",
         )
         .bind(key)
         .fetch_optional(connection)
@@ -355,12 +328,7 @@ impl<T: ReplicaConnection> RecordKindWrites<T> for TasksRecordKinds {
         let bytes = value.map(EncodedRecordValue::as_bytes);
         let applied = match kind {
             TasksRecordKind::Project => apply_project(key, bytes, version, connection).await?,
-            TasksRecordKind::ProjectPause => {
-                apply_project_flag(key, bytes, ProjectFlag::Paused, connection).await?
-            }
-            TasksRecordKind::ProjectSnapshot => {
-                apply_project_flag(key, bytes, ProjectFlag::Snapshot, connection).await?
-            }
+            TasksRecordKind::ProjectSnapshot => apply_snapshot(key, bytes, connection).await?,
             TasksRecordKind::ProjectLanding => apply_landing(key, bytes, connection).await?,
             TasksRecordKind::TaskNumber => apply_task_number(key, bytes, connection).await?,
             TasksRecordKind::TaskGroup => apply_group(key, bytes, connection).await?,
@@ -407,12 +375,12 @@ macro_rules! refuse {
 }
 
 async fn project_exists(id: &str, connection: &mut SqliteConnection) -> anyhow::Result<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tasks_projects WHERE id = ?1)")
-            .bind(id)
-            .fetch_one(connection)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM tasks_project_settings WHERE project_id = ?1)",
     )
+    .bind(id)
+    .fetch_one(connection)
+    .await?)
 }
 
 /// The project a record names lacks here: its value waits for the project, and its tombstone has
@@ -439,15 +407,7 @@ async fn apply_project(
         delete_project(id.as_ref(), version, connection).await?;
         return Ok(Ok(()));
     };
-    let value: ProjectRecordValue = refuse!(decode(bytes));
-    let title = refuse!(ProjectName::try_new(value.title).map_err(invalid));
-    let source = match value.source {
-        Some(source) => Some((
-            refuse!(ProjectSourceKind::try_from(source.kind.as_str()).map_err(invalid)),
-            refuse!(ProjectSourceValue::try_new(source.value).map_err(invalid)),
-        )),
-        None => None,
-    };
+    let value: ProjectSettingsRecordValue = refuse!(decode(bytes));
     let tasks_kind =
         refuse!(ProjectTasksKind::try_from(value.tasks_kind.as_str()).map_err(invalid));
     let tasks_path = refuse!(ProjectTasksPath::try_new(value.tasks_path).map_err(invalid));
@@ -455,76 +415,37 @@ async fn apply_project(
         Some(vault) => Some(refuse!(ObsidianVault::try_new(vault).map_err(invalid))),
         None => None,
     };
-    let created_at = refuse!(ProjectCreatedAt::try_new(value.created_at).map_err(invalid));
     let tasks_kind = tasks_kind.to_string();
     let clash: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM tasks_projects WHERE id <> ?1 \
-         AND (title = ?2 COLLATE NOCASE OR (tasks_kind = ?3 AND tasks_path = ?4)) LIMIT 1",
+        "SELECT project_id FROM tasks_project_settings WHERE project_id <> ?1 \
+         AND tasks_kind = ?2 AND tasks_path = ?3 LIMIT 1",
     )
     .bind(id.as_ref())
-    .bind(title.as_ref())
     .bind(&tasks_kind)
     .bind(tasks_path.as_ref())
     .fetch_optional(&mut *connection)
     .await?;
     if let Some(other) = clash {
         return Ok(Err(ReplicaApplyRefusal::Clash(format!(
-            "project {other} has the title {title} or the task directory {} of project {id}; rename one of them",
+            "project {other} has the task directory {} of project {id}; move one of them",
             tasks_path.as_ref()
         ))));
     }
-    let source_id = match source {
-        Some((kind, value)) => {
-            Some(source_id(&kind.to_string(), value.as_ref(), connection).await?)
-        }
-        None => None,
-    };
     sqlx::query(
-        "INSERT INTO tasks_projects \
-             (id, project_source_id, title, tasks_kind, tasks_path, obsidian_vault, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-         ON CONFLICT (id) DO UPDATE SET \
-             project_source_id = excluded.project_source_id, \
-             title = excluded.title, \
+        "INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path, obsidian_vault) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT (project_id) DO UPDATE SET \
              tasks_kind = excluded.tasks_kind, \
              tasks_path = excluded.tasks_path, \
-             obsidian_vault = excluded.obsidian_vault, \
-             created_at = excluded.created_at",
+             obsidian_vault = excluded.obsidian_vault",
     )
     .bind(id.as_ref())
-    .bind(source_id)
-    .bind(title.as_ref())
     .bind(&tasks_kind)
     .bind(tasks_path.as_ref())
     .bind(vault.as_ref().map(AsRef::<str>::as_ref))
-    .bind(created_at.as_ref())
     .execute(connection)
     .await?;
     Ok(Ok(()))
-}
-
-async fn source_id(
-    kind: &str,
-    value: &str,
-    connection: &mut SqliteConnection,
-) -> anyhow::Result<i64> {
-    let held: Option<i64> =
-        sqlx::query_scalar("SELECT id FROM tasks_project_sources WHERE kind = ?1 AND value = ?2")
-            .bind(kind)
-            .bind(value)
-            .fetch_optional(&mut *connection)
-            .await?;
-    if let Some(id) = held {
-        return Ok(id);
-    }
-    Ok(
-        sqlx::query("INSERT INTO tasks_project_sources (kind, value) VALUES (?1, ?2)")
-            .bind(kind)
-            .bind(value)
-            .execute(connection)
-            .await?
-            .last_insert_rowid(),
-    )
 }
 
 /// Deletes a project, whose groups, members, and fold choices go with it, and gives each record
@@ -536,12 +457,12 @@ async fn delete_project(
 ) -> anyhow::Result<()> {
     let removed: Vec<(String, String)> = sqlx::query_as(
         "SELECT kind, key FROM ( \
-             SELECT 'tasks.project_pause' AS kind, id AS key FROM tasks_projects WHERE id = ?1 \
-             UNION ALL SELECT 'tasks.project_snapshot', id FROM tasks_projects WHERE id = ?1 \
-             UNION ALL SELECT 'tasks.project_landing', id FROM tasks_projects \
-                 WHERE id = ?1 AND landing_mode <> 'off' \
-             UNION ALL SELECT 'tasks.task_number', id FROM tasks_projects \
-                 WHERE id = ?1 AND last_task_number IS NOT NULL \
+             SELECT 'tasks.project_snapshot' AS kind, project_id AS key \
+                 FROM tasks_project_settings WHERE project_id = ?1 \
+             UNION ALL SELECT 'tasks.project_landing', project_id FROM tasks_project_settings \
+                 WHERE project_id = ?1 AND landing_mode <> 'off' \
+             UNION ALL SELECT 'tasks.task_number', project_id FROM tasks_project_settings \
+                 WHERE project_id = ?1 AND last_task_number IS NOT NULL \
              UNION ALL SELECT 'tasks.task_group', project_id || '/' || name \
                  FROM tasks_task_groups WHERE project_id = ?1 \
              UNION ALL SELECT 'tasks.task_group_member', \
@@ -554,7 +475,7 @@ async fn delete_project(
     .bind(id)
     .fetch_all(&mut *connection)
     .await?;
-    sqlx::query("DELETE FROM tasks_projects WHERE id = ?1")
+    sqlx::query("DELETE FROM tasks_project_settings WHERE project_id = ?1")
         .bind(id)
         .execute(&mut *connection)
         .await?;
@@ -567,36 +488,21 @@ async fn delete_project(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum ProjectFlag {
-    Paused,
-    Snapshot,
-}
-
-async fn apply_project_flag(
+async fn apply_snapshot(
     key: &str,
     bytes: Option<&[u8]>,
-    flag: ProjectFlag,
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<Result<(), ReplicaApplyRefusal>> {
     if !project_exists(key, connection).await? {
         return Ok(missing_project(key, bytes).map(drop));
     }
-    // A project's pause and snapshot setting live as long as the project.
+    // A project's snapshot setting lives as long as the project.
     let Some(bytes) = bytes else {
         return Ok(Ok(()));
     };
-    let set: bool = refuse!(decode(bytes));
-    let statement = match flag {
-        ProjectFlag::Paused => {
-            "UPDATE tasks_projects SET paused_at = CASE WHEN ?1 \
-                 THEN coalesce(paused_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) END \
-             WHERE id = ?2"
-        }
-        ProjectFlag::Snapshot => "UPDATE tasks_projects SET snapshot_enabled = ?1 WHERE id = ?2",
-    };
-    sqlx::query(statement)
-        .bind(set)
+    let enabled: bool = refuse!(decode(bytes));
+    sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = ?1 WHERE project_id = ?2")
+        .bind(enabled)
         .bind(key)
         .execute(connection)
         .await?;
@@ -633,12 +539,15 @@ async fn apply_landing(
             (landing.mode, command)
         }
     };
-    sqlx::query("UPDATE tasks_projects SET landing_mode = ?1, landing_command = ?2 WHERE id = ?3")
-        .bind(mode)
-        .bind(command.as_ref().map(AsRef::<str>::as_ref))
-        .bind(key)
-        .execute(connection)
-        .await?;
+    sqlx::query(
+        "UPDATE tasks_project_settings SET landing_mode = ?1, landing_command = ?2 \
+         WHERE project_id = ?3",
+    )
+    .bind(mode)
+    .bind(command.as_ref().map(AsRef::<str>::as_ref))
+    .bind(key)
+    .execute(connection)
+    .await?;
     Ok(Ok(()))
 }
 
@@ -659,8 +568,8 @@ async fn apply_task_number(
         return Ok(Err(invalid(format!("task number {number} exceeds 9999"))));
     }
     sqlx::query(
-        "UPDATE tasks_projects \
-         SET last_task_number = max(coalesce(last_task_number, 0), ?1) WHERE id = ?2",
+        "UPDATE tasks_project_settings \
+         SET last_task_number = max(coalesce(last_task_number, 0), ?1) WHERE project_id = ?2",
     )
     .bind(i64::from(number))
     .bind(key)

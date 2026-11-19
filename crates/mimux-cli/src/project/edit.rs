@@ -1,8 +1,8 @@
 use clap::{Args, ValueEnum};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
-    ProjectPushNotifications,
+    ProjectAffiliation, ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon,
+    ProjectId, ProjectPushNotifications,
     project::{
         quick_read::ProjectQuickReadMode,
         terminal_tab_title::ProjectTerminalTabTitle,
@@ -23,7 +23,9 @@ use crate::{
 #[command(after_long_help = r#"Example:
   mimux project edit MUX '{"display_name":"Mimux","quick_read_mode":"include","viewable_extensions":["md"]}'
 
-Omitted fields retain their value. color:null clears the override;
+Omitted fields retain their value. color:null clears the override and git_remote:null the
+remote; groups replaces every group, and [] clears them; affiliation is "personal" or "work";
+include_in_full_export is true or false;
 terminal_layout:{"terminal_layout_id":null} follows the user default.
 Directory or session renames require explicit --acknowledge values."#)]
 pub(crate) struct Arguments {
@@ -59,6 +61,10 @@ pub(crate) struct ChangesJson {
     upload_directory: Field<super::add::UploadDirectoryJson>,
     push_notifications: Field<String>,
     terminal_layout: Field<super::add::TerminalLayoutJson>,
+    git_remote: Field<String>,
+    affiliation: Field<String>,
+    groups: Field<Vec<String>>,
+    include_in_full_export: Field<bool>,
 }
 
 impl DecodeJson for pb::ProjectChanges {
@@ -69,15 +75,22 @@ impl DecodeJson for pb::ProjectChanges {
             display_name: input.display_name.set("display_name")?,
             directory: input.directory.set("directory")?,
             mux_session_name: input.mux_session_name.set("mux_session_name")?,
-            color: match input.color {
-                Field::Unchanged => None,
-                Field::Clear => Some(pb::StringPatchField {
-                    operation: Some(pb::string_patch_field::Operation::Clear(pb::ClearField {})),
-                }),
-                Field::Set(value) => Some(pb::StringPatchField {
-                    operation: Some(pb::string_patch_field::Operation::Set(value)),
-                }),
-            },
+            color: string_patch(input.color),
+            git_remote: string_patch(input.git_remote),
+            affiliation: input
+                .affiliation
+                .set("affiliation")?
+                .map(|affiliation| {
+                    ProjectAffiliation::try_from(affiliation.as_str())
+                        .map(|affiliation| i32::from(pb::ProjectAffiliation::from(affiliation)))
+                        .map_err(|error| error.to_string())
+                })
+                .transpose()?,
+            groups: input
+                .groups
+                .set("groups")?
+                .map(|groups| pb::ProjectGroups { groups }),
+            include_in_full_export: input.include_in_full_export.set("include_in_full_export")?,
             viewable_extensions: input
                 .viewable_extensions
                 .set("viewable_extensions")?
@@ -131,6 +144,18 @@ impl DecodeJson for pb::ProjectChanges {
             return Err("project edit requires at least one changed field".into());
         }
         Ok((&validated).into())
+    }
+}
+
+fn string_patch(field: Field<String>) -> Option<pb::StringPatchField> {
+    match field {
+        Field::Unchanged => None,
+        Field::Clear => Some(pb::StringPatchField {
+            operation: Some(pb::string_patch_field::Operation::Clear(pb::ClearField {})),
+        }),
+        Field::Set(value) => Some(pb::StringPatchField {
+            operation: Some(pb::string_patch_field::Operation::Set(value)),
+        }),
     }
 }
 

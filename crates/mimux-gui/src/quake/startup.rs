@@ -299,7 +299,7 @@ async fn startup_entries(
 /// The active project an entry names, or why the quake skips the entry.
 fn startup_project(entry: QuakeStartupEntry) -> Result<Project, SkippedEntry> {
     let reason = match entry.resolution {
-        QuakeStartupResolution::Active(project) => return Ok(project),
+        QuakeStartupResolution::Active(project) => return Ok(*project),
         QuakeStartupResolution::Paused(id) => SkipReason::Paused(id),
         QuakeStartupResolution::Unknown => SkipReason::Unknown,
         QuakeStartupResolution::Ambiguous(ids) => SkipReason::Ambiguous(ids),

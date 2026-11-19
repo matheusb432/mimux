@@ -21,6 +21,7 @@ use mimux_application::{
     },
     projects::{
         pause_project::{self, PauseProject},
+        project_selection::ProjectSelection,
         resume_project::{self, ResumeProject},
     },
     push_notifications::{
@@ -494,17 +495,17 @@ fn bench_project_resume(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
             async |fixture| {
                 pause_project::execute(
                     PauseProject {
-                        project_id: resumed_project.clone(),
+                        selection: ProjectSelection::Id(resumed_project.clone()),
                     },
                     &fixture.db,
                 )
                 .await?;
                 Ok(ResumeProject {
-                    project_id: resumed_project.clone(),
+                    selection: ProjectSelection::Id(resumed_project.clone()),
                 })
             },
             async |request, fixture| Ok(resume_project::execute(request, &fixture.db).await?),
-            |()| {},
+            |outcomes| assert_eq!(outcomes.len(), 1),
         )?;
     }
     Ok(())

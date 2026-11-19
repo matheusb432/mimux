@@ -295,6 +295,7 @@ pub(crate) struct BackgroundWorkers {
     shutdown: tokio::sync::watch::Sender<bool>,
     snapshots: tokio::task::JoinHandle<()>,
     task_files: tokio::task::JoinHandle<()>,
+    catalogue: tokio::task::JoinHandle<()>,
 }
 
 impl BackgroundWorkers {
@@ -305,6 +306,7 @@ impl BackgroundWorkers {
             crate::task_file_changes::RESYNC_INTERVAL,
             shutdown.subscribe(),
         ));
+        let catalogue = tokio::spawn(follow_catalogue(state.clone(), shutdown.subscribe()));
         let snapshots = tokio::spawn(crate::project_snapshots::run(
             state,
             crate::project_snapshots::REFRESH_INTERVAL,
@@ -314,6 +316,7 @@ impl BackgroundWorkers {
             shutdown,
             snapshots,
             task_files,
+            catalogue,
         }
     }
 
@@ -324,6 +327,26 @@ impl BackgroundWorkers {
         }
         if let Err(error) = self.task_files.await {
             tracing::error!(%error, "joining task-file change worker during shutdown");
+        }
+        if let Err(error) = self.catalogue.await {
+            tracing::error!(%error, "joining project catalogue follower during shutdown");
+        }
+    }
+}
+
+/// Rereads the task directories after each change to the project catalogue, such as a project
+/// paused or moved through mimux, so the task-file worker watches the projects pwf shows.
+async fn follow_catalogue(state: AppState, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    let mut changes = state.projects.catalogue().changes_subscribe();
+    loop {
+        tokio::select! {
+            received = changes.changed() => {
+                if received.is_err() {
+                    return;
+                }
+                state.task_directories_changed.notify_one();
+            }
+            _ = shutdown.wait_for(|stopping| *stopping) => return,
         }
     }
 }

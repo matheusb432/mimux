@@ -6,18 +6,19 @@ use gtl_models::{
     failure::{ErrorMeta, Failure, ProjectFailure, RepositoryFailure},
     paths::RepositoryRoot,
     projects::catalogue::{
-        ProjectCollectionError, ProjectDirectorySource, ProjectGroups, ProjectId, ProjectIds,
-        ProjectMetadata, ProjectOperationMode, ProjectTitle,
+        ProjectCollectionError, ProjectDirectorySource, ProjectGroups, ProjectId, ProjectMetadata,
+        ProjectTitle,
     },
 };
 use gtl_wire::viewer::projects::{ImportProjectRepositories, ProjectImportSelection};
 use sqlx::SqliteConnection;
 
 use crate::{
+    ports::ProjectCatalogue,
     projects::catalogue::{
         ProjectCatalogueError,
         create_project::{self, CreateProject},
-        set_project_membership::{self, ProjectMembership, SetProjectMembership},
+        has_settings,
     },
     repositories::find_repositories,
 };
@@ -65,11 +66,12 @@ pub struct ImportProjectRepositoryAttempt {
 #[cqrsy::command]
 pub async fn execute(
     request: ImportProjectRepositories,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
 ) -> Vec<ImportProjectRepositoryAttempt> {
     let mut attempts = Vec::with_capacity(request.selections.len());
     for selection in request.selections {
-        let result = import_one(&selection, connection).await;
+        let result = import_one(&selection, catalogue, connection).await;
         attempts.push(ImportProjectRepositoryAttempt {
             result,
             path: selection.path,
@@ -81,6 +83,7 @@ pub async fn execute(
 
 async fn import_one(
     selection: &ProjectImportSelection,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
 ) -> Result<ImportProjectRepositoryOk, ImportProjectRepositoryError> {
     let source = ProjectDirectorySource::try_new(selection.path.clone())
@@ -107,32 +110,23 @@ async fn import_one(
         ));
     }
 
-    let existing = sqlx::query!(
-        r#"SELECT p.id AS "id!", p.unmanaged_at IS NOT NULL AS "unmanaged!: bool"
-        FROM git_projects p JOIN git_project_sources s USING (source_id)
-        WHERE s.source_kind = 'directory' AND s.source_value = ?1"#,
-        source.as_ref(),
-    )
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(ProjectCatalogueError::from)?;
+    let existing = catalogue
+        .list_catalogue_projects()
+        .await
+        .map_err(ProjectCatalogueError::from)?
+        .into_iter()
+        .find(|project| project.metadata.source == source);
     if let Some(existing) = existing {
-        if selection.project_id != existing.id {
+        if selection.project_id != existing.id.as_ref() {
             return Err(ImportProjectRepositoryError::Stale);
         }
-        if !existing.unmanaged {
+        if has_settings(existing.id.as_ref(), connection)
+            .await
+            .map_err(ProjectCatalogueError::from)?
+        {
             return Err(ImportProjectRepositoryError::AlreadyManaged);
         }
-        let id: ProjectId = existing
-            .id
-            .try_into()
-            .map_err(|error| ProjectCatalogueError::InvalidData(anyhow::Error::new(error)))?;
-        let request = SetProjectMembership {
-            ids: ProjectIds::try_new(vec![id])?,
-            membership: ProjectMembership::Managed,
-            mode: ProjectOperationMode::Apply,
-        };
-        set_project_membership::execute(&request, connection).await?;
+        create_project::insert_settings(&existing.id, catalogue, connection).await?;
         return Ok(ImportProjectRepositoryOk::Restored);
     }
 
@@ -157,7 +151,7 @@ async fn import_one(
         },
         include_in_full_export: true,
     };
-    create_project::execute(&request, connection).await?;
+    create_project::execute(&request, catalogue, connection).await?;
     Ok(ImportProjectRepositoryOk::Created)
 }
 

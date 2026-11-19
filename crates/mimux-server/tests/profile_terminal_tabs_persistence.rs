@@ -6,7 +6,7 @@ use mimux_application::{
         open_profile_terminal_tab, reorder_project_terminal_tabs,
     },
     profiles::{add_profile_projects, update_profile},
-    projects::{pause_project, update_project},
+    projects::{pause_project, project_selection::ProjectSelection, update_project},
 };
 use mimux_models::{
     HostSession, MachineName, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProjectId,
@@ -470,7 +470,7 @@ async fn project_session_rename_and_pause_close_affected_tabs() {
     let mut connection = database.connection().await;
     pause_project::execute(
         pause_project::PauseProject {
-            project_id: ProjectId::try_new("MUX".to_owned()).unwrap(),
+            selection: ProjectSelection::Id(ProjectId::try_new("MUX".to_owned()).unwrap()),
         },
         &db,
     )

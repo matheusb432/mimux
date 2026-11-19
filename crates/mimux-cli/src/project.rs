@@ -1,10 +1,15 @@
-use std::io::IsTerminal as _;
+use std::{fmt::Write as _, io::IsTerminal as _};
 
 use anstyle::{AnsiColor, Color, Style};
+use clap::{ArgGroup, Args, ValueEnum};
 use mimux_client::{MimuxClient, request};
-use mimux_models::{Project, ProjectId, ProjectStatus, connections::ConfiguredServerPort};
+use mimux_models::{
+    ProfileName, Project, ProjectAffiliation, ProjectId, ProjectStatus,
+    connections::ConfiguredServerPort,
+};
 use mimux_wire::pb::{
-    GetProjectRequest, ListProjectsRequest, PauseProjectRequest, ResumeProjectRequest,
+    self, GetProjectRequest, ListProjectsRequest, PauseProjectRequest, ProjectStateOutcomeKind,
+    ResumeProjectRequest,
 };
 use serde_json::{Value, json};
 
@@ -16,7 +21,72 @@ use crate::{
 };
 
 pub(crate) mod add;
+mod archive;
+pub(crate) mod clone;
 pub(crate) mod edit;
+pub(crate) mod export;
+
+/// One project by its ID, or every managed project of a kind.
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("selection").required(true).args(["project_id", "kind"])))]
+pub(crate) struct SelectionArguments {
+    /// Project ID.
+    #[arg(value_parser = crate::cli::parse_project_id)]
+    project_id: Option<ProjectId>,
+    /// Select every managed project of this kind instead.
+    #[arg(long, visible_alias = "affiliation", value_enum)]
+    kind: Option<Kind>,
+    /// Emit each project's outcome as JSON.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Kind {
+    Personal,
+    Work,
+}
+
+impl From<Kind> for ProjectAffiliation {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Personal => Self::Personal,
+            Kind::Work => Self::Work,
+        }
+    }
+}
+
+/// One value of a project that `project get --field` prints.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub(crate) enum ProjectField {
+    Path,
+    MuxSessionName,
+    DisplayName,
+    GitRemote,
+    Affiliation,
+    Status,
+}
+
+/// Which projects `project ls` prints.
+enum ProjectListing {
+    Active,
+    ActiveProfile,
+    Profile(ProfileName),
+}
+
+impl ProjectListing {
+    fn parse(profile: Option<String>) -> Result<Self, Error> {
+        match profile {
+            None => Ok(Self::Active),
+            Some(name) if name.is_empty() => Ok(Self::ActiveProfile),
+            Some(name) => ProfileName::try_new(name)
+                .map(Self::Profile)
+                .map_err(|error| {
+                    Error::InvalidInvocation(format!("invalid profile name: {error}"))
+                }),
+        }
+    }
+}
 
 pub async fn run(port: ConfiguredServerPort, command: ProjectCommand) -> Result<Outcome, Error> {
     let client = crate::rpc::connect(port).await?;
@@ -81,15 +151,83 @@ pub async fn run(port: ConfiguredServerPort, command: ProjectCommand) -> Result<
                 )))
             }
         }
+        ProjectCommand::Clone(arguments) => clone::run(&client, arguments).await,
+        ProjectCommand::Export(arguments) => export::run(&client, *arguments).await,
         ProjectCommand::List { json } => list(&client, json).await,
-        ProjectCommand::Get { project_id } => get(&client, project_id).await,
-        ProjectCommand::Pause { project_id, json } => pause(&client, project_id, json).await,
-        ProjectCommand::Resume { project_id, json } => resume(&client, project_id, json).await,
+        ProjectCommand::Ls { profile } => ls(&client, ProjectListing::parse(profile)?).await,
+        ProjectCommand::Get { project_id, field } => get(&client, project_id, field).await,
+        ProjectCommand::Pause(arguments) => pause(&client, arguments).await,
+        ProjectCommand::Resume(arguments) => resume(&client, arguments).await,
+        ProjectCommand::Unmanage { project_id, json } => {
+            set_management(&client, project_id, false, json).await
+        }
+        ProjectCommand::Manage { project_id, json } => {
+            set_management(&client, project_id, true, json).await
+        }
+        ProjectCommand::Groups {
+            project_id,
+            groups,
+            json,
+        } => set_groups(&client, project_id, groups, json).await,
     }
 }
 
-async fn list(client: &MimuxClient, json_output: bool) -> Result<Outcome, Error> {
-    let projects = client
+async fn set_management(
+    client: &MimuxClient,
+    project_id: ProjectId,
+    managed: bool,
+    json_output: bool,
+) -> Result<Outcome, Error> {
+    let project_id = project_id.to_string();
+    let (change, outcome) = if managed {
+        let outcome = client
+            .projects()
+            .manage_project(request(pb::ManageProjectRequest { project_id }))
+            .await
+            .map_err(|status| rpc::error(&status))?
+            .into_inner()
+            .outcome;
+        (StateChange::Manage, outcome)
+    } else {
+        let outcome = client
+            .projects()
+            .unmanage_project(request(pb::UnmanageProjectRequest { project_id }))
+            .await
+            .map_err(|status| rpc::error(&status))?
+            .into_inner()
+            .outcome;
+        (StateChange::Unmanage, outcome)
+    };
+    outcomes_output(change, outcome.as_slice(), json_output)
+}
+
+async fn set_groups(
+    client: &MimuxClient,
+    project_id: ProjectId,
+    groups: Vec<String>,
+    json_output: bool,
+) -> Result<Outcome, Error> {
+    let groups = mimux_models::ProjectGroups::try_new(groups)
+        .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
+    client
+        .projects()
+        .update_project(request(pb::UpdateProjectRequest {
+            project_id: project_id.to_string(),
+            changes: Some(pb::ProjectChanges {
+                groups: Some(pb::ProjectGroups {
+                    groups: groups.to_strings(),
+                }),
+                ..pb::ProjectChanges::default()
+            }),
+            acknowledged_warnings: Vec::new(),
+        }))
+        .await
+        .map_err(|status| rpc::error(&status))?;
+    Outcome::mutation("Set project groups", project_id.to_string(), json_output)
+}
+
+async fn list_projects(client: &MimuxClient) -> Result<Vec<Project>, Error> {
+    client
         .projects()
         .list_projects(request(ListProjectsRequest {}))
         .await
@@ -98,7 +236,74 @@ async fn list(client: &MimuxClient, json_output: bool) -> Result<Outcome, Error>
         .projects
         .into_iter()
         .map(decode_project)
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+async fn ls(client: &MimuxClient, listing: ProjectListing) -> Result<Outcome, Error> {
+    let projects = list_projects(client).await?;
+    let profile = match listing {
+        ProjectListing::Active => None,
+        ProjectListing::ActiveProfile => Some(
+            client
+                .profiles()
+                .get_active_profile(request(pb::GetActiveProfileRequest {}))
+                .await
+                .map_err(|status| rpc::error(&status))?
+                .into_inner()
+                .profile
+                .ok_or_else(|| {
+                    Error::NotFound(
+                        "this box has no active profile; name one with --profile NAME".to_owned(),
+                    )
+                })?,
+        ),
+        ProjectListing::Profile(name) => Some(
+            client
+                .profiles()
+                .list_profiles(request(pb::ListProfilesRequest {}))
+                .await
+                .map_err(|status| rpc::error(&status))?
+                .into_inner()
+                .profiles
+                .into_iter()
+                .find(|profile| profile.name == name.as_str())
+                .ok_or_else(|| Error::NotFound(format!("profile not found: {name}")))?,
+        ),
+    };
+    let listed: Vec<&Project> = match &profile {
+        None => projects
+            .iter()
+            .filter(|project| project.is_active())
+            .collect(),
+        Some(profile) => profile
+            .projects
+            .iter()
+            .filter_map(|member| {
+                projects.iter().find(|project| {
+                    project.id().as_ref() == member.project_id && project.is_active()
+                })
+            })
+            .collect(),
+    };
+    let stdout = listed.iter().fold(String::new(), |mut text, project| {
+        let _ = writeln!(
+            text,
+            "{}\t{}\t{}",
+            project.path(),
+            project.id(),
+            project.display_name()
+        );
+        text
+    });
+    Ok(Outcome {
+        code: ExitCode::Success,
+        stdout,
+        stderr: String::new(),
+    })
+}
+
+async fn list(client: &MimuxClient, json_output: bool) -> Result<Outcome, Error> {
+    let projects = list_projects(client).await?;
     if json_output {
         let records = projects.iter().map(project_json).collect::<Vec<_>>();
         Outcome::json(ExitCode::Success, &records)
@@ -119,7 +324,11 @@ async fn list(client: &MimuxClient, json_output: bool) -> Result<Outcome, Error>
     }
 }
 
-async fn get(client: &MimuxClient, project_id: ProjectId) -> Result<Outcome, Error> {
+async fn get(
+    client: &MimuxClient,
+    project_id: ProjectId,
+    field: Option<ProjectField>,
+) -> Result<Outcome, Error> {
     let response = client
         .projects()
         .get_project(request(GetProjectRequest {
@@ -134,37 +343,151 @@ async fn get(client: &MimuxClient, project_id: ProjectId) -> Result<Outcome, Err
             Error::Unexpected("Mimux returned a project response without a project".to_owned())
         })
         .and_then(decode_project)?;
-    Outcome::json(ExitCode::Success, &project_json(&project))
+    let Some(field) = field else {
+        return Outcome::json(ExitCode::Success, &project_json(&project));
+    };
+    let value = match field {
+        ProjectField::Path => project.path().to_string(),
+        ProjectField::MuxSessionName => project.mux_session_name().to_string(),
+        ProjectField::DisplayName => project.display_name().to_string(),
+        ProjectField::GitRemote => project
+            .git_remote()
+            .map_or_else(String::new, ToString::to_string),
+        ProjectField::Affiliation => project.affiliation().as_str().to_owned(),
+        ProjectField::Status => project.status().as_str().to_owned(),
+    };
+    Ok(Outcome::stdout(ExitCode::Success, value))
 }
 
-async fn pause(
-    client: &MimuxClient,
-    project_id: ProjectId,
-    json_output: bool,
-) -> Result<Outcome, Error> {
-    client
+async fn pause(client: &MimuxClient, arguments: SelectionArguments) -> Result<Outcome, Error> {
+    use pb::pause_project_request::Selection;
+    let selection = match (arguments.project_id, arguments.kind) {
+        (Some(project_id), _) => Selection::ProjectId(project_id.to_string()),
+        (None, Some(kind)) => Selection::Affiliation(affiliation_value(kind)),
+        (None, None) => {
+            return Err(Error::InvalidInvocation(
+                "name a project ID or --kind".to_owned(),
+            ));
+        }
+    };
+    let outcomes = client
         .projects()
         .pause_project(request(PauseProjectRequest {
-            project_id: project_id.to_string(),
+            selection: Some(selection),
         }))
         .await
-        .map_err(|status| rpc::error(&status))?;
-    mutation_output("Paused", ProjectStatus::Paused, &project_id, json_output)
+        .map_err(|status| rpc::error(&status))?
+        .into_inner()
+        .outcomes;
+    outcomes_output(StateChange::Pause, &outcomes, arguments.json)
 }
 
-async fn resume(
-    client: &MimuxClient,
-    project_id: ProjectId,
-    json_output: bool,
-) -> Result<Outcome, Error> {
-    client
+async fn resume(client: &MimuxClient, arguments: SelectionArguments) -> Result<Outcome, Error> {
+    use pb::resume_project_request::Selection;
+    let selection = match (arguments.project_id, arguments.kind) {
+        (Some(project_id), _) => Selection::ProjectId(project_id.to_string()),
+        (None, Some(kind)) => Selection::Affiliation(affiliation_value(kind)),
+        (None, None) => {
+            return Err(Error::InvalidInvocation(
+                "name a project ID or --kind".to_owned(),
+            ));
+        }
+    };
+    let outcomes = client
         .projects()
         .resume_project(request(ResumeProjectRequest {
-            project_id: project_id.to_string(),
+            selection: Some(selection),
         }))
         .await
-        .map_err(|status| rpc::error(&status))?;
-    mutation_output("Resumed", ProjectStatus::Active, &project_id, json_output)
+        .map_err(|status| rpc::error(&status))?
+        .into_inner()
+        .outcomes;
+    outcomes_output(StateChange::Resume, &outcomes, arguments.json)
+}
+
+fn affiliation_value(kind: Kind) -> i32 {
+    i32::from(pb::ProjectAffiliation::from(ProjectAffiliation::from(kind)))
+}
+
+#[derive(Clone, Copy)]
+enum StateChange {
+    Pause,
+    Resume,
+    Unmanage,
+    Manage,
+}
+
+impl StateChange {
+    const fn changed(self) -> &'static str {
+        match self {
+            Self::Pause => "Paused",
+            Self::Resume => "Resumed",
+            Self::Unmanage => "Unmanaged",
+            Self::Manage => "Managed",
+        }
+    }
+
+    const fn unchanged(self) -> &'static str {
+        match self {
+            Self::Pause => "already paused",
+            Self::Resume => "already active",
+            Self::Unmanage => "already unmanaged",
+            Self::Manage => "already managed",
+        }
+    }
+}
+
+fn outcome_name(outcome: ProjectStateOutcomeKind) -> &'static str {
+    match outcome {
+        ProjectStateOutcomeKind::Changed => "changed",
+        ProjectStateOutcomeKind::Held => "held",
+        ProjectStateOutcomeKind::Unchanged | ProjectStateOutcomeKind::Unspecified => "unchanged",
+    }
+}
+
+/// One line per project and a summary, or the outcomes as JSON.
+fn outcomes_output(
+    change: StateChange,
+    outcomes: &[pb::ProjectStateOutcome],
+    json_output: bool,
+) -> Result<Outcome, Error> {
+    if json_output {
+        let records = outcomes
+            .iter()
+            .map(|outcome| json!({"id": outcome.project_id, "outcome": outcome_name(outcome.outcome())}))
+            .collect::<Vec<_>>();
+        return Outcome::json(ExitCode::Success, &records);
+    }
+    let mut lines = Vec::with_capacity(outcomes.len() + 1);
+    let (mut changed, mut unchanged, mut held) = (0, 0, 0);
+    for outcome in outcomes {
+        let id = &outcome.project_id;
+        lines.push(match outcome.outcome() {
+            ProjectStateOutcomeKind::Changed => {
+                changed += 1;
+                format!("{} {id}", change.changed())
+            }
+            ProjectStateOutcomeKind::Held => {
+                held += 1;
+                format!("Held {id}: paused by ID; resume it with `mimux project resume {id}`")
+            }
+            ProjectStateOutcomeKind::Unchanged | ProjectStateOutcomeKind::Unspecified => {
+                unchanged += 1;
+                format!("Kept {id}: {}", change.unchanged())
+            }
+        });
+    }
+    let noun = |count: usize| if count == 1 { "project" } else { "projects" };
+    let mut summary = format!(
+        "{} {changed} {}, {unchanged} unchanged",
+        change.changed(),
+        noun(changed)
+    );
+    if held > 0 {
+        let _ = write!(summary, ", {held} held");
+    }
+    lines.push(summary);
+    Ok(Outcome::success(lines.join("\n")))
 }
 
 fn mutation_output(
@@ -183,6 +506,17 @@ fn mutation_output(
             "{action} project: {}",
             render_project_identifier(project_id.as_ref(), status)
         )))
+    }
+}
+
+fn selection_error(error: &mimux_models::ProjectCheckoutSelectionError) -> Error {
+    match error {
+        mimux_models::ProjectCheckoutSelectionError::NotFound(_) => {
+            Error::NotFound(error.to_string())
+        }
+        mimux_models::ProjectCheckoutSelectionError::Unmanaged(_) => {
+            Error::Conflict(error.to_string())
+        }
     }
 }
 
@@ -232,6 +566,11 @@ fn project_json(project: &Project) -> Value {
         "mux_session_name": project.mux_session_name().to_string(),
         "color": project.configured_color().map(|color| color.to_string()),
         "status": project.status().as_str(),
+        "paused_by": project.status().paused_by().map(mimux_models::ProjectPauseSelector::as_str),
+        "git_remote": project.git_remote().map(ToString::to_string),
+        "affiliation": project.affiliation().as_str(),
+        "groups": project.groups().to_strings(),
+        "include_in_full_export": project.include_in_full_export(),
         "appearance": {
             "icon": project.appearance().icon().as_str(),
             "color": project.appearance().color().to_string(),

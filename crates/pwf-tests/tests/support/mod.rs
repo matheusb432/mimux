@@ -36,6 +36,17 @@ use pwf_wire::task::{RawTaskTags, StoredBlockedBy, TaskRecord};
 
 mod database;
 
+/// A project store over the test catalogue kept in `pool`, resolving `~/` against
+/// `/home/tester`.
+pub(crate) fn project_store(
+    pool: &sqlx::SqlitePool,
+) -> pwf_infra::project_store::SqliteProjectStore {
+    pwf_infra::project_store::SqliteProjectStore::with_test_catalogue(
+        pool.clone(),
+        pwf_models::project::HomeDirectory::new("/home/tester".into()),
+    )
+}
+
 pub(crate) use database::{insert_project, insert_unrelated_invalid_project};
 pub(crate) use pwf_application::testing::{
     blocked_by, stored_blocked_by, task_record, task_timestamp,

@@ -1,10 +1,16 @@
 //! Annotates filesystem discovery results with the current project catalogue state.
 
-use gtl_models::{projects::catalogue::PROJECTS_MAX, repository::traversal::RepositoryTarget};
+use gtl_models::{
+    projects::catalogue::{PROJECTS_MAX, ProjectStatus},
+    repository::traversal::RepositoryTarget,
+};
 use gtl_wire::viewer::projects::{
     DiscoveredProjectRepository, ProjectDiscovery, ProjectDiscoveryState,
 };
 use sqlx::SqliteConnection;
+
+use super::catalogue::has_settings;
+use crate::ports::ProjectCatalogue;
 
 pub struct AnnotateProjectRepositories {
     pub root: String,
@@ -14,6 +20,7 @@ pub struct AnnotateProjectRepositories {
 #[cqrsy::query]
 pub async fn execute(
     request: AnnotateProjectRepositories,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<ProjectDiscovery> {
     let AnnotateProjectRepositories { root, repositories } = request;
@@ -21,30 +28,23 @@ pub async fn execute(
         repositories.len() <= usize::from(PROJECTS_MAX),
         "too many repositories were discovered"
     );
+    let projects = catalogue.list_catalogue_projects().await?;
     let mut discovered = Vec::with_capacity(repositories.len());
     for repository in repositories {
         let source = repository.path.to_string();
-        let existing = sqlx::query!(
-            r#"SELECT p.id AS "id!", p.paused_at IS NOT NULL AS "paused!: bool",
-                p.unmanaged_at IS NOT NULL AS "unmanaged!: bool"
-            FROM git_projects p JOIN git_project_sources s USING (source_id)
-            WHERE s.source_kind = 'directory' AND s.source_value = ?1"#,
-            source,
-        )
-        .fetch_optional(&mut *connection)
-        .await?;
-        let state = match existing {
+        let held = projects
+            .iter()
+            .find(|project| project.metadata.source.as_ref() == source);
+        // A catalogue project the module keeps no settings for is one an import restores.
+        let state = match held {
             None => ProjectDiscoveryState::New,
-            Some(existing) => {
-                let id = existing.id.try_into()?;
-                if existing.unmanaged {
-                    ProjectDiscoveryState::Unmanaged(id)
-                } else if existing.paused {
-                    ProjectDiscoveryState::Paused(id)
-                } else {
-                    ProjectDiscoveryState::Active(id)
-                }
+            Some(held) if !has_settings(held.id.as_ref(), connection).await? => {
+                ProjectDiscoveryState::Unmanaged(held.id.clone())
             }
+            Some(held) if held.status == ProjectStatus::Paused => {
+                ProjectDiscoveryState::Paused(held.id.clone())
+            }
+            Some(held) => ProjectDiscoveryState::Active(held.id.clone()),
         };
         discovered.push(DiscoveredProjectRepository {
             path: repository.path,

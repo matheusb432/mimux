@@ -175,50 +175,36 @@ mod tests {
     async fn migrated_schema_enforces_current_constraints() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         migrate_database(&pool).await.unwrap();
-        sqlx::query(
-            "INSERT INTO tasks_project_sources (kind, value) VALUES ('directory', '/work/foo')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        sqlx::query("INSERT INTO tasks_projects (id, project_source_id, title, tasks_kind, tasks_path) VALUES ('FOO', 1, 'foo', 'directory', '/tasks/foo')")
+        sqlx::query("INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path) VALUES ('FOO', 'directory', '/tasks/foo')")
             .execute(&pool).await.unwrap();
         assert!(
-            sqlx::query("UPDATE tasks_projects SET id = 'lower'")
+            sqlx::query("UPDATE tasks_project_settings SET project_id = 'lower'")
                 .execute(&pool)
                 .await
                 .is_err()
         );
+        sqlx::query("UPDATE tasks_project_settings SET obsidian_vault = '/notes'")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert!(
-            sqlx::query("UPDATE tasks_projects SET project_source_id = 99")
-                .execute(&pool)
-                .await
-                .is_err()
-        );
-        sqlx::query(
-            "UPDATE tasks_projects SET project_source_id = NULL, obsidian_vault = '/notes'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert!(
-            sqlx::query("UPDATE tasks_projects SET obsidian_vault = ' '")
+            sqlx::query("UPDATE tasks_project_settings SET obsidian_vault = ' '")
                 .execute(&pool)
                 .await
                 .is_err()
         );
         let snapshot_enabled: bool =
-            sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_projects")
+            sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_project_settings")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
         assert!(!snapshot_enabled);
         for statement in [
-            "UPDATE tasks_projects SET snapshot_enabled = -1",
-            "UPDATE tasks_projects SET snapshot_enabled = 2",
-            "UPDATE tasks_projects SET snapshot_enabled = NULL",
-            "UPDATE tasks_projects SET snapshot_enabled = 'true'",
-            "UPDATE tasks_projects SET snapshot_enabled = 0.5",
+            "UPDATE tasks_project_settings SET snapshot_enabled = -1",
+            "UPDATE tasks_project_settings SET snapshot_enabled = 2",
+            "UPDATE tasks_project_settings SET snapshot_enabled = NULL",
+            "UPDATE tasks_project_settings SET snapshot_enabled = 'true'",
+            "UPDATE tasks_project_settings SET snapshot_enabled = 0.5",
         ] {
             assert!(
                 sqlx::query(statement).execute(&pool).await.is_err(),
@@ -226,15 +212,16 @@ mod tests {
             );
         }
         for enabled in [true, false] {
-            sqlx::query("UPDATE tasks_projects SET snapshot_enabled = ?")
+            sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = ?")
                 .bind(enabled)
                 .execute(&pool)
                 .await
                 .unwrap();
-            let stored: bool = sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_projects")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+            let stored: bool =
+                sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_project_settings")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
             assert_eq!(stored, enabled);
         }
     }
@@ -244,7 +231,7 @@ mod tests {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         migrate_database(&pool).await.unwrap();
         for statement in [
-            "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', '/tasks/foo'), ('BAR', 'bar', 'directory', '/tasks/bar')",
+            "INSERT INTO tasks_project_settings (project_id, tasks_kind, tasks_path) VALUES ('FOO', 'directory', '/tasks/foo'), ('BAR', 'directory', '/tasks/bar')",
             "INSERT INTO tasks_task_groups (id, project_id, parent_id, name) VALUES (1, 'FOO', NULL, 'release_prep'), (2, 'FOO', 1, 'docs'), (3, 'BAR', NULL, 'other')",
             "INSERT INTO tasks_task_group_members (project_id, task_number, group_id) VALUES ('FOO', 1, 2)",
             "INSERT INTO tasks_task_fold_choices (project_id, task_number, followup) VALUES ('FOO', 1, 1)",
@@ -268,10 +255,12 @@ mod tests {
                 "{statement}"
             );
         }
-        sqlx::query("UPDATE tasks_projects SET id = 'ZED' WHERE id = 'FOO'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE tasks_project_settings SET project_id = 'ZED' WHERE project_id = 'FOO'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT project_id, task_number FROM tasks_task_group_members
              UNION ALL SELECT project_id, task_number FROM tasks_task_fold_choices",
@@ -295,5 +284,163 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(members, 0);
+    }
+
+    type SettingsRow = (String, String, Option<String>, bool, Option<i64>, String);
+    type LegacyProjectRow = (
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+    );
+    type GroupingRow = (String, Option<String>, Option<i64>, Option<bool>);
+
+    /// A database at the tasks catalog's first migration holding two projects, one sourced and
+    /// paused with a nested group, a member, a fold choice, and a pause record.
+    async fn database_before_the_settings_migration() -> SqlitePool {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let settings_version = super::FIXTURE_MIGRATOR
+            .iter()
+            .map(|migration| migration.version)
+            .max()
+            .unwrap();
+        let before = sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(
+                super::FIXTURE_MIGRATOR
+                    .iter()
+                    .filter(|migration| migration.version < settings_version)
+                    .cloned()
+                    .collect(),
+            ),
+            ..sqlx::migrate::Migrator::DEFAULT
+        };
+        before.run(&pool).await.unwrap();
+        for statement in [
+            "INSERT INTO local_machine (name) VALUES ('tower')",
+            "INSERT INTO replica_store (replica_store_id, incarnation, sync_rev, clock_hlc, applying) VALUES (1, 7, 0, 0, 1)",
+            "INSERT INTO tasks_project_sources (id, kind, value) VALUES (1, 'directory', '~/projects/foo')",
+            "INSERT INTO tasks_projects (id, project_source_id, title, tasks_kind, tasks_path, created_at, paused_at, obsidian_vault, snapshot_enabled, last_task_number, landing_mode) VALUES ('FOO', 1, 'Foo', 'directory', '~/tasks/foo', '2026-01-02T00:00:00.000Z', '2026-03-04T00:00:00.000Z', '~/notes', 1, 12, 'builtin')",
+            "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path, created_at) VALUES ('BAR', 'Bar', 'directory', '/tasks/bar', '2026-01-03T00:00:00.000Z')",
+            "INSERT INTO tasks_task_groups (id, project_id, parent_id, name) VALUES (1, 'FOO', NULL, 'release'), (2, 'FOO', 1, 'docs')",
+            "INSERT INTO tasks_task_group_members (project_id, task_number, group_id) VALUES ('FOO', 3, 2)",
+            "INSERT INTO tasks_task_fold_choices (project_id, task_number, followup) VALUES ('FOO', 3, 1)",
+            "INSERT INTO replica_record (kind, key, version_hlc, version_machine, sync_rev, deleted) VALUES ('tasks.project_pause', 'FOO', 5, 'gus', 1, 0)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        pool
+    }
+
+    #[tokio::test]
+    async fn the_settings_migration_keeps_each_projects_settings_and_registration() {
+        let pool = database_before_the_settings_migration().await;
+
+        migrate_database(&pool).await.unwrap();
+
+        let settings: Vec<SettingsRow> = sqlx::query_as(
+            "SELECT project_id, tasks_path, obsidian_vault, snapshot_enabled, last_task_number, \
+             landing_mode FROM tasks_project_settings ORDER BY project_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            settings,
+            [
+                (
+                    "BAR".into(),
+                    "/tasks/bar".into(),
+                    None,
+                    false,
+                    None,
+                    "off".into()
+                ),
+                (
+                    "FOO".into(),
+                    "~/tasks/foo".into(),
+                    Some("~/notes".into()),
+                    true,
+                    Some(12),
+                    "builtin".into()
+                ),
+            ]
+        );
+        let legacy: Vec<LegacyProjectRow> = sqlx::query_as(
+            "SELECT project_id, title, source_directory, tasks_path, created_at, paused_at \
+             FROM tasks_legacy_projects ORDER BY project_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            legacy,
+            [
+                (
+                    "BAR".into(),
+                    "Bar".into(),
+                    None,
+                    "/tasks/bar".into(),
+                    "2026-01-03T00:00:00.000Z".into(),
+                    None
+                ),
+                (
+                    "FOO".into(),
+                    "Foo".into(),
+                    Some("~/projects/foo".into()),
+                    "~/tasks/foo".into(),
+                    "2026-01-02T00:00:00.000Z".into(),
+                    Some("2026-03-04T00:00:00.000Z".into())
+                ),
+            ]
+        );
+        let pauses: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM replica_record WHERE kind = 'tasks.project_pause'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(pauses, 0);
+    }
+
+    #[tokio::test]
+    async fn the_settings_migration_keeps_grouping_under_each_projects_settings() {
+        let pool = database_before_the_settings_migration().await;
+
+        migrate_database(&pool).await.unwrap();
+
+        let grouping: Vec<GroupingRow> = sqlx::query_as(
+            "SELECT task_group.name, parent.name, member.task_number, fold.followup \
+             FROM tasks_task_groups AS task_group \
+             LEFT JOIN tasks_task_groups AS parent ON parent.id = task_group.parent_id \
+             LEFT JOIN tasks_task_group_members AS member ON member.group_id = task_group.id \
+             LEFT JOIN tasks_task_fold_choices AS fold \
+                 ON fold.project_id = member.project_id AND fold.task_number = member.task_number \
+             ORDER BY task_group.name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            grouping,
+            [
+                ("docs".into(), Some("release".into()), Some(3), Some(true)),
+                ("release".into(), None, None, None),
+            ]
+        );
+        sqlx::query("DELETE FROM tasks_project_settings WHERE project_id = 'FOO'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM tasks_task_groups) \
+                 + (SELECT count(*) FROM tasks_task_group_members) \
+                 + (SELECT count(*) FROM tasks_task_fold_choices)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(remaining, 0);
     }
 }

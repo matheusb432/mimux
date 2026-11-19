@@ -245,15 +245,14 @@ Each box normally runs its own server, which replicates with its peers as [`repl
 ```toml
 socket_path = "/run/user/1000/pwf-remote/pwf.sock" # absolute; Unix only
 box_name = "laptop" # 1-64 ASCII letters, digits, '-', '_', or '.'
-default_project_scope = ["ALP", "BET"] # distinct project IDs; omit for every active project
 ```
 
 Every key is optional.
-`default_project_scope` limits `pwf task list`, `pwf list`, and terminal-UI startup outside registered directories to its projects; `pwf scope set` and `pwf scope clear` edit it in place, keeping other keys and comments.
+Clients ignore a `default_project_scope` key, since the active mimux profile sets the [default scope](cli.md#default-project-scope).
 `PWF_RUNTIME_DIR` overrides `socket_path`; without either, clients use the resident server's default endpoint.
 The socket's parent directory must be owned by the current user with mode 0700.
 Clients send `box_name` as `pwf-box-name` request metadata, and the server records it with each change it applies.
-Unknown keys, malformed TOML, a relative `socket_path`, and an invalid `box_name` or `default_project_scope` fail the command with the file path and cause before any request is sent.
+Unknown keys, malformed TOML, a relative `socket_path`, and an invalid `box_name` fail the command with the file path and cause before any request is sent.
 The tasks module's own box name is mimux's machine name, as [the tasks guide](README.md#hosting) describes.
 Each client process reads the file once at connection.
 

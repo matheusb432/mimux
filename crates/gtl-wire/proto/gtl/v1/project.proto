@@ -8,7 +8,8 @@ import "gtl/v1/repository_status.proto";
 import "gtl/v1/repository_sync.proto";
 
 service ProjectService {
-  // Creates one active managed project and returns its ID.
+  // Makes one project a git project and returns its ID: registers it in core's project list when
+  // core lacks it, or adopts core's project of that ID when its title matches.
   rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
 
   // Gets a managed project, including a paused project.
@@ -20,25 +21,26 @@ service ProjectService {
   // Lists active projects in ascending project ID order.
   rpc ListActiveProjects(ListActiveProjectsRequest) returns (ListActiveProjectsResponse);
 
-  // Pauses one managed project.
+  // Pauses one managed project in core's project list, for every module.
   rpc PauseProject(PauseProjectRequest) returns (PauseProjectResponse);
 
-  // Resumes one managed project.
+  // Resumes one managed project in core's project list, for every module.
   rpc ResumeProject(ResumeProjectRequest) returns (ResumeProjectResponse);
 
-  // Restores projects to the managed catalogue.
+  // Unimplemented: `mimux project manage` owns project membership.
   rpc ManageProjects(ManageProjectsRequest) returns (ManageProjectsResponse);
 
-  // Removes projects from the managed catalogue without changing their trees.
+  // Unimplemented: `mimux project unmanage` owns project membership.
   rpc UnmanageProjects(UnmanageProjectsRequest) returns (UnmanageProjectsResponse);
   rpc PushProjectRepositories(PushProjectRepositoriesRequest) returns (PushProjectRepositoriesResponse);
   rpc PullProjectRepositories(PullProjectRepositoriesRequest) returns (PullProjectRepositoriesResponse);
   rpc GetProjectRepositoryStatuses(GetProjectRepositoryStatusesRequest) returns (GetProjectRepositoryStatusesResponse);
 
-  // Reads this machine's default project scope.
+  // Reads this machine's default project scope: the active mimux profile's projects.
   rpc GetProjectScope(GetProjectScopeRequest) returns (GetProjectScopeResponse);
 
-  // Sets or clears this machine's default project scope; later reads and defaults observe it.
+  // Fails with ProjectFailureScopeFollowsProfile: `mimux profile activate` and
+  // `mimux profile projects` change the scope.
   rpc UpdateProjectScope(UpdateProjectScopeRequest) returns (UpdateProjectScopeResponse);
 
   // Streams the branch state of the default scope's active projects: all of it first, then all of
@@ -109,7 +111,7 @@ message PushProjectBranchResponse {
 
 // Projects that batch operations and the terminal UI cover by default on this machine.
 message ProjectScope {
-  // Canonical project IDs without duplicates, in ascending order in responses; never empty.
+  // Canonical project IDs without duplicates, in ascending order in responses.
   // IDs need not belong to this machine's catalogue.
   repeated string project_ids = 1;
 }
@@ -117,7 +119,7 @@ message ProjectScope {
 message GetProjectScopeRequest {}
 
 message GetProjectScopeResponse {
-  // Absent when no scope is set, so defaults cover every project.
+  // Absent when no mimux profile is active, so defaults cover every project.
   ProjectScope scope = 1;
 }
 
@@ -135,11 +137,11 @@ message UpdateProjectScopeResponse {}
 // Whether a project query applies this machine's default project scope.
 enum ProjectScopeFilter {
   PROJECT_SCOPE_FILTER_UNSPECIFIED = 0;
-  // The scope's projects, or every project when no scope is set.
+  // The scope's projects, or every project when no mimux profile is active.
   PROJECT_SCOPE_FILTER_DEFAULT_SCOPE = 1;
   // Every project, ignoring the scope.
   PROJECT_SCOPE_FILTER_ALL = 2;
-  // Only the scope's projects; fails with ProjectFailureScopeUnset when no scope is set.
+  // Only the scope's projects; fails with ProjectFailureScopeUnset when no mimux profile is active.
   PROJECT_SCOPE_FILTER_DEFAULT_SCOPE_ONLY = 3;
 }
 

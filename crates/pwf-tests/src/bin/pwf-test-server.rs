@@ -1,12 +1,13 @@
 //! Runs the tasks module alone, as pwf's process suites need it: on pwf's socket, over the
 //! database `PWF_DATABASE_PATH` names, with `PWF_TEST_FLEET` naming a TOML file of this box's
-//! `box_name` and its `peers`, which the server rereads while it runs. mimux-server hosts the
-//! module in production.
+//! `box_name` and its `peers`, which the server rereads while it runs, and with the project
+//! catalogue kept in that database in place of core's. mimux-server hosts the module in
+//! production.
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Context as _;
-use pwf_infra::user_settings::TomlSettingsStore;
+use pwf_infra::{project_catalogue_fake::FakeProjectCatalogue, user_settings::TomlSettingsStore};
 use pwf_models::{change::BoxName, fleet::Fleet, project::HomeDirectory};
 use pwf_server::{AppState, LocalEndpoint, LocalListener, ServerLifecycle, serve_alone};
 use serde::Deserialize;
@@ -66,7 +67,14 @@ async fn main() -> anyhow::Result<()> {
     let fleet_file = std::env::var_os("PWF_TEST_FLEET").map(PathBuf::from);
     let (fleet_sender, fleet) = watch::channel(read_fleet(fleet_file.as_ref())?);
     tokio::spawn(follow_fleet(fleet_file, fleet_sender));
-    let state = AppState::new(pool, home, TomlSettingsStore::from_environment(), fleet);
+    let catalogue = Arc::new(FakeProjectCatalogue::new(pool.clone()));
+    let state = AppState::new(
+        pool,
+        home,
+        TomlSettingsStore::from_environment(),
+        fleet,
+        catalogue,
+    );
     let endpoint = LocalEndpoint::from_environment()?;
     let listener = LocalListener::bind(&endpoint, Duration::from_secs(1)).await?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

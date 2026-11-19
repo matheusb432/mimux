@@ -88,10 +88,6 @@ impl CliFixture {
         Ok(fixture)
     }
 
-    pub fn write_settings(&self, contents: &str) -> Result<()> {
-        std::fs::write(self.config_path(), contents).context("write fixture settings")
-    }
-
     pub fn config_path(&self) -> PathBuf {
         self.temporary.path().join("config.toml")
     }

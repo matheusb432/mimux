@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pwf_application::task::task_claims::TaskClaims;
+use pwf_application::{ports::project_catalogue::ProjectCatalogue, task::task_claims::TaskClaims};
 use pwf_infra::{
     clock::LocalClock, obsidian::ObsidianStore, session::LocalProjectDirectoryClient,
     task_group_store::SqliteTaskGroupStore, task_grouping_advisor::ClaudeTaskGroupingAdvisor,
@@ -72,16 +72,34 @@ impl AppState {
         self
     }
 
+    /// Composes the module over the test catalogue kept in `pool`, for tests.
+    #[cfg(test)]
+    pub(crate) fn with_test_catalogue(
+        pool: SqlitePool,
+        home: HomeDirectory,
+        user_settings: TomlSettingsStore,
+        fleet: watch::Receiver<Fleet>,
+    ) -> Self {
+        let catalogue = pwf_infra::project_catalogue_fake::FakeProjectCatalogue::new(pool.clone());
+        Self::new(pool, home, user_settings, fleet, Arc::new(catalogue))
+    }
+
+    /// Composes the module over `pool`'s tasks tables and `catalogue`'s projects.
     #[must_use]
     pub fn new(
         pool: SqlitePool,
         home: HomeDirectory,
         user_settings: TomlSettingsStore,
         fleet: watch::Receiver<Fleet>,
+        catalogue: Arc<dyn ProjectCatalogue>,
     ) -> Self {
         let registry_changed = Arc::new(tokio::sync::Notify::new());
-        let projects = pwf_infra::project_store::SqliteProjectStore::new(pool.clone())
-            .with_change_notifier(Arc::clone(&registry_changed));
+        let projects = pwf_infra::project_store::SqliteProjectStore::new(
+            pool.clone(),
+            catalogue,
+            home.clone(),
+        )
+        .with_change_notifier(Arc::clone(&registry_changed));
         let local_claims_revision = Arc::new(watch::channel(0_u64).0);
         let task_claims = TaskClaims::with_local_change_listener({
             let local_claims_revision = Arc::clone(&local_claims_revision);

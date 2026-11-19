@@ -12,7 +12,49 @@ pub fn project_landing_message(landing: ProjectLanding) -> pb::ProjectLanding {
     landing.into()
 }
 
+use pwf_wire::project::{ProjectId, ProjectIdSet};
+
 use crate::{ClientError, PolicyChannel, RequestPolicy};
+
+/// The projects task lists and the terminal UI cover when a command names none, which the box's
+/// active mimux profile sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DefaultProjectScope {
+    /// No mimux profile is active, so task lists cover every active project.
+    Unset,
+    /// The active profile and the projects it shows, in its order; `None` while it shows none,
+    /// when task lists cover every active project.
+    Profile {
+        name: String,
+        projects: Option<ProjectIdSet>,
+    },
+}
+
+impl DefaultProjectScope {
+    #[must_use]
+    pub fn projects(&self) -> Option<&ProjectIdSet> {
+        match self {
+            Self::Unset => None,
+            Self::Profile { projects, .. } => projects.as_ref(),
+        }
+    }
+}
+
+impl From<pb::GetDefaultScopeResponse> for DefaultProjectScope {
+    fn from(response: pb::GetDefaultScopeResponse) -> Self {
+        let Some(name) = response.profile_name else {
+            return Self::Unset;
+        };
+        let projects = ProjectIdSet::try_new(
+            response
+                .project_ids
+                .into_iter()
+                .filter_map(|id| ProjectId::try_new(id).ok()),
+        )
+        .ok();
+        Self::Profile { name, projects }
+    }
+}
 
 /// Selects the project whose task or source directory most deeply contains `directory`.
 ///
@@ -199,6 +241,14 @@ impl ProjectClient {
             .await
             .map(tonic::Response::into_inner)
             .map_err(|status| ClientError::from_mutation(status, None))
+    }
+
+    pub async fn get_default_scope(&self) -> Result<DefaultProjectScope, ClientError> {
+        self.client()
+            .get_default_scope(pb::GetDefaultScopeRequest {})
+            .await
+            .map(|response| response.into_inner().into())
+            .map_err(Into::into)
     }
 
     pub async fn get_fleet(&self) -> Result<pb::GetFleetResponse, ClientError> {

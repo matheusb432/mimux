@@ -109,21 +109,30 @@ impl Default for WorkspaceReplication {
     }
 }
 
-/// Every module's record kinds this box replicates: core's, then the tasks module's.
-pub(crate) type ModuleRecordKinds =
-    CombinedRecordKinds<CoreRecordKinds<SqliteWorkspaceStore>, pwf_server::TasksRecordKinds>;
+/// Every module's record kinds this box replicates: core's, then the tasks module's, then the git
+/// module's.
+pub(crate) type ModuleRecordKinds = CombinedRecordKinds<
+    CombinedRecordKinds<CoreRecordKinds<SqliteWorkspaceStore>, pwf_server::TasksRecordKinds>,
+    gtl_server::GitRecordKinds,
+>;
 
 /// What applying one record changed, in the module that applied it.
-pub(crate) type ModuleApplied =
-    CombinedApplied<(WorkspaceRecordKind, WorkspaceApplied), pwf_server::TasksApplied>;
+pub(crate) type ModuleApplied = CombinedApplied<
+    CombinedApplied<(WorkspaceRecordKind, WorkspaceApplied), pwf_server::TasksApplied>,
+    gtl_server::GitApplied,
+>;
 
-/// The record kinds this box replicates: core's, applying through the shared stores, and the
-/// tasks module's, resolving its projects' `~/` paths against this user's home.
+/// The record kinds this box replicates: core's, applying through the shared stores, the tasks
+/// module's, resolving its projects' `~/` paths against this user's home, and the git module's
+/// project settings.
 pub(crate) fn record_kinds(db: &SqliteAppDb) -> anyhow::Result<ModuleRecordKinds> {
     let home = crate::tasks_module::user_home()?;
     CombinedRecordKinds::new(
-        CoreRecordKinds::new(db.workspace())?,
-        pwf_server::TasksRecordKinds::new(home)?,
+        CombinedRecordKinds::new(
+            CoreRecordKinds::new(db.workspace())?,
+            pwf_server::TasksRecordKinds::new(home)?,
+        )?,
+        gtl_server::GitRecordKinds::new()?,
     )
 }
 
@@ -726,9 +735,15 @@ pub(crate) async fn publish_kinds(
     let mut tasks_applied = false;
     for (_, applied) in applied {
         let (kind, effects) = match applied {
-            CombinedApplied::First(core) => core,
-            CombinedApplied::Second(_) => {
+            CombinedApplied::First(CombinedApplied::First(core)) => core,
+            CombinedApplied::First(CombinedApplied::Second(_)) => {
                 tasks_applied = true;
+                continue;
+            }
+            // The git module reads its settings beside core's projects, so it follows the
+            // catalogue.
+            CombinedApplied::Second(_) => {
+                changes.push(CommittedChange::ProjectCatalog);
                 continue;
             }
         };

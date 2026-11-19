@@ -185,13 +185,9 @@ impl ProjectBranchesTasks {
 
 /// The scoped active projects; none when the catalogue or scope cannot be read.
 async fn scoped_projects(state: &AppState) -> Vec<ViewerProject> {
-    let store = state.project_scope.clone();
-    let scope = tokio::task::spawn_blocking(move || {
-        get_project_scope::execute(GetProjectScope, &store).map_err(anyhow::Error::from)
-    })
-    .await
-    .map_err(anyhow::Error::from)
-    .and_then(|scope| scope);
+    let scope =
+        get_project_scope::execute(GetProjectScope, state.database.project_catalogue().as_ref())
+            .await;
     let scope = match scope {
         Ok(scope) => scope,
         Err(error) => {
@@ -200,10 +196,12 @@ async fn scoped_projects(state: &AppState) -> Vec<ViewerProject> {
         }
     };
     let projects = async {
+        let catalogue = state.database.catalogue_projects().await?;
         let mut connection = state.database.connection().await?;
         list_viewer_projects::by_status(
             ProjectStatusFilter::Active,
             scope.as_ref(),
+            &catalogue,
             &mut connection,
         )
         .await

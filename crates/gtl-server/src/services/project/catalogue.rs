@@ -2,8 +2,8 @@ use gtl_application::projects::catalogue::create_project::CreateProject;
 use gtl_models::{
     failure::ErrorClass,
     projects::catalogue::{
-        Project, ProjectGroups, ProjectMetadata, ProjectMutation, ProjectMutationOutcome,
-        ProjectOperationMode, ProjectStatus,
+        Project, ProjectGroups, ProjectMetadata, ProjectMutationOutcome, ProjectOperationMode,
+        ProjectStatus,
     },
 };
 use gtl_wire::v1;
@@ -112,16 +112,6 @@ pub(super) fn outcome(outcome: ProjectMutationOutcome) -> i32 {
         ProjectMutationOutcome::Changed => v1::ProjectMutationOutcome::Changed,
         ProjectMutationOutcome::Unchanged => v1::ProjectMutationOutcome::Unchanged,
     }) as i32
-}
-
-pub(super) fn mutations(values: Vec<ProjectMutation>) -> Vec<v1::ProjectMutation> {
-    values
-        .into_iter()
-        .map(|mutation| v1::ProjectMutation {
-            project_id: mutation.id.to_string(),
-            outcome: outcome(mutation.outcome),
-        })
-        .collect()
 }
 
 pub(super) fn lock_error(error: &anyhow::Error) -> Status {

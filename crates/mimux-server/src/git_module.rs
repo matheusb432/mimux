@@ -14,6 +14,10 @@ use gtl_server::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod catalogue;
+
+pub(crate) use catalogue::CoreProjectCatalogue;
+
 /// gtl's clients find the module's socket under this variable's directory, as they found
 /// gtl-server's.
 const DATA_DIRECTORY_VARIABLE: &str = "GIT_TOOLS_DATA_DIR";
@@ -22,8 +26,8 @@ const LISTENER_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 const LISTENER_BIND_ATTEMPTS: u32 = 10;
 const LISTENER_BIND_RETRY: Duration = Duration::from_millis(500);
 
-/// The git module's data root: gtl's own, which holds its socket, artifacts, diffs, project
-/// scope, and the legacy database it imports.
+/// The git module's data root: gtl's own, which holds its socket, artifacts, diffs, and the
+/// legacy database it imports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GitDataRoot(PathBuf);
 
@@ -103,14 +107,15 @@ pub(crate) fn diff_window(hermetic: bool, port: u16) -> Option<DiffWindowCommand
 }
 
 impl GitModuleHost {
-    /// Binds gtl's local socket, then starts the module on the application database and serves
-    /// the socket until `shutdown` is cancelled.
+    /// Binds gtl's local socket, then starts the module on the application database, reading
+    /// core's projects through `catalogue`, and serves the socket until `shutdown` is cancelled.
     ///
     /// Owning the socket first keeps a legacy gtl-server from writing the database the module
     /// imports. When the socket stays taken or the module cannot start, the error explains why
     /// and the application serves without the git module.
     pub(crate) async fn start(
         database_path: &Path,
+        catalogue: gtl_server::SharedProjectCatalogue,
         data_root: &GitDataRoot,
         settings: GitSettings,
         peers: GitPeers,
@@ -120,9 +125,16 @@ impl GitModuleHost {
         let endpoint = LocalEndpoint::from_root(data_root.as_path())
             .with_context(|| format!("locating gtl's socket under {}", data_root.0.display()))?;
         let listener = bind_listener(&endpoint).await?;
-        let module = GitModule::start(database_path, &data_root.0, settings, peers, diff_window)
-            .await
-            .context("starting the git module")?;
+        let module = GitModule::start(
+            database_path,
+            catalogue,
+            &data_root.0,
+            settings,
+            peers,
+            diff_window,
+        )
+        .await
+        .context("starting the git module")?;
         match module.legacy_import() {
             LegacyImport::Imported { rows } => tracing::info!(
                 rows,

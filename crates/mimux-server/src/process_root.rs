@@ -233,6 +233,7 @@ async fn serve(
         })?;
     adopt_local_machine_name(&pool, &local_machine).await?;
     open_replica_store(&mimux_infra::app_db::SqliteAppDb::new(pool.clone())).await?;
+    import_loom_catalogue(&pool, arguments.hermetic, data_root.as_path()).await?;
     let configured_lifecycle = saved_startup_lifecycle(&pool).await?;
     let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
     let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
@@ -345,6 +346,7 @@ async fn serve_connections(
             .map(|host| host.as_ref().to_owned()),
     );
     let git_module = start_git_module(
+        &state,
         hermetic,
         listeners.bound_address.port(),
         data_root.as_path(),
@@ -446,20 +448,15 @@ async fn start_tasks_module(
         fleet_sender,
         shutdown.clone(),
     ));
-    let mut module = crate::tasks_module::TasksModuleHost::start(
-        state.database.clone(),
-        &paths,
-        fleet,
-        shutdown,
-    )
-    .await
-    .inspect_err(|error| {
-        tracing::error!(
-            error = format!("{error:#}"),
-            "serving without the tasks module"
-        );
-    })
-    .ok()?;
+    let mut module = crate::tasks_module::TasksModuleHost::start(state, &paths, fleet, shutdown)
+        .await
+        .inspect_err(|error| {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "serving without the tasks module"
+            );
+        })
+        .ok()?;
     module.attach(state, shutdown);
     if let Err(error) = open_replica_store(&state.db).await {
         tracing::error!(
@@ -480,6 +477,7 @@ pub(crate) struct ModuleRoutes {
 /// Starts the git module beside the application; the application serves on without it when it
 /// cannot start, such as while a legacy gtl-server still holds gtl's socket.
 async fn start_git_module(
+    state: &AppState,
     hermetic: bool,
     port: u16,
     application_data_root: &std::path::Path,
@@ -494,8 +492,10 @@ async fn start_git_module(
     } else {
         gtl_server::GitSettings::User
     };
-    crate::git_module::GitModuleHost::start(
+    let catalogue = crate::git_module::CoreProjectCatalogue::start(state);
+    let host = crate::git_module::GitModuleHost::start(
         database_path,
+        catalogue.clone(),
         &data_root,
         settings,
         peers,
@@ -509,7 +509,18 @@ async fn start_git_module(
             "serving without the git module"
         );
     })
-    .ok()
+    .ok()?;
+    let registered = match resolved_home() {
+        Ok(home) => catalogue.register_legacy_projects(&home).await,
+        Err(error) => Err(error),
+    };
+    if let Err(error) = registered {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "registering the git module's legacy projects in core failed"
+        );
+    }
+    Some(host)
 }
 
 /// Starts what serves the other boxes and clients beside the gRPC listener: workspace replication
@@ -567,6 +578,52 @@ async fn adopt_local_machine_name(
             machine_previous = %name_previous,
             "`remote.name` changed; saved tabs on the previous name now read as that machine's"
         );
+    }
+    Ok(())
+}
+
+/// Merges loom-server's catalogue into core's projects and profiles on the first start beside it,
+/// before anything reads the project list; a hermetic server reads only its own data root.
+async fn import_loom_catalogue(
+    pool: &sqlx::SqlitePool,
+    hermetic: bool,
+    data_root: &std::path::Path,
+) -> anyhow::Result<()> {
+    use mimux_infra::projects::loom_import::{LoomImport, LoomLegacyPaths, import_loom_database};
+    let home = resolved_home()?;
+    let loom_directory = if hermetic {
+        data_root.join("loom")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map_or_else(|| home.join(".local/share"), PathBuf::from)
+            .join("loom")
+    };
+    let paths = LoomLegacyPaths::from_data_directory(&loom_directory);
+    match import_loom_database(pool, &paths, &home)
+        .await
+        .context("importing loom-server's catalogue")?
+    {
+        LoomImport::Absent => {}
+        LoomImport::ServerRunning => tracing::warn!(
+            socket = %paths.socket.display(),
+            "loom-server still runs, so its catalogue imports on a start after it stops"
+        ),
+        LoomImport::Imported(counts) => {
+            tracing::info!(
+                projects_updated = counts.projects_updated,
+                projects_added = counts.projects_added,
+                profiles_added = counts.profiles_added,
+                profile_members_added = counts.profile_members_added,
+                "imported loom-server's catalogue into core's projects"
+            );
+            if !counts.projects_skipped.is_empty() {
+                tracing::warn!(
+                    projects = ?counts.projects_skipped,
+                    "loom projects whose title, directory or session name another project holds stayed out"
+                );
+            }
+        }
     }
     Ok(())
 }

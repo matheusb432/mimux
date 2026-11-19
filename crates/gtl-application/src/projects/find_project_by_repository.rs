@@ -1,47 +1,50 @@
 use gtl_models::{
     paths::{ProjectName, RepositoryRoot},
-    projects::catalogue::ProjectId,
+    projects::catalogue::{Project, ProjectId},
 };
 use sqlx::SqliteConnection;
+
+use super::catalogue::{ProjectCatalogueError, git_projects};
+use crate::ports::ProjectCatalogue;
 
 pub struct FindProjectByRepository<'a> {
     pub path: &'a RepositoryRoot,
 }
 
+/// The git project whose directory is `path`, active or paused.
 #[cqrsy::query]
 pub async fn execute(
     request: &FindProjectByRepository<'_>,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
-) -> anyhow::Result<Option<ProjectId>> {
-    let Some(source) = request.path.as_ref().to_str() else {
-        return Ok(None);
-    };
-    let id = sqlx::query_scalar!(
-        r#"SELECT p.id AS "id!" FROM git_projects p JOIN git_project_sources s USING (source_id)
-        WHERE s.source_kind = 'directory' AND s.source_value = ?1"#,
-        source,
-    )
-    .fetch_optional(&mut *connection)
-    .await?;
-    id.map(ProjectId::try_new).transpose().map_err(Into::into)
+) -> Result<Option<ProjectId>, ProjectCatalogueError> {
+    Ok(project_at(request.path, catalogue, connection)
+        .await?
+        .map(|project| project.id))
 }
 
 pub async fn project_name(
     path: &RepositoryRoot,
+    catalogue: &dyn ProjectCatalogue,
     connection: &mut SqliteConnection,
 ) -> anyhow::Result<Option<ProjectName>> {
+    project_at(path, catalogue, connection)
+        .await?
+        .map(|project| ProjectName::try_new(project.metadata.title.to_string()))
+        .transpose()
+        .map_err(Into::into)
+}
+
+async fn project_at(
+    path: &RepositoryRoot,
+    catalogue: &dyn ProjectCatalogue,
+    connection: &mut SqliteConnection,
+) -> Result<Option<Project>, ProjectCatalogueError> {
     let Some(source) = path.as_ref().to_str() else {
         return Ok(None);
     };
-    let title = sqlx::query_scalar!(
-        "SELECT p.title FROM git_projects p JOIN git_project_sources s USING (source_id)
-         WHERE s.source_kind = 'directory' AND s.source_value = ?1 AND p.unmanaged_at IS NULL",
-        source,
-    )
-    .fetch_optional(&mut *connection)
-    .await?;
-    title
-        .map(ProjectName::try_new)
-        .transpose()
-        .map_err(Into::into)
+    Ok(git_projects(catalogue, connection)
+        .await?
+        .into_iter()
+        .find(|project| project.metadata.source.as_ref() == source))
 }

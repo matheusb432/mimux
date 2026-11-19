@@ -286,7 +286,7 @@ fn paused_projects_only_appear_when_they_are_members_and_keep_profile_order() {
         project.mux_session_name().clone(),
         project.path().clone(),
         Some(project.appearance().color()),
-        ProjectStatus::Paused,
+        ProjectStatus::PAUSED,
     );
     let catalog = sources.catalog(&[], &[]);
     let listed = catalog.sessions;

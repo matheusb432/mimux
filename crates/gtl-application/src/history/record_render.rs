@@ -475,6 +475,7 @@ mod tests {
     use super::*;
     use crate::{
         history::{RecentRenderRecord, list_recent_render_page, record_render},
+        ports::InMemoryProjectCatalogue,
         recipes::{RecipeOp, RecipeSource, RecipeTarget},
         utils::{FixedClock, database::git_catalog_connection},
     };
@@ -532,6 +533,7 @@ mod tests {
     async fn list_recent(connection: &mut SqliteConnection) -> Vec<RecentRenderRecord> {
         list_recent_render_page::execute(
             &list_recent_render_page::ListRecentRenderPage::default(),
+            &InMemoryProjectCatalogue::default(),
             connection,
         )
         .await

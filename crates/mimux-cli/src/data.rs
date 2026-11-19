@@ -19,9 +19,14 @@ use crate::{
 const SNAPSHOT_CONFIG_FILE_NAME: &str = "config.toml";
 
 /// Keys, as paths from the document's root, naming this machine, its SSH aliases for other
-/// machines, and its own local apps, which each machine keeps across handoffs.
-const MACHINE_LOCAL_CONFIG_KEYS: [&[&str]; 3] =
-    [&["remote", "name"], &["remote", "hosts"], &["apps"]];
+/// machines and the one its checkouts track, and its own local apps, which each machine keeps
+/// across handoffs.
+const MACHINE_LOCAL_CONFIG_KEYS: [&[&str]; 4] = [
+    &["remote", "name"],
+    &["remote", "hosts"],
+    &["remote", "upstream"],
+    &["apps"],
+];
 
 pub fn dispatch(command: DataCommand) -> Result<Outcome, Error> {
     match command {
@@ -233,7 +238,7 @@ mod tests {
         let mut exported = document(
             "[server]\nport = 7700\n\n[ghostty]\nshader_catalog = \"shaders.toml\"\n\n\
              [ghostty.settings.keys]\nsave = \"f2\"\n\n[remote]\nname = \"tower\"\n\
-             hosts = [\"notebook\"]\n\n\
+             hosts = [\"notebook\"]\nupstream = \"notebook\"\n\n\
              [[apps]]\nid = \"heron\"\nname = \"Heron\"\nsocket = \"/run/heron.sock\"\n",
         );
 
@@ -242,6 +247,7 @@ mod tests {
         assert_eq!(exported["server"]["port"].as_integer(), Some(7700));
         assert!(exported["remote"].get("name").is_none());
         assert!(exported["remote"].get("hosts").is_none());
+        assert!(exported["remote"].get("upstream").is_none());
         assert!(exported.get("apps").is_none());
         assert_eq!(
             exported["ghostty"]["shader_catalog"].as_str(),

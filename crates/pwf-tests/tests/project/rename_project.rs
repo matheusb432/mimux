@@ -85,7 +85,7 @@ fn home() -> HomeDirectory {
 }
 
 #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn rename_replaces_identity_and_preserves_project_state(pool: sqlx::SqlitePool) {
+async fn rename_replaces_title_and_locations_and_preserves_project_state(pool: sqlx::SqlitePool) {
     insert_project(
         &pool,
         "OLD",
@@ -100,21 +100,20 @@ async fn rename_replaces_identity_and_preserves_project_state(pool: sqlx::Sqlite
         RenameProject {
             current_id: ProjectId::try_new("OLD").unwrap(),
             fields: fields(
-                "NEW".parse().unwrap(),
+                "OLD".parse().unwrap(),
                 "renamed-app",
                 "/projects/renamed-app",
                 "/project-notes/projects/renamed-app",
             ),
         },
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &TaskFilesClient::Available,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
     .unwrap();
 
-    assert_eq!(renamed.id.as_ref(), "NEW");
+    assert_eq!(renamed.id.as_ref(), "OLD");
     assert_eq!(renamed.title.as_ref(), "renamed-app");
     assert_eq!(
         renamed.source.as_ref().unwrap().value().as_ref(),
@@ -145,26 +144,26 @@ async fn task_file_staging_failure_leaves_registry_unchanged(pool: sqlx::SqliteP
         RenameProject {
             current_id: ProjectId::try_new("OLD").unwrap(),
             fields: fields(
-                "NEW".parse().unwrap(),
+                "OLD".parse().unwrap(),
                 "renamed-app",
                 "/projects/renamed-app",
                 "/project-notes/projects/renamed-app",
             ),
         },
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &TaskFilesClient::Missing,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
     .unwrap_err();
 
     assert_matches!(error, RenameProjectError::StageTaskFiles { .. });
-    let stored: (String, String) =
-        sqlx::query_as("SELECT id, title FROM tasks_projects WHERE id = 'OLD'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let stored: (String, String) = sqlx::query_as(
+        "SELECT project_id, title FROM test_catalogue_project WHERE project_id = 'OLD'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(stored, ("OLD".to_string(), "sample-app".to_string()));
     pool.close().await;
 }
@@ -175,15 +174,14 @@ async fn missing_source_project_is_classified(pool: sqlx::SqlitePool) {
         RenameProject {
             current_id: ProjectId::try_new("OLD").unwrap(),
             fields: fields(
-                "NEW".parse().unwrap(),
+                "OLD".parse().unwrap(),
                 "renamed-app",
                 "/projects/renamed-app",
                 "/project-notes/projects/renamed-app",
             ),
         },
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &TaskFilesClient::Available,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
@@ -198,7 +196,7 @@ async fn missing_source_project_is_classified(pool: sqlx::SqlitePool) {
 }
 
 #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn destination_id_conflict_leaves_source_unchanged(pool: sqlx::SqlitePool) {
+async fn id_change_is_refused_and_leaves_source_unchanged(pool: sqlx::SqlitePool) {
     insert_project(
         &pool,
         "OLD",
@@ -228,9 +226,8 @@ async fn destination_id_conflict_leaves_source_unchanged(pool: sqlx::SqlitePool)
                 "/project-notes/projects/renamed-app",
             ),
         },
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &TaskFilesClient::Available,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
@@ -238,18 +235,19 @@ async fn destination_id_conflict_leaves_source_unchanged(pool: sqlx::SqlitePool)
 
     assert_matches!(
         error,
-        RenameProjectError::DestinationProjectIdExists { id }
-            if id == ProjectId::try_new("NEW").unwrap()
+        RenameProjectError::ProjectIdFixed { id }
+            if id == ProjectId::try_new("OLD").unwrap()
     );
-    let source: (String, String, String) =
-        sqlx::query_as("SELECT id, title, tasks_path FROM tasks_projects WHERE id = 'OLD'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let source: (String, String) = sqlx::query_as(
+        "SELECT catalogue.title, settings.tasks_path FROM test_catalogue_project AS catalogue \
+         JOIN tasks_project_settings AS settings USING (project_id) WHERE project_id = 'OLD'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(
         source,
         (
-            "OLD".to_string(),
             "sample-app".to_string(),
             "/project-notes/projects/sample-app".to_string(),
         )
@@ -282,15 +280,14 @@ async fn destination_title_conflict_is_classified(pool: sqlx::SqlitePool) {
         RenameProject {
             current_id: ProjectId::try_new("OLD").unwrap(),
             fields: fields(
-                "NEW".parse().unwrap(),
+                "OLD".parse().unwrap(),
                 "renamed-app",
                 "/projects/renamed-app",
                 "/project-notes/projects/renamed-app",
             ),
         },
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &TaskFilesClient::Available,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
@@ -329,15 +326,14 @@ async fn runtime_task_collision_leaves_source_unchanged(pool: sqlx::SqlitePool) 
         RenameProject {
             current_id: ProjectId::try_new("OLD").unwrap(),
             fields: fields(
-                "NEW".parse().unwrap(),
+                "OLD".parse().unwrap(),
                 "renamed-app",
                 "/projects/renamed-app",
                 "/home/tester/tasks/shared",
             ),
         },
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &TaskFilesClient::Available,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
@@ -350,12 +346,13 @@ async fn runtime_task_collision_leaves_source_unchanged(pool: sqlx::SqlitePool) 
             second_id,
             ..
         }) if first_id == ProjectId::try_new("ALT").unwrap()
-            && second_id == ProjectId::try_new("NEW").unwrap()
+            && second_id == ProjectId::try_new("OLD").unwrap()
     );
-    let title: String = sqlx::query_scalar("SELECT title FROM tasks_projects WHERE id = 'OLD'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let title: String =
+        sqlx::query_scalar("SELECT title FROM test_catalogue_project WHERE project_id = 'OLD'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(title, "sample-app");
     pool.close().await;
 }
@@ -376,15 +373,14 @@ async fn invalid_task_path_is_classified(pool: sqlx::SqlitePool) {
         RenameProject {
             current_id: ProjectId::try_new("OLD").unwrap(),
             fields: fields(
-                "NEW".parse().unwrap(),
+                "OLD".parse().unwrap(),
                 "renamed-app",
                 "/projects/renamed-app",
                 "~/tasks/../renamed-app",
             ),
         },
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(&pool),
         &TaskFilesClient::Available,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
@@ -410,11 +406,11 @@ async fn relocation_keeps_identity_and_task_numbering(pool: sqlx::SqlitePool) {
         false,
     )
     .await;
-    sqlx::query("UPDATE tasks_projects SET last_task_number = 41 WHERE id = 'ALP'")
+    sqlx::query("UPDATE tasks_project_settings SET last_task_number = 41 WHERE project_id = 'ALP'")
         .execute(&pool)
         .await
         .unwrap();
-    let store = pwf_infra::project_store::SqliteProjectStore::new(pool.clone());
+    let store = crate::support::project_store(&pool);
 
     let relocated = rename_project::execute(
         RenameProject {
@@ -428,7 +424,6 @@ async fn relocation_keeps_identity_and_task_numbering(pool: sqlx::SqlitePool) {
         },
         &store,
         &TaskFilesClient::Available,
-        &crate::support::InMemoryStore::default(),
         &home(),
     )
     .await
@@ -450,7 +445,7 @@ async fn relocation_keeps_identity_and_task_numbering(pool: sqlx::SqlitePool) {
 async fn relocation_refuses_nested_or_occupied_destinations(pool: sqlx::SqlitePool) {
     insert_project(&pool, "FOO", "foo", "/work/foo", "/vault/foo", false).await;
     insert_project(&pool, "BAR", "bar", "/work/bar", "/vault/bar", true).await;
-    let store = pwf_infra::project_store::SqliteProjectStore::new(pool.clone());
+    let store = crate::support::project_store(&pool);
     let relocate = async |tasks: &str, client: TaskFilesClient| {
         rename_project::execute(
             RenameProject {
@@ -459,7 +454,6 @@ async fn relocation_refuses_nested_or_occupied_destinations(pool: sqlx::SqlitePo
             },
             &store,
             &client,
-            &crate::support::InMemoryStore::default(),
             &home(),
         )
         .await

@@ -17,7 +17,16 @@ mod viewer_runtime;
 mod worktree_statuses;
 
 pub use diff_window::DiffWindowCommand;
-pub use gtl_infra::app_state::legacy_import::LegacyImport;
+#[cfg(feature = "testing")]
+pub use gtl_application::ports::InMemoryProjectCatalogue;
+pub use gtl_application::ports::{
+    NewCatalogueProject, ProjectCatalogue, ProjectCatalogueAccessError,
+    RegisterCatalogueProjectError, SetCatalogueProjectStatusError, SharedProjectCatalogue,
+};
+pub use gtl_infra::{
+    app_state::legacy_import::LegacyImport,
+    record_kinds::{GitApplied, GitRecordKind, GitRecordKinds},
+};
 pub use gtl_local_transport::{LocalEndpoint, LocalListener};
 #[cfg(feature = "testing")]
 pub use harness::ServerHarness;

@@ -30,12 +30,17 @@ pub(super) async fn list_viewer_projects(
         refresh_status_index(state, status, scope.clone()).await?;
     }
     let query = list_viewer_projects::ScopedViewerProjects { request, scope };
+    let catalogue = state
+        .database
+        .catalogue_projects()
+        .await
+        .map_err(|error| project_catalogue_error(&error))?;
     let mut connection = state
         .database
         .connection()
         .await
         .map_err(|error| project_catalogue_error(&error))?;
-    let page = list_viewer_projects::execute(&query, &mut connection)
+    let page = list_viewer_projects::execute(&query, &catalogue, &mut connection)
         .await
         .map_err(|error| project_catalogue_error(&error))?;
     Ok(Response::new(proto::viewer::projects::encode_page(&page)))
@@ -62,10 +67,20 @@ async fn refresh_status_index(
             .acquire_owned()
             .await
             .map_err(|_| private(ErrorClass::Unavailable, "project status workers stopped"))?;
+        let catalogue = state
+            .database
+            .catalogue_projects()
+            .await
+            .map_err(|error| project_catalogue_error(&error))?;
         let candidates = async {
             let mut connection = state.database.connection().await?;
-            list_viewer_projects::status_refresh_candidates(status, scope.as_ref(), &mut connection)
-                .await
+            list_viewer_projects::status_refresh_candidates(
+                status,
+                scope.as_ref(),
+                &catalogue,
+                &mut connection,
+            )
+            .await
         }
         .await
         .map_err(|error| project_catalogue_error(&error))?;
@@ -80,6 +95,7 @@ async fn refresh_status_index(
                 gtl_application::projects::status_index::record(
                     project,
                     check.viewer.as_ref(),
+                    &catalogue,
                     &mut connection,
                 )
                 .await?;
@@ -112,13 +128,18 @@ pub(super) async fn get_viewer_project_status(
             .acquire_owned()
             .await
             .map_err(|_| private(ErrorClass::Unavailable, "project status workers stopped"))?;
+        let catalogue = state
+            .database
+            .catalogue_projects()
+            .await
+            .map_err(|error| unexpected(error, "read project catalogue"))?;
         let project = {
             let mut connection = state
                 .database
                 .connection()
                 .await
                 .map_err(|error| unexpected(error, "open project database"))?;
-            list_viewer_projects::get_project(&request.project_id, &mut connection)
+            list_viewer_projects::get_project(&request.project_id, &catalogue, &mut connection)
                 .await
                 .map_err(|error| unexpected(error, "get viewer project"))?
                 .ok_or_else(project_gone)?
@@ -138,9 +159,14 @@ pub(super) async fn get_viewer_project_status(
             .connection()
             .await
             .map_err(|error| unexpected(error, "open project database"))?;
-        gtl_application::projects::status_index::record(&project, Some(&status), &mut connection)
-            .await
-            .map_err(|error| unexpected(error, "index project status"))?;
+        gtl_application::projects::status_index::record(
+            &project,
+            Some(&status),
+            &catalogue,
+            &mut connection,
+        )
+        .await
+        .map_err(|error| unexpected(error, "index project status"))?;
         Ok::<_, Status>(status)
     })
     .await
@@ -231,19 +257,18 @@ pub(super) async fn update_viewer_project(
     use gtl_application::projects::update_viewer_project::{self};
     let request = proto::viewer::projects::decode_update(request.into_inner())
         .map_err(|error| invalid_request(error.field().unwrap_or("project")))?;
-    let repositories = state
-        .projects
-        .list_managed_projects()
-        .await
-        .map_err(|error| project_catalogue_error(&error))?;
     let mut connection = state
         .database
         .connection()
         .await
         .map_err(|error| unexpected(error, "open project database"))?;
-    update_viewer_project::execute(request, &repositories, &mut connection)
-        .await
-        .into_grpc()?;
+    update_viewer_project::execute(
+        request,
+        state.database.project_catalogue().as_ref(),
+        &mut connection,
+    )
+    .await
+    .into_grpc()?;
     Ok(Response::new(v1::UpdateViewerProjectResponse {}))
 }
 

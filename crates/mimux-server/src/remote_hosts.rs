@@ -68,6 +68,7 @@ pub(crate) struct ListingsFollower {
 #[derive(Clone)]
 pub(crate) struct RemoteHosts {
     configured: Arc<[RemoteHost]>,
+    upstream: Option<RemoteHost>,
     operations: Arc<HashMap<RemoteHost, Mutex<()>>>,
     listings: watch::Sender<Vec<RemoteHostSessions>>,
     requests: watch::Sender<()>,
@@ -104,6 +105,7 @@ impl RemoteHosts {
             .collect();
         Self {
             configured: configured.into(),
+            upstream: None,
             operations: Arc::new(operations),
             listings: watch::Sender::new(listings),
             requests: watch::Sender::new(()),
@@ -114,6 +116,18 @@ impl RemoteHosts {
 
     pub(crate) fn configured(&self) -> &[RemoteHost] {
         &self.configured
+    }
+
+    /// The configured host whose branches this machine's checkouts track.
+    pub(crate) const fn upstream(&self) -> Option<&RemoteHost> {
+        self.upstream.as_ref()
+    }
+
+    /// Names one of the configured hosts as the upstream; others are ignored.
+    #[must_use]
+    pub(crate) fn with_upstream(mut self, upstream: Option<RemoteHost>) -> Self {
+        self.upstream = upstream.filter(|upstream| self.configured.contains(upstream));
+        self
     }
 
     /// Serializes session effects with listing and snapshot publication.
@@ -342,13 +356,16 @@ pub(crate) fn observation_time() -> RemoteHostTime {
     RemoteHostTime::from_unix_millis(milliseconds)
 }
 
-/// Reads `remote.hosts` from the user's configuration, warning when it lists `local_machine`,
-/// whose sessions there read as this machine's. A hermetic server reads only an explicit
-/// `MIMUX_CONFIG`, and an unreadable configuration names no hosts.
-pub(crate) fn configured_hosts(hermetic: bool, local_machine: &MachineName) -> Vec<RemoteHost> {
+/// Reads `remote.hosts` and `remote.upstream` from the user's configuration, warning when the
+/// hosts list `local_machine`, whose sessions there read as this machine's. A hermetic server
+/// reads only an explicit `MIMUX_CONFIG`, and an unreadable configuration names no hosts.
+pub(crate) fn configured_hosts(
+    hermetic: bool,
+    local_machine: &MachineName,
+) -> mimux_infra::remote_hosts::RemoteHostsConfig {
     let override_path = std::env::var_os("MIMUX_CONFIG").filter(|path| !path.is_empty());
     if hermetic && override_path.is_none() {
-        return Vec::new();
+        return mimux_infra::remote_hosts::RemoteHostsConfig::default();
     }
     let hosts = mimux_infra::remote_hosts::config_path(override_path)
         .and_then(|path| mimux_infra::remote_hosts::read(Path::new(&path)));
@@ -357,9 +374,9 @@ pub(crate) fn configured_hosts(hermetic: bool, local_machine: &MachineName) -> V
             error = format!("{:#}", anyhow::Error::new(error)),
             "ignoring configured remote hosts"
         );
-        Vec::new()
+        mimux_infra::remote_hosts::RemoteHostsConfig::default()
     });
-    if hosts.contains(local_machine.as_remote_host()) {
+    if hosts.hosts.contains(local_machine.as_remote_host()) {
         tracing::warn!(
             host = %local_machine,
             "`remote.hosts` lists this machine's own `remote.name`; its sessions there read as \

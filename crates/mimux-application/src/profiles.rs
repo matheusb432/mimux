@@ -37,7 +37,7 @@ pub(crate) async fn profile_terminal_tab_limit_reached(
            ON project_terminal_tab.project_id = profile_project.project_id \
          WHERE profile_project.profile_id = ?1 \
            AND profile_project.position IS NOT NULL \
-           AND project.paused_at IS NULL",
+           AND project.paused_at IS NULL AND project.unmanaged_at IS NULL",
         profile_id,
     )
     .fetch_one(&mut **transaction)

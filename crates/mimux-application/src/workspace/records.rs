@@ -439,37 +439,52 @@ async fn project(
              project.created_at, project.paused_at, project.viewable_extensions, \
              project.file_ignore_mode, project.upload_directory_kind, project.upload_directory, \
              project.push_notifications_enabled, project.terminal_tab_title, \
-             project.quick_read_mode, layout.shared_id AS layout \
+             project.quick_read_mode, layout.shared_id AS layout, project.git_remote, \
+             project.affiliation, project.include_in_full_export, project.paused_by, \
+             project.unmanaged_at \
          FROM project \
          LEFT JOIN terminal_layout AS layout \
            ON layout.terminal_layout_id = project.terminal_layout_id \
          WHERE project.project_id = ?1",
     )
     .bind(id.as_ref())
-    .fetch_optional(connection)
+    .fetch_optional(&mut *connection)
     .await
     .context("reading a project")?;
-    row.map(|row| {
-        Ok(ProjectValue {
-            display_name: row.try_get("display_name")?,
-            directory: row.try_get("directory")?,
-            mux_session_name: row.try_get("mux_session_name")?,
-            color: row.try_get("color")?,
-            appearance_icon: row.try_get("appearance_icon")?,
-            appearance_color_override: row.try_get("appearance_color_override")?,
-            created_at: row.try_get("created_at")?,
-            paused_at: row.try_get("paused_at")?,
-            viewable_extensions: row.try_get("viewable_extensions")?,
-            file_ignore_mode: row.try_get("file_ignore_mode")?,
-            upload_directory_kind: row.try_get("upload_directory_kind")?,
-            upload_directory: row.try_get("upload_directory")?,
-            push_notifications_enabled: row.try_get("push_notifications_enabled")?,
-            terminal_tab_title: row.try_get("terminal_tab_title")?,
-            quick_read_mode: row.try_get("quick_read_mode")?,
-            terminal_layout: optional_shared_id(row.try_get("layout")?)?,
-        })
-    })
-    .transpose()
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let groups = sqlx::query_scalar(
+        "SELECT group_name FROM project_group WHERE project_id = ?1 ORDER BY group_name",
+    )
+    .bind(id.as_ref())
+    .fetch_all(connection)
+    .await
+    .context("reading a project's groups")?;
+    Ok(Some(ProjectValue {
+        display_name: row.try_get("display_name")?,
+        directory: row.try_get("directory")?,
+        mux_session_name: row.try_get("mux_session_name")?,
+        color: row.try_get("color")?,
+        appearance_icon: row.try_get("appearance_icon")?,
+        appearance_color_override: row.try_get("appearance_color_override")?,
+        created_at: row.try_get("created_at")?,
+        paused_at: row.try_get("paused_at")?,
+        viewable_extensions: row.try_get("viewable_extensions")?,
+        file_ignore_mode: row.try_get("file_ignore_mode")?,
+        upload_directory_kind: row.try_get("upload_directory_kind")?,
+        upload_directory: row.try_get("upload_directory")?,
+        push_notifications_enabled: row.try_get("push_notifications_enabled")?,
+        terminal_tab_title: row.try_get("terminal_tab_title")?,
+        quick_read_mode: row.try_get("quick_read_mode")?,
+        terminal_layout: optional_shared_id(row.try_get("layout")?)?,
+        git_remote: row.try_get("git_remote")?,
+        affiliation: row.try_get("affiliation")?,
+        groups,
+        include_in_full_export: row.try_get("include_in_full_export")?,
+        paused_by: row.try_get("paused_by")?,
+        unmanaged_at: row.try_get("unmanaged_at")?,
+    }))
 }
 
 async fn project_tabs(

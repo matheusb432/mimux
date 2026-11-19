@@ -1,9 +1,11 @@
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context as _, anyhow};
+use gtl_application::ports::InMemoryProjectCatalogue;
 use gtl_infra::user_config::TomlSettingsStore;
 use gtl_local_transport::{LocalEndpoint, LocalListener};
 use tokio::{sync::oneshot, task::JoinHandle};
@@ -24,6 +26,7 @@ pub struct ServerHarness {
     task: JoinHandle<anyhow::Result<()>>,
     module: Option<GitModule>,
     native_channel: Channel,
+    catalogue: Arc<InMemoryProjectCatalogue>,
 }
 
 impl ServerHarness {
@@ -37,6 +40,16 @@ impl ServerHarness {
         settings_path: Option<PathBuf>,
         peers: crate::GitPeers,
     ) -> anyhow::Result<Self> {
+        Self::start_with_catalogue(data_root, settings_path, peers, Arc::default()).await
+    }
+
+    /// Starts the module on `catalogue`'s projects, which a test keeps across restarts.
+    pub async fn start_with_catalogue(
+        data_root: &Path,
+        settings_path: Option<PathBuf>,
+        peers: crate::GitPeers,
+        catalogue: Arc<InMemoryProjectCatalogue>,
+    ) -> anyhow::Result<Self> {
         let endpoint = LocalEndpoint::from_root(data_root)?;
         let listener = LocalListener::bind(&endpoint, Duration::from_secs(1)).await?;
         let database_path = data_root.join("mimux.db");
@@ -45,6 +58,7 @@ impl ServerHarness {
         }
         let module = GitModule::start_with_settings(
             &database_path,
+            catalogue.clone(),
             data_root,
             TomlSettingsStore::new(settings_path),
             peers,
@@ -71,6 +85,7 @@ impl ServerHarness {
             task,
             module: Some(module),
             native_channel,
+            catalogue,
         })
     }
 
@@ -98,6 +113,12 @@ impl ServerHarness {
     #[must_use]
     pub fn project_status_monitor_ticks(&self) -> u64 {
         self.state.project_statuses.ticks()
+    }
+
+    /// The project catalogue the module reads, which stands in for core's.
+    #[must_use]
+    pub fn project_catalogue(&self) -> &Arc<InMemoryProjectCatalogue> {
+        &self.catalogue
     }
 
     pub fn begin_shutdown(&mut self) -> anyhow::Result<()> {

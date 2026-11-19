@@ -3825,12 +3825,17 @@ async fn serve_refreshes_snapshots_at_startup_and_joins_shutdown() -> anyhow::Re
     let pool = pwf_infra::database::build_pool(&database).await?;
     let directory = root.path().join("foo");
     std::fs::create_dir_all(&directory)?;
-    sqlx::query(
-        "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path, snapshot_enabled) VALUES ('FOO', 'foo', 'directory', ?, 1)",
+    pwf_infra::project_catalogue_fake::FakeProjectCatalogue::insert_tracked(
+        &pool,
+        "FOO",
+        "foo",
+        directory.to_str().context("project path is not Unicode")?,
+        false,
     )
-    .bind(directory.to_str().context("project path is not Unicode")?)
-    .execute(&pool)
     .await?;
+    sqlx::query("UPDATE tasks_project_settings SET snapshot_enabled = 1 WHERE project_id = 'FOO'")
+        .execute(&pool)
+        .await?;
     std::fs::write(
         directory.join("FOO-0001.md"),
         "---\nid: FOO-0001\nstatus: active\ntitle: startup task\n---\n\nGenerate a startup snapshot.\n",
@@ -3839,6 +3844,9 @@ async fn serve_refreshes_snapshots_at_startup_and_joins_shutdown() -> anyhow::Re
     let snapshot = directory.join("foo.md");
     assert!(!snapshot.exists());
 
+    let catalogue = std::sync::Arc::new(
+        pwf_infra::project_catalogue_fake::FakeProjectCatalogue::new(pool.clone()),
+    );
     let state = AppState::new(
         pool,
         HomeDirectory::new(root.path().to_path_buf()),
@@ -3847,6 +3855,7 @@ async fn serve_refreshes_snapshots_at_startup_and_joins_shutdown() -> anyhow::Re
             pwf_models::change::BoxName::try_new("test")?,
         ))
         .1,
+        catalogue,
     );
     let endpoint = LocalEndpoint::from_root(root.path().join("runtime"))?;
     let listener = LocalListener::bind(&endpoint, Duration::from_millis(250)).await?;

@@ -1,6 +1,6 @@
 # CLI API and browser mutation map
 
-The CLI exposes the 49 RPCs that can mutate database state from the PWA, following the `mimux project` resource-command pattern.
+The CLI exposes the 51 RPCs that can mutate database state from the PWA, following the `mimux project` resource-command pattern.
 It also exposes the browser's upload and terminal-session actions.
 The [Protobuf services](../crates/mimux-wire/proto/mimux/v1), [browser adapters](../crates/mimux-browser/src/views), and [server handlers](../crates/mimux-server/src/grpc) own the contracts behind this map.
 
@@ -17,7 +17,7 @@ Unknown fields and malformed nested objects are rejected.
 `get` commands return JSON; `list --json` returns complete records, while ordinary `list` prints summaries.
 New resource records and mutation acknowledgements identify resources with `id`.
 Settings acknowledgements return the updated setting by name.
-Project add/pause/resume retain their existing `id` and `status` acknowledgements.
+Project add retains its `id` and `status` acknowledgement; pause, resume, manage, and unmanage report each selected project's outcome.
 The existing versioned connection reports retain their schemas.
 Diagnostics go to stderr and failed mutations leave stdout empty.
 [Exit codes](../crates/mimux-cli/src/output.rs) and [structured RPC classification](../crates/mimux-cli/src/rpc.rs), over the [shared error kinds](../crates/mimux-client/src/lib.rs), own failure categories.
@@ -26,7 +26,7 @@ Use `mimux <resource> <action> --help` for arguments and examples.
 Terminal resources live under `mimux terminal`: `action`, `layout`, `keybar`, `menu`, and `controls`.
 All resource API commands support the global `--port` option.
 
-## Projects: six database mutations
+## Projects: eight database mutations
 
 [Browser owner](../crates/mimux-browser/src/views/projects/api.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/project_service.proto), [CLI owner](../crates/mimux-cli/src/project.rs).
 
@@ -35,11 +35,20 @@ All resource API commands support the global `--port` option.
 | `CreateProject` | `project add JSON` | Creates a project and optionally appends it to a profile atomically. |
 | `UpdateProject` | `project edit ID JSON` | Patches selected settings, including quick-read mode, extensions, uploads, push policy, and layout selection. |
 | `DeleteProject` | `project delete ID` | Deletes the project, memberships, and saved tabs. |
-| `PauseProject` | `project pause ID` | Pauses the project and removes it from visible workspaces while retaining membership. |
-| `ResumeProject` | `project resume ID` | Restores the retained memberships to visible workspaces. |
+| `PauseProject` | `project pause ID` or `--kind personal\|work` | Pauses the project, or every managed project of that affiliation, and removes them from visible workspaces while retaining membership. |
+| `ResumeProject` | `project resume ID` or `--kind personal\|work` | Restores the retained memberships to visible workspaces; a resume by kind holds projects paused by ID. |
+| `UnmanageProject` | `project unmanage ID` | Takes the project out of management, hiding it wherever a paused project is hidden. |
+| `ManageProject` | `project manage ID` | Brings the project back under management; it reappears unless it is paused. |
 | `SetProjectAppearance` | `project appearance ID JSON` | Replaces icon, optional color override, and terminal-tab title policy. |
 
-Inspect with `project list --json` and `project get ID`.
+`project groups ID [GROUP]...` replaces the project's groups through `UpdateProject`; no groups clears them.
+Inspect with `project list --json` and `project get ID`; `project get ID --field NAME` prints one value, and `project ls [--profile [NAME]]` prints `directory<TAB>ID<TAB>display name` for each active project, in ID order, or in a profile's order, this box's active profile without a name, for pickers such as Harbor's.
+Project records carry `git_remote`, `affiliation`, `groups` in name order, `include_in_full_export`, and `paused_by` (`id`, `affiliation`, or null); `status` is `active`, `paused`, or `unmanaged`, which an unmanaged project shows whatever its pause.
+`project clone (ID | --all)` and `project export [ID | --all]` read the catalogue through `ListProjects` and do their Git and archive work in the CLI process, on the server's machine, without a database write.
+Clone runs `git clone -- REMOTE DIRECTORY` for each selected managed project, paused ones included, whose directory is missing, and reports each as cloned, present, without a remote, or failed, exiting nonzero when one failed.
+Export writes a project's working tree, honoring its ignore files and with its `.git` unless `--no-git`, as tar+zstd, refusing a tree larger than `--max-size` without `--force`; without an ID it exports the managed project holding the current directory.
+`--all` packs each active project that includes itself in full exports, without Git history, into one tar, skipping projects with no checkout.
+Both default their output under `~/mimux-exports`; [the selection and naming decisions](../crates/mimux-models/src/project/checkout.rs) own which projects each selects and the archive names.
 [ProjectAddJson](../crates/mimux-cli/src/project/add.rs) owns accepted creation fields; [NewProject](../crates/mimux-models/src/project/new_project.rs) owns defaults.
 Project creation and retrieval include `quick_read_mode`.
 
@@ -50,7 +59,7 @@ mimux project appearance MUX '{"icon":"terminal","color_override":null,"terminal
 ```
 
 An omitted edit field retains its value.
-`color:null` clears the configured color, and `terminal_layout:{"terminal_layout_id":null}` restores inherited layout selection.
+`color:null` clears the configured color, `git_remote:null` the remote, and `terminal_layout:{"terminal_layout_id":null}` restores inherited layout selection.
 An empty extensions array replaces the selection with an empty selection.
 Null is rejected for settings that cannot be cleared.
 [ChangesJson](../crates/mimux-cli/src/project/edit.rs) owns this translation.

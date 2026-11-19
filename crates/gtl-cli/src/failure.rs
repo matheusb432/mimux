@@ -81,7 +81,7 @@ impl CommandFailure {
             // The command named no projects, so the caller must choose them.
             return Self {
                 message: format!(
-                    "{failure} Pass --all to include every active project, or name one project with --id."
+                    "{failure} Activate one with `mimux profile activate`, pass --all to include every active project, or name one project with --id."
                 ),
                 diagnostic: None,
                 exit: ExitCode::Usage,

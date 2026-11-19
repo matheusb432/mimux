@@ -16,8 +16,8 @@ mod git_process;
 mod history_projects;
 mod project_comparison_reader;
 pub mod project_repository_client;
-pub mod project_scope_file;
 pub mod project_status_watch;
+pub mod record_kinds;
 mod review_comment_reader;
 pub mod store;
 #[cfg(any(test, feature = "testing"))]

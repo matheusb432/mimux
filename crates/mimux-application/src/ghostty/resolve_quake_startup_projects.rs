@@ -15,7 +15,7 @@ pub struct QuakeStartupEntry {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QuakeStartupResolution {
     /// An active project, whose session the quake opens.
-    Active(Project),
+    Active(Box<Project>),
     /// A paused project, which the quake skips until it is resumed.
     Paused(ProjectId),
     /// No project has the entry's ID or name.
@@ -62,7 +62,7 @@ fn resolve(reference: &ProjectReference, projects: &[Project]) -> QuakeStartupRe
         }
     };
     if project.is_active() {
-        QuakeStartupResolution::Active(project.clone())
+        QuakeStartupResolution::Active(Box::new(project.clone()))
     } else {
         QuakeStartupResolution::Paused(project.id().clone())
     }
@@ -86,7 +86,7 @@ mod tests {
             active.mux_session_name().clone(),
             active.path().clone(),
             active.configured_color(),
-            ProjectStatus::Paused,
+            ProjectStatus::PAUSED,
         )
     }
 

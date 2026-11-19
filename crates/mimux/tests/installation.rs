@@ -361,6 +361,7 @@ impl Fixture {
 }
 
 mod profiles;
+mod project_checkouts;
 mod projects;
 mod running_server;
 mod service;

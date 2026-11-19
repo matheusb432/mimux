@@ -89,7 +89,7 @@ async fn run_with_presets(
     edit_task::execute(
         command,
         store,
-        &pwf_infra::project_store::SqliteProjectStore::new(pool.clone()),
+        &crate::support::project_store(pool),
         &pwf_infra::task_group_store::SqliteTaskGroupStore::new(pool.clone()),
         presets,
     )

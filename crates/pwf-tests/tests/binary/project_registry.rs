@@ -68,14 +68,14 @@ fn project_mutations_confirm_the_result_and_preserve_json() {
                 "project",
                 "rename",
                 "FOO",
-                "BAR",
+                "FOO",
                 "--title",
                 "renamed project",
                 "--tasks",
                 root.path().join("renamed-tasks").to_str().unwrap()
             ])
             .success_stdout(),
-        "Renamed project: BAR :: renamed project\n"
+        "Renamed project: FOO :: renamed project\n"
     );
     assert_failure(
         fixture

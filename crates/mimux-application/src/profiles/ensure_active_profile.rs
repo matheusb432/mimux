@@ -41,7 +41,7 @@ pub async fn execute(
         sqlx::query!(
             "INSERT INTO profile_project (profile_id, project_id, position)
             SELECT ?1, project_id, ROW_NUMBER() OVER (ORDER BY display_name) - 1
-            FROM project WHERE paused_at IS NULL ORDER BY display_name LIMIT ?2",
+            FROM project WHERE paused_at IS NULL AND unmanaged_at IS NULL ORDER BY display_name LIMIT ?2",
             id,
             capacity
         )

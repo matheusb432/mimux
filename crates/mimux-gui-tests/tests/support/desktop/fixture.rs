@@ -338,7 +338,9 @@ impl Fixture {
         let mut projects = self.client.projects();
         self.window
             .during(projects.pause_project(pb::PauseProjectRequest {
-                project_id: id.to_owned(),
+                selection: Some(pb::pause_project_request::Selection::ProjectId(
+                    id.to_owned(),
+                )),
             }))
             .await
             .unwrap();
