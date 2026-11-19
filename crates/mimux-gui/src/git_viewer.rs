@@ -2,6 +2,7 @@
 //! and its rows, and the text of labels and errors.
 
 pub mod commit_time;
+pub mod copy_text;
 pub mod document;
 pub mod file_filter;
 pub mod labels;

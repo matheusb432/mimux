@@ -137,6 +137,8 @@ message ReadViewerDiffTextRequest {
 message ViewerDiffTextLine {
   uint32 line_number = 1;
   string text = 2;
+  // The line's row within its file, in the request's layout.
+  uint32 row_index = 3;
 }
 
 message ReadViewerDiffTextResponse {

@@ -270,12 +270,14 @@ async fn assert_text_window(
     let lines = proto::viewer::text::decode_response(response)?;
     let expected = expected_rows
         .iter()
-        .filter_map(|row| match row {
+        .zip(request.row_range.start()..)
+        .filter_map(|(row, row_index)| match row {
             ViewerUnifiedRow::Context(source) | ViewerUnifiedRow::Added(source) => source
                 .new_line_number
                 .map(|line_number| ViewerDiffTextLine {
                     line_number,
                     text: source.code.text.clone(),
+                    row_index,
                 }),
             ViewerUnifiedRow::Meta(_)
             | ViewerUnifiedRow::Hunk(_)

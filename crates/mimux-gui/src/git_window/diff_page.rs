@@ -25,6 +25,7 @@ use gtl_wire::{
 };
 use libadwaita::prelude::*;
 use mimux_gui::git_viewer::{
+    copy_text::{CopySelectionError, SelectedRows, clipboard_text, read_selection},
     document::{DiffDocument, WindowDemand},
     file_filter::FileFilters,
     labels::{error_text, plural, tab_label, view_title},
@@ -41,6 +42,8 @@ use super::{
 };
 
 const FIND_DEBOUNCE: Duration = Duration::from_millis(150);
+/// Bounds reading a copied selection's text, which may take many requests.
+const COPY_TIMEOUT: Duration = Duration::from_secs(60);
 const FIND_QUERY_BYTES_MAX: usize = 256;
 
 #[derive(Default)]
@@ -119,6 +122,8 @@ pub(super) struct DiffPage {
     pending_reviews: RefCell<HashSet<String>>,
     live_failures: RefCell<HashMap<ViewerTabId, String>>,
     rows_loading: Cell<bool>,
+    /// Counts copies, so only the latest one reaches the clipboard.
+    copy_generation: Cell<u64>,
     retry_scheduled: Cell<bool>,
     syncing: Cell<bool>,
     all_expanded: Cell<bool>,
@@ -199,6 +204,7 @@ impl DiffPage {
                 pending_reviews: RefCell::default(),
                 live_failures: RefCell::default(),
                 rows_loading: Cell::new(false),
+                copy_generation: Cell::new(0),
                 retry_scheduled: Cell::new(false),
                 syncing: Cell::new(false),
                 all_expanded: Cell::new(true),
@@ -348,6 +354,7 @@ impl DiffPage {
         let rows_page = page.clone();
         let review_page = page.clone();
         let top_page = page.clone();
+        let copy_page = page.clone();
         self.canvas.set_events(CanvasEvents {
             rows_needed: Box::new(move || {
                 if let Some(page) = rows_page.upgrade() {
@@ -364,6 +371,11 @@ impl DiffPage {
             top_file_changed: Box::new(move |file| {
                 if let Some(page) = top_page.upgrade() {
                     page.files.highlight(file);
+                }
+            }),
+            copy_requested: Box::new(move |selected| {
+                if let Some(page) = copy_page.upgrade() {
+                    page.copy_rows(selected);
                 }
             }),
         });
@@ -896,6 +908,56 @@ impl DiffPage {
                 match result {
                     Ok(()) => controller.reload_shell(),
                     Err(error) => controller.error(&error),
+                }
+            },
+        );
+    }
+
+    /// Development only: selects every row and copies it, as Ctrl+A and Ctrl+C do.
+    pub(super) fn copy_all_rows(self: &Rc<Self>) {
+        let rows = self.canvas.document().row_count();
+        let selected = self
+            .canvas
+            .document()
+            .selected_rows(0, rows.saturating_sub(1));
+        self.copy_rows(selected);
+    }
+
+    /// Copies the full source of `selected` rows, which the git module reads, so lines longer
+    /// than the rows it streams copy whole.
+    fn copy_rows(self: &Rc<Self>, selected: Vec<SelectedRows>) {
+        let Some(controller) = self.controller() else {
+            return;
+        };
+        let Some(identity) = self.canvas.document().identity().copied() else {
+            return;
+        };
+        let with_line_context = controller
+            .shell()
+            .is_some_and(|shell| shell.preferences.copy_with_line_context);
+        let generation = self.copy_generation.get() + 1;
+        self.copy_generation.set(generation);
+        let weak = Rc::downgrade(self);
+        controller.request_for(
+            COPY_TIMEOUT,
+            move |mut client| async move {
+                Ok(read_selection(&mut client, identity, &selected).await)
+            },
+            move |controller, result| {
+                let Some(page) = weak.upgrade() else {
+                    return;
+                };
+                if page.copy_generation.get() != generation {
+                    return;
+                }
+                match result.map_err(CopySelectionError::from).and_then(|read| read) {
+                    Ok(files) => page
+                        .canvas
+                        .widget()
+                        .clipboard()
+                        .set_text(&clipboard_text(&files, with_line_context)),
+                    Err(CopySelectionError::Client(error)) => controller.error(&error),
+                    Err(error) => controller.toast(&error.to_string()),
                 }
             },
         );

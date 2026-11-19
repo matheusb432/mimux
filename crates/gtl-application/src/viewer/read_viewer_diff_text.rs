@@ -48,8 +48,8 @@ fn read_lines(
     }
     let mut lines = Vec::new();
     let mut bytes = 0usize;
-    for row in request.row_range.start()..request.row_range.end() {
-        let Some(row) = index.row(layout, row as usize) else {
+    for row_index in request.row_range.start()..request.row_range.end() {
+        let Some(row) = index.row(layout, row_index as usize) else {
             return Err(ReadViewerDiffTextError::Unavailable);
         };
         let line = row.lines().find_map(|line| {
@@ -71,6 +71,7 @@ fn read_lines(
             lines.push(ViewerDiffTextLine {
                 line_number,
                 text: text.to_owned(),
+                row_index,
             });
         }
     }
@@ -97,9 +98,9 @@ mod tests {
                 .collect::<Vec<_>>()
                 .into(),
         });
-        for (layout, start, count) in [
-            (ViewerDiffLayout::Unified, 1, 3),
-            (ViewerDiffLayout::Split, 1, 2),
+        for (layout, start, count, new_rows, old_rows) in [
+            (ViewerDiffLayout::Unified, 1, 3, [1, 3], [1, 2]),
+            (ViewerDiffLayout::Split, 1, 2, [1, 2], [1, 2]),
         ] {
             let mut request = ReadViewerDiffText {
                 identity: super::super::find_viewer_diff::tests::identity(layout),
@@ -111,18 +112,18 @@ mod tests {
                 read_lines(&request, &view)
                     .unwrap()
                     .iter()
-                    .map(|line| line.text.as_str())
+                    .map(|line| (line.text.as_str(), line.row_index))
                     .collect::<Vec<_>>(),
-                ["keep", "new"]
+                [("keep", new_rows[0]), ("new", new_rows[1])]
             );
             request.old_side = true;
             assert_eq!(
                 read_lines(&request, &view)
                     .unwrap()
                     .iter()
-                    .map(|line| line.text.as_str())
+                    .map(|line| (line.text.as_str(), line.row_index))
                     .collect::<Vec<_>>(),
-                ["keep", "old"]
+                [("keep", old_rows[0]), ("old", old_rows[1])]
             );
             request.row_range = ViewerRowRange::try_new(999, 1).unwrap();
             assert!(matches!(

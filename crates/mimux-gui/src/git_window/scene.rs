@@ -127,6 +127,54 @@ fn ready_rows(controller: &Controller) -> bool {
             .is_some_and(|page| page.rows_settled())
 }
 
+/// Copies every row of the unified diff and checks the clipboard holds the long line in full and
+/// a removed line before the line that replaced it, keeping the text in `copy.txt`.
+async fn check_copy(
+    window: &GitWindow,
+    controller: &Rc<Controller>,
+    output: &Path,
+) -> anyhow::Result<()> {
+    let page = controller
+        .diff_page()
+        .ok_or_else(|| anyhow::anyhow!("the diff page is missing"))?;
+    let clipboard = window.window().clipboard();
+    clipboard.set_text("");
+    page.copy_all_rows();
+    let started = Instant::now();
+    let text = loop {
+        let text = clipboard
+            .read_text_future()
+            .await?
+            .as_deref()
+            .unwrap_or_default()
+            .to_owned();
+        if !text.is_empty() {
+            break text;
+        }
+        anyhow::ensure!(
+            started.elapsed() < STEP_WAIT_MAX,
+            "timed out waiting for the copied rows"
+        );
+        glib::timeout_future(Duration::from_millis(100)).await;
+    };
+    std::fs::write(output.join("copy.txt"), &text)?;
+    let counts = (1..=600)
+        .map(|count| count.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    anyhow::ensure!(
+        text.contains(&format!("\n{{\"counts\":[{counts}]}}\n")),
+        "the copy lacks the long line in full"
+    );
+    let removed = text.find("max_by_key(|word| word.len())");
+    let added = text.find("max_by_key(|word| word.chars().count())");
+    anyhow::ensure!(
+        removed.is_some() && removed < added,
+        "the copy lacks a removed line before its replacement"
+    );
+    Ok(())
+}
+
 fn close_dialog(window: &GitWindow) {
     if let Some(dialog) = window.window().visible_dialog() {
         dialog.close();
@@ -150,6 +198,7 @@ async fn steps(window: &Rc<GitWindow>, output: &Path) -> anyhow::Result<()> {
     })
     .await?;
     picture(window, output, "02-project-diff").await?;
+    check_copy(window, &controller, output).await?;
 
     controller.request_shell(|mut client| async move {
         client

@@ -845,6 +845,8 @@ pub struct ReadViewerDiffText {
 pub struct ViewerDiffTextLine {
     pub line_number: u32,
     pub text: String,
+    /// The line's row within its file, in the request's layout.
+    pub row_index: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

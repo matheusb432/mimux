@@ -41,6 +41,7 @@ pub fn encode_response(lines: Vec<ViewerDiffTextLine>) -> v1::ReadViewerDiffText
             .map(|line| v1::ViewerDiffTextLine {
                 line_number: line.line_number,
                 text: line.text,
+                row_index: line.row_index,
             })
             .collect(),
     }
@@ -59,6 +60,7 @@ pub fn decode_response(
             Ok(ViewerDiffTextLine {
                 line_number: line.line_number,
                 text: line.text,
+                row_index: line.row_index,
             })
         })
         .collect()

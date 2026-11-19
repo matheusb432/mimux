@@ -1,7 +1,7 @@
 //! Draws the diff document's visible rows: file headers with their fold caret, counts and review
 //! mark, and source rows with line numbers, syntax colors and changed text, in the unified or
 //! split layout the view's identity names. Scrolls with its own scrollbars, folds files, selects
-//! whole rows, and copies the selected source.
+//! whole rows, and asks its owner to copy them.
 
 use std::{
     cell::{Cell, RefCell},
@@ -15,6 +15,7 @@ use gtl_wire::viewer::{
     ViewerSplitRow, ViewerSyntaxClass, ViewerUnifiedRow,
 };
 use mimux_gui::git_viewer::{
+    copy_text::SelectedRows,
     document::{DiffDocument, DocumentRow, WindowDemand},
     labels::file_status_letter,
 };
@@ -77,6 +78,8 @@ pub(super) struct CanvasEvents {
     pub review_clicked: Box<dyn Fn(usize)>,
     /// The file shown at the top of the canvas changed.
     pub top_file_changed: Box<dyn Fn(Option<usize>)>,
+    /// Ctrl+C asked to copy these selected rows.
+    pub copy_requested: Box<dyn Fn(Vec<SelectedRows>)>,
 }
 
 pub(super) struct DiffCanvas {
@@ -499,41 +502,21 @@ impl DiffCanvas {
         self.scrolled();
     }
 
-    /// Copies the selected rows' source text: in the split layout, the newer side of each row,
-    /// else its older side.
+    /// Asks the owner to copy the selected rows' full source.
     fn copy_selection(&self) {
         let Some((anchor, focus)) = self.selection.get() else {
             return;
         };
-        let document = self.document.borrow();
-        let mut lines = Vec::new();
-        for row in anchor.min(focus)..=anchor.max(focus) {
-            let text = match document.row(row) {
-                Some(DocumentRow::Unified {
-                    row:
-                        ViewerUnifiedRow::Context(source)
-                        | ViewerUnifiedRow::Added(source)
-                        | ViewerUnifiedRow::Removed(source),
-                    ..
-                }) => Some(&source.code.text),
-                Some(DocumentRow::Split {
-                    row: ViewerSplitRow::Context { code, .. },
-                    ..
-                }) => Some(&code.text),
-                Some(DocumentRow::Split {
-                    row: ViewerSplitRow::Pair { old, new },
-                    ..
-                }) => new.as_ref().or(old.as_ref()).map(|cell| &cell.code.text),
-                _ => None,
-            };
-            lines.extend(text.cloned());
-        }
-        if lines.is_empty() {
+        let selected = self
+            .document
+            .borrow()
+            .selected_rows(anchor.min(focus), anchor.max(focus));
+        if selected.is_empty() {
             return;
         }
-        let mut text = lines.join("\n");
-        text.push('\n');
-        self.area.clipboard().set_text(&text);
+        if let Some(events) = self.events.borrow().as_ref() {
+            (events.copy_requested)(selected);
+        }
     }
 
     // Drawing

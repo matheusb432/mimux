@@ -13,6 +13,8 @@ use gtl_wire::viewer::{
     ViewerUnifiedRow, ViewerViewIdentity,
 };
 
+use super::copy_text::SelectedRows;
+
 pub const ROWS_PER_WINDOW: u32 = 64;
 /// Bounds the rows the document keeps; the windows used longest ago go first.
 const WINDOWS_MAX: usize = 4096;
@@ -252,6 +254,28 @@ impl DiffDocument {
                 },
             },
         )
+    }
+
+    /// The source rows among document rows `first..=last`, by file, leaving out file headers and
+    /// folded files.
+    #[must_use]
+    pub fn selected_rows(&self, first: u64, last: u64) -> Vec<SelectedRows> {
+        let last = last.saturating_add(1);
+        self.files
+            .iter()
+            .zip(self.header_rows.windows(2))
+            .filter_map(|(summary, bounds)| {
+                let rows_start = bounds[0] + 1;
+                let start = first.clamp(rows_start, bounds[1]) - rows_start;
+                let end = last.clamp(rows_start, bounds[1]) - rows_start;
+                (start < end).then(|| SelectedRows {
+                    file: summary.id.clone(),
+                    path: path_key(summary),
+                    rows: u32::try_from(start).unwrap_or(u32::MAX)
+                        ..u32::try_from(end).unwrap_or(u32::MAX),
+                })
+            })
+            .collect()
     }
 
     /// The widest line number among `file`'s loaded windows, in digits.
@@ -516,6 +540,33 @@ mod tests {
         assert_eq!(document.locate(4), Some((1, None)));
         assert_eq!(document.locate(5), None);
         assert_eq!(document.header_row(1), Some(4));
+    }
+
+    #[test]
+    fn selected_rows_name_each_expanded_file_s_source_rows_without_headers() {
+        let document = document(vec![
+            file(0, "a.rs", 3, true),
+            file(1, "b.rs", 5, false),
+            file(2, "c.rs", 4, true),
+        ]);
+        let selected = |first, last| {
+            document
+                .selected_rows(first, last)
+                .into_iter()
+                .map(|selection| (selection.path, selection.rows))
+                .collect::<Vec<_>>()
+        };
+
+        // Rows: 0 a.rs, 1..=3 its rows, 4 b.rs folded, 5 c.rs, 6..=9 its rows.
+        assert_eq!(
+            selected(2, 7),
+            [("a.rs".to_owned(), 1..3), ("c.rs".to_owned(), 0..2)]
+        );
+        assert_eq!(selected(4, 5), []);
+        assert_eq!(
+            selected(0, u64::MAX),
+            [("a.rs".to_owned(), 0..3), ("c.rs".to_owned(), 0..4)]
+        );
     }
 
     #[test]
