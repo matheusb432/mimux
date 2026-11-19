@@ -327,6 +327,7 @@ mod tests {
                 title: None,
                 tasks: AgentTaskIds::default(),
                 activity: agent.activity.clone(),
+                typed_answer: None,
                 turn_started_at: None,
                 activity_changed_at: agent.activity_changed_at,
                 reported_at: agent.activity_changed_at,

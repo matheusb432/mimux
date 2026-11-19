@@ -51,6 +51,7 @@ impl ThreadRow {
             title: parts.title,
             tasks: parts.tasks,
             activity: parts.activity,
+            typed_answer: parts.typed_answer,
             turn_started_at: parts.turn_started_at,
             activity_changed_at: parts.activity_changed_at,
             reported_at: parts.reported_at,

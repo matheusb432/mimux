@@ -70,6 +70,7 @@ pub(in crate::window_shell::agents) fn thread(
         title: None,
         tasks: AgentTaskIds::default(),
         activity,
+        typed_answer: None,
         turn_started_at: None,
         activity_changed_at: at(minute),
         reported_at: at(minute),

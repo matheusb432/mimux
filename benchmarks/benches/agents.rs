@@ -94,6 +94,7 @@ fn listing(status: &AgentStatus, owner: &AgentHostName, stale: bool) -> AgentThr
             title: None,
             tasks: AgentTaskIds::default(),
             activity: status.activity.clone(),
+            typed_answer: None,
             turn_started_at: status.turn_started_at,
             activity_changed_at: status.activity_changed_at,
             reported_at: status.activity_changed_at,

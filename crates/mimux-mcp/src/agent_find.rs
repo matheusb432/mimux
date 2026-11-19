@@ -479,6 +479,7 @@ mod tests {
             ])
             .unwrap(),
             activity: AgentActivity::Done(None),
+            typed_answer: None,
             turn_started_at: None,
             activity_changed_at: now,
             reported_at: now,

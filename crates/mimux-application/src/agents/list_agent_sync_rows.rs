@@ -117,6 +117,7 @@ mod tests {
                 title: None,
                 tasks: AgentTaskIds::default(),
                 activity: AgentActivity::Working,
+                typed_answer: None,
                 turn_started_at: None,
                 activity_changed_at: AgentTime::from_unix_micros(1),
                 reported_at: AgentTime::from_unix_micros(1),

@@ -176,6 +176,7 @@ fn stored_thread(owner: &str) -> AgentThread {
             kind: text("overloaded"),
             message: Some(text("API Error: 529")),
         }),
+        typed_answer: None,
         turn_started_at: Some(at(3)),
         activity_changed_at: at(5),
         reported_at: at(6),

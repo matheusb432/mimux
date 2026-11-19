@@ -108,15 +108,13 @@ impl AgentService for AgentApi {
             AnswerAgentError::Unreachable(reason) => Status::unavailable(reason),
             AnswerAgentError::DialogStillOpen
             | AnswerAgentError::AlreadyTyped
-            | AnswerAgentError::RemoteDialogOpen(_) => {
-                Status::with_details(
-                    Code::FailedPrecondition,
-                    error.to_string(),
-                    error_detail(ErrorReason::AgentDialogOpen)
-                        .encode_to_vec()
-                        .into(),
-                )
-            }
+            | AnswerAgentError::RemoteDialogOpen(_) => Status::with_details(
+                Code::FailedPrecondition,
+                error.to_string(),
+                error_detail(ErrorReason::AgentDialogOpen)
+                    .encode_to_vec()
+                    .into(),
+            ),
             AnswerAgentError::Failed(_) => logged_status(
                 "answering an agent failed",
                 &error,

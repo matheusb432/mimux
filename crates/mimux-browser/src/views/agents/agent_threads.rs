@@ -209,6 +209,7 @@ mod tests {
             title: None,
             tasks: AgentTaskIds::default(),
             activity: status.activity,
+            typed_answer: None,
             turn_started_at: None,
             activity_changed_at: status.activity_changed_at,
             reported_at: status.activity_changed_at,

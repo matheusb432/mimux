@@ -208,7 +208,7 @@ const QUESTION_TOOL_USE: &str = "toolu_q";
 
 /// Reports a turn that asks a single-select and a multi-select question in one call, and returns
 /// the revision its wait shows.
-async fn ask_questions(fixture: &AgentFixture, stream: &mut AgentsWatch) -> u64 {
+pub(super) async fn ask_questions(fixture: &AgentFixture, stream: &mut AgentsWatch) -> u64 {
     let text = |raw: &str| AgentText::from_text(raw).unwrap();
     let question = |multi_select, options: &[&str]| {
         AgentQuestion::try_new(
@@ -265,11 +265,11 @@ async fn keys_typed(fixture: &AgentFixture, count: usize) {
     }
 }
 
-fn whole_call(text: &str) -> AgentAnswer {
+pub(super) fn whole_call(text: &str) -> AgentAnswer {
     AgentAnswer::Questions(text.parse().unwrap())
 }
 
-fn dialog_open(status: &tonic::Status) -> bool {
+pub(super) fn dialog_open(status: &tonic::Status) -> bool {
     status.code() == Code::FailedPrecondition
         && pb::ErrorDetail::decode(status.details())
             .is_ok_and(|detail| detail.reason() == pb::ErrorReason::AgentDialogOpen)

@@ -7,7 +7,7 @@ use super::{
     AGENT_SUBAGENTS_MAX, AgentActivity, AgentActivityRevision, AgentContextTokens, AgentContextUse,
     AgentConversationId, AgentHarness, AgentReport, AgentSubagent, AgentSubagentId,
     AgentSubagentIds, AgentSubagentType, AgentTaskIds, AgentText, AgentTime, AgentTurnEnding,
-    AgentWorkingDirectory, ClaudeHome,
+    AgentTypedAnswer, AgentWorkingDirectory, ClaudeHome,
 };
 use crate::{
     MachineName, RemoteHost, RemoteHostError, SessionName, terminal_activity::TerminalPaneId,
@@ -356,6 +356,9 @@ pub struct AgentThread {
     pub title: Option<AgentText>,
     pub tasks: AgentTaskIds,
     pub activity: AgentActivity,
+    /// An answer typed into the question dialog the thread waits on, while that dialog stays
+    /// open; only the thread's owner records one.
+    pub typed_answer: Option<AgentTypedAnswer>,
     pub turn_started_at: Option<AgentTime>,
     pub activity_changed_at: AgentTime,
     pub reported_at: AgentTime,
@@ -598,6 +601,7 @@ pub(super) mod tests {
             title: None,
             tasks: AgentTaskIds::default(),
             activity: AgentActivity::Done(None),
+            typed_answer: None,
             turn_started_at: None,
             activity_changed_at: AgentTime::from_unix_micros(at),
             reported_at: AgentTime::from_unix_micros(at),

@@ -58,6 +58,7 @@ fn stored(session: &str, closed: bool) -> Option<AgentThreadListing> {
             title: text("Finish the keyboard navigation audit"),
             tasks: AgentTaskIds::default(),
             activity: status.activity,
+            typed_answer: None,
             turn_started_at: status.turn_started_at,
             activity_changed_at: minutes_ago(12),
             reported_at: minutes_ago(12),

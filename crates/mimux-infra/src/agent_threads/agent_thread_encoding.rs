@@ -11,7 +11,7 @@ use mimux_models::{
         AgentPending, AgentQuestion, AgentQuestions, AgentStep, AgentSubagent, AgentSubagentId,
         AgentSubagentStop, AgentSubagentType, AgentSubagents, AgentTaskId, AgentTaskIds, AgentText,
         AgentThread, AgentThreadEndReason, AgentTime, AgentToolName, AgentTurnEnding,
-        AgentWorkingDirectory, ClaudeHome,
+        AgentTypedAnswer, AgentWorkingDirectory, ClaudeHome,
     },
     terminal_activity::TerminalPaneId,
 };
@@ -66,6 +66,10 @@ enum Activity {
     Working,
     Waiting {
         pending: Pending,
+        /// When an answer was typed into the question dialog, which is still open; absent from
+        /// rows written before typed answers were stored, and while none was typed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer_typed_at: Option<i64>,
     },
     Done {
         ending: Option<TurnEnding>,
@@ -149,7 +153,7 @@ impl ThreadState {
             claude_home: thread.claude_home.as_ref().map(text),
             title: thread.title.as_ref().map(text),
             tasks: thread.tasks.as_slice().iter().map(text).collect(),
-            activity: Activity::encode(&thread.activity),
+            activity: Activity::encode(&thread.activity, thread.typed_answer),
             turn_started_at: thread.turn_started_at.map(AgentTime::unix_micros),
             activity_changed_at: thread.activity_changed_at.unix_micros(),
             reported_at: thread.reported_at.unix_micros(),
@@ -226,6 +230,7 @@ impl ThreadState {
                 .context("decoding a stored Claude home")?,
             title: optional_text(self.title)?,
             tasks: AgentTaskIds::try_new(tasks).context("decoding stored agent tasks")?,
+            typed_answer: self.activity.typed_answer(),
             activity: self.activity.decode()?,
             turn_started_at: self.turn_started_at.map(AgentTime::from_unix_micros),
             activity_changed_at: AgentTime::from_unix_micros(self.activity_changed_at),
@@ -299,6 +304,7 @@ pub(super) struct ThreadParts {
     pub(super) title: Option<AgentText>,
     pub(super) tasks: AgentTaskIds,
     pub(super) activity: AgentActivity,
+    pub(super) typed_answer: Option<AgentTypedAnswer>,
     pub(super) turn_started_at: Option<AgentTime>,
     pub(super) activity_changed_at: AgentTime,
     pub(super) reported_at: AgentTime,
@@ -317,11 +323,13 @@ fn optional_text(raw: Option<String>) -> anyhow::Result<Option<AgentText>> {
 }
 
 impl Activity {
-    fn encode(activity: &AgentActivity) -> Self {
+    /// The activity, with the answer typed into the dialog it waits on, which only a wait keeps.
+    fn encode(activity: &AgentActivity, typed_answer: Option<AgentTypedAnswer>) -> Self {
         match activity {
             AgentActivity::Working => Self::Working,
             AgentActivity::Waiting(pending) => Self::Waiting {
                 pending: Pending::encode(pending),
+                answer_typed_at: typed_answer.map(|typed| typed.typed_at().unix_micros()),
             },
             AgentActivity::Done(ending) => Self::Done {
                 ending: ending.map(|ending| match ending {
@@ -336,10 +344,19 @@ impl Activity {
         }
     }
 
+    fn typed_answer(&self) -> Option<AgentTypedAnswer> {
+        match self {
+            Self::Waiting {
+                answer_typed_at, ..
+            } => answer_typed_at.map(|at| AgentTypedAnswer::new(AgentTime::from_unix_micros(at))),
+            Self::Working | Self::Done { .. } | Self::Errored { .. } => None,
+        }
+    }
+
     fn decode(self) -> anyhow::Result<AgentActivity> {
         Ok(match self {
             Self::Working => AgentActivity::Working,
-            Self::Waiting { pending } => AgentActivity::Waiting(pending.decode()?),
+            Self::Waiting { pending, .. } => AgentActivity::Waiting(pending.decode()?),
             Self::Done { ending } => AgentActivity::Done(ending.map(|ending| match ending {
                 TurnEnding::Answered => AgentTurnEnding::Answered,
                 TurnEnding::Aborted => AgentTurnEnding::Aborted,
@@ -452,5 +469,26 @@ impl EndReason {
             Self::ProcessGone => AgentThreadEndReason::ProcessGone,
             Self::Replaced => AgentThreadEndReason::Replaced,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test assertions")]
+mod tests {
+    use mimux_models::agents::AgentPending;
+
+    use super::*;
+
+    #[test]
+    fn a_wait_stored_before_typed_answers_decodes_without_one() {
+        let stored: Activity = serde_json::from_str(
+            r#"{"kind":"waiting","pending":{"kind":"input","message":"Continue?"}}"#,
+        )
+        .unwrap();
+        assert_eq!(stored.typed_answer(), None);
+        assert!(matches!(
+            stored.decode().unwrap(),
+            AgentActivity::Waiting(AgentPending::Input(_))
+        ));
     }
 }

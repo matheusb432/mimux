@@ -79,6 +79,7 @@ fn thread(owner: &str, conversation: &str, last: i64) -> AgentThread {
         title: None,
         tasks: AgentTaskIds::default(),
         activity: AgentActivity::Done(None),
+        typed_answer: None,
         turn_started_at: None,
         activity_changed_at: at(last),
         reported_at: at(last),
@@ -187,6 +188,7 @@ async fn a_stored_thread_reads_back_with_every_durable_field() {
         activity: AgentActivity::Waiting(AgentPending::Questions(
             AgentQuestions::try_new(vec![question]).unwrap(),
         )),
+        typed_answer: Some(mimux_models::agents::AgentTypedAnswer::new(at(99))),
         turn_started_at: Some(at(90)),
         context: Some(AgentContextUse::try_new(42).unwrap()),
         context_tokens: Some(AgentContextTokens::new(84_000)),

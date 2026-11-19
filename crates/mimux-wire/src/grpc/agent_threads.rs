@@ -235,6 +235,8 @@ impl TryFrom<pb::AgentThreadRow> for AgentThread {
             tasks: AgentTaskIds::try_new(tasks)
                 .map_err(|_| DecodeModelError::InvalidField("thread.task_ids"))?,
             activity,
+            // Rows carry no typed answer, which only the thread's owner, answering it, keeps.
+            typed_answer: None,
             turn_started_at: row
                 .turn_started_at_unix_micros
                 .map(AgentTime::from_unix_micros),
@@ -746,6 +748,7 @@ mod tests {
                 tool: AgentToolName::from_text("Bash").unwrap(),
                 summary: Some(text("cargo test")),
             })),
+            typed_answer: None,
             turn_started_at: Some(AgentTime::from_unix_micros(3)),
             activity_changed_at: AgentTime::from_unix_micros(5),
             reported_at: AgentTime::from_unix_micros(6),

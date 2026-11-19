@@ -17,7 +17,11 @@ use mimux_models::{
 };
 use mimux_wire::agents::session_environment::AgentReportPanes;
 
-use super::{AgentFixture, fixture, local_agent, snapshot_where, spawn_server, thread, watch};
+use super::{
+    AgentFixture, fixture, local_agent,
+    reports::{ask_questions, dialog_open, whole_call},
+    snapshot_where, spawn_server, thread, watch,
+};
 use crate::support;
 
 impl AgentFixture {
@@ -138,6 +142,34 @@ async fn a_restart_mid_delegation_keeps_the_agents_subagents_and_revision() {
     })
     .await;
     assert_eq!(local_agent(&finished).unwrap().live_subagents, 0);
+}
+
+#[tokio::test]
+async fn an_answer_typed_into_a_dialog_left_open_still_refuses_another_after_a_restart() {
+    let fixture = fixture(None).await;
+    let mut stream = watch(&fixture, true).await;
+    let revision = ask_questions(&fixture, &mut stream).await;
+    let still_open = fixture
+        .answer(None, revision, whole_call("1;0"))
+        .await
+        .unwrap_err();
+    assert!(dialog_open(&still_open), "{still_open:?}");
+    drop(stream);
+
+    let fixture = fixture.restart().await;
+    let mut stream = watch(&fixture, true).await;
+    let restored = snapshot_where(&mut stream, |snapshot| local_agent(snapshot).is_some()).await;
+    let agent = local_agent(&restored).unwrap();
+    assert!(agent.typed_answer.is_some(), "{agent:?}");
+    assert_eq!(agent.activity_revision.get(), revision);
+    let keys = fixture.file("keys");
+
+    let retyped = fixture
+        .answer(None, revision, whole_call("0;1"))
+        .await
+        .unwrap_err();
+    assert!(dialog_open(&retyped), "{retyped:?}");
+    assert_eq!(fixture.file("keys"), keys, "a refused answer types nothing");
 }
 
 #[tokio::test]
