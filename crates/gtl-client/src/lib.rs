@@ -611,6 +611,28 @@ impl GtlClient {
             .map_err(ClientError::from)
     }
 
+    pub async fn get_project_settings(
+        &self,
+        request: v1::GetProjectSettingsRequest,
+    ) -> Result<v1::GetProjectSettingsResponse, ClientError> {
+        self.project_client()
+            .get_project_settings(request)
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(ClientError::from)
+    }
+
+    pub async fn update_project_settings(
+        &self,
+        request: v1::UpdateProjectSettingsRequest,
+    ) -> Result<v1::UpdateProjectSettingsResponse, ClientError> {
+        self.project_client()
+            .update_project_settings(request)
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(ClientError::from)
+    }
+
     pub async fn list_active_projects(
         &self,
         request: v1::ListActiveProjectsRequest,

@@ -15,6 +15,12 @@ service ProjectService {
   // Gets a managed project, including a paused project.
   rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
   rpc UpdateProjectFavorite(UpdateProjectFavoriteRequest) returns (UpdateProjectFavoriteResponse);
+
+  // Gets a git project's push-all exclusion and tag patterns, including a paused project's.
+  rpc GetProjectSettings(GetProjectSettingsRequest) returns (GetProjectSettingsResponse);
+
+  // Changes the fields the request carries of a git project's push-all exclusion and tag patterns.
+  rpc UpdateProjectSettings(UpdateProjectSettingsRequest) returns (UpdateProjectSettingsResponse);
   // Resolves the directory source of a managed project, including a paused project.
   rpc GetProjectRepository(GetProjectRepositoryRequest) returns (GetProjectRepositoryResponse);
 
@@ -226,6 +232,44 @@ message UpdateProjectFavoriteRequest {
 }
 
 message UpdateProjectFavoriteResponse {}
+
+message GetProjectSettingsRequest {
+  string project_id = 1;
+}
+
+message GetProjectSettingsResponse {
+  bool excluded_from_push_all = 1;
+  // Absent when the project uses the user's default tag patterns.
+  optional ProjectTagPatterns tag_patterns = 2;
+}
+
+// A project's named tag templates, such as release = "v{major}.{minor}.{patch}".
+message ProjectTagPatterns {
+  // At least one, with unique names.
+  repeated ProjectTagPattern patterns = 1;
+  // One of the patterns' names; absent picks the only pattern, or none when there are several.
+  optional string default_name = 2;
+}
+
+message ProjectTagPattern {
+  string name = 1;
+  string template = 2;
+}
+
+message UpdateProjectSettingsRequest {
+  string project_id = 1;
+  // Absent leaves the exclusion unchanged.
+  optional bool excluded_from_push_all = 2;
+  // Absent leaves the tag patterns unchanged.
+  oneof tag_patterns_update {
+    // Replaces the project's tag patterns.
+    ProjectTagPatterns tag_patterns = 3;
+    // Returns the project to the user's default tag patterns.
+    bool use_default_tag_patterns = 4;
+  }
+}
+
+message UpdateProjectSettingsResponse {}
 
 message GetProjectResponse {
   reserved 5, 7;

@@ -75,6 +75,76 @@ impl ProjectService for ProjectGrpcService {
         Ok(Response::new(v1::UpdateProjectFavoriteResponse {}))
     }
 
+    async fn get_project_settings(
+        &self,
+        request: Request<v1::GetProjectSettingsRequest>,
+    ) -> Result<Response<v1::GetProjectSettingsResponse>, Status> {
+        use gtl_application::projects::get_project_settings;
+        use gtl_wire::proto::project_settings::encode_tag_patterns;
+
+        let project_id = request
+            .into_inner()
+            .project_id
+            .try_into()
+            .map_err(|_| invalid_request("project_id"))?;
+        let mut connection = self
+            .state
+            .database
+            .connection()
+            .await
+            .map_err(|error| catalogue::lock_error(&error))?;
+        let settings = get_project_settings::execute(&project_id, &mut connection)
+            .await
+            .into_grpc()?;
+        Ok(Response::new(v1::GetProjectSettingsResponse {
+            excluded_from_push_all: settings.excluded_from_push_all,
+            tag_patterns: settings.tag_patterns.as_ref().map(encode_tag_patterns),
+        }))
+    }
+
+    async fn update_project_settings(
+        &self,
+        request: Request<v1::UpdateProjectSettingsRequest>,
+    ) -> Result<Response<v1::UpdateProjectSettingsResponse>, Status> {
+        use gtl_application::projects::update_project_settings::{self, UpdateProjectSettings};
+        use gtl_wire::{
+            proto::project_settings::decode_tag_patterns,
+            v1::update_project_settings_request::TagPatternsUpdate, viewer::FieldUpdate,
+        };
+
+        let request = request.into_inner();
+        let tag_patterns = match request.tag_patterns_update {
+            None => FieldUpdate::Unchanged,
+            Some(TagPatternsUpdate::TagPatterns(patterns)) => FieldUpdate::Update(
+                decode_tag_patterns(patterns).map_err(|_| invalid_request("tag_patterns"))?,
+            ),
+            Some(TagPatternsUpdate::UseDefaultTagPatterns(true)) => FieldUpdate::Clear,
+            Some(TagPatternsUpdate::UseDefaultTagPatterns(false)) => {
+                return Err(invalid_request("use_default_tag_patterns"));
+            }
+        };
+        let request = UpdateProjectSettings {
+            project_id: request
+                .project_id
+                .try_into()
+                .map_err(|_| invalid_request("project_id"))?,
+            excluded_from_push_all: request
+                .excluded_from_push_all
+                .map_or(FieldUpdate::Unchanged, FieldUpdate::Update),
+            tag_patterns,
+        };
+        let mut connection = self
+            .state
+            .database
+            .connection()
+            .await
+            .map_err(|error| catalogue::lock_error(&error))?;
+        update_project_settings::execute(&request, &mut connection)
+            .await
+            .into_grpc()?;
+        Ok(Response::new(v1::UpdateProjectSettingsResponse {}))
+    }
+
     async fn create_project(
         &self,
         request: Request<v1::CreateProjectRequest>,

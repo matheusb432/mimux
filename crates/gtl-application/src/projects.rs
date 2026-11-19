@@ -10,6 +10,7 @@ pub mod discover_project_repositories;
 pub mod get_project_comparison_branch;
 pub mod get_project_repository;
 pub mod get_project_scope;
+pub mod get_project_settings;
 pub mod get_viewer_project_status;
 pub mod import_config_project_settings;
 pub mod import_project_repositories;
@@ -27,6 +28,7 @@ pub mod set_project_status;
 pub mod status_index;
 pub mod update_project_comparison;
 pub mod update_project_favorite;
+pub mod update_project_settings;
 pub mod update_viewer_project;
 
 pub use remote_sync::{RepoSyncResult, SyncExit, SyncStatus};

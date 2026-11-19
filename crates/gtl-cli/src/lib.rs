@@ -5,8 +5,8 @@ use crate::{
     cli::{
         Cli, ColorChoice, Command, DiffArgs, DiffRevisionArgs, DiffSub, DiffTarget, DiffTargetArgs,
         DiffTargetParseError, ManagedArgs, ManagedReadArgs, MergeArgs, ProjectCommand,
-        ProjectScopeCommand, ProjectStatusArgs, PullArgs, PushArgs, ServerArgs, ServerCommand,
-        StatusArgs, Theme,
+        ProjectScopeCommand, ProjectSettingsArgs, ProjectStatusArgs, PullArgs, PushArgs,
+        ServerArgs, ServerCommand, StatusArgs, Theme,
     },
     commands::managed::{ManagedOptions, ManagedOutput, ManagedRun, PushOutcome, PushSummary},
     failure::{CommandFailure, Refusal, fail},
@@ -256,6 +256,31 @@ fn run_project(command: ProjectCommand) -> ExitCode {
             }))
         }
         ProjectCommand::Scope(args) => run_project_scope(args.command),
+        ProjectCommand::Settings(args) => run_project_settings(args),
+    }
+}
+
+fn run_project_settings(args: ProjectSettingsArgs) -> ExitCode {
+    use commands::project_settings::ProjectSettingsChange;
+
+    let change = match ProjectSettingsChange::from_arguments(
+        args.push_all,
+        args.tag_patterns,
+        args.default_tag_pattern,
+        args.clear_tag_patterns,
+    ) {
+        Ok(change) => change,
+        Err(error) => {
+            eprintln!("project settings: {error}");
+            return ExitCode::Usage;
+        }
+    };
+    match commands::project_settings::run(&args.id, change, args.json) {
+        Ok(output) => {
+            println!("{output}");
+            ExitCode::Ok
+        }
+        Err(error) => fail("project settings", &error),
     }
 }
 

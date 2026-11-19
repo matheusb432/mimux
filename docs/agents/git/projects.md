@@ -49,8 +49,9 @@ The schema snapshot is `crates/gtl-infra/schema.sql`.
 ## Project settings
 
 A project's comparison branch, favorite, push-all exclusion and tag patterns live in its settings row.
+`gtl project settings` reads and changes the exclusion and tag patterns through `ProjectService.GetProjectSettings` and `UpdateProjectSettings`.
 Push and tag operations read the exclusion by project title and the tag patterns by checkout directory name through [`ProjectSettingsReader`](../../../crates/gtl-application/src/projects/project_settings.rs), which applies them to the user's settings.
-gtl ignores the `[[projects]]` entries of `config.toml`: the module's first start after the move imported each entry naming a git project's checkout directory or title, recorded the import in `git_project_settings_config_imports`, and each start warns while the file still lists entries.
+gtl ignores the `[[projects]]` entries of `config.toml`: the module's first start after the move imported each entry naming a git project's checkout directory or title and recorded the import in `git_project_settings_config_imports`.
 
 ## Desktop discovery and import
 

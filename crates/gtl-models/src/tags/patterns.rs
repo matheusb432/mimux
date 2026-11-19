@@ -132,6 +132,12 @@ impl TagPatternSet {
         })
     }
 
+    /// The default named when the set was made, without inferring a lone pattern.
+    #[must_use]
+    pub const fn default_explicit(&self) -> Option<&TagPatternName> {
+        self.default.as_ref()
+    }
+
     pub fn patterns(&self) -> impl ExactSizeIterator<Item = (&TagPatternName, &TagTemplate)> {
         self.patterns.iter()
     }

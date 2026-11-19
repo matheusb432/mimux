@@ -177,6 +177,24 @@ impl ServerClient {
         Ok(self.runtime.block_on(self.client.get_project_scope())?)
     }
 
+    pub(crate) fn get_project_settings(
+        &self,
+        request: v1::GetProjectSettingsRequest,
+    ) -> anyhow::Result<v1::GetProjectSettingsResponse> {
+        Ok(self
+            .runtime
+            .block_on(self.client.get_project_settings(request))?)
+    }
+
+    pub(crate) fn update_project_settings(
+        &self,
+        request: v1::UpdateProjectSettingsRequest,
+    ) -> anyhow::Result<v1::UpdateProjectSettingsResponse> {
+        Ok(self
+            .runtime
+            .block_on(self.client.update_project_settings(request))?)
+    }
+
     pub(crate) fn update_project_scope(
         &self,
         request: v1::UpdateProjectScopeRequest,

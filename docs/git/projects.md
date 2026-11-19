@@ -62,9 +62,16 @@ gtl project push --all
 ```
 
 Batch pushes use existing commits. They also leave out each project whose settings exclude it
-from push-all; the git module keeps that setting, and each project's tag patterns, beside the
-project in Mimux's database. The first start after they moved there imported them from the
-`[[projects]]` entries of config.toml, which gtl now ignores.
+from push-all. `gtl project settings` shows and changes that exclusion and the project's tag
+patterns, which the git module keeps beside the project in Mimux's database:
+
+```bash
+gtl project settings app --push-all exclude
+gtl project settings app --tag-pattern release=v{major}.{minor}.{patch}
+gtl project settings app --clear-tag-patterns # back to the [tags] patterns of config.toml
+```
+
+gtl ignores the `[[projects]]` entries of config.toml, which held these settings before.
 
 See [diffs](diffs.md) for comparisons and [Git workflows](git-workflows.md) for push and pull
 behavior.

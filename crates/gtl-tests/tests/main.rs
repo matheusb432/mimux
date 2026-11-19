@@ -15,6 +15,7 @@ mod diff_settings;
 mod diff_tui;
 mod project_add;
 mod project_scope;
+mod project_settings;
 mod project_status;
 mod prompt;
 mod push;

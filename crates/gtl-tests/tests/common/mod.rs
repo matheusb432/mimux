@@ -30,18 +30,21 @@ pub fn set_default_scope(ids: Option<&[&str]>) -> Result<()> {
     Ok(())
 }
 
-/// Sets whether `project push --all` leaves the project `id` out.
+/// Sets whether `project push --all` leaves the project `id` out, through `gtl project settings`.
 pub fn set_excluded_from_push_all(id: &str, excluded: bool) -> Result<()> {
-    let data_root = std::env::var_os("GIT_TOOLS_DATA_DIR").context("harness data directory")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let database =
-            gtl_infra::app_state::SqliteAppState::open_for_test(Path::new(&data_root)).await?;
-        let mut connection = database.connection().await?;
-        gtl_infra::testing::set_excluded_from_push_all(&mut connection, id, excluded).await
-    })
+    let membership = if excluded { "exclude" } else { "include" };
+    let output = std::process::Command::new(cli_binary())
+        .args(["project", "settings", id, "--push-all", membership])
+        .env("NO_COLOR", "1")
+        .output()
+        .context("run gtl project settings")?;
+    if !output.status.success() {
+        bail!(
+            "gtl project settings failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    Ok(())
 }
 
 pub fn cli_binary() -> std::ffi::OsString {

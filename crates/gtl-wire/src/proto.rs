@@ -5,6 +5,7 @@ pub mod diff_target;
 pub mod failure;
 pub mod project_branches;
 pub mod project_scope;
+pub mod project_settings;
 pub mod repository_status;
 pub mod review_comments;
 pub mod terminal_diff;

@@ -46,5 +46,5 @@ bare = "{major}.{minor}.{patch}"
 release = "release-{major}.{minor}.{patch}"
 alpha = "{major}.{minor}.{patch}-alpha.{n}.{n}"
 
-# gtl ignores [[projects]] entries: a project's push-all exclusion and tag patterns live in the git
-# module's project settings, into which its first start after the move imported these entries.
+# gtl ignores [[projects]] entries: `gtl project settings` changes a project's push-all exclusion
+# and tag patterns, which the git module keeps.

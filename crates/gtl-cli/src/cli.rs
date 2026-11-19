@@ -8,6 +8,7 @@ use gtl_models::{
         catalogue::{PROJECTS_MAX, ProjectId},
         scope::ProjectScopeFilter,
     },
+    tags::{TagPatternName, TagTemplate},
 };
 
 fn non_empty_name(value: &str) -> Result<String, String> {
@@ -30,6 +31,22 @@ fn non_empty_message(value: &str) -> Result<String, String> {
 fn project_id(value: &str) -> Result<ProjectId, String> {
     ProjectId::try_new(value.to_ascii_uppercase())
         .map_err(|_| "project ID must contain 2 to 4 ASCII letters".to_string())
+}
+
+fn tag_pattern_name(value: &str) -> Result<TagPatternName, String> {
+    TagPatternName::try_new(value.to_owned()).map_err(|error| error.to_string())
+}
+
+fn tag_pattern(value: &str) -> Result<(TagPatternName, TagTemplate), String> {
+    let (name, template) = value.split_once('=').ok_or_else(|| {
+        "expected NAME=TEMPLATE, such as release=v{major}.{minor}.{patch}".to_owned()
+    })?;
+    Ok((
+        tag_pattern_name(name)?,
+        template
+            .parse()
+            .map_err(|error: gtl_models::tags::TagTemplateError| error.to_string())?,
+    ))
 }
 
 /// Documents the stable process exit codes that `crate::ExitCode` defines.
@@ -265,6 +282,57 @@ pub enum ProjectCommand {
     Diff(ProjectDiffArgs),
     /// Show this machine's default project scope: the active mimux profile's projects.
     Scope(ProjectScopeArgs),
+    /// Show or change a project's push-all exclusion and tag patterns.
+    Settings(ProjectSettingsArgs),
+}
+
+#[derive(Debug, Args)]
+#[command(after_long_help = r#"Examples:
+  gtl project settings app
+  gtl project settings app --push-all exclude
+  gtl project settings app --tag-pattern release=v{major}.{minor}.{patch} \
+      --tag-pattern nightly=nightly-{major}.{minor}.{patch} --default-tag-pattern release
+  gtl project settings app --clear-tag-patterns
+
+Without a change, prints the settings. --tag-pattern replaces every tag pattern of the project;
+gtl tag bump picks the default pattern, or the only one, unless --pattern names another.
+A project without its own tag patterns uses the [tags] patterns of config.toml.
+The git module keeps these settings in Mimux's database, which replicates them to other boxes.
+
+JSON output:
+  {"project_id": "APP", "excluded_from_push_all": false,
+   "tag_patterns": {"default": "release", "patterns": {"release": "v{major}.{minor}.{patch}"}}}
+tag_patterns is null when the project uses the config.toml patterns."#)]
+pub struct ProjectSettingsArgs {
+    /// Project ID.
+    #[arg(value_name = "PROJECT_ID", value_parser = project_id)]
+    pub id: ProjectId,
+    /// Leave the project out of `gtl project push`, or include it again.
+    #[arg(long, value_enum, value_name = "MEMBERSHIP")]
+    pub push_all: Option<PushAllMembership>,
+    /// Replace the project's tag patterns; repeat for each pattern.
+    #[arg(
+        long = "tag-pattern",
+        value_name = "NAME=TEMPLATE",
+        value_parser = tag_pattern,
+        conflicts_with = "clear_tag_patterns"
+    )]
+    pub tag_patterns: Vec<(TagPatternName, TagTemplate)>,
+    /// The pattern `gtl tag bump` uses without --pattern; one of the --tag-pattern names.
+    #[arg(long, value_name = "NAME", value_parser = tag_pattern_name, requires = "tag_patterns")]
+    pub default_tag_pattern: Option<TagPatternName>,
+    /// Use the [tags] patterns of config.toml for this project again.
+    #[arg(long)]
+    pub clear_tag_patterns: bool,
+    /// Print the resulting settings as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PushAllMembership {
+    Include,
+    Exclude,
 }
 
 #[derive(Debug, Args)]

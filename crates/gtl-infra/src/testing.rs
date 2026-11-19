@@ -49,24 +49,6 @@ pub async fn apply_git_catalog(database_path: &Path) {
     gtl_application::utils::database::apply_git_catalog(&mut connection).await;
 }
 
-/// Sets whether `project push --all` leaves the git project `id` out.
-pub async fn set_excluded_from_push_all(
-    connection: &mut sqlx::SqliteConnection,
-    id: &str,
-    excluded: bool,
-) -> anyhow::Result<()> {
-    let changed = sqlx::query(
-        "UPDATE git_project_settings SET excluded_from_push_all = ?2 WHERE project_id = ?1",
-    )
-    .bind(id)
-    .bind(excluded)
-    .execute(connection)
-    .await?
-    .rows_affected();
-    anyhow::ensure!(changed == 1, "{id} is not a git project");
-    Ok(())
-}
-
 /// A real Git repository on `main` for one test.
 ///
 /// It has a commit identity and disabled signing, and its setup commands ignore the user's global

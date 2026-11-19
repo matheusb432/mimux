@@ -12,6 +12,7 @@ pub mod managed;
 pub mod merge_diff;
 pub mod project_add;
 pub mod project_scope;
+pub mod project_settings;
 pub mod project_status;
 pub mod prompt;
 pub mod pull;

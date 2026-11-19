@@ -172,7 +172,7 @@ impl GitModule {
 }
 
 /// Moves config.toml's `[[projects]]` entries into the git projects' settings on the first start
-/// that can, and warns while the file still lists any, since gtl ignores them.
+/// that can.
 async fn import_config_projects(database: &SqliteAppState, user_settings: &TomlSettingsStore) {
     let entries = match user_settings.load_config_project_settings() {
         Ok(entries) => entries,
@@ -213,15 +213,6 @@ async fn import_config_projects(database: &SqliteAppState, user_settings: &TomlS
                 "gtl's config.toml [[projects]] entries could not move into the git module's \
                  project settings; the next start tries again"
             );
-            return;
         }
-    }
-    if !entries.is_empty() {
-        tracing::warn!(
-            entries = entries.len(),
-            path = ?user_settings.path(),
-            "gtl ignores the [[projects]] entries of its config.toml: each project's push-all \
-             exclusion and tag patterns live in the git module's project settings"
-        );
     }
 }

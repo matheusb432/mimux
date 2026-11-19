@@ -70,5 +70,6 @@ gtl tag bump 'my release' --level minor --push # creates and pushes only the new
 ```
 
 Patterns and the default pattern come from `[tags]` in
-[config.toml](../../config/git/config.example.toml), with optional overrides by project name.
+[config.toml](../../config/git/config.example.toml), unless `gtl project settings` gave the
+project its own patterns.
 Use `--pattern` to select one. Without `--level`, bump increments the rightmost numeric slot.
