@@ -19,8 +19,8 @@ pub struct AnswerAgent {
     pub answer: AgentAnswer,
 }
 
-/// How long Claude Code has, after the last key of a whole question call's answer, to report the
-/// dialog's call finished.
+/// How long Claude Code has, after the last key of an answer typed into its question dialog, to
+/// report the dialog's call finished.
 pub const QUESTION_DIALOG_CLOSE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
@@ -78,8 +78,8 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
 
 /// Answers an agent on this machine by typing into its terminal, or on another host through
 /// that host's Mimux. The caller admits one answer at a time, so two answers cannot both take
-/// one revision. A whole question call's answer succeeds once Claude Code reports its dialog's
-/// call finished, within [`QUESTION_DIALOG_CLOSE_WAIT`] of the last key.
+/// one revision. An answer typed into a question dialog succeeds once Claude Code reports the
+/// dialog's call finished, within [`QUESTION_DIALOG_CLOSE_WAIT`] of the last key.
 #[cqrsy::command]
 pub async fn execute(
     command: AnswerAgent,
@@ -124,7 +124,7 @@ pub async fn execute(
         .await
         .map_err(AnswerAgentError::Failed)?;
     ledger.record_answer(&thread, revision, &answer);
-    if matches!(answer, AgentAnswer::Questions(_))
+    if answer.types_into_question_dialog()
         && !ledger
             .moved_past(&thread, revision, QUESTION_DIALOG_CLOSE_WAIT)
             .await
@@ -252,28 +252,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn question_answers_succeed_only_once_their_dialog_closes() {
+    async fn question_dialog_answers_succeed_only_once_their_dialog_closes() {
         let configured: [RemoteHost; 0] = [];
-        let questions = || AnswerAgent {
-            answer: AgentAnswer::Questions("0".parse().unwrap()),
-            ..command(None)
-        };
-        let open = Fakes::default();
-        assert!(matches!(
-            answer_agent::execute(questions(), &configured, &open, &open, &open).await,
-            Err(AnswerAgentError::DialogStillOpen)
-        ));
-        assert_eq!(open.typed.lock().unwrap().len(), 1);
-        assert_eq!(open.recorded.lock().unwrap().len(), 1);
+        for typed in [
+            AgentAnswer::Option(0),
+            AgentAnswer::Questions("0".parse().unwrap()),
+        ] {
+            let dialog_answer = || AnswerAgent {
+                answer: typed.clone(),
+                ..command(None)
+            };
+            let open = Fakes::default();
+            assert!(
+                matches!(
+                    answer_agent::execute(dialog_answer(), &configured, &open, &open, &open).await,
+                    Err(AnswerAgentError::DialogStillOpen)
+                ),
+                "{typed:?}"
+            );
+            assert_eq!(open.typed.lock().unwrap().len(), 1);
+            assert_eq!(open.recorded.lock().unwrap().len(), 1);
 
-        let closes = Fakes {
-            dialog_closes: true,
-            ..Fakes::default()
-        };
-        answer_agent::execute(questions(), &configured, &closes, &closes, &closes)
-            .await
-            .unwrap();
-        answer(&open, None).await.unwrap();
+            let closes = Fakes {
+                dialog_closes: true,
+                ..Fakes::default()
+            };
+            answer_agent::execute(dialog_answer(), &configured, &closes, &closes, &closes)
+                .await
+                .unwrap();
+            answer(&open, None).await.unwrap();
+        }
     }
 
     #[tokio::test]
