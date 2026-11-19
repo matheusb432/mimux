@@ -1,6 +1,8 @@
 //! Reported agents on this host: hooks drive their status, Clawd's signals ride along, and
 //! answers are typed into their panes.
 
+use std::time::Duration;
+
 use mimux_models::{
     SessionName,
     agents::{
@@ -9,9 +11,11 @@ use mimux_models::{
         AgentSubagentId, AgentText, AgentToolUseId, AgentTurnEnding,
     },
 };
+use mimux_wire::pb;
+use prost::Message as _;
 use tonic::Code;
 
-use super::{fixture, local_agent, snapshot_where, step, watch};
+use super::{AgentFixture, AgentsWatch, fixture, local_agent, snapshot_where, step, watch};
 
 #[tokio::test]
 async fn reported_agents_follow_their_hooks_and_take_answers() {
@@ -200,10 +204,11 @@ async fn reported_agents_carry_clawds_signals() {
     assert!(agent.is_delegating());
 }
 
-#[tokio::test]
-async fn a_whole_question_call_is_typed_one_key_at_a_time() {
-    let fixture = fixture(None).await;
-    let mut stream = watch(&fixture, false).await;
+const QUESTION_TOOL_USE: &str = "toolu_q";
+
+/// Reports a turn that asks a single-select and a multi-select question in one call, and returns
+/// the revision its wait shows.
+async fn ask_questions(fixture: &AgentFixture, stream: &mut AgentsWatch) -> u64 {
     let text = |raw: &str| AgentText::from_text(raw).unwrap();
     let question = |multi_select, options: &[&str]| {
         AgentQuestion::try_new(
@@ -227,24 +232,68 @@ async fn a_whole_question_call_is_typed_one_key_at_a_time() {
                     question(true, &["Beans", "Corn"]),
                 ])
                 .unwrap(),
-                tool_use: None,
+                tool_use: AgentToolUseId::try_new(QUESTION_TOOL_USE.to_owned()).ok(),
             },
         )
         .await
         .unwrap();
-    let waiting = snapshot_where(&mut stream, |snapshot| {
+    let waiting = snapshot_where(stream, |snapshot| {
         local_agent(snapshot).is_some_and(|agent| agent.activity.needs_owner())
     })
     .await;
-    let revision = local_agent(&waiting).unwrap().activity_revision.get();
-    let whole_call = |text: &str| AgentAnswer::Questions(text.parse().unwrap());
+    local_agent(&waiting).unwrap().activity_revision.get()
+}
+
+/// Reports Claude Code's hook for the question call's end, as submitting its dialog fires.
+async fn finish_question_call(fixture: &AgentFixture, at: i64) {
+    fixture
+        .report(
+            at,
+            AgentEvent::ToolFinished {
+                tool_use: AgentToolUseId::try_new(QUESTION_TOOL_USE.to_owned()).ok(),
+                interrupted: false,
+                subagent: None,
+            },
+        )
+        .await
+        .unwrap();
+}
+
+async fn keys_typed(fixture: &AgentFixture, count: usize) {
+    while fixture.file("keys").lines().count() < count {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn whole_call(text: &str) -> AgentAnswer {
+    AgentAnswer::Questions(text.parse().unwrap())
+}
+
+fn dialog_open(status: &tonic::Status) -> bool {
+    status.code() == Code::FailedPrecondition
+        && pb::ErrorDetail::decode(status.details())
+            .is_ok_and(|detail| detail.reason() == pb::ErrorReason::AgentDialogOpen)
+}
+
+#[tokio::test]
+async fn a_whole_question_call_is_typed_one_key_at_a_time_and_answered_once_its_call_ends() {
+    let fixture = fixture(None).await;
+    let mut stream = watch(&fixture, false).await;
+    let revision = ask_questions(&fixture, &mut stream).await;
 
     let mismatched = fixture.answer(None, revision, whole_call("1")).await;
     assert_eq!(mismatched.unwrap_err().code(), Code::FailedPrecondition);
-    fixture
-        .answer(None, revision, whole_call("1;0:Peas%20early"))
-        .await
-        .unwrap();
+    let submitted = async {
+        tokio::time::timeout(Duration::from_secs(10), keys_typed(&fixture, 8))
+            .await
+            .unwrap();
+        finish_question_call(&fixture, 3).await;
+    };
+    let (answered, ()) = tokio::join!(
+        fixture.answer(None, revision, whole_call("1;0:Peas%20early")),
+        submitted
+    );
+    answered.unwrap();
     assert_eq!(
         fixture.file("keys").lines().collect::<Vec<_>>(),
         [
@@ -259,7 +308,48 @@ async fn a_whole_question_call_is_typed_one_key_at_a_time() {
         ]
     );
     snapshot_where(&mut stream, |snapshot| {
-        local_agent(snapshot).is_some_and(|agent| agent.activity == AgentActivity::Working)
+        local_agent(snapshot).is_some_and(|agent| {
+            agent.activity == AgentActivity::Working && agent.typed_answer.is_none()
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_question_dialog_left_open_keeps_its_prompt_and_refuses_another_answer() {
+    let fixture = fixture(None).await;
+    let mut stream = watch(&fixture, false).await;
+    let revision = ask_questions(&fixture, &mut stream).await;
+
+    let still_open = fixture
+        .answer(None, revision, whole_call("1;0"))
+        .await
+        .unwrap_err();
+    assert!(dialog_open(&still_open), "{still_open:?}");
+    let typed = snapshot_where(&mut stream, |snapshot| {
+        local_agent(snapshot).is_some_and(|agent| agent.typed_answer.is_some())
+    })
+    .await;
+    let agent = local_agent(&typed).unwrap();
+    assert!(matches!(
+        agent.activity,
+        AgentActivity::Waiting(AgentPending::Questions(_))
+    ));
+    assert_eq!(agent.activity_revision.get(), revision);
+    let keys = fixture.file("keys");
+
+    let retyped = fixture
+        .answer(None, revision, whole_call("0;1"))
+        .await
+        .unwrap_err();
+    assert!(dialog_open(&retyped), "{retyped:?}");
+    assert_eq!(fixture.file("keys"), keys, "a refused answer types nothing");
+
+    finish_question_call(&fixture, 3).await;
+    snapshot_where(&mut stream, |snapshot| {
+        local_agent(snapshot).is_some_and(|agent| {
+            agent.activity == AgentActivity::Working && agent.typed_answer.is_none()
+        })
     })
     .await;
 }

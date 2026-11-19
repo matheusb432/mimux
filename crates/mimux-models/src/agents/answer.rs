@@ -253,6 +253,9 @@ pub enum AgentAnswerError {
     Stale,
     #[error("the answer does not fit what the agent waits on")]
     Mismatched,
+    /// Typing again could choose wrong options in a dialog an earlier answer half answered.
+    #[error("an answer was already typed into the agent's question dialog, which is still open")]
+    Typed,
 }
 
 const RETRY_LINE: &str = "continue";
@@ -326,6 +329,9 @@ impl AgentRegistry {
         if record.revision() != revision {
             return Err(AgentAnswerError::Stale);
         }
+        if record.typed_answer().is_some() {
+            return Err(AgentAnswerError::Typed);
+        }
         // The keys below answer Claude Code's dialogs, not Codex's.
         if thread.harness == AgentHarness::Codex {
             return Err(AgentAnswerError::Mismatched);
@@ -371,7 +377,9 @@ impl AgentRegistry {
 
     /// Shows an answered agent working, or done after a deny, until its next report, unless
     /// a report moved it past the revision the answer was for. An agent whose turn had ended
-    /// before a background subagent asked returns to how its turn ended.
+    /// before a background subagent asked returns to how its turn ended. A whole question call's
+    /// answer leaves the agent waiting with the answer typed, until Claude Code reports the
+    /// dialog's call finished.
     pub fn record_answer(
         &mut self,
         thread: &AgentThreadKey,
@@ -407,10 +415,8 @@ impl AgentRegistry {
             AgentAnswer::Deny => {
                 record.end_turn(AgentActivity::Done(Some(AgentTurnEnding::Aborted)), at)
             }
-            AgentAnswer::AllowOnce
-            | AgentAnswer::Option(_)
-            | AgentAnswer::Questions(_)
-            | AgentAnswer::Retry => {
+            AgentAnswer::Questions(_) => (record.type_answer(at), false),
+            AgentAnswer::AllowOnce | AgentAnswer::Option(_) | AgentAnswer::Retry => {
                 let resumed = record.resumed_activity();
                 record.set_activity(resumed, at)
             }
@@ -428,7 +434,7 @@ mod tests {
     use super::*;
     use crate::agents::{
         AgentConversationId, AgentEvent, AgentFailure, AgentQuestion, AgentQuestions, AgentReport,
-        AgentStep, AgentTaskIds, AgentText, AgentToolName,
+        AgentStep, AgentTaskIds, AgentText, AgentToolName, AgentToolUseId, AgentTypedAnswer,
     };
 
     fn thread_in(harness: AgentHarness) -> AgentThreadKey {
@@ -791,6 +797,62 @@ mod tests {
             Err(AgentAnswerError::Mismatched),
             "a dialog showing previews has no own-answer field"
         );
+    }
+
+    #[test]
+    fn a_typed_question_answer_waits_for_its_call_to_finish_and_refuses_another() {
+        let tool_use = AgentToolUseId::try_new("toolu_q".to_owned()).unwrap();
+        let mut registry = registry_after(vec![
+            AgentEvent::PromptSubmitted,
+            AgentEvent::QuestionsAsked {
+                questions: AgentQuestions::try_new(vec![
+                    AgentQuestion::try_new(
+                        None,
+                        text("Which?"),
+                        false,
+                        vec![text("A")]
+                    )
+                    .unwrap();
+                    2
+                ])
+                .unwrap(),
+                tool_use: Some(tool_use.clone()),
+            },
+        ]);
+        let asked = revision(&registry);
+        let answer = answers(&[(&[0], None), (&[0], None)]);
+        let typed_at = AgentTime::from_unix_micros(9);
+
+        assert_eq!(
+            registry.record_answer(&thread(), asked, &answer, typed_at),
+            AgentReportOutcome::Changed
+        );
+        assert!(matches!(
+            registry.agents[&thread()].activity,
+            AgentActivity::Waiting(_)
+        ));
+        assert_eq!(revision(&registry), asked);
+        assert_eq!(
+            registry.agents[&thread()].typed_answer(),
+            Some(AgentTypedAnswer::new(typed_at))
+        );
+        assert_eq!(keystrokes(&registry, &answer), Err(AgentAnswerError::Typed));
+
+        registry.apply(AgentReport {
+            thread: thread(),
+            pane: TerminalPaneId::new(7),
+            observed_at: AgentTime::from_unix_micros(10),
+            tasks: AgentTaskIds::default(),
+            claude_home: None,
+            working_directory: None,
+            event: AgentEvent::ToolFinished {
+                tool_use: Some(tool_use),
+                interrupted: false,
+                subagent: None,
+            },
+        });
+        assert_eq!(registry.agents[&thread()].activity, AgentActivity::Working);
+        assert_eq!(registry.agents[&thread()].typed_answer(), None);
     }
 
     #[test]

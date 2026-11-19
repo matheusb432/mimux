@@ -14,6 +14,7 @@ use mimux_wire::{
     host_forward::HostForwardMethod,
     pb::{self, ErrorReason, agent_service_server::AgentService},
 };
+use prost::Message as _;
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
@@ -105,6 +106,15 @@ impl AgentService for AgentApi {
             AnswerAgentError::NotFound => Status::not_found(error.to_string()),
             AnswerAgentError::Refused(reason) => Status::failed_precondition(reason),
             AnswerAgentError::Unreachable(reason) => Status::unavailable(reason),
+            AnswerAgentError::DialogStillOpen | AnswerAgentError::AlreadyTyped => {
+                Status::with_details(
+                    Code::FailedPrecondition,
+                    error.to_string(),
+                    error_detail(ErrorReason::AgentDialogOpen)
+                        .encode_to_vec()
+                        .into(),
+                )
+            }
             AnswerAgentError::Failed(_) => logged_status(
                 "answering an agent failed",
                 &error,

@@ -57,6 +57,7 @@ fn remote_agent() -> AgentStatus {
         title: AgentText::from_text("Notes"),
         claude_home: None,
         silent_since: None,
+        typed_answer: None,
     }
 }
 

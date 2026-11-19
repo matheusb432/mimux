@@ -465,9 +465,12 @@ fn questions(tool_input: &Value) -> Option<AgentQuestions> {
                 .iter()
                 .map(|option| text_of(option.get("description")))
                 .collect();
-            let option_previews = options
-                .iter()
-                .any(|option| option.get("preview").and_then(Value::as_str).is_some_and(|preview| !preview.is_empty()));
+            let option_previews = options.iter().any(|option| {
+                option
+                    .get("preview")
+                    .and_then(Value::as_str)
+                    .is_some_and(|preview| !preview.is_empty())
+            });
             let asked = AgentQuestion::try_new(
                 text_of(question.get("header")),
                 text_of(question.get("question"))?,
@@ -650,14 +653,14 @@ mod tests {
             "PreToolUse",
             r#","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which layout?","options":[{"label":"Grid","preview":"+--+\n|a |"},{"label":"List"}],"multiSelect":false},{"question":"Which size?","options":[{"label":"Small","preview":""}],"multiSelect":false}]}"#,
         ));
-        let Some(AgentEvent::QuestionsAsked { questions, .. }) = asked else {
-            panic!("{asked:?}");
+        let previews = match asked {
+            Some(AgentEvent::QuestionsAsked { questions, .. }) => questions
+                .as_slice()
+                .iter()
+                .map(AgentQuestion::has_option_previews)
+                .collect(),
+            _ => Vec::new(),
         };
-        let previews: Vec<_> = questions
-            .as_slice()
-            .iter()
-            .map(AgentQuestion::has_option_previews)
-            .collect();
         assert_eq!(previews, [true, false]);
     }
 

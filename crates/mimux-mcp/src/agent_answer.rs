@@ -156,6 +156,13 @@ fn check(agent: &AgentStatus, revision: AgentActivityRevision) -> Result<(), Too
             revision.get()
         )));
     }
+    if agent.typed_answer.is_some() {
+        return Err(ToolError::Refused(format!(
+            "an answer was already typed into {}'s question dialog, which is still open; read \
+             the pane with session_read and finish the dialog with session_send",
+            agent.thread.conversation
+        )));
+    }
     Ok(())
 }
 
@@ -222,7 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_agents_and_moved_revisions_are_refused_before_the_server_is_asked() {
+    fn codex_agents_moved_revisions_and_typed_answers_are_refused_before_the_server_is_asked() {
         let agent = |harness, revision| AgentStatus {
             thread: mimux_models::agents::AgentThreadKey {
                 harness,
@@ -250,6 +257,16 @@ mod tests {
         assert_eq!(
             refusal(agent(AgentHarness::ClaudeCode, 4)),
             "c-1 is at revision 4 (working), not 3; read it again with agent_find"
+        );
+        assert_eq!(
+            refusal(AgentStatus {
+                typed_answer: Some(mimux_models::agents::AgentTypedAnswer::new(
+                    mimux_models::agents::AgentTime::from_unix_micros(1)
+                )),
+                ..agent(AgentHarness::ClaudeCode, 3)
+            }),
+            "an answer was already typed into c-1's question dialog, which is still open; read \
+             the pane with session_read and finish the dialog with session_send"
         );
     }
 }

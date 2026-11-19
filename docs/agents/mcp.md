@@ -69,7 +69,8 @@
 - `agent_dispatch` opens the agents feed before it types, then waits for a new agent in the pane, or the resumed conversation in its session, and lists it as `agent_find` does.
   Its `wait` counts from the start of the call, and saving the tab and reading the screen after it have their own short bounds, so a call at the largest `wait` normally ends well under the 60-second default of Codex's `tool_timeout_sec`, which bounds every call Codex makes; [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs) owns the bounds.
   Once the command is typed the call succeeds: when the wait passes, or the feed fails or closes first, it answers with the session and pane, an `agent:` header saying which, and the pane's last lines, which show a confirmation or error the agent stopped at.
-- `agent_answer` finds the agent on any host from the agents feed and refuses Codex agents and moved revisions before it calls `AnswerAgent`; question answers are structured rather than the CLI's text form.
+- `agent_answer` finds the agent on any host from the agents feed and refuses Codex agents, moved revisions, and prompts with an answer already typed before it calls `AnswerAgent`; question answers are structured rather than the CLI's text form.
+  A question dialog left open after its keys points to `session_read` and `session_send`, and `agent_find` marks that prompt "answer typed, dialog still open".
   Its description limits it to agents the caller dispatched or the user named.
 - `monitor` fronts the resource monitors, whose contract [Backend](backend.md#resource-monitors) owns, through one `action`: start, list, report, stop, or snapshot.
   Each field applies to the actions its doc names, and a call that gives another action's field is refused.

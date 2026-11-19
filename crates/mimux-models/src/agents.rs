@@ -869,6 +869,25 @@ pub struct AgentTaskSummary {
     pub status: AgentText,
 }
 
+/// An answer typed into the question dialog an agent waits on, which Claude Code has not
+/// reported closing. It lasts while the agent waits at the activity revision it answered.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct AgentTypedAnswer {
+    typed_at: AgentTime,
+}
+
+impl AgentTypedAnswer {
+    #[must_use]
+    pub const fn new(typed_at: AgentTime) -> Self {
+        Self { typed_at }
+    }
+
+    #[must_use]
+    pub const fn typed_at(self) -> AgentTime {
+        self.typed_at
+    }
+}
+
 /// An agent as clients see it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentStatus {
@@ -901,6 +920,9 @@ pub struct AgentStatus {
     /// When the agent last reported, while its turn has stayed open without a report or a running
     /// call for [`AGENT_SILENCE_AFTER`]; a machine that predates silence sends none.
     pub silent_since: Option<AgentTime>,
+    /// An answer typed into the question dialog the agent waits on, while that dialog stays
+    /// open; a machine that predates it sends none.
+    pub typed_answer: Option<AgentTypedAnswer>,
 }
 
 impl AgentStatus {

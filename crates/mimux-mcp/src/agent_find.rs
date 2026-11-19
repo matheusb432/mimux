@@ -190,6 +190,10 @@ fn render_prompt(agent: &AgentStatus, text: &mut String) {
         AgentActivity::Waiting(AgentPending::Questions(questions)) => {
             render_questions(questions, text);
             let hint = match (answerable, questions.single_choice()) {
+                _ if agent.typed_answer.is_some() => {
+                    "answer typed, dialog still open; read the pane with session_read and finish \
+                     it with session_send"
+                }
                 (false, _) => &elsewhere,
                 (true, Some(_)) => "answer option, or questions with one entry",
                 (true, None) => "answer questions, one entry per question in order",
@@ -337,6 +341,35 @@ mod tests {
             fixtures::field_doc::<Parameters>("limit").contains(&format!(
                 "up to {AGENT_CLOSED_THREADS_PAGE_MAX}; defaults to {CLOSED_LIMIT_DEFAULT}."
             ))
+        );
+    }
+
+    #[test]
+    fn a_typed_answer_points_to_the_pane_instead_of_another_answer() {
+        let question =
+            AgentQuestion::try_new(None, text("Which?"), false, vec![text("A"), text("B")])
+                .unwrap();
+        let typed = AgentStatus {
+            typed_answer: Some(mimux_models::agents::AgentTypedAnswer::new(
+                AgentTime::from_unix_micros(1),
+            )),
+            ..fixtures::agent(
+                "c-1",
+                "mux",
+                4,
+                AgentActivity::Waiting(AgentPending::Questions(
+                    AgentQuestions::try_new(vec![question.clone(), question]).unwrap(),
+                )),
+            )
+        };
+        let mut text = String::new();
+        render_prompt(&typed, &mut text);
+        assert!(
+            text.ends_with(
+                "  answer typed, dialog still open; read the pane with session_read and finish \
+                 it with session_send\n"
+            ),
+            "{text}"
         );
     }
 

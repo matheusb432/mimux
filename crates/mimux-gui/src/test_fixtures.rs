@@ -96,6 +96,7 @@ pub fn agent_status(session: &str) -> AgentStatus {
         title: None,
         claude_home: None,
         silent_since: None,
+        typed_answer: None,
     }
 }
 

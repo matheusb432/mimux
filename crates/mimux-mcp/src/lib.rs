@@ -135,6 +135,9 @@ fn rpc_message(error: &RpcError) -> String {
         (Some(ErrorReason::TerminalSessionBusy), _) => {
             "read it with session_read, and retry once it waits at its shell"
         }
+        (Some(ErrorReason::AgentDialogOpen), _) => {
+            "read the agent's pane with session_read and finish the dialog with session_send"
+        }
         (_, kind) => kind_hint(kind),
     };
     format!("{}; {hint}", rpc_text(error))
@@ -398,6 +401,15 @@ mod tests {
             ),
             "session mux runs `cargo` rather than a shell; read it with session_read, and retry \
              once it waits at its shell"
+        );
+        assert_eq!(
+            failed(
+                tonic::Code::FailedPrecondition,
+                "the answer was typed, but the agent's question dialog is still open",
+                ErrorReason::AgentDialogOpen,
+            ),
+            "the answer was typed, but the agent's question dialog is still open; read the \
+             agent's pane with session_read and finish the dialog with session_send"
         );
     }
 

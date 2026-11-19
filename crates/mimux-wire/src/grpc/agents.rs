@@ -9,9 +9,9 @@ use mimux_models::{
         AgentStatuses, AgentStatusesChanges, AgentStep, AgentSubagent, AgentSubagentId,
         AgentSubagentIds, AgentSubagentType, AgentSummary, AgentSummaryState, AgentTask,
         AgentTaskId, AgentTaskIds, AgentTaskSummary, AgentText, AgentThreadKey, AgentTime,
-        AgentToolName, AgentToolUseId, AgentTurnEnding, AgentWorkingDirectory, AgentsSnapshot,
-        AgentsSnapshotChanges, AgentsSummary, ClaudeHome, RemoteHostAgents, RemoteHostAgentsChange,
-        RemoteHostAgentsObservation, RemoteHostAgentsObservationChange,
+        AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTypedAnswer, AgentWorkingDirectory,
+        AgentsSnapshot, AgentsSnapshotChanges, AgentsSummary, ClaudeHome, RemoteHostAgents,
+        RemoteHostAgentsChange, RemoteHostAgentsObservation, RemoteHostAgentsObservationChange,
         thread_zones::AgentThreadCounts,
     },
     terminal_activity::TerminalPaneId,
@@ -644,6 +644,9 @@ impl From<&AgentStatus> for pb::Agent {
             claude_home: agent.claude_home.as_ref().map(ToString::to_string),
             harness: encode_harness(agent.thread.harness),
             silent_since_unix_micros: agent.silent_since.map(AgentTime::unix_micros),
+            answer_typed_at_unix_micros: agent
+                .typed_answer
+                .map(|typed| typed.typed_at().unix_micros()),
         }
     }
 }
@@ -723,6 +726,9 @@ impl TryFrom<pb::Agent> for AgentStatus {
             silent_since: agent
                 .silent_since_unix_micros
                 .map(AgentTime::from_unix_micros),
+            typed_answer: agent
+                .answer_typed_at_unix_micros
+                .map(|typed_at| AgentTypedAnswer::new(AgentTime::from_unix_micros(typed_at))),
         })
     }
 }
@@ -1583,6 +1589,7 @@ mod tests {
         agent.context_tokens = Some(AgentContextTokens::new(150_000));
         agent.title = AgentText::from_text("orchard");
         agent.thread.harness = AgentHarness::Codex;
+        agent.typed_answer = Some(AgentTypedAnswer::new(AgentTime::from_unix_micros(6)));
         let encoded = pb::Agent::from(&agent);
         assert_eq!(AgentStatus::try_from(encoded.clone()), Ok(agent.clone()));
 

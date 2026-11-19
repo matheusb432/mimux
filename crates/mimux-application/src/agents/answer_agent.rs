@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use mimux_models::{
     RemoteHost,
     agents::{
@@ -17,6 +19,10 @@ pub struct AnswerAgent {
     pub answer: AgentAnswer,
 }
 
+/// How long Claude Code has, after the last key of a whole question call's answer, to report the
+/// dialog's call finished.
+pub const QUESTION_DIALOG_CLOSE_WAIT: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Error)]
 pub enum AnswerAgentError {
     #[error("{0} is not a configured remote host")]
@@ -29,6 +35,16 @@ pub enum AnswerAgentError {
     Unreachable(String),
     #[error("typing the answer failed")]
     Failed(#[source] anyhow::Error),
+    #[error(
+        "the answer was typed, but the agent's question dialog is still open; finish it in the \
+         agent's pane"
+    )]
+    DialogStillOpen,
+    #[error(
+        "an answer was already typed into the agent's question dialog, which is still open; \
+         finish it in the agent's pane"
+    )]
+    AlreadyTyped,
 }
 
 /// This machine's agents, as far as answering them needs.
@@ -49,11 +65,21 @@ pub trait AgentAnswerLedger: Send + Sync + 'static {
         revision: AgentActivityRevision,
         answer: &AgentAnswer,
     );
+
+    /// Resolves true once the agent no longer shows the activity `revision` names, or false
+    /// once `wait` passed first.
+    fn moved_past(
+        &self,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+        wait: Duration,
+    ) -> impl Future<Output = bool> + Send;
 }
 
 /// Answers an agent on this machine by typing into its terminal, or on another host through
 /// that host's Mimux. The caller admits one answer at a time, so two answers cannot both take
-/// one revision.
+/// one revision. A whole question call's answer succeeds once Claude Code reports its dialog's
+/// call finished, within [`QUESTION_DIALOG_CLOSE_WAIT`] of the last key.
 #[cqrsy::command]
 pub async fn execute(
     command: AnswerAgent,
@@ -91,12 +117,20 @@ pub async fn execute(
             AgentAnswerError::Stale | AgentAnswerError::Mismatched => {
                 AnswerAgentError::Refused(error.to_string())
             }
+            AgentAnswerError::Typed => AnswerAgentError::AlreadyTyped,
         })?;
     input
         .send_agent_input(target.pane, target.input)
         .await
         .map_err(AnswerAgentError::Failed)?;
     ledger.record_answer(&thread, revision, &answer);
+    if matches!(answer, AgentAnswer::Questions(_))
+        && !ledger
+            .moved_past(&thread, revision, QUESTION_DIALOG_CLOSE_WAIT)
+            .await
+    {
+        return Err(AnswerAgentError::DialogStillOpen);
+    }
     Ok(())
 }
 
@@ -118,6 +152,7 @@ mod tests {
         recorded: Mutex<Vec<AgentActivityRevision>>,
         relayed: Mutex<Vec<RemoteHost>>,
         refusal: Option<AgentAnswerError>,
+        dialog_closes: bool,
     }
 
     impl AgentAnswerLedger for Fakes {
@@ -143,6 +178,16 @@ mod tests {
             _answer: &AgentAnswer,
         ) {
             self.recorded.lock().unwrap().push(revision);
+        }
+
+        fn moved_past(
+            &self,
+            _thread: &AgentThreadKey,
+            _revision: AgentActivityRevision,
+            wait: Duration,
+        ) -> impl Future<Output = bool> + Send {
+            assert_eq!(wait, QUESTION_DIALOG_CLOSE_WAIT);
+            std::future::ready(self.dialog_closes)
         }
     }
 
@@ -204,6 +249,31 @@ mod tests {
             *fakes.recorded.lock().unwrap(),
             [AgentActivityRevision::new(4)]
         );
+    }
+
+    #[tokio::test]
+    async fn question_answers_succeed_only_once_their_dialog_closes() {
+        let configured: [RemoteHost; 0] = [];
+        let questions = || AnswerAgent {
+            answer: AgentAnswer::Questions("0".parse().unwrap()),
+            ..command(None)
+        };
+        let open = Fakes::default();
+        assert!(matches!(
+            answer_agent::execute(questions(), &configured, &open, &open, &open).await,
+            Err(AnswerAgentError::DialogStillOpen)
+        ));
+        assert_eq!(open.typed.lock().unwrap().len(), 1);
+        assert_eq!(open.recorded.lock().unwrap().len(), 1);
+
+        let closes = Fakes {
+            dialog_closes: true,
+            ..Fakes::default()
+        };
+        answer_agent::execute(questions(), &configured, &closes, &closes, &closes)
+            .await
+            .unwrap();
+        answer(&open, None).await.unwrap();
     }
 
     #[tokio::test]

@@ -139,6 +139,7 @@ impl ListedThread {
                             title: thread.title.clone(),
                             claude_home: thread.claude_home.clone(),
                             silent_since: None,
+                            typed_answer: None,
                         },
                     },
                     zone,

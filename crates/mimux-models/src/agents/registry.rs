@@ -12,8 +12,8 @@ use super::{
     AgentStatusLine, AgentStatuses, AgentStep, AgentSubagents, AgentTask, AgentTaskId,
     AgentTaskIds, AgentTaskSummary, AgentThread, AgentThreadAdoption, AgentThreadEnd,
     AgentThreadEndReason, AgentThreadKey, AgentThreadOwnership, AgentThreadVersion, AgentTime,
-    AgentToolName, AgentToolUseId, AgentTurnEnding, AgentWorkingDirectory, ClaudeHome,
-    thread::runs_nothing,
+    AgentToolName, AgentToolUseId, AgentTurnEnding, AgentTypedAnswer, AgentWorkingDirectory,
+    ClaudeHome, thread::runs_nothing,
 };
 use crate::{
     SessionName,
@@ -86,6 +86,8 @@ pub(super) struct AgentRecord {
     owner_epoch: AgentOwnerEpoch,
     /// The call a pending request waits on, whose end answers it.
     awaited_tool_use: Option<AgentToolUseId>,
+    /// An answer typed into the dialog of the activity at `revision`.
+    typed_answer: Option<AgentTypedAnswer>,
     /// What a done or failed agent returns to once a background subagent's request is answered.
     idle_before_wait: Option<AgentActivity>,
     /// The latest started call, which a permission request for the same tool waits on.
@@ -137,6 +139,7 @@ impl AgentRecord {
             revision: AgentActivityRevision::default(),
             owner_epoch: AgentOwnerEpoch::default(),
             awaited_tool_use: None,
+            typed_answer: None,
             idle_before_wait: None,
             started_tool_use: None,
             step: None,
@@ -272,6 +275,7 @@ impl AgentRecord {
             return (false, false);
         }
         let needs_owner = activity.needs_owner();
+        self.typed_answer = None;
         if !matches!(activity, AgentActivity::Waiting(_)) {
             self.awaited_tool_use = None;
             self.idle_before_wait = None;
@@ -326,6 +330,20 @@ impl AgentRecord {
             }
         }
         result
+    }
+
+    pub(super) const fn typed_answer(&self) -> Option<AgentTypedAnswer> {
+        self.typed_answer
+    }
+
+    /// Notes an answer typed into the dialog the agent waits on. Returns whether none was before.
+    pub(super) fn type_answer(&mut self, at: AgentTime) -> bool {
+        let first = self.typed_answer.is_none();
+        if matches!(self.activity, AgentActivity::Waiting(_)) && first {
+            self.typed_answer = Some(AgentTypedAnswer::new(at));
+            return true;
+        }
+        false
     }
 
     /// The activity an answered request leaves: working, or the done or failed state a
@@ -1076,6 +1094,7 @@ impl AgentRegistry {
                     title: record.status_line.session_name.clone(),
                     claude_home: record.claude_home.clone(),
                     silent_since: record.silence.since(),
+                    typed_answer: record.typed_answer,
                 })
             })
             .collect();

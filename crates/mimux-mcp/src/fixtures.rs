@@ -48,5 +48,6 @@ pub(crate) fn agent(
         title: None,
         claude_home: None,
         silent_since: None,
+        typed_answer: None,
     }
 }

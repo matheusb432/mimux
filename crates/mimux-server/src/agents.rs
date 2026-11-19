@@ -607,6 +607,35 @@ impl AgentAnswerLedger for AgentMonitor {
             self.publish(&state);
         }
     }
+
+    async fn moved_past(
+        &self,
+        thread: &AgentThreadKey,
+        revision: AgentActivityRevision,
+        wait: Duration,
+    ) -> bool {
+        let changes = self.0.local.subscribe();
+        let moved = || {
+            self.lock()
+                .registry
+                .version_of(thread)
+                .is_none_or(|version| version.activity_revision != revision)
+        };
+        tokio::time::timeout(wait, holds_after_changes(changes, moved))
+            .await
+            .unwrap_or(false)
+    }
+}
+
+/// Resolves true once `holds` does, checking it again after each change `changes` sees, or false
+/// once its sender is gone.
+async fn holds_after_changes<T>(mut changes: watch::Receiver<T>, holds: impl Fn() -> bool) -> bool {
+    while !holds() {
+        if changes.changed().await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

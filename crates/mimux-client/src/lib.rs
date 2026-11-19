@@ -203,7 +203,8 @@ impl RpcError {
                 | ErrorReason::ProjectUpdateWarningsUnacknowledged
                 | ErrorReason::TerminalCommandNotTyped
                 | ErrorReason::TerminalSessionBusy
-                | ErrorReason::HostMimuxUnsupported,
+                | ErrorReason::HostMimuxUnsupported
+                | ErrorReason::AgentDialogOpen,
             ) => RpcErrorKind::Conflict,
             Some(
                 ErrorReason::AutostartUnavailable

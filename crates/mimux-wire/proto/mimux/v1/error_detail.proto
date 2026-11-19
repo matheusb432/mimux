@@ -145,4 +145,7 @@ enum ErrorReason {
   // The host has no Mimux, or one that predates what the request asks of it there, such as a
   // directory for a new session.
   ERROR_REASON_HOST_MIMUX_UNSUPPORTED = 79;
+  // An answer's keys were typed into the agent's question dialog, which is still open; typing
+  // another answer could choose wrong options in it, so finish it in the agent's pane.
+  ERROR_REASON_AGENT_DIALOG_OPEN = 80;
 }
