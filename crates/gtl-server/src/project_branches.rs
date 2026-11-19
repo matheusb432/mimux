@@ -1,5 +1,6 @@
-//! The branch state of the default scope's active projects, which every `WatchProjectBranches`
-//! stream shares, and the background fetch that keeps their behind counts current.
+//! The branch state of every active project, which every `WatchProjectBranches` stream shares,
+//! each narrowed to its scope filter, and the background fetch that keeps their behind counts
+//! current.
 //!
 //! One worker keeps the state while anything watches it. Each project's status comes from the
 //! status monitor's updates; a project whose status changed, or every project after a fetch
@@ -25,6 +26,7 @@ use gtl_application::{
 };
 use gtl_infra::git_client::HybridGitClient;
 use gtl_models::{
+    failure::ProjectFailure,
     git::{GitHead, RemoteName},
     projects::{
         branches::{
@@ -32,6 +34,7 @@ use gtl_models::{
             ProjectCheckout,
         },
         catalogue::{ProjectId, ProjectStatusFilter},
+        scope::{ProjectScope, ProjectScopeFilter},
     },
     repository::{status::RepositoryStatus, worktree_status::WorktreeStatusFilter},
 };
@@ -52,7 +55,52 @@ const READS_CONCURRENT_MAX: usize = 8;
 const STATUS_SETTLE: Duration = Duration::from_millis(200);
 const STATUS_UPDATES_PER_PROJECT: usize = 2;
 
-pub(crate) type SharedSnapshot = Option<Arc<ProjectBranchesSnapshot>>;
+pub(crate) type SharedSnapshot = Option<Arc<BranchesRead>>;
+
+/// What the worker last read: every active project's branch state and the default scope beside it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct BranchesRead {
+    projects: ProjectBranchesSnapshot,
+    default_scope: DefaultScopeRead,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DefaultScopeRead {
+    /// The catalogue's scope could not be read, so the default scope covers nothing.
+    Unreadable,
+    /// No mimux profile is active.
+    Unset,
+    Scope(ProjectScope),
+}
+
+impl BranchesRead {
+    /// The projects `filter` covers, as [`get_project_scope::resolve`] decides for other queries.
+    fn select(
+        &self,
+        filter: ProjectScopeFilter,
+    ) -> Result<ProjectBranchesSnapshot, ProjectFailure> {
+        let scope = match (filter, &self.default_scope) {
+            (ProjectScopeFilter::All, _)
+            | (ProjectScopeFilter::DefaultScope, DefaultScopeRead::Unset) => None,
+            (ProjectScopeFilter::DefaultScopeOnly, DefaultScopeRead::Unset) => {
+                return Err(ProjectFailure::ScopeUnset);
+            }
+            (_, DefaultScopeRead::Unreadable) => return Ok(ProjectBranchesSnapshot::default()),
+            (_, DefaultScopeRead::Scope(scope)) => Some(scope),
+        };
+        let Some(scope) = scope else {
+            return Ok(self.projects.clone());
+        };
+        Ok(ProjectBranchesSnapshot::new(
+            self.projects
+                .projects()
+                .iter()
+                .filter(|project| scope.contains(&project.id))
+                .cloned()
+                .collect(),
+        ))
+    }
+}
 
 /// The remote names of the other boxes, which name their peer remotes in each checkout.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,13 +173,15 @@ impl ProjectBranchWatches {
         }
     }
 
-    /// Follows every project's branch state, sending it once the worker has read it and again
-    /// on each change, until the receiver closes.
+    /// Follows the branch state of the active projects `filter` covers, sending it once the
+    /// worker has read it and again on each change, until the receiver closes.
+    /// `ProjectScopeFilter::DefaultScopeOnly` ends the stream with the scope's unset failure
+    /// while no mimux profile is active.
     ///
     /// # Errors
     ///
     /// Returns the module's busy failure while the watcher limit is reached.
-    pub fn watch(&self) -> Result<ProjectBranchUpdates, tonic::Status> {
+    pub fn watch(&self, filter: ProjectScopeFilter) -> Result<ProjectBranchUpdates, tonic::Status> {
         let admission = Arc::clone(&self.admission)
             .try_acquire_owned()
             .map_err(|_| crate::services::status::status(&gtl_models::failure::Failure::Busy))?;
@@ -139,30 +189,58 @@ impl ProjectBranchWatches {
         let (sender, receiver) = mpsc::channel(2);
         tokio::spawn(async move {
             let _admission = admission;
-            forward_snapshots(snapshots, sender).await;
+            forward_snapshots(snapshots, filter, sender).await;
         });
         Ok(tokio_stream::wrappers::ReceiverStream::new(receiver))
     }
 }
 
-/// Sends each state the worker reads until the watcher goes away or the worker stops.
+/// Sends each state the worker reads that changes what `filter` covers, until the watcher goes
+/// away or the worker stops.
 async fn forward_snapshots(
     mut snapshots: watch::Receiver<SharedSnapshot>,
+    filter: ProjectScopeFilter,
     sender: mpsc::Sender<Result<gtl_wire::v1::WatchProjectBranchesResponse, tonic::Status>>,
 ) {
+    let mut sent = None;
     loop {
-        let snapshot = snapshots.borrow_and_update().clone();
-        if let Some(snapshot) = snapshot {
-            let response = gtl_wire::proto::project_branches::encode_snapshot(&snapshot);
-            if sender.send(Ok(response)).await.is_err() {
-                return;
-            }
+        let read = snapshots.borrow_and_update().clone();
+        if let Some(read) = read
+            && !forward_read(&read, filter, &mut sent, &sender).await
+        {
+            return;
         }
         tokio::select! {
             () = sender.closed() => return,
             changed = snapshots.changed() => if changed.is_err() { return; },
         }
     }
+}
+
+/// Sends what `filter` covers of `read` unless `sent` already holds it; false once the watcher
+/// went away or the stream ended on the filter's failure.
+async fn forward_read(
+    read: &BranchesRead,
+    filter: ProjectScopeFilter,
+    sent: &mut Option<ProjectBranchesSnapshot>,
+    sender: &mpsc::Sender<Result<gtl_wire::v1::WatchProjectBranchesResponse, tonic::Status>>,
+) -> bool {
+    let snapshot = match read.select(filter) {
+        Ok(snapshot) => snapshot,
+        Err(failure) => {
+            let _ = sender
+                .send(Err(crate::services::status::status(&failure)))
+                .await;
+            return false;
+        }
+    };
+    if sent.as_ref() == Some(&snapshot) {
+        return true;
+    }
+    let response = gtl_wire::proto::project_branches::encode_snapshot(&snapshot);
+    let delivered = sender.send(Ok(response)).await.is_ok();
+    *sent = Some(snapshot);
+    delivered
 }
 
 /// The worker's and fetcher's tasks, which end when the module stops.
@@ -183,24 +261,28 @@ impl ProjectBranchesTasks {
     }
 }
 
-/// The scoped active projects; none when the catalogue or scope cannot be read.
-async fn scoped_projects(state: &AppState) -> Vec<ViewerProject> {
+async fn read_default_scope(state: &AppState) -> DefaultScopeRead {
     let scope =
         get_project_scope::execute(GetProjectScope, state.database.project_catalogue().as_ref())
             .await;
-    let scope = match scope {
-        Ok(scope) => scope,
+    match scope {
+        Ok(Some(scope)) => DefaultScopeRead::Scope(scope),
+        Ok(None) => DefaultScopeRead::Unset,
         Err(error) => {
             tracing::warn!(error = ?error, "project scope unavailable for branch state");
-            return Vec::new();
+            DefaultScopeRead::Unreadable
         }
-    };
+    }
+}
+
+/// Every active project; none when the catalogue cannot be read.
+async fn active_projects(state: &AppState) -> Vec<ViewerProject> {
     let projects = async {
         let catalogue = state.database.catalogue_projects().await?;
         let mut connection = state.database.connection().await?;
         list_viewer_projects::by_status(
             ProjectStatusFilter::Active,
-            scope.as_ref(),
+            None,
             &catalogue,
             &mut connection,
         )
@@ -228,7 +310,7 @@ async fn fetch_periodically(state: AppState) {
 }
 
 async fn fetch_round(state: &AppState) {
-    let projects = scoped_projects(state).await;
+    let projects = active_projects(state).await;
     stream::iter(projects)
         .map(|project| {
             let git = state.git;
@@ -306,7 +388,8 @@ async fn follow(state: AppState) {
             hub.wake.notified().await;
             continue;
         }
-        let projects = scoped_projects(&state).await;
+        let projects = active_projects(&state).await;
+        let default_scope = read_default_scope(&state).await;
         let ids = projects
             .iter()
             .map(|project| project.id.clone())
@@ -322,13 +405,17 @@ async fn follow(state: AppState) {
             drain_statuses(updates, &mut followed).await;
         }
         read_branches(&state, &mut followed).await;
-        let snapshot =
-            ProjectBranchesSnapshot::new(followed.values().filter_map(branches_of).collect());
+        let read = BranchesRead {
+            projects: ProjectBranchesSnapshot::new(
+                followed.values().filter_map(branches_of).collect(),
+            ),
+            default_scope,
+        };
         hub.snapshot.send_if_modified(|current| {
-            if current.as_deref() == Some(&snapshot) {
+            if current.as_deref() == Some(&read) {
                 return false;
             }
-            *current = Some(Arc::new(snapshot));
+            *current = Some(Arc::new(read));
             true
         });
         tokio::select! {

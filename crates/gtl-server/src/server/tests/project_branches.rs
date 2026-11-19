@@ -116,7 +116,7 @@ async fn the_watch_compares_branches_with_github_and_the_other_box_and_push_catc
         })
         .await?;
     let mut stream = projects
-        .watch_project_branches(v1::WatchProjectBranchesRequest {})
+        .watch_project_branches(v1::WatchProjectBranchesRequest::default())
         .await?
         .into_inner();
 
@@ -193,6 +193,100 @@ async fn the_watch_compares_branches_with_github_and_the_other_box_and_push_catc
         Some(tonic::Code::NotFound)
     );
     drop(stream);
+    server.stop().await?;
+    Ok(())
+}
+
+/// The project IDs of the first snapshot the watch sends that lists `expected`.
+async fn await_ids(
+    stream: &mut Streaming<v1::WatchProjectBranchesResponse>,
+    expected: &[&str],
+) -> TestResult {
+    let deadline = tokio::time::Instant::now() + WATCH_DEADLINE;
+    let mut last = None;
+    loop {
+        let response = tokio::time::timeout_at(deadline, stream.message())
+            .await
+            .map_err(|_| format!("the watch never listed {expected:?}; last: {last:?}"))??
+            .ok_or("the watch ended")?;
+        let ids = response
+            .projects
+            .into_iter()
+            .map(|project| project.project_id)
+            .collect::<Vec<_>>();
+        if ids == expected {
+            return Ok(());
+        }
+        last = Some(ids);
+    }
+}
+
+#[tokio::test]
+#[serial(server_tracing)]
+async fn the_watch_covers_the_default_scope_unless_the_request_asks_for_all() -> TestResult {
+    use gtl_models::{
+        failure::{Failure, ProjectFailure},
+        projects::{catalogue::ProjectId, scope::ProjectScope},
+    };
+    use gtl_wire::proto::failure::{StatusFailure, decode_status};
+    use v1::ProjectScopeFilter;
+
+    let directory = tempfile::tempdir()?;
+    let server = ServerHarness::start(directory.path(), None).await?;
+    let mut projects = ProjectServiceClient::new(server.native_channel());
+    for (id, title) in [("API", "api"), ("DOCS", "docs"), ("WEB", "web")] {
+        projects
+            .create_project(v1::CreateProjectRequest {
+                project_id: id.into(),
+                project: Some(v1::ProjectCreation {
+                    title: title.into(),
+                    source: Some(v1::ProjectSource {
+                        source: Some(v1::project_source::Source::Directory(v1::DirectorySource {
+                            path: directory.path().join(title).to_string_lossy().into_owned(),
+                        })),
+                    }),
+                    git_remote: None,
+                    color: None,
+                    groups: Vec::new(),
+                    include_in_full_export: None,
+                }),
+            })
+            .await?;
+    }
+    server
+        .project_catalogue()
+        .set_default_scope(Some(ProjectScope::try_new(vec![
+            ProjectId::try_new("WEB")?,
+            ProjectId::try_new("API")?,
+        ])?));
+    let mut watch = async |filter: ProjectScopeFilter| {
+        projects
+            .watch_project_branches(v1::WatchProjectBranchesRequest {
+                scope_filter: filter.into(),
+            })
+            .await
+            .map(tonic::Response::into_inner)
+    };
+    let mut unspecified = watch(ProjectScopeFilter::Unspecified).await?;
+    await_ids(&mut unspecified, &["API", "WEB"]).await?;
+    let mut all = watch(ProjectScopeFilter::All).await?;
+    await_ids(&mut all, &["API", "DOCS", "WEB"]).await?;
+
+    server.project_catalogue().set_default_scope(None);
+    let mut scope_only = watch(ProjectScopeFilter::DefaultScopeOnly).await?;
+    await_ids(&mut unspecified, &["API", "DOCS", "WEB"]).await?;
+    let failure = loop {
+        match tokio::time::timeout(WATCH_DEADLINE, scope_only.message()).await? {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("the scope-only watch ended without failing".into()),
+            Err(status) => break status,
+        }
+    };
+    assert!(matches!(
+        decode_status(&failure),
+        StatusFailure::Decoded(Failure::Project(ProjectFailure::ScopeUnset))
+    ));
+    drop((unspecified, all, scope_only));
     server.stop().await?;
     Ok(())
 }

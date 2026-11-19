@@ -14,7 +14,9 @@ pub(super) fn git_branches(
         .git
         .branch_watches()
         .ok_or_else(|| Status::unavailable("the git module did not start on this computer"))?;
-    Ok(Box::pin(watches.watch()?))
+    Ok(Box::pin(watches.watch(
+        gtl_models::projects::scope::ProjectScopeFilter::DefaultScope,
+    )?))
 }
 
 pub(super) async fn task_changes(

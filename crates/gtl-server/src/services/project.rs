@@ -288,10 +288,16 @@ impl ProjectService for ProjectGrpcService {
 
     async fn watch_project_branches(
         &self,
-        _request: Request<v1::WatchProjectBranchesRequest>,
+        request: Request<v1::WatchProjectBranchesRequest>,
     ) -> Result<Response<Self::WatchProjectBranchesStream>, Status> {
+        let scope_filter = request.into_inner().scope_filter;
+        let filter = if scope_filter == v1::ProjectScopeFilter::Unspecified as i32 {
+            ProjectScopeFilter::DefaultScope
+        } else {
+            decode_scope_filter(scope_filter).map_err(|_| invalid_request("scope_filter"))?
+        };
         crate::project_branches::ProjectBranchWatches::new(&self.state)
-            .watch()
+            .watch(filter)
             .map(Response::new)
     }
 

@@ -43,15 +43,18 @@ service ProjectService {
   // `mimux profile projects` change the scope.
   rpc UpdateProjectScope(UpdateProjectScopeRequest) returns (UpdateProjectScopeResponse);
 
-  // Streams the branch state of the default scope's active projects: all of it first, then all of
-  // it again whenever it changes.
+  // Streams the branch state of the active projects the request's scope filter covers: all of it
+  // first, then all of it again whenever it changes.
   rpc WatchProjectBranches(WatchProjectBranchesRequest) returns (stream WatchProjectBranchesResponse);
 
   // Pushes one active project's checked-out branch to origin, whatever push-all exclusions say.
   rpc PushProjectBranch(PushProjectBranchRequest) returns (PushProjectBranchResponse);
 }
 
-message WatchProjectBranchesRequest {}
+message WatchProjectBranchesRequest {
+  // Unspecified covers the default scope.
+  ProjectScopeFilter scope_filter = 1;
+}
 
 message WatchProjectBranchesResponse {
   // In ascending project ID order.
