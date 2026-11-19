@@ -150,12 +150,21 @@ impl ListedTerminal {
     fn into_session_panes(self) -> Option<TerminalSessionPanes> {
         let (id, session_name) = self.local_session()?;
         let program = launched_program(&self.argv);
-        // hc reads a terminal's foreground about twice a second, so a new one has none yet and
-        // still runs the program it started.
-        let foreground = self.foreground.unwrap_or_else(|| ForegroundProcess {
-            name: program.map(|program| program_name(program).to_owned()),
-            ..ForegroundProcess::default()
-        });
+        let launched_name = || program.map(|program| program_name(program).to_owned());
+        // hc reads a terminal's foreground about twice a second, so a new one has none yet, and
+        // one it read while a launcher ran keeps that launcher's name after the launcher ran the
+        // program in the terminal's own process; either way the terminal runs that program.
+        let foreground = match self.foreground {
+            None => ForegroundProcess {
+                name: launched_name(),
+                ..ForegroundProcess::default()
+            },
+            Some(foreground) if foreground.is_launcher_of(self.pid) => ForegroundProcess {
+                name: launched_name().or(foreground.name),
+                ..foreground
+            },
+            Some(foreground) => foreground,
+        };
         let foreground_group = match (foreground.pid, self.pid) {
             (Some(group), Some(pid)) if u32::try_from(group).is_ok_and(|group| group == pid) => {
                 TerminalPaneForegroundGroup::Pane
@@ -275,6 +284,22 @@ struct ForegroundProcess {
     name: Option<String>,
     /// The foreground process group's leader.
     pid: Option<i64>,
+}
+
+impl ForegroundProcess {
+    /// Whether this is one of [`PROGRAM_LAUNCHERS`] leading the process `terminal_pid` that the
+    /// terminal started, which then runs the program the launcher runs.
+    fn is_launcher_of(&self, terminal_pid: Option<u32>) -> bool {
+        let leads_terminal_process = matches!(
+            (self.pid, terminal_pid),
+            (Some(leader), Some(pid)) if u32::try_from(leader).is_ok_and(|leader| leader == pid)
+        );
+        leads_terminal_process
+            && self
+                .name
+                .as_deref()
+                .is_some_and(|name| PROGRAM_LAUNCHERS.contains(&name))
+    }
 }
 
 impl TerminalRecord {
@@ -436,6 +461,34 @@ mod tests {
         );
         assert!(pane.runs_shell());
         assert!(pane.has_posix_shell());
+    }
+
+    #[test]
+    fn a_terminal_still_named_after_its_launcher_runs_the_program_it_launches() {
+        let listing: TerminalListing = serde_json::from_str(
+            r#"{"terminals":[{"address":"t1","argv":["/usr/bin/env","PS1=$ ","/bin/sh"],
+                "cwd":"/w","name":"new","pid":7,"state":"live","title":"",
+                "foreground":{"cwd":"/w","name":"env","pid":7}}]}"#,
+        )
+        .unwrap();
+
+        let pane = &listing.local_panes()[0].panes[0];
+        assert_eq!(pane.foreground_command, "sh");
+        assert_eq!(pane.foreground_group, TerminalPaneForegroundGroup::Pane);
+        assert!(pane.runs_shell());
+    }
+
+    #[test]
+    fn a_launcher_another_process_group_runs_stays_in_the_foreground() {
+        let listing: TerminalListing = serde_json::from_str(
+            r#"{"terminals":[{"address":"t1","argv":["/bin/sh"],"cwd":"/w","name":"new","pid":7,
+                "state":"live","title":"","foreground":{"cwd":"/w","name":"nohup","pid":9}}]}"#,
+        )
+        .unwrap();
+
+        let pane = &listing.local_panes()[0].panes[0];
+        assert_eq!(pane.foreground_command, "nohup");
+        assert!(!pane.runs_shell());
     }
 
     #[test]
