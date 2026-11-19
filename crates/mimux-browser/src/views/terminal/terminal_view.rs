@@ -86,6 +86,8 @@ pub(crate) fn TerminalWorkspace(
     terminal_route: Memo<bool>,
     route_target: Memo<Option<HostSession>>,
     content: Callback<HostSession, AnyView>,
+    /// What a context shows over its terminal, such as its project's tasks.
+    overlay: Callback<HostSession, AnyView>,
 ) -> impl IntoView {
     use_terminal_workspace(route_target);
     provide_context(TerminalVisibility(terminal_route));
@@ -96,7 +98,7 @@ pub(crate) fn TerminalWorkspace(
                 class="terminal-view-body"
                 data-hidden=move || (!workspace_route.get()).to_string()
             >
-                <TerminalLayout content />
+                <TerminalLayout content overlay />
             </div>
             <MissingMuxSessionDialog />
         </>
@@ -328,7 +330,10 @@ fn MissingSessionCloseAction(
 
 /// Keeps terminal navigation and interaction chrome mounted while route focus changes.
 #[component]
-fn TerminalLayout(content: Callback<HostSession, AnyView>) -> impl IntoView {
+fn TerminalLayout(
+    content: Callback<HostSession, AnyView>,
+    overlay: Callback<HostSession, AnyView>,
+) -> impl IntoView {
     let visible = expect_context::<TerminalVisibility>().0;
     let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
@@ -416,7 +421,7 @@ fn TerminalLayout(content: Callback<HostSession, AnyView>) -> impl IntoView {
                     }
                     let:mount
                 >
-                    <PersistentTerminalSession session=mount.session content />
+                    <PersistentTerminalSession session=mount.session content overlay />
                 </For>
                 <Show when=move || visible.get()>
                     <super::terminal_controls::TerminalFloatingControls />
@@ -602,6 +607,7 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
 fn PersistentTerminalSession(
     session: TerminalSession,
     content: Callback<HostSession, AnyView>,
+    overlay: Callback<HostSession, AnyView>,
 ) -> impl IntoView {
     let bindings = use_persistent_terminal_session(session);
     let name = bindings.name;
@@ -628,6 +634,7 @@ fn PersistentTerminalSession(
             .with(|sessions| sessions.shows_scratch(&scratch_name))
     });
     let content_name = name.clone();
+    let overlay_name = name.clone();
     view! {
         <div
             class="terminal-session-panel"
@@ -655,6 +662,7 @@ fn PersistentTerminalSession(
             >
                 {content.run(content_name)}
             </super::ui::workspace_content::WorkspaceContent>
+            {overlay.run(overlay_name)}
         </div>
     }
 }

@@ -28,6 +28,8 @@ pub(crate) enum TaskLine {
     Task {
         task: TaskSummary,
         depth: usize,
+        /// Listed beneath the task that blocks it rather than in a group.
+        dependent: bool,
     },
 }
 
@@ -54,6 +56,18 @@ pub(crate) fn list_request(project: &str) -> pb::ListTasksRequest {
 }
 
 impl TaskList {
+    /// How many tasks pwf counts as open, shown or not.
+    pub(crate) fn open_count(&self) -> u64 {
+        let shown = self
+            .lines
+            .iter()
+            .filter(|line| matches!(line, TaskLine::Task { .. }))
+            .count();
+        u64::try_from(shown)
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.hidden)
+    }
+
     pub(crate) fn from_response(response: pb::ListTasksResponse) -> Result<Self, TaskListError> {
         let mut lines = Vec::new();
         for row in response.rows {
@@ -72,7 +86,7 @@ fn push_row(
     depth: usize,
 ) -> Result<(), TaskListError> {
     match row.row.ok_or(TaskListError)? {
-        pb::task_list_row::Row::Task(task) => push_task(lines, task, depth),
+        pb::task_list_row::Row::Task(task) => push_task(lines, task, depth, false),
         pb::task_list_row::Row::Group(group) => {
             let name = group
                 .path
@@ -97,11 +111,16 @@ fn push_task(
     lines: &mut Vec<TaskLine>,
     row: pb::TaskListTaskRow,
     depth: usize,
+    dependent: bool,
 ) -> Result<(), TaskListError> {
     let task = summary(row.task.ok_or(TaskListError)?)?;
-    lines.push(TaskLine::Task { task, depth });
+    lines.push(TaskLine::Task {
+        task,
+        depth,
+        dependent,
+    });
     for dependent in row.dependents {
-        push_task(lines, dependent, depth + 1)?;
+        push_task(lines, dependent, depth + 1, true)?;
     }
     Ok(())
 }
@@ -196,17 +215,21 @@ mod tests {
             .lines
             .iter()
             .map(|line| match line {
-                TaskLine::Group { name, depth, .. } => (name.clone(), *depth),
-                TaskLine::Task { task, depth } => (task.id.to_string(), *depth),
+                TaskLine::Group { name, depth, .. } => (name.clone(), *depth, false),
+                TaskLine::Task {
+                    task,
+                    depth,
+                    dependent,
+                } => (task.id.to_string(), *depth, *dependent),
             })
             .collect();
         assert_eq!(
             shape,
             [
-                ("axes".to_owned(), 0),
-                ("AB-0002".to_owned(), 1),
-                ("AB-0003".to_owned(), 2),
-                ("AB-0001".to_owned(), 0),
+                ("axes".to_owned(), 0, false),
+                ("AB-0002".to_owned(), 1, false),
+                ("AB-0003".to_owned(), 2, true),
+                ("AB-0001".to_owned(), 0, false),
             ]
         );
         let tasks: Vec<_> = list
@@ -221,6 +244,7 @@ mod tests {
         assert_eq!(tasks[0].priority, Some(PriorityTier::High));
         assert!(tasks[1].waiting);
         assert_eq!(list.hidden, 4);
+        assert_eq!(list.open_count(), 7, "three listed and four hidden");
     }
 
     #[test]

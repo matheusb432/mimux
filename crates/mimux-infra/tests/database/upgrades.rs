@@ -41,7 +41,11 @@ async fn navigation_controls_upgrade_preserves_layouts_and_action_appearance() {
     );
     let controls_after = controls().fetch_all(&pool).await.unwrap();
     assert_eq!(&controls_after[..controls_before.len()], &controls_before);
-    assert_eq!(controls_after.len(), controls_before.len() + 3);
+    assert_eq!(
+        controls_after.len(),
+        controls_before.len() + 4,
+        "session navigation's three controls and the tasks toggle's"
+    );
     let appearance: (String, String, String) = sqlx::query_as("SELECT a.display_name, a.icon_id, a.color_override FROM terminal_action a JOIN terminal_action_built_in b USING (terminal_action_id) WHERE b.built_in_action = 'escape'")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(
@@ -493,4 +497,54 @@ async fn zellij_lifecycle_upgrade_selects_tmux_and_keeps_the_other_settings() {
         .await
         .unwrap();
     assert_eq!(violations, []);
+}
+
+#[tokio::test]
+async fn tasks_action_upgrade_adds_a_placeable_built_in_and_keeps_the_others() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        migrator
+            .iter()
+            .filter(|migration| migration.version < 22)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    let built_ins = || {
+        sqlx::query_as::<_, (i64, String)>(
+            "SELECT terminal_action_id, built_in_action FROM terminal_action_built_in ORDER BY 1",
+        )
+    };
+    let before = built_ins().fetch_all(&pool).await.unwrap();
+    migrator.run(&pool).await.unwrap();
+    let after = built_ins().fetch_all(&pool).await.unwrap();
+
+    assert_eq!(&after[..before.len()], &before);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.last().unwrap().1, "toggle_tasks");
+    let controls: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM terminal_control JOIN terminal_action_built_in USING (terminal_action_id) WHERE built_in_action = 'toggle_tasks'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        controls, 1,
+        "the action is a control the arrangement can place"
+    );
+    let replica_triggers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'terminal_action_built_in'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        replica_triggers, 1,
+        "the rebuilt table still announces its rows to replicas"
+    );
 }

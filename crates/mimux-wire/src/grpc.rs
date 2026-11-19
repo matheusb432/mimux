@@ -1286,6 +1286,7 @@ impl From<TerminalBuiltInAction> for pb::TerminalBuiltInAction {
             TerminalBuiltInAction::PreviousSession => Self::PreviousSession,
             TerminalBuiltInAction::NextSession => Self::NextSession,
             TerminalBuiltInAction::QuickUpload => Self::QuickUpload,
+            TerminalBuiltInAction::ToggleTasks => Self::ToggleTasks,
         }
     }
 }
@@ -1320,6 +1321,7 @@ fn decode_built_in_action(
         pb::TerminalBuiltInAction::PreviousSession => Ok(TerminalBuiltInAction::PreviousSession),
         pb::TerminalBuiltInAction::NextSession => Ok(TerminalBuiltInAction::NextSession),
         pb::TerminalBuiltInAction::QuickUpload => Ok(TerminalBuiltInAction::QuickUpload),
+        pb::TerminalBuiltInAction::ToggleTasks => Ok(TerminalBuiltInAction::ToggleTasks),
     }
 }
 

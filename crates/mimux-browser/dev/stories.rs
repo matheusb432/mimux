@@ -26,3 +26,4 @@ mod smooth_scroll;
 mod tab_rail;
 mod terminal_actions;
 mod text_input;
+mod workspace_tasks;

@@ -29,6 +29,7 @@ pub(crate) fn resolve_terminal_action(
 pub(crate) struct TerminalActionHandlers {
     is_available: Callback<TerminalAction, bool>,
     on_activate: Callback<TerminalAction, bool>,
+    is_pressed: Callback<TerminalAction, Option<bool>>,
 }
 
 impl TerminalActionHandlers {
@@ -40,11 +41,23 @@ impl TerminalActionHandlers {
         Self {
             is_available,
             on_activate,
+            is_pressed: Callback::new(|_| None),
         }
+    }
+
+    /// Reads whether a toggling action is on, such as an armed modifier; other actions read
+    /// `None`.
+    #[must_use]
+    pub(crate) fn with_pressed(self, is_pressed: Callback<TerminalAction, Option<bool>>) -> Self {
+        Self { is_pressed, ..self }
     }
 
     pub(crate) fn is_available(self, selection: TerminalAction) -> bool {
         self.is_available.run(selection)
+    }
+
+    pub(crate) fn is_pressed(self, selection: TerminalAction) -> Option<bool> {
+        self.is_pressed.run(selection)
     }
 
     pub(crate) fn activate(self, selection: TerminalAction) -> bool {
@@ -139,6 +152,7 @@ fn built_in_label(locale: Locale, action: TerminalBuiltInAction) -> String {
         }
         TerminalBuiltInAction::NextSession => td_string!(locale, terminal_actions.next_session),
         TerminalBuiltInAction::QuickUpload => td_string!(locale, terminal_actions.quick_upload),
+        TerminalBuiltInAction::ToggleTasks => td_string!(locale, terminal_actions.toggle_tasks),
     }
     .to_owned()
 }
@@ -165,7 +179,8 @@ fn built_in_detail(locale: Locale, action: TerminalBuiltInAction) -> String {
         | TerminalBuiltInAction::CycleTheme
         | TerminalBuiltInAction::PreviousSession
         | TerminalBuiltInAction::NextSession
-        | TerminalBuiltInAction::QuickUpload => {
+        | TerminalBuiltInAction::QuickUpload
+        | TerminalBuiltInAction::ToggleTasks => {
             td_string!(locale, terminal_actions.built_in_action)
         }
     }
@@ -194,6 +209,7 @@ pub(crate) fn built_in_icon_id(action: TerminalBuiltInAction) -> &'static str {
         TerminalBuiltInAction::PreviousSession => "chevron-left",
         TerminalBuiltInAction::NextSession => "chevron-right",
         TerminalBuiltInAction::QuickUpload => "upload",
+        TerminalBuiltInAction::ToggleTasks => "list-todo",
     }
 }
 

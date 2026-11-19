@@ -1,0 +1,96 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-glass-sheet {
+    @include ui.smoked-glass;
+    top: 100%;
+    bottom: 0;
+    inset-inline: 0;
+    z-index: var(--z-glass-sheet);
+    display: flex;
+    flex-direction: column;
+    border-radius: ui.space(4.5) ui.space(4.5) 0 0;
+    color: var(--text);
+    // Resolves the full-height stop to pixels, which drags read back.
+    scroll-margin-top: var(--spacing-glass-sheet-top);
+
+    &[data-detent="half"] {
+      top: 50%;
+    }
+
+    &[data-detent="full"] {
+      top: var(--spacing-glass-sheet-top);
+    }
+
+    &[data-phase="resting"],
+    &[data-phase="leaving"] {
+      @include ui.motion {
+        @include ui.transition(top, var(--transition-duration-glass-sheet), var(--ease-glass-sheet));
+      }
+    }
+  }
+
+  .ui-glass-sheet-grabber,
+  .ui-glass-sheet-head {
+    flex: none;
+    cursor: grab;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+
+    &:active {
+      cursor: grabbing;
+    }
+  }
+
+  .ui-glass-sheet-grabber {
+    display: flex;
+    justify-content: center;
+    padding-top: ui.space(1.75);
+
+    &::before {
+      width: ui.space(9);
+      height: ui.space(1);
+      border-radius: ui.space(0.5);
+      @include ui.alpha(background-color, var(--text), 28%);
+      content: "";
+    }
+  }
+
+  .ui-glass-sheet-head {
+    display: flex;
+    min-height: ui.space(11);
+    align-items: center;
+    gap: ui.space(2);
+    padding-left: ui.space(4);
+    padding-right: ui.space(1.5);
+  }
+
+  .ui-glass-sheet-close {
+    display: grid;
+    width: ui.space(9);
+    height: ui.space(9);
+    flex: none;
+    margin-left: auto;
+    place-items: center;
+    border-radius: 50%;
+    color: var(--faint);
+
+    &:active {
+      @include ui.alpha(background-color, var(--text), 10%);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring();
+    }
+  }
+
+  .ui-glass-sheet-body {
+    position: relative;
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: var(--spacing-visible-safe-area-bottom);
+  }
+}

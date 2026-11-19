@@ -8,13 +8,9 @@ use mimux_models::{
     TerminalAction, TerminalActionDefinition, TerminalActionId, TerminalBuiltInAction,
 };
 use mimux_ui_contracts::test_ids;
-use mimux_wire::terminal::input::TerminalModifier;
 
-use super::super::{
-    terminal_model::terminal_input::{
-        TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS,
-    },
-    terminal_state::TerminalSessionsContext,
+use super::super::terminal_model::terminal_input::{
+    TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS,
 };
 use crate::{
     shared::ui::keycap::{KeyTray, Keycap, KeycapVariant},
@@ -43,24 +39,16 @@ fn repeats_while_held(target: &TerminalActionDefinition) -> bool {
 
 fn keycap_variant(
     selection: &TerminalAction,
-    terminal_sessions: TerminalSessionsContext,
+    aria_pressed: Signal<Option<bool>>,
 ) -> Signal<KeycapVariant> {
-    let modifier = match selection.definition() {
-        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Control) => {
-            Some(TerminalModifier::Ctrl)
-        }
-        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Alt) => {
-            Some(TerminalModifier::Alt)
-        }
-        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Interrupt) => {
-            return Signal::derive(|| KeycapVariant::Danger);
-        }
-        TerminalActionDefinition::KeyCombination(_)
-        | TerminalActionDefinition::Text(_)
-        | TerminalActionDefinition::BuiltIn(_) => None,
-    };
+    if matches!(
+        selection.definition(),
+        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Interrupt)
+    ) {
+        return Signal::derive(|| KeycapVariant::Danger);
+    }
     Signal::derive(move || {
-        if terminal_sessions.armed_modifier.get() == modifier && modifier.is_some() {
+        if aria_pressed.get() == Some(true) {
             KeycapVariant::Active
         } else {
             KeycapVariant::Default
@@ -75,25 +63,12 @@ fn OneShotTerminalActionKeycap(
     test_id: String,
 ) -> impl IntoView {
     let handlers = expect_context::<TerminalActionHandlers>();
-    let terminal_sessions = expect_context::<TerminalSessionsContext>();
     let available_selection = StoredValue::new(selection.clone());
     let activate_selection = StoredValue::new(selection.clone());
+    let pressed_selection = StoredValue::new(selection.clone());
     let disabled = Signal::derive(move || !handlers.is_available(available_selection.get_value()));
-    let variant = keycap_variant(&selection, terminal_sessions);
-    let modifier = match selection.definition() {
-        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Control) => {
-            Some(TerminalModifier::Ctrl)
-        }
-        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Alt) => {
-            Some(TerminalModifier::Alt)
-        }
-        TerminalActionDefinition::KeyCombination(_)
-        | TerminalActionDefinition::Text(_)
-        | TerminalActionDefinition::BuiltIn(_) => None,
-    };
-    let aria_pressed = Signal::derive(move || {
-        modifier.map(|modifier| terminal_sessions.armed_modifier.get() == Some(modifier))
-    });
+    let aria_pressed = Signal::derive(move || handlers.is_pressed(pressed_selection.get_value()));
+    let variant = keycap_variant(&selection, aria_pressed);
     let aria_label = presentation.label.clone();
 
     view! {

@@ -624,10 +624,12 @@ pub enum TerminalBuiltInAction {
     QuickUpload,
     PreviousSession,
     NextSession,
+    /// Shows or hides the workspace project's pwf tasks over its terminal.
+    ToggleTasks,
 }
 
 impl TerminalBuiltInAction {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Escape,
         Self::Tab,
         Self::Control,
@@ -648,6 +650,7 @@ impl TerminalBuiltInAction {
         Self::QuickUpload,
         Self::PreviousSession,
         Self::NextSession,
+        Self::ToggleTasks,
     ];
 
     pub const COMMAND_PALETTE_DEFAULTS: [Self; 5] = [
@@ -696,6 +699,7 @@ impl TerminalBuiltInAction {
             Self::PreviousSession => "previous_session",
             Self::NextSession => "next_session",
             Self::QuickUpload => "quick_upload",
+            Self::ToggleTasks => "toggle_tasks",
         }
     }
 }
@@ -731,6 +735,7 @@ impl FromStr for TerminalBuiltInAction {
             "previous_session" => Ok(Self::PreviousSession),
             "next_session" => Ok(Self::NextSession),
             "quick_upload" => Ok(Self::QuickUpload),
+            "toggle_tasks" => Ok(Self::ToggleTasks),
             _ => Err(TerminalBuiltInActionError {
                 value: value.to_string(),
             }),

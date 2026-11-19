@@ -218,6 +218,9 @@ fn AuthenticatedAppShell() -> impl IntoView {
                     content=Callback::new(|name: HostSession| {
                         view! { <project_workspace::ProjectWorkspaceContent name /> }.into_any()
                     })
+                    overlay=Callback::new(|name: HostSession| {
+                        view! { <project_workspace::ProjectWorkspaceOverlay name /> }.into_any()
+                    })
                 />
                 <application_router::AppRoutes />
             </div>

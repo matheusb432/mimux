@@ -67,6 +67,40 @@ $round-radius: unquote("calc(infinity * 1px)");
   }
 }
 
+/// Smoked glass over what lies beneath: a tinted, blurred backdrop with a faint grain and a lit top
+/// edge. Positions the element and isolates it, so its children paint above the grain.
+@mixin smoked-glass {
+  position: fixed;
+  isolation: isolate;
+  overflow: hidden;
+  background-color: var(--glass-tint);
+  -webkit-backdrop-filter: var(--glass-backdrop-filter);
+  backdrop-filter: var(--glass-backdrop-filter);
+  box-shadow:
+    inset 0 0 0 1px var(--glass-edge),
+    0 18px 50px rgb(0 0 0 / 55%);
+
+  &::before {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--glass-sheen), var(--glass-grain);
+    content: "";
+    pointer-events: none;
+  }
+
+  &::after {
+    position: absolute;
+    top: 0;
+    inset-inline: 10%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--glass-hairline), transparent);
+    content: "";
+    pointer-events: none;
+  }
+}
+
 @mixin visually-hidden {
   position: absolute;
   width: 1px;

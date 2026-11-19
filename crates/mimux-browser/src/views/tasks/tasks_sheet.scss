@@ -1,0 +1,268 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin tasks-sheet-components {
+  .tasks-sheet-title {
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.9375rem;
+    font-weight: var(--font-weight-bold);
+    letter-spacing: -0.01em;
+  }
+
+  .tasks-sheet-task-id {
+    font-family: var(--default-mono-font-family);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .tasks-sheet-count {
+    display: grid;
+    min-width: ui.space(4.5);
+    height: ui.space(4.5);
+    place-items: center;
+    border-radius: ui.space(2.25);
+    @include ui.alpha(background-color, var(--text), 9%);
+    padding-inline: ui.space(1.25);
+    color: var(--dim);
+    font-weight: var(--font-weight-semibold);
+    @include ui.type(caption);
+  }
+
+  .tasks-sheet-back {
+    display: grid;
+    width: ui.space(8);
+    height: ui.space(9);
+    flex: none;
+    margin-left: ui.space(-2);
+    place-items: center;
+    border-radius: var(--radius-lg);
+    color: var(--dim);
+
+    &:active {
+      @include ui.alpha(background-color, var(--text), 10%);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring();
+    }
+  }
+
+  .task-lines {
+    margin: 0;
+    padding: 0 0 ui.space(1);
+    list-style: none;
+  }
+
+  .task-group {
+    display: flex;
+    align-items: center;
+    gap: ui.space(1.5);
+    padding: ui.space(2.5) ui.space(4) ui.space(0.75);
+    padding-left: calc(#{ui.space(4)} + var(--task-depth, 0) * #{ui.space(3.5)});
+    color: var(--faint);
+    font-weight: var(--font-weight-semibold);
+    @include ui.type(caption);
+  }
+
+  .task-group-count {
+    font-weight: var(--font-weight-medium);
+    opacity: 80%;
+  }
+
+  .task-line {
+    position: relative;
+
+    // A hairline between rows, inset to the row's indent.
+    & + &::before {
+      position: absolute;
+      top: 0;
+      left: calc(#{ui.space(4)} + var(--task-depth, 0) * #{ui.space(3.5)});
+      right: ui.space(3.5);
+      height: 1px;
+      @include ui.alpha(background-color, var(--text), 5.5%);
+      content: "";
+    }
+  }
+
+  .task-row {
+    display: flex;
+    width: 100%;
+    gap: ui.space(1.5);
+    padding: ui.space(1.75) ui.space(3.5) ui.space(2);
+    padding-left: calc(#{ui.space(4)} + var(--task-depth, 0) * #{ui.space(3.5)});
+    text-align: left;
+    color: var(--text);
+
+    &:active {
+      @include ui.alpha(background-color, var(--text), 6%);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+  }
+
+  .task-row-dependent {
+    margin-top: 1px;
+    color: var(--faint);
+  }
+
+  .task-row-body {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .task-row-head {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+  }
+
+  .task-row-id {
+    color: var(--faint);
+    font-family: var(--default-mono-font-family);
+    @include ui.type(caption);
+  }
+
+  .task-row-chips {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: ui.space(1.25);
+    margin-left: auto;
+  }
+
+  .task-row-title {
+    overflow-wrap: anywhere;
+    font-size: 0.875rem;
+    line-height: 1.1875rem;
+  }
+
+  .task-row-chips .task-chip {
+    display: flex;
+    height: ui.space(4);
+    align-items: center;
+    gap: ui.space(1);
+    border-radius: ui.space(2);
+    @include ui.alpha(background-color, var(--text), 7%);
+    padding-inline: ui.space(1.5);
+    font-weight: var(--font-weight-semibold);
+    @include ui.type(micro);
+
+    &[data-kind="running"] {
+      @include ui.alpha(background-color, var(--accent), 16%);
+      color: var(--accent2);
+
+      &::before {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background-color: var(--accent);
+        box-shadow: 0 0 6px var(--accent);
+        content: "";
+      }
+    }
+
+    &[data-kind="waiting"] {
+      color: var(--faint);
+    }
+  }
+
+  .task-detail-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ui.space(2);
+  }
+
+  .task-chip {
+    border-radius: var(--radius-lg);
+    background-color: var(--surface2);
+    padding-inline: ui.space(1.5);
+    color: var(--dim);
+    @include ui.type(caption);
+
+    &[data-kind="running"] {
+      color: var(--accent);
+    }
+  }
+
+  .task-lines-hidden,
+  .task-body-empty {
+    margin: ui.space(2) ui.space(4) ui.space(1);
+    color: var(--faint);
+    @include ui.type(caption);
+  }
+
+  .task-detail {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(3);
+    padding: ui.space(3) ui.space(4) ui.space(6);
+  }
+
+  .task-detail-title {
+    margin: 0;
+    line-height: var(--leading-snug);
+    @include ui.type(lg);
+  }
+
+  .task-body {
+    line-height: var(--leading-relaxed);
+    overflow-wrap: break-word;
+
+    :where(h1, h2, h3, h4, h5, h6) {
+      margin-top: ui.space(5);
+      margin-bottom: ui.space(2);
+      line-height: var(--leading-snug);
+      @include ui.type(base);
+      font-weight: var(--font-weight-semibold);
+    }
+
+    :where(p, ul, ol, blockquote, pre, table) {
+      margin-block: ui.space(3);
+    }
+
+    > :first-child {
+      margin-top: 0;
+    }
+
+    ul {
+      list-style-type: disc;
+      padding-left: ui.space(6);
+    }
+
+    ol {
+      list-style-type: decimal;
+      padding-left: ui.space(6);
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration-line: underline;
+    }
+
+    :not(pre) > code {
+      border-radius: 0.25rem;
+      background-color: var(--surface2);
+      padding-inline: var(--spacing);
+      font-family: "Maple Mono", ui-monospace, monospace;
+      font-size: 0.875em;
+    }
+
+    pre {
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--line);
+      background-color: var(--surface);
+      padding: ui.space(2) ui.space(3);
+      font-family: "Maple Mono", ui-monospace, monospace;
+      @include ui.type(xs);
+      white-space: pre-wrap;
+    }
+  }
+}

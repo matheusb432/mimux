@@ -360,7 +360,8 @@ CREATE TABLE terminal_action_built_in (
         'cycle_theme',
         'quick_upload',
         'previous_session',
-        'next_session'
+        'next_session',
+        'toggle_tasks'
     )),
     FOREIGN KEY (terminal_action_id, terminal_action_kind)
         REFERENCES terminal_action (terminal_action_id, terminal_action_kind)

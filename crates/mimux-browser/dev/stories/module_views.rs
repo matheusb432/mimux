@@ -1,25 +1,16 @@
-//! Home's Branches section and a project's Tasks list with invented projects and tasks.
+//! Home's Branches section with invented projects.
 
 use gtl_models::projects::catalogue::ProjectId;
 use holt_book::{story, variant};
 use leptos::prelude::*;
-use pwf_models::task::{PriorityTier, TaskId};
 
 use super::connection_status::PHONE_FRAME_STYLE;
 use crate::{
     preview::ComponentPreview,
     shared::ui::screen_body::{ScreenBody, ScreenBodyPresentation},
-    views::{
-        git::{
-            branch_rows::{
-                BranchHead, BranchMark, BranchRow, BranchRows, RemoteLabel, WorktreeLine,
-            },
-            branches_section::BranchesSection,
-        },
-        tasks::{
-            task_lines::TaskLines,
-            task_list::{TaskLine, TaskList, TaskSummary},
-        },
+    views::git::{
+        branch_rows::{BranchHead, BranchMark, BranchRow, BranchRows, RemoteLabel, WorktreeLine},
+        branches_section::BranchesSection,
     },
 };
 
@@ -162,68 +153,3 @@ fn all_up_to_date() -> AnyView {
 
 #[story(id = "home-branches", name = "Home branches")]
 const HOME_BRANCHES: () = &[branches_needing_a_look, push_all_under_way, all_up_to_date];
-
-fn task(id: &str, title: &str) -> Option<TaskSummary> {
-    Some(TaskSummary {
-        id: TaskId::try_new(id).ok()?,
-        title: title.to_owned(),
-        priority: None,
-        effort: None,
-        running: false,
-        waiting: false,
-    })
-}
-
-fn task_list() -> Option<TaskList> {
-    let mut running = task(
-        "HAR-0041",
-        "Measure the tide gauge drift against last spring's data",
-    )?;
-    running.running = true;
-    running.priority = Some(PriorityTier::High);
-    let mut waiting = task("HAR-0043", "Publish the corrected tide tables")?;
-    waiting.waiting = true;
-    Some(TaskList {
-        lines: vec![
-            TaskLine::Group {
-                name: "tides".to_owned(),
-                members: 3,
-                depth: 0,
-            },
-            TaskLine::Task {
-                task: running,
-                depth: 1,
-            },
-            TaskLine::Task {
-                task: waiting,
-                depth: 2,
-            },
-            TaskLine::Task {
-                task: task("HAR-0044", "Label the gauges")?,
-                depth: 1,
-            },
-            TaskLine::Task {
-                task: task("HAR-0012", "Repaint the pier lamps")?,
-                depth: 0,
-            },
-        ],
-        hidden: 6,
-    })
-}
-
-#[variant]
-fn grouped_tasks() -> AnyView {
-    view! {
-        <ComponentPreview>
-            <div style=PHONE_FRAME_STYLE>
-                <ScreenBody>
-                    <TaskLines list=task_list().unwrap_or_default() select=Callback::new(|_| {}) />
-                </ScreenBody>
-            </div>
-        </ComponentPreview>
-    }
-    .into_any()
-}
-
-#[story(id = "project-tasks", name = "Project tasks")]
-const PROJECT_TASKS: () = &[grouped_tasks];

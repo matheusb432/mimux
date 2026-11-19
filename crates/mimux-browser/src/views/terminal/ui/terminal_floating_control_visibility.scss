@@ -47,6 +47,11 @@
       opacity: .45;
     }
 
+    // A lit toggle, such as the tasks button while its sheet shows, stays fully visible.
+    &:has([aria-pressed="true"]) {
+      opacity: 1;
+    }
+
     &[data-interactive="true"] {
       @include ui.hover {
         opacity: 1;

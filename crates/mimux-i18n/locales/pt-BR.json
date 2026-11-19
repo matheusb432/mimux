@@ -595,6 +595,7 @@
   "terminal_actions": {
     "previous_session": "Sessão anterior",
     "next_session": "Próxima sessão",
+    "toggle_tasks": "Tarefas",
     "escape": "Escape",
     "tab": "Tab",
     "control": "Control",
@@ -1675,6 +1676,8 @@
     "start_failed": "Não foi possível iniciar {{ id }}: {{ reason }}",
     "read_failed": "Não foi possível ler {{ id }}: {{ reason }}",
     "empty_body": "Esta tarefa não tem descrição.",
-    "back": "Tarefas"
+    "back": "Tarefas",
+    "listed_one": "{{ count }} tarefa aberta",
+    "listed_other": "{{ count }} tarefas abertas"
   }
 }

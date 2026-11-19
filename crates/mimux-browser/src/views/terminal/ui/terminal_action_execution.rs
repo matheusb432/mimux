@@ -19,11 +19,14 @@ use super::{
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
     shared::{toast::toast_context::ToastContext, ui::cardinal_direction::CardinalDirection},
-    views::terminal::{
-        terminal_actions::TerminalActionHandlers,
-        terminal_model::terminal_tabs::TerminalTabDirection,
-        terminal_navigation::TerminalNavigation,
-        terminal_settings::terminal_settings_storage::TerminalSettingsContext,
+    views::{
+        projects::workspace_navigation::ProjectWorkspaceNavigation,
+        terminal::{
+            terminal_actions::TerminalActionHandlers,
+            terminal_model::terminal_tabs::TerminalTabDirection,
+            terminal_navigation::TerminalNavigation,
+            terminal_settings::terminal_settings_storage::TerminalSettingsContext,
+        },
     },
 };
 
@@ -34,6 +37,7 @@ struct TerminalActionExecution {
     navigation: TerminalNavigation,
     quick_upload: super::terminal_quick_upload::QuickUploadContext,
     app_navigation: AppNavigation,
+    workspace: ProjectWorkspaceNavigation,
     paste_interaction: StoredValue<TerminalPasteInteraction>,
     selection_interaction: StoredValue<TerminalSelectionInteraction>,
 }
@@ -48,6 +52,7 @@ impl TerminalActionExecution {
             terminal_settings: expect_context::<TerminalSettingsContext>(),
             quick_upload: expect_context::<super::terminal_quick_upload::QuickUploadContext>(),
             app_navigation: use_app_navigation(),
+            workspace: expect_context(),
             paste_interaction: StoredValue::new(TerminalPasteInteraction::new(
                 terminal_sessions,
                 expect_context::<ToastContext>(),
@@ -64,6 +69,24 @@ impl TerminalActionExecution {
             Callback::new(move |selection| self.is_available(&selection)),
             Callback::new(move |selection| self.activate(&selection)),
         )
+        .with_pressed(Callback::new(move |selection| self.is_pressed(&selection)))
+    }
+
+    fn is_pressed(self, selection: &TerminalAction) -> Option<bool> {
+        match selection.definition() {
+            TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Control) => {
+                Some(self.terminal_sessions.armed_modifier.get() == Some(TerminalModifier::Ctrl))
+            }
+            TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Alt) => {
+                Some(self.terminal_sessions.armed_modifier.get() == Some(TerminalModifier::Alt))
+            }
+            TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::ToggleTasks) => {
+                Some(self.workspace.tasks_open.get())
+            }
+            TerminalActionDefinition::BuiltIn(_)
+            | TerminalActionDefinition::KeyCombination(_)
+            | TerminalActionDefinition::Text(_) => None,
+        }
     }
 
     fn is_available(self, selection: &TerminalAction) -> bool {
@@ -85,6 +108,7 @@ impl TerminalActionExecution {
                 self.navigation.target(TerminalTabDirection::Next).is_some()
             }
             TerminalBuiltInAction::QuickUpload => self.quick_upload.0.is_available(),
+            TerminalBuiltInAction::ToggleTasks => self.workspace.project.get().is_some(),
             TerminalBuiltInAction::OpenTerminalPicker
             | TerminalBuiltInAction::OpenSettings
             | TerminalBuiltInAction::CycleTheme => true,
@@ -146,6 +170,13 @@ impl TerminalActionExecution {
                 self.navigation.navigate(TerminalTabDirection::Next)
             }
             TerminalBuiltInAction::QuickUpload => self.quick_upload.0.open(),
+            TerminalBuiltInAction::ToggleTasks => {
+                if self.workspace.project.get_untracked().is_none() {
+                    return false;
+                }
+                self.workspace.toggle_tasks.run(());
+                true
+            }
             // Escape dismisses a selection without reaching the program, which may treat it as
             // an interrupt.
             TerminalBuiltInAction::Escape => {

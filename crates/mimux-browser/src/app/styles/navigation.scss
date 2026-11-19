@@ -2,6 +2,7 @@
 @use "../../shared/ui/app_bar" as app-bar;
 @use "../../shared/ui/page_title" as page-title;
 @use "../../shared/ui/bottom_shelf" as bottom-shelf;
+@use "../../shared/ui/glass_sheet" as glass-sheet;
 @use "../../shared/ui/floating_control" as floating-control;
 @use "../../shared/ui/screen" as screen;
 @use "../../shared/ui/screen_body" as screen-body;
@@ -29,6 +30,7 @@
   @include app-bar.styles;
   @include page-title.styles;
   @include bottom-shelf.styles;
+  @include glass-sheet.styles;
   @include floating-control.styles;
   @include screen.styles;
   @include screen-body.styles;

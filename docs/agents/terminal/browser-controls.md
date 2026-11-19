@@ -21,6 +21,7 @@ Reset restores defaults through the same update operation.
 The input encoder has no renderer or gRPC dependency; browser control timing and direction mapping stay in [browser input controls](../../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_input.rs).
 [Workspace navigation](../../../crates/mimux-browser/src/views/terminal/terminal_navigation.rs) shares project and session stepping across built-in actions and floating joysticks.
 Project actions select adjacent open tabs; session actions stay within the current project, and both stop at their ends.
+[Action execution](../../../crates/mimux-browser/src/views/terminal/ui/terminal_action_execution.rs) also reads whether a toggling built-in is on, such as an armed modifier or the shown [tasks sheet](../client.md#git-and-tasks-modules), which keybars and floating controls show as pressed; while the sheet shows, the floating controls dim behind a scrim that closes it, except the lit control that toggles it.
 
 [The schema](../../../crates/mimux-infra/schema.sql) owns action definitions, placements, menu graphs, and foreign keys.
 Deferred constraints require exactly one definition matching each action kind at commit.

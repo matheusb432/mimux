@@ -693,7 +693,6 @@ fn ProjectContextTab(
                             match workspace.section_for.run(name.get_value()) {
                                 ProjectSection::Terminal => icondata::LuSquareTerminal,
                                 ProjectSection::Files => icondata::LuFolder,
-                                ProjectSection::Tasks => icondata::LuListTodo,
                                 ProjectSection::Settings => icondata::LuSettings,
                                 ProjectSection::App(app) => {
                                     let icon = Signal::derive(move || {

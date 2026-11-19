@@ -17,13 +17,10 @@ use crate::shared::{
     grpc::module_status_message,
     toast::toast_context::ToastContext,
     ui::{
-        app_bar::AppBar,
         button::Button,
         dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
         icon_button::{IconButton, IconButtonVariant},
         lucide_icon::LucideIcon,
-        screen::Screen,
-        screen_body::ScreenBody,
         status_state::{StatusState, StatusStateVariant},
     },
 };
@@ -59,13 +56,13 @@ fn use_task(id: TaskId, revision: ReadSignal<u64>) -> LocalResource<Result<pb::T
     })
 }
 
+/// The task's content under the head that names it.
 #[component]
 pub(super) fn TaskDetail(
     id: TaskId,
     start: TaskStart,
     /// Counts changes to the project's tasks, so the task reads again after one.
     revision: ReadSignal<u64>,
-    on_back: Callback<()>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let task = use_task(id.clone(), revision);
@@ -73,38 +70,28 @@ pub(super) fn TaskDetail(
     let starting = RwSignal::new(false);
     let shown_id = id.to_string();
     view! {
-        <Screen>
-            <AppBar
-                title=shown_id.clone()
-                on_back
-                back_label=Signal::derive(move || t_string!(i18n, tasks.back).to_owned())
-            />
-            <ScreenBody>
-                {move || match task.get() {
-                    None => {
-                        view! {
-                            <StatusState
-                                message=t_string!(i18n, tasks.loading)
-                                variant=StatusStateVariant::Loading
-                            />
-                        }
-                            .into_any()
-                    }
-                    Some(Err(reason)) => {
-                        let message = t_string!(
-                            i18n, tasks.read_failed, id = shown_id.clone(), reason = reason
-                        );
-                        view! { <StatusState message variant=StatusStateVariant::Error /> }
-                            .into_any()
-                    }
-                    Some(Ok(task)) => {
-                        let on_start = Callback::new(move |()| confirm_open.set(true));
-                        view! { <TaskContent task starting on_start /> }.into_any()
-                    }
-                }}
-            </ScreenBody>
-            <StartTaskDialog id start open=confirm_open starting />
-        </Screen>
+        {move || match task.get() {
+            None => {
+                view! {
+                    <StatusState
+                        message=t_string!(i18n, tasks.loading)
+                        variant=StatusStateVariant::Loading
+                    />
+                }
+                    .into_any()
+            }
+            Some(Err(reason)) => {
+                let message = t_string!(
+                    i18n, tasks.read_failed, id = shown_id.clone(), reason = reason
+                );
+                view! { <StatusState message variant=StatusStateVariant::Error /> }.into_any()
+            }
+            Some(Ok(task)) => {
+                let on_start = Callback::new(move |()| confirm_open.set(true));
+                view! { <TaskContent task starting on_start /> }.into_any()
+            }
+        }}
+        <StartTaskDialog id start open=confirm_open starting />
     }
 }
 

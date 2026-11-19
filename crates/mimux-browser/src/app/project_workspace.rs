@@ -40,7 +40,7 @@ use crate::{
             project_settings_view::project_detail_view::ProjectDetail,
             workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
         },
-        tasks::tasks_view::TasksView,
+        tasks::tasks_sheet::{TasksSheet, TasksSheetRoute, TasksSheetState},
         terminal::api::use_session_project,
     },
 };
@@ -371,6 +371,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
     });
     let select = section_selection(current);
     let (open_settings, leave_settings) = settings_navigation(current);
+    let (tasks_open, toggle_tasks) = tasks_sheet_controls(current);
     let context = ProjectWorkspaceNavigation {
         section,
         project,
@@ -378,6 +379,8 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
         open_settings,
         leave_settings,
         target,
+        tasks_open,
+        toggle_tasks,
         section_for: Callback::new(move |name: HostSession| {
             routes
                 .for_session(&name)
@@ -386,6 +389,49 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
     };
     provide_context(context);
     context
+}
+
+/// Whether the current context shows its tasks sheet and the toggle that shows or hides it, and
+/// shows a URL of the retired Tasks section as the Terminal section's URL it opens.
+fn tasks_sheet_controls(
+    current: Memo<Option<(HostSession, WorkspaceRoute)>>,
+) -> (Memo<bool>, Callback<()>) {
+    let sheet = TasksSheetNavigation::provide(current);
+    let legacy_navigate = use_guarded_navigate();
+    let legacy_location = use_location();
+    Effect::new(move |_| {
+        if !WorkspaceRoute::names_retired_tasks_section(&legacy_location.pathname.get()) {
+            return;
+        }
+        if let Some((_, route)) = current.get() {
+            legacy_navigate(
+                &route.url(),
+                NavigateOptions {
+                    replace: true,
+                    ..NavigateOptions::default()
+                },
+            );
+        }
+    });
+    let tasks_open = Memo::new(move |_| {
+        current.with(|current| {
+            current
+                .as_ref()
+                .is_some_and(|(_, route)| route.tasks.is_open())
+        })
+    });
+    let toggle_tasks = Callback::new(move |()| {
+        let Some((_, route)) = current.get_untracked() else {
+            return;
+        };
+        let tasks = if route.tasks.is_open() {
+            TasksSheetState::Closed
+        } else {
+            TasksSheetState::List
+        };
+        sheet.show(route, tasks);
+    });
+    (tasks_open, toggle_tasks)
 }
 
 /// Shows a section of the current context, an app's at the link its frame last reported.
@@ -495,7 +541,6 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
                 .map_or(ProjectSection::Terminal, |route| route.section.clone())
         })
     });
-    let tasks = tasks_section(context.clone(), route);
     let files_visited = RwSignal::new(false);
     Effect::new(move |_| {
         if section.get() == ProjectSection::Files {
@@ -546,7 +591,6 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
                 <ProjectFiles navigation=files />
             </div>
         </Show>
-        <ProjectTasks tasks project_id section shown />
         <Show when=move || {
             shown.get() && section.get() == ProjectSection::Settings
         }>
@@ -572,97 +616,189 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
     }
 }
 
-/// The context's Tasks section while it shows.
+/// What a context shows over its terminal: its project's tasks, while its route opens them.
 #[component]
-fn ProjectTasks(
-    tasks: TasksSection,
-    project_id: Memo<Option<ProjectId>>,
-    section: Memo<ProjectSection>,
-    shown: Memo<bool>,
-) -> impl IntoView {
-    let tasks_shown = move || shown.get() && section.get() == ProjectSection::Tasks;
-    view! {
-        <Show when=tasks_shown>
-            {
-                let tasks = tasks.clone();
-                move || {
-                    let tasks = tasks.clone();
-                    project_id
-                        .get()
-                        .map(|project| {
-                            view! {
-                                <div class="project-workspace-tasks">
-                                    <TasksView
-                                        project
-                                        context=tasks.context
-                                        selected=tasks.selected
-                                        select=tasks.select
-                                        on_started=tasks.on_started
-                                    />
-                                </div>
-                            }
-                        })
-                }
+pub(super) fn ProjectWorkspaceOverlay(name: HostSession) -> impl IntoView {
+    let routes = expect_context::<WorkspaceRoutes>();
+    let sheet = expect_context::<TasksSheetNavigation>();
+    let shown =
+        expect_context::<crate::views::projects::workspace_navigation::WorkspacePanelVisible>().0;
+    let navigation = super::application_navigation::use_app_navigation();
+    let context = name.clone();
+    let route = Memo::new(move |_| routes.for_session(&name));
+    let projects = use_list_projects();
+    let project_id = Memo::new(move |_| {
+        let id = route.with(|route| route.as_ref().map(|route| route.project.clone()))?;
+        projects
+            .get()?
+            .ok()?
+            .into_iter()
+            .any(|project| project.id() == &id)
+            .then_some(id)
+    });
+    let tasks = TasksSheetRoute {
+        state: Signal::derive(move || {
+            route.with(|route| route.as_ref().map_or_default(|route| route.tasks.clone()))
+        }),
+        select: Callback::new(move |task: Option<pwf_models::task::TaskId>| {
+            if let Some(route) = route.get_untracked() {
+                sheet.show(
+                    route,
+                    task.map_or(TasksSheetState::List, TasksSheetState::Task),
+                );
             }
-        </Show>
+        }),
+        close: Callback::new(move |()| {
+            if let Some(route) = route.get_untracked() {
+                sheet.show(route, TasksSheetState::Closed);
+            }
+        }),
+    };
+    let on_started = Callback::new(move |session| navigation.terminal.created(session));
+    move || {
+        project_id.get().map(|project| {
+            view! { <TasksSheet project context=context.clone() route=tasks shown on_started /> }
+        })
     }
 }
 
-/// What the Tasks section of a context reads from and asks of the route.
-#[derive(Clone)]
-struct TasksSection {
-    context: HostSession,
-    selected: Signal<Option<pwf_models::task::TaskId>>,
-    select: Callback<Option<pwf_models::task::TaskId>>,
-    on_started: Callback<HostSession>,
+/// How the tasks sheet moves through history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TasksSheetStep {
+    Stay,
+    Push,
+    Replace,
+    /// Goes back this many entries, to where the sheet showed what is asked.
+    Back(u8),
 }
 
-/// Opening a task pushes a history entry; closing one the section opened goes back to it, so the
-/// browser's back closes a task as the section's own back does.
-fn tasks_section(context: HostSession, route: Memo<Option<WorkspaceRoute>>) -> TasksSection {
-    let navigate = use_guarded_navigate();
-    let navigation = super::application_navigation::use_app_navigation();
-    let opened_here = StoredValue::new(false);
-    let selected = Signal::derive(move || {
-        route.with(|route| route.as_ref().and_then(|route| route.task.clone()))
-    });
-    let select = Callback::new(move |task: Option<pwf_models::task::TaskId>| {
-        let Some(mut workspace) = route.get_untracked() else {
-            return;
-        };
-        workspace.section = ProjectSection::Tasks;
-        let replace = match &task {
-            Some(_) => {
-                opened_here.set_value(true);
-                false
+/// The history entries the tasks sheet pushed in one context, so closing the sheet, or a task it
+/// opened, goes back to where it opened and the browser's back closes them too.
+#[derive(Clone, Debug, Default)]
+struct TasksSheetHistory {
+    context: Option<WorkspaceRoute>,
+    /// Entries above the context's route without the sheet, when known.
+    depth: Option<u8>,
+    /// The task shown was pushed above the list.
+    task_from_list: bool,
+}
+
+impl TasksSheetHistory {
+    fn same_context(&self, route: &WorkspaceRoute) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|context| context.same_context(route))
+    }
+
+    /// Notes the workspace route now shown: leaving the context or closing the sheet forgets its
+    /// entries, and going back from a task it pushed drops that entry.
+    fn observe(&mut self, current: Option<&WorkspaceRoute>) {
+        match current
+            .filter(|route| self.same_context(route))
+            .map(|route| &route.tasks)
+        {
+            None | Some(TasksSheetState::Closed) => *self = Self::default(),
+            Some(TasksSheetState::List) if self.task_from_list => {
+                self.task_from_list = false;
+                self.depth = self.depth.and_then(|depth| depth.checked_sub(1));
             }
-            None if opened_here.get_value() => {
-                opened_here.set_value(false);
+            Some(TasksSheetState::List | TasksSheetState::Task(_)) => {}
+        }
+    }
+
+    fn step(&mut self, route: &WorkspaceRoute, to: &TasksSheetState) -> TasksSheetStep {
+        if !self.same_context(route) {
+            *self = Self {
+                context: Some(route.clone()),
+                ..Self::default()
+            };
+        }
+        match (&route.tasks, to) {
+            (from, to) if from == to => TasksSheetStep::Stay,
+            (TasksSheetState::Closed, _) => {
+                self.depth = Some(1);
+                self.task_from_list = false;
+                TasksSheetStep::Push
+            }
+            (TasksSheetState::List, TasksSheetState::Task(_)) => {
+                self.depth = self.depth.map(|depth| depth.saturating_add(1));
+                self.task_from_list = true;
+                TasksSheetStep::Push
+            }
+            (TasksSheetState::Task(_), TasksSheetState::List) if self.task_from_list => {
+                self.task_from_list = false;
+                self.depth = self.depth.and_then(|depth| depth.checked_sub(1));
+                TasksSheetStep::Back(1)
+            }
+            (_, TasksSheetState::Closed) => {
+                self.task_from_list = false;
+                match self.depth.take() {
+                    Some(depth) if depth > 0 => TasksSheetStep::Back(depth),
+                    Some(_) | None => TasksSheetStep::Replace,
+                }
+            }
+            (TasksSheetState::Task(_), TasksSheetState::List | TasksSheetState::Task(_))
+            | (TasksSheetState::List, TasksSheetState::List) => TasksSheetStep::Replace,
+        }
+    }
+}
+
+/// Shows what a context's route asks of its tasks sheet, through history as
+/// [`TasksSheetHistory`] decides.
+#[derive(Clone, Copy)]
+struct TasksSheetNavigation {
+    history: StoredValue<TasksSheetHistory>,
+    navigate: Callback<(WorkspaceRoute, bool)>,
+}
+
+impl TasksSheetNavigation {
+    fn provide(current: Memo<Option<(HostSession, WorkspaceRoute)>>) -> Self {
+        let navigate = use_guarded_navigate();
+        let history = StoredValue::new(TasksSheetHistory::default());
+        Effect::new(move |_| {
+            current.with(|current| {
+                let route = current.as_ref().map(|(_, route)| route);
+                history.update_value(|history| history.observe(route));
+            });
+        });
+        let sheet = Self {
+            history,
+            navigate: Callback::new(move |(route, replace): (WorkspaceRoute, bool)| {
+                navigate(
+                    &route.url(),
+                    NavigateOptions {
+                        replace,
+                        ..NavigateOptions::default()
+                    },
+                );
+            }),
+        };
+        provide_context(sheet);
+        sheet
+    }
+
+    fn show(self, mut route: WorkspaceRoute, tasks: TasksSheetState) {
+        if route.section != ProjectSection::Terminal {
+            return;
+        }
+        let mut step = TasksSheetStep::Stay;
+        self.history
+            .update_value(|history| step = history.step(&route, &tasks));
+        route.tasks = tasks;
+        match step {
+            TasksSheetStep::Stay => {}
+            TasksSheetStep::Push => self.navigate.run((route, false)),
+            TasksSheetStep::Replace => self.navigate.run((route, true)),
+            TasksSheetStep::Back(depth) => {
                 if window()
                     .history()
-                    .and_then(|history| history.back())
-                    .is_ok()
+                    .and_then(|history| history.go_with_delta(-i32::from(depth)))
+                    .is_err()
                 {
-                    return;
+                    self.navigate.run((route, true));
                 }
-                true
             }
-            None => true,
-        };
-        workspace.task = task;
-        navigate(
-            &workspace.url(),
-            NavigateOptions {
-                replace,
-                ..NavigateOptions::default()
-            },
-        );
-    });
-    TasksSection {
-        context,
-        selected,
-        select,
-        on_started: Callback::new(move |session| navigation.terminal.created(session)),
+        }
     }
 }
 
@@ -825,6 +961,72 @@ mod tests {
     fn route(url: &str) -> WorkspaceRoute {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         WorkspaceRoute::parse(path, query).unwrap()
+    }
+
+    /// Takes one step and notes the route it lands on, as the page would.
+    fn walk(history: &mut TasksSheetHistory, from: &str, to: &str) -> TasksSheetStep {
+        let (from, to) = (route(from), route(to));
+        let step = history.step(&from, &to.tasks);
+        history.observe(Some(&to));
+        step
+    }
+
+    #[test]
+    fn the_tasks_sheet_goes_back_through_the_entries_it_pushed() {
+        let terminal = "/workspaces/projects/MUX/1/terminal";
+        let list = "/workspaces/projects/MUX/1/terminal?tasks=1";
+        let task = "/workspaces/projects/MUX/1/terminal?task=MUX-0001";
+        let mut history = TasksSheetHistory::default();
+
+        assert_eq!(walk(&mut history, terminal, list), TasksSheetStep::Push);
+        assert_eq!(walk(&mut history, list, task), TasksSheetStep::Push);
+        assert_eq!(walk(&mut history, task, list), TasksSheetStep::Back(1));
+        assert_eq!(walk(&mut history, list, task), TasksSheetStep::Push);
+        assert_eq!(
+            walk(&mut history, task, terminal),
+            TasksSheetStep::Back(2),
+            "closing from a task leaves both entries"
+        );
+        assert_eq!(walk(&mut history, terminal, terminal), TasksSheetStep::Stay);
+    }
+
+    #[test]
+    fn the_browser_back_from_a_task_keeps_the_sheet_s_count() {
+        let terminal = "/workspaces/projects/MUX/1/terminal";
+        let list = "/workspaces/projects/MUX/1/terminal?tasks=1";
+        let task = "/workspaces/projects/MUX/1/terminal?task=MUX-0001";
+        let mut history = TasksSheetHistory::default();
+        walk(&mut history, terminal, list);
+        walk(&mut history, list, task);
+
+        history.observe(Some(&route(list)));
+
+        assert_eq!(walk(&mut history, list, terminal), TasksSheetStep::Back(1));
+    }
+
+    #[test]
+    fn a_sheet_a_link_opened_closes_in_place() {
+        let list = "/workspaces/projects/MUX/1/terminal?tasks=1";
+        let task = "/workspaces/projects/MUX/1/terminal?task=MUX-0001";
+        let terminal = "/workspaces/projects/MUX/1/terminal";
+        let mut history = TasksSheetHistory::default();
+        history.observe(Some(&route(task)));
+
+        assert_eq!(walk(&mut history, task, list), TasksSheetStep::Replace);
+        assert_eq!(walk(&mut history, list, terminal), TasksSheetStep::Replace);
+
+        let mut history = TasksSheetHistory::default();
+        walk(&mut history, terminal, list);
+        history.observe(Some(&route("/workspaces/projects/MUX/2/terminal?tasks=1")));
+        assert_eq!(
+            walk(
+                &mut history,
+                "/workspaces/projects/MUX/2/terminal?tasks=1",
+                "/workspaces/projects/MUX/2/terminal"
+            ),
+            TasksSheetStep::Replace,
+            "another context's sheet did not push the entries"
+        );
     }
 
     #[test]

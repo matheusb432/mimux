@@ -595,6 +595,7 @@
   "terminal_actions": {
     "previous_session": "Previous session",
     "next_session": "Next session",
+    "toggle_tasks": "Tasks",
     "escape": "Escape",
     "tab": "Tab",
     "control": "Control",
@@ -1675,6 +1676,8 @@
     "start_failed": "Couldn't start {{ id }}: {{ reason }}",
     "read_failed": "Couldn't read {{ id }}: {{ reason }}",
     "empty_body": "This task has no description.",
-    "back": "Tasks"
+    "back": "Tasks",
+    "listed_one": "{{ count }} open task",
+    "listed_other": "{{ count }} open tasks"
   }
 }

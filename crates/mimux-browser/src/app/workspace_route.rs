@@ -6,6 +6,7 @@ use pwf_models::task::TaskId;
 
 use crate::views::{
     apps::app_screen_view::LINK_QUERY, projects::workspace_navigation::ProjectSection,
+    tasks::tasks_sheet::TasksSheetState,
 };
 
 pub(super) const WORKSPACES_SEGMENT: &str = "workspaces";
@@ -17,7 +18,11 @@ pub(super) const TERMINAL_QUERY: &str = "term";
 pub(super) const SECTION_QUERY: &str = "view";
 pub(super) const DIRECTORY_QUERY: &str = "directory";
 pub(super) const UPLOADS_QUERY: &str = "uploads";
+pub(super) const TASKS_QUERY: &str = "tasks";
 pub(super) const TASK_QUERY: &str = "task";
+/// The segment of the section that listed a project's tasks before they moved over its terminal;
+/// such a URL opens the Terminal section with the tasks shown.
+const LEGACY_TASKS_SEGMENT: &str = "tasks";
 pub(super) const ENABLED_QUERY_VALUE: &str = "1";
 
 /// URL slot `host:n + 1` addresses the project session with index `n` on the machine `host`, so
@@ -68,8 +73,9 @@ pub(super) struct WorkspaceRoute {
     pub uploads: bool,
     /// Where an app section's frame opens; URLs carry it only for app sections.
     pub link: AppLink,
-    /// The task the Tasks section opens; URLs carry it only for that section.
-    pub task: Option<TaskId>,
+    /// What the Terminal section shows of the project's tasks; URLs carry it only for that
+    /// section.
+    pub tasks: TasksSheetState,
 }
 
 impl WorkspaceRoute {
@@ -80,11 +86,13 @@ impl WorkspaceRoute {
         }
         let project = ProjectId::try_new(segments.next()?.to_owned()).ok()?;
         let slot = WorkspaceSlot::parse(segments.next()?)?;
-        let section = match segments.next()? {
-            ProjectSection::APPS => {
-                ProjectSection::App(AppId::try_new(segments.next()?.to_owned()).ok()?)
-            }
-            section => ProjectSection::parse_fixed(section)?,
+        let (section, mut tasks_open) = match segments.next()? {
+            ProjectSection::APPS => (
+                ProjectSection::App(AppId::try_new(segments.next()?.to_owned()).ok()?),
+                false,
+            ),
+            LEGACY_TASKS_SEGMENT => (ProjectSection::Terminal, true),
+            section => (ProjectSection::parse_fixed(section)?, false),
         };
         if segments.next().is_some() {
             return None;
@@ -97,8 +105,9 @@ impl WorkspaceRoute {
             directory: None,
             uploads: false,
             link: AppLink::default(),
-            task: None,
+            tasks: TasksSheetState::Closed,
         };
+        let mut task = None;
         for (key, value) in query {
             match key.as_ref() {
                 DIRECTORY_QUERY => route.directory = Some(value.into_owned()),
@@ -106,13 +115,26 @@ impl WorkspaceRoute {
                 LINK_QUERY if route.section.app().is_some() => {
                     route.link = AppLink::try_new(value.into_owned()).unwrap_or_default();
                 }
-                TASK_QUERY if route.section == ProjectSection::Tasks => {
-                    route.task = TaskId::try_new(value.into_owned()).ok();
-                }
+                TASKS_QUERY => tasks_open |= value == ENABLED_QUERY_VALUE,
+                TASK_QUERY => task = TaskId::try_new(value.into_owned()).ok(),
                 _ => {}
             }
         }
+        if route.section == ProjectSection::Terminal {
+            route.tasks = match task {
+                Some(task) => TasksSheetState::Task(task),
+                None if tasks_open => TasksSheetState::List,
+                None => TasksSheetState::Closed,
+            };
+        }
         Some(route)
+    }
+
+    /// Whether `path` names the retired Tasks section, which shows as the Terminal section's URL.
+    pub fn names_retired_tasks_section(path: &str) -> bool {
+        let mut segments = path.rsplit('/');
+        segments.next() == Some(LEGACY_TASKS_SEGMENT)
+            && segments.next() != Some(ProjectSection::APPS)
     }
 
     pub fn for_session(project: &Project, session: &HostSession) -> Option<Self> {
@@ -127,7 +149,7 @@ impl WorkspaceRoute {
             directory: None,
             uploads: false,
             link: AppLink::default(),
-            task: None,
+            tasks: TasksSheetState::Closed,
         })
     }
 
@@ -143,7 +165,7 @@ impl WorkspaceRoute {
             directory: None,
             uploads: false,
             link: AppLink::default(),
-            task: None,
+            tasks: TasksSheetState::Closed,
         }
     }
 
@@ -199,12 +221,16 @@ impl WorkspaceRoute {
         if self.section.app().is_some() && !self.link.as_ref().is_empty() {
             query.append_pair(LINK_QUERY, self.link.as_ref());
         }
-        if let Some(task) = self
-            .task
-            .as_ref()
-            .filter(|_| self.section == ProjectSection::Tasks)
-        {
-            query.append_pair(TASK_QUERY, task.as_ref());
+        if self.section == ProjectSection::Terminal {
+            match &self.tasks {
+                TasksSheetState::Closed => {}
+                TasksSheetState::List => {
+                    query.append_pair(TASKS_QUERY, ENABLED_QUERY_VALUE);
+                }
+                TasksSheetState::Task(task) => {
+                    query.append_pair(TASK_QUERY, task.as_ref());
+                }
+            }
         }
         let query = query.finish();
         if query.is_empty() {
@@ -220,21 +246,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tasks_section_carries_the_task_it_opens() {
-        let route =
-            WorkspaceRoute::parse("/workspaces/projects/mux/2/tasks", "task=MUX-0496").unwrap();
-        assert_eq!(route.section, ProjectSection::Tasks);
-        assert_eq!(route.task.as_ref().map(AsRef::as_ref), Some("MUX-0496"));
+    fn the_terminal_section_carries_the_tasks_it_shows() {
+        let task =
+            WorkspaceRoute::parse("/workspaces/projects/mux/2/terminal", "task=MUX-0496").unwrap();
         assert_eq!(
-            route.url(),
-            "/workspaces/projects/mux/2/tasks?task=MUX-0496"
+            task.tasks,
+            TasksSheetState::Task(TaskId::try_new("MUX-0496".to_owned()).unwrap())
         );
-
-        let files = WorkspaceRoute::parse("/workspaces/projects/mux/2/files", "task=MUX-0496");
         assert_eq!(
-            files.unwrap().task,
-            None,
-            "only the Tasks section opens a task"
+            task.url(),
+            "/workspaces/projects/mux/2/terminal?task=MUX-0496"
+        );
+        let list = WorkspaceRoute::parse("/workspaces/projects/mux/2/terminal", "tasks=1").unwrap();
+        assert_eq!(list.tasks, TasksSheetState::List);
+        assert_eq!(list.url(), "/workspaces/projects/mux/2/terminal?tasks=1");
+
+        let files =
+            WorkspaceRoute::parse("/workspaces/projects/mux/2/files", "tasks=1&task=MUX-0496")
+                .unwrap();
+        assert_eq!(
+            files.tasks,
+            TasksSheetState::Closed,
+            "only the Terminal section shows tasks"
+        );
+    }
+
+    #[test]
+    fn the_retired_tasks_section_opens_the_terminal_with_its_tasks_shown() {
+        let list = WorkspaceRoute::parse("/workspaces/projects/mux/2/tasks", "").unwrap();
+        assert_eq!(list.section, ProjectSection::Terminal);
+        assert_eq!(list.url(), "/workspaces/projects/mux/2/terminal?tasks=1");
+
+        assert!(WorkspaceRoute::names_retired_tasks_section(
+            "/workspaces/projects/mux/2/tasks"
+        ));
+        assert!(!WorkspaceRoute::names_retired_tasks_section(
+            "/workspaces/projects/mux/2/apps/tasks"
+        ));
+
+        let task =
+            WorkspaceRoute::parse("/workspaces/projects/mux/2/tasks", "task=MUX-0496").unwrap();
+        assert_eq!(
+            task.url(),
+            "/workspaces/projects/mux/2/terminal?task=MUX-0496"
         );
     }
 

@@ -71,9 +71,23 @@
     z-index: var(--z-floating-control);
   }
 
+  // Covers the viewport while a glass sheet shows, below the sheet and above every control but
+  // the lit one that toggles it.
+  .terminal-controls-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    background-color: var(--glass-scrim);
+    pointer-events: auto;
+  }
+
   .terminal-control-node {
     position: absolute;
     pointer-events: auto;
+
+    .terminal-controls-scrim ~ &:has([aria-pressed="true"]) {
+      z-index: 2;
+    }
 
     .terminal-recent-files-trigger {
       width: 48px;

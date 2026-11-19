@@ -71,6 +71,7 @@ impl Control {
                 TerminalBuiltInAction::QuickUpload => "Quick upload",
                 TerminalBuiltInAction::PreviousSession => "Previous session",
                 TerminalBuiltInAction::NextSession => "Next session",
+                TerminalBuiltInAction::ToggleTasks => "Tasks",
             },
         }
     }
@@ -120,6 +121,7 @@ impl Control {
                 TerminalBuiltInAction::QuickUpload => icondata::LuUpload,
                 TerminalBuiltInAction::PreviousSession => icondata::LuChevronLeft,
                 TerminalBuiltInAction::NextSession => icondata::LuChevronRight,
+                TerminalBuiltInAction::ToggleTasks => icondata::LuListTodo,
             },
         }
     }

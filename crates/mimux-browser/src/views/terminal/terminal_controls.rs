@@ -6,13 +6,12 @@ use leptos_i18n::t_string;
 use leptos_use_element_bounding::{UseElementBoundingReturn, use_element_bounding};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
-    TerminalAction, TerminalActionDefinition, TerminalBuiltInAction,
+    TerminalAction,
     terminal_controls::{
         TerminalControlAppearance, TerminalControlFrame, TerminalControlOpacityBehavior,
         TerminalControlProjection, TerminalControlTarget, TerminalControlWidget,
     },
 };
-use mimux_wire::terminal::input::TerminalModifier;
 
 use super::{
     terminal_actions::{TerminalActionHandlers, api::query::use_list_terminal_actions},
@@ -20,7 +19,6 @@ use super::{
         api::use_effective_terminal_layout,
         controls::api::{use_control_appearances, use_controls},
     },
-    terminal_state::TerminalSessionsContext,
     ui::{
         terminal_arrow_keys::TerminalArrowKeys,
         terminal_command_palette::TerminalCommandPalette,
@@ -35,14 +33,17 @@ use super::{
         terminal_selection_interaction::TerminalSelectionInteraction,
     },
 };
-use crate::shared::{
-    grpc::RequestError,
-    keyboard_viewport::SoftwareKeyboardContext,
-    ui::{
-        button::{Button, ButtonSize},
-        dialog::{DialogModal, DialogRoot},
-        lucide_icon::LucideIcon,
+use crate::{
+    shared::{
+        grpc::RequestError,
+        keyboard_viewport::SoftwareKeyboardContext,
+        ui::{
+            button::{Button, ButtonSize},
+            dialog::{DialogModal, DialogRoot},
+            lucide_icon::LucideIcon,
+        },
     },
+    views::projects::workspace_navigation::ProjectWorkspaceNavigation,
 };
 
 #[component]
@@ -72,12 +73,22 @@ pub(super) fn TerminalFloatingControls() -> impl IntoView {
             })
     });
     let overflow_open = RwSignal::new(false);
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
     view! {
         <div
             node_ref=overlay
             class="terminal-controls-overlay"
             data-keyboard-shown=move || keyboard.shown.get().to_string()
         >
+            // Dims what the tasks sheet covers while leaving its lit button above, so the button
+            // reads as the sheet's toggle.
+            <Show when=move || workspace.tasks_open.get()>
+                <div
+                    class="terminal-controls-scrim"
+                    aria-hidden="true"
+                    on:click=move |_| workspace.toggle_tasks.run(())
+                ></div>
+            </Show>
             <Show when=move || !selection.is_selecting()>
                 <For
                     each=move || {
@@ -190,16 +201,10 @@ fn RuntimeAction(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let handlers = expect_context::<TerminalActionHandlers>();
-    let sessions = expect_context::<TerminalSessionsContext>();
     let pressed = Signal::derive(move || {
-        let modifier = match action.get()?.definition() {
-            TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Control) => {
-                TerminalModifier::Ctrl
-            }
-            TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Alt) => TerminalModifier::Alt,
-            _ => return None,
-        };
-        Some((sessions.armed_modifier.get() == Some(modifier)).to_string())
+        handlers
+            .is_pressed(action.get()?)
+            .map(|pressed| pressed.to_string())
     });
     let interaction = TerminalFloatingControlInteraction::new();
     let item = Memo::new(move |_| control_presentation(target, i18n.get_locale(), actions));

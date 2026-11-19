@@ -4,7 +4,7 @@
 @use "../../views/details/details_lifecycle" as details-lifecycle;
 @use "../../views/terminal/home_projects" as home-projects;
 @use "../../views/git/home_branches" as home-branches;
-@use "../../views/tasks/tasks_view" as tasks-view;
+@use "../../views/tasks/tasks_sheet" as tasks-sheet;
 
 @layer components {
   @include details-lifecycle.details-lifecycle-components;
@@ -19,7 +19,7 @@
 
   @include home-branches.home-branches-components;
 
-  @include tasks-view.tasks-view-components;
+  @include tasks-sheet.tasks-sheet-components;
 
 }
 

@@ -1,5 +1,5 @@
-//! Follows the tasks module's task changes while a Tasks section shows and the page is visible,
-//! counting each change to the section's project, so its list reads again.
+//! Follows the tasks module's task changes while a tasks sheet shows and the page is visible,
+//! counting each change to the sheet's project, so its list reads again.
 
 use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;

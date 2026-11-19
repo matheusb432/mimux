@@ -1,5 +1,4 @@
-//! A project's task list as the Tasks section draws it, which the gallery renders without a
-//! server.
+//! A project's task list as the tasks sheet draws it, which the gallery renders without a server.
 
 use leptos::prelude::*;
 use leptos_i18n::t_string;
@@ -7,7 +6,7 @@ use mimux_i18n::use_i18n;
 use pwf_models::task::TaskId;
 
 use super::task_list::{TaskLine, TaskList, TaskSummary};
-use crate::shared::ui::list_row::ListRow;
+use crate::shared::ui::lucide_icon::LucideIcon;
 
 #[component]
 pub(crate) fn TaskLines(list: TaskList, select: Callback<Option<TaskId>>) -> impl IntoView {
@@ -28,10 +27,11 @@ pub(crate) fn TaskLines(list: TaskList, select: Callback<Option<TaskId>>) -> imp
                         }
                             .into_any()
                     }
-                    TaskLine::Task { task, depth } => {
+                    TaskLine::Task { task, depth, dependent } => {
+                        let indent = if dependent { depth.saturating_sub(1) } else { depth };
                         view! {
-                            <li class="task-line" style:--task-depth=depth.to_string()>
-                                <TaskRow task select />
+                            <li class="task-line" style:--task-depth=indent.to_string()>
+                                <TaskRow task dependent select />
                             </li>
                         }
                             .into_any()
@@ -45,8 +45,31 @@ pub(crate) fn TaskLines(list: TaskList, select: Callback<Option<TaskId>>) -> imp
     }
 }
 
+/// The sheet head's title while it lists tasks, with how many are open once the list arrives.
 #[component]
-fn TaskRow(task: TaskSummary, select: Callback<Option<TaskId>>) -> impl IntoView {
+pub(crate) fn TaskListHeading(#[prop(into)] open_count: Signal<Option<u64>>) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <h2 class="tasks-sheet-title">{move || t_string!(i18n, navigation.tasks)}</h2>
+        {move || {
+            open_count
+                .get()
+                .map(|count| {
+                    view! {
+                        <span
+                            class="tasks-sheet-count"
+                            aria-label=move || t_string!(i18n, tasks.listed, count = count)
+                        >
+                            {count}
+                        </span>
+                    }
+                })
+        }}
+    }
+}
+
+#[component]
+fn TaskRow(task: TaskSummary, dependent: bool, select: Callback<Option<TaskId>>) -> impl IntoView {
     let i18n = use_i18n();
     let locale = i18n.get_locale_untracked();
     let id = task.id.clone();
@@ -74,23 +97,33 @@ fn TaskRow(task: TaskSummary, select: Callback<Option<TaskId>>) -> impl IntoView
     .flatten()
     .collect();
     view! {
-        <ListRow on_click=Callback::new(move |()| select.run(Some(id.clone())))>
-            <span class="task-row">
-                <span class="task-row-id">{task.id.to_string()}</span>
-                <span class="task-row-title">{task.title}</span>
-                <span class="task-row-chips">
-                    {chips
-                        .into_iter()
-                        .map(|(kind, label)| {
-                            view! {
-                                <span class="task-chip" data-kind=kind>
-                                    {label}
-                                </span>
-                            }
-                        })
-                        .collect_view()}
+        <button type="button" class="task-row" on:click=move |_| select.run(Some(id.clone()))>
+            {dependent
+                .then(|| {
+                    view! {
+                        <span class="task-row-dependent" aria-hidden="true">
+                            <LucideIcon icon=icondata::LuCornerDownRight size=13 />
+                        </span>
+                    }
+                })}
+            <span class="task-row-body">
+                <span class="task-row-head">
+                    <span class="task-row-id">{task.id.to_string()}</span>
+                    <span class="task-row-chips">
+                        {chips
+                            .into_iter()
+                            .map(|(kind, label)| {
+                                view! {
+                                    <span class="task-chip" data-kind=kind>
+                                        {label}
+                                    </span>
+                                }
+                            })
+                            .collect_view()}
+                    </span>
                 </span>
+                <span class="task-row-title">{task.title}</span>
             </span>
-        </ListRow>
+        </button>
     }
 }

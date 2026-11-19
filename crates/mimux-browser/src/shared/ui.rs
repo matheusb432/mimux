@@ -26,6 +26,7 @@ pub(crate) mod file_size;
 pub(crate) mod file_system_browser;
 pub(crate) mod floating_control;
 pub(crate) mod folder_picker;
+pub(crate) mod glass_sheet;
 pub(crate) mod guided_tour;
 pub(crate) mod header_icon_button;
 pub(crate) mod highlighted_text;

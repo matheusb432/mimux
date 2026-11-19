@@ -75,6 +75,7 @@
     --z-bottom-shelf-controls: 2;
     --z-navigation: 10;
     --z-floating-control: 12;
+    --z-glass-sheet: 14;
     --z-popover: 20;
     --z-toast: 1000;
     --z-launch-splash: 1000;
@@ -90,6 +91,7 @@
     --spacing-safe-area-bottom: env(safe-area-inset-bottom, 0px);
     --spacing-safe-area-left: env(safe-area-inset-left, 0px);
     --spacing-bottom-shelf-top: #{'calc(var(--spacing-safe-area-top) + 0.25rem)'};
+    --spacing-glass-sheet-top: #{'calc(var(--spacing-safe-area-top) + 0.5rem)'};
     --spacing-visible-safe-area-bottom: #{'max( 0px, calc(var(--spacing-safe-area-bottom) - var(--software-keyboard-inset-height, 0px)) )'};
     --spacing-touch-target: 2.75rem;
     --spacing-keycap: 2.25rem;
@@ -105,6 +107,7 @@
     var(--bg2)
   );
     --shadow-popover: #{'0 12px 28px rgb(0 0 0 / 35%)'};
+    --glass-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
     --animate-icon-button-release: icon-button-release 240ms ease-out;
     --animate-icon-button-wash: icon-button-wash 220ms ease-out;
     --animate-keycap-feedback: keycap-feedback 150ms ease-out both;
@@ -116,6 +119,7 @@
     --ease-floating-control-exit: cubic-bezier(0.4, 0, 1, 1);
     --ease-bottom-shelf-enter: cubic-bezier(0.16, 1, 0.3, 1);
     --ease-bottom-shelf-exit: cubic-bezier(0.4, 0, 1, 1);
+    --ease-glass-sheet: cubic-bezier(0.16, 1, 0.3, 1);
     --ease-radial-menu-spring: cubic-bezier(0.2, 1.32, 0.32, 1);
     --ease-icon-button-release: cubic-bezier(0.2, 2, 0.4, 1);
     --transition-duration-icon-button-press: 80ms;
@@ -125,6 +129,7 @@
     --transition-duration-workspace-drawer-exit: 200ms;
     --transition-duration-bottom-shelf-enter: 160ms;
     --transition-duration-bottom-shelf-exit: 120ms;
+    --transition-duration-glass-sheet: 240ms;
     --transition-duration-radial-menu: 440ms;
   }
 }
