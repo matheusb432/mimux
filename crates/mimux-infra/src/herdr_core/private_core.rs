@@ -690,9 +690,14 @@ async fn status_reports_raise_attention_and_an_ended_terminal_ends_its_observer(
     assert!(activity.observe_output(&work).is_err());
 }
 
-/// The environment the program of `terminal` started with.
+/// The environment the program of `terminal` started with, failing after a bounded wait for
+/// the core's child to become that program.
+///
+/// Until the child has executed its program, `/proc` shows the core's own environment, and
+/// while an exec is loading the new image it shows none.
 #[cfg(target_os = "linux")]
 fn terminal_environment(
+    core: &PrivateHerdrCore,
     executable: &str,
     terminal: &str,
 ) -> std::collections::BTreeMap<String, String> {
@@ -703,8 +708,21 @@ fn terminal_environment(
     assert!(output.status.success(), "{output:?}");
     let record: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let pid = record["pid"].as_u64().unwrap();
-    std::fs::read(format!("/proc/{pid}/environ"))
-        .unwrap()
+    let core_image = std::fs::canonicalize(&core.hc).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let environment = loop {
+        let image = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+        let environment = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        if image != core_image && !environment.is_empty() {
+            break environment;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{terminal}'s process {pid} never showed its program's environment"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    environment
         .split(|byte| *byte == 0)
         .filter_map(|entry| {
             let (name, value) = std::str::from_utf8(entry).ok()?.split_once('=')?;
@@ -733,14 +751,14 @@ fn a_new_session_starts_from_a_clean_login_whoever_started_the_core() {
         .status()
         .unwrap();
     assert!(starting.success());
-    let starter = terminal_environment(executable, "starter");
+    let starter = terminal_environment(&core, executable, "starter");
     assert_eq!(starter.get("TMUX_PANE").map(String::as_str), Some("%2"));
     let client = MultiplexerAdapter::direct(core.driver(executable));
     let work = name("work");
 
     client.create(&work, &core.project()).unwrap();
 
-    let created = terminal_environment(executable, "work");
+    let created = terminal_environment(&core, executable, "work");
     for caller in ["TMUX", "TMUX_PANE", "CLAUDE_CODE_SESSION_ID"] {
         assert!(
             !created.contains_key(caller),
@@ -752,7 +770,7 @@ fn a_new_session_starts_from_a_clean_login_whoever_started_the_core() {
         .map(|shell| shell.to_string_lossy().into_owned());
     assert_eq!(created.get("SHELL"), login_shell.as_ref());
     assert_eq!(
-        terminal_environment(executable, "starter"),
+        terminal_environment(&core, executable, "starter"),
         starter,
         "the starter's program kept running through the restart"
     );
