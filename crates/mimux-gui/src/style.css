@@ -1762,6 +1762,12 @@ label.agent-task {
   font-size: 0.85em;
 }
 
+.agent-typed {
+  margin-top: 4px;
+  font-size: 0.85em;
+  color: rgba(255, 233, 196, 0.78);
+}
+
 .agent-answers {
   margin-top: 9px;
 }

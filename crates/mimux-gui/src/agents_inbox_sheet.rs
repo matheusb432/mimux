@@ -14,7 +14,7 @@ use std::{cell::RefCell, rc::Rc};
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::{
     agents::{
-        AgentAnswerChoice, AgentRowView, AgentState, PeekScreen,
+        ANSWER_TYPED_NOTE, AgentAskView, AgentRowView, AgentState, PeekScreen,
         app_items::{AppItemRowView, NeedsYouRow},
         inbox::{InboxCommand, InboxStripView, InboxView},
     },
@@ -414,7 +414,7 @@ impl InboxSheet {
                 .css_classes(["inbox-ask"])
                 .build();
             set_class(&detail, "errored", errored);
-            let answers = self.answers(index, &ask.answers, selected);
+            let answers = self.answers(index, ask, selected);
             if ask.detail_is_command {
                 detail.add_css_class("command");
                 detail.set_ellipsize(gtk4::pango::EllipsizeMode::End);
@@ -451,26 +451,27 @@ impl InboxSheet {
     }
 
     /// One pill per answer, wrapping onto more lines in a narrow window, each with the key that
-    /// answers it while its row is selected; an agent that only its session can answer says so.
-    fn answers(
-        self: &Rc<Self>,
-        index: usize,
-        choices: &[AgentAnswerChoice],
-        selected: bool,
-    ) -> HintWrap {
+    /// answers it while its row is selected; an agent that only its session can answer says so,
+    /// and one whose answer was typed into its still open dialog says that instead.
+    fn answers(self: &Rc<Self>, index: usize, ask: &AgentAskView, selected: bool) -> HintWrap {
         let answers = HintWrap::new(ANSWER_SPACING_PX, ANSWER_SPACING_PX);
         answers.set_valign(gtk4::Align::Center);
         answers.add_css_class("inbox-answers");
-        if choices.is_empty() {
+        if ask.answers.is_empty() {
+            let label = if ask.answer_typed {
+                format!("{ANSWER_TYPED_NOTE}; Enter opens its terminal to finish it")
+            } else {
+                "Only its session can answer; Enter opens it".to_owned()
+            };
             answers.append(
                 &gtk4::Label::builder()
-                    .label("Only its session can answer; Enter opens it")
+                    .label(label)
                     .css_classes(["inbox-in-session"])
                     .build(),
             );
             return answers;
         }
-        for choice in choices {
+        for choice in &ask.answers {
             let (key, command) = match choice.answer {
                 AgentAnswer::AllowOnce => ("A".to_owned(), InboxCommand::Allow),
                 AgentAnswer::Deny => ("D".to_owned(), InboxCommand::Deny),

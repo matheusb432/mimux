@@ -197,6 +197,7 @@ const fn inbox_scene(scene: DevAgentsScene) -> Option<inbox::InboxScene> {
         DevAgentsScene::InboxStripFailed => inbox::InboxScene::StripFailed,
         DevAgentsScene::InboxPermission => inbox::InboxScene::Permission,
         DevAgentsScene::InboxQuestion => inbox::InboxScene::Question,
+        DevAgentsScene::InboxTyped => inbox::InboxScene::Typed,
         DevAgentsScene::InboxFailed => inbox::InboxScene::Failed,
         _ => return None,
     })
@@ -262,6 +263,7 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         | DevAgentsScene::InboxStripFailed
         | DevAgentsScene::InboxPermission
         | DevAgentsScene::InboxQuestion
+        | DevAgentsScene::InboxTyped
         | DevAgentsScene::InboxFailed => None,
     }
 }
@@ -531,6 +533,7 @@ fn ask(detail: &str, detail_is_command: bool, answers: Vec<AgentAnswerChoice>) -
         detail: detail.to_owned(),
         detail_is_command,
         answers,
+        answer_typed: false,
         notice: None,
         answering: false,
     }
@@ -643,6 +646,20 @@ fn needing_owner_agents() -> anyhow::Result<Vec<AgentRowView>> {
                 ],
             )),
             ..row(HARBOR, "harbor", AgentZone::NeedsYou, AgentState::Waiting)?
+        },
+        AgentRowView {
+            elapsed: "4m".to_owned(),
+            title: "Backfill the ledger tables".to_owned(),
+            ask: Some(AgentAskView {
+                answer_typed: true,
+                ..ask(
+                    "Which tables should the backfill cover first?",
+                    false,
+                    Vec::new(),
+                )
+            }),
+            context_percent: Some(47),
+            ..row(EMBER, "ember-2", AgentZone::NeedsYou, AgentState::Waiting)?
         },
         AgentRowView {
             elapsed: "3m".to_owned(),
@@ -952,6 +969,7 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         | DevAgentsScene::InboxStripFailed
         | DevAgentsScene::InboxPermission
         | DevAgentsScene::InboxQuestion
+        | DevAgentsScene::InboxTyped
         | DevAgentsScene::InboxFailed => SidebarUsageWindows::Fuller,
     }
 }
@@ -994,6 +1012,7 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
         | DevAgentsScene::InboxStripFailed
         | DevAgentsScene::InboxPermission
         | DevAgentsScene::InboxQuestion
+        | DevAgentsScene::InboxTyped
         | DevAgentsScene::InboxFailed => triage,
         DevAgentsScene::Calm
         | DevAgentsScene::Reopen

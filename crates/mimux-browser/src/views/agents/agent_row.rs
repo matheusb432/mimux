@@ -1,7 +1,8 @@
 //! One agent's row, after the MUX-0325 picks and the owner's MUX-0340 decision: its maker's mark,
 //! session and host, what it asks or its step, how long its turn has run, waited, or been done, and
-//! its context use. An agent that needs its owner shows its request and answers in place. Tapping
-//! anything on a row but another button opens its session.
+//! its context use. An agent that needs its owner shows its request and answers in place, or, once
+//! an answer was typed into a question dialog that stays open, says so beside a button that opens
+//! its session to finish it. Tapping anything on a row but another button opens its session.
 
 use std::collections::HashSet;
 
@@ -159,7 +160,7 @@ pub(crate) fn AgentRow(
             {project_label
                 .map(|project| view! { <span class="agents-row-project">{project}</span> })}
             {task.map(|task| view! { <AgentTaskContext task /> })}
-            {needs_owner.then(|| view! { <AgentAnswers agent key rows /> })}
+            {needs_owner.then(|| view! { <AgentAnswers agent key rows open_session /> })}
             {move || {
                 notice
                     .get()
@@ -276,7 +277,12 @@ fn AgentRowLeading(ending: Option<AgentTurnEnding>) -> impl IntoView {
 }
 
 #[component]
-fn AgentAnswers(agent: ListedAgent, key: AgentKey, rows: AgentRowActions) -> impl IntoView {
+fn AgentAnswers(
+    agent: ListedAgent,
+    key: AgentKey,
+    rows: AgentRowActions,
+    open_session: Callback<()>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let revision = agent.status.activity_revision;
     let activity = agent.status.activity.clone();
@@ -344,6 +350,18 @@ fn AgentAnswers(agent: ListedAgent, key: AgentKey, rows: AgentRowActions) -> imp
                 >
                     <LucideIcon icon=icondata::LuRotateCcw size=16 />
                     {move || t_string!(i18n, agents.retry_turn)}
+                </Button>
+            </div>
+        }
+        .into_any(),
+        Some(AgentAnswerChoices::Typed) => view! {
+            <p class="agents-answer-hint">
+                {td_string!(i18n.get_locale_untracked(), agents.answer_typed)}
+            </p>
+            <div class="agents-answer-actions">
+                <Button variant=ButtonVariant::Secondary on_click=open_session>
+                    <LucideIcon icon=icondata::LuSquareTerminal size=16 />
+                    {t_string!(i18n, agents.open_terminal)}
                 </Button>
             </div>
         }

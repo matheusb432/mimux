@@ -4,7 +4,7 @@ use mimux_models::{
         AgentActivity, AgentActivityRevision, AgentAnswer, AgentContextUse, AgentConversationId,
         AgentFailure, AgentPending, AgentQuestion, AgentQuestions, AgentStatus, AgentStatuses,
         AgentStep, AgentTask, AgentTaskId, AgentTaskSummary, AgentText, AgentToolName,
-        AgentTurnEnding, RemoteHostAgents, RemoteHostAgentsObservation,
+        AgentTurnEnding, AgentTypedAnswer, RemoteHostAgents, RemoteHostAgentsObservation,
     },
     apps::{
         AppActivationToken, AppLink,
@@ -323,6 +323,22 @@ fn waiting_rows_offer_the_answers_their_terminal_dialog_takes() {
     assert!(ask(2).answers.is_empty() && ask(3).answers.is_empty());
     assert_eq!(ask(4).detail, "API Error: 529 (overloaded)");
     assert_eq!(answers(4), [("Retry turn".to_owned(), AgentAnswer::Retry)]);
+    assert!((0..5).all(|index| !ask(index).answer_typed));
+}
+
+#[test]
+fn a_question_whose_answer_was_typed_offers_no_more_answers() {
+    let panel = panel(
+        vec![AgentStatus {
+            typed_answer: Some(AgentTypedAnswer::new(at(2))),
+            ..agent("typed", question(false), 1)
+        }],
+        Vec::new(),
+    );
+    let view = needing(&panel.view(at(10), &UsageDisplayChoices::default()));
+    let ask = view[0].ask.as_ref().unwrap();
+    assert_eq!(ask.detail, "How should pipelines move?");
+    assert!(ask.answers.is_empty() && ask.answer_typed);
 }
 
 #[test]

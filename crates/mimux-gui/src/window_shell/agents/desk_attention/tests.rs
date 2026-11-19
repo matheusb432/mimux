@@ -1,6 +1,6 @@
 use mimux_models::agents::{
     AgentActivity, AgentFailure, AgentPending, AgentQuestion, AgentQuestions, AgentStatus,
-    AgentStatuses, AgentStep, AgentText, AgentToolName, AgentsSnapshot,
+    AgentStatuses, AgentStep, AgentText, AgentToolName, AgentTypedAnswer, AgentsSnapshot,
 };
 
 use super::*;
@@ -240,6 +240,37 @@ fn answers_reach_the_current_wait_only_when_its_row_offers_them() {
         ]
     );
     assert!(DeskAttentionId::from_request("x".repeat(2000)).is_none());
+}
+
+#[test]
+fn a_typed_answer_offers_no_answers_and_points_to_its_terminal() {
+    let mut window = quake(vec![AgentStatus {
+        typed_answer: Some(AgentTypedAnswer::new(AgentTime::from_unix_micros(
+            21 * MINUTE,
+        ))),
+        ..agent("quill", question(), 20)
+    }]);
+    let attention = window.shell.desk_attention();
+    assert_eq!(attention.entries.len(), 1);
+    let entry = &attention.entries[0];
+    assert_eq!(
+        (entry.kind, entry.detail.as_str(), entry.answers.as_slice()),
+        (
+            DeskAttentionKind::Question,
+            "Answer typed, dialog still open; finish it in its terminal",
+            &[][..]
+        )
+    );
+    let quill = entry.id.clone();
+    assert_eq!(
+        window.shell.answer_desk_attention(
+            &quill,
+            AgentActivityRevision::new(3),
+            AgentAnswer::Option(1)
+        ),
+        Err(DeskAttentionRefusal::NotOffered)
+    );
+    assert_eq!(answers(&mut window), []);
 }
 
 #[test]

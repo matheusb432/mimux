@@ -64,7 +64,8 @@ pub struct DeskAttentionEntry {
     pub harness: AgentHarness,
     pub title: String,
     pub kind: DeskAttentionKind,
-    /// The pending command, question, or error.
+    /// The pending command, question, or error; for a question whose answer was typed into its
+    /// still open dialog, that it waits to be finished in its terminal.
     pub detail: String,
     /// When the agent started needing the owner.
     pub since: AgentTime,
@@ -139,6 +140,7 @@ impl WindowShell {
                     detail: String::new(),
                     detail_is_command: false,
                     answers: Vec::new(),
+                    answer_typed: false,
                     notice: None,
                     answering: false,
                 });
@@ -157,7 +159,11 @@ impl WindowShell {
                     harness: agent.harness,
                     title: agent.title,
                     kind,
-                    detail: ask.detail,
+                    detail: if ask.answer_typed {
+                        format!("{}; finish it in its terminal", super::ANSWER_TYPED_NOTE)
+                    } else {
+                        ask.detail
+                    },
                     since: *since,
                     answers: ask.answers,
                 })

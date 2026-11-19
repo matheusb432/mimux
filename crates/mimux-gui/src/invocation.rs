@@ -312,6 +312,8 @@ pub(crate) enum DevAgentsScene {
     InboxPermission,
     /// The sheet open on a single-select question.
     InboxQuestion,
+    /// The sheet open on a question whose answer was typed into its still open dialog.
+    InboxTyped,
     /// The sheet open on a failed turn.
     InboxFailed,
 }

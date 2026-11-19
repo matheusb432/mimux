@@ -12,6 +12,7 @@ use mimux_models::{
         AgentActivity, AgentActivityRevision, AgentContextUse, AgentConversationId, AgentHarness,
         AgentPending, AgentQuestion, AgentQuestions, AgentStatus, AgentStep, AgentTask,
         AgentTaskId, AgentTaskSummary, AgentText, AgentThreadKey, AgentTime, AgentToolName,
+        AgentTypedAnswer,
     },
     apps::{
         AppId, AppName,
@@ -128,6 +129,39 @@ fn question() -> Option<AgentActivity> {
     )))
 }
 
+/// Two questions in one dialog, so only the session or a whole answer settles them.
+fn questions() -> Option<AgentActivity> {
+    let question = |text_raw: &str, options: [&str; 2]| {
+        AgentQuestion::try_new(
+            None,
+            text(text_raw)?,
+            false,
+            options.into_iter().map(text).collect::<Option<Vec<_>>>()?,
+        )
+        .ok()
+    };
+    Some(AgentActivity::Waiting(AgentPending::Questions(
+        AgentQuestions::try_new(vec![
+            question(
+                "Which tables should the backfill cover first?",
+                ["Ledger entries", "Account balances"],
+            )?,
+            question(
+                "Which batch size should each step use?",
+                ["1,000 rows", "10,000 rows"],
+            )?,
+        ])
+        .ok()?,
+    )))
+}
+
+/// `listed` with an answer typed into its question dialog, which stays open.
+fn with_typed_answer(listed: Option<Box<ListedAgent>>) -> Option<Box<ListedAgent>> {
+    let mut listed = listed?;
+    listed.status.typed_answer = Some(AgentTypedAnswer::new(minutes_ago(1)));
+    Some(listed)
+}
+
 fn input() -> Option<AgentActivity> {
     Some(AgentActivity::Waiting(AgentPending::Input(text(
         "Which staging database should the migration run against?",
@@ -211,15 +245,18 @@ fn lumen() -> StoryProject {
         mark: Some((icondata::LuSun, "#73d0ff")),
         summary: vec![
             ("lumen asks a question", Warning),
-            ("1 agent needs you", Warning),
+            ("2 agents need you", Warning),
             ("1 working", Plain),
         ],
-        needs_you: 2,
+        needs_you: 3,
         entries: vec![
             StoryEntry::Agent(
                 question().and_then(|activity| agent("lumen", Some("gus"), activity, 5)),
             ),
             StoryEntry::Agent(input().and_then(|activity| agent("lumen-2", None, activity, 3))),
+            StoryEntry::Agent(with_typed_answer(
+                questions().and_then(|activity| agent("lumen-4", None, activity, 2)),
+            )),
             StoryEntry::Agent(agent("lumen-3", Some("gus"), AgentActivity::Working, 1)),
         ],
     }

@@ -1182,6 +1182,8 @@
     "deny": "Deny",
     "retry_turn": "Retry turn",
     "answer_in_session": "Answer in its session",
+    "answer_typed": "Answer typed, dialog still open. Finish it in the agent's terminal.",
+    "open_terminal": "Open terminal",
     "unreachable": "{{ host }} can't be reached",
     "answer_refused": "The agent moved on before your answer arrived.",
     "answer_gone": "That agent is no longer running.",

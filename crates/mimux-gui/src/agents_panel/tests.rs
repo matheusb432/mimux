@@ -102,6 +102,7 @@ fn updating_rows_preserves_controls_and_moves_the_same_row_between_zones() {
             answer: AgentAnswer::AllowOnce,
             suggested: true,
         }],
+        answer_typed: false,
         notice: None,
         answering: false,
     });
@@ -338,6 +339,46 @@ fn a_rows_menu_opens_a_shell_in_its_working_directory_when_it_has_one() {
 
 #[test]
 #[ignore = "requires GTK on a private display"]
+fn a_typed_answer_says_its_dialog_is_open_and_opens_the_terminal_to_finish_it() {
+    gtk4::init().unwrap();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let recorded = Rc::clone(&commands);
+    let panel = AgentsPanel::new(
+        &OverlayLayer::new(),
+        Rc::new(move |command| recorded.borrow_mut().push(command)),
+    );
+    let mut view = view(0);
+    let mut waiting = row(0, AgentZone::NeedsYou);
+    waiting.ask = Some(AgentAskView {
+        detail: "Which synthetic fixtures?".to_owned(),
+        detail_is_command: false,
+        answers: Vec::new(),
+        answer_typed: true,
+        notice: None,
+        answering: false,
+    });
+    view.needing_owner.push(NeedsYouRow::Agent(waiting.clone()));
+    panel.show(&view);
+    let row = Rc::clone(&panel.rows.borrow()[&waiting.key]);
+    assert!(row.ask.typed.is_visible());
+    assert!(row.ask.typed.label().starts_with(ANSWER_TYPED_NOTE));
+    let button = row
+        .ask
+        .answers
+        .first_child()
+        .and_downcast::<gtk4::Button>()
+        .unwrap();
+    assert_eq!(button.label().as_deref(), Some("Open terminal"));
+    assert!(button.next_sibling().is_none());
+    button.emit_clicked();
+    assert!(matches!(
+        commands.borrow().last(),
+        Some(AgentsPanelCommand::Open(session)) if session == &waiting.session
+    ));
+}
+
+#[test]
+#[ignore = "requires GTK on a private display"]
 fn a_questions_options_close_once_its_row_asks_something_else_or_leaves() {
     gtk4::init().unwrap();
     let layer = OverlayLayer::new();
@@ -355,6 +396,7 @@ fn a_questions_options_close_once_its_row_asks_something_else_or_leaves() {
                 suggested: false,
             })
             .collect(),
+        answer_typed: false,
         notice: None,
         answering: false,
     });

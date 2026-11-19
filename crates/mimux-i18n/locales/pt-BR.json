@@ -1182,6 +1182,8 @@
     "deny": "Negar",
     "retry_turn": "Repetir turno",
     "answer_in_session": "Responda na sessão",
+    "answer_typed": "Resposta digitada, diálogo ainda aberto. Termine no terminal do agente.",
+    "open_terminal": "Abrir terminal",
     "unreachable": "{{ host }} está inacessível",
     "answer_refused": "O agente mudou de estado antes de sua resposta chegar.",
     "answer_gone": "Esse agente não está mais em execução.",

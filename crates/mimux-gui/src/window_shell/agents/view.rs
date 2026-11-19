@@ -316,6 +316,10 @@ pub struct AgentAnswerChoice {
     pub suggested: bool,
 }
 
+/// What a row says of a question whose answer was typed into its dialog, which stays open, in
+/// the words `agent_find` uses for it.
+pub const ANSWER_TYPED_NOTE: &str = "Answer typed, dialog still open";
+
 /// What a waiting or failed agent asks of the owner, with the answers its row offers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentAskView {
@@ -325,6 +329,9 @@ pub struct AgentAskView {
     pub detail_is_command: bool,
     /// None when only the agent's session can answer.
     pub answers: Vec<AgentAnswerChoice>,
+    /// An answer was typed into the question dialog, which stays open, so the row offers no
+    /// answers and points to the agent's terminal to finish it.
+    pub answer_typed: bool,
     /// Why the last answer failed.
     pub notice: Option<String>,
     /// An answer is in flight.
@@ -338,7 +345,8 @@ fn ask_view(agent: &AgentStatus, notice: Option<String>, answering: bool) -> Age
         suggested,
     };
     let activity = &agent.activity;
-    let answers = match agent.answer_choices() {
+    let choices = agent.answer_choices();
+    let answers = match choices {
         Some(AgentAnswerChoices::Permission) => vec![
             choice("Allow once", AgentAnswer::AllowOnce, true),
             choice("Deny", AgentAnswer::Deny, false),
@@ -348,7 +356,7 @@ fn ask_view(agent: &AgentStatus, notice: Option<String>, answering: bool) -> Age
             .map(|(index, option)| choice(option.as_ref(), AgentAnswer::Option(index), false))
             .collect(),
         Some(AgentAnswerChoices::Retry) => vec![choice("Retry turn", AgentAnswer::Retry, true)],
-        Some(AgentAnswerChoices::InSession) | None => Vec::new(),
+        Some(AgentAnswerChoices::InSession | AgentAnswerChoices::Typed) | None => Vec::new(),
     };
     let (detail, detail_is_command) = match activity {
         AgentActivity::Waiting(AgentPending::Permission(step)) => (
@@ -380,6 +388,7 @@ fn ask_view(agent: &AgentStatus, notice: Option<String>, answering: bool) -> Age
         detail,
         detail_is_command,
         answers,
+        answer_typed: choices == Some(AgentAnswerChoices::Typed),
         notice,
         answering,
     }

@@ -31,9 +31,9 @@ use std::{
 
 use gtk4::{gdk, prelude::*};
 use mimux_gui::window_shell::agents::{
-    AgentAskView, AgentElapsedTone, AgentLinkedTask, AgentReviewAction, AgentRowFreshness,
-    AgentRowLines, AgentRowTitle, AgentRowView, AgentState, AgentTaskLine, AgentZone,
-    AgentsPanelView,
+    ANSWER_TYPED_NOTE, AgentAskView, AgentElapsedTone, AgentLinkedTask, AgentReviewAction,
+    AgentRowFreshness, AgentRowLines, AgentRowTitle, AgentRowView, AgentState, AgentTaskLine,
+    AgentZone, AgentsPanelView,
     app_items::{AppItemKey, AppItemRowView, NeedsYouRow},
 };
 use mimux_models::{
@@ -800,6 +800,7 @@ struct RowAsk {
     root: gtk4::Box,
     detail: gtk4::Label,
     notice: gtk4::Label,
+    typed: gtk4::Label,
     answers: gtk4::Box,
 }
 
@@ -807,6 +808,15 @@ impl RowAsk {
     fn new() -> Self {
         let detail = ask_detail_label(ASK_LINES_MAX);
         let notice = notice_label();
+        let typed = gtk4::Label::builder()
+            .label(format!(
+                "{ANSWER_TYPED_NOTE}; finish it in the agent's terminal"
+            ))
+            .wrap(true)
+            .xalign(0.0)
+            .visible(false)
+            .css_classes(["agent-typed"])
+            .build();
         let answers = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
@@ -818,11 +828,13 @@ impl RowAsk {
             .build();
         root.append(&detail);
         root.append(&notice);
+        root.append(&typed);
         root.append(&answers);
         Self {
             root,
             detail,
             notice,
+            typed,
             answers,
         }
     }
@@ -845,14 +857,15 @@ impl RowAsk {
         self.detail.set_visible(!ask.detail.is_empty());
         set_class(&self.detail, "command", ask.detail_is_command);
         show_text(&self.notice, ask.notice.as_deref());
-        self.answers.set_visible(!ask.answers.is_empty());
+        self.typed.set_visible(ask.answer_typed);
+        self.answers
+            .set_visible(!ask.answers.is_empty() || ask.answer_typed);
         set_class(&self.answers, "answering", ask.answering);
         let unchanged = drawn.is_some_and(|drawn| {
             drawn.revision == view.revision
-                && drawn
-                    .ask
-                    .as_ref()
-                    .is_some_and(|drawn| drawn.answers == ask.answers)
+                && drawn.ask.as_ref().is_some_and(|drawn| {
+                    drawn.answers == ask.answers && drawn.answer_typed == ask.answer_typed
+                })
         });
         if unchanged {
             return;
@@ -1162,9 +1175,9 @@ fn duration_ms(duration: Duration) -> u32 {
     u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
 }
 
-/// Draws a waiting or failed agent's answers into `answers`: short ones side by side, and a
+/// Draws a waiting or failed agent's answers into `answers`: short ones side by side, a
 /// question's options, which read as sentences, behind one Answer button that opens them in
-/// `options`.
+/// `options`, and for a question whose answer was typed, Open terminal, which opens its session.
 fn append_answers(
     answers: &gtk4::Box,
     row: &AgentRowView,
@@ -1177,6 +1190,17 @@ fn append_answers(
         revision: row.revision,
         answer: answer.clone(),
     };
+    if ask.answer_typed {
+        let button = gtk4::Button::builder()
+            .label("Open terminal")
+            .css_classes(["agent-answer", "primary"])
+            .build();
+        let command = AgentsPanelCommand::Open(row.session.clone());
+        let handler = handler.clone();
+        button.connect_clicked(move |_| handler(command.clone()));
+        answers.append(&button);
+        return;
+    }
     let has_options = ask
         .answers
         .iter()

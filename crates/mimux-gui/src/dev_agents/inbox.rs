@@ -1,6 +1,7 @@
 //! The quake's needs-you strip and sheet over invented agents, at the width the scene is given:
-//! the strip alone at the tab row's end, and the sheet open on a permission, a question, and a
-//! failed turn, each with invented screen lines, as [`crate::agents_inbox_sheet`] draws them.
+//! the strip alone at the tab row's end, and the sheet open on a permission, a question, a
+//! question whose answer was typed into its still open dialog, and a failed turn, each with
+//! invented screen lines, as [`crate::agents_inbox_sheet`] draws them.
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc, time::Duration};
 
@@ -44,6 +45,8 @@ pub(super) enum InboxScene {
     Permission,
     /// The sheet open on a single-select question.
     Question,
+    /// The sheet open on a question whose answer was typed into its still open dialog.
+    Typed,
     /// The sheet open on a failed turn.
     Failed,
 }
@@ -118,7 +121,8 @@ fn open_window(
         InboxScene::StripFailed => (&failed_only[..], None),
         InboxScene::Permission => (rows, Some(sheet_view(rows, 0, PERMISSION_SCREEN))),
         InboxScene::Question => (rows, Some(sheet_view(rows, 2, QUESTION_SCREEN))),
-        InboxScene::Failed => (rows, Some(sheet_view(rows, 3, FAILED_SCREEN))),
+        InboxScene::Typed => (rows, Some(sheet_view(rows, 3, TYPED_SCREEN))),
+        InboxScene::Failed => (rows, Some(sheet_view(rows, 4, FAILED_SCREEN))),
     };
     strip.show(Some(&InboxStripView {
         count: strip_rows.len(),
@@ -179,6 +183,17 @@ const QUESTION_SCREEN: &str = "● The sync worker retries on every failure toda
 
  ❯ 1. Exponential backoff
    2. A fixed interval
+";
+
+const TYPED_SCREEN: &str = "● Before the backfill I need two choices from you.
+
+────────────────────────────────────────────
+ ☒ Tables  ☐ Batch size  ✔ Submit
+
+ Which batch size should each backfill step use?
+
+ ❯ 1. 1,000 rows
+   2. 10,000 rows
 ";
 
 const FAILED_SCREEN: &str = "● Regenerating the client from api/openapi.yaml.

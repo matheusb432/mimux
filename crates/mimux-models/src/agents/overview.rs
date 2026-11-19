@@ -146,6 +146,9 @@ pub enum AgentAnswerChoices<'a> {
     Retry,
     /// Only the agent's session can answer.
     InSession,
+    /// An answer was typed into the question dialog, which stays open, so only the agent's
+    /// session can finish it; another answer would retype into a half-answered dialog.
+    Typed,
 }
 
 impl AgentActivity {
@@ -175,6 +178,12 @@ impl AgentStatus {
     pub fn answer_choices(&self) -> Option<AgentAnswerChoices<'_>> {
         let choices = self.activity.answer_choices()?;
         Some(match self.thread.harness {
+            AgentHarness::ClaudeCode
+                if self.typed_answer.is_some()
+                    && matches!(self.activity, AgentActivity::Waiting(_)) =>
+            {
+                AgentAnswerChoices::Typed
+            }
             AgentHarness::ClaudeCode => choices,
             AgentHarness::Codex => AgentAnswerChoices::InSession,
         })
@@ -219,7 +228,7 @@ mod tests {
         SessionName,
         agents::{
             AgentConversationId, AgentFailure, AgentQuestion, AgentQuestions, AgentStatuses,
-            AgentStep, AgentToolName, RemoteHostAgents,
+            AgentStep, AgentToolName, AgentTypedAnswer, RemoteHostAgents,
         },
         terminal_activity::TerminalPaneId,
     };
@@ -366,6 +375,15 @@ mod tests {
             agent("lumen", permission(), 1).answer_choices(),
             Some(AgentAnswerChoices::Permission)
         );
+    }
+
+    #[test]
+    fn a_typed_answer_leaves_its_dialog_to_the_session() {
+        let mut typed = agent("lumen", questions(false), 1);
+        typed.typed_answer = Some(AgentTypedAnswer::new(at(2)));
+        assert_eq!(typed.answer_choices(), Some(AgentAnswerChoices::Typed));
+        typed.activity = AgentActivity::Working;
+        assert_eq!(typed.answer_choices(), None);
     }
 
     #[test]

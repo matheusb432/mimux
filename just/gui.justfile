@@ -87,7 +87,7 @@ agents-preview *args:
       echo "$2/$scene.png"
     done
     for width in 640 1000; do
-      for scene in inbox-strip inbox-strip-failed inbox-permission inbox-question inbox-failed; do
+      for scene in inbox-strip inbox-strip-failed inbox-permission inbox-question inbox-typed inbox-failed; do
         "$1" dev-agents --scene "$scene" --width "$width" --output "$2/$scene-$width.png" "${@:3}" || status=1
         echo "$2/$scene-$width.png"
       done

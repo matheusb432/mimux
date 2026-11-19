@@ -57,8 +57,8 @@ pub use rows::{
     AgentElapsedTone, AgentReviewAction, AgentRowLines, AgentRowTask, AgentRowTitle, AgentTaskLine,
 };
 pub use view::{
-    AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentRowFreshness, AgentRowView, AgentState,
-    AgentZone, AgentsPanelView,
+    ANSWER_TYPED_NOTE, AgentAnswerChoice, AgentAskView, AgentLinkedTask, AgentRowFreshness,
+    AgentRowView, AgentState, AgentZone, AgentsPanelView,
 };
 pub use window::agent_tab_session;
 
