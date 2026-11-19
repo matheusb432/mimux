@@ -20,6 +20,7 @@ mod agents;
 mod app_items;
 mod catalog_changes;
 mod claude_usage;
+mod modules;
 mod remote_hosts;
 mod terminal;
 mod workspace;
@@ -307,6 +308,12 @@ async fn dispatch(
         }
         Some(pb::stream_open::Request::Workspace(request)) => {
             forward_updates(socket, workspace::watch(&state, &access, request).await).await;
+        }
+        Some(pb::stream_open::Request::GitBranches(_)) => {
+            forward_updates(socket, modules::git_branches(&state)).await;
+        }
+        Some(pb::stream_open::Request::TaskChanges(request)) => {
+            forward_updates(socket, modules::task_changes(&state, request).await).await;
         }
         Some(pb::stream_open::Request::Pairing(request)) => {
             forward_updates(

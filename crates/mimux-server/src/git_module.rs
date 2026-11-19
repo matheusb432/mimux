@@ -3,12 +3,14 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
 use anyhow::Context as _;
 use gtl_server::{
-    DiffWindowCommand, GitModule, GitPeers, GitSettings, LegacyImport, LocalEndpoint, LocalListener,
+    DiffWindowCommand, GitModule, GitPeers, GitSettings, LegacyImport, LocalEndpoint,
+    LocalListener, ProjectBranchWatches,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -53,6 +55,16 @@ impl GitDataRoot {
 }
 
 /// The started git module and its local listener's task.
+/// The git module's branch watches once it started, which the browser's streams reach.
+#[derive(Clone, Default)]
+pub(crate) struct GitSlot(Arc<OnceLock<ProjectBranchWatches>>);
+
+impl GitSlot {
+    pub(crate) fn branch_watches(&self) -> Option<&ProjectBranchWatches> {
+        self.0.get()
+    }
+}
+
 pub(crate) struct GitModuleHost {
     module: GitModule,
     local_listener: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -137,6 +149,11 @@ impl GitModuleHost {
 
     pub(crate) fn routes(&self) -> tonic::service::Routes {
         self.module.routes()
+    }
+
+    /// Makes the module's branch watches reachable through `state`.
+    pub(crate) fn attach(&self, state: &crate::state::AppState) {
+        let _ = state.git.0.set(self.module.project_branch_watches());
     }
 
     /// Waits for the local listener, which ends once shutdown was cancelled, then stops the

@@ -168,6 +168,8 @@ pub struct AppState {
     pub(crate) task_tracker: crate::tasks_module::ModuleTaskTracker,
     /// The tasks module once it started.
     pub(crate) tasks: crate::tasks_module::TasksSlot,
+    /// The git module's branch watches once it started.
+    pub(crate) git: crate::git_module::GitSlot,
     pub(crate) claude_usage: ClaudeUsageMonitor,
     /// The local apps the configuration listed at startup.
     pub(crate) apps: Arc<mimux_models::apps::LocalApps>,
@@ -242,6 +244,7 @@ impl AppState {
             ),
             task_tracker,
             tasks,
+            git: crate::git_module::GitSlot::default(),
             claude_usage: ClaudeUsageMonitor::new(Vec::new(), None, None),
             apps: Arc::default(),
             app_sockets: mimux_infra::apps::LocalAppSocketClient,

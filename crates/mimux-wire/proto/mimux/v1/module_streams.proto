@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// Follows the git module's branch state; each frame is a gtl.v1.WatchProjectBranchesResponse.
+message WatchGitBranchesRequest {}
+
+// Follows the tasks module's task changes; each frame is a pwf.v1.WatchTaskChangesResponse.
+message WatchTaskChangesStreamRequest {
+  // Replays changes after this sequence; omission starts at the current head.
+  optional uint64 after_seq = 1;
+}

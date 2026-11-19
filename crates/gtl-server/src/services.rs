@@ -2,7 +2,7 @@ mod diff;
 mod project;
 mod repository;
 mod settings;
-mod status;
+pub(crate) mod status;
 mod tag;
 mod terminal_diff;
 mod viewer;

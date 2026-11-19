@@ -11,7 +11,7 @@ use tonic::{
 };
 use tower::Service;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = pwf_wire::RELEASE;
 
 /// Applies [`ReleaseService`] to a whole server, so health and reflection answers carry the
 /// release too.
@@ -57,7 +57,7 @@ where
 
     fn call(&mut self, request: http::Request<Body>) -> Self::Future {
         if request.uri().path().starts_with("/pwf.v1.")
-            && request.headers().get("pwf-client-version")
+            && request.headers().get(pwf_wire::CLIENT_VERSION_METADATA_KEY)
                 != Some(&http::HeaderValue::from_static(VERSION))
         {
             let mut response = Status::failed_precondition(format!(

@@ -303,40 +303,15 @@ impl ProjectService for ProjectGrpcService {
         )))
     }
 
-    type WatchProjectBranchesStream =
-        tokio_stream::wrappers::ReceiverStream<Result<v1::WatchProjectBranchesResponse, Status>>;
+    type WatchProjectBranchesStream = crate::project_branches::ProjectBranchUpdates;
 
     async fn watch_project_branches(
         &self,
         _request: Request<v1::WatchProjectBranchesRequest>,
     ) -> Result<Response<Self::WatchProjectBranchesStream>, Status> {
-        let admission = self
-            .state
-            .project_branch_watches
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| status(&gtl_models::failure::Failure::Busy))?;
-        let mut snapshots = self.state.project_branches.subscribe();
-        let (sender, receiver) = tokio::sync::mpsc::channel(2);
-        tokio::spawn(async move {
-            let _admission = admission;
-            loop {
-                let snapshot = snapshots.borrow_and_update().clone();
-                if let Some(snapshot) = snapshot {
-                    let response = gtl_wire::proto::project_branches::encode_snapshot(&snapshot);
-                    if sender.send(Ok(response)).await.is_err() {
-                        break;
-                    }
-                }
-                tokio::select! {
-                    () = sender.closed() => break,
-                    changed = snapshots.changed() => if changed.is_err() { break; },
-                }
-            }
-        });
-        Ok(Response::new(tokio_stream::wrappers::ReceiverStream::new(
-            receiver,
-        )))
+        crate::project_branches::ProjectBranchWatches::new(&self.state)
+            .watch()
+            .map(Response::new)
     }
 
     async fn push_project_branch(

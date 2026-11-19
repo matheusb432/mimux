@@ -230,6 +230,33 @@ impl TasksModule {
         .map(tonic::Response::into_inner)
     }
 
+    /// Follows task changes in process, as `WatchTaskChanges` answers on the socket: the changes
+    /// after `after_seq`, or from the current head without it, then each change as it commits,
+    /// with heartbeats between.
+    ///
+    /// # Errors
+    ///
+    /// Returns the status the handler answers.
+    pub async fn watch_task_changes(
+        &self,
+        after_seq: Option<u64>,
+    ) -> Result<
+        std::pin::Pin<
+            Box<
+                dyn futures::Stream<Item = Result<pb::WatchTaskChangesResponse, tonic::Status>>
+                    + Send,
+            >,
+        >,
+        tonic::Status,
+    > {
+        TaskService::watch_task_changes(
+            &TaskGrpcService::new(self.state.clone()),
+            tonic::Request::new(pb::WatchTaskChangesRequest { after_seq }),
+        )
+        .await
+        .map(tonic::Response::into_inner)
+    }
+
     /// Adds a task in process, as `CreateTask` answers on the socket, attributed to this box.
     ///
     /// # Errors

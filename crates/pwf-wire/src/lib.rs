@@ -28,6 +28,11 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/pwf.v1.rs"));
 }
 
+/// pwf's release, which the tasks module requires of each request's
+/// [`CLIENT_VERSION_METADATA_KEY`] and names in its answers.
+pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
+pub const CLIENT_VERSION_METADATA_KEY: &str = "pwf-client-version";
+
 /// Encoded descriptors used by standard gRPC reflection.
 pub const FILE_DESCRIPTOR_SET: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/pwf_descriptor.bin"));

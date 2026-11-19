@@ -353,6 +353,9 @@ async fn serve_connections(
         &shutdown,
     )
     .await;
+    if let Some(git_module) = &git_module {
+        git_module.attach(&state);
+    }
     let tasks_module = start_tasks_module(&state, hermetic, data_root.as_path(), &shutdown).await;
     let (application, grpc_health, lan, security) = compose_connections(
         &state,

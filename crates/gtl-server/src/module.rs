@@ -115,6 +115,12 @@ impl GitModule {
         })
     }
 
+    /// Opens branch state watches beside the module's own service.
+    #[must_use]
+    pub fn project_branch_watches(&self) -> crate::ProjectBranchWatches {
+        crate::ProjectBranchWatches::new(&self.state)
+    }
+
     /// What this start found of gtl-server's legacy database.
     #[must_use]
     pub const fn legacy_import(&self) -> LegacyImport {

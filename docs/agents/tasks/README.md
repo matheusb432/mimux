@@ -1,7 +1,8 @@
 # Tasks module
 
 The tasks module is pwf's server role inside mimux-server: its gRPC services, task-file and snapshot workers, record kinds, and live claims.
-`pwf`, its terminal UI, the Neovim plugin's `pwf-nvim` child, the `pwf-mcp` server, and loom-server reach it on pwf's own socket; mimux's clients reach the same services on mimux-server's authenticated listener, and mimux's task tracker calls it in process.
+`pwf`, its terminal UI, the Neovim plugin's `pwf-nvim` child, the `pwf-mcp` server, and loom-server reach it on pwf's own socket; mimux's clients reach the same services on mimux-server's authenticated listener, sending pwf's release in `pwf-client-version` as [the shared client's `tasks_request`](../../../crates/mimux-client/src/lib.rs) does, and mimux's task tracker calls it in process.
+The browser's [Tasks section](../client.md#git-and-tasks-modules) follows task changes through mimux-server's `StreamOpen.task_changes`, which [the module's in-process watch](../../../crates/pwf-server/src/module.rs) serves.
 [Architecture](../architecture.md#crate-owners) places the module's crates; this guide owns their boundaries.
 
 ## Crates

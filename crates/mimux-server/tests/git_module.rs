@@ -113,6 +113,46 @@ async fn gtl_clients_reach_the_module_on_their_socket_and_the_listener_serves_it
 }
 
 #[tokio::test]
+async fn the_browser_stream_follows_the_branch_state_of_the_modules_projects() {
+    let root = tempfile::tempdir().unwrap();
+    let server = hermetic_server(root.path());
+    let project_directory = root.path().join("project");
+    std::fs::create_dir(&project_directory).unwrap();
+    local_projects(root.path())
+        .await
+        .create_project(project_request("EX", "Example", &project_directory))
+        .await
+        .unwrap();
+
+    let mut branches = support::streaming::Updates::<v1::WatchProjectBranchesResponse>::new(
+        support::open_stream(
+            server.port(),
+            mimux_wire::pb::stream_open::Request::GitBranches(
+                mimux_wire::pb::WatchGitBranchesRequest {},
+            ),
+        )
+        .await,
+    );
+    let state = tokio::time::timeout(Duration::from_secs(30), branches.message())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let project = state
+        .projects
+        .iter()
+        .find(|project| project.project_id == "EX")
+        .unwrap();
+    assert!(
+        matches!(
+            project.checkout,
+            Some(v1::project_branches::Checkout::Absent(_))
+        ),
+        "{project:?}"
+    );
+}
+
+#[tokio::test]
 async fn the_first_start_imports_gtl_servers_database_and_keeps_it_renamed() {
     let root = tempfile::tempdir().unwrap();
     let data_root = git_data_root(root.path());

@@ -22,4 +22,4 @@ pub use gtl_local_transport::{LocalEndpoint, LocalListener};
 #[cfg(feature = "testing")]
 pub use harness::ServerHarness;
 pub use module::{GitModule, GitSettings, SERVICE_NAMES};
-pub use project_branches::GitPeers;
+pub use project_branches::{GitPeers, ProjectBranchUpdates, ProjectBranchWatches};

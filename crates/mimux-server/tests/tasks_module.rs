@@ -200,3 +200,57 @@ async fn the_first_start_imports_pwf_servers_database_with_its_versions() {
         .unwrap();
     assert_eq!(changes, 1);
 }
+
+#[tokio::test]
+async fn the_browser_stream_follows_task_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let data_home = data_home(root.path());
+    support::seed_tasks(&data_home, "ALP", &root.path().join("tasks"), &[]);
+    let server = spawn(root.path());
+    let mut changes = support::streaming::Updates::<pb::WatchTaskChangesResponse>::new(
+        support::open_stream(
+            server.port(),
+            mimux_wire::pb::stream_open::Request::TaskChanges(
+                mimux_wire::pb::WatchTaskChangesStreamRequest { after_seq: None },
+            ),
+        )
+        .await,
+    );
+
+    let created = pb::task_service_client::TaskServiceClient::with_interceptor(
+        pwf_channel(&data_home).await,
+        PwfRelease,
+    )
+    .create_task(pb::CreateTaskRequest {
+        project_id: "ALP".into(),
+        content: Some(pb::create_task_request::Content::Shorthand(
+            "draw the chart".into(),
+        )),
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+    .into_inner();
+
+    let batch = tokio::time::timeout(Duration::from_secs(30), next_change_batch(&mut changes))
+        .await
+        .unwrap();
+    assert!(
+        batch
+            .changes
+            .iter()
+            .any(|change| change.task_id == created.id),
+        "{batch:?}"
+    );
+}
+
+async fn next_change_batch(
+    changes: &mut support::streaming::Updates<pb::WatchTaskChangesResponse>,
+) -> pb::TaskChangeBatch {
+    loop {
+        let response = changes.message().await.unwrap().unwrap();
+        if let Some(pb::watch_task_changes_response::Event::Changes(batch)) = response.event {
+            return batch;
+        }
+    }
+}

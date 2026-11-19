@@ -104,6 +104,67 @@ impl ProjectBranchesHub {
     }
 }
 
+/// One watcher's follow of the branch state, sent whole on each change.
+pub type ProjectBranchUpdates = tokio_stream::wrappers::ReceiverStream<
+    Result<gtl_wire::v1::WatchProjectBranchesResponse, tonic::Status>,
+>;
+
+/// Opens branch state watches under the module's watcher limit, for its `WatchProjectBranches`
+/// service and for mimux-server's browser streams.
+#[derive(Clone)]
+pub struct ProjectBranchWatches {
+    hub: ProjectBranchesHub,
+    admission: Arc<tokio::sync::Semaphore>,
+}
+
+impl ProjectBranchWatches {
+    pub(crate) fn new(state: &AppState) -> Self {
+        Self {
+            hub: state.project_branches.clone(),
+            admission: Arc::clone(&state.project_branch_watches),
+        }
+    }
+
+    /// Follows every project's branch state, sending it once the worker has read it and again
+    /// on each change, until the receiver closes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the module's busy failure while the watcher limit is reached.
+    pub fn watch(&self) -> Result<ProjectBranchUpdates, tonic::Status> {
+        let admission = Arc::clone(&self.admission)
+            .try_acquire_owned()
+            .map_err(|_| crate::services::status::status(&gtl_models::failure::Failure::Busy))?;
+        let snapshots = self.hub.subscribe();
+        let (sender, receiver) = mpsc::channel(2);
+        tokio::spawn(async move {
+            let _admission = admission;
+            forward_snapshots(snapshots, sender).await;
+        });
+        Ok(tokio_stream::wrappers::ReceiverStream::new(receiver))
+    }
+}
+
+/// Sends each state the worker reads until the watcher goes away or the worker stops.
+async fn forward_snapshots(
+    mut snapshots: watch::Receiver<SharedSnapshot>,
+    sender: mpsc::Sender<Result<gtl_wire::v1::WatchProjectBranchesResponse, tonic::Status>>,
+) {
+    loop {
+        let snapshot = snapshots.borrow_and_update().clone();
+        if let Some(snapshot) = snapshot {
+            let response = gtl_wire::proto::project_branches::encode_snapshot(&snapshot);
+            if sender.send(Ok(response)).await.is_err() {
+                return;
+            }
+        }
+        tokio::select! {
+            () = sender.closed() => return,
+            changed = snapshots.changed() => if changed.is_err() { return; },
+        }
+    }
+}
+
 /// The worker's and fetcher's tasks, which end when the module stops.
 pub(crate) struct ProjectBranchesTasks(Vec<tokio::task::JoinHandle<()>>);
 

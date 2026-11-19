@@ -5,6 +5,7 @@ package mimux.v1;
 import "mimux/v1/agents_stream.proto";
 import "mimux/v1/app_items_stream.proto";
 import "mimux/v1/catalog_changes_stream.proto";
+import "mimux/v1/module_streams.proto";
 import "mimux/v1/pairing_stream.proto";
 import "mimux/v1/profile_terminal_tabs_stream.proto";
 import "mimux/v1/remote_hosts_stream.proto";
@@ -30,5 +31,7 @@ message StreamOpen {
     WatchUsageRequest usage = 10;
     WatchAppItemsRequest app_items = 11;
     WatchWorkspaceRequest workspace = 12;
+    WatchGitBranchesRequest git_branches = 13;
+    WatchTaskChangesStreamRequest task_changes = 14;
   }
 }

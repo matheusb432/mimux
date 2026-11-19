@@ -41,7 +41,9 @@ Test SQL ordering and pagination, and watcher fallback and cancellation, when th
 
 ## Branch state
 
-`WatchProjectBranches` streams the default scope's active projects' branch state, which the native terminal's [Branches zone](../../gui/agents.md#branches) shows, and `PushProjectBranch` pushes one project's branch to `origin` regardless of push-all exclusions.
+`WatchProjectBranches` streams the default scope's active projects' branch state, which the native terminal's [Branches zone](../../gui/agents.md#branches) and the browser's [Home Branches section](../client.md#git-and-tasks-modules) show, and `PushProjectBranch` pushes one project's branch to `origin` regardless of push-all exclusions.
 [The branch state worker](../../../crates/gtl-server/src/project_branches.rs) runs while a stream follows it: it takes each project's status from the status monitor's subscription, compares the checked-out branch with `origin` and with each remote named after one of mimux's configured hosts (`[remote] hosts`, which mimux-server passes as the module's peers) again when that status changed or a fetch round ended, and rereads linked worktrees on a short interval, since the monitor does not watch them.
 Its fetcher runs `git fetch` for those remotes in every scoped checkout on a fixed interval whether or not anything watches, bounded per fetch and with Git's and SSH's prompts off, so behind counts follow the remotes; [the application slice](../../../crates/gtl-application/src/projects/branches.rs) owns the comparisons and the fetch, and the worker's constants own the intervals.
+[Branch state watches](../../../crates/gtl-server/src/project_branches.rs) admit the service's streams and mimux-server's browser stream, `StreamOpen.git_branches`, under one watcher limit.
+Which checkouts need a look and whether Push is offered are [the branch state's own rules](../../../crates/gtl-models/src/projects/branches.rs), which both clients follow.
 The server test [project_branches](../../../crates/gtl-server/src/server/tests/project_branches.rs) covers the stream and push against real repositories.
