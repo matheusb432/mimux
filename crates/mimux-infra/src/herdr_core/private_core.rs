@@ -711,14 +711,42 @@ fn terminal_environment(
     let core_image = std::fs::canonicalize(&core.hc).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let environment = loop {
-        let image = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
-        let environment = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
-        if image != core_image && !environment.is_empty() {
-            break environment;
-        }
+        // While the terminal's launcher execs its program, the kernel can refuse these reads, as
+        // it does for a process that is briefly not dumpable, the core's image or an empty
+        // environment can show, and an environment read across the exec ends early; one image on
+        // both sides of the read shows no exec cut it short.
+        let reading = std::fs::read_link(format!("/proc/{pid}/exe")).and_then(|image| {
+            let environment = std::fs::read(format!("/proc/{pid}/environ"))?;
+            let image_after = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+            Ok((image, environment, image_after))
+        });
+        let last_reading = match reading {
+            Ok((image, environment, image_after))
+                if image == image_after && image != core_image && !environment.is_empty() =>
+            {
+                break environment;
+            }
+            Ok((image, environment, image_after)) => format!(
+                "{} bytes of environment between {} and {}",
+                environment.len(),
+                image.display(),
+                image_after.display()
+            ),
+            Err(error) => {
+                assert!(
+                    matches!(
+                        error.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                    ),
+                    "reading {terminal}'s process {pid}: {error}"
+                );
+                error.to_string()
+            }
+        };
         assert!(
             Instant::now() < deadline,
-            "{terminal}'s process {pid} never showed its program's environment"
+            "{terminal}'s process {pid} never showed its program's environment; last read: \
+             {last_reading}"
         );
         std::thread::sleep(Duration::from_millis(20));
     };
