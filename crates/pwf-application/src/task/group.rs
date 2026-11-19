@@ -15,6 +15,7 @@ pub mod apply_task_grouping;
 pub mod delete_task_group;
 pub mod list_task_groups;
 pub mod propose_task_grouping;
+pub mod repair_group_tree;
 pub mod update_task_group;
 
 /// Reports stored groups that do not form a tree within the nesting limit.

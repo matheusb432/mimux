@@ -9,14 +9,16 @@ use tonic::{
     body::Body,
     codegen::{Bytes, http},
 };
-use tower::{Layer, Service};
+use tower::Service;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Applies [`ReleaseService`] to a whole server, so health and reflection answers carry the
+/// release too.
 #[derive(Clone, Copy)]
 pub(crate) struct ReleaseLayer;
 
-impl<S> Layer<S> for ReleaseLayer {
+impl<S> tower::Layer<S> for ReleaseLayer {
     type Service = ReleaseService<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
@@ -24,8 +26,20 @@ impl<S> Layer<S> for ReleaseLayer {
     }
 }
 
+/// Refuses a pwf request from a client of another release, and marks every answer with this
+/// release, so clients tell an answer from a server that never answered.
 #[derive(Clone)]
 pub(crate) struct ReleaseService<S>(S);
+
+impl<S> ReleaseService<S> {
+    pub(crate) const fn new(service: S) -> Self {
+        Self(service)
+    }
+}
+
+impl<S: tonic::server::NamedService> tonic::server::NamedService for ReleaseService<S> {
+    const NAME: &'static str = S::NAME;
+}
 
 impl<S> Service<http::Request<Body>> for ReleaseService<S>
 where

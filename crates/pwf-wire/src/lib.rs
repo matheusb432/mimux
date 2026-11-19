@@ -10,7 +10,7 @@ pub mod pagination;
 pub mod patch_field;
 pub mod project;
 pub mod proto;
-pub mod replication;
+pub mod replica;
 pub mod set_field;
 pub mod task;
 
@@ -25,8 +25,9 @@ pub mod task;
     clippy::trivially_copy_pass_by_ref
 )]
 pub mod pb {
-    include!("generated/pwf.v1.rs");
+    include!(concat!(env!("OUT_DIR"), "/pwf.v1.rs"));
 }
 
 /// Encoded descriptors used by standard gRPC reflection.
-pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!("generated/pwf_descriptor.bin");
+pub const FILE_DESCRIPTOR_SET: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/pwf_descriptor.bin"));

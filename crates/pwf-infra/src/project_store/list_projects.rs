@@ -11,7 +11,7 @@ pub(super) async fn execute(
 ) -> Result<Vec<Project>, ListProjectsError> {
     let includes_paused = status.includes_paused();
     let rows = project_query!(
-        "WHERE (? OR projects.paused_at IS NULL) ORDER BY projects.title ASC",
+        "WHERE (? OR tasks_projects.paused_at IS NULL) ORDER BY tasks_projects.title ASC",
         includes_paused,
     )
     .fetch_all(&mut *connection)

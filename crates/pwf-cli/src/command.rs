@@ -4,25 +4,19 @@ use std::fmt;
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, error::ErrorKind};
 
-use crate::{data, group, note, project, scope, task};
+use crate::{group, note, project, scope, task};
 
 pub const PWF_COMMAND: CommandName = CommandName {
     name: "pwf",
     parent: None,
 };
 pub const DOCTOR_COMMAND: CommandName = PWF_COMMAND.subcommand("doctor");
-pub(crate) const DATA_COMMAND: CommandName = PWF_COMMAND.subcommand("data");
 pub(crate) const SERVER_COMMAND: CommandName = PWF_COMMAND.subcommand("server");
 pub(crate) const SESSION_SETUP_COMMAND: CommandName = PWF_COMMAND.subcommand("session-setup");
 pub(crate) const SERVER_INSTALL_COMMAND: CommandName = SERVER_COMMAND.subcommand("install");
 pub(crate) const SERVER_START_COMMAND: CommandName = SERVER_COMMAND.subcommand("start");
 pub(crate) const SERVER_RESTART_COMMAND: CommandName = SERVER_COMMAND.subcommand("restart");
 pub(crate) const SERVER_STATUS_COMMAND: CommandName = SERVER_COMMAND.subcommand("status");
-pub const SERVER_BINARY_COMMAND: CommandName = CommandName {
-    name: "pwf-server",
-    parent: None,
-};
-pub const SERVER_DOCTOR_COMMAND: CommandName = SERVER_BINARY_COMMAND.subcommand("doctor");
 
 /// Binds a clap command name and its full invocation for recovery messages.
 pub struct CommandName {
@@ -65,7 +59,6 @@ pub enum RootCommand {
     Tui(pwf_tui::Arguments),
     Doctor(crate::doctor::Arguments),
     Server(crate::server::Arguments),
-    Data(data::Arguments),
     Project(project::Arguments),
     Scope(scope::Arguments),
     Task(task::Command),
@@ -92,14 +85,12 @@ struct ParsedCli {
 enum ParsedRootCommand {
     /// Browse, create, and manage tasks and notes in an interactive terminal.
     Tui(pwf_tui::Arguments),
-    /// Check local server health and show recovery actions without changing state.
+    /// Check the tasks module's health and show recovery actions without changing state.
     #[command(name = DOCTOR_COMMAND.name())]
     Doctor(crate::doctor::Arguments),
-    /// Manage the local background server and login startup.
+    /// Report the tasks module that mimux-server hosts; mimux starts and stops it.
     #[command(name = SERVER_COMMAND.name())]
     Server(crate::server::Arguments),
-    #[command(name = DATA_COMMAND.name(), about = "Exports or imports pwf's portable data for cross-machine handoff.")]
-    Data(data::Arguments),
     /// Manages registered projects.
     Project(project::Arguments),
     /// Shows or changes this box's default project scope for task lists and the terminal UI.
@@ -163,7 +154,6 @@ fn parse_normalized_argv(argv: Vec<String>) -> Result<Cli, clap::Error> {
         ParsedRootCommand::Tui(arguments) => RootCommand::Tui(arguments),
         ParsedRootCommand::Doctor(arguments) => RootCommand::Doctor(arguments),
         ParsedRootCommand::Server(arguments) => RootCommand::Server(arguments),
-        ParsedRootCommand::Data(arguments) => RootCommand::Data(arguments),
         ParsedRootCommand::Project(arguments) => RootCommand::Project(arguments),
         ParsedRootCommand::Scope(arguments) => RootCommand::Scope(arguments),
         ParsedRootCommand::Task(command) => RootCommand::Task(command),

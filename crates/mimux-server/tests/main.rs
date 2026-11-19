@@ -21,6 +21,7 @@ mod resource_monitors;
 mod support;
 mod tailscale_connections;
 mod task_tracker;
+mod tasks_module;
 mod terminal_activity;
 mod terminal_endpoints;
 mod upload_sessions;

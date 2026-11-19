@@ -79,7 +79,7 @@ async fn projects(pool: &sqlx::SqlitePool, ids: &[&str]) -> SqliteProjectStore {
     projects
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn changes_create_nested_groups_and_assign_tasks(pool: sqlx::SqlitePool) {
     projects(&pool, &["FOO", "BAR"]).await;
     let store = SqliteTaskGroupStore::new(pool);
@@ -154,7 +154,7 @@ async fn changes_create_nested_groups_and_assign_tasks(pool: sqlx::SqlitePool) {
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn point_reads_keep_all_groups_and_isolate_task_values(pool: sqlx::SqlitePool) {
     projects(&pool, &["FOO", "BAR"]).await;
     let store = SqliteTaskGroupStore::new(pool);
@@ -223,7 +223,7 @@ async fn point_reads_keep_all_groups_and_isolate_task_values(pool: sqlx::SqliteP
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn point_reads_observe_reassignment_and_ungrouped_fold_choices(pool: sqlx::SqlitePool) {
     projects(&pool, &["FOO"]).await;
     let store = SqliteTaskGroupStore::new(pool);
@@ -285,7 +285,7 @@ async fn point_reads_observe_reassignment_and_ungrouped_fold_choices(pool: sqlx:
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn removing_a_group_ungroups_members_and_lifts_subgroups(pool: sqlx::SqlitePool) {
     projects(&pool, &["FOO"]).await;
     let store = SqliteTaskGroupStore::new(pool);
@@ -330,7 +330,7 @@ async fn removing_a_group_ungroups_members_and_lifts_subgroups(pool: sqlx::Sqlit
     assert_eq!(read.members, [(task("FOO-0002"), name("api"))]);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn failed_change_sets_leave_groups_unchanged(pool: sqlx::SqlitePool) {
     projects(&pool, &["FOO"]).await;
     let store = SqliteTaskGroupStore::new(pool);
@@ -358,7 +358,7 @@ async fn failed_change_sets_leave_groups_unchanged(pool: sqlx::SqlitePool) {
     }
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn grouping_follows_project_renames_and_their_compensation(pool: sqlx::SqlitePool) {
     let projects = projects(&pool, &["FOO"]).await;
     let store = SqliteTaskGroupStore::new(pool);

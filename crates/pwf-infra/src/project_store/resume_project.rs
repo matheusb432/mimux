@@ -17,7 +17,7 @@ pub(super) async fn execute(
         .map_err(|error| unexpected("starting project resume transaction", error))?;
     let id = project_id.as_ref();
     let candidate_path =
-        sqlx::query_scalar::<_, String>("SELECT tasks_path FROM projects WHERE id = ?")
+        sqlx::query_scalar::<_, String>("SELECT tasks_path FROM tasks_projects WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *transaction)
             .await
@@ -36,7 +36,7 @@ pub(super) async fn execute(
     task_location::reject_collision(&project_id, &candidate_path, existing, home)?;
     let rows = project_returning!(
         r#"
-        UPDATE projects
+        UPDATE tasks_projects
         SET paused_at = NULL
         WHERE id = ? AND paused_at IS NOT NULL
         "#,
@@ -48,7 +48,7 @@ pub(super) async fn execute(
     let (row, changed) = match rows.into_iter().next() {
         Some(row) => (row, true),
         None => (
-            project_query!("WHERE projects.id = ?", id)
+            project_query!("WHERE tasks_projects.id = ?", id)
                 .fetch_optional(&mut *transaction)
                 .await
                 .map_err(|error| unexpected("reading resumed project", error))?

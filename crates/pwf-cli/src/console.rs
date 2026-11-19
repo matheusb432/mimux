@@ -87,10 +87,6 @@ impl Console {
         )
     }
 
-    pub(crate) fn error_color(self) -> bool {
-        self.color_forced.unwrap_or(self.stderr_terminal)
-    }
-
     pub(crate) const fn stdout_terminal(self) -> bool {
         self.stdout_terminal
     }

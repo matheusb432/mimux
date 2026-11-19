@@ -101,7 +101,7 @@ impl TryFrom<pb::GetTaskInspectionResponse> for TaskInspection {
     fn try_from(response: pb::GetTaskInspectionResponse) -> Result<Self, Self::Error> {
         let inspection = response.inspection.ok_or(Self::Error::MissingInspection)?;
         let id = TaskId::try_new(inspection.id).map_err(|error| invalid("id", error))?;
-        let claim = response.claim.map(decode_claim).transpose()?;
+        let claim = response.claim.map(decode_task_claim).transpose()?;
         if claim.as_ref().is_some_and(|claim| claim.task_id != id) {
             return Err(Self::Error::ClaimTaskMismatch);
         }
@@ -185,7 +185,8 @@ impl TryFrom<pb::TaskInspectionMetadata> for TaskInspectionMetadata {
     }
 }
 
-fn decode_claim(claim: pb::TaskClaim) -> Result<TaskClaim, DecodeGetTaskResponseError> {
+/// Decodes a claim a task read or a peer's presence list carries.
+pub fn decode_task_claim(claim: pb::TaskClaim) -> Result<TaskClaim, DecodeGetTaskResponseError> {
     Ok(TaskClaim {
         task_id: TaskId::try_new(claim.task_id).map_err(|error| invalid("claim.task_id", error))?,
         claimant: Claimant {

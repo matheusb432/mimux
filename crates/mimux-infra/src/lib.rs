@@ -15,7 +15,6 @@ pub mod multiplexer;
 #[cfg(target_os = "linux")]
 mod process_stat;
 pub mod pty;
-pub mod pwf;
 pub mod remote_hosts;
 pub mod resource_monitors;
 pub mod shell;

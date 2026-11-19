@@ -98,7 +98,7 @@ impl TaskChangeLog for SqliteTaskChangeLog {
         let row = sqlx::query!(
             r#"SELECT fingerprint AS "fingerprint!", task_id AS "task_id!",
                 task_title AS "task_title!", task_status AS "task_status!"
-            FROM task_requests
+            FROM tasks_task_requests
             WHERE request_id = ?
                 AND recorded_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)"#,
             id,
@@ -138,7 +138,7 @@ impl TaskChangeLog for SqliteTaskChangeLog {
             ChangeRow,
             r#"SELECT seq AS "seq!", task_id AS "task_id!", kind AS "kind!", status, revision,
                 origin AS "origin!", box_name, request_id, recorded_at AS "recorded_at!"
-            FROM task_changes
+            FROM tasks_task_changes
             WHERE task_id = ?
             ORDER BY seq DESC
             LIMIT 1"#,
@@ -167,8 +167,8 @@ impl TaskChangeLog for SqliteTaskChangeLog {
                     changes.origin AS "origin!", changes.box_name, changes.request_id,
                     changes.recorded_at AS "recorded_at!"
                 FROM json_each(?) AS requested
-                JOIN task_changes AS changes ON changes.seq = (
-                    SELECT seq FROM task_changes WHERE task_id = requested.value
+                JOIN tasks_task_changes AS changes ON changes.seq = (
+                    SELECT seq FROM tasks_task_changes WHERE task_id = requested.value
                     ORDER BY seq DESC LIMIT 1
                 )"#,
                 ids,
@@ -193,14 +193,15 @@ impl TaskChangeLog for SqliteTaskChangeLog {
     ) -> Result<TaskChangeSnapshot, TaskChangeLogError> {
         let read = async {
             let mut transaction = self.pool.begin().await?;
-            let first: Option<i64> = sqlx::query_scalar!("SELECT MIN(seq) FROM task_changes")
+            let first: Option<i64> = sqlx::query_scalar!("SELECT MIN(seq) FROM tasks_task_changes")
                 .fetch_one(&mut *transaction)
                 .await?;
             // SQLx cannot describe the internal sequence table; its single column is an integer.
-            let head: Option<i64> =
-                sqlx::query_scalar("SELECT seq FROM sqlite_sequence WHERE name = 'task_changes'")
-                    .fetch_optional(&mut *transaction)
-                    .await?;
+            let head: Option<i64> = sqlx::query_scalar(
+                "SELECT seq FROM sqlite_sequence WHERE name = 'tasks_task_changes'",
+            )
+            .fetch_optional(&mut *transaction)
+            .await?;
             let bounds = TaskChangeBounds {
                 first: first.map(change_seq).transpose()?,
                 head: head.map_or(Ok(ChangeSeq::BEFORE_FIRST), change_seq)?,
@@ -213,7 +214,7 @@ impl TaskChangeLog for SqliteTaskChangeLog {
                 r#"SELECT seq AS "seq!", task_id AS "task_id!", kind AS "kind!", status,
                     revision, origin AS "origin!", box_name, request_id,
                     recorded_at AS "recorded_at!"
-                FROM task_changes
+                FROM tasks_task_changes
                 WHERE seq > ?
                 ORDER BY seq
                 LIMIT ?"#,
@@ -262,7 +263,7 @@ async fn record(
     let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     // Consume SQLITE_DONE before relying on the returned row.
     let row = sqlx::query!(
-        r#"INSERT INTO task_changes
+        r#"INSERT INTO tasks_task_changes
             (task_id, kind, status, revision, origin, box_name, request_id)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         RETURNING seq AS "seq!", recorded_at AS "recorded_at!""#,
@@ -279,7 +280,7 @@ async fn record(
     .pop()
     .context("inserting a task change returned no row")?;
     sqlx::query!(
-        "DELETE FROM task_requests
+        "DELETE FROM tasks_task_requests
         WHERE recorded_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?)",
         RETENTION_MODIFIER,
     )
@@ -292,7 +293,7 @@ async fn record(
         let task_status = task.status.as_str();
         // A concurrent duplicate keeps the first result, which retries must return.
         sqlx::query!(
-            "INSERT INTO task_requests (request_id, fingerprint, task_id, task_title, task_status)
+            "INSERT INTO tasks_task_requests (request_id, fingerprint, task_id, task_title, task_status)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (request_id) DO NOTHING",
             id,
@@ -305,7 +306,7 @@ async fn record(
         .await?;
     }
     sqlx::query!(
-        "DELETE FROM task_changes
+        "DELETE FROM tasks_task_changes
         WHERE recorded_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) OR seq <= ? - ?",
         RETENTION_MODIFIER,
         row.seq,

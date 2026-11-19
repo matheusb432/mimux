@@ -49,9 +49,6 @@ async fn dispatch(
         command::RootCommand::Server(arguments) => crate::server::run(arguments, console)
             .await
             .map_err(Into::into),
-        command::RootCommand::Data(arguments) => {
-            crate::data::run(arguments).await.map_err(Into::into)
-        }
         command::RootCommand::Scope(arguments) => crate::scope::run(&arguments).map_err(Into::into),
         command::RootCommand::SessionSetup(arguments) => {
             task::session::setup::supervise(arguments).await;

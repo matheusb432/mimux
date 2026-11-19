@@ -88,8 +88,8 @@ async fn read_task_grouping_for_task(
     let mut transaction = pool.begin().await?;
     let groups = sqlx::query!(
         r#"SELECT task_group.name AS "name!", parent.name AS "parent?"
-        FROM task_groups AS task_group
-        LEFT JOIN task_groups AS parent ON parent.id = task_group.parent_id
+        FROM tasks_task_groups AS task_group
+        LEFT JOIN tasks_task_groups AS parent ON parent.id = task_group.parent_id
         WHERE task_group.project_id = ?
         ORDER BY task_group.name"#,
         project_id,
@@ -107,11 +107,11 @@ async fn read_task_grouping_for_task(
     let task = sqlx::query!(
         r#"SELECT (
             SELECT task_group.name
-            FROM task_group_members AS member
-            JOIN task_groups AS task_group ON task_group.id = member.group_id
+            FROM tasks_task_group_members AS member
+            JOIN tasks_task_groups AS task_group ON task_group.id = member.group_id
             WHERE member.project_id = ? AND member.task_number = ?
         ) AS "group_name?", (
-            SELECT followup FROM task_fold_choices
+            SELECT followup FROM tasks_task_fold_choices
             WHERE project_id = ? AND task_number = ?
         ) AS "followup?: bool""#,
         project_id,
@@ -146,8 +146,8 @@ async fn read_task_grouping(
     let groups = sqlx::query!(
         r#"SELECT task_group.project_id AS "project_id!", task_group.name AS "name!",
             parent.name AS "parent?"
-        FROM task_groups AS task_group
-        LEFT JOIN task_groups AS parent ON parent.id = task_group.parent_id
+        FROM tasks_task_groups AS task_group
+        LEFT JOIN tasks_task_groups AS parent ON parent.id = task_group.parent_id
         WHERE task_group.project_id IN (SELECT value FROM json_each(?))
         ORDER BY task_group.project_id, task_group.name"#,
         ids,
@@ -164,8 +164,8 @@ async fn read_task_grouping(
     let members = sqlx::query!(
         r#"SELECT member.project_id AS "project_id!", member.task_number AS "task_number!",
             task_group.name AS "group_name!"
-        FROM task_group_members AS member
-        JOIN task_groups AS task_group ON task_group.id = member.group_id
+        FROM tasks_task_group_members AS member
+        JOIN tasks_task_groups AS task_group ON task_group.id = member.group_id
         WHERE member.project_id IN (SELECT value FROM json_each(?))
         ORDER BY member.project_id, member.task_number"#,
         ids,
@@ -180,7 +180,7 @@ async fn read_task_grouping(
     let fold_choices = sqlx::query!(
         r#"SELECT project_id AS "project_id!", task_number AS "task_number!",
             followup AS "followup!: bool"
-        FROM task_fold_choices
+        FROM tasks_task_fold_choices
         WHERE project_id IN (SELECT value FROM json_each(?))
         ORDER BY project_id, task_number"#,
         ids,
@@ -252,7 +252,7 @@ async fn apply_change(
             let parent_id = optional_group_id(transaction, project, parent.as_ref()).await?;
             let name = name.as_ref();
             sqlx::query!(
-                "INSERT INTO task_groups (project_id, parent_id, name) VALUES (?, ?, ?)",
+                "INSERT INTO tasks_task_groups (project_id, parent_id, name) VALUES (?, ?, ?)",
                 project_id,
                 parent_id,
                 name,
@@ -263,15 +263,19 @@ async fn apply_change(
         TaskGroupChange::Rename { name, new_name } => {
             let id = group_id(transaction, project, name).await?;
             let new_name = new_name.as_ref();
-            sqlx::query!("UPDATE task_groups SET name = ? WHERE id = ?", new_name, id)
-                .execute(&mut **transaction)
-                .await?;
+            sqlx::query!(
+                "UPDATE tasks_task_groups SET name = ? WHERE id = ?",
+                new_name,
+                id
+            )
+            .execute(&mut **transaction)
+            .await?;
         }
         TaskGroupChange::Reparent { name, parent } => {
             let id = group_id(transaction, project, name).await?;
             let parent_id = optional_group_id(transaction, project, parent.as_ref()).await?;
             sqlx::query!(
-                "UPDATE task_groups SET parent_id = ? WHERE id = ?",
+                "UPDATE tasks_task_groups SET parent_id = ? WHERE id = ?",
                 parent_id,
                 id
             )
@@ -281,15 +285,15 @@ async fn apply_change(
         TaskGroupChange::Remove { name } => {
             let id = group_id(transaction, project, name).await?;
             sqlx::query!(
-                "UPDATE task_groups
-                SET parent_id = (SELECT parent_id FROM task_groups WHERE id = ?)
+                "UPDATE tasks_task_groups
+                SET parent_id = (SELECT parent_id FROM tasks_task_groups WHERE id = ?)
                 WHERE parent_id = ?",
                 id,
                 id,
             )
             .execute(&mut **transaction)
             .await?;
-            sqlx::query!("DELETE FROM task_groups WHERE id = ?", id)
+            sqlx::query!("DELETE FROM tasks_task_groups WHERE id = ?", id)
                 .execute(&mut **transaction)
                 .await?;
         }
@@ -313,7 +317,7 @@ async fn assign_task(
     let number = task_number(project, task)?;
     let Some(group) = group else {
         sqlx::query!(
-            "DELETE FROM task_group_members WHERE project_id = ? AND task_number = ?",
+            "DELETE FROM tasks_task_group_members WHERE project_id = ? AND task_number = ?",
             project_id,
             number,
         )
@@ -323,7 +327,7 @@ async fn assign_task(
     };
     let group_id = group_id(transaction, project, group).await?;
     sqlx::query!(
-        "INSERT INTO task_group_members (project_id, task_number, group_id)
+        "INSERT INTO tasks_task_group_members (project_id, task_number, group_id)
         VALUES (?, ?, ?)
         ON CONFLICT (project_id, task_number)
         DO UPDATE SET group_id = excluded.group_id",
@@ -346,7 +350,7 @@ async fn choose_fold(
     let number = task_number(project, task)?;
     let Some(choice) = choice else {
         sqlx::query!(
-            "DELETE FROM task_fold_choices WHERE project_id = ? AND task_number = ?",
+            "DELETE FROM tasks_task_fold_choices WHERE project_id = ? AND task_number = ?",
             project_id,
             number,
         )
@@ -356,7 +360,7 @@ async fn choose_fold(
     };
     let followup = choice.is_followup();
     sqlx::query!(
-        "INSERT INTO task_fold_choices (project_id, task_number, followup)
+        "INSERT INTO tasks_task_fold_choices (project_id, task_number, followup)
         VALUES (?, ?, ?)
         ON CONFLICT (project_id, task_number)
         DO UPDATE SET followup = excluded.followup",
@@ -388,7 +392,7 @@ async fn group_id(
     let project_id = project.as_ref();
     let name_value = name.as_ref();
     sqlx::query_scalar!(
-        r#"SELECT id AS "id!" FROM task_groups WHERE project_id = ? AND name = ?"#,
+        r#"SELECT id AS "id!" FROM tasks_task_groups WHERE project_id = ? AND name = ?"#,
         project_id,
         name_value,
     )

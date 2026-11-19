@@ -8,7 +8,6 @@ use crate::{collection_edit::CollectionEdit, patch_field::PatchField, pb};
 
 pub mod note;
 pub mod project;
-pub mod replication;
 pub mod session;
 pub mod settings;
 pub mod task;

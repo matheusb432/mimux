@@ -6,6 +6,7 @@
 pub mod add_union_records;
 pub mod adopt_replica_records;
 pub mod apply_replica_records;
+pub mod combined_kinds;
 pub mod get_replica_peers;
 pub mod get_replica_report;
 pub mod get_replica_store;

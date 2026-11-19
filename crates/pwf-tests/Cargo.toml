@@ -1,0 +1,73 @@
+[package]
+name = "pwf-tests"
+description = "The tasks module's integration tests, pwf's process suites, and the test server they run"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
+
+# The process suites run pwf's release binaries against the test server; `just tasks test-process`
+# builds both and runs them.
+[[test]]
+name = "binary"
+path = "tests/binary.rs"
+test = false
+
+[[test]]
+name = "e2e"
+path = "tests/e2e.rs"
+test = false
+
+[[test]]
+name = "plugin"
+path = "tests/plugin.rs"
+test = false
+
+[[test]]
+name = "stdio"
+path = "tests/stdio.rs"
+test = false
+
+[dependencies]
+anyhow = { workspace = true }
+directories = { workspace = true }
+pwf-infra = { workspace = true, features = ["testing"] }
+pwf-models = { workspace = true }
+pwf-server = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+toml = { workspace = true }
+
+[dev-dependencies]
+anstyle = { workspace = true }
+assert_cmd = { workspace = true }
+clap-cargo = { workspace = true }
+dialoguer = { workspace = true }
+libc = { workspace = true }
+futures = { workspace = true }
+prost = { workspace = true }
+pwf-client = { workspace = true }
+pwf-local-transport = { workspace = true }
+tokio-stream = { workspace = true }
+tonic = { workspace = true, features = ["router", "transport"] }
+tonic-health = { workspace = true }
+tonic-reflection = { workspace = true }
+pwf-application = { workspace = true, features = ["testing"] }
+pwf-wire = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+expectrl = { workspace = true, features = ["close-range"] }
+vt100 = "0.16.2"
+
+[lints]
+workspace = true

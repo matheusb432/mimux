@@ -12,7 +12,7 @@ use mimux_application::{
     agents::{answer_agent::AgentAnswerLedger, resume_agent_thread::ResumableAgentThreads},
     ports::{AgentInputClient, TaskTracker as _},
 };
-use mimux_infra::{agent_processes::AgentHomes, pwf::PwfTasks};
+use mimux_infra::agent_processes::AgentHomes;
 use mimux_models::{
     HostSession, RemoteHost, RemoteHostConnection, SessionName,
     agents::{
@@ -92,7 +92,7 @@ struct AgentMonitorInner {
     panes: Option<LocalPanes>,
     /// The server of `panes`, which reports must come from.
     pane_server: Option<PaneServer>,
-    pwf: PwfTasks,
+    pwf: crate::tasks_module::ModuleTaskTracker,
     remote_hosts: RemoteHosts,
     /// Streams that follow every agent, for which other hosts' observers follow their live
     /// agents besides their rows.
@@ -160,7 +160,7 @@ impl AgentMonitor {
     pub(crate) fn new(
         panes: Option<LocalPanes>,
         hosts: RemoteHosts,
-        pwf: PwfTasks,
+        pwf: crate::tasks_module::ModuleTaskTracker,
         attention: Option<mpsc::Sender<AgentAttention>>,
         store: Option<AgentThreadsStore>,
         homes: AgentHomes,
@@ -623,7 +623,7 @@ mod tests {
         let monitor = AgentMonitor::new(
             None,
             RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
-            PwfTasks::default(),
+            crate::tasks_module::ModuleTaskTracker::default(),
             None,
             None,
             AgentHomes::default(),

@@ -34,6 +34,16 @@ impl SettingsService for SettingsGrpcService {
             .map(Response::new)
             .map_err(get_user_settings_status)
     }
+
+    async fn diagnose(
+        &self,
+        _request: Request<pb::DiagnoseRequest>,
+    ) -> Result<Response<pb::DiagnoseResponse>, Status> {
+        let checks = crate::doctor::inspect(&self.state).await;
+        Ok(Response::new(pb::DiagnoseResponse {
+            checks: checks.into_iter().map(Into::into).collect(),
+        }))
+    }
 }
 
 fn get_user_settings_status(error: GetUserSettingsError) -> Status {

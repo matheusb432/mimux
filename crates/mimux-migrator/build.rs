@@ -1,6 +1,6 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-const CATALOG_DIRECTORIES: [&str; 2] = ["migrations", "migrations_git"];
+const CATALOG_DIRECTORIES: [&str; 3] = ["migrations", "migrations_git", "migrations_tasks"];
 
 fn main() -> std::io::Result<()> {
     let mut files = Vec::new();

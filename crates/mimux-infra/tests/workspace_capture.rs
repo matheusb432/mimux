@@ -305,7 +305,7 @@ async fn only_shared_settings_and_device_writes_stamp_their_records() {
 
 /// The tables that hold no replicated record: each machine's own state, the replication
 /// bookkeeping, and fixed lookups.
-const UNREPLICATED_TABLES: [&str; 15] = [
+const UNREPLICATED_TABLES: [&str; 17] = [
     "agent_store",
     "agent_sync_peer",
     "agent_thread",
@@ -321,6 +321,8 @@ const UNREPLICATED_TABLES: [&str; 15] = [
     "replica_peer",
     "replica_record",
     "replica_store",
+    "tasks_task_changes",
+    "tasks_task_requests",
 ];
 
 /// The columns each table whose update trigger names its columns leaves unstamped: row IDs, what
@@ -355,7 +357,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
     let triggers = capture::stamping_triggers(&pool).await.unwrap();
-    let replicated: [(&str, &[&str]); 20] = [
+    let replicated: [(&str, &[&str]); 25] = [
         ("profile", &["insert", "update", "position", "delete"]),
         ("profile_project", &EVERY_WRITE),
         ("project", &EVERY_WRITE),
@@ -376,6 +378,11 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
         ("terminal_layout_controls", &EVERY_WRITE),
         ("system_settings", &["update"]),
         ("paired_device", &EVERY_WRITE),
+        ("tasks_projects", &EVERY_WRITE),
+        ("tasks_project_sources", &["update"]),
+        ("tasks_task_groups", &EVERY_WRITE),
+        ("tasks_task_group_members", &EVERY_WRITE),
+        ("tasks_task_fold_choices", &EVERY_WRITE),
     ];
     let mut wanted: Vec<(String, String)> = replicated
         .iter()

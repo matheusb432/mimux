@@ -26,6 +26,10 @@ open = { workspace = true }
 url = { workspace = true }
 qrcode = { workspace = true }
 gtl-server = { workspace = true }
+jiff = { workspace = true }
+pwf-models = { workspace = true }
+pwf-server = { workspace = true }
+pwf-wire = { workspace = true }
 gtl-wire = { workspace = true, features = ["grpc"] }
 mimux-application = { workspace = true }
 mimux-ast-parser = { workspace = true }

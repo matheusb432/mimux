@@ -114,10 +114,16 @@ impl TestServer {
             0,
         )))?;
         let db = state.db.clone();
-        let grpc_api = GrpcApi::build(state.clone(), None)
-            .await?
-            .with_connections(security, lan, transport, state.local_machine.clone())
-            .await;
+        let grpc_api = GrpcApi::build(
+            state.clone(),
+            crate::process_root::ModuleRoutes {
+                git: None,
+                tasks: None,
+            },
+        )
+        .await?
+        .with_connections(security, lan, transport, state.local_machine.clone())
+        .await;
         let (router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();
         let task = tokio::spawn(async move {

@@ -2,10 +2,8 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 //! Drives the session window's task picker through the window shell and the desktop task against
-//! a real server whose `pwf` is a stub, as the GTK window forwards keys to it; see [`Fixture`] for
+//! a real server and its tasks module, as the GTK window forwards keys to it; see [`Fixture`] for
 //! the profiles, projects, and sessions. Typed commands land in the stub multiplexer's `calls`.
-
-use std::path::Path;
 
 use mimux_gui::window_shell::{
     WindowShell,
@@ -15,121 +13,128 @@ use mimux_gui::window_shell::{
         TaskPickerPreview, TaskPickerRow, TaskPickerTab, TaskPickerView,
     },
 };
-use support::{
-    desktop::{Controller, Fixture, row, selected, shell_panes, shows, tab},
-    lines, write_executable,
-};
+use pwf_client::{PwfClient, pb};
+use support::desktop::{Controller, Fixture, row, selected, shell_panes, shows, tab};
 
 use crate::support;
 
-/// Beta's task, Alpha's, and one of a pwf project no mimux project matches, newest first.
-const LISTING: &str = r#"[
-  {"id": "ALP-0002", "project": "Alpha", "title": "draw the chart", "status": "active",
-   "created": "2026-03-04", "effort": "low", "priority": null, "blocked_by": null,
-   "claim": null, "body": "Goals"},
-  {"id": "BET-0010", "project": "Beta", "title": "ship the export", "status": "active",
-   "created": "2026-03-03", "effort": null, "priority": "high", "blocked_by": [],
-   "claim": null, "body": "Plan"},
-  {"id": "ZED-0001", "project": "Zed", "title": "elsewhere", "status": "active",
-   "created": "2026-03-05", "effort": null, "priority": null, "blocked_by": [],
-   "claim": null, "body": ""}
-]"#;
+/// pwf's session settings: the `g` snippet, Claude by default with an `alt` account, Opus at
+/// xhigh.
+const SESSION: &str = r#"agent = "claude"
+model = "opus"
+effort = "xhigh"
 
-const OPTIONS: &str = r#"{
-  "snippets": [{"id": "w", "text": null}, {"id": "g", "text": "Use git"}],
-  "agents": [{"id": "claude", "accounts": ["alt"]}, {"id": "codex", "accounts": []}],
-  "efforts": ["low", "medium", "high", "xhigh", "max"],
-  "defaults": {"agent": "claude", "account": null, "model": "opus", "effort": "xhigh",
-               "model_efforts": {}, "effort_fallback": "high"}
-}"#;
+[accounts.claude]
+alt = "claude-alt"
 
-/// The task `pwf task add --json` prints for any shorthand, shaped as `pwf task get --long=json`
-/// prints one.
-const ADDED: &str = r#"{"id": "BET-0011", "project": "Beta", "title": "tile cache",
-  "status": "active", "created": "2026-03-06", "effort": null, "priority": null,
-  "blocked_by": [], "claim": null, "body": "- evict by age"}"#;
-
-/// What `pwf task add --dry-run --json` prints for any shorthand.
-const DRAFT: &str = r#"{"id": null, "title": "tile cache", "status": "active",
-  "body": "- evict by age"}"#;
-
-/// Prints [`LISTING`] or [`OPTIONS`], or for `task add`, [`ADDED`] or with `--dry-run` [`DRAFT`],
-/// logging each call's arguments in brackets as one line of `pwf-calls`; fails with the status in
-/// `pwf-exit` and the text in `pwf-stderr` while `pwf-exit` exists, and an add alone while
-/// `pwf-add-exit` does. Each line goes out in one write, since the picker runs pwf calls at once,
-/// such as a fetch's listing beside its options, and their separate writes would interleave.
-const PWF: &str = r#"#!/bin/bash
-root="$(dirname "$0")"
-printf '%s\n' "$(printf '[%s]' "$@")" >> "$root/pwf-calls"
-if test -f "$root/pwf-exit"; then cat "$root/pwf-stderr" >&2; exit "$(cat "$root/pwf-exit")"; fi
-case "$1 $2" in
-  'task add')
-    if [[ " $* " == *' --dry-run '* ]]; then cat "$root/pwf-draft"; exit; fi
-    if test -f "$root/pwf-add-exit"; then
-      cat "$root/pwf-stderr" >&2; exit "$(cat "$root/pwf-add-exit")"
-    fi
-    cat "$root/pwf-added" ;;
-  'task '*) cat "$root/pwf-listing" ;;
-  'session-options '*) cat "$root/pwf-options" ;;
-  *) exit 64 ;;
-esac
+[snippets]
+g = "Use git"
 "#;
 
-fn stub_pwf_and_panes(directory: &Path) {
-    shell_panes(directory);
-    write_executable(directory, "pwf", PWF);
-    for (name, text) in [
-        ("pwf-listing", LISTING),
-        ("pwf-options", OPTIONS),
-        ("pwf-added", ADDED),
-        ("pwf-draft", DRAFT),
-    ] {
-        std::fs::write(directory.join(name), text).unwrap();
-    }
+/// An active task as its ID, title, creation date, and its effort or priority line.
+type TaskSeed = (&'static str, &'static str, &'static str, &'static str);
+
+/// Each pwf project's ID, title, and active tasks: Alpha's, Beta's, and Zed's, which no mimux
+/// project matches.
+const PROJECTS: [(&str, &str, &[TaskSeed]); 3] = [
+    (
+        "ALP",
+        "Alpha",
+        &[("ALP-0002", "draw the chart", "2026-03-04", "effort: low")],
+    ),
+    (
+        "BET",
+        "Beta",
+        &[(
+            "BET-0010",
+            "ship the export",
+            "2026-03-03",
+            "priority: high",
+        )],
+    ),
+    ("ZED", "Zed", &[("ZED-0001", "elsewhere", "2026-03-05", "")]),
+];
+
+/// The tasks module of the fixture's server.
+async fn pwf(fixture: &Fixture) -> PwfClient {
+    let endpoint = pwf_local_transport::LocalEndpoint::from_root(
+        fixture.server.root().join("xdg-runtime").join("pwf"),
+    )
+    .unwrap();
+    PwfClient::connect(&endpoint).await.unwrap()
 }
 
-/// Makes the stub pwf fail adds with `code`, printing `reason` on stderr, or add again for
-/// `None`.
-fn fail_pwf_adds(fixture: &Fixture, failure: Option<(i32, &str)>) {
-    let directory = fixture.executables.path();
-    match failure {
-        Some((code, reason)) => {
-            std::fs::write(directory.join("pwf-stderr"), reason).unwrap();
-            std::fs::write(directory.join("pwf-add-exit"), code.to_string()).unwrap();
+/// Gives the fixture's tasks module pwf's session settings and [`PROJECTS`] with their tasks.
+async fn seed_tasks(fixture: &Fixture) {
+    let settings = fixture.server.root().join("xdg-config").join("pwf");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("session.toml"), SESSION).unwrap();
+    let client = pwf(fixture).await;
+    for (id, title, tasks) in PROJECTS {
+        let directory = tasks_directory(fixture, id);
+        std::fs::create_dir_all(&directory).unwrap();
+        for (task, task_title, created, grade) in tasks {
+            std::fs::write(
+                directory.join(format!("{task}.md")),
+                format!(
+                    "---\nid: {task}\nstatus: active\ntitle: {task_title}\n\
+                     created_at: {created}T10:00:00-03:00\n{grade}\n---\n\nGoals\n"
+                ),
+            )
+            .unwrap();
         }
-        None => std::fs::remove_file(directory.join("pwf-add-exit")).unwrap(),
+        client
+            .project()
+            .add_project(pb::AddProjectRequest {
+                fields: Some(pb::ProjectFields {
+                    id: id.to_owned(),
+                    title: title.to_owned(),
+                    tasks_kind: "directory".to_owned(),
+                    tasks_path: directory.display().to_string(),
+                    ..Default::default()
+                }),
+            })
+            .await
+            .unwrap();
     }
 }
 
-/// The arguments of each `pwf task add` the stub ran, each in brackets, drafts included.
-fn pwf_adds(fixture: &Fixture) -> Vec<String> {
-    std::fs::read_to_string(fixture.executables.path().join("pwf-calls"))
-        .unwrap_or_default()
-        .lines()
-        .filter(|call| call.starts_with("[task][add]"))
-        .map(str::to_owned)
+fn tasks_directory(fixture: &Fixture, project: &str) -> std::path::PathBuf {
+    fixture.server.root().join("pwf-tasks").join(project)
+}
+
+/// Keeps pwf from writing Beta's tasks while `refused`, so an add there fails.
+fn refuse_beta_adds(fixture: &Fixture, refused: bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mode = if refused { 0o555 } else { 0o755 };
+    std::fs::set_permissions(
+        tasks_directory(fixture, "BET"),
+        std::fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
+}
+
+/// The IDs of Beta's tasks titled `title`.
+fn beta_tasks_titled(fixture: &Fixture, title: &str) -> Vec<String> {
+    std::fs::read_dir(tasks_directory(fixture, "BET"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path()).is_ok_and(|text| {
+                text.lines()
+                    .any(|line| line.starts_with("title:") && line.contains(title))
+            })
+        })
+        .filter_map(|entry| Some(entry.path().file_stem()?.to_str()?.to_owned()))
         .collect()
 }
 
-/// The request ID an add passed pwf.
-fn request_id(add: &str) -> &str {
-    add.split("[--request-id=")
-        .nth(1)
-        .and_then(|rest| rest.split(']').next())
-        .unwrap()
-}
-
-/// Makes the stub pwf fail with `code`, printing `reason` on stderr.
-fn fail_pwf(fixture: &Fixture, code: i32, reason: &str) {
-    let directory = fixture.executables.path();
-    std::fs::write(directory.join("pwf-stderr"), reason).unwrap();
-    std::fs::write(directory.join("pwf-exit"), code.to_string()).unwrap();
-}
-
-/// Starts the desktop on `Work`, whose tabs show `beta` before `alpha`, with pwf and the panes
-/// stubbed.
+/// Starts the desktop on `Work`, whose tabs show `beta` before `alpha`, with the panes stubbed
+/// and pwf's projects in the server's tasks module.
 async fn start() -> Fixture {
-    let mut fixture = Box::pin(Fixture::start_with(stub_pwf_and_panes, "")).await;
+    let mut fixture = Box::pin(Fixture::start_with(shell_panes, "")).await;
+    seed_tasks(&fixture).await;
     fixture.restored().await;
     fixture
 }
@@ -343,7 +348,11 @@ async fn ctrl_enter_types_into_the_current_tab_unless_it_is_busy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_pwf_says_why_in_the_picker() {
     let mut fixture = start().await;
-    fail_pwf(&fixture, 1, "invented settings are invalid");
+    std::fs::write(
+        fixture.server.root().join("xdg-config/pwf/session.toml"),
+        "agent = \"invented\"\n",
+    )
+    .unwrap();
     assert!(fixture.window.shell.open_task_picker());
     fixture
         .window
@@ -354,13 +363,14 @@ async fn a_failing_pwf_says_why_in_the_picker() {
         })
         .await;
     let shown = view(&fixture.window.shell);
-    assert_eq!(
-        shown.fetch,
-        TaskPickerFetchState::Failed(
-            "pwf's tasks and session options could not be read: pwf failed: invented settings \
-             are invalid"
-                .to_owned()
-        )
+    let reason = match &shown.fetch {
+        TaskPickerFetchState::Failed(reason) => reason.clone(),
+        other => format!("{other:?}"),
+    };
+    assert!(
+        reason.contains("could not be read: pwf failed: user settings at")
+            && reason.contains("session.toml are invalid"),
+        "{reason}"
     );
     assert_eq!(shown.empty.as_deref(), Some("No tasks to show."));
 }
@@ -439,11 +449,9 @@ async fn the_new_task_row_drafts_then_adds_its_text_and_starts_the_task_in_a_new
         .await;
     assert_eq!(rows(&fixture.window.shell), ["+ tile cache"]);
     assert_eq!(
-        pwf_adds(&fixture),
-        [format!(
-            "[task][add][--dry-run][--json][BET][--][{shorthand}]"
-        )],
-        "one draft of the text as typed"
+        beta_tasks_titled(&fixture, "tile cache"),
+        Vec::<String>::new(),
+        "a draft adds nothing"
     );
 
     command(
@@ -458,14 +466,7 @@ async fn the_new_task_row_drafts_then_adds_its_text_and_starts_the_task_in_a_new
                 && selected(shell) == tab(shell, "beta-1")
         })
         .await;
-    let adds = pwf_adds(&fixture);
-    assert_eq!(adds.len(), 2, "{adds:?}");
-    assert!(
-        adds[1].starts_with("[task][add][--json][--request-id=mimux-gui-")
-            && adds[1].ends_with(&format!("][BET][--][{shorthand}]")),
-        "{}",
-        adds[1]
-    );
+    assert_eq!(beta_tasks_titled(&fixture, "tile cache"), ["BET-0011"]);
     assert_eq!(typed(&fixture, "pwf session BET-0011 -y"), 1);
 }
 
@@ -491,24 +492,20 @@ async fn alt_enter_adds_without_starting_and_reads_the_tasks_again() {
         notice(shell),
         Some(Notice::Success("Added BET-0011.".to_owned()))
     );
-    let calls = lines(&fixture.executables.path().join("pwf-calls"));
-    let listings = calls
-        .iter()
-        .filter(|call| call.starts_with("[task][list]"))
-        .count();
-    assert_eq!(
-        listings, 2,
-        "the opening's reading, then the one after the add: {calls:#?}"
+    assert!(
+        rows(shell).contains(&"BET-0011".to_owned()),
+        "the reading after the add lists the new task: {:?}",
+        rows(shell)
     );
     assert!(!fixture.tmux_calls().contains("pwf session"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_add_says_why_and_its_retry_adds_the_task_at_most_once() {
+async fn a_failed_add_says_why_and_its_retry_adds_the_task_once() {
     let mut fixture = start().await;
     open_picker(&mut fixture).await;
     search(&mut fixture, "tile cache");
-    fail_pwf_adds(&fixture, Some((75, "the server never answered")));
+    refuse_beta_adds(&fixture, true);
     command(
         &mut fixture,
         TaskPickerCommand::Dispatch(TaskPickerTab::Current),
@@ -519,16 +516,16 @@ async fn a_failed_add_says_why_and_its_retry_adds_the_task_at_most_once() {
             matches!(notice(shell), Some(Notice::Failure(_)))
         })
         .await;
-    assert_eq!(
-        notice(&fixture.window.shell),
-        Some(Notice::Failure(
-            "The new task may have been added: pwf cannot reach its server: the server never \
-             answered; trying again adds it at most once."
-                .to_owned()
-        ))
+    let reason = match notice(&fixture.window.shell) {
+        Some(Notice::Failure(reason)) => reason,
+        other => format!("{other:?}"),
+    };
+    assert!(
+        reason.starts_with("The new task was not added: pwf failed:"),
+        "{reason}"
     );
 
-    fail_pwf_adds(&fixture, None);
+    refuse_beta_adds(&fixture, false);
     command(
         &mut fixture,
         TaskPickerCommand::Dispatch(TaskPickerTab::Current),
@@ -539,54 +536,10 @@ async fn a_failed_add_says_why_and_its_retry_adds_the_task_at_most_once() {
             !shell.task_picker_shown()
         })
         .await;
-    let adds: Vec<String> = pwf_adds(&fixture)
-        .into_iter()
-        .filter(|add| !add.contains("[--dry-run]"))
-        .collect();
-    assert_eq!(adds.len(), 2, "{adds:?}");
-    assert_eq!(request_id(&adds[0]), request_id(&adds[1]));
-    assert_eq!(typed(&fixture, "pwf session BET-0011 -y"), 1);
-
-    open_picker(&mut fixture).await;
-    search(&mut fixture, "untitled");
-    fail_pwf_adds(&fixture, Some((1, "error: shorthand needs a title")));
-    command(&mut fixture, TaskPickerCommand::AddNewTask);
-    fixture
-        .window
-        .until("said pwf added nothing", |shell| {
-            matches!(notice(shell), Some(Notice::Failure(_)))
-        })
-        .await;
-    assert_eq!(
-        notice(&fixture.window.shell),
-        Some(Notice::Failure(
-            "The new task was not added: pwf failed: error: shorthand needs a title".to_owned()
-        ))
-    );
-
-    fail_pwf_adds(
-        &fixture,
-        Some((
-            1,
-            "error: Added task BET-0011, but reading it back failed: pwf-server did not answer",
-        )),
-    );
-    command(&mut fixture, TaskPickerCommand::AddNewTask);
-    fixture
-        .window
-        .until("said pwf may have added the task", |shell| {
-            matches!(notice(shell), Some(Notice::Failure(_)))
-        })
-        .await;
-    assert_eq!(
-        notice(&fixture.window.shell),
-        Some(Notice::Failure(
-            "The new task may have been added: pwf did not print the task it added: error: Added \
-             task BET-0011, but reading it back failed: pwf-server did not answer; trying again \
-             adds it at most once."
-                .to_owned()
-        ))
-    );
+    let added = beta_tasks_titled(&fixture, "tile cache");
+    assert_eq!(added.len(), 1, "{added:?}");
+    // The refused add reserved its ID before pwf could write the file.
+    assert_eq!(typed(&fixture, &format!("pwf session {} -y", added[0])), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

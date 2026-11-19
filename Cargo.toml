@@ -40,6 +40,23 @@ members = [
     "crates/gtl-tui",
     "crates/gtl-cli",
     "crates/gtl-tests",
+    "crates/pwf-models",
+    "crates/pwf-wire",
+    "crates/pwf-marker-sections",
+    "crates/pwf-text-query",
+    "crates/pwf-search",
+    "crates/pwf-application",
+    "crates/pwf-infra",
+    "crates/pwf-local-transport",
+    "crates/pwf-client",
+    "crates/pwf-server",
+    "crates/pwf-land",
+    "crates/pwf-tui",
+    "crates/pwf-cli",
+    "crates/pwf-nvim",
+    "crates/pwf-mcp",
+    "crates/pwf-app",
+    "crates/pwf-tests",
     "xtask",
 ]
 exclude = [
@@ -78,6 +95,23 @@ default-members = [
     "crates/gtl-server",
     "crates/gtl-tui",
     "crates/gtl-cli",
+    "crates/pwf-models",
+    "crates/pwf-wire",
+    "crates/pwf-marker-sections",
+    "crates/pwf-text-query",
+    "crates/pwf-search",
+    "crates/pwf-application",
+    "crates/pwf-infra",
+    "crates/pwf-local-transport",
+    "crates/pwf-client",
+    "crates/pwf-server",
+    "crates/pwf-land",
+    "crates/pwf-tui",
+    "crates/pwf-cli",
+    "crates/pwf-nvim",
+    "crates/pwf-mcp",
+    "crates/pwf-app",
+    "crates/pwf-tests",
     "xtask",
 ]
 
@@ -256,6 +290,41 @@ gtl-server = { path = "crates/gtl-server" }
 gtl-stage-trace = { path = "crates/gtl-stage-trace" }
 gtl-tui = { path = "crates/gtl-tui" }
 gtl-wire = { path = "crates/gtl-wire", default-features = false }
+pwf-models = { path = "crates/pwf-models" }
+pwf-wire = { path = "crates/pwf-wire" }
+pwf-marker-sections = { path = "crates/pwf-marker-sections" }
+pwf-text-query = { path = "crates/pwf-text-query" }
+pwf-search = { path = "crates/pwf-search" }
+pwf-application = { path = "crates/pwf-application" }
+pwf-infra = { path = "crates/pwf-infra" }
+pwf-local-transport = { path = "crates/pwf-local-transport" }
+pwf-client = { path = "crates/pwf-client" }
+pwf-server = { path = "crates/pwf-server" }
+pwf-land = { path = "crates/pwf-land" }
+pwf-tui = { path = "crates/pwf-tui" }
+pwf-cli = { path = "crates/pwf-cli" }
+pwf-nvim = { path = "crates/pwf-nvim" }
+pwf-mcp = { path = "crates/pwf-mcp" }
+anstyle = "1"
+askama = { version = "0.16.0", default-features = false, features = ["derive", "std"] }
+atomic-write-file = "0.3.1"
+gray_matter = { version = "0.3.2", default-features = false, features = ["yaml"] }
+http-body = "1.1.0"
+lazy-regex = "3.6.1"
+mermaid-text = "0.57.0"
+nucleo-matcher = { version = "0.3.1", default-features = false, features = [
+    "unicode-normalization",
+    "unicode-casefold",
+] }
+rmcp = { version = "3.5.1", default-features = false, features = [
+    "macros",
+    "server",
+    "transport-io",
+] }
+rmpv = "1.3.1"
+schemars = "1"
+shell-words = "1.1.1"
+strsim = "0.11.1"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -2 }

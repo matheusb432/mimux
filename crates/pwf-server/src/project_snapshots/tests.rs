@@ -26,7 +26,7 @@ async fn startup_skips_disabled_projects_and_observes_opt_in_and_paused_projects
     write_task(&disabled, "OFF-0001", "active")?;
     write_task(&paused, "PAU-0001", "active")?;
     sqlx::query(
-        "UPDATE projects SET snapshot_enabled = 1, paused_at = '2026-09-10T00:00:00Z' WHERE id = 'PAU'",
+        "UPDATE tasks_projects SET snapshot_enabled = 1, paused_at = '2026-09-10T00:00:00Z' WHERE id = 'PAU'",
     )
     .execute(&state.pool)
     .await?;
@@ -90,7 +90,7 @@ async fn periodic_refresh_observes_external_task_and_note_changes_until_shutdown
     let directory = register_project(&state, "EXT").await?;
     write_task(&directory, "EXT-0001", "active")?;
     replace_file(&directory.join("EXT-NOTE-0001.md"), "# Original note\n")?;
-    sqlx::query("UPDATE projects SET snapshot_enabled = 1")
+    sqlx::query("UPDATE tasks_projects SET snapshot_enabled = 1")
         .execute(&state.pool)
         .await?;
     let (shutdown, receiver) = watch::channel(false);
@@ -139,7 +139,7 @@ async fn project_failure_preserves_previous_snapshot_and_other_projects_keep_ref
     let healthy = register_project(&state, "GOOD").await?;
     write_task(&broken, "BAD-0001", "active")?;
     write_task(&healthy, "GOOD-0001", "active")?;
-    sqlx::query("UPDATE projects SET snapshot_enabled = 1")
+    sqlx::query("UPDATE tasks_projects SET snapshot_enabled = 1")
         .execute(&state.pool)
         .await?;
     let (shutdown, receiver) = watch::channel(false);
@@ -193,12 +193,13 @@ async fn project_failure_preserves_previous_snapshot_and_other_projects_keep_ref
 async fn state() -> anyhow::Result<(tempfile::TempDir, AppState)> {
     let root = tempfile::tempdir()?;
     let database_path = root.path().join("pwf.sqlite3");
-    pwf_migrator::run(&database_path).await?;
+    crate::state::migrate_test_database(&database_path).await?;
     let pool = pwf_infra::database::build_pool(&database_path).await?;
     let state = AppState::new(
         pool,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
+        crate::state::standalone_fleet(),
     );
     Ok((root, state))
 }
@@ -207,7 +208,7 @@ async fn register_project(state: &AppState, id: &str) -> anyhow::Result<PathBuf>
     let directory = state.home.as_path().join(id);
     fs::create_dir_all(&directory)?;
     sqlx::query(
-        "INSERT INTO projects (id, title, tasks_kind, tasks_path) VALUES (?, ?, 'directory', ?)",
+        "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES (?, ?, 'directory', ?)",
     )
     .bind(id)
     .bind(id)

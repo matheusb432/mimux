@@ -29,3 +29,10 @@ max-threads = 1
 [[profile.default.overrides]]
 filter = 'package(gtl-tests) & (test(/^diff::/) | test(/^diff_settings::/) | test(/^diff_tui::/) | test(/^push::/) | test(/^server_error::/))'
 test-group = "gtl-cli-process"
+
+# pwf's process suites drive release binaries, Neovim and PTYs, and run on request through
+# `just tasks test-process`.
+[profile.process]
+inherits = "default"
+fail-fast = false
+global-timeout = "1h"

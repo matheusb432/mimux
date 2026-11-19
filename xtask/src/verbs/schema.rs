@@ -101,16 +101,19 @@ mod tests {
 
     #[test]
     fn each_catalog_extracts_its_own_objects_without_ledgers() {
-        let [core, git] = &CATALOGS;
+        let [core, git, tasks] = &CATALOGS;
         let core_query = schema_query(core);
         let git_query = schema_query(git);
+        let tasks_query = schema_query(tasks);
 
-        for query in [&core_query, &git_query] {
+        for query in [&core_query, &git_query, &tasks_query] {
             assert!(query.contains("name NOT GLOB '_sqlx_migrations*'"));
             assert!(query.contains("name NOT LIKE 'sqlite_%'"));
             assert!(query.contains("CASE type"));
         }
         assert!(core_query.contains("name NOT GLOB 'git_*'"));
         assert!(git_query.contains("AND name GLOB 'git_*'"));
+        assert!(core_query.contains("name NOT GLOB 'tasks_*'"));
+        assert!(tasks_query.contains("AND name GLOB 'tasks_*'"));
     }
 }

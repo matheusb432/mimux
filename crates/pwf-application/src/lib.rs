@@ -1,10 +1,15 @@
 pub mod note;
 pub mod ports;
 pub mod project;
-pub mod replication;
 pub mod settings;
 pub mod task;
 
-#[cfg(test)]
-#[path = "../tests/support/fixtures.rs"]
-mod testing;
+/// Task fixtures for this crate's tests and, through the `testing` feature, the tasks module's
+/// integration tests.
+#[cfg(any(test, feature = "testing"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate
+)]
+pub mod testing;

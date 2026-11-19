@@ -1,16 +1,11 @@
 [package]
-description = "Resident local gRPC server library for pwf"
+description = "The tasks module: pwf's server role, which mimux-server hosts"
 name = "pwf-server"
-version.workspace = true
-repository.workspace = true
-readme.workspace = true
+# pwf's frozen release, which the release check and loom's pwf-client compare.
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-
-[[bench]]
-name = "list_tasks_rpc"
-harness = false
 
 [dependencies]
 anyhow = { workspace = true }
@@ -21,11 +16,9 @@ http-body = { workspace = true }
 prost = { workspace = true }
 pwf-application = { workspace = true }
 pwf-infra = { workspace = true }
-pwf-migrator = { workspace = true }
 pwf-local-transport = { workspace = true }
 pwf-models = { workspace = true }
 pwf-wire = { workspace = true }
-rolling-file = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
@@ -39,20 +32,18 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tokio-stream = { workspace = true, features = ["net"] }
-tokio-util = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
 tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }
 tonic-reflection = { workspace = true }
-tower-http = { workspace = true }
+tower-http = { workspace = true, features = ["trace"] }
 tower = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
-tracing-appender = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-criterion = { workspace = true, features = ["async_tokio"] }
-pwf-client = { workspace = true }
+pwf-infra = { workspace = true, features = ["testing"] }
+tracing-subscriber = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 toml = { workspace = true }

@@ -1,6 +1,0 @@
-[migrate]
-migrations-dir = "./migrations"
-
-[migrate.defaults]
-migration-type = "simple"
-migration-versioning = "sequential"

@@ -148,6 +148,47 @@ pub fn migrate_data_home(data_home: &Path) {
     .unwrap();
 }
 
+/// Registers project `project` in the tasks module of the migrated data home, keeping its tasks
+/// in `tasks`, where each `(task ID, title)` becomes an active task file.
+pub fn seed_tasks(data_home: &Path, project: &str, tasks: &Path, entries: &[(&str, &str)]) {
+    std::fs::create_dir_all(tasks).unwrap();
+    for (id, title) in entries {
+        std::fs::write(
+            tasks.join(format!("{id}.md")),
+            format!(
+                "---\nid: {id}\nstatus: active\ntitle: \"{title}\"\ncreated_at: 2026-03-04T10:00:00-03:00\n---\n\nGoals\n"
+            ),
+        )
+        .unwrap();
+    }
+    let database_path = mimux_infra::db::database_path_in(data_home);
+    let project = project.to_owned();
+    let tasks = tasks.to_string_lossy().into_owned();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let pool = mimux_infra::db::build_migration_pool(&database_path)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT OR IGNORE INTO tasks_projects (id, title, tasks_kind, tasks_path) \
+                 VALUES (?1, lower(?1), 'directory', ?2)",
+            )
+            .bind(&project)
+            .bind(&tasks)
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+        });
+    })
+    .join()
+    .unwrap();
+}
+
 /// Lets a server restarted on a fixed TCP port avoid claiming that number for UDP, which another
 /// socket may hold.
 pub const WEBTRANSPORT_PORT_EPHEMERAL_ARGS: [&str; 2] = ["--webtransport-port", "0"];

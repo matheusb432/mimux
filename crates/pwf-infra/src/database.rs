@@ -9,18 +9,14 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
-mod migrations;
-pub mod snapshot;
-
-pub use migrations::{
-    MigrationCompatibility, check_database_compatible, check_database_ready, migrate_database,
-};
+pub mod legacy_import;
 
 const DATABASE_CONNECTIONS_MAX: u32 = 4;
 const DATABASE_MIGRATION_CONNECTIONS_MAX: u32 = 1;
 const DATABASE_WAIT_MAX: Duration = Duration::from_secs(5);
 
-pub fn database_path() -> anyhow::Result<PathBuf> {
+/// Where pwf-server kept its database, which the tasks module imports once.
+pub fn legacy_database_path() -> anyhow::Result<PathBuf> {
     if let Some(path) = std::env::var_os("PWF_DATABASE_PATH").filter(|path| !path.is_empty()) {
         return Ok(path.into());
     }
@@ -33,6 +29,39 @@ pub fn database_path() -> anyhow::Result<PathBuf> {
 #[must_use]
 pub fn database_path_in(root: &Path) -> PathBuf {
     root.join("pwf").join("pwf.sqlite3")
+}
+
+/// Core's catalog and the tasks catalog, whose triggers write core's replica tables, as one
+/// migrator under core's ledger for a fresh database a test fixture or `SQLx`'s test harness
+/// creates; mimux-migrator applies the same catalogs in production.
+#[cfg(any(test, feature = "testing"))]
+pub static FIXTURE_MIGRATOR: std::sync::LazyLock<sqlx::migrate::Migrator> =
+    std::sync::LazyLock::new(|| {
+        let core = sqlx::migrate!("../mimux-migrator/migrations");
+        let tasks = sqlx::migrate!("../mimux-migrator/migrations_tasks");
+        let core_version_max = core.iter().map(|migration| migration.version).max();
+        let offset = core_version_max.unwrap_or(0);
+        let migrations = core
+            .iter()
+            .cloned()
+            .chain(tasks.iter().cloned().map(|mut migration| {
+                migration.version += offset;
+                migration
+            }))
+            .collect::<Vec<_>>();
+        sqlx::migrate::Migrator {
+            migrations: std::borrow::Cow::Owned(migrations),
+            ..sqlx::migrate::Migrator::DEFAULT
+        }
+    });
+
+/// Applies core's and the tasks catalog to a database a test creates.
+#[cfg(any(test, feature = "testing"))]
+pub async fn migrate_database(pool: &SqlitePool) -> anyhow::Result<()> {
+    FIXTURE_MIGRATOR
+        .run(pool)
+        .await
+        .context("applying the catalogs to a test database")
 }
 
 pub async fn build_pool(path: &Path) -> anyhow::Result<SqlitePool> {
@@ -108,10 +137,7 @@ async fn connect_pool(
 mod tests {
     use sqlx::SqlitePool;
 
-    use super::{
-        build_migration_pool, build_pool, build_read_only_pool, check_database_ready,
-        migrate_database,
-    };
+    use super::{build_migration_pool, build_pool, build_read_only_pool, migrate_database};
 
     #[tokio::test]
     async fn read_only_pool_does_not_create_a_missing_database_or_parent() {
@@ -149,45 +175,50 @@ mod tests {
     async fn migrated_schema_enforces_current_constraints() {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         migrate_database(&pool).await.unwrap();
-        sqlx::query("INSERT INTO project_sources (kind, value) VALUES ('directory', '/work/foo')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO projects (id, project_source_id, title, tasks_kind, tasks_path) VALUES ('FOO', 1, 'foo', 'directory', '/tasks/foo')")
+        sqlx::query(
+            "INSERT INTO tasks_project_sources (kind, value) VALUES ('directory', '/work/foo')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO tasks_projects (id, project_source_id, title, tasks_kind, tasks_path) VALUES ('FOO', 1, 'foo', 'directory', '/tasks/foo')")
             .execute(&pool).await.unwrap();
         assert!(
-            sqlx::query("UPDATE projects SET id = 'lower'")
+            sqlx::query("UPDATE tasks_projects SET id = 'lower'")
                 .execute(&pool)
                 .await
                 .is_err()
         );
         assert!(
-            sqlx::query("UPDATE projects SET project_source_id = 99")
+            sqlx::query("UPDATE tasks_projects SET project_source_id = 99")
                 .execute(&pool)
                 .await
                 .is_err()
         );
-        sqlx::query("UPDATE projects SET project_source_id = NULL, obsidian_vault = '/notes'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE tasks_projects SET project_source_id = NULL, obsidian_vault = '/notes'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         assert!(
-            sqlx::query("UPDATE projects SET obsidian_vault = ' '")
+            sqlx::query("UPDATE tasks_projects SET obsidian_vault = ' '")
                 .execute(&pool)
                 .await
                 .is_err()
         );
-        let snapshot_enabled: bool = sqlx::query_scalar("SELECT snapshot_enabled FROM projects")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let snapshot_enabled: bool =
+            sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_projects")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert!(!snapshot_enabled);
         for statement in [
-            "UPDATE projects SET snapshot_enabled = -1",
-            "UPDATE projects SET snapshot_enabled = 2",
-            "UPDATE projects SET snapshot_enabled = NULL",
-            "UPDATE projects SET snapshot_enabled = 'true'",
-            "UPDATE projects SET snapshot_enabled = 0.5",
+            "UPDATE tasks_projects SET snapshot_enabled = -1",
+            "UPDATE tasks_projects SET snapshot_enabled = 2",
+            "UPDATE tasks_projects SET snapshot_enabled = NULL",
+            "UPDATE tasks_projects SET snapshot_enabled = 'true'",
+            "UPDATE tasks_projects SET snapshot_enabled = 0.5",
         ] {
             assert!(
                 sqlx::query(statement).execute(&pool).await.is_err(),
@@ -195,18 +226,17 @@ mod tests {
             );
         }
         for enabled in [true, false] {
-            sqlx::query("UPDATE projects SET snapshot_enabled = ?")
+            sqlx::query("UPDATE tasks_projects SET snapshot_enabled = ?")
                 .bind(enabled)
                 .execute(&pool)
                 .await
                 .unwrap();
-            let stored: bool = sqlx::query_scalar("SELECT snapshot_enabled FROM projects")
+            let stored: bool = sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_projects")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
             assert_eq!(stored, enabled);
         }
-        check_database_ready(&pool).await.unwrap();
     }
 
     #[tokio::test]
@@ -214,53 +244,53 @@ mod tests {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         migrate_database(&pool).await.unwrap();
         for statement in [
-            "INSERT INTO projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', '/tasks/foo'), ('BAR', 'bar', 'directory', '/tasks/bar')",
-            "INSERT INTO task_groups (id, project_id, parent_id, name) VALUES (1, 'FOO', NULL, 'release_prep'), (2, 'FOO', 1, 'docs'), (3, 'BAR', NULL, 'other')",
-            "INSERT INTO task_group_members (project_id, task_number, group_id) VALUES ('FOO', 1, 2)",
-            "INSERT INTO task_fold_choices (project_id, task_number, followup) VALUES ('FOO', 1, 1)",
+            "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', '/tasks/foo'), ('BAR', 'bar', 'directory', '/tasks/bar')",
+            "INSERT INTO tasks_task_groups (id, project_id, parent_id, name) VALUES (1, 'FOO', NULL, 'release_prep'), (2, 'FOO', 1, 'docs'), (3, 'BAR', NULL, 'other')",
+            "INSERT INTO tasks_task_group_members (project_id, task_number, group_id) VALUES ('FOO', 1, 2)",
+            "INSERT INTO tasks_task_fold_choices (project_id, task_number, followup) VALUES ('FOO', 1, 1)",
         ] {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
         for statement in [
-            "INSERT INTO task_groups (project_id, name) VALUES ('FOO', 'Upper')",
-            "INSERT INTO task_groups (project_id, name) VALUES ('FOO', '_lead')",
-            "INSERT INTO task_groups (project_id, name) VALUES ('FOO', 'a__b')",
-            "INSERT INTO task_groups (project_id, name) VALUES ('FOO', 'docs')",
-            "UPDATE task_groups SET parent_id = 3 WHERE id = 2",
-            "UPDATE task_groups SET parent_id = 1 WHERE id = 1",
-            "INSERT INTO task_group_members (project_id, task_number, group_id) VALUES ('FOO', 2, 3)",
-            "INSERT INTO task_group_members (project_id, task_number, group_id) VALUES ('FOO', 10000, 1)",
-            "INSERT INTO task_fold_choices (project_id, task_number, followup) VALUES ('FOO', 2, 2)",
-            "DELETE FROM task_groups WHERE id = 1",
+            "INSERT INTO tasks_task_groups (project_id, name) VALUES ('FOO', 'Upper')",
+            "INSERT INTO tasks_task_groups (project_id, name) VALUES ('FOO', '_lead')",
+            "INSERT INTO tasks_task_groups (project_id, name) VALUES ('FOO', 'a__b')",
+            "INSERT INTO tasks_task_groups (project_id, name) VALUES ('FOO', 'docs')",
+            "UPDATE tasks_task_groups SET parent_id = 3 WHERE id = 2",
+            "UPDATE tasks_task_groups SET parent_id = 1 WHERE id = 1",
+            "INSERT INTO tasks_task_group_members (project_id, task_number, group_id) VALUES ('FOO', 2, 3)",
+            "INSERT INTO tasks_task_group_members (project_id, task_number, group_id) VALUES ('FOO', 10000, 1)",
+            "INSERT INTO tasks_task_fold_choices (project_id, task_number, followup) VALUES ('FOO', 2, 2)",
+            "DELETE FROM tasks_task_groups WHERE id = 1",
         ] {
             assert!(
                 sqlx::query(statement).execute(&pool).await.is_err(),
                 "{statement}"
             );
         }
-        sqlx::query("UPDATE projects SET id = 'ZED' WHERE id = 'FOO'")
+        sqlx::query("UPDATE tasks_projects SET id = 'ZED' WHERE id = 'FOO'")
             .execute(&pool)
             .await
             .unwrap();
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT project_id, task_number FROM task_group_members
-             UNION ALL SELECT project_id, task_number FROM task_fold_choices",
+            "SELECT project_id, task_number FROM tasks_task_group_members
+             UNION ALL SELECT project_id, task_number FROM tasks_task_fold_choices",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         assert_eq!(rows, [("ZED".into(), 1), ("ZED".into(), 1)]);
         let groups: Vec<String> =
-            sqlx::query_scalar("SELECT project_id FROM task_groups ORDER BY id")
+            sqlx::query_scalar("SELECT project_id FROM tasks_task_groups ORDER BY id")
                 .fetch_all(&pool)
                 .await
                 .unwrap();
         assert_eq!(groups, ["ZED", "ZED", "BAR"]);
-        sqlx::query("DELETE FROM task_groups WHERE id = 2")
+        sqlx::query("DELETE FROM tasks_task_groups WHERE id = 2")
             .execute(&pool)
             .await
             .unwrap();
-        let members: i64 = sqlx::query_scalar("SELECT count(*) FROM task_group_members")
+        let members: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks_task_group_members")
             .fetch_one(&pool)
             .await
             .unwrap();

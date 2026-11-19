@@ -18,8 +18,8 @@ use prost::Message as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::{
-    AgentFixture, PWF_FIXTURE, TMUX_FIXTURE, install, local_agent, snapshot_where, spawn_server,
-    support, thread, watch,
+    AgentFixture, TMUX_FIXTURE, install, local_agent, snapshot_where, spawn_server, support,
+    thread, watch,
 };
 
 /// Relays each agent watch to the server its host names, recording the watch's command in
@@ -145,7 +145,6 @@ async fn peer_in(
     std::fs::create_dir_all(&bin).unwrap();
     install(&bin, "tmux", TMUX_FIXTURE);
     install(&bin, "ssh", RELAY_SSH_FIXTURE);
-    install(&bin, "pwf", PWF_FIXTURE);
     std::fs::write(bin.join("relay.bash"), RELAY_SCRIPT).unwrap();
     std::fs::write(bin.join("relay-port"), relay.port.to_string()).unwrap();
     std::fs::write(bin.join("panes"), "%3\twork\t1\tclaude\tClaude\n").unwrap();

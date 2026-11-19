@@ -1,14 +1,4 @@
-CREATE INDEX task_changes_by_recorded_at ON task_changes (recorded_at);
-
-CREATE INDEX task_changes_by_task ON task_changes (task_id, seq);
-
-CREATE INDEX task_group_members_by_group ON task_group_members (project_id, group_id);
-
-CREATE INDEX task_groups_by_parent ON task_groups (project_id, parent_id);
-
-CREATE INDEX task_requests_by_recorded_at ON task_requests (recorded_at);
-
-CREATE TABLE project_sources (
+CREATE TABLE tasks_project_sources (
     id          INTEGER PRIMARY KEY,
     kind        TEXT NOT NULL CHECK (kind IN ('directory')),
     value       TEXT NOT NULL,
@@ -16,54 +6,30 @@ CREATE TABLE project_sources (
     UNIQUE (kind, value)
 ) STRICT;
 
-CREATE TABLE projects (
+CREATE TABLE tasks_projects (
     id                 TEXT PRIMARY KEY CHECK (
         length(id) BETWEEN 2 AND 4
         AND id NOT GLOB '*[^A-Z]*'
     ),
-    project_source_id  INTEGER REFERENCES project_sources(id),
+    project_source_id  INTEGER REFERENCES tasks_project_sources(id),
     title              TEXT NOT NULL COLLATE NOCASE UNIQUE,
     tasks_kind         TEXT NOT NULL CHECK (tasks_kind IN ('directory')),
     tasks_path         TEXT NOT NULL,
     created_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     paused_at          TEXT,
-    obsidian_vault     TEXT CHECK (obsidian_vault IS NULL OR length(trim(obsidian_vault)) > 0), snapshot_enabled INTEGER NOT NULL DEFAULT 0 CHECK (snapshot_enabled IN (0, 1)), last_task_number INTEGER
-    CHECK (last_task_number BETWEEN 0 AND 9999), landing_mode TEXT NOT NULL DEFAULT 'off'
-    CHECK (landing_mode IN ('off', 'builtin', 'command')), landing_command TEXT CHECK (
-    (landing_mode = 'command') = (landing_command IS NOT NULL)
-    AND (landing_command IS NULL OR length(trim(landing_command)) > 0)
-),
+    obsidian_vault     TEXT CHECK (obsidian_vault IS NULL OR length(trim(obsidian_vault)) > 0),
+    snapshot_enabled   INTEGER NOT NULL DEFAULT 0 CHECK (snapshot_enabled IN (0, 1)),
+    last_task_number   INTEGER CHECK (last_task_number BETWEEN 0 AND 9999),
+    landing_mode       TEXT NOT NULL DEFAULT 'off'
+        CHECK (landing_mode IN ('off', 'builtin', 'command')),
+    landing_command    TEXT CHECK (
+        (landing_mode = 'command') = (landing_command IS NOT NULL)
+        AND (landing_command IS NULL OR length(trim(landing_command)) > 0)
+    ),
     UNIQUE (tasks_kind, tasks_path)
 ) STRICT;
 
-CREATE TABLE replica_clock (
-    id                  INTEGER PRIMARY KEY CHECK (id = 1),
-    reading             INTEGER NOT NULL CHECK (reading >= 0),
-    baseline_recorded   INTEGER NOT NULL CHECK (baseline_recorded IN (0, 1))
-) STRICT;
-
-CREATE TABLE replica_entries (
-    collection      TEXT NOT NULL CHECK (
-        collection IN (
-            'project', 'project_pause', 'project_snapshot', 'project_landing',
-            'task_group', 'task_group_member', 'task_fold_choice'
-        )
-    ),
-    resource_key    TEXT NOT NULL CHECK (length(resource_key) BETWEEN 1 AND 128),
-    value           TEXT CHECK (value IS NULL OR json_valid(value)),
-    version_clock   INTEGER NOT NULL CHECK (version_clock >= 0),
-    version_origin  TEXT CHECK (length(version_origin) BETWEEN 1 AND 64),
-    PRIMARY KEY (collection, resource_key)
-) STRICT;
-
-CREATE TABLE replica_peers (
-    box_name         TEXT PRIMARY KEY CHECK (length(box_name) BETWEEN 1 AND 64),
-    first_synced_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-) STRICT;
-
-CREATE TABLE sqlite_sequence(name,seq);
-
-CREATE TABLE task_changes (
+CREATE TABLE tasks_task_changes (
     seq          INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id      TEXT NOT NULL CHECK (length(task_id) BETWEEN 1 AND 64),
     kind         TEXT NOT NULL CHECK (kind IN ('created', 'updated', 'deleted')),
@@ -80,28 +46,28 @@ CREATE TABLE task_changes (
     CHECK (origin = 'request' OR (box_name IS NULL AND request_id IS NULL))
 ) STRICT;
 
-CREATE TABLE task_fold_choices (
-    project_id   TEXT NOT NULL REFERENCES projects (id) ON UPDATE CASCADE ON DELETE CASCADE,
+CREATE TABLE tasks_task_fold_choices (
+    project_id   TEXT NOT NULL REFERENCES tasks_projects (id) ON UPDATE CASCADE ON DELETE CASCADE,
     task_number  INTEGER NOT NULL CHECK (task_number BETWEEN 0 AND 9999),
     followup     INTEGER NOT NULL CHECK (followup IN (0, 1)),
     PRIMARY KEY (project_id, task_number)
 ) STRICT;
 
-CREATE TABLE task_group_members (
-    project_id   TEXT NOT NULL REFERENCES projects (id) ON UPDATE CASCADE ON DELETE CASCADE,
+CREATE TABLE tasks_task_group_members (
+    project_id   TEXT NOT NULL REFERENCES tasks_projects (id) ON UPDATE CASCADE ON DELETE CASCADE,
     task_number  INTEGER NOT NULL CHECK (task_number BETWEEN 0 AND 9999),
     group_id     INTEGER NOT NULL,
     PRIMARY KEY (project_id, task_number),
-    FOREIGN KEY (project_id, group_id) REFERENCES task_groups (project_id, id)
+    FOREIGN KEY (project_id, group_id) REFERENCES tasks_task_groups (project_id, id)
         ON UPDATE CASCADE ON DELETE CASCADE
 ) STRICT;
 
-CREATE TABLE task_groups (
+CREATE TABLE tasks_task_groups (
     id          INTEGER PRIMARY KEY,
-    project_id  TEXT NOT NULL REFERENCES projects (id) ON UPDATE CASCADE ON DELETE CASCADE,
+    project_id  TEXT NOT NULL REFERENCES tasks_projects (id) ON UPDATE CASCADE ON DELETE CASCADE,
     parent_id   INTEGER CHECK (parent_id IS NULL OR parent_id <> id),
     name        TEXT NOT NULL CHECK (
-        length(name) BETWEEN 1 AND 64
+        length(name) BETWEEN 1 AND 59
         AND name NOT GLOB '*[^a-z0-9_]*'
         AND name NOT GLOB '_*'
         AND name NOT GLOB '*_'
@@ -110,11 +76,11 @@ CREATE TABLE task_groups (
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     UNIQUE (project_id, name),
     UNIQUE (project_id, id),
-    FOREIGN KEY (project_id, parent_id) REFERENCES task_groups (project_id, id)
+    FOREIGN KEY (project_id, parent_id) REFERENCES tasks_task_groups (project_id, id)
         ON UPDATE CASCADE
 ) STRICT;
 
-CREATE TABLE task_requests (
+CREATE TABLE tasks_task_requests (
     request_id   TEXT PRIMARY KEY CHECK (length(request_id) BETWEEN 1 AND 64),
     fingerprint  TEXT NOT NULL CHECK (
         length(fingerprint) = 64
@@ -126,7 +92,156 @@ CREATE TABLE task_requests (
     recorded_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 ) STRICT;
 
-CREATE VIEW active_projects AS
+CREATE INDEX tasks_task_changes_by_recorded_at ON tasks_task_changes (recorded_at);
+
+CREATE INDEX tasks_task_changes_by_task ON tasks_task_changes (task_id, seq);
+
+CREATE INDEX tasks_task_group_members_by_group ON tasks_task_group_members (project_id, group_id);
+
+CREATE INDEX tasks_task_groups_by_parent ON tasks_task_groups (project_id, parent_id);
+
+CREATE INDEX tasks_task_requests_by_recorded_at ON tasks_task_requests (recorded_at);
+
+CREATE TRIGGER tasks_project_sources_replica_update AFTER UPDATE ON tasks_project_sources
+WHEN OLD.kind IS NOT NEW.kind OR OLD.value IS NOT NEW.value
+BEGIN
+    INSERT INTO replica_touch SELECT 'tasks.project', id, 0 FROM tasks_projects
+    WHERE project_source_id = NEW.id;
+END;
+
+CREATE TRIGGER tasks_projects_replica_delete AFTER DELETE ON tasks_projects
+BEGIN
+    INSERT INTO replica_touch (kind, key, deleted) VALUES
+        ('tasks.project', OLD.id, 1),
+        ('tasks.project_pause', OLD.id, 1),
+        ('tasks.project_snapshot', OLD.id, 1);
+    INSERT INTO replica_touch SELECT 'tasks.project_landing', OLD.id, 1
+    WHERE OLD.landing_mode <> 'off';
+    INSERT INTO replica_touch SELECT 'tasks.task_number', OLD.id, 1
+    WHERE OLD.last_task_number IS NOT NULL;
+END;
+
+CREATE TRIGGER tasks_projects_replica_insert AFTER INSERT ON tasks_projects
+BEGIN
+    INSERT INTO replica_touch (kind, key, deleted) VALUES
+        ('tasks.project', NEW.id, 0),
+        ('tasks.project_pause', NEW.id, 0),
+        ('tasks.project_snapshot', NEW.id, 0);
+    INSERT INTO replica_touch SELECT 'tasks.project_landing', NEW.id, 0
+    WHERE NEW.landing_mode <> 'off';
+    INSERT INTO replica_touch SELECT 'tasks.task_number', NEW.id, 0
+    WHERE NEW.last_task_number IS NOT NULL;
+END;
+
+CREATE TRIGGER tasks_projects_replica_update AFTER UPDATE ON tasks_projects
+BEGIN
+    INSERT INTO replica_touch SELECT kind, OLD.id, 1 FROM (
+        SELECT 'tasks.project' AS kind
+        UNION ALL SELECT 'tasks.project_pause'
+        UNION ALL SELECT 'tasks.project_snapshot'
+        UNION ALL SELECT 'tasks.project_landing' WHERE OLD.landing_mode <> 'off'
+        UNION ALL SELECT 'tasks.task_number' WHERE OLD.last_task_number IS NOT NULL
+    ) WHERE OLD.id <> NEW.id;
+    INSERT INTO replica_touch SELECT 'tasks.project', NEW.id, 0
+    WHERE OLD.id <> NEW.id
+        OR OLD.title IS NOT NEW.title
+        OR OLD.project_source_id IS NOT NEW.project_source_id
+        OR OLD.tasks_kind IS NOT NEW.tasks_kind
+        OR OLD.tasks_path IS NOT NEW.tasks_path
+        OR OLD.obsidian_vault IS NOT NEW.obsidian_vault
+        OR OLD.created_at IS NOT NEW.created_at;
+    INSERT INTO replica_touch SELECT 'tasks.project_pause', NEW.id, 0
+    WHERE OLD.id <> NEW.id OR (OLD.paused_at IS NULL) <> (NEW.paused_at IS NULL);
+    INSERT INTO replica_touch SELECT 'tasks.project_snapshot', NEW.id, 0
+    WHERE OLD.id <> NEW.id OR OLD.snapshot_enabled <> NEW.snapshot_enabled;
+    INSERT INTO replica_touch SELECT 'tasks.project_landing', NEW.id, NEW.landing_mode = 'off'
+    WHERE (OLD.id <> NEW.id AND NEW.landing_mode <> 'off')
+        OR (OLD.id = NEW.id AND (
+            OLD.landing_mode <> NEW.landing_mode
+            OR OLD.landing_command IS NOT NEW.landing_command
+        ));
+    INSERT INTO replica_touch SELECT 'tasks.task_number', NEW.id, 0
+    WHERE NEW.last_task_number IS NOT NULL
+        AND (OLD.id <> NEW.id OR OLD.last_task_number IS NOT NEW.last_task_number);
+END;
+
+CREATE TRIGGER tasks_task_fold_choices_replica_delete AFTER DELETE ON tasks_task_fold_choices
+BEGIN
+    INSERT INTO replica_touch VALUES (
+        'tasks.task_fold_choice', OLD.project_id || '-' || printf('%04d', OLD.task_number), 1
+    );
+END;
+
+CREATE TRIGGER tasks_task_fold_choices_replica_insert AFTER INSERT ON tasks_task_fold_choices
+BEGIN
+    INSERT INTO replica_touch VALUES (
+        'tasks.task_fold_choice', NEW.project_id || '-' || printf('%04d', NEW.task_number), 0
+    );
+END;
+
+CREATE TRIGGER tasks_task_fold_choices_replica_update AFTER UPDATE ON tasks_task_fold_choices
+BEGIN
+    INSERT INTO replica_touch
+    SELECT 'tasks.task_fold_choice', OLD.project_id || '-' || printf('%04d', OLD.task_number), 1
+    WHERE OLD.project_id <> NEW.project_id OR OLD.task_number <> NEW.task_number;
+    INSERT INTO replica_touch VALUES (
+        'tasks.task_fold_choice', NEW.project_id || '-' || printf('%04d', NEW.task_number), 0
+    );
+END;
+
+CREATE TRIGGER tasks_task_group_members_replica_delete AFTER DELETE ON tasks_task_group_members
+BEGIN
+    INSERT INTO replica_touch VALUES (
+        'tasks.task_group_member', OLD.project_id || '-' || printf('%04d', OLD.task_number), 1
+    );
+END;
+
+CREATE TRIGGER tasks_task_group_members_replica_insert AFTER INSERT ON tasks_task_group_members
+BEGIN
+    INSERT INTO replica_touch VALUES (
+        'tasks.task_group_member', NEW.project_id || '-' || printf('%04d', NEW.task_number), 0
+    );
+END;
+
+CREATE TRIGGER tasks_task_group_members_replica_update AFTER UPDATE ON tasks_task_group_members
+BEGIN
+    INSERT INTO replica_touch
+    SELECT 'tasks.task_group_member', OLD.project_id || '-' || printf('%04d', OLD.task_number), 1
+    WHERE OLD.project_id <> NEW.project_id OR OLD.task_number <> NEW.task_number;
+    INSERT INTO replica_touch VALUES (
+        'tasks.task_group_member', NEW.project_id || '-' || printf('%04d', NEW.task_number), 0
+    );
+END;
+
+CREATE TRIGGER tasks_task_groups_replica_delete AFTER DELETE ON tasks_task_groups
+BEGIN
+    INSERT INTO replica_touch VALUES ('tasks.task_group', OLD.project_id || '/' || OLD.name, 1);
+END;
+
+CREATE TRIGGER tasks_task_groups_replica_insert AFTER INSERT ON tasks_task_groups
+BEGIN
+    INSERT INTO replica_touch VALUES ('tasks.task_group', NEW.project_id || '/' || NEW.name, 0);
+END;
+
+CREATE TRIGGER tasks_task_groups_replica_update AFTER UPDATE ON tasks_task_groups
+BEGIN
+    INSERT INTO replica_touch SELECT 'tasks.task_group', OLD.project_id || '/' || OLD.name, 1
+    WHERE OLD.project_id <> NEW.project_id OR OLD.name <> NEW.name;
+    INSERT INTO replica_touch SELECT 'tasks.task_group', NEW.project_id || '/' || NEW.name, 0
+    WHERE OLD.project_id <> NEW.project_id
+        OR OLD.name <> NEW.name
+        OR OLD.parent_id IS NOT NEW.parent_id;
+    INSERT INTO replica_touch
+    SELECT 'tasks.task_group', child.project_id || '/' || child.name, 0
+    FROM tasks_task_groups AS child
+    WHERE child.parent_id = NEW.id AND OLD.name <> NEW.name;
+    INSERT INTO replica_touch
+    SELECT 'tasks.task_group_member', member.project_id || '-' || printf('%04d', member.task_number), 0
+    FROM tasks_task_group_members AS member
+    WHERE member.group_id = NEW.id AND OLD.name <> NEW.name;
+END;
+
+CREATE VIEW tasks_active_projects AS
 SELECT
     id,
     project_source_id,
@@ -135,5 +250,5 @@ SELECT
     tasks_path,
     created_at,
     obsidian_vault
-FROM projects
+FROM tasks_projects
 WHERE paused_at IS NULL;

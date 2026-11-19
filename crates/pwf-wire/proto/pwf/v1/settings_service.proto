@@ -8,6 +8,8 @@ import "pwf/v1/task_priority.proto";
 
 service SettingsService {
   rpc GetUserSettings(GetUserSettingsRequest) returns (GetUserSettingsResponse);
+  // The module's own checks: its settings, the boxes it replicates with, and conflict copies.
+  rpc Diagnose(DiagnoseRequest) returns (DiagnoseResponse);
 }
 
 message GetUserSettingsRequest {}
@@ -85,4 +87,25 @@ message GetUserSettingsResponse {
   optional uint64 task_body_lines_max = 13;
   // The Claude model that proposes task groups and fold choices.
   string grouping_model = 14;
+}
+
+message DiagnoseRequest {}
+
+message DiagnoseResponse {
+  repeated DoctorCheck checks = 1;
+}
+
+message DoctorCheck {
+  string name = 1;
+  DoctorCheckStatus status = 2;
+  string detail = 3;
+  // What to do about a check that did not pass.
+  optional string action = 4;
+}
+
+enum DoctorCheckStatus {
+  DOCTOR_CHECK_STATUS_UNSPECIFIED = 0;
+  DOCTOR_CHECK_STATUS_PASS = 1;
+  DOCTOR_CHECK_STATUS_WARNING = 2;
+  DOCTOR_CHECK_STATUS_FAIL = 3;
 }

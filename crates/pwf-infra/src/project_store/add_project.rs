@@ -39,7 +39,7 @@ pub(super) async fn execute(
     let snapshot_enabled = fields.snapshot_enabled;
     let inserted_rows = project_returning!(
         r#"
-        INSERT INTO projects (id, project_source_id, title, tasks_kind, tasks_path, obsidian_vault, snapshot_enabled)
+        INSERT INTO tasks_projects (id, project_source_id, title, tasks_kind, tasks_path, obsidian_vault, snapshot_enabled)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         "#,
         id,
@@ -90,8 +90,8 @@ async fn project_insertion_error(
     let conflicts = sqlx::query!(
         r#"
         SELECT
-            EXISTS(SELECT 1 FROM projects WHERE id = ?) AS "id_exists!: bool",
-            EXISTS(SELECT 1 FROM projects WHERE title = ?) AS "title_exists!: bool"
+            EXISTS(SELECT 1 FROM tasks_projects WHERE id = ?) AS "id_exists!: bool",
+            EXISTS(SELECT 1 FROM tasks_projects WHERE title = ?) AS "title_exists!: bool"
         "#,
         id,
         title,

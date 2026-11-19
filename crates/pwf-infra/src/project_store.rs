@@ -38,20 +38,20 @@ macro_rules! project_query {
             $crate::project_store::ProjectRow,
             r#"
             SELECT
-                projects.id AS "id!",
-                projects.title AS "title!",
-                project_sources.kind AS "source_kind?",
-                project_sources.value AS "source_value?",
-                projects.tasks_kind AS "tasks_kind!",
-                projects.tasks_path AS "tasks_path!",
-                projects.obsidian_vault AS "obsidian_vault?",
-                projects.snapshot_enabled AS "snapshot_enabled!: bool",
-                projects.landing_mode AS "landing_mode!",
-                projects.landing_command AS "landing_command?",
-                projects.created_at AS "created_at!",
-                (projects.paused_at IS NOT NULL) AS "is_paused!: bool"
-            FROM projects
-            LEFT JOIN project_sources ON project_sources.id = projects.project_source_id
+                tasks_projects.id AS "id!",
+                tasks_projects.title AS "title!",
+                tasks_project_sources.kind AS "source_kind?",
+                tasks_project_sources.value AS "source_value?",
+                tasks_projects.tasks_kind AS "tasks_kind!",
+                tasks_projects.tasks_path AS "tasks_path!",
+                tasks_projects.obsidian_vault AS "obsidian_vault?",
+                tasks_projects.snapshot_enabled AS "snapshot_enabled!: bool",
+                tasks_projects.landing_mode AS "landing_mode!",
+                tasks_projects.landing_command AS "landing_command?",
+                tasks_projects.created_at AS "created_at!",
+                (tasks_projects.paused_at IS NOT NULL) AS "is_paused!: bool"
+            FROM tasks_projects
+            LEFT JOIN tasks_project_sources ON tasks_project_sources.id = tasks_projects.project_source_id
             "# + $suffix,
             $($argument),*
         )
@@ -68,13 +68,13 @@ macro_rules! project_returning {
                 title AS "title!",
                 (
                     SELECT kind
-                    FROM project_sources
-                    WHERE project_sources.id = projects.project_source_id
+                    FROM tasks_project_sources
+                    WHERE tasks_project_sources.id = tasks_projects.project_source_id
                 ) AS "source_kind?",
                 (
                     SELECT value
-                    FROM project_sources
-                    WHERE project_sources.id = projects.project_source_id
+                    FROM tasks_project_sources
+                    WHERE tasks_project_sources.id = tasks_projects.project_source_id
                 ) AS "source_value?",
                 tasks_kind AS "tasks_kind!",
                 tasks_path AS "tasks_path!",
@@ -202,7 +202,7 @@ async fn other_task_locations(
 ) -> Result<Vec<(ProjectId, ProjectTasksPath)>, ProjectTaskLocationsError> {
     let unexpected = |context, source| ProjectTaskLocationsError { context, source };
     sqlx::query_as::<_, (String, String)>(
-        "SELECT id, tasks_path FROM projects WHERE id != ? ORDER BY id ASC",
+        "SELECT id, tasks_path FROM tasks_projects WHERE id != ? ORDER BY id ASC",
     )
     .bind(excluded_id.as_ref())
     .fetch_all(connection)
@@ -254,7 +254,6 @@ mod get_projects;
 mod list_projects;
 mod pause_project;
 mod rename_project;
-pub mod replica;
 mod resume_project;
 mod source_record;
 mod update_project;
@@ -316,8 +315,8 @@ impl SqliteProjectStore {
         }
     }
 
-    /// Wakes `registry_changed` after each completed registry write, so that replication
-    /// versions it promptly.
+    /// Wakes `registry_changed` after each completed registry write, so that the replica layer
+    /// serves it to peers promptly.
     #[must_use]
     pub fn with_change_notifier(mut self, registry_changed: Arc<tokio::sync::Notify>) -> Self {
         self.registry_changed = Some(registry_changed);
@@ -330,26 +329,10 @@ impl SqliteProjectStore {
         }
     }
 
-    /// Holds the store's connection for a registry operation outside the [`ProjectStore`] port,
-    /// with the cache cleared before any write, as every registry writer must.
-    pub(crate) async fn registry_writer(&self) -> RegistryWriter<'_> {
-        let mut state = self.state.lock().await;
-        state.cache.clear();
-        RegistryWriter {
-            state,
-            pool: &self.pool,
-        }
-    }
-}
-
-pub(crate) struct RegistryWriter<'store> {
-    state: tokio::sync::MutexGuard<'store, State>,
-    pool: &'store sqlx::SqlitePool,
-}
-
-impl RegistryWriter<'_> {
-    pub(crate) async fn connection(&mut self) -> Result<&mut sqlx::SqliteConnection, sqlx::Error> {
-        self.state.connection(self.pool).await
+    /// Forgets the cached projects once another writer, such as the replica layer applying a
+    /// peer's records, committed registry changes.
+    pub async fn forget_cached_projects(&self) {
+        self.state.lock().await.cache.clear();
     }
 }
 

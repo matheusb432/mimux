@@ -29,6 +29,7 @@ use mimux_models::{
 };
 use mimux_replica_application::{
     apply_replica_records::{self, ApplyReplicaRecords},
+    combined_kinds::{CombinedApplied, CombinedRecordKinds},
     get_replica_peers::{self, GetReplicaPeers},
     get_replica_store::{self, GetReplicaStore},
     retry_parked_replica_records::{self, RetryParkedReplicaRecords},
@@ -108,11 +109,22 @@ impl Default for WorkspaceReplication {
     }
 }
 
-/// The record kinds this box replicates: core's, applying through the shared stores.
-pub(crate) fn record_kinds(
-    db: &SqliteAppDb,
-) -> anyhow::Result<CoreRecordKinds<SqliteWorkspaceStore>> {
-    CoreRecordKinds::new(db.workspace())
+/// Every module's record kinds this box replicates: core's, then the tasks module's.
+pub(crate) type ModuleRecordKinds =
+    CombinedRecordKinds<CoreRecordKinds<SqliteWorkspaceStore>, pwf_server::TasksRecordKinds>;
+
+/// What applying one record changed, in the module that applied it.
+pub(crate) type ModuleApplied =
+    CombinedApplied<(WorkspaceRecordKind, WorkspaceApplied), pwf_server::TasksApplied>;
+
+/// The record kinds this box replicates: core's, applying through the shared stores, and the
+/// tasks module's, resolving its projects' `~/` paths against this user's home.
+pub(crate) fn record_kinds(db: &SqliteAppDb) -> anyhow::Result<ModuleRecordKinds> {
+    let home = crate::tasks_module::user_home()?;
+    CombinedRecordKinds::new(
+        CoreRecordKinds::new(db.workspace())?,
+        pwf_server::TasksRecordKinds::new(home)?,
+    )
 }
 
 pub(crate) fn now_unix_millis() -> i64 {
@@ -708,10 +720,18 @@ async fn next_response(
 pub(crate) async fn publish_kinds(
     state: &AppState,
     security: &ConnectionSecurity,
-    applied: &[(RecordName, (WorkspaceRecordKind, WorkspaceApplied))],
+    applied: &[(RecordName, ModuleApplied)],
 ) {
     let mut changes = Vec::new();
-    for (_, (kind, effects)) in applied {
+    let mut tasks_applied = false;
+    for (_, applied) in applied {
+        let (kind, effects) = match applied {
+            CombinedApplied::First(core) => core,
+            CombinedApplied::Second(_) => {
+                tasks_applied = true;
+                continue;
+            }
+        };
         match kind {
             WorkspaceRecordKind::TerminalAction
             | WorkspaceRecordKind::TerminalBuiltInAction
@@ -750,6 +770,9 @@ pub(crate) async fn publish_kinds(
                 .iter()
                 .map(|profile| CommittedChange::ProfileMembership(*profile)),
         );
+    }
+    if tasks_applied && let Some(tasks) = state.tasks.get() {
+        tasks.records_applied().await;
     }
     let mut published: Vec<String> = Vec::new();
     for change in changes {

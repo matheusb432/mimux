@@ -396,7 +396,7 @@ pub(super) mod tests {
         let monitor = AgentMonitor::new(
             None,
             RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
-            mimux_infra::pwf::PwfTasks::default(),
+            crate::tasks_module::ModuleTaskTracker::default(),
             None,
             Some(AgentThreadsStore {
                 db: db.clone(),

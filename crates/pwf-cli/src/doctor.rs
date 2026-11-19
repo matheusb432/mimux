@@ -5,11 +5,7 @@ use pwf_client::{
     doctor::{Check, CheckStatus, DoctorReport},
 };
 
-use crate::{
-    command::{SERVER_INSTALL_COMMAND, SERVER_RESTART_COMMAND, SERVER_START_COMMAND},
-    console::Console,
-    render::paint,
-};
+use crate::{console::Console, render::paint, server::MIMUX_UP_COMMAND};
 
 pub(crate) const JSON_ARGUMENT: &str = "json";
 
@@ -21,7 +17,18 @@ pub struct Arguments {
 }
 
 pub(crate) async fn inspect() -> DoctorReport {
-    let mut checks = crate::server::diagnose().await;
+    let mut checks = Vec::new();
+    match std::env::current_exe() {
+        Ok(cli) => checks.push(Check::pass(
+            "CLI executable",
+            format!("{} (version {})", cli.display(), env!("CARGO_PKG_VERSION")),
+        )),
+        Err(error) => checks.push(Check::fail(
+            "CLI executable",
+            error.to_string(),
+            "Check this installation's executable path.",
+        )),
+    }
     match pwf_client::local_endpoint_path() {
         Ok(path) => checks.push(Check::pass("client endpoint", path.display().to_string())),
         Err(error) => checks.push(Check::fail(
@@ -32,9 +39,16 @@ pub(crate) async fn inspect() -> DoctorReport {
     }
     let health = tokio::time::timeout(std::time::Duration::from_secs(6), async {
         let client = PwfClient::connect_local().await?;
-        Ok::<_, anyhow::Error>(client.health().await?)
+        let health = client.health().await?;
+        let module_checks = client.settings().diagnose().await?;
+        Ok::<_, anyhow::Error>((health, module_checks))
     })
     .await;
+    let (health, module_checks) = match health {
+        Ok(Ok((health, module_checks))) => (Ok(Ok(health)), module_checks),
+        Ok(Err(error)) => (Ok(Err(error)), Vec::new()),
+        Err(elapsed) => (Err(elapsed), Vec::new()),
+    };
     checks.push(match health {
         Ok(Ok(health))
             if health.serving && health.version.as_deref() == Some(env!("CARGO_PKG_VERSION")) =>
@@ -52,20 +66,21 @@ pub(crate) async fn inspect() -> DoctorReport {
                 health.version.as_deref().unwrap_or("unknown")
             ),
             &format!(
-                "Install matching pwf and pwf-server binaries, then run `{SERVER_INSTALL_COMMAND}`."
+                "Install pwf and mimux-server from one mimux build, then run `{MIMUX_UP_COMMAND}`."
             ),
         ),
         Ok(Err(error)) => Check::fail(
             "RPC",
             format!("{error:#}"),
-            &format!("Resolve the failed checks above, then run `{SERVER_START_COMMAND}`."),
+            &format!("Resolve the failed checks above, then run `{MIMUX_UP_COMMAND}`."),
         ),
         Err(_) => Check::fail(
             "RPC",
             "Health check timed out after 6 seconds",
-            &format!("Inspect the native service logs and run `{SERVER_RESTART_COMMAND}`."),
+            "Inspect mimux-server's log, then restart it with `mimux down` and `mimux up`.",
         ),
     });
+    checks.extend(module_checks);
     DoctorReport {
         version: env!("CARGO_PKG_VERSION").into(),
         checks,

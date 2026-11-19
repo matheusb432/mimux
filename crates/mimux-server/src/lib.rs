@@ -25,6 +25,7 @@ mod resource_monitors;
 mod retry_delay;
 pub mod state;
 pub mod stream;
+pub mod tasks_module;
 mod terminal_activity;
 mod webtransport;
 mod workspace_replication;

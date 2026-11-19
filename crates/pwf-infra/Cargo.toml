@@ -1,9 +1,7 @@
 [package]
 description = "Filesystem and SQLite adapters for pwf"
 name = "pwf-infra"
-version.workspace = true
-repository.workspace = true
-readme.workspace = true
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -12,31 +10,13 @@ publish.workspace = true
 name = "pwf_infra"
 path = "src/lib.rs"
 
-[[bench]]
-name = "obsidian_markdown_file"
-harness = false
-
-[[bench]]
-name = "obsidian_frontmatter_read"
-harness = false
-
-[[bench]]
-name = "obsidian_store_io"
-harness = false
-
-[[bench]]
-name = "dag_traversal"
-harness = false
-
-[[bench]]
-name = "task_creation"
-harness = false
-
-[[bench]]
-name = "project_store"
-harness = false
+[features]
+# Exposes the test-database fixture to other crates' tests.
+testing = []
 
 [dependencies]
+mimux-replica-application = { workspace = true }
+mimux-replica-models = { workspace = true }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 anyhow = { workspace = true }
 atomic-write-file = { workspace = true }
@@ -65,8 +45,6 @@ libc = { workspace = true }
 rustix = { version = "1.1.4", features = ["fs"] }
 
 [dev-dependencies]
-allocation-counter = { workspace = true }
-criterion = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "test-util"] }
 
 [lints]

@@ -1,5 +1,5 @@
-//! Fast-forwards each peer box's main to this box's over SSH. Peers are the boxes in this box's
-//! `replication.toml`, whose names are also SSH aliases, and the checkout sits at the same path
+//! Fast-forwards each peer box's main to this box's over SSH. Peers are the boxes the tasks
+//! module replicates with, whose names are also SSH aliases, and the checkout sits at the same path
 //! below the home directory on every box. The peer fetches from this box by URL, so neither
 //! checkout needs a named remote. A peer that cannot be reached or fast-forwarded is reported,
 //! never a landing failure.
@@ -10,10 +10,7 @@ use std::{
     time::Duration,
 };
 
-use pwf_client::{
-    change::BoxName,
-    replication_peers::{ReplicationPeers, load_replication_peers, replication_config_path},
-};
+use pwf_client::{ClientError, change::BoxName, pb};
 
 use crate::program::{Program, ProgramOutput};
 
@@ -51,7 +48,7 @@ fi
 pub enum OtherBoxSync {
     /// This box replicates with nobody.
     NotConfigured,
-    /// `replication.toml` could not be read.
+    /// The tasks module could not name this box's peers.
     Unconfigured(String),
     /// The project's landing command takes care of them.
     LeftToCommand,
@@ -88,15 +85,18 @@ impl fmt::Display for PeerSync {
 
 /// Fast-forwards every peer's main to `main_commit`, one peer at a time.
 pub(crate) async fn sync(
+    fleet: Result<pb::GetFleetResponse, ClientError>,
     checkout: &Path,
     common_directory: &Path,
     main_commit: &str,
 ) -> OtherBoxSync {
-    let peers = match replication_config_path().and_then(|path| load_replication_peers(&path)) {
-        Ok(None) => return OtherBoxSync::NotConfigured,
-        Ok(Some(peers)) if peers.peers().is_empty() => return OtherBoxSync::NotConfigured,
-        Ok(Some(peers)) => peers,
-        Err(error) => return OtherBoxSync::Unconfigured(error.to_string()),
+    let peers = match fleet
+        .map_err(|error| error.to_string())
+        .and_then(|fleet| Fleet::decode(fleet).map_err(|error| error.to_string()))
+    {
+        Ok(peers) if peers.peers.is_empty() => return OtherBoxSync::NotConfigured,
+        Ok(peers) => peers,
+        Err(error) => return OtherBoxSync::Unconfigured(error),
     };
     let target = Target {
         checkout_in_home: checkout_in_home(checkout),
@@ -104,8 +104,8 @@ pub(crate) async fn sync(
             .filter(|path| path.is_dir()),
         main_commit,
     };
-    let mut synced = Vec::with_capacity(peers.peers().len());
-    for peer in peers.peers() {
+    let mut synced = Vec::with_capacity(peers.peers.len());
+    for peer in &peers.peers {
         synced.push(PeerSync {
             peer: peer.clone(),
             outcome: sync_peer(&peers, peer, &target).await,
@@ -114,17 +114,34 @@ pub(crate) async fn sync(
     OtherBoxSync::Peers(synced)
 }
 
+/// This box and the boxes the tasks module replicates with.
+struct Fleet {
+    box_name: BoxName,
+    peers: Vec<BoxName>,
+}
+
+impl Fleet {
+    fn decode(
+        fleet: pb::GetFleetResponse,
+    ) -> Result<Self, pwf_client::change::AttributionValueError> {
+        Ok(Self {
+            box_name: BoxName::try_new(fleet.box_name)?,
+            peers: fleet
+                .peers
+                .into_iter()
+                .map(BoxName::try_new)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
 struct Target<'commit> {
     checkout_in_home: Result<String, String>,
     lfs_objects: Option<PathBuf>,
     main_commit: &'commit str,
 }
 
-async fn sync_peer(
-    peers: &ReplicationPeers,
-    peer: &BoxName,
-    target: &Target<'_>,
-) -> PeerSyncOutcome {
+async fn sync_peer(peers: &Fleet, peer: &BoxName, target: &Target<'_>) -> PeerSyncOutcome {
     let checkout = match &target.checkout_in_home {
         Ok(checkout) => checkout,
         Err(reason) => return PeerSyncOutcome::NotSynced(reason.clone()),
@@ -154,7 +171,7 @@ async fn sync_peer(
             )));
         }
     }
-    let url = format!("{}:{checkout}", peers.box_name());
+    let url = format!("{}:{checkout}", peers.box_name);
     let command = [
         "sh",
         "-s",

@@ -20,7 +20,7 @@ pub(crate) struct Catalog {
     pub(crate) objects: Option<&'static str>,
 }
 
-pub(crate) const CATALOGS: [Catalog; 2] = [
+pub(crate) const CATALOGS: [Catalog; 3] = [
     Catalog {
         directory: "crates/mimux-migrator/migrations",
         ledger: "_sqlx_migrations",
@@ -32,6 +32,12 @@ pub(crate) const CATALOGS: [Catalog; 2] = [
         ledger: "_sqlx_migrations_git",
         schema_snapshot: "crates/gtl-infra/schema.sql",
         objects: Some("git_*"),
+    },
+    Catalog {
+        directory: "crates/mimux-migrator/migrations_tasks",
+        ledger: "_sqlx_migrations_tasks",
+        schema_snapshot: "crates/pwf-infra/schema.sql",
+        objects: Some("tasks_*"),
     },
 ];
 
@@ -171,7 +177,11 @@ mod tests {
         );
         assert_eq!(
             CATALOGS.map(|catalog| catalog.ledger),
-            ["_sqlx_migrations", "_sqlx_migrations_git"]
+            [
+                "_sqlx_migrations",
+                "_sqlx_migrations_git",
+                "_sqlx_migrations_tasks"
+            ]
         );
     }
 

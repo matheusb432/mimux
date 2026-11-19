@@ -225,6 +225,7 @@ enum Module {
     /// Replication between boxes, which every module replicates its records through.
     Replica,
     Git,
+    Tasks,
 }
 
 fn module_of(package_name: &str) -> Module {
@@ -232,6 +233,8 @@ fn module_of(package_name: &str) -> Module {
         Module::Replica
     } else if package_name.starts_with("gtl-") {
         Module::Git
+    } else if package_name.starts_with("pwf-") {
+        Module::Tasks
     } else {
         Module::Core
     }
@@ -326,6 +329,23 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-transport", Role::Transport),
     ("mimux-ui-contracts", Role::Frontend),
     ("mimux-wire", Role::Wire),
+    ("pwf-app", Role::Distribution),
+    ("pwf-application", Role::Application),
+    ("pwf-cli", Role::Cli),
+    ("pwf-client", Role::RpcClient),
+    ("pwf-infra", Role::Infra),
+    ("pwf-land", Role::Frontend),
+    ("pwf-local-transport", Role::LocalTransport),
+    ("pwf-marker-sections", Role::BackendLibrary),
+    ("pwf-mcp", Role::Mcp),
+    ("pwf-models", Role::Models),
+    ("pwf-nvim", Role::Cli),
+    ("pwf-search", Role::BackendLibrary),
+    ("pwf-server", Role::ModuleServer),
+    ("pwf-tests", Role::TestHarness),
+    ("pwf-text-query", Role::BackendLibrary),
+    ("pwf-tui", Role::Frontend),
+    ("pwf-wire", Role::Wire),
     ("xtask", Role::Automation),
 ];
 
@@ -468,7 +488,7 @@ fn allowed(source: Role, target: Role) -> bool {
                 | Role::BackendLibrary
                 | Role::LocalTransport
         ),
-        Role::Distribution => matches!(target, Role::Cli | Role::Server),
+        Role::Distribution => matches!(target, Role::Cli | Role::Mcp | Role::Server),
         Role::Transport => target == Role::Wire,
         Role::Frontend => matches!(
             target,
@@ -654,6 +674,28 @@ mod tests {
             ("gtl-application", "mimux-models"),
             ("gtl-infra", "mimux-migrator"),
             ("mimux-infra", "gtl-infra"),
+        ] {
+            assert!(edge(source, target).is_some(), "{source} -> {target}");
+        }
+    }
+
+    #[test]
+    fn the_tasks_module_reaches_others_only_through_process_roots_and_the_replica_layer() {
+        assert_eq!(module_of("pwf-server"), Module::Tasks);
+        assert!(matches!(classify("pwf-server"), Some(Role::ModuleServer)));
+        for (source, target) in [
+            ("mimux-server", "pwf-server"),
+            ("pwf-infra", "mimux-replica-application"),
+            ("pwf-app", "pwf-mcp"),
+            ("pwf-tests", "pwf-client"),
+        ] {
+            assert_eq!(edge(source, target), None, "{source} -> {target}");
+        }
+        for (source, target) in [
+            ("pwf-infra", "mimux-migrator"),
+            ("pwf-server", "pwf-client"),
+            ("mimux-server", "pwf-client"),
+            ("pwf-cli", "pwf-local-transport"),
         ] {
             assert!(edge(source, target).is_some(), "{source} -> {target}");
         }

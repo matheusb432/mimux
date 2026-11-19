@@ -12,7 +12,7 @@ pub(super) async fn execute(
     let ids_json = serde_json::to_string(&ids.iter().map(ProjectId::as_ref).collect::<Vec<_>>())
         .map_err(|error| unexpected("encoding project IDs", error))?;
     let rows = project_query!(
-        "WHERE projects.id IN (SELECT value FROM json_each(?)) ORDER BY projects.id ASC",
+        "WHERE tasks_projects.id IN (SELECT value FROM json_each(?)) ORDER BY tasks_projects.id ASC",
         ids_json,
     )
     .fetch_all(&mut *connection)

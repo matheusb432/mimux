@@ -27,13 +27,6 @@ impl Default for ReplicaPresence {
 
 impl ReplicaPresence {
     /// Replaces this box's list for the list's module, which the streams to peers send next.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the tasks module publishes pwf's live claims here once it lands (MUX-0492)"
-        )
-    )]
     pub(crate) fn publish(&self, list: PresenceList) {
         self.local.send_if_modified(|lists| {
             let changed = lists.get(list.module()) != Some(&list);

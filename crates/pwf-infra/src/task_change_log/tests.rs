@@ -108,7 +108,7 @@ fn startup_created_change(id: &str, source: &str) -> NewTaskChange {
     change
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn batch_reads_only_latest_requested_changes_without_a_bind_count_limit(
     pool: sqlx::SqlitePool,
 ) {
@@ -147,7 +147,7 @@ async fn batch_reads_only_latest_requested_changes_without_a_bind_count_limit(
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn startup_discards_batched_history_after_an_append_prunes_a_later_deletion(
     pool: sqlx::SqlitePool,
 ) {
@@ -162,7 +162,7 @@ async fn startup_discards_batched_history_after_an_append_prunes_a_later_deletio
     )
     .await
     .unwrap();
-    sqlx::query("UPDATE task_changes SET recorded_at = '2020-01-01T00:00:00.000Z' WHERE task_id = 'FOO-0002'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE tasks_task_changes SET recorded_at = '2020-01-01T00:00:00.000Z' WHERE task_id = 'FOO-0002'").execute(&pool).await.unwrap();
     fs::write(
         directory.path().join("FOO-0001.md"),
         format!("{STARTUP_FIRST_SOURCE}Offline edit.\n"),
@@ -186,7 +186,7 @@ async fn startup_discards_batched_history_after_an_append_prunes_a_later_deletio
     assert_eq!(log.latest_change(&task_id("FOO-0002")).await.unwrap(), None);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn startup_batch_failure_reports_no_committed_changes(pool: sqlx::SqlitePool) {
     let (_directory, files, project) = startup_files();
     let log = SqliteTaskChangeLog::new(pool.clone());
@@ -202,7 +202,7 @@ async fn startup_batch_failure_reports_no_committed_changes(pool: sqlx::SqlitePo
     )
     .await
     .unwrap();
-    sqlx::query("UPDATE task_changes SET recorded_at = 'invalid' WHERE task_id = 'FOO-0001'")
+    sqlx::query("UPDATE tasks_task_changes SET recorded_at = 'invalid' WHERE task_id = 'FOO-0001'")
         .execute(&pool)
         .await
         .unwrap();
@@ -221,14 +221,14 @@ async fn startup_batch_failure_reports_no_committed_changes(pool: sqlx::SqlitePo
     assert!(
         matches!(error, ImportTaskFileChangesError::Log { ref committed_changes, .. } if committed_changes.is_empty())
     );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_changes")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks_task_changes")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(count, 2);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn startup_lookup_failure_after_an_append_reports_the_committed_prefix(
     pool: sqlx::SqlitePool,
 ) {
@@ -247,9 +247,9 @@ async fn startup_lookup_failure_after_an_append_reports_the_committed_prefix(
     .await
     .unwrap();
     sqlx::query(
-        "CREATE TRIGGER invalidate_later_history AFTER INSERT ON task_changes
+        "CREATE TRIGGER invalidate_later_history AFTER INSERT ON tasks_task_changes
         WHEN NEW.task_id = 'FOO-0001' AND NEW.origin = 'file'
-        BEGIN UPDATE task_changes SET recorded_at = 'invalid' WHERE task_id = 'FOO-0002'; END",
+        BEGIN UPDATE tasks_task_changes SET recorded_at = 'invalid' WHERE task_id = 'FOO-0002'; END",
     )
     .execute(&pool)
     .await
@@ -300,7 +300,7 @@ async fn prune_history_after_release(
     Ok(true)
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn changes_are_sequenced_attributed_and_read_after_a_cursor(pool: sqlx::SqlitePool) {
     let log = SqliteTaskChangeLog::new(pool);
     let empty = log.read_page(None, page(1)).await.unwrap().bounds;
@@ -360,7 +360,7 @@ async fn changes_are_sequenced_attributed_and_read_after_a_cursor(pool: sqlx::Sq
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn application_pages_start_at_the_head_and_reject_future_cursors(pool: sqlx::SqlitePool) {
     let log = SqliteTaskChangeLog::new(pool);
     let latest = log
@@ -396,7 +396,7 @@ async fn application_pages_start_at_the_head_and_reject_future_cursors(pool: sql
     ));
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn request_results_keep_the_first_outcome(pool: sqlx::SqlitePool) {
     let log = SqliteTaskChangeLog::new(pool);
     let id = RequestId::try_new("req-1").unwrap();
@@ -416,7 +416,7 @@ async fn request_results_keep_the_first_outcome(pool: sqlx::SqlitePool) {
     assert_eq!(recorded.task.id, task_id("FOO-0001"));
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn expired_request_ids_record_the_new_outcome(pool: sqlx::SqlitePool) {
     let log = SqliteTaskChangeLog::new(pool.clone());
     let id = RequestId::try_new("req-1").unwrap();
@@ -426,7 +426,7 @@ async fn expired_request_ids_record_the_new_outcome(pool: sqlx::SqlitePool) {
     )
     .await
     .unwrap();
-    sqlx::query("UPDATE task_requests SET recorded_at = '2020-01-01T00:00:00.000Z'")
+    sqlx::query("UPDATE tasks_task_requests SET recorded_at = '2020-01-01T00:00:00.000Z'")
         .execute(&pool)
         .await
         .unwrap();
@@ -444,7 +444,7 @@ async fn expired_request_ids_record_the_new_outcome(pool: sqlx::SqlitePool) {
     assert_eq!(recorded.task.id, task_id("FOO-0002"));
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn expired_history_is_pruned_without_lowering_the_head(pool: sqlx::SqlitePool) {
     let log = SqliteTaskChangeLog::new(pool.clone());
     for (task, request_id) in [("FOO-0001", "req-1"), ("FOO-0002", "req-2")] {
@@ -455,12 +455,12 @@ async fn expired_history_is_pruned_without_lowering_the_head(pool: sqlx::SqliteP
         .await
         .unwrap();
     }
-    sqlx::query("UPDATE task_changes SET recorded_at = '2020-01-01T00:00:00.000Z'")
+    sqlx::query("UPDATE tasks_task_changes SET recorded_at = '2020-01-01T00:00:00.000Z'")
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE task_requests SET recorded_at = '2020-01-01T00:00:00.000Z' WHERE request_id = 'req-1'",
+        "UPDATE tasks_task_requests SET recorded_at = '2020-01-01T00:00:00.000Z' WHERE request_id = 'req-1'",
     )
     .execute(&pool)
     .await
@@ -483,7 +483,7 @@ async fn expired_history_is_pruned_without_lowering_the_head(pool: sqlx::SqliteP
         (Some(current.seq), current.seq)
     );
     assert!(!bounds.retains_after(ChangeSeq::BEFORE_FIRST));
-    let remaining: Vec<String> = sqlx::query_scalar("SELECT request_id FROM task_requests")
+    let remaining: Vec<String> = sqlx::query_scalar("SELECT request_id FROM tasks_task_requests")
         .fetch_all(&pool)
         .await
         .unwrap();
@@ -505,7 +505,7 @@ async fn reading_a_page_keeps_its_successor_when_another_connection_prunes_histo
         .record(requested("FOO-0001", TaskChangeKind::Created, None), None)
         .await
         .unwrap();
-    sqlx::query("UPDATE task_changes SET recorded_at = '2020-01-01T00:00:00.000Z'")
+    sqlx::query("UPDATE tasks_task_changes SET recorded_at = '2020-01-01T00:00:00.000Z'")
         .execute(&pool)
         .await
         .unwrap();

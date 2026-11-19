@@ -353,14 +353,20 @@ async fn serve_connections(
         &shutdown,
     )
     .await;
+    let tasks_module = start_tasks_module(&state, hermetic, data_root.as_path(), &shutdown).await;
     let (application, grpc_health, lan, security) = compose_connections(
         &state,
         database_path,
         listeners.bound_address,
         &listeners.transport,
-        git_module
-            .as_ref()
-            .map(crate::git_module::GitModuleHost::routes),
+        ModuleRoutes {
+            git: git_module
+                .as_ref()
+                .map(crate::git_module::GitModuleHost::routes),
+            tasks: tasks_module
+                .as_ref()
+                .map(crate::tasks_module::TasksModuleHost::routes),
+        },
     )
     .await?;
     let connections_shutdown = tokio_util::sync::CancellationToken::new();
@@ -380,6 +386,9 @@ async fn serve_connections(
     join_workers(connection_workers).await?;
     if let Some(git_module) = git_module {
         git_module.stop().await?;
+    }
+    if let Some(tasks_module) = tasks_module {
+        tasks_module.stop().await?;
     }
     lan.shutdown().await;
     db.shutdown().await?;
@@ -407,6 +416,62 @@ async fn serve_until_signal(
     shutdown.cancel();
     signal.abort();
     result
+}
+
+/// Starts the tasks module beside the application, following the joined peers into its fleet,
+/// then versions the records its first start imported; the application serves on without it when
+/// it cannot start, such as while a legacy pwf-server still holds pwf's socket.
+async fn start_tasks_module(
+    state: &AppState,
+    hermetic: bool,
+    application_data_root: &std::path::Path,
+    shutdown: &tokio_util::sync::CancellationToken,
+) -> Option<crate::tasks_module::TasksModuleHost> {
+    let paths = crate::tasks_module::TasksPaths::from_environment(hermetic, application_data_root);
+    let fleet = crate::tasks_module::fleet(&state.local_machine, [])
+        .inspect_err(|error| {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "serving without the tasks module"
+            );
+        })
+        .ok()?;
+    let (fleet_sender, fleet) = tokio::sync::watch::channel(fleet);
+    tokio::spawn(crate::tasks_module::follow_fleet(
+        state.db.clone(),
+        state.local_machine.clone(),
+        fleet_sender,
+        shutdown.clone(),
+    ));
+    let mut module = crate::tasks_module::TasksModuleHost::start(
+        state.database.clone(),
+        &paths,
+        fleet,
+        shutdown,
+    )
+    .await
+    .inspect_err(|error| {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "serving without the tasks module"
+        );
+    })
+    .ok()?;
+    module.attach(state, shutdown);
+    if let Err(error) = open_replica_store(&state.db).await {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "versioning the tasks module's records failed"
+        );
+    }
+    state.workspace.refresh(&state.db).await;
+    Some(module)
+}
+
+/// The routes of the modules that started beside the application.
+pub(crate) struct ModuleRoutes {
+    pub(crate) git: Option<tonic::service::Routes>,
+    pub(crate) tasks: Option<tonic::service::Routes>,
 }
 
 /// Starts the git module beside the application; the application serves on without it when it
@@ -594,7 +659,7 @@ async fn compose_connections(
     database_path: &std::path::Path,
     bound_address: SocketAddr,
     transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
-    git_routes: Option<tonic::service::Routes>,
+    modules: ModuleRoutes,
 ) -> anyhow::Result<(
     std::sync::Arc<axum::Router>,
     crate::grpc::GrpcHealth,
@@ -620,7 +685,7 @@ async fn compose_connections(
         tailscale,
     );
     let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
-    let grpc_api = crate::grpc::GrpcApi::build(state.clone(), git_routes)
+    let grpc_api = crate::grpc::GrpcApi::build(state.clone(), modules)
         .await?
         .with_connections(
             security.clone(),

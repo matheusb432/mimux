@@ -29,7 +29,7 @@ impl Fixture {
         for id in ["FOO", "AUX", "BAD"] {
             let path = directory.path().join(id);
             std::fs::create_dir(&path).unwrap();
-            sqlx::query("INSERT INTO projects (id, title, tasks_kind, tasks_path, paused_at) VALUES (?, ?, 'directory', ?, ?)")
+            sqlx::query("INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path, paused_at) VALUES (?, ?, 'directory', ?, ?)")
                 .bind(id).bind(id.to_lowercase()).bind(path.to_string_lossy().as_ref())
                 .bind((id == "AUX").then_some("2026-09-13T00:00:00Z"))
                 .execute(&pool).await.unwrap();

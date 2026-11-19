@@ -1,7 +1,6 @@
 mod confirmation;
 mod note;
 mod project;
-mod replication;
 mod session;
 mod settings;
 mod task;
@@ -10,7 +9,6 @@ mod task_group;
 pub(crate) use confirmation::ConfirmationStreams;
 pub(crate) use note::NoteGrpcService;
 pub(crate) use project::ProjectGrpcService;
-pub(crate) use replication::ReplicationGrpcService;
 pub(crate) use session::SessionGrpcService;
 pub(crate) use settings::SettingsGrpcService;
 pub(crate) use task::TaskGrpcService;

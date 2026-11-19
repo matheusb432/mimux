@@ -1,8 +1,9 @@
 //! Embedded SQLite migration catalogs and migration runner for Mimux.
 //!
 //! Each module keeps its own catalog and ledger table in the one database: core's in
-//! `migrations/` with `_sqlx_migrations`, and the git module's in `migrations_git/` with
-//! `_sqlx_migrations_git`. They run in that order.
+//! `migrations/` with `_sqlx_migrations`, the git module's in `migrations_git/` with
+//! `_sqlx_migrations_git`, and the tasks module's in `migrations_tasks/` with
+//! `_sqlx_migrations_tasks`. They run in that order.
 
 use std::{
     collections::BTreeMap,
@@ -24,22 +25,29 @@ static GIT_MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| {
     migrator.dangerous_set_table_name(Catalog::Git.ledger());
     migrator
 });
+static TASKS_MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| {
+    let mut migrator = sqlx::migrate!("./migrations_tasks");
+    migrator.dangerous_set_table_name(Catalog::Tasks.ledger());
+    migrator
+});
 
 /// A module's migration catalog in the shared database.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Catalog {
     Core,
     Git,
+    Tasks,
 }
 
 impl Catalog {
     /// Every catalog, in the order they apply.
-    const ALL: [Self; 2] = [Self::Core, Self::Git];
+    const ALL: [Self; 3] = [Self::Core, Self::Git, Self::Tasks];
 
     fn migrator(self) -> &'static Migrator {
         match self {
             Self::Core => &CORE_MIGRATOR,
             Self::Git => &GIT_MIGRATOR,
+            Self::Tasks => &TASKS_MIGRATOR,
         }
     }
 
@@ -47,6 +55,7 @@ impl Catalog {
         match self {
             Self::Core => "_sqlx_migrations",
             Self::Git => "_sqlx_migrations_git",
+            Self::Tasks => "_sqlx_migrations_tasks",
         }
     }
 }

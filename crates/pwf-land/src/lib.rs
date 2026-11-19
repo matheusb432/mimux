@@ -329,7 +329,13 @@ pub async fn land_tasks(
             .common_directory(&checkout)
             .await
             .map_err(|error| stopped(&error))?;
-        other_box::sync(&checkout, &common_directory, &main_after).await
+        other_box::sync(
+            projects.get_fleet().await,
+            &checkout,
+            &common_directory,
+            &main_after,
+        )
+        .await
     };
     remove_worktree(git, &preflight, command.is_some())
         .await

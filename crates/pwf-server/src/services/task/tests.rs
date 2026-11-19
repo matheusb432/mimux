@@ -23,16 +23,17 @@ async fn claims_wait_for_task_mutations_and_revalidate_the_resulting_status() ->
 {
     let root = tempfile::tempdir()?;
     let database = root.path().join("pwf.sqlite3");
-    pwf_migrator::run(&database).await?;
+    crate::state::migrate_test_database(&database).await?;
     let state = AppState::new(
         pwf_infra::database::build_pool(&database).await?,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
+        crate::state::standalone_fleet(),
     );
     let directory = root.path().join("tasks");
     fs::create_dir(&directory)?;
     sqlx::query(
-        "INSERT INTO projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', ?)",
+        "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', ?)",
     )
     .bind(directory.to_str().context("task directory is not Unicode")?)
     .execute(&state.pool)

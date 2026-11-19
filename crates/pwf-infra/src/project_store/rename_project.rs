@@ -60,7 +60,7 @@ async fn replace_project_row(
     let obsidian_vault = command.fields.obsidian_vault.as_ref().map(AsRef::as_ref);
     let rows = project_returning!(
         r#"
-        UPDATE projects
+        UPDATE tasks_projects
         SET
             id = ?,
             project_source_id = ?,
@@ -103,7 +103,7 @@ async fn validate_identity(
     expected_current: &Project,
 ) -> Result<(), RenameProjectError> {
     let current_id = command.current_id.as_ref();
-    let current_row = project_query!("WHERE projects.id = ?", current_id)
+    let current_row = project_query!("WHERE tasks_projects.id = ?", current_id)
         .fetch_optional(&mut **transaction)
         .await
         .map_err(|error| unexpected("reading source project", error))?;
@@ -127,12 +127,12 @@ async fn validate_identity(
         SELECT
             EXISTS(
                 SELECT 1
-                FROM projects
+                FROM tasks_projects
                 WHERE id = ? AND id != ?
             ) AS "id_exists!: bool",
             EXISTS(
                 SELECT 1
-                FROM projects
+                FROM tasks_projects
                 WHERE title = ? AND id != ?
             ) AS "title_exists!: bool"
         "#,

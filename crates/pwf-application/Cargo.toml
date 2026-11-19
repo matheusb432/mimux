@@ -1,9 +1,7 @@
 [package]
 description = "Task, project and note operations for pwf"
 name = "pwf-application"
-version.workspace = true
-repository.workspace = true
-readme.workspace = true
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -11,6 +9,9 @@ publish.workspace = true
 [lib]
 name = "pwf_application"
 path = "src/lib.rs"
+
+[features]
+testing = []
 
 [dependencies]
 pwf-search = { workspace = true }
@@ -32,10 +33,6 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-# Keep the test adapter local so packaged crates do not contain a dependency cycle.
-pwf-infra = { path = "../pwf-infra" }
-sqlx = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

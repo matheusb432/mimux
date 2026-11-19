@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
 //! Drives agent reports, snapshots, answers, linked tasks, and another host's agents through a
-//! real server with stubbed `tmux`, `ssh`, and `pwf`.
+//! real server with stubbed `tmux` and `ssh`, naming tasks from its tasks module.
 
 use std::{
     os::unix::fs::MetadataExt as _,
@@ -70,10 +70,6 @@ case "$remote" in
     printf '[{"session_name":"notes","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]' ;;
   *) ;;
 esac
-"#;
-
-const PWF_FIXTURE: &str = r#"
-printf '{"id":"%s","title":"agents: report state","status":"active","body":"Goals"}' "$3"
 "#;
 
 struct AgentFixture {
@@ -184,6 +180,12 @@ fn install(bin: &Path, program: &str, fixture: &str) {
 
 fn spawn_server(port: u16, root: &Path) -> Child {
     support::migrate_data_home(&root.join("xdg-data"));
+    support::seed_tasks(
+        &root.join("xdg-data"),
+        "MUX",
+        &root.join("tasks"),
+        &[("MUX-0290", "agents: report state")],
+    );
     support::server_command(root, &[&root.join("bin")])
         .args([
             "--port",
@@ -214,7 +216,6 @@ async fn fixture_with_agent_connection(
     std::fs::create_dir(&bin).unwrap();
     install(&bin, "tmux", TMUX_FIXTURE);
     install(&bin, "ssh", SSH_FIXTURE);
-    install(&bin, "pwf", PWF_FIXTURE);
     std::fs::write(bin.join("panes"), "%3\twork\t1\tclaude\tClaude\n").unwrap();
     if agents_offline {
         std::fs::write(bin.join("agents-offline"), "Mimux unavailable\n").unwrap();

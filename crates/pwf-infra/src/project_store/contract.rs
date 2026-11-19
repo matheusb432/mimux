@@ -44,7 +44,7 @@ fn update(raw: &str, enabled: bool) -> UpdateProject {
     }
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn reads_share_project_values_and_batch_only_missing_ids(pool: sqlx::SqlitePool) {
     let store = SqliteProjectStore::new(pool);
     store.add_project(fields("FOO"), &home()).await.unwrap();
@@ -79,7 +79,7 @@ async fn reads_share_project_values_and_batch_only_missing_ids(pool: sqlx::Sqlit
     assert_eq!(store.state.lock().await.reads, 3);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn all_mutations_invalidate_lists_and_individual_reads(pool: sqlx::SqlitePool) {
     let store = SqliteProjectStore::new(pool);
     assert_eq!(
@@ -168,7 +168,7 @@ async fn all_mutations_invalidate_lists_and_individual_reads(pool: sqlx::SqliteP
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn concurrent_cold_reads_execute_one_query(pool: sqlx::SqlitePool) {
     let store = SqliteProjectStore::new(pool);
     store.add_project(fields("FOO"), &home()).await.unwrap();
@@ -183,7 +183,7 @@ async fn concurrent_cold_reads_execute_one_query(pool: sqlx::SqlitePool) {
     assert_eq!(store.state.lock().await.reads, 1);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx::SqlitePool) {
     let store = SqliteProjectStore::new(pool.clone());
     store.add_project(fields("FOO"), &home()).await.unwrap();
@@ -205,7 +205,7 @@ async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx
         .unwrap()
         .unwrap();
     let committed: bool =
-        sqlx::query_scalar("SELECT snapshot_enabled FROM projects WHERE id = 'FOO'")
+        sqlx::query_scalar("SELECT snapshot_enabled FROM tasks_projects WHERE id = 'FOO'")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -221,12 +221,12 @@ async fn failed_writes_and_cancelled_transactions_leave_reads_current(pool: sqlx
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn unrelated_invalid_rows_do_not_poison_selective_reads(pool: sqlx::SqlitePool) {
     let store = SqliteProjectStore::new(pool.clone());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.add_project(fields("BAD"), &home()).await.unwrap();
-    sqlx::query("UPDATE projects SET created_at = 'invalid' WHERE id = 'BAD'")
+    sqlx::query("UPDATE tasks_projects SET created_at = 'invalid' WHERE id = 'BAD'")
         .execute(&pool)
         .await
         .unwrap();
@@ -245,7 +245,7 @@ async fn unrelated_invalid_rows_do_not_poison_selective_reads(pool: sqlx::Sqlite
     assert_eq!(projects[0].id, id("FOO"));
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn source_changes_invalidate_the_joined_projection(pool: sqlx::SqlitePool) {
     use pwf_models::project::{ProjectSource, ProjectSourceKind, ProjectSourceValue};
     let store = SqliteProjectStore::new(pool);
@@ -290,7 +290,7 @@ async fn source_changes_invalidate_the_joined_projection(pool: sqlx::SqlitePool)
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn task_sequence_reservations_are_unique_across_connections(pool: sqlx::SqlitePool) {
     let first = SqliteProjectStore::new(pool.clone());
     let second = SqliteProjectStore::new(pool);
@@ -345,7 +345,7 @@ async fn task_sequence_reservations_are_unique_across_connections(pool: sqlx::Sq
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn task_sequence_survives_rename_and_stops_at_the_id_limit(pool: sqlx::SqlitePool) {
     use pwf_application::ports::project_store::TaskSequenceError;
     let store = SqliteProjectStore::new(pool);
@@ -505,14 +505,14 @@ async fn creation_seeds_once_and_reopened_stores_do_not_scan_or_reuse_ids() {
     assert_eq!(result.as_ref(), "FOO-0101");
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::database::FIXTURE_MIGRATOR")]
 async fn failed_reservation_commit_does_not_return_an_id(pool: sqlx::SqlitePool) {
     let store = SqliteProjectStore::new(pool.clone());
     store.add_project(fields("FOO"), &home()).await.unwrap();
     store.advance_task_sequence(&id("FOO"), None).await.unwrap();
     sqlx::raw_sql(
-        "CREATE TABLE reservation_guard (project_id TEXT REFERENCES projects(id) DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER fail_reservation AFTER UPDATE OF last_task_number ON projects
+        "CREATE TABLE reservation_guard (project_id TEXT REFERENCES tasks_projects(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER fail_reservation AFTER UPDATE OF last_task_number ON tasks_projects
          BEGIN INSERT INTO reservation_guard VALUES ('MISSING'); END;",
     )
     .execute(&pool)

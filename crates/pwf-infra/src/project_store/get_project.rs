@@ -10,7 +10,7 @@ pub(super) async fn execute(
     let id = query.id.as_ref();
     let includes_paused = query.status.includes_paused();
     let row = project_query!(
-        "WHERE projects.id = ? AND (? OR projects.paused_at IS NULL)",
+        "WHERE tasks_projects.id = ? AND (? OR tasks_projects.paused_at IS NULL)",
         id,
         includes_paused,
     )

@@ -3,7 +3,7 @@ pub mod database;
 mod file_transaction;
 pub mod obsidian;
 pub mod project_store;
-pub mod replication_config;
+pub mod record_kinds;
 pub mod session;
 pub mod task_change_log;
 pub mod task_group_store;

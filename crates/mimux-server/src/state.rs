@@ -164,8 +164,10 @@ pub struct AppState {
     pub(crate) stream: StreamState,
     pub(crate) remote_hosts: RemoteHosts,
     pub(crate) agents: AgentMonitor,
-    /// This machine's pwf, which the agent monitor shares to name agents' tasks.
-    pub(crate) task_tracker: mimux_infra::pwf::PwfTasks,
+    /// The tasks module, which the agent monitor shares to name agents' tasks.
+    pub(crate) task_tracker: crate::tasks_module::ModuleTaskTracker,
+    /// The tasks module once it started.
+    pub(crate) tasks: crate::tasks_module::TasksSlot,
     pub(crate) claude_usage: ClaudeUsageMonitor,
     /// The local apps the configuration listed at startup.
     pub(crate) apps: Arc<mimux_models::apps::LocalApps>,
@@ -199,7 +201,8 @@ impl AppState {
         upload_staging: mimux_infra::fs::UploadStagingDirectory,
     ) -> Self {
         let file_system = LocalFileSystem;
-        let task_tracker = mimux_infra::pwf::PwfTasks::default();
+        let tasks = crate::tasks_module::TasksSlot::default();
+        let task_tracker = crate::tasks_module::ModuleTaskTracker(tasks.clone());
         let local_panes = match (&terminal_activity_client, &herdr_core_activity) {
             (Some(tmux), _) => Some(crate::mux::LocalPanes::Tmux(tmux.clone())),
             (None, Some(activity)) => Some(crate::mux::LocalPanes::HerdrCore(activity.clone())),
@@ -238,6 +241,7 @@ impl AppState {
                 mimux_infra::agent_processes::AgentHomes::default(),
             ),
             task_tracker,
+            tasks,
             claude_usage: ClaudeUsageMonitor::new(Vec::new(), None, None),
             apps: Arc::default(),
             app_sockets: mimux_infra::apps::LocalAppSocketClient,

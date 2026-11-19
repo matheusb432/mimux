@@ -201,6 +201,14 @@ impl ProjectClient {
             .map_err(|status| ClientError::from_mutation(status, None))
     }
 
+    pub async fn get_fleet(&self) -> Result<pb::GetFleetResponse, ClientError> {
+        self.client()
+            .get_fleet(pb::GetFleetRequest {})
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(Into::into)
+    }
+
     pub async fn get_project(
         &self,
         request: pb::GetProjectRequest,

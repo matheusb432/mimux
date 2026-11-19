@@ -38,16 +38,17 @@ struct Fixture {
 async fn fixture() -> anyhow::Result<Fixture> {
     let root = tempfile::tempdir()?;
     let database = root.path().join("pwf.sqlite3");
-    pwf_migrator::run(&database).await?;
+    crate::state::migrate_test_database(&database).await?;
     let state = AppState::new(
         pwf_infra::database::build_pool(&database).await?,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
+        crate::state::standalone_fleet(),
     );
     let directory = root.path().join("tasks");
     fs::create_dir(&directory)?;
     sqlx::query(
-        "INSERT INTO projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', ?)",
+        "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path) VALUES ('FOO', 'foo', 'directory', ?)",
     )
     .bind(directory.to_str().context("task directory is not Unicode")?)
     .execute(&state.pool)
@@ -133,7 +134,7 @@ async fn failed_imports_publish_committed_changes_and_release_their_claims() -> 
         TaskChangeEvent::Heartbeat { .. }
     ));
     sqlx::query(
-        "CREATE TRIGGER reject_second_change BEFORE INSERT ON task_changes
+        "CREATE TRIGGER reject_second_change BEFORE INSERT ON tasks_task_changes
         WHEN NEW.task_id = 'FOO-0002' BEGIN SELECT RAISE(FAIL, 'temporary log outage'); END",
     )
     .execute(&fixture.state.pool)
@@ -232,7 +233,7 @@ async fn resync_retries_failed_imports_after_directory_recreation() -> anyhow::R
 async fn resync_retries_a_failed_import_with_the_same_directory_identity() -> anyhow::Result<()> {
     let mut fixture = fixture().await?;
     write_task(&fixture.directory, "FOO-0002", "done")?;
-    sqlx::query("ALTER TABLE task_changes RENAME TO task_changes_unavailable")
+    sqlx::query("ALTER TABLE tasks_task_changes RENAME TO task_changes_unavailable")
         .execute(&fixture.state.pool)
         .await?;
     super::import(
@@ -241,7 +242,7 @@ async fn resync_retries_a_failed_import_with_the_same_directory_identity() -> an
         fixture.projects.get_mut(&"FOO".parse()?).unwrap(),
     )
     .await;
-    sqlx::query("ALTER TABLE task_changes_unavailable RENAME TO task_changes")
+    sqlx::query("ALTER TABLE task_changes_unavailable RENAME TO tasks_task_changes")
         .execute(&fixture.state.pool)
         .await?;
 
@@ -315,11 +316,12 @@ async fn resync_keeps_healthy_directory_bodies_unread() -> anyhow::Result<()> {
 async fn imports_file_finished_tasks_into_done_including_paused_projects() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let database = root.path().join("pwf.sqlite3");
-    pwf_migrator::run(&database).await?;
+    crate::state::migrate_test_database(&database).await?;
     let state = AppState::new(
         pwf_infra::database::build_pool(&database).await?,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
+        crate::state::standalone_fleet(),
     );
     let active = root.path().join("active");
     let paused = root.path().join("paused");
@@ -329,7 +331,7 @@ async fn imports_file_finished_tasks_into_done_including_paused_projects() -> an
     ] {
         fs::create_dir(directory)?;
         sqlx::query(
-            "INSERT INTO projects (id, title, tasks_kind, tasks_path, paused_at)
+            "INSERT INTO tasks_projects (id, title, tasks_kind, tasks_path, paused_at)
             VALUES (?, ?, 'directory', ?, ?)",
         )
         .bind(id)

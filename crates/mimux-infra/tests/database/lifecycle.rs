@@ -57,7 +57,8 @@ async fn each_module_catalog_applies_with_its_own_ledger_and_readiness_checks_bo
         .unwrap();
     let ledgers: Vec<(String, i64)> = sqlx::query_as(
         "SELECT '_sqlx_migrations', count(*) FROM _sqlx_migrations \
-         UNION ALL SELECT '_sqlx_migrations_git', count(*) FROM _sqlx_migrations_git",
+         UNION ALL SELECT '_sqlx_migrations_git', count(*) FROM _sqlx_migrations_git \
+         UNION ALL SELECT '_sqlx_migrations_tasks', count(*) FROM _sqlx_migrations_tasks",
     )
     .fetch_all(&pool)
     .await

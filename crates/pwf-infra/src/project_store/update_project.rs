@@ -62,7 +62,7 @@ async fn execute_update(
         }
     };
     let update = sqlx::query!(
-        "UPDATE projects SET project_source_id = CASE WHEN ? THEN ? ELSE project_source_id END, obsidian_vault = CASE WHEN ? THEN ? ELSE obsidian_vault END, snapshot_enabled = COALESCE(?, snapshot_enabled), landing_mode = CASE WHEN ? THEN ? ELSE landing_mode END, landing_command = CASE WHEN ? THEN ? ELSE landing_command END WHERE id = ?",
+        "UPDATE tasks_projects SET project_source_id = CASE WHEN ? THEN ? ELSE project_source_id END, obsidian_vault = CASE WHEN ? THEN ? ELSE obsidian_vault END, snapshot_enabled = COALESCE(?, snapshot_enabled), landing_mode = CASE WHEN ? THEN ? ELSE landing_mode END, landing_command = CASE WHEN ? THEN ? ELSE landing_command END WHERE id = ?",
         update_source,
         source_id,
         update_vault,

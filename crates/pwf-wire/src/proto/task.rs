@@ -10,7 +10,7 @@ mod response;
 pub use change::DecodeTaskChangeError;
 pub use claim::{claim_granted, claim_held, claim_released, claim_task_request};
 pub use get::DecodeGetTaskResponseError;
-pub use inspection::DecodeGetTaskInspectionResponseError;
+pub use inspection::{DecodeGetTaskInspectionResponseError, decode_task_claim};
 pub use request::{
     activate_task_start, cancel_task_request, complete_task_request, create_task_request,
     delete_task_start, get_task_dag_request, list_tasks_request, task_request, update_task_request,

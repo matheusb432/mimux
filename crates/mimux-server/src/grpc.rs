@@ -68,18 +68,18 @@ const MAX_CONCURRENT_REQUESTS: usize = 16;
 /// The git module's streams outlive a request, as gtl's status watchers do, so its routes admit
 /// requests apart from the application's.
 const GIT_MODULE_CONCURRENT_REQUESTS_MAX: usize = 64;
+/// The tasks module's own admission: pwf's MCP servers and change watchers hold long-lived streams.
+const TASKS_MODULE_CONCURRENT_REQUESTS_MAX: usize = 64;
 const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
 const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
 const MAX_FILE_MESSAGE_SIZE: usize = UploadFileBytes::SIZE_BYTES_MAX + 1024 * 1024;
-// A task listing's response carries a subset of what pwf printed, which the adapter bounds.
-const _: () =
-    assert!(mimux_infra::pwf::PWF_LISTING_OUTPUT_BYTES_MAX < MAX_RESPONSE_MESSAGE_SIZE as u64);
 
 pub(crate) struct GrpcApi {
     router: Router,
     health_reporter: HealthReporter,
     state: AppState,
-    git_module: bool,
+    /// The services of the modules that started beside the application.
+    module_services: Vec<&'static str>,
 }
 
 impl GrpcApi {
@@ -87,7 +87,7 @@ impl GrpcApi {
     /// module's when it started.
     pub(crate) async fn build(
         state: AppState,
-        git_routes: Option<tonic::service::Routes>,
+        modules: crate::process_root::ModuleRoutes,
     ) -> anyhow::Result<Self> {
         let workspace_state = state.clone();
         let agent_server = AgentServiceServer::new(AgentApi::new(state.clone()))
@@ -144,7 +144,7 @@ impl GrpcApi {
         let health_server = health_server
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
-        let reflection_server = reflection_builder(git_routes.is_some())
+        let reflection_server = reflection_builder(modules.git.is_some(), modules.tasks.is_some())
             .build_v1()
             .context("building the gRPC reflection service")?
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -183,23 +183,45 @@ impl GrpcApi {
             router,
             health_reporter,
             state: workspace_state,
-            git_module: false,
+            module_services: Vec::new(),
         };
-        if let Some(routes) = git_routes {
-            api.add_git_module(routes).await;
-        }
+        api.add_modules(modules).await;
         Ok(api)
     }
 
-    /// Reports the git module's services as serving and serves them with gRPC-Web, admitted
-    /// apart from the application's.
-    async fn add_git_module(&mut self, routes: tonic::service::Routes) {
-        for service_name in gtl_server::SERVICE_NAMES {
+    async fn add_modules(&mut self, modules: crate::process_root::ModuleRoutes) {
+        if let Some(routes) = modules.git {
+            self.add_module(
+                routes,
+                &gtl_server::SERVICE_NAMES,
+                GIT_MODULE_CONCURRENT_REQUESTS_MAX,
+            )
+            .await;
+        }
+        if let Some(routes) = modules.tasks {
+            self.add_module(
+                routes,
+                &pwf_server::SERVICE_NAMES,
+                TASKS_MODULE_CONCURRENT_REQUESTS_MAX,
+            )
+            .await;
+        }
+    }
+
+    /// Reports a module's services as serving and serves them with gRPC-Web, admitted apart from
+    /// the application's.
+    async fn add_module(
+        &mut self,
+        routes: tonic::service::Routes,
+        service_names: &[&'static str],
+        concurrent_requests_max: usize,
+    ) {
+        for service_name in service_names {
             self.health_reporter
                 .set_service_status(service_name, tonic_health::ServingStatus::Serving)
                 .await;
         }
-        let git_module = routes
+        let module = routes
             .into_axum_router()
             .reset_fallback()
             .layer(tonic_web::GrpcWebLayer::new())
@@ -209,10 +231,10 @@ impl GrpcApi {
                         StatusCode::SERVICE_UNAVAILABLE
                     }))
                     .load_shed()
-                    .concurrency_limit(GIT_MODULE_CONCURRENT_REQUESTS_MAX),
+                    .concurrency_limit(concurrent_requests_max),
             );
-        self.router = std::mem::take(&mut self.router).merge(git_module);
-        self.git_module = true;
+        self.router = std::mem::take(&mut self.router).merge(module);
+        self.module_services.extend_from_slice(service_names);
     }
 
     pub(crate) async fn with_connections(
@@ -265,7 +287,7 @@ impl GrpcApi {
                 .layer(tower_http::compression::CompressionLayer::new()),
             GrpcHealth {
                 reporter: self.health_reporter,
-                git_module: self.git_module,
+                module_services: self.module_services,
             },
         )
     }
@@ -274,7 +296,7 @@ impl GrpcApi {
 #[derive(Clone)]
 pub(crate) struct GrpcHealth {
     reporter: HealthReporter,
-    git_module: bool,
+    module_services: Vec<&'static str>,
 }
 
 impl GrpcHealth {
@@ -323,12 +345,10 @@ impl GrpcHealth {
         self.reporter
             .set_not_serving::<UsageServiceServer<UsageApi>>()
             .await;
-        if self.git_module {
-            for service_name in gtl_server::SERVICE_NAMES {
-                self.reporter
-                    .set_service_status(service_name, tonic_health::ServingStatus::NotServing)
-                    .await;
-            }
+        for service_name in &self.module_services {
+            self.reporter
+                .set_service_status(*service_name, tonic_health::ServingStatus::NotServing)
+                .await;
         }
         self.reporter
             .set_service_status("", tonic_health::ServingStatus::NotServing)
@@ -336,16 +356,21 @@ impl GrpcHealth {
     }
 }
 
-/// Reflection over the application's services, and the git module's when it started.
-fn reflection_builder(git_module: bool) -> tonic_reflection::server::Builder<'static> {
-    let builder = tonic_reflection::server::Builder::configure()
+/// Reflection over the application's services, and each module's that started.
+fn reflection_builder(
+    git_module: bool,
+    tasks_module: bool,
+) -> tonic_reflection::server::Builder<'static> {
+    let mut builder = tonic_reflection::server::Builder::configure()
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
         .register_encoded_file_descriptor_set(tonic_health::pb::FILE_DESCRIPTOR_SET);
     if git_module {
-        builder.register_encoded_file_descriptor_set(gtl_wire::FILE_DESCRIPTOR_SET)
-    } else {
-        builder
+        builder = builder.register_encoded_file_descriptor_set(gtl_wire::FILE_DESCRIPTOR_SET);
     }
+    if tasks_module {
+        builder = builder.register_encoded_file_descriptor_set(pwf_wire::FILE_DESCRIPTOR_SET);
+    }
+    builder
 }
 
 /// Reports every application service as serving.

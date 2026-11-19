@@ -314,11 +314,7 @@ async fn import(state: &AppState, watcher: &mut TaskDirectoryWatcher, entry: &mu
     if let Ok((_, resolved, _)) = &imported {
         match resolved {
             Ok(resolved) => {
-                report_conflict_copies(
-                    entry,
-                    resolved,
-                    state.replication_timing.conflict_copy_grace,
-                );
+                report_conflict_copies(entry, resolved, state.conflict_copy_grace);
             }
             Err(error) => tracing::warn!(%error, "resolving task conflict copies failed"),
         }
@@ -395,11 +391,10 @@ fn permitted_conflict_copies(
     state: &AppState,
     entry: &WatchedProject,
 ) -> Option<BTreeSet<TaskFilePath>> {
-    let config = state.replication.as_ref()?;
-    if config.resolves_conflicts_first() {
+    if state.fleet.borrow().resolves_conflicts_first() {
         return None;
     }
-    let grace = state.replication_timing.conflict_copy_grace;
+    let grace = state.conflict_copy_grace;
     Some(
         entry
             .conflict_copies

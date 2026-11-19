@@ -8,6 +8,9 @@ import "pwf/v1/project_landing.proto";
 service ProjectService {
   rpc AddVaultProject(AddVaultProjectRequest) returns (AddVaultProjectResponse);
   rpc AddProject(AddProjectRequest) returns (AddProjectResponse);
+  // This box's name and the boxes that replicate the tasks module with it, whose main landing
+  // fast-forwards.
+  rpc GetFleet(GetFleetRequest) returns (GetFleetResponse);
   rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
   rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
   rpc PauseProject(PauseProjectRequest) returns (PauseProjectResponse);
@@ -151,3 +154,10 @@ message UpdateProjectRequest {
 }
 
 message UpdateProjectResponse {}
+
+message GetFleetRequest {}
+
+message GetFleetResponse {
+  string box_name = 1;
+  repeated string peers = 2;
+}

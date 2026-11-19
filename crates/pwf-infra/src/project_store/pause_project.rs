@@ -15,7 +15,7 @@ pub(super) async fn execute(
     let id = project_id.as_ref();
     let rows = project_returning!(
         r#"
-        UPDATE projects
+        UPDATE tasks_projects
         SET paused_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE id = ? AND paused_at IS NULL
         "#,
@@ -27,7 +27,7 @@ pub(super) async fn execute(
     let (row, changed) = match rows.into_iter().next() {
         Some(row) => (row, true),
         None => (
-            project_query!("WHERE projects.id = ?", id)
+            project_query!("WHERE tasks_projects.id = ?", id)
                 .fetch_optional(&mut *transaction)
                 .await
                 .map_err(|error| unexpected("reading paused project", error))?

@@ -7,7 +7,6 @@ pub mod project_store;
 pub mod project_task_files;
 pub mod project_task_location;
 pub mod project_worktree;
-pub mod replica_store;
 pub mod task_change_log;
 pub mod task_conflict_copies;
 pub mod task_file_observer;

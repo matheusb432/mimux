@@ -4,7 +4,8 @@ use nutype::nutype;
 use thiserror::Error;
 
 /// Longest accepted group name, in ASCII characters.
-pub const TASK_GROUP_NAME_LEN_MAX: usize = 64;
+/// Leaves a group's replicated key, `<project ID>/<name>`, within the replica layer's key bound.
+pub const TASK_GROUP_NAME_LEN_MAX: usize = 59;
 
 /// Names one task group, unique within its project, with the snake-case rules of tags.
 ///

@@ -58,3 +58,37 @@ impl DoctorReport {
             .any(|check| check.status == CheckStatus::Fail)
     }
 }
+
+impl From<Check> for crate::pb::DoctorCheck {
+    fn from(check: Check) -> Self {
+        Self {
+            name: check.name,
+            status: match check.status {
+                CheckStatus::Pass => crate::pb::DoctorCheckStatus::Pass,
+                CheckStatus::Warning => crate::pb::DoctorCheckStatus::Warning,
+                CheckStatus::Fail => crate::pb::DoctorCheckStatus::Fail,
+            } as i32,
+            detail: check.detail,
+            action: check.action,
+        }
+    }
+}
+
+/// Reads a check the module reported; a status this release does not know reads as failed.
+impl From<crate::pb::DoctorCheck> for Check {
+    fn from(check: crate::pb::DoctorCheck) -> Self {
+        Self {
+            name: check.name,
+            status: match crate::pb::DoctorCheckStatus::try_from(check.status) {
+                Ok(crate::pb::DoctorCheckStatus::Pass) => CheckStatus::Pass,
+                Ok(crate::pb::DoctorCheckStatus::Warning) => CheckStatus::Warning,
+                Ok(
+                    crate::pb::DoctorCheckStatus::Fail | crate::pb::DoctorCheckStatus::Unspecified,
+                )
+                | Err(_) => CheckStatus::Fail,
+            },
+            detail: check.detail,
+            action: check.action,
+        }
+    }
+}

@@ -70,6 +70,17 @@ impl ProjectService for ProjectGrpcService {
             .map_err(add_project_status)
     }
 
+    async fn get_fleet(
+        &self,
+        _request: Request<pb::GetFleetRequest>,
+    ) -> Result<Response<pb::GetFleetResponse>, Status> {
+        let fleet = self.state.fleet.borrow().clone();
+        Ok(Response::new(pb::GetFleetResponse {
+            box_name: fleet.box_name().to_string(),
+            peers: fleet.peers().iter().map(ToString::to_string).collect(),
+        }))
+    }
+
     async fn get_project(
         &self,
         request: Request<pb::GetProjectRequest>,

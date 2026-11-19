@@ -15,12 +15,13 @@ const OBSERVATION_TIMEOUT: Duration = Duration::from_secs(5);
 async fn state() -> anyhow::Result<(tempfile::TempDir, AppState)> {
     let root = tempfile::tempdir()?;
     let database_path = root.path().join("pwf.sqlite3");
-    pwf_migrator::run(&database_path).await?;
+    crate::state::migrate_test_database(&database_path).await?;
     let pool = pwf_infra::database::build_pool(&database_path).await?;
     let state = AppState::new(
         pool,
         HomeDirectory::new(root.path().to_path_buf()),
         TomlSettingsStore::new(Some(root.path().join("config.toml"))),
+        crate::state::standalone_fleet(),
     );
     Ok((root, state))
 }

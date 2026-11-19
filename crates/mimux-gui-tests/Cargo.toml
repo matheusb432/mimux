@@ -49,6 +49,8 @@ mimux-terminal-engine = { workspace = true }
 mimux-transport = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 prost = { workspace = true }
+pwf-client = { workspace = true }
+pwf-local-transport = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
