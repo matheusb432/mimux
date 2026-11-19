@@ -70,10 +70,19 @@ mod terminal {
     /// The search prompt's footer hint.
     const SEARCH_HINT: &str = "enter keep query";
 
+    /// The TUI wraps each frame in a synchronized update, which vt100 does not track.
+    const FRAME_BEGIN: &[u8] = b"\x1b[?2026h";
+    const FRAME_END: &[u8] = b"\x1b[?2026l";
+
     struct Terminal {
         session: OsSession,
         parser: vt100::Parser,
         bytes_read: usize,
+        /// A frame's writes can reach the PTY in several reads, and its upper rows can already
+        /// match while its lower rows still show the previous frame.
+        frame_open: bool,
+        /// The end of the last read, which can hold the start of a split frame marker.
+        frame_marker_tail: Vec<u8>,
         _tools: Option<tempfile::TempDir>,
     }
 
@@ -111,6 +120,8 @@ mod terminal {
                 session,
                 parser: vt100::Parser::new(40, 140, 0),
                 bytes_read: 0,
+                frame_open: false,
+                frame_marker_tail: Vec::new(),
                 _tools: tools,
             }
         }
@@ -143,28 +154,28 @@ mod terminal {
         fn expect(&mut self, text: &str) {
             let deadline = Instant::now() + Duration::from_secs(10);
             self.read_available().unwrap();
-            while !self.parser.screen().contents().contains(text) && Instant::now() < deadline {
+            while !(self.screen_shows(text) && !self.frame_open) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
                 self.read_available().unwrap();
             }
             let screen = self.parser.screen().contents();
             assert!(
-                screen.contains(text),
-                "Terminal did not show {text:?}:\n{screen}"
+                screen.contains(text) && !self.frame_open,
+                "Terminal did not finish a frame showing {text:?}:\n{screen}"
             );
         }
 
         fn expect_absent(&mut self, text: &str) {
             let deadline = Instant::now() + Duration::from_secs(10);
             self.read_available().unwrap();
-            while self.parser.screen().contents().contains(text) && Instant::now() < deadline {
+            while (self.screen_shows(text) || self.frame_open) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
                 self.read_available().unwrap();
             }
             let screen = self.parser.screen().contents();
             assert!(
-                !screen.contains(text),
-                "Terminal still showed {text:?}:\n{screen}"
+                !screen.contains(text) && !self.frame_open,
+                "Terminal did not finish a frame without {text:?}:\n{screen}"
             );
         }
 
@@ -194,7 +205,7 @@ mod terminal {
             let deadline = Instant::now() + Duration::from_secs(10);
             self.read_available().unwrap();
             let mut actual = self.record_ids();
-            while actual != ids && Instant::now() < deadline {
+            while (actual != ids || self.frame_open) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
                 self.read_available().unwrap();
                 actual = self.record_ids();
@@ -230,9 +241,43 @@ mod terminal {
             Ok(())
         }
 
+        fn screen_shows(&self, text: &str) -> bool {
+            self.parser.screen().contents().contains(text)
+        }
+
+        /// Waits until the TUI finishes a frame written after `bytes_before` had been read.
+        fn expect_frame_after(&mut self, bytes_before: usize) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            self.read_available().unwrap();
+            while (self.bytes_read == bytes_before || self.frame_open) && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(10));
+                self.read_available().unwrap();
+            }
+            assert!(
+                self.bytes_read > bytes_before && !self.frame_open,
+                "Terminal did not finish a new frame:\n{}",
+                self.parser.screen().contents()
+            );
+        }
+
         fn process_bytes(&mut self, bytes: &[u8]) {
             self.bytes_read += bytes.len();
             self.parser.process(bytes);
+            let mut window = std::mem::take(&mut self.frame_marker_tail);
+            window.extend_from_slice(bytes);
+            let marker_last = |marker: &[u8]| {
+                window
+                    .windows(marker.len())
+                    .rposition(|candidate| candidate == marker)
+            };
+            match (marker_last(FRAME_BEGIN), marker_last(FRAME_END)) {
+                (Some(begin), end) => self.frame_open = end.is_none_or(|end| end < begin),
+                (None, Some(_)) => self.frame_open = false,
+                (None, None) => {}
+            }
+            let tail_start = window.len().saturating_sub(FRAME_BEGIN.len() - 1);
+            self.frame_marker_tail = window.split_off(tail_start);
         }
     }
 
@@ -248,27 +293,26 @@ mod terminal {
     fn idle_terminal_stays_quiet_and_resizing_redraws_the_current_screen() {
         let fixture = Fixture::new();
         let mut terminal = fixture.spawn(None);
-        std::thread::sleep(Duration::from_millis(150));
-        terminal.read_available().unwrap();
+        // A change feed that connects after the first load reloads once more; "live" without the
+        // loading spinner follows that reload.
+        terminal.expect("1 record  live");
         let bytes = terminal.bytes_read;
+        // Spans several frames of a pending load's spinner animation.
         std::thread::sleep(Duration::from_millis(360));
         terminal.read_available().unwrap();
-        assert_eq!(terminal.bytes_read, bytes, "An idle TUI must not redraw.");
+        assert_eq!(
+            terminal.bytes_read,
+            bytes,
+            "An idle TUI must not redraw:\n{}",
+            terminal.parser.screen().contents()
+        );
         terminal
             .session
             .get_process_mut()
             .set_window_size(60, 30)
             .unwrap();
         terminal.parser.screen_mut().set_size(30, 60);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while terminal.bytes_read == bytes && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-            terminal.read_available().unwrap();
-        }
-        assert!(
-            terminal.bytes_read > bytes,
-            "Resize must repaint the screen."
-        );
+        terminal.expect_frame_after(bytes);
         terminal.expect("FOO  active");
         terminal.expect("FOO-0001");
         terminal.send("?");
