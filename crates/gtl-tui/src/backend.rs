@@ -30,7 +30,7 @@ use super::{
     document::Document,
     overview::{
         SectionLoaded, SectionRead,
-        pending::{LISTING_PAGES_MAX, ListedProject, ListingRequest, ProjectListing},
+        pending::{ListedProject, ListingRequest, ListingStep, ProjectListing, listing_step},
         section::{SectionContent, SectionSource},
     },
     push::PushStart,
@@ -342,7 +342,8 @@ pub(super) fn list_projects(
     })
 }
 
-/// Lists the active projects in `request`'s scope and order, at most [`LISTING_PAGES_MAX`]
+/// Lists the active projects in `request`'s scope and order, at most
+/// [`LISTING_PAGES_MAX`](crate::overview::pending::LISTING_PAGES_MAX)
 /// pages, then queries each one's status as Projects does, without following changes.
 pub(super) fn list_pending_projects(
     request: ListingRequest,
@@ -351,19 +352,16 @@ pub(super) fn list_pending_projects(
         let mut viewer = gtl_client::ViewerClient::connect_local().await?;
         let mut projects = Vec::new();
         let mut cursor = ViewerProjectsCursor::First;
-        for _ in 0..LISTING_PAGES_MAX {
+        let mut pages_read = 0;
+        let extent = loop {
             let page = viewer.list_projects(request.page(cursor)).await?;
-            let Some(last) = page.projects().last() else {
-                break;
-            };
-            cursor = ViewerProjectsCursor::After(last.id.clone());
-            let shown = u32::try_from(page.projects().len()).unwrap_or(u32::MAX);
-            let complete = page.count_before().saturating_add(shown) >= page.total();
+            pages_read += 1;
             projects.extend_from_slice(page.projects());
-            if complete {
-                break;
+            match listing_step(&page, pages_read) {
+                ListingStep::Read(next) => cursor = next,
+                ListingStep::Stop(extent) => break extent,
             }
-        }
+        };
         let ids = projects.iter().map(|project| project.id.clone()).collect();
         let mut statuses = query_project_statuses(&viewer, ids)
             .filter_map(|(project_id, result)| async move { Some((project_id, result.ok()?)) })
@@ -376,7 +374,10 @@ pub(super) fn list_pending_projects(
                 project,
             })
             .collect();
-        Ok(ProjectListing { projects: listed })
+        Ok(ProjectListing {
+            projects: listed,
+            extent,
+        })
     })
 }
 

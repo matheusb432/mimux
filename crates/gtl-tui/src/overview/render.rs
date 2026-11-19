@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::{
     FileEntry, Mode, Overview, PanelLayout, WrappedLines,
     history::OverviewHistory,
-    pending::{ListingState, PendingProjects},
+    pending::{ListingExtent, ListingState, PendingProjects},
     rows::{self, OverviewRow, RowFiles},
     section::{FileList, Section, SectionContent, SectionSource, SectionState},
 };
@@ -256,6 +256,11 @@ fn pending_summary(overview: &Overview, pending: &PendingProjects) -> String {
         push::commits_label(commit_total(overview)),
         pending.scope_name().to_owned(),
     ];
+    if let ListingState::Listed(listing) = &pending.listing
+        && let ListingExtent::Cut { total } = listing.extent
+    {
+        parts.push(format!("listed {} of {total}", listing.projects.len()));
+    }
     if pending.listing_running || matches!(pending.listing, ListingState::Listing) {
         parts.push("◌ listing".into());
     }
@@ -300,10 +305,15 @@ fn empty_commits(overview: &Overview, keybindings: &TuiKeybindings) -> String {
         ListingState::Failed(message) => message.clone(),
         ListingState::Listed(listing) => {
             let listed = listing.projects.len();
-            let projects = format!(
-                "Nothing pending in {listed} {}",
-                if listed == 1 { "project" } else { "projects" }
-            );
+            let projects = match listing.extent {
+                ListingExtent::Complete => format!(
+                    "Nothing pending in {listed} {}",
+                    if listed == 1 { "project" } else { "projects" }
+                ),
+                ListingExtent::Cut { total } => {
+                    format!("Nothing pending in the first {listed} of {total} projects")
+                }
+            };
             match crate::help::first_key(keybindings, TuiKeybindingAction::OpenProjects) {
                 Some(key) => format!("{projects}; press {key} for Projects"),
                 None => projects,

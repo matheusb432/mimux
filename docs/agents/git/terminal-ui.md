@@ -30,11 +30,11 @@ The files panel follows the highlighted row from the loaded overview: the header
 
 ### Pending projects
 
-The pending Overview lists pages of up to 100 active projects through `ListViewerProjects` in its scope and the shared `projects_sort` order, at most `LISTING_PAGES_MAX` pages, then queries their statuses as Projects does, at most `STATUS_QUERIES_MAX` (4) at once, matching the server's status workers, without watching.
+The pending Overview lists pages of up to 100 active projects through `ListViewerProjects` in its scope and the shared `projects_sort` order, at most `LISTING_PAGES_MAX` pages, keeping the last page's total when that cap leaves projects unlisted, then queries their statuses as Projects does, at most `STATUS_QUERIES_MAX` (4) at once, matching the server's status workers, without watching.
 A project gets a section when `ViewerProjectStatus::review_class()` is `Pending`, meaning commits ahead or a dirty working tree; paused projects, failed status queries, and absent or unavailable statuses are left out.
 Each section reads the project's default unpushed comparison; sections keep the listing's order whatever order their reads finish in, and each shows loading, its content, or its failure.
 The client starts at most `SECTION_READS_MAX` (4) section reads at once, matching the server's bound, and counts reads of sections no longer shown until they return.
-The header reads `PENDING`, the section and commit counts, and the scope; with no section, the commits panel says Nothing pending in the listed count of projects and names the Projects key.
+The header reads `PENDING`, the section and commit counts, the scope, and, when the page cap left projects unlisted, how many of the scope's total it listed; with no section, the commits panel says Nothing pending in the listed count of projects, or in the first listed count of the total when cut, and names the Projects key.
 The pin, the launch directory's repository or the project Enter opened from Projects, comes first and keeps its section whether or not it is pending or managed, named by its directory unless the catalogue names it.
 Listed projects wait for the pin's first read, which reports its repository root, so a managed pin is never listed twice; a launch directory outside any repository drops the pin when that read reports `RepositoryFailure::NotARepository`.
 Enter in Projects pins its project and highlights its header, reading it only when it has no section yet; the previous pin returns to its listed place or leaves, and an explicit comparison gives way to the pending Overview in Projects' scope.

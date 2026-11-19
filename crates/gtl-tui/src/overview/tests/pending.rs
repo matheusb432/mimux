@@ -22,7 +22,8 @@ use gtl_wire::{
     },
     viewer::{
         projects::{
-            ViewerProject, ViewerProjectBranchComparison, ViewerProjectStatus, ViewerProjectsCursor,
+            ViewerProject, ViewerProjectBranchComparison, ViewerProjectPage, ViewerProjectStatus,
+            ViewerProjectsCursor,
         },
         push::CreateViewerPush,
     },
@@ -37,7 +38,10 @@ use crate::{
     document::Document,
     overview::{
         ONLY_ONE_COMPARISON, SECTION_READ_RACES_MAX, SECTION_READS_MAX, SectionRead,
-        pending::{ListedProject, ListingRequest, ProjectListing, project_source},
+        pending::{
+            LISTING_PAGES_MAX, ListedProject, ListingExtent, ListingRequest, ListingStep,
+            ProjectListing, listing_step, project_source,
+        },
         rows::{OverviewRow, RowKey},
         section::{SectionContent, SectionSource, SectionState},
     },
@@ -99,7 +103,18 @@ fn clean_project(id: &str, name: &str) -> ListedProject {
 }
 
 fn listing(projects: Vec<ListedProject>) -> ProjectListing {
-    ProjectListing { projects }
+    ProjectListing {
+        projects,
+        extent: ListingExtent::Complete,
+    }
+}
+
+/// `projects` as a listing that stopped at the page cap among `total` active projects.
+fn cut_listing(projects: Vec<ListedProject>, total: u32) -> ProjectListing {
+    ProjectListing {
+        projects,
+        extent: ListingExtent::Cut { total },
+    }
 }
 
 /// Three pending projects, in the order a sort listed them, among clean ones.
@@ -1005,6 +1020,65 @@ fn a_landing_without_a_matching_section_reads_nothing() {
         "delta has no section"
     );
     assert!(screen.take_listing_request().is_none());
+}
+
+#[test]
+fn a_listing_reads_the_next_page_until_its_scope_ends_or_the_page_cap() {
+    let page = |count_before, total| {
+        let projects = vec![
+            project("AA", "alpha", ProjectStatus::Active),
+            project("BB", "beta", ProjectStatus::Active),
+        ];
+        ViewerProjectPage::try_new(projects, total, count_before).unwrap()
+    };
+    let after_beta = ListingStep::Read(ViewerProjectsCursor::After(
+        ProjectId::try_new("BB".to_owned()).unwrap(),
+    ));
+    assert_eq!(listing_step(&page(0, 5), 1), after_beta);
+    assert_eq!(listing_step(&page(0, 5), LISTING_PAGES_MAX - 1), after_beta);
+    assert_eq!(
+        listing_step(&page(0, 5), LISTING_PAGES_MAX),
+        ListingStep::Stop(ListingExtent::Cut { total: 5 })
+    );
+    assert_eq!(
+        listing_step(&page(3, 5), LISTING_PAGES_MAX),
+        ListingStep::Stop(ListingExtent::Complete),
+        "the last page completes the listing even at the cap"
+    );
+    assert_eq!(
+        listing_step(&page(3, 5), 1),
+        ListingStep::Stop(ListingExtent::Complete)
+    );
+    let empty = ViewerProjectPage::try_new(Vec::new(), 5, 3).unwrap();
+    assert_eq!(
+        listing_step(&empty, 1),
+        ListingStep::Stop(ListingExtent::Complete)
+    );
+}
+
+#[test]
+fn a_listing_cut_at_the_page_cap_says_how_many_projects_it_listed() {
+    let mut cut = listed(unpinned(), cut_listing(three_pending().projects, 1500));
+    let rendered = screen_rows(&mut cut, 140, 30).join("\n");
+    assert!(
+        rendered.contains("3 projects · 3 commits · default scope · listed 4 of 1500"),
+        "{rendered}"
+    );
+    let mut complete = listed(unpinned(), three_pending());
+    let rendered = screen_rows(&mut complete, 140, 30).join("\n");
+    assert!(
+        rendered.contains("3 projects · 3 commits · default scope"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("listed "), "{rendered}");
+
+    let clean = vec![clean_project("AA", "alpha"), clean_project("BB", "beta")];
+    let mut empty = listed(unpinned(), cut_listing(clean, 1500));
+    let rendered = screen_rows(&mut empty, 140, 30).join("\n");
+    assert!(
+        rendered.contains("Nothing pending in the first 2 of 1500 projects; press P for Projects"),
+        "{rendered}"
+    );
 }
 
 #[test]

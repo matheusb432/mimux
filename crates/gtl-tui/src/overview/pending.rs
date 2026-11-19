@@ -12,8 +12,8 @@ use gtl_models::{
     settings::ProjectsSort,
 };
 use gtl_wire::viewer::projects::{
-    ListViewerProjects, ViewerProject, ViewerProjectStatus, ViewerProjectsCursor,
-    ViewerProjectsPageSize,
+    ListViewerProjects, ViewerProject, ViewerProjectPage, ViewerProjectStatus,
+    ViewerProjectsCursor, ViewerProjectsPageSize,
 };
 
 use super::section::SectionSource;
@@ -48,6 +48,41 @@ impl ListedProject {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProjectListing {
     pub projects: Vec<ListedProject>,
+    pub extent: ListingExtent,
+}
+
+/// Whether a listing read every active project in its scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ListingExtent {
+    #[default]
+    Complete,
+    /// The listing stopped at [`LISTING_PAGES_MAX`] pages of the scope's `total` active projects.
+    Cut { total: u32 },
+}
+
+/// What a listing does after reading a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListingStep {
+    Read(ViewerProjectsCursor),
+    Stop(ListingExtent),
+}
+
+/// Reads the page after `page` while projects remain and fewer than [`LISTING_PAGES_MAX`] pages
+/// were read, counting `page` among `pages_read`.
+pub(crate) fn listing_step(page: &ViewerProjectPage, pages_read: usize) -> ListingStep {
+    let Some(last) = page.projects().last() else {
+        return ListingStep::Stop(ListingExtent::Complete);
+    };
+    let shown = u32::try_from(page.projects().len()).unwrap_or(u32::MAX);
+    if page.count_before().saturating_add(shown) >= page.total() {
+        return ListingStep::Stop(ListingExtent::Complete);
+    }
+    if pages_read >= LISTING_PAGES_MAX {
+        return ListingStep::Stop(ListingExtent::Cut {
+            total: page.total(),
+        });
+    }
+    ListingStep::Read(ViewerProjectsCursor::After(last.id.clone()))
 }
 
 /// A listing the runtime should read.
