@@ -36,8 +36,10 @@ The module keeps a tab's name with its saved snapshot, and refuses to rename a t
 
 The toolbar picks the unified or side-by-side layout and Changes only or the full file, which the module keeps for every tab, collapses or expands every file, opens the find bar, makes the tab Live, which follows changes while you work, pins it, closes the other tabs, refreshes it, which resolves its comparison again, and pushes.
 In the diff, clicking a file's header folds it, and Mark reviewed at its right end, or Alt+R for the file at the top, marks it reviewed for its exact content, which the terminal pager shares.
-Clicking a row selects it, Shift-click or a drag extends the selection, Ctrl+A selects every row, and Ctrl+C copies the selected rows' source text in full, even past where the diff cuts a long line short, in row order, with the newer side of each side-by-side row.
-With `copy_with_line_context` in gtl's `config.toml` on, as it is by default, each file's lines follow its path and line numbers, such as `src/lib.rs:12-14`.
+Clicking a row selects it, Shift-click or a drag from its line numbers extends the selection by rows, and Ctrl+A selects every row.
+A drag over the source selects characters instead, from the one under the press to the one under the release, on the side of a side-by-side row where it started; past that side's right edge, or past the characters a long line shows, it reaches the line's end.
+Ctrl+C copies the selected source in full, even past where the diff cuts a long line short: selected rows in row order, with the newer side of each side-by-side row, or exactly the selected characters, cut at whole graphemes, the characters a reader sees, such as a letter with its accent.
+With `copy_with_line_context` in gtl's `config.toml` on, as it is by default, each file's copied rows follow its path and line numbers, such as `src/lib.rs:12-14`; selected characters copy alone.
 Ctrl+F opens the find bar: it searches the shown files' rows, Enter and Shift+Enter move between matches, and the Files list keeps the files that match.
 
 Files lists the shown files with their status, totals, and how many are reviewed; clicking one scrolls to it.

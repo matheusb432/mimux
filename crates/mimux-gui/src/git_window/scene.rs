@@ -4,6 +4,7 @@
 //! `.artifacts/mux-0491/` creates.
 
 use std::{
+    fmt::Write as _,
     path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
@@ -127,6 +128,39 @@ fn ready_rows(controller: &Controller) -> bool {
             .is_some_and(|page| page.rows_settled())
 }
 
+/// The text `copy` puts on the emptied clipboard.
+async fn copied_text(window: &GitWindow, copy: impl FnOnce()) -> anyhow::Result<String> {
+    let clipboard = window.window().clipboard();
+    clipboard.set_text("");
+    copy();
+    let started = Instant::now();
+    loop {
+        let text = clipboard
+            .read_text_future()
+            .await?
+            .as_deref()
+            .unwrap_or_default()
+            .to_owned();
+        if !text.is_empty() {
+            return Ok(text);
+        }
+        anyhow::ensure!(
+            started.elapsed() < STEP_WAIT_MAX,
+            "timed out waiting for the copied text"
+        );
+        glib::timeout_future(Duration::from_millis(100)).await;
+    }
+}
+
+/// The harness's line longer than the characters the git module sends of a row.
+fn long_line() -> String {
+    let counts = (1..=600)
+        .map(|count| count.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{\"counts\":[{counts}]}}")
+}
+
 /// Copies every row of the unified diff and checks the clipboard holds the long line in full and
 /// a removed line before the line that replaced it, keeping the text in `copy.txt`.
 async fn check_copy(
@@ -137,33 +171,10 @@ async fn check_copy(
     let page = controller
         .diff_page()
         .ok_or_else(|| anyhow::anyhow!("the diff page is missing"))?;
-    let clipboard = window.window().clipboard();
-    clipboard.set_text("");
-    page.copy_all_rows();
-    let started = Instant::now();
-    let text = loop {
-        let text = clipboard
-            .read_text_future()
-            .await?
-            .as_deref()
-            .unwrap_or_default()
-            .to_owned();
-        if !text.is_empty() {
-            break text;
-        }
-        anyhow::ensure!(
-            started.elapsed() < STEP_WAIT_MAX,
-            "timed out waiting for the copied rows"
-        );
-        glib::timeout_future(Duration::from_millis(100)).await;
-    };
+    let text = copied_text(window, || page.copy_all_rows()).await?;
     std::fs::write(output.join("copy.txt"), &text)?;
-    let counts = (1..=600)
-        .map(|count| count.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
     anyhow::ensure!(
-        text.contains(&format!("\n{{\"counts\":[{counts}]}}\n")),
+        text.contains(&format!("\n{}\n", long_line())),
         "the copy lacks the long line in full"
     );
     let removed = text.find("max_by_key(|word| word.len())");
@@ -172,6 +183,80 @@ async fn check_copy(
         removed.is_some() && removed < added,
         "the copy lacks a removed line before its replacement"
     );
+    Ok(())
+}
+
+/// Selects as a pointer does, in the unified diff, the long line's characters and those of the
+/// tab-indented line after it, which ends in a combining accent, and checks each copy holds exactly
+/// the selected characters of the full source, and that a click without a drag copies its whole
+/// row, keeping the copies in `selected-characters.txt` and a picture of the last selection.
+async fn check_selected_characters(
+    window: &GitWindow,
+    controller: &Rc<Controller>,
+    output: &Path,
+) -> anyhow::Result<()> {
+    let page = controller
+        .diff_page()
+        .ok_or_else(|| anyhow::anyhow!("the diff page is missing"))?;
+    let canvas = page.canvas();
+    let row = canvas
+        .row_starting_with("{\"counts\":")
+        .ok_or_else(|| anyhow::anyhow!("the long line's row is not loaded"))?;
+    canvas.scroll_to_row(row, 3);
+    glib::timeout_future(SETTLE).await;
+    let long: Vec<char> = long_line().chars().collect();
+    let long_from = |start: usize| long[start..].iter().collect::<String>();
+    let with_line_context = controller
+        .shell()
+        .is_some_and(|shell| shell.preferences.copy_with_line_context);
+    let whole_row = format!(
+        "{}{}\n",
+        if with_line_context {
+            "src/counts.json:1\n"
+        } else {
+            ""
+        },
+        long_line()
+    );
+    let at = |row: u64, column: Option<usize>| canvas.source_position(row, column);
+    let cases = [
+        ("a click", at(row, Some(5)), None, whole_row),
+        (
+            "part of the long line",
+            at(row, Some(11)),
+            Some(at(row, Some(40))),
+            long[11..=40].iter().collect(),
+        ),
+        (
+            "a grapheme with its combining accent",
+            at(row + 1, Some(9)),
+            Some(at(row + 1, Some(17))),
+            "ote: cafe\u{301}".to_owned(),
+        ),
+        (
+            "past the right edge",
+            at(row, Some(2)),
+            Some(at(row, None)),
+            long_from(2),
+        ),
+        (
+            "past the shown characters into the next line's tab",
+            at(row, Some(50)),
+            Some(at(row + 1, Some(12))),
+            format!("{}\n\tnote:", long_from(50)),
+        ),
+    ];
+    let mut copies = String::new();
+    for (name, press, release, expected) in cases {
+        let text = copied_text(window, || canvas.select_and_copy(press, release)).await?;
+        writeln!(copies, "{name}: {text:?}")?;
+        std::fs::write(output.join("selected-characters.txt"), &copies)?;
+        anyhow::ensure!(
+            text == expected,
+            "selecting {name} copied {text:?} instead of {expected:?}"
+        );
+    }
+    picture(window, output, "02-selected-characters").await?;
     Ok(())
 }
 
@@ -199,6 +284,7 @@ async fn steps(window: &Rc<GitWindow>, output: &Path) -> anyhow::Result<()> {
     .await?;
     picture(window, output, "02-project-diff").await?;
     check_copy(window, &controller, output).await?;
+    check_selected_characters(window, &controller, output).await?;
 
     controller.request_shell(|mut client| async move {
         client

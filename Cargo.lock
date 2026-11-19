@@ -7004,6 +7004,8 @@ dependencies = [
  "tonic",
  "tracing",
  "tracing-subscriber",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

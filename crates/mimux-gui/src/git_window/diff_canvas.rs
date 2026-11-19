@@ -1,7 +1,8 @@
 //! Draws the diff document's visible rows: file headers with their fold caret, counts and review
 //! mark, and source rows with line numbers, syntax colors and changed text, in the unified or
 //! split layout the view's identity names. Scrolls with its own scrollbars, folds files, selects
-//! whole rows, and asks its owner to copy them.
+//! whole rows from the gutter or a click and characters by a drag over the source, and asks its
+//! owner to copy them.
 
 use std::{
     cell::{Cell, RefCell},
@@ -15,9 +16,12 @@ use gtl_wire::viewer::{
     ViewerSplitRow, ViewerSyntaxClass, ViewerUnifiedRow,
 };
 use mimux_gui::git_viewer::{
-    copy_text::SelectedRows,
+    copy_text::{CharacterSelection, CopiedSides, CopyRequest, LinePlace, LineSide},
     document::{DiffDocument, DocumentRow, WindowDemand},
     labels::file_status_letter,
+    line_characters::{
+        LinePoint, TAB_STOP_COLUMNS, character_at_column, character_columns, display_width,
+    },
 };
 
 use super::on;
@@ -63,6 +67,63 @@ fn syntax_color(class: ViewerSyntaxClass) -> &'static str {
     }
 }
 
+/// A selection endpoint over a row's source: the document row, and the point within its line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SourcePoint {
+    row: u64,
+    point: LinePoint,
+}
+
+/// The selected rows or characters, from where the selection started to where it reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Selection {
+    Rows {
+        anchor: u64,
+        focus: u64,
+    },
+    /// Characters of one side's lines: `None` in the unified layout.
+    Characters {
+        side: Option<LineSide>,
+        anchor: SourcePoint,
+        focus: SourcePoint,
+    },
+}
+
+impl Selection {
+    /// The first and last selected rows.
+    fn rows(self) -> (u64, u64) {
+        match self {
+            Self::Rows { anchor, focus } => (anchor.min(focus), anchor.max(focus)),
+            Self::Characters { anchor, focus, .. } => {
+                (anchor.row.min(focus.row), anchor.row.max(focus.row))
+            }
+        }
+    }
+}
+
+/// Where the press that a drag continues landed.
+#[derive(Clone, Copy, Debug)]
+enum DragOrigin {
+    /// On the gutter, or extending a row selection: the drag selects rows from this one.
+    Rows { anchor: u64 },
+    /// On a side's source: the drag selects characters from this one once it leaves it.
+    Characters {
+        side: Option<LineSide>,
+        anchor: SourcePoint,
+    },
+}
+
+/// What a pointer position falls on.
+enum PointerTarget {
+    Header(usize),
+    Gutter(u64),
+    Source {
+        side: Option<LineSide>,
+        point: SourcePoint,
+    },
+    Nothing,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
     Context,
@@ -78,8 +139,8 @@ pub(super) struct CanvasEvents {
     pub review_clicked: Box<dyn Fn(usize)>,
     /// The file shown at the top of the canvas changed.
     pub top_file_changed: Box<dyn Fn(Option<usize>)>,
-    /// Ctrl+C asked to copy these selected rows.
-    pub copy_requested: Box<dyn Fn(Vec<SelectedRows>)>,
+    /// Ctrl+C asked to copy the selection.
+    pub copy_requested: Box<dyn Fn(CopyRequest)>,
 }
 
 pub(super) struct DiffCanvas {
@@ -94,8 +155,8 @@ pub(super) struct DiffCanvas {
     char_width: Cell<f64>,
     /// The widest line drawn so far in this view, in characters.
     columns_max: Cell<usize>,
-    /// The selected rows, from the row the selection started at to the row it reached.
-    selection: Cell<Option<(u64, u64)>>,
+    selection: Cell<Option<Selection>>,
+    drag_origin: Cell<Option<DragOrigin>>,
     /// The document row of the find bar's current match.
     found_row: Cell<Option<u64>>,
     top_file: Cell<Option<usize>>,
@@ -132,6 +193,7 @@ impl DiffCanvas {
             char_width: Cell::new(8.0),
             columns_max: Cell::new(0),
             selection: Cell::new(None),
+            drag_origin: Cell::new(None),
             found_row: Cell::new(None),
             top_file: Cell::new(None),
             extent_stale: Cell::new(false),
@@ -259,6 +321,7 @@ impl DiffCanvas {
         if !same_view {
             self.columns_max.set(0);
             self.selection.set(None);
+            self.drag_origin.set(None);
             self.found_row.set(None);
             self.vertical.set_value(0.0);
             self.horizontal.set_value(0.0);
@@ -413,34 +476,163 @@ impl DiffCanvas {
         row
     }
 
-    fn pressed(&self, x: f64, y: f64, extend: bool) {
+    /// The code's left edge and the right edge of `side`'s half, or of the unified row.
+    fn side_bounds(&self, side: Option<LineSide>, digits: u32) -> (f64, f64) {
+        let width = f64::from(self.area.width());
+        let half = (width / 2.0).floor();
+        let code = self.code_start(digits);
+        match side {
+            None => (code, width),
+            Some(LineSide::Older) => (code, half),
+            Some(LineSide::Newer) => (half + code, width),
+        }
+    }
+
+    /// The side whose half `x` falls in, `None` in the unified layout.
+    fn side_at(&self, x: f64) -> Option<LineSide> {
+        let half = (f64::from(self.area.width()) / 2.0).floor();
+        match self.layout.get() {
+            ViewerDiffLayout::Unified => None,
+            ViewerDiffLayout::Split if x < half => Some(LineSide::Older),
+            ViewerDiffLayout::Split => Some(LineSide::Newer),
+        }
+    }
+
+    fn target_at(&self, x: f64, y: f64) -> PointerTarget {
         let row = self.row_at(y);
         let located = self.document.borrow().locate(row);
         match located {
-            Some((file, None)) => self.file_header_pressed(file, x),
-            Some((_, Some(_))) => {
-                let anchor = match (extend, self.selection.get()) {
-                    (true, Some((anchor, _))) => anchor,
-                    _ => row,
-                };
-                self.selection.set(Some((anchor, row)));
-                self.area.queue_draw();
-            }
-            None => {
-                self.selection.set(None);
-                self.area.queue_draw();
+            None => PointerTarget::Nothing,
+            Some((file, None)) => PointerTarget::Header(file),
+            Some((file, Some(_))) => {
+                let digits = self.document.borrow().line_number_digits(file);
+                let side = self.side_at(x);
+                let (code, _) = self.side_bounds(side, digits);
+                if x < code - CODE_PADDING_PX {
+                    PointerTarget::Gutter(row)
+                } else {
+                    let point = self.source_point(row, side, x);
+                    PointerTarget::Source {
+                        side,
+                        point: SourcePoint { row, point },
+                    }
+                }
             }
         }
     }
 
-    fn dragged(&self, _x: f64, y: f64) {
-        if let Some((anchor, _)) = self.selection.get() {
-            let row = self
-                .row_at(y)
-                .min(self.document.borrow().row_count().saturating_sub(1));
-            self.selection.set(Some((anchor, row)));
-            self.area.queue_draw();
+    /// The point of `row`'s line on `side` under `x`: the line's end once `x` passes the side's
+    /// right edge or the characters the row shows, which a long line's full source continues.
+    fn source_point(&self, row: u64, side: Option<LineSide>, x: f64) -> LinePoint {
+        let document = self.document.borrow();
+        let digits = document
+            .locate(row)
+            .map_or(1, |(file, _)| document.line_number_digits(file));
+        let (code, right) = self.side_bounds(side, digits);
+        if x >= right {
+            return LinePoint::End;
         }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "pointer offsets are positive and bounded"
+        )]
+        let column =
+            (((x - code).max(0.0) + self.horizontal.value()) / self.char_width.get()) as usize;
+        character_at_column(shown_text(&document, row, side).unwrap_or_default(), column)
+    }
+
+    fn pressed(&self, x: f64, y: f64, extend: bool) {
+        let extended_anchor = || {
+            self.selection
+                .get()
+                .filter(|_| extend)
+                .map(|selection| match selection {
+                    Selection::Rows { anchor, .. } => anchor,
+                    Selection::Characters { anchor, .. } => anchor.row,
+                })
+        };
+        let (selection, origin) = match self.target_at(x, y) {
+            PointerTarget::Header(file) => {
+                self.drag_origin.set(None);
+                self.file_header_pressed(file, x);
+                return;
+            }
+            PointerTarget::Nothing => (None, None),
+            PointerTarget::Gutter(row) => {
+                let anchor = extended_anchor().unwrap_or(row);
+                (
+                    Some(Selection::Rows { anchor, focus: row }),
+                    Some(DragOrigin::Rows { anchor }),
+                )
+            }
+            PointerTarget::Source { side, point } => match self.selection.get() {
+                Some(Selection::Characters {
+                    side: selected_side,
+                    anchor,
+                    ..
+                }) if extend && selected_side == side => (
+                    Some(Selection::Characters {
+                        side,
+                        anchor,
+                        focus: point,
+                    }),
+                    Some(DragOrigin::Characters { side, anchor }),
+                ),
+                _ => match extended_anchor() {
+                    Some(anchor) => (
+                        Some(Selection::Rows {
+                            anchor,
+                            focus: point.row,
+                        }),
+                        Some(DragOrigin::Rows { anchor }),
+                    ),
+                    None => (
+                        Some(Selection::Rows {
+                            anchor: point.row,
+                            focus: point.row,
+                        }),
+                        Some(DragOrigin::Characters {
+                            side,
+                            anchor: point,
+                        }),
+                    ),
+                },
+            },
+        };
+        self.selection.set(selection);
+        self.drag_origin.set(origin);
+        self.area.queue_draw();
+    }
+
+    /// Extends the pressed selection to the pointer: rows from the gutter, or characters from a
+    /// side's source once the pointer leaves the pressed character, so a click selects its row.
+    fn dragged(&self, x: f64, y: f64) {
+        let Some(origin) = self.drag_origin.get() else {
+            return;
+        };
+        let row = self
+            .row_at(y)
+            .min(self.document.borrow().row_count().saturating_sub(1));
+        let selection = match origin {
+            DragOrigin::Rows { anchor } => Selection::Rows { anchor, focus: row },
+            DragOrigin::Characters { side, anchor } => {
+                let focus = SourcePoint {
+                    row,
+                    point: self.source_point(row, side, x),
+                };
+                if focus == anchor && matches!(self.selection.get(), Some(Selection::Rows { .. })) {
+                    return;
+                }
+                Selection::Characters {
+                    side,
+                    anchor,
+                    focus,
+                }
+            }
+        };
+        self.selection.set(Some(selection));
+        self.area.queue_draw();
     }
 
     fn key(&self, key: gdk::Key, modifiers: gdk::ModifierType) -> glib::Propagation {
@@ -452,7 +644,10 @@ impl DiffCanvas {
             }
             gdk::Key::a if control => {
                 let rows = self.document.borrow().row_count();
-                self.selection.set((rows > 0).then(|| (0, rows - 1)));
+                self.selection.set((rows > 0).then(|| Selection::Rows {
+                    anchor: 0,
+                    focus: rows - 1,
+                }));
                 self.area.queue_draw();
                 glib::Propagation::Stop
             }
@@ -502,21 +697,73 @@ impl DiffCanvas {
         self.scrolled();
     }
 
-    /// Asks the owner to copy the selected rows' full source.
+    /// Asks the owner to copy the selection's full source.
     fn copy_selection(&self) {
-        let Some((anchor, focus)) = self.selection.get() else {
+        let Some(selection) = self.selection.get() else {
             return;
         };
-        let selected = self
-            .document
-            .borrow()
-            .selected_rows(anchor.min(focus), anchor.max(focus));
-        if selected.is_empty() {
-            return;
-        }
+        let (first, last) = selection.rows();
+        let request = {
+            let document = self.document.borrow();
+            let rows = document.selected_rows(first, last);
+            if rows.is_empty() {
+                return;
+            }
+            let characters = match selection {
+                Selection::Rows { .. } => None,
+                Selection::Characters {
+                    side,
+                    anchor,
+                    focus,
+                } => Some(CharacterSelection {
+                    sides: side.map_or(CopiedSides::Merged, CopiedSides::Only),
+                    start: line_place(&document, anchor.min(focus)),
+                    end: line_place(&document, anchor.max(focus)),
+                }),
+            };
+            CopyRequest { rows, characters }
+        };
         if let Some(events) = self.events.borrow().as_ref() {
-            (events.copy_requested)(selected);
+            (events.copy_requested)(request);
         }
+    }
+
+    /// Development only: the document row whose loaded source line starts with `prefix`.
+    pub(super) fn row_starting_with(&self, prefix: &str) -> Option<u64> {
+        let document = self.document.borrow();
+        (0..document.row_count()).find(|&row| {
+            shown_text(&document, row, None).is_some_and(|text| text.starts_with(prefix))
+        })
+    }
+
+    /// Development only: the point over `column` of `row`'s source in the unified layout, or
+    /// past the canvas's right edge without one.
+    pub(super) fn source_position(&self, row: u64, column: Option<usize>) -> (f64, f64) {
+        let document = self.document.borrow();
+        let digits = document
+            .locate(row)
+            .map_or(1, |(file, _)| document.line_number_digits(file));
+        let (code, right) = self.side_bounds(None, digits);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "columns and rows stay far below 2^52"
+        )]
+        let x = column.map_or(right + self.char_width.get(), |column| {
+            code + (column as f64 + 0.5) * self.char_width.get() - self.horizontal.value()
+        });
+        #[expect(clippy::cast_precision_loss, reason = "row counts stay far below 2^52")]
+        let y = (row as f64 + 0.5) * self.row_height.get() - self.vertical.value();
+        (x, y)
+    }
+
+    /// Development only: presses at `from`, drags to `to` when given, and copies the
+    /// selection, as a pointer and Ctrl+C do.
+    pub(super) fn select_and_copy(&self, from: (f64, f64), to: Option<(f64, f64)>) {
+        self.pressed(from.0, from.1, false);
+        if let Some((x, y)) = to {
+            self.dragged(x, y);
+        }
+        self.copy_selection();
     }
 
     // Drawing
@@ -543,10 +790,7 @@ impl DiffCanvas {
         let offset = self.vertical.value();
         let first = self.first_visible_row();
         let last = self.last_visible_row();
-        let selection = self
-            .selection
-            .get()
-            .map(|(anchor, focus)| anchor.min(focus)..=anchor.max(focus));
+        let selection = self.selection.get();
         let document = self.document.borrow();
         #[expect(clippy::cast_precision_loss, reason = "row counts stay far below 2^52")]
         for row in first..=last {
@@ -555,18 +799,31 @@ impl DiffCanvas {
             };
             let y = row as f64 * row_height - offset;
             self.draw_row(snapshot, &document, item, y, width);
-            if selection
-                .as_ref()
-                .is_some_and(|selected| selected.contains(&row))
-            {
-                fill(
+            match selection {
+                Some(Selection::Rows { anchor, focus })
+                    if (anchor.min(focus)..=anchor.max(focus)).contains(&row) =>
+                {
+                    fill(
+                        snapshot,
+                        0.0,
+                        y,
+                        width,
+                        row_height,
+                        rgba4(palette::SELECTION),
+                    );
+                }
+                Some(Selection::Characters {
+                    side,
+                    anchor,
+                    focus,
+                }) => self.draw_selected_characters(
                     snapshot,
-                    0.0,
-                    y,
-                    width,
-                    row_height,
-                    rgba4(palette::SELECTION),
-                );
+                    &document,
+                    (row, y),
+                    side,
+                    (anchor.min(focus), anchor.max(focus)),
+                ),
+                _ => {}
             }
             if self.found_row.get() == Some(row) {
                 fill(snapshot, 0.0, y, width, row_height, rgba4(palette::MATCH));
@@ -578,6 +835,53 @@ impl DiffCanvas {
             && let Some(item) = document.row(header)
         {
             self.draw_row(snapshot, &document, item, 0.0, width);
+        }
+    }
+
+    /// Marks the selected characters of `row`, drawn at `y`: from the start's character on
+    /// its row, through the end's character on its row, and the whole side's source between.
+    fn draw_selected_characters(
+        &self,
+        snapshot: &gtk4::Snapshot,
+        document: &DiffDocument,
+        (row, y): (u64, f64),
+        side: Option<LineSide>,
+        (start, end): (SourcePoint, SourcePoint),
+    ) {
+        if row < start.row || row > end.row {
+            return;
+        }
+        let Some((file, Some(_))) = document.locate(row) else {
+            return;
+        };
+        let (code, right) = self.side_bounds(side, document.line_number_digits(file));
+        let shown = shown_text(document, row, side).unwrap_or_default();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "line widths stay far below 2^52"
+        )]
+        let x_of =
+            |column: usize| code + column as f64 * self.char_width.get() - self.horizontal.value();
+        let from = if row == start.row {
+            x_of(character_columns(shown, start.point).start)
+        } else {
+            code
+        };
+        let to = if row == end.row && end.point != LinePoint::End {
+            x_of(character_columns(shown, end.point).end)
+        } else {
+            right
+        };
+        let (from, to) = (from.clamp(code, right), to.clamp(code, right));
+        if to > from {
+            fill(
+                snapshot,
+                from,
+                y,
+                to - from,
+                self.row_height.get(),
+                rgba4(palette::SELECTION),
+            );
         }
     }
 
@@ -825,13 +1129,14 @@ impl DiffCanvas {
         mark_changes: bool,
         tone: Tone,
     ) {
-        let columns = code.text.chars().count();
+        let columns = display_width(&code.text);
         if columns > self.columns_max.get() {
             self.columns_max.set(columns);
             self.extent_stale.set(true);
         }
         let layout = self.area.create_pango_layout(Some(&code.text));
         layout.set_font_description(Some(&pango::FontDescription::from_string(FONT)));
+        layout.set_tabs(Some(&self.tab_stops()));
         let attributes = pango::AttrList::new();
         if code.omitted_character_count.is_none() {
             for span in &code.spans {
@@ -859,6 +1164,20 @@ impl DiffCanvas {
             );
             self.text_markup(snapshot, &markup, after, y, Some(clip_end));
         }
+    }
+
+    /// Tab stops every [`TAB_STOP_COLUMNS`] columns, where selection places a tab's character.
+    fn tab_stops(&self) -> pango::TabArray {
+        #[expect(clippy::cast_precision_loss, reason = "a small constant")]
+        let columns = TAB_STOP_COLUMNS as f64;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a tab stop a few hundred pixels wide"
+        )]
+        let location = (columns * self.char_width.get() * f64::from(pango::SCALE)).round() as i32;
+        let mut tabs = pango::TabArray::new(1, false);
+        tabs.set_tab(0, pango::TabAlign::Left, location);
+        tabs
     }
 
     fn text_markup(
@@ -889,6 +1208,41 @@ impl DiffCanvas {
         }
         snapshot.restore();
     }
+}
+
+/// The characters `row` shows of its line on `side`, `None` in the unified layout, where it
+/// has one.
+fn shown_text(document: &DiffDocument, row: u64, side: Option<LineSide>) -> Option<&str> {
+    match document.row(row)? {
+        DocumentRow::Unified { row, .. } => match row {
+            ViewerUnifiedRow::Context(source)
+            | ViewerUnifiedRow::Added(source)
+            | ViewerUnifiedRow::Removed(source) => Some(&source.code.text),
+            ViewerUnifiedRow::Meta(_) | ViewerUnifiedRow::Hunk(_) => None,
+        },
+        DocumentRow::Split { row, .. } => match row {
+            ViewerSplitRow::Context { code, .. } => Some(&code.text),
+            ViewerSplitRow::Pair { old, new } => match side {
+                Some(LineSide::Older) => old.as_ref(),
+                Some(LineSide::Newer) | None => new.as_ref(),
+            }
+            .map(|cell| cell.code.text.as_str()),
+            ViewerSplitRow::Meta(_) | ViewerSplitRow::Hunk(_) => None,
+        },
+        DocumentRow::FileHeader { .. } | DocumentRow::Placeholder { .. } => None,
+    }
+}
+
+/// Where `point` lies in its file's rows, unless its row is a file header.
+fn line_place(document: &DiffDocument, point: SourcePoint) -> Option<LinePlace> {
+    let (file, Some(row)) = document.locate(point.row)? else {
+        return None;
+    };
+    Some(LinePlace {
+        file: document.files().get(file)?.id.clone(),
+        row,
+        point: point.point,
+    })
 }
 
 fn insert_span_attributes(

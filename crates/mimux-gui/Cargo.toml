@@ -54,6 +54,8 @@ tokio-util = { workspace = true, features = ["rt"] }
 tonic = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }
 
 # For tests on a paused clock: other workspace members enable the feature, which a build of this
 # package alone lacks otherwise.

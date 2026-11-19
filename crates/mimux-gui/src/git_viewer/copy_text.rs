@@ -1,6 +1,6 @@
 //! The text the git window copies from selected diff rows: each row's full source, which the git
 //! module reads a bounded range at a time, in row order, with an optional header naming each
-//! file's path and line numbers.
+//! file's path and line numbers, or the selected characters of those lines.
 
 use std::ops::Range;
 
@@ -10,6 +10,8 @@ use gtl_wire::viewer::{
     ReadViewerDiffText, VIEWER_ROW_RANGE_MAX_ROWS, ViewerDiffFileId, ViewerDiffTextLine,
     ViewerRowRange, ViewerViewIdentity,
 };
+
+use super::line_characters::{LinePoint, selected_characters};
 
 /// Bounds the text one copy gathers.
 pub const COPY_BYTES_MAX: usize = 32 * 1024 * 1024;
@@ -28,10 +30,54 @@ pub enum LineSide {
     Newer,
 }
 
+/// Which side's lines a copy reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopiedSides {
+    /// Each row's newer line, or its older one where it has no newer.
+    Merged,
+    /// This side's lines, leaving out rows without one.
+    Only(LineSide),
+}
+
+/// A selection endpoint's place in a file's row, by the row's index within the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinePlace {
+    pub file: ViewerDiffFileId,
+    pub row: u32,
+    pub point: LinePoint,
+}
+
+/// A selection of characters: its rows' lines from `start` through `end`, each `None` when
+/// the endpoint lies on a row without a line, such as a file header, so its line copies whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharacterSelection {
+    pub sides: CopiedSides,
+    pub start: Option<LinePlace>,
+    pub end: Option<LinePlace>,
+}
+
+/// What Ctrl+C asks the git window to copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyRequest {
+    pub rows: Vec<SelectedRows>,
+    /// Present when the selection cuts its first and last lines at characters.
+    pub characters: Option<CharacterSelection>,
+}
+
+impl CopyRequest {
+    #[must_use]
+    pub fn sides(&self) -> CopiedSides {
+        self.characters
+            .as_ref()
+            .map_or(CopiedSides::Merged, |characters| characters.sides)
+    }
+}
+
 /// A copied row's source line, from the side the row shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopiedLine {
     pub side: LineSide,
+    pub row_index: u32,
     pub line_number: u32,
     pub text: String,
 }
@@ -39,6 +85,7 @@ pub struct CopiedLine {
 /// The copied lines of one file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopiedFile {
+    pub file: ViewerDiffFileId,
     pub path: String,
     pub lines: Vec<CopiedLine>,
 }
@@ -51,8 +98,7 @@ pub enum CopySelectionError {
     TooLarge,
 }
 
-/// Reads the full source of `selected` rows of the view `identity` names, both sides of each
-/// row, keeping the newer side's line where a row has both.
+/// Reads the full source of `selected` rows of the view `identity` names, from `sides`.
 ///
 /// # Errors
 ///
@@ -62,12 +108,14 @@ pub async fn read_selection(
     client: &mut ViewerClient,
     identity: ViewerViewIdentity,
     selected: &[SelectedRows],
+    sides: CopiedSides,
 ) -> Result<Vec<CopiedFile>, CopySelectionError> {
     let mut files = Vec::with_capacity(selected.len());
     let mut bytes = 0usize;
     for selection in selected {
-        let lines = read_file(client, identity, selection, &mut bytes).await?;
+        let lines = read_file(client, identity, selection, sides, &mut bytes).await?;
         files.push(CopiedFile {
+            file: selection.file.clone(),
             path: selection.path.clone(),
             lines,
         });
@@ -81,12 +129,13 @@ async fn read_file(
     client: &mut ViewerClient,
     identity: ViewerViewIdentity,
     selection: &SelectedRows,
+    sides: CopiedSides,
     bytes: &mut usize,
 ) -> Result<Vec<CopiedLine>, CopySelectionError> {
     let mut lines = Vec::new();
     let mut pending = chunks(selection.rows.clone());
     while let Some(rows) = pending.pop() {
-        let read = match read_rows(client, identity, &selection.file, rows.clone()).await {
+        let read = match read_rows(client, identity, &selection.file, rows.clone(), sides).await {
             Ok(read) => read,
             Err(ViewerClientError::Failed(Failure::Viewer(ViewerFailure::RangeTooLarge)))
                 if rows.len() > 1 =>
@@ -126,19 +175,29 @@ async fn read_rows(
     identity: ViewerViewIdentity,
     file: &ViewerDiffFileId,
     rows: Range<u32>,
+    sides: CopiedSides,
 ) -> Result<Vec<CopiedLine>, ViewerClientError> {
     let row_range = ViewerRowRange::try_new(rows.start, rows.end - rows.start)
         .map_err(|_| ViewerClientError::InvalidMessage)?;
-    let mut request = ReadViewerDiffText {
+    let request = |side| ReadViewerDiffText {
         identity,
         file: file.clone(),
         row_range,
-        old_side: false,
+        old_side: side == LineSide::Older,
     };
-    let newer = client.read_diff_text(request.clone()).await?;
-    request.old_side = true;
-    let older = client.read_diff_text(request).await?;
-    Ok(merge_sides(newer, older))
+    match sides {
+        CopiedSides::Merged => {
+            let newer = client.read_diff_text(request(LineSide::Newer)).await?;
+            let older = client.read_diff_text(request(LineSide::Older)).await?;
+            Ok(merge_sides(newer, older))
+        }
+        CopiedSides::Only(side) => Ok(client
+            .read_diff_text(request(side))
+            .await?
+            .into_iter()
+            .map(|line| copied(side, line))
+            .collect()),
+    }
 }
 
 /// One line per row that has one, in row order: the newer side's where the row has both, as a
@@ -177,6 +236,7 @@ pub fn merge_sides(
 fn copied(side: LineSide, line: ViewerDiffTextLine) -> CopiedLine {
     CopiedLine {
         side,
+        row_index: line.row_index,
         line_number: line.line_number,
         text: line.text,
     }
@@ -201,6 +261,34 @@ pub fn clipboard_text(files: &[CopiedFile], with_line_context: bool) -> String {
             text.push_str(&line.text);
             text.push('\n');
         }
+    }
+    text
+}
+
+/// The clipboard text of `selection`'s characters among `files`: its lines joined by newlines,
+/// the line at its start from the start's character and the line at its end through the end's.
+#[must_use]
+pub fn selected_text(files: &[CopiedFile], selection: &CharacterSelection) -> String {
+    let point_at = |place: Option<&LinePlace>, file: &CopiedFile, line: &CopiedLine| {
+        place.and_then(|place| {
+            (place.file == file.file && place.row == line.row_index).then_some(place.point)
+        })
+    };
+    let mut lines = files.iter().flat_map(|file| {
+        file.lines.iter().map(move |line| {
+            let start = point_at(selection.start.as_ref(), file, line);
+            let end = point_at(selection.end.as_ref(), file, line);
+            selected_characters(
+                &line.text,
+                start.unwrap_or(LinePoint::Character(0)),
+                end.unwrap_or(LinePoint::End),
+            )
+        })
+    });
+    let mut text = lines.next().unwrap_or_default().to_owned();
+    for line in lines {
+        text.push('\n');
+        text.push_str(line);
     }
     text
 }
@@ -296,11 +384,14 @@ mod tests {
 
     fn file(path: &str, lines: &[(LineSide, u32, &str)]) -> CopiedFile {
         CopiedFile {
+            file: ViewerDiffFileId::try_from(path.to_owned()).unwrap(),
             path: path.to_owned(),
             lines: lines
                 .iter()
-                .map(|&(side, line_number, text)| CopiedLine {
+                .zip(0..)
+                .map(|(&(side, line_number, text), row_index)| CopiedLine {
                     side,
+                    row_index,
                     line_number,
                     text: text.to_owned(),
                 })
@@ -327,5 +418,61 @@ mod tests {
             clipboard_text(&files, true),
             "src/a.rs:3-4\nold\nnew\nnext\n\nsrc/b.rs:7 (removed)\ngone\n"
         );
+    }
+
+    fn place(path: &str, row: u32, point: LinePoint) -> LinePlace {
+        LinePlace {
+            file: ViewerDiffFileId::try_from(path.to_owned()).unwrap(),
+            row,
+            point,
+        }
+    }
+
+    #[test]
+    fn selected_text_cuts_the_start_and_end_lines_and_keeps_those_between() {
+        let files = [
+            file(
+                "src/a.rs",
+                &[
+                    (LineSide::Newer, 1, "let first = 1;"),
+                    (LineSide::Newer, 2, "middle"),
+                ],
+            ),
+            file("src/b.rs", &[(LineSide::Newer, 1, "let last = 2;")]),
+        ];
+        let selection = CharacterSelection {
+            sides: CopiedSides::Merged,
+            start: Some(place("src/a.rs", 0, LinePoint::Character(4))),
+            end: Some(place("src/b.rs", 0, LinePoint::Character(7))),
+        };
+        assert_eq!(
+            selected_text(&files, &selection),
+            "first = 1;\nmiddle\nlet last"
+        );
+    }
+
+    #[test]
+    fn selected_text_within_one_line_copies_exactly_its_characters() {
+        let files = [file("data.json", &[(LineSide::Newer, 1, r#"{"id":"x7"}"#)])];
+        let selection = CharacterSelection {
+            sides: CopiedSides::Merged,
+            start: Some(place("data.json", 0, LinePoint::Character(7))),
+            end: Some(place("data.json", 0, LinePoint::Character(8))),
+        };
+        assert_eq!(selected_text(&files, &selection), "x7");
+    }
+
+    #[test]
+    fn selected_text_copies_lines_whole_where_an_endpoint_has_no_line() {
+        let files = [file(
+            "src/a.rs",
+            &[(LineSide::Newer, 1, "one"), (LineSide::Newer, 2, "two")],
+        )];
+        let selection = CharacterSelection {
+            sides: CopiedSides::Merged,
+            start: None,
+            end: Some(place("src/a.rs", 1, LinePoint::End)),
+        };
+        assert_eq!(selected_text(&files, &selection), "one\ntwo");
     }
 }

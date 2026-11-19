@@ -25,7 +25,7 @@ use gtl_wire::{
 };
 use libadwaita::prelude::*;
 use mimux_gui::git_viewer::{
-    copy_text::{CopySelectionError, SelectedRows, clipboard_text, read_selection},
+    copy_text::{CopyRequest, CopySelectionError, clipboard_text, read_selection, selected_text},
     document::{DiffDocument, WindowDemand},
     file_filter::FileFilters,
     labels::{error_text, plural, tab_label, view_title},
@@ -373,9 +373,9 @@ impl DiffPage {
                     page.files.highlight(file);
                 }
             }),
-            copy_requested: Box::new(move |selected| {
+            copy_requested: Box::new(move |request| {
                 if let Some(page) = copy_page.upgrade() {
-                    page.copy_rows(selected);
+                    page.copy(request);
                 }
             }),
         });
@@ -920,12 +920,20 @@ impl DiffPage {
             .canvas
             .document()
             .selected_rows(0, rows.saturating_sub(1));
-        self.copy_rows(selected);
+        self.copy(CopyRequest {
+            rows: selected,
+            characters: None,
+        });
     }
 
-    /// Copies the full source of `selected` rows, which the git module reads, so lines longer
-    /// than the rows it streams copy whole.
-    fn copy_rows(self: &Rc<Self>, selected: Vec<SelectedRows>) {
+    /// Development only: the canvas, for the scene to select through.
+    pub(super) fn canvas(&self) -> &DiffCanvas {
+        &self.canvas
+    }
+
+    /// Copies the full source of the requested rows, or of their selected characters, which the
+    /// git module reads, so lines longer than the rows it streams copy whole.
+    fn copy(self: &Rc<Self>, request: CopyRequest) {
         let Some(controller) = self.controller() else {
             return;
         };
@@ -941,7 +949,14 @@ impl DiffPage {
         controller.request_for(
             COPY_TIMEOUT,
             move |mut client| async move {
-                Ok(read_selection(&mut client, identity, &selected).await)
+                Ok(
+                    read_selection(&mut client, identity, &request.rows, request.sides())
+                        .await
+                        .map(|files| match &request.characters {
+                            Some(characters) => selected_text(&files, characters),
+                            None => clipboard_text(&files, with_line_context),
+                        }),
+                )
             },
             move |controller, result| {
                 let Some(page) = weak.upgrade() else {
@@ -950,12 +965,11 @@ impl DiffPage {
                 if page.copy_generation.get() != generation {
                     return;
                 }
-                match result.map_err(CopySelectionError::from).and_then(|read| read) {
-                    Ok(files) => page
-                        .canvas
-                        .widget()
-                        .clipboard()
-                        .set_text(&clipboard_text(&files, with_line_context)),
+                match result
+                    .map_err(CopySelectionError::from)
+                    .and_then(|read| read)
+                {
+                    Ok(text) => page.canvas.widget().clipboard().set_text(&text),
                     Err(CopySelectionError::Client(error)) => controller.error(&error),
                     Err(error) => controller.toast(&error.to_string()),
                 }

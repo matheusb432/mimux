@@ -69,8 +69,9 @@ pub fn longest_word(text: &str) -> Option<&str> {
     text.split_whitespace().max_by_key(|word| word.chars().count())
 }
 EOF
-    # One line longer than the rows the git module streams, which copying reads in full.
-    printf '{"counts":[%s]}\n' "$(seq -s, 1 600)" >src/counts.json
+    # One line longer than the rows the git module streams, which copying reads in full, and a
+    # tab-indented one ending in a combining accent, which selecting characters copies whole.
+    printf '{"counts":[%s]}\n\tnote: cafe\xcc\x81\n' "$(seq -s, 1 600)" >src/counts.json
     git add src/counts.json && git commit -qam "feat: count lines"
     printf 'Usage notes.\n' >docs/usage.md
     git add docs && git commit -qm "docs: add usage notes"
