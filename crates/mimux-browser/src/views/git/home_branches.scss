@@ -9,22 +9,23 @@
   .home-branches-heading {
     display: flex;
     align-items: center;
-    gap: ui.space(2);
-
-    > .list-row {
-      flex: 1;
-      min-width: 0;
-    }
-
-    > .ui-button {
-      margin-right: ui.space(3);
-    }
+    gap: ui.space(2.5);
+    border-bottom: 1px solid var(--line);
   }
 
-  .home-branches-count {
+  .home-branches-summary {
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--faint);
-    @include ui.type(caption);
+    @include ui.type(xs);
+  }
+
+  .home-branches-to-push {
+    color: var(--accent2);
+    font-weight: var(--font-weight-medium);
   }
 
   .home-branches-chevron {
@@ -37,57 +38,150 @@
     }
   }
 
-  .home-branch-row {
-    display: flex;
-    flex-direction: column;
-    gap: ui.space(1);
-    padding: ui.space(2) ui.space(3);
+  .home-branches-action {
+    display: grid;
+    flex: none;
+    width: ui.space(9.5);
+    place-items: center end;
   }
 
-  .home-branch-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: ui.space(1) ui.space(2);
+  .home-branches-list {
+    padding-top: ui.space(0.5);
+  }
 
-    > .ui-button {
-      margin-left: auto;
-    }
+  .home-branch-row {
+    padding: ui.space(1.25) 0 ui.space(1.25) var(--spacing);
+    border-bottom: 1px solid;
+    @include ui.alpha(border-bottom-color, var(--line), 60%);
+  }
+
+  .home-branch-line {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+    min-height: ui.space(9.5);
   }
 
   .home-branch-project {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-weight: var(--font-weight-medium);
   }
 
-  .home-branch-name,
-  .home-branch-worktree code {
-    color: var(--muted);
-    overflow-wrap: anywhere;
+  // Branch names give way first, so a long one never hides the project or its marks.
+  .home-branch-name {
+    flex: 1 100 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--faint);
     @include ui.type(caption);
+
+    &[data-head="detached"],
+    &[data-head="unreadable"] {
+      font-family: var(--font-sans);
+      font-style: italic;
+    }
   }
 
   .home-branch-marks {
     display: flex;
+    flex: 0 1 auto;
     flex-wrap: wrap;
-    gap: ui.space(2);
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--spacing);
+    margin-left: auto;
   }
 
   .home-branch-mark {
-    color: var(--faint);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing);
+    height: ui.space(5);
+    padding-inline: ui.space(1.5);
+    border: 1px solid;
+    border-radius: var(--radius-md);
+    @include ui.alpha(border-color, var(--text), 6.5%);
+    @include ui.alpha(background-color, var(--text), 4%);
+    color: var(--dim);
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
     @include ui.type(caption);
   }
 
+  .home-branch-dot {
+    flex: none;
+    width: ui.space(1.5);
+    height: ui.space(1.5);
+    border-radius: ui.$round-radius;
+    background-color: var(--warning);
+  }
+
+  .home-branch-remote {
+    color: var(--faint);
+
+    &[data-remote="github"] {
+      color: var(--dim);
+    }
+  }
+
+  .home-branch-worktrees {
+    position: relative;
+    margin: 0 0 ui.space(0.75) ui.space(1.5);
+    padding-left: ui.space(3.5);
+
+    &::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: ui.space(3);
+      left: 0;
+      width: 1px;
+      @include ui.alpha(background-color, var(--faint), 32%);
+    }
+  }
+
   .home-branch-worktree {
+    position: relative;
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: ui.space(2);
-    padding-left: ui.space(2);
+    min-height: ui.space(6);
+
+    &::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: ui.space(-3.5);
+      width: ui.space(2.25);
+      height: 1px;
+      @include ui.alpha(background-color, var(--faint), 32%);
+    }
+  }
+
+  .home-branch-divergence {
+    color: var(--dim);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    @include ui.type(caption);
+  }
+
+  .home-branch-comparison {
     color: var(--faint);
   }
 
-  .home-branches-up-to-date,
+  .home-branches-up-to-date {
+    margin: 0;
+    padding: ui.space(2) var(--spacing);
+    color: var(--faint);
+    @include ui.type(caption);
+  }
+
   .home-branches-excluded {
     margin: 0 ui.space(3) ui.space(3);
     color: var(--faint);
@@ -97,7 +191,47 @@
   .home-branches-plan {
     margin: 0;
     padding-left: ui.space(5);
-    font-family: "Maple Mono", ui-monospace, monospace;
+    font-family: var(--font-mono);
     @include ui.type(caption);
+  }
+}
+
+@mixin home-branches-composition {
+  // The heading draws the divider under the toggle and Push all alike.
+  .home-branches-heading > .list-row {
+    flex: 1;
+    min-width: 0;
+    border-bottom-width: 0;
+  }
+
+  // A glass circle smaller than its touch target, whose edge lines up with the section's, and
+  // whose target reaches into the row's padding instead of heightening it.
+  .home-branches-action > .ui-icon-button {
+    margin: ui.space(-1.5) ui.space(-1.25) ui.space(-1.5) 0;
+
+    &[aria-busy="true"] {
+      opacity: 90%;
+    }
+
+    .ui-icon-button-surface {
+      width: ui.space(8.5);
+      height: ui.space(8.5);
+      border: 1px solid var(--accent2);
+      color: var(--accent2);
+      background-color: var(--icon-button);
+
+      @supports (color: color-mix(in lab, red, red)) {
+        border-color: ui.alpha-color(var(--accent2), 38%);
+        background-color: ui.alpha-color(var(--icon-button), 50%);
+        background-image: linear-gradient(
+          180deg,
+          ui.alpha-color(var(--accent), 20%),
+          ui.alpha-color(var(--accent), 7%)
+        );
+        box-shadow:
+          inset 0 1px 0 ui.alpha-color(var(--text), 8%),
+          0 0 ui.space(3.5) ui.space(-0.5) ui.alpha-color(var(--accent), 22%);
+      }
+    }
   }
 }

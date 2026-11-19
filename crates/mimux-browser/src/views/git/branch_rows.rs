@@ -133,9 +133,9 @@ impl BranchRows {
         rows
     }
 
-    /// Whether Push all has a branch to offer.
-    pub(crate) fn any_pushable(&self) -> bool {
-        self.rows.iter().any(|row| row.pushable)
+    /// How many branches Push all has to offer.
+    pub(crate) fn pushable_count(&self) -> usize {
+        self.rows.iter().filter(|row| row.pushable).count()
     }
 }
 
@@ -264,7 +264,7 @@ mod tests {
             "the box whose copy matches has no mark"
         );
         assert!(row.pushable);
-        assert!(rows.any_pushable());
+        assert_eq!(rows.pushable_count(), 1);
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
 
         assert_eq!(rows.up_to_date, 0);
         assert!(rows.rows[0].pushing);
-        assert!(!rows.any_pushable());
+        assert_eq!(rows.pushable_count(), 0);
     }
 
     #[test]

@@ -35,46 +35,84 @@ fn row(project: &str, name: &str, marks: Vec<BranchMark>, pushable: bool) -> Opt
     })
 }
 
+fn worktree(head: Option<&str>, ahead: u64, behind: u64, changes: Option<u64>) -> WorktreeLine {
+    WorktreeLine {
+        head: head.map_or(BranchHead::Detached, |name| {
+            BranchHead::Branch(name.to_owned())
+        }),
+        comparison: "main".to_owned(),
+        divergence: Some((ahead, behind)),
+        changes: changes.map(BranchMark::Changes),
+    }
+}
+
+fn diverged(remote: RemoteLabel, ahead: u64, behind: u64) -> BranchMark {
+    BranchMark::Diverged {
+        remote,
+        ahead,
+        behind,
+    }
+}
+
+fn gus() -> RemoteLabel {
+    RemoteLabel::OtherBox("gus".to_owned())
+}
+
 fn branch_rows() -> Option<BranchRows> {
+    let atlas = row(
+        "ATL",
+        "atlas",
+        vec![diverged(RemoteLabel::GitHub, 2, 5), diverged(gus(), 62, 0)],
+        false,
+    )?;
     let mut harbor = row(
         "HAR",
         "harbor",
-        vec![
-            BranchMark::Changes(3),
-            BranchMark::Diverged {
-                remote: RemoteLabel::GitHub,
-                ahead: 2,
-                behind: 0,
-            },
-        ],
+        vec![BranchMark::Changes(1), diverged(RemoteLabel::GitHub, 23, 0)],
         true,
     )?;
-    harbor.worktrees = vec![WorktreeLine {
-        head: BranchHead::Branch("har-0042".to_owned()),
-        comparison: "main".to_owned(),
-        divergence: Some((4, 0)),
-        changes: Some(BranchMark::Changes(1)),
-    }];
+    harbor.worktrees = vec![worktree(
+        Some("worktree-agent-5d0c3e91a7f2b648"),
+        1,
+        908,
+        None,
+    )];
     let lumen = row(
         "LUM",
         "lumen",
-        vec![BranchMark::Diverged {
-            remote: RemoteLabel::OtherBox("gus".to_owned()),
-            ahead: 0,
-            behind: 3,
-        }],
-        false,
+        vec![diverged(RemoteLabel::GitHub, 1, 0), diverged(gus(), 1, 0)],
+        true,
     )?;
+    let mut tidewater = row("TID", "tidewater", Vec::new(), false)?;
+    tidewater.head = BranchHead::Branch("feat/tide-table-export-retry".to_owned());
+    tidewater.worktrees = vec![
+        worktree(Some("feat/gauge-drift-report-footer"), 131, 0, None),
+        worktree(Some("fix/pier-lamp-schedule"), 39, 0, Some(3)),
+        worktree(Some("feat/harbor-sync-performance"), 110, 0, None),
+    ];
+    let mut beacon = row("BEA", "beacon", Vec::new(), false)?;
+    beacon.worktrees = vec![worktree(Some("bea-0512"), 3, 586, None)];
     let mut quarry = row(
         "QUA",
         "quarry",
-        vec![BranchMark::NotOnRemote(RemoteLabel::GitHub)],
+        vec![diverged(RemoteLabel::GitHub, 7, 0)],
         true,
     )?;
     quarry.pushing = true;
+    quarry.worktrees = vec![worktree(None, 0, 253, Some(7))];
+    let mut lantern = row(
+        "LAN",
+        "lantern",
+        vec![
+            BranchMark::Changes(12),
+            BranchMark::NotOnRemote(RemoteLabel::GitHub),
+        ],
+        true,
+    )?;
+    lantern.head = BranchHead::Branch("dev/new-beam-rotation".to_owned());
     Some(BranchRows {
-        rows: vec![harbor, lumen, quarry],
-        up_to_date: 7,
+        rows: vec![atlas, harbor, lumen, tidewater, beacon, quarry, lantern],
+        up_to_date: 13,
     })
 }
 

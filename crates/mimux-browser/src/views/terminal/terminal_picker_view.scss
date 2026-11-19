@@ -30,6 +30,11 @@
   .terminal-picker-sessions {
     margin-top: ui.space(6);
 
+    // Home's Branches section closes with its own divider.
+    .home-branches ~ & {
+      margin-top: ui.space(2);
+    }
+
     &>.list-row {
       border-bottom-style: solid;
       border-bottom-width: 0px;

@@ -22,3 +22,7 @@
   @include tasks-view.tasks-view-components;
 
 }
+
+@layer compositions {
+  @include home-branches.home-branches-composition;
+}

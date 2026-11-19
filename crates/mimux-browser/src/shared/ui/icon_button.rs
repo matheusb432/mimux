@@ -2,7 +2,7 @@ use leptos::{html, prelude::*};
 use leptos_use_timeout_fn::{UseTimeoutFnReturn, use_timeout_fn};
 use mimux_models::rgb_color::RgbColor;
 
-use super::{button::ButtonType, loading_ping::LoadingPing};
+use super::{button::ButtonType, loading_ping::LoadingPing, spinner::Spinner};
 
 const ICON_BUTTON_FEEDBACK_DURATION_MILLISECONDS: f64 = 300.0;
 
@@ -21,6 +21,16 @@ pub enum IconButtonTone {
     Accent,
     /// Uses the danger color for destructive actions.
     Danger,
+}
+
+/// Selects what an [`IconButton`] shows in place of its icon while `aria_busy`.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum IconButtonBusyIndicator {
+    /// A pulsing dot once the work outlasts a short delay, so brief work does not flicker.
+    #[default]
+    Ping,
+    /// A turning ring at once, for work the owner started and watches, such as a push.
+    Spinner,
 }
 
 /// Selects the visual emphasis of an [`IconButton`].
@@ -75,6 +85,7 @@ pub fn IconButton(
     #[prop(optional, into)] test_id: MaybeProp<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] aria_busy: Signal<bool>,
+    #[prop(optional)] busy_indicator: IconButtonBusyIndicator,
     #[prop(optional, into)] aria_pressed: MaybeProp<bool>,
     #[prop(optional, into)] autofocus: MaybeProp<bool>,
     #[prop(optional)] preserve_focus: bool,
@@ -137,9 +148,23 @@ pub fn IconButton(
             }
         >
             <IconButtonSurface tone variant>
-                <LoadingPing active=aria_busy inherit_color=true>
-                    {children()}
-                </LoadingPing>
+                {match busy_indicator {
+                    IconButtonBusyIndicator::Ping => {
+                        view! {
+                            <LoadingPing active=aria_busy inherit_color=true>
+                                {children()}
+                            </LoadingPing>
+                        }
+                            .into_any()
+                    }
+                    IconButtonBusyIndicator::Spinner => {
+                        view! {
+                            <span hidden=move || aria_busy.get()>{children()}</span>
+                            <Spinner active=aria_busy />
+                        }
+                            .into_any()
+                    }
+                }}
             </IconButtonSurface>
         </button>
     }

@@ -9,11 +9,16 @@ $round-radius: unquote("calc(infinity * 1px)");
   line-height: var(--text-#{$size}--line-height);
 }
 
+// `$color` at `$opacity`, for browsers with color-mix; `alpha` adds the fallback for one property.
+@function alpha-color($color, $opacity) {
+  @return unquote("color-mix(in oklab, #{$color} #{$opacity}, transparent)");
+}
+
 @mixin alpha($property, $color, $opacity) {
   #{$property}: $color;
 
   @supports (color: color-mix(in lab, red, red)) {
-    #{$property}: unquote("color-mix(in oklab, #{$color} #{$opacity}, transparent)");
+    #{$property}: alpha-color($color, $opacity);
   }
 }
 
