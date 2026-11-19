@@ -230,13 +230,19 @@ export class AttentionPresenter {
     const plan = planNotifications({
       attention: this.#attention,
       notified: new Map(
-        [...this.#notifications].map(([id, { revision }]) => [id, revision]),
+        [...this.#notifications].map(([id, { revision, answerTyped }]) => [
+          id,
+          { revision, answerTyped },
+        ]),
       ),
       seen: this.#seen,
     });
     this.#seen = plan.seen;
     for (const id of plan.withdraw) {
       this.#withdraw(id);
+    }
+    for (const entry of plan.update) {
+      this.#update(entry);
     }
     for (const entry of plan.post) {
       this.#post(entry);
@@ -269,7 +275,39 @@ export class AttentionPresenter {
       title: content.title,
       body: content.body,
     });
-    for (const action of content.actions) {
+    this.#addActions(notification, entry, content.actions);
+    notification.connect("activated", () => this.#showEntry(entry.id));
+    notification.connect("destroy", () => {
+      if (this.#notifications.get(entry.id)?.notification === notification) {
+        this.#notifications.delete(entry.id);
+      }
+    });
+    this.#notifications.set(entry.id, {
+      revision: entry.revision,
+      answerTyped: entry.answerTyped,
+      notification,
+    });
+    source.addNotification(notification);
+  }
+
+  /**
+   * Shows what `entry` says now on its posted notification, in place, so no new banner pops up:
+   * its body and actions, which drop the answers once an answer was typed into its dialog.
+   */
+  #update(entry) {
+    const posted = this.#notifications.get(entry.id);
+    if (posted === undefined) {
+      return;
+    }
+    const content = notificationContent(entry);
+    posted.notification.body = content.body;
+    posted.notification.clearActions();
+    this.#addActions(posted.notification, entry, content.actions);
+    posted.answerTyped = entry.answerTyped;
+  }
+
+  #addActions(notification, entry, actions) {
+    for (const action of actions) {
       notification.addAction(action.label, () => {
         if (action.key === "open") {
           this.#showEntry(entry.id);
@@ -280,17 +318,6 @@ export class AttentionPresenter {
         }
       });
     }
-    notification.connect("activated", () => this.#showEntry(entry.id));
-    notification.connect("destroy", () => {
-      if (this.#notifications.get(entry.id)?.notification === notification) {
-        this.#notifications.delete(entry.id);
-      }
-    });
-    this.#notifications.set(entry.id, {
-      revision: entry.revision,
-      notification,
-    });
-    source.addNotification(notification);
   }
 
   /** Says the quake did not take an answer, and lets the wait notify again. */

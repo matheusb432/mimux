@@ -35,7 +35,7 @@ pub fn attention_variant(attention: &DeskAttention) -> glib::Variant {
 
 /// One entry: `id`, `revision`, `session`, `host` (empty on this machine), `maker`, `title`,
 /// `kind` (`permission`, `question`, or `failed`), `detail`, `since-ms` since the Unix epoch,
-/// `answers` as `a(ss)` of an answer's key and label, and `shown`.
+/// `answers` as `a(ss)` of an answer's key and label, `answer-typed`, and `shown`.
 fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
     let dict = VariantDict::new(None);
     dict.insert("id", entry.id.as_str());
@@ -66,6 +66,7 @@ fn entry_variant(entry: &DeskAttentionEntry) -> glib::Variant {
         .filter_map(|choice| Some((answer_key(&choice.answer)?, choice.label.clone())))
         .collect();
     dict.insert_value("answers", &answers.to_variant());
+    dict.insert("answer-typed", entry.answer_typed);
     dict.insert("shown", entry.shown);
     dict.end()
 }
@@ -195,6 +196,7 @@ mod tests {
                     choice("Allow once", AgentAnswer::AllowOnce),
                     choice("Deny", AgentAnswer::Deny),
                 ],
+                answer_typed: false,
                 shown: false,
             }],
             available: true,
@@ -230,6 +232,7 @@ mod tests {
                 ("deny".to_owned(), "Deny".to_owned()),
             ])
         );
+        assert_eq!(entry.lookup::<bool>("answer-typed").unwrap(), Some(false));
         assert_eq!(dict.lookup::<bool>("available").unwrap(), Some(true));
         let empty = VariantDict::new(Some(&attention_variant(&DeskAttention::default())));
         assert_eq!(empty.lookup::<String>("mark").unwrap().as_deref(), Some(""));

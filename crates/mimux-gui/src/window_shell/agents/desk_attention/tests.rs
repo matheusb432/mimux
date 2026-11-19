@@ -254,11 +254,17 @@ fn a_typed_answer_offers_no_answers_and_points_to_its_terminal() {
     assert_eq!(attention.entries.len(), 1);
     let entry = &attention.entries[0];
     assert_eq!(
-        (entry.kind, entry.detail.as_str(), entry.answers.as_slice()),
+        (
+            entry.kind,
+            entry.detail.as_str(),
+            entry.answers.as_slice(),
+            entry.answer_typed
+        ),
         (
             DeskAttentionKind::Question,
-            "Answer typed, dialog still open; finish it in its terminal",
-            &[][..]
+            "How should pipelines move?",
+            &[][..],
+            true
         )
     );
     let quill = entry.id.clone();

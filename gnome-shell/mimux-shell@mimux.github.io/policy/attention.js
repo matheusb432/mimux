@@ -61,6 +61,7 @@ function decodeEntry(entry) {
     detail: text(entry.detail),
     sinceMs: typeof entry["since-ms"] === "number" ? entry["since-ms"] : null,
     answers,
+    answerTyped: entry["answer-typed"] === true,
     shown: entry.shown === true,
   };
 }
@@ -109,6 +110,9 @@ export function placeLabel(entry) {
 
 /** What an entry asks, in a line. */
 export function askLabel(entry) {
+  if (entry.answerTyped) {
+    return "Answer typed, dialog still open; finish it in its terminal";
+  }
   switch (entry.kind) {
     case "permission":
       return entry.detail === ""
@@ -135,12 +139,13 @@ export function menuRows(attention) {
 
 /**
  * A notification for `entry`: its title and body, and its buttons, each an answer the entry
- * offers among Allow once, Deny, and Retry, then Open, which shows its session in the quake.
+ * offers among Allow once, Deny, and Retry, then Open, which shows its session in the quake. An
+ * entry whose answer was typed into its still open dialog offers only Open.
  */
 export function notificationContent(entry) {
-  const answers = entry.answers.filter((answer) =>
-    NOTIFIED_ANSWERS.includes(answer.key),
-  );
+  const answers = entry.answerTyped
+    ? []
+    : entry.answers.filter((answer) => NOTIFIED_ANSWERS.includes(answer.key));
   const maker = entry.maker === "" ? "An agent" : entry.maker;
   return {
     title: `${maker} · ${placeLabel(entry)}`,
@@ -155,20 +160,22 @@ export function waitKey(entry) {
 }
 
 /**
- * Which notifications to post and which to withdraw, given `attention` now, `notified`, a map
- * from an entry's id to the revision its notification shows, and `seen`, the waits already
- * posted or passed over, oldest first. Each wait is notified at most once, unless the quake shows
- * its session when it arrives; a notification is withdrawn once its wait ended or its session
- * shows. While the quake cannot say what needs the owner, nothing changes, so its return does not
+ * Which notifications to post, update, and withdraw, given `attention` now, `notified`, a map
+ * from an entry's id to the `revision` and `answerTyped` its notification shows, and `seen`, the
+ * waits already posted or passed over, oldest first. Each wait is notified at most once, unless
+ * the quake shows its session when it arrives; a notification is withdrawn once its wait ended or
+ * its session shows, and updated in place, without a new banner, once an answer was typed into
+ * its wait's dialog, which usually closes within a second, so it stops offering answers. While the quake cannot say what needs the owner, nothing changes, so its return does not
  * notify again. Returns the waits to remember as seen: the current ones last, after the most
  * recent others, up to `SEEN_WAITS_MAX` in all unless more are current.
  */
 export function planNotifications({ attention, notified, seen }) {
   if (!attention.available) {
-    return { post: [], withdraw: [], seen };
+    return { post: [], update: [], withdraw: [], seen };
   }
   const { entries } = attention;
   const post = [];
+  const update = [];
   const withdraw = [];
   const currentKeys = new Set(entries.map(waitKey));
   const earlier = [...seen].filter((key) => !currentKeys.has(key));
@@ -179,10 +186,16 @@ export function planNotifications({ attention, notified, seen }) {
     ...currentKeys,
   ]);
   const current = new Map(entries.map((entry) => [entry.id, entry]));
-  for (const [id, revision] of notified) {
+  for (const [id, posted] of notified) {
     const entry = current.get(id);
-    if (entry === undefined || entry.revision !== revision || entry.shown) {
+    if (
+      entry === undefined ||
+      entry.revision !== posted.revision ||
+      entry.shown
+    ) {
       withdraw.push(id);
+    } else if (entry.answerTyped !== posted.answerTyped) {
+      update.push(entry);
     }
   }
   for (const entry of entries) {
@@ -191,7 +204,7 @@ export function planNotifications({ attention, notified, seen }) {
     }
     post.push(entry);
   }
-  return { post, withdraw, seen: nextSeen };
+  return { post, update, withdraw, seen: nextSeen };
 }
 
 /**

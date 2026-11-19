@@ -62,6 +62,7 @@ test("attention reads missing and malformed keys as defaults", () => {
       detail: "",
       sinceMs: null,
       answers: [{ key: "retry", label: "Retry turn" }],
+      answerTyped: false,
       shown: false,
     },
   ]);
@@ -152,7 +153,10 @@ test("each wait is notified once and withdrawn once it ends or its session shows
       notified.delete(id);
     }
     for (const posted of plan.post) {
-      notified.set(posted.id, posted.revision);
+      notified.set(posted.id, {
+        revision: posted.revision,
+        answerTyped: posted.answerTyped,
+      });
     }
     seen = plan.seen;
     return {
@@ -183,15 +187,66 @@ test("each wait is notified once and withdrawn once it ends or its session shows
   expect(apply(aNext)).toEqual({ post: ["a@3"], withdraw: [] });
 });
 
+test("a typed answer updates its wait's notification in place to offer only Open", () => {
+  const options = [
+    ["option-0", "Shim"],
+    ["allow-once", "Allow once"],
+  ];
+  const asked = entry("q", {
+    kind: "question",
+    detail: "Which way?",
+    answers: options,
+  });
+  const typed = entry("q", {
+    kind: "question",
+    detail: "Which way?",
+    answers: [],
+    "answer-typed": true,
+  });
+  const [askedEntry] = attention(asked).entries;
+  const [typedEntry] = attention(typed).entries;
+  const notified = new Map([
+    ["q", { revision: 1, answerTyped: askedEntry.answerTyped }],
+  ]);
+  const seen = new Set(["q@1"]);
+  expect(
+    planNotifications({ attention: attention(asked), notified, seen }),
+  ).toEqual({ post: [], update: [], withdraw: [], seen });
+  const plan = planNotifications({
+    attention: attention(typed),
+    notified,
+    seen,
+  });
+  expect([plan.post, plan.withdraw]).toEqual([[], []]);
+  expect(plan.update.map(waitKey)).toEqual(["q@1"]);
+  expect(notificationContent(plan.update[0])).toEqual({
+    title: "Claude · q",
+    body: "Answer typed, dialog still open; finish it in its terminal",
+    actions: [{ key: "open", label: "Open" }],
+  });
+  expect(menuRows(attention(typed))[0].ask).toBe(
+    "Answer typed, dialog still open; finish it in its terminal",
+  );
+  expect(
+    notificationContent(
+      attention(entry("p", { "answer-typed": true })).entries[0],
+    ).actions,
+  ).toEqual([{ key: "open", label: "Open" }]);
+  notified.set("q", { revision: 1, answerTyped: typedEntry.answerTyped });
+  expect(
+    planNotifications({ attention: attention(typed), notified, seen }),
+  ).toEqual({ post: [], update: [], withdraw: [], seen });
+});
+
 test("a quake that cannot say what waits leaves notifications as they are", () => {
-  const notified = new Map([["a", 1]]);
+  const notified = new Map([["a", { revision: 1, answerTyped: false }]]);
   const seen = new Set(["a@1"]);
   expect(
     planNotifications({ attention: UNAVAILABLE_ATTENTION, notified, seen }),
-  ).toEqual({ post: [], withdraw: [], seen });
+  ).toEqual({ post: [], update: [], withdraw: [], seen });
   expect(
     planNotifications({ attention: attention(entry("a")), notified, seen }),
-  ).toEqual({ post: [], withdraw: [], seen: new Set(["a@1"]) });
+  ).toEqual({ post: [], update: [], withdraw: [], seen: new Set(["a@1"]) });
 });
 
 test("seen waits are capped, keeping the current ones and the most recent others", () => {
