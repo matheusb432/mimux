@@ -30,7 +30,8 @@
   },
   "navigation": {
     "terminal": "Terminal",
-    "files": "Files"
+    "files": "Files",
+    "tasks": "Tasks"
   },
   "application": {
     "startup_failed": "Mimux could not start",
@@ -1625,5 +1626,51 @@
     "keybars_body": "Check each keybar that should show this action.",
     "save_title": "Save",
     "save_body": "Save applies these placements to every menu and keybar."
+  },
+  "git": {
+    "branches": "Branches",
+    "up_to_date_one": "{{ count }} up to date",
+    "up_to_date_other": "{{ count }} up to date",
+    "push": "Push",
+    "push_all": "Push all",
+    "github": "GitHub",
+    "not_on": "not on {{ remote }}",
+    "not_on_title": "{{ remote }} had no branch of this name at its last fetch",
+    "detached": "detached",
+    "unreadable": "unreadable",
+    "uncommitted_one": "{{ count }} uncommitted file",
+    "uncommitted_other": "{{ count }} uncommitted files",
+    "uncommitted_unknown": "Its uncommitted changes could not be read",
+    "diverged": "{{ ahead }} commits not on {{ remote }} and {{ behind }} behind it, as of its last fetch",
+    "remote_unknown": "How it compares with {{ remote }} could not be read",
+    "pushed": "Pushed {{ subject }}",
+    "already_pushed": "Already on GitHub",
+    "push_failed": "Couldn't push: {{ reason }}",
+    "push_all_title": "Push all branches?",
+    "push_all_description": "Pushes these branches to GitHub without forcing.",
+    "push_all_excluded": "Push-all exclusions leave out {{ projects }}",
+    "nothing_to_push": "Nothing to push",
+    "pushed_nothing": "Pushed nothing",
+    "pushed_count_one": "Pushed {{ count }} branch",
+    "pushed_count_other": "Pushed {{ count }} branches",
+    "push_all_failed": "Couldn't push all: {{ reason }}"
+  },
+  "tasks": {
+    "loading": "Loading tasks…",
+    "none": "No open tasks",
+    "unavailable": "Tasks could not be read: {{ reason }}",
+    "hidden_one": "{{ count }} more not shown",
+    "hidden_other": "{{ count }} more not shown",
+    "running": "running",
+    "waiting": "waiting",
+    "priority": "{{ tier }} priority",
+    "effort": "{{ tier }} effort",
+    "start": "Start",
+    "start_title": "Start an agent on {{ id }}?",
+    "start_description": "Runs pwf session {{ id }} in a new session of this project, with pwf's default agent and settings.",
+    "start_failed": "Couldn't start {{ id }}: {{ reason }}",
+    "read_failed": "Couldn't read {{ id }}: {{ reason }}",
+    "empty_body": "This task has no description.",
+    "back": "Tasks"
   }
 }

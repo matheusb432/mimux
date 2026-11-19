@@ -3,6 +3,7 @@
 @mixin presentation-styles {
   .project-workspace-files,
   .project-workspace-app,
+  .project-workspace-tasks,
   .project-workspace-settings {
     display: flex;
     min-height: 0;

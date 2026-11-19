@@ -2,6 +2,7 @@ use mimux_models::{
     GatewayMachine, HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost,
     apps::{AppId, AppLink},
 };
+use pwf_models::task::TaskId;
 
 use crate::views::{
     apps::app_screen_view::LINK_QUERY, projects::workspace_navigation::ProjectSection,
@@ -16,6 +17,7 @@ pub(super) const TERMINAL_QUERY: &str = "term";
 pub(super) const SECTION_QUERY: &str = "view";
 pub(super) const DIRECTORY_QUERY: &str = "directory";
 pub(super) const UPLOADS_QUERY: &str = "uploads";
+pub(super) const TASK_QUERY: &str = "task";
 pub(super) const ENABLED_QUERY_VALUE: &str = "1";
 
 /// URL slot `host:n + 1` addresses the project session with index `n` on the machine `host`, so
@@ -66,6 +68,8 @@ pub(super) struct WorkspaceRoute {
     pub uploads: bool,
     /// Where an app section's frame opens; URLs carry it only for app sections.
     pub link: AppLink,
+    /// The task the Tasks section opens; URLs carry it only for that section.
+    pub task: Option<TaskId>,
 }
 
 impl WorkspaceRoute {
@@ -93,6 +97,7 @@ impl WorkspaceRoute {
             directory: None,
             uploads: false,
             link: AppLink::default(),
+            task: None,
         };
         for (key, value) in query {
             match key.as_ref() {
@@ -100,6 +105,9 @@ impl WorkspaceRoute {
                 UPLOADS_QUERY => route.uploads = value == ENABLED_QUERY_VALUE,
                 LINK_QUERY if route.section.app().is_some() => {
                     route.link = AppLink::try_new(value.into_owned()).unwrap_or_default();
+                }
+                TASK_QUERY if route.section == ProjectSection::Tasks => {
+                    route.task = TaskId::try_new(value.into_owned()).ok();
                 }
                 _ => {}
             }
@@ -119,6 +127,7 @@ impl WorkspaceRoute {
             directory: None,
             uploads: false,
             link: AppLink::default(),
+            task: None,
         })
     }
 
@@ -134,6 +143,7 @@ impl WorkspaceRoute {
             directory: None,
             uploads: false,
             link: AppLink::default(),
+            task: None,
         }
     }
 
@@ -189,6 +199,13 @@ impl WorkspaceRoute {
         if self.section.app().is_some() && !self.link.as_ref().is_empty() {
             query.append_pair(LINK_QUERY, self.link.as_ref());
         }
+        if let Some(task) = self
+            .task
+            .as_ref()
+            .filter(|_| self.section == ProjectSection::Tasks)
+        {
+            query.append_pair(TASK_QUERY, task.as_ref());
+        }
         let query = query.finish();
         if query.is_empty() {
             path
@@ -201,6 +218,25 @@ impl WorkspaceRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tasks_section_carries_the_task_it_opens() {
+        let route =
+            WorkspaceRoute::parse("/workspaces/projects/mux/2/tasks", "task=MUX-0496").unwrap();
+        assert_eq!(route.section, ProjectSection::Tasks);
+        assert_eq!(route.task.as_ref().map(AsRef::as_ref), Some("MUX-0496"));
+        assert_eq!(
+            route.url(),
+            "/workspaces/projects/mux/2/tasks?task=MUX-0496"
+        );
+
+        let files = WorkspaceRoute::parse("/workspaces/projects/mux/2/files", "task=MUX-0496");
+        assert_eq!(
+            files.unwrap().task,
+            None,
+            "only the Tasks section opens a task"
+        );
+    }
 
     #[test]
     fn workspace_routes_preserve_slot_and_file_location() {

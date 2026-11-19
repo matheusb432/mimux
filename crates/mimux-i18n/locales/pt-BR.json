@@ -30,7 +30,8 @@
   },
   "navigation": {
     "terminal": "Terminal",
-    "files": "Arquivos"
+    "files": "Arquivos",
+    "tasks": "Tarefas"
   },
   "application": {
     "startup_failed": "Não foi possível iniciar o Mimux",
@@ -1625,5 +1626,51 @@
     "keybars_body": "Marque cada barra de teclas que deve mostrar esta ação.",
     "save_title": "Salvar",
     "save_body": "Salvar aplica estas posições a todos os menus e barras de teclas."
+  },
+  "git": {
+    "branches": "Branches",
+    "up_to_date_one": "{{ count }} em dia",
+    "up_to_date_other": "{{ count }} em dia",
+    "push": "Enviar",
+    "push_all": "Enviar todos",
+    "github": "GitHub",
+    "not_on": "fora de {{ remote }}",
+    "not_on_title": "{{ remote }} não tinha um branch com este nome na última busca",
+    "detached": "desanexado",
+    "unreadable": "ilegível",
+    "uncommitted_one": "{{ count }} arquivo não commitado",
+    "uncommitted_other": "{{ count }} arquivos não commitados",
+    "uncommitted_unknown": "Não foi possível ler as alterações não commitadas",
+    "diverged": "{{ ahead }} commits fora de {{ remote }} e {{ behind }} atrás dele, desde a última busca",
+    "remote_unknown": "Não foi possível comparar com {{ remote }}",
+    "pushed": "{{ subject }} enviado",
+    "already_pushed": "Já está no GitHub",
+    "push_failed": "Não foi possível enviar: {{ reason }}",
+    "push_all_title": "Enviar todos os branches?",
+    "push_all_description": "Envia estes branches ao GitHub sem forçar.",
+    "push_all_excluded": "As exclusões do push-all deixam de fora {{ projects }}",
+    "nothing_to_push": "Nada para enviar",
+    "pushed_nothing": "Nada enviado",
+    "pushed_count_one": "{{ count }} branch enviado",
+    "pushed_count_other": "{{ count }} branches enviados",
+    "push_all_failed": "Não foi possível enviar todos: {{ reason }}"
+  },
+  "tasks": {
+    "loading": "Carregando tarefas…",
+    "none": "Nenhuma tarefa aberta",
+    "unavailable": "Não foi possível ler as tarefas: {{ reason }}",
+    "hidden_one": "Mais {{ count }} não exibida",
+    "hidden_other": "Mais {{ count }} não exibidas",
+    "running": "em execução",
+    "waiting": "aguardando",
+    "priority": "prioridade {{ tier }}",
+    "effort": "esforço {{ tier }}",
+    "start": "Iniciar",
+    "start_title": "Iniciar um agente em {{ id }}?",
+    "start_description": "Executa pwf session {{ id }} em uma nova sessão deste projeto, com o agente e as configurações padrão do pwf.",
+    "start_failed": "Não foi possível iniciar {{ id }}: {{ reason }}",
+    "read_failed": "Não foi possível ler {{ id }}: {{ reason }}",
+    "empty_body": "Esta tarefa não tem descrição.",
+    "back": "Tarefas"
   }
 }

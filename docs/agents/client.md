@@ -100,6 +100,13 @@ Manage profile combines layout selection and project membership; appearance and 
 Projects opens the catalog for creation, editing, and deletion.
 The Profiles overview route redirects to Home.
 
+## Git and tasks modules
+
+The client reaches the git and tasks modules' services through [the shared client](../../crates/mimux-client/src/lib.rs) and follows their changes on the shared streaming session, which mimux-server feeds from [each module in process](../../crates/mimux-server/src/webtransport/modules.rs); a module's failure reads in its own words through [the module status message](../../crates/mimux-browser/src/shared/grpc.rs).
+[Home's Branches section](../../crates/mimux-browser/src/views/git/home_branches.rs) sits below the projects and shows the git module's [branch state](git/project-status.md#branch-state) as the native terminal's [Branches zone](../gui/agents.md#branches) does: [its rows](../../crates/mimux-browser/src/views/git/branch_rows.rs) list the checkouts with something to see and count the rest as up to date, Push pushes one branch to GitHub, and Push all lists what its dry run would push and what push-all exclusions leave out before pushing; the section remembers its fold in this browser, and push outcomes arrive as toasts.
+Each project workspace's drawer offers a Tasks section, [the project's active pwf tasks](../../crates/mimux-browser/src/views/tasks/tasks_view.rs) as pwf folds them into groups and blockers, read again after each change to the project's tasks.
+The section's route carries the opened task in its `task` query, so the browser's back closes it; [the task's page](../../crates/mimux-browser/src/views/tasks/task_detail.rs) renders its body as Markdown with any HTML shown as text, and Start, once confirmed, [runs `pwf session <ID> -y`](../../crates/mimux-browser/src/views/tasks/start_task.rs) in a new session of the project on the context's machine and opens it.
+
 ## Headers and controls
 
 Use [PageTitle](../../crates/mimux-browser/src/shared/ui/page_title.rs), including through [AppBar](../../crates/mimux-browser/src/shared/ui/app_bar.rs), for headings.

@@ -39,6 +39,7 @@ use crate::{
     views::{
         agents::usage_strip::UsageStrip,
         details::details_project::DetailsProjectPlaceholders,
+        git::home_branches::HomeBranches,
         profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
         projects::api::query::{invalidate_project_queries, use_list_projects},
         settings::system_settings::SystemSettingsContext,
@@ -158,6 +159,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                     <StatusState message=t_string!(i18n, workspace.no_projects) />
                 </Show>
                 <HomeProjectList />
+                <HomeBranches />
                 <div
                     class="terminal-picker-sessions"
                     data-tour=home_tour::MORE_PLACES_ANCHOR.value()

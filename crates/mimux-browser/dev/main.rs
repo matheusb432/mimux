@@ -49,6 +49,14 @@ mod views {
         pub(crate) mod details_lifecycle;
         pub(crate) mod details_project;
     }
+    pub(crate) mod git {
+        pub(crate) mod branch_rows;
+        pub(crate) mod branches_section;
+    }
+    pub(crate) mod tasks {
+        pub(crate) mod task_lines;
+        pub(crate) mod task_list;
+    }
 }
 mod tab_rail_multi_option;
 mod xterm_preview;

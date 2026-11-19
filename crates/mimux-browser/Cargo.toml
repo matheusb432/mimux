@@ -22,6 +22,10 @@ base64 = "0.22.1"
 bytes = { workspace = true }
 holt-book = { version = "0.2.1", optional = true }
 mimux-models = { workspace = true }
+gtl-models = { workspace = true }
+gtl-wire = { workspace = true, features = ["grpc"] }
+pwf-models = { workspace = true }
+pwf-wire = { workspace = true }
 mimux-client = { workspace = true, features = ["grpc-web"] }
 mimux-i18n = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }

@@ -8,6 +8,8 @@ pub(crate) enum ProjectSection {
     #[default]
     Terminal,
     Files,
+    /// The project's open pwf tasks.
+    Tasks,
     /// Project settings, which the workspace's gear opens rather than its drawer.
     Settings,
     /// A configured local app, framed for the workspace's project.
@@ -17,11 +19,13 @@ pub(crate) enum ProjectSection {
 impl ProjectSection {
     pub(crate) const TERMINAL: &str = "terminal";
     pub(crate) const FILES: &str = "files";
+    pub(crate) const TASKS: &str = "tasks";
     pub(crate) const SETTINGS: &str = "settings";
     /// The path segment app sections start with, followed by the app's ID.
     pub(crate) const APPS: &str = "apps";
     const TERMINAL_BYTES: &[u8] = Self::TERMINAL.as_bytes();
     const FILES_BYTES: &[u8] = Self::FILES.as_bytes();
+    const TASKS_BYTES: &[u8] = Self::TASKS.as_bytes();
     const SETTINGS_BYTES: &[u8] = Self::SETTINGS.as_bytes();
 
     /// Parses the sections whose path is one fixed segment.
@@ -29,6 +33,7 @@ impl ProjectSection {
         match value.as_bytes() {
             Self::TERMINAL_BYTES => Some(Self::Terminal),
             Self::FILES_BYTES => Some(Self::Files),
+            Self::TASKS_BYTES => Some(Self::Tasks),
             Self::SETTINGS_BYTES => Some(Self::Settings),
             _ => None,
         }
@@ -46,7 +51,7 @@ impl ProjectSection {
     pub(crate) const fn app(&self) -> Option<&AppId> {
         match self {
             Self::App(app) => Some(app),
-            Self::Terminal | Self::Files | Self::Settings => None,
+            Self::Terminal | Self::Files | Self::Tasks | Self::Settings => None,
         }
     }
 }
@@ -57,6 +62,7 @@ impl Display for ProjectSection {
         match self {
             Self::Terminal => formatter.write_str(Self::TERMINAL),
             Self::Files => formatter.write_str(Self::FILES),
+            Self::Tasks => formatter.write_str(Self::TASKS),
             Self::Settings => formatter.write_str(Self::SETTINGS),
             Self::App(app) => write!(formatter, "{}/{app}", Self::APPS),
         }

@@ -101,6 +101,24 @@ pub(crate) fn report_request_error(
     }
 }
 
+/// Words for a failed call to a module's service, which answers in its own words rather than
+/// with Mimux's error details.
+pub(crate) fn module_status_message(locale: Locale, status: &Status) -> String {
+    match RequestError::from(status.clone()) {
+        RequestError::Timeout => td_string!(locale, errors.client.timeout).to_owned(),
+        RequestError::Unauthenticated => {
+            td_string!(locale, errors.client.unauthenticated).to_owned()
+        }
+        RequestError::InvalidResponse => {
+            td_string!(locale, errors.client.invalid_response).to_owned()
+        }
+        RequestError::Transport | RequestError::Api { .. } if status.message().is_empty() => {
+            td_string!(locale, errors.client.transport).to_owned()
+        }
+        RequestError::Transport | RequestError::Api { .. } => status.message().to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use mimux_i18n::{Locale, list_projects_error_message, update_project_error_message};

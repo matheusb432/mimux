@@ -3,6 +3,8 @@
 @use "../../views/details/details_project" as details-project;
 @use "../../views/details/details_lifecycle" as details-lifecycle;
 @use "../../views/terminal/home_projects" as home-projects;
+@use "../../views/git/home_branches" as home-branches;
+@use "../../views/tasks/tasks_view" as tasks-view;
 
 @layer components {
   @include details-lifecycle.details-lifecycle-components;
@@ -14,5 +16,9 @@
   @include app-item-row.app-item-row-components;
 
   @include details-app-buttons.details-app-buttons-components;
+
+  @include home-branches.home-branches-components;
+
+  @include tasks-view.tasks-view-components;
 
 }

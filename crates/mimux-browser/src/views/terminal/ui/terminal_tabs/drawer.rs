@@ -78,6 +78,16 @@ pub(super) fn TerminalDrawer(
                 >
                     <LucideIcon icon=icondata::LuFolder size=16 />
                 </TerminalDrawerMode>
+                <TerminalDrawerMode
+                    section=ProjectSection::Tasks
+                    label=Signal::derive(move || t_string!(i18n, navigation.tasks).to_owned())
+                    active_section
+                    tour=None
+                    controls
+                    disabled=unavailable
+                >
+                    <LucideIcon icon=icondata::LuListTodo size=16 />
+                </TerminalDrawerMode>
                 <For each=move || apps.get() key=|app| app.id.clone() let:app>
                     <TerminalDrawerMode
                         section=ProjectSection::App(app.id.clone())

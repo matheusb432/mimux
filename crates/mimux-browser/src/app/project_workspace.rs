@@ -40,6 +40,7 @@ use crate::{
             project_settings_view::project_detail_view::ProjectDetail,
             workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
         },
+        tasks::tasks_view::TasksView,
         terminal::api::use_session_project,
     },
 };
@@ -494,6 +495,7 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
                 .map_or(ProjectSection::Terminal, |route| route.section.clone())
         })
     });
+    let tasks = tasks_section(context.clone(), route);
     let files_visited = RwSignal::new(false);
     Effect::new(move |_| {
         if section.get() == ProjectSection::Files {
@@ -544,6 +546,7 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
                 <ProjectFiles navigation=files />
             </div>
         </Show>
+        <ProjectTasks tasks project_id section shown />
         <Show when=move || {
             shown.get() && section.get() == ProjectSection::Settings
         }>
@@ -566,6 +569,100 @@ pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
                     }
                 })
         }}
+    }
+}
+
+/// The context's Tasks section while it shows.
+#[component]
+fn ProjectTasks(
+    tasks: TasksSection,
+    project_id: Memo<Option<ProjectId>>,
+    section: Memo<ProjectSection>,
+    shown: Memo<bool>,
+) -> impl IntoView {
+    let tasks_shown = move || shown.get() && section.get() == ProjectSection::Tasks;
+    view! {
+        <Show when=tasks_shown>
+            {
+                let tasks = tasks.clone();
+                move || {
+                    let tasks = tasks.clone();
+                    project_id
+                        .get()
+                        .map(|project| {
+                            view! {
+                                <div class="project-workspace-tasks">
+                                    <TasksView
+                                        project
+                                        context=tasks.context
+                                        selected=tasks.selected
+                                        select=tasks.select
+                                        on_started=tasks.on_started
+                                    />
+                                </div>
+                            }
+                        })
+                }
+            }
+        </Show>
+    }
+}
+
+/// What the Tasks section of a context reads from and asks of the route.
+#[derive(Clone)]
+struct TasksSection {
+    context: HostSession,
+    selected: Signal<Option<pwf_models::task::TaskId>>,
+    select: Callback<Option<pwf_models::task::TaskId>>,
+    on_started: Callback<HostSession>,
+}
+
+/// Opening a task pushes a history entry; closing one the section opened goes back to it, so the
+/// browser's back closes a task as the section's own back does.
+fn tasks_section(context: HostSession, route: Memo<Option<WorkspaceRoute>>) -> TasksSection {
+    let navigate = use_guarded_navigate();
+    let navigation = super::application_navigation::use_app_navigation();
+    let opened_here = StoredValue::new(false);
+    let selected = Signal::derive(move || {
+        route.with(|route| route.as_ref().and_then(|route| route.task.clone()))
+    });
+    let select = Callback::new(move |task: Option<pwf_models::task::TaskId>| {
+        let Some(mut workspace) = route.get_untracked() else {
+            return;
+        };
+        workspace.section = ProjectSection::Tasks;
+        let replace = match &task {
+            Some(_) => {
+                opened_here.set_value(true);
+                false
+            }
+            None if opened_here.get_value() => {
+                opened_here.set_value(false);
+                if window()
+                    .history()
+                    .and_then(|history| history.back())
+                    .is_ok()
+                {
+                    return;
+                }
+                true
+            }
+            None => true,
+        };
+        workspace.task = task;
+        navigate(
+            &workspace.url(),
+            NavigateOptions {
+                replace,
+                ..NavigateOptions::default()
+            },
+        );
+    });
+    TasksSection {
+        context,
+        selected,
+        select,
+        on_started: Callback::new(move |session| navigation.terminal.created(session)),
     }
 }
 

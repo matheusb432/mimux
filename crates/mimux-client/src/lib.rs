@@ -279,6 +279,17 @@ pub fn request<T>(message: T) -> Request<T> {
     request_with_timeout(message, REQUEST_TIMEOUT)
 }
 
+/// A request to the tasks module, which refuses one that does not name pwf's release.
+#[must_use]
+pub fn tasks_request<T>(message: T) -> Request<T> {
+    let mut request = request(message);
+    request.metadata_mut().insert(
+        pwf_wire::CLIENT_VERSION_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(pwf_wire::RELEASE),
+    );
+    request
+}
+
 /// A request that names the configured host whose own Mimux answers it, or none for this machine.
 pub trait HostRequest {
     fn host(&self) -> Option<&str>;
@@ -456,12 +467,14 @@ pub struct MimuxClient {
     usage: UsageServiceClient<ClientTransport>,
     /// Boxed, since every client holds one and only the CLI uses it.
     workspace: Box<WorkspaceServiceClient<ClientTransport>>,
-    /// The git module's project service, which the native terminal's Agents sidebar follows.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The git module's project service, which the native terminal's Agents sidebar and the
+    /// browser's Branches follow.
     git_projects: gtl_wire::v1::project_service_client::ProjectServiceClient<ClientTransport>,
     /// Where the browser transport sends each call, which browser uploads, sent apart from the
     /// transport, follow too; a native client's channel stays on the endpoint it names.
     route: gateway_route::GatewayRoute,
+    /// The tasks module's task service, whose requests [`tasks_request`] builds.
+    tasks: pwf_wire::pb::task_service_client::TaskServiceClient<ClientTransport>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -552,7 +565,9 @@ impl MimuxClient {
 impl MimuxClient {
     fn new(transport: ClientTransport, route: gateway_route::GatewayRoute) -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
+            tasks: pwf_wire::pb::task_service_client::TaskServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             git_projects: gtl_wire::v1::project_service_client::ProjectServiceClient::new(
                 transport.clone(),
             )
@@ -628,12 +643,17 @@ impl MimuxClient {
     }
 
     /// The git module's project service on the same server.
-    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn git_projects(
         &self,
     ) -> gtl_wire::v1::project_service_client::ProjectServiceClient<ClientTransport> {
         self.git_projects.clone()
+    }
+
+    /// The tasks module's task service on the same server; send it [`tasks_request`]s.
+    #[must_use]
+    pub fn tasks(&self) -> pwf_wire::pb::task_service_client::TaskServiceClient<ClientTransport> {
+        self.tasks.clone()
     }
 
     #[must_use]

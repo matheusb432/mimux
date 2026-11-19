@@ -1,0 +1,103 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin home-branches-components {
+  .home-branches {
+    border-top: 1px solid var(--line);
+    margin-top: ui.space(2);
+  }
+
+  .home-branches-heading {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+
+    > .list-row {
+      flex: 1;
+      min-width: 0;
+    }
+
+    > .ui-button {
+      margin-right: ui.space(3);
+    }
+  }
+
+  .home-branches-count {
+    flex: 1;
+    color: var(--faint);
+    @include ui.type(caption);
+  }
+
+  .home-branches-chevron {
+    display: grid;
+    color: var(--faint);
+    @include ui.transition(transform);
+
+    &[data-open="true"] {
+      transform: rotate(180deg);
+    }
+  }
+
+  .home-branch-row {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1);
+    padding: ui.space(2) ui.space(3);
+  }
+
+  .home-branch-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ui.space(1) ui.space(2);
+
+    > .ui-button {
+      margin-left: auto;
+    }
+  }
+
+  .home-branch-project {
+    font-weight: var(--font-weight-medium);
+  }
+
+  .home-branch-name,
+  .home-branch-worktree code {
+    color: var(--muted);
+    overflow-wrap: anywhere;
+    @include ui.type(caption);
+  }
+
+  .home-branch-marks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: ui.space(2);
+  }
+
+  .home-branch-mark {
+    color: var(--faint);
+    white-space: nowrap;
+    @include ui.type(caption);
+  }
+
+  .home-branch-worktree {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ui.space(2);
+    padding-left: ui.space(2);
+    color: var(--faint);
+  }
+
+  .home-branches-up-to-date,
+  .home-branches-excluded {
+    margin: 0 ui.space(3) ui.space(3);
+    color: var(--faint);
+    @include ui.type(caption);
+  }
+
+  .home-branches-plan {
+    margin: 0;
+    padding-left: ui.space(5);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(caption);
+  }
+}
