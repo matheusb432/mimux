@@ -49,7 +49,9 @@ esac
 "#;
 
 /// Streams the frames in `remote-agents` as the other host's agents, as a Mimux that predates
-/// replication does, recording each watch's command in `agent-watches`, and records answers.
+/// replication does, recording each watch's command in `agent-watches`, and records answers,
+/// refusing them as a host whose question dialog stays open does while `answer-dialog-open` holds
+/// its refusal.
 const SSH_FIXTURE: &str = r#"
 root=$(dirname "$0")
 for argument in "$@"; do remote="$argument"; done
@@ -64,7 +66,13 @@ case "$remote" in
       remaining=$((remaining - 1))
     done
     cat "$root/agents-offline" >&2; exit 255 ;;
-  *"'mimux' 'agents' 'answer'"*) printf '%s\n' "$remote" >> "$root/answers" ;;
+  *"'mimux' 'agents' 'answer'"*)
+    printf '%s\n' "$remote" >> "$root/answers"
+    if test -f "$root/answer-dialog-open"; then
+      printf 'ERROR_REASON_AGENT_DIALOG_OPEN\n'
+      printf 'mimux: %s\n' "$(cat "$root/answer-dialog-open")" >&2
+      exit 4
+    fi ;;
   *"'mimux' 'terminal' 'panes' '--json'"*)
     if test -f "$root/sessions-offline"; then printf 'mimux: the server is not running\n' >&2; exit 5; fi
     printf '[{"session_name":"notes","panes":[{"pane_id":"%%1","active":true,"foreground_command":"zsh","title":null}]}]' ;;

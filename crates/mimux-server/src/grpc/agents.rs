@@ -106,7 +106,9 @@ impl AgentService for AgentApi {
             AnswerAgentError::NotFound => Status::not_found(error.to_string()),
             AnswerAgentError::Refused(reason) => Status::failed_precondition(reason),
             AnswerAgentError::Unreachable(reason) => Status::unavailable(reason),
-            AnswerAgentError::DialogStillOpen | AnswerAgentError::AlreadyTyped => {
+            AnswerAgentError::DialogStillOpen
+            | AnswerAgentError::AlreadyTyped
+            | AnswerAgentError::RemoteDialogOpen(_) => {
                 Status::with_details(
                     Code::FailedPrecondition,
                     error.to_string(),

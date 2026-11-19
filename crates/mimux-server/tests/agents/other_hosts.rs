@@ -11,6 +11,7 @@ use mimux_models::{
     terminal_activity::TerminalPaneId,
 };
 use mimux_wire::pb;
+use prost::Message as _;
 use tonic::Code;
 
 use super::{
@@ -246,4 +247,23 @@ async fn other_hosts_agents_arrive_through_their_mimux_and_take_answers() {
         .answer(Some("elsewhere"), 5, AgentAnswer::Retry)
         .await;
     assert_eq!(unknown.unwrap_err().code(), Code::InvalidArgument);
+}
+
+#[tokio::test]
+async fn a_question_dialog_left_open_on_another_host_fails_as_it_does_here() {
+    let fixture = fixture(Some(&remote_frames(&remote_agent()))).await;
+    let still_open =
+        mimux_application::agents::answer_agent::AnswerAgentError::DialogStillOpen.to_string();
+    std::fs::write(fixture.bin().join("answer-dialog-open"), &still_open).unwrap();
+
+    let refused = fixture
+        .answer(Some("notebook"), 5, AgentAnswer::Option(1))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert_eq!(refused.message(), still_open);
+    assert_eq!(
+        pb::ErrorDetail::decode(refused.details()).map(|detail| detail.reason()),
+        Ok(pb::ErrorReason::AgentDialogOpen)
+    );
 }

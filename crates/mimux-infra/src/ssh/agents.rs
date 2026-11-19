@@ -8,14 +8,15 @@ use mimux_models::{
     RemoteHost,
     agents::{AgentActivityRevision, AgentAnswer, AgentHarness, AgentSyncCursor, AgentThreadKey},
 };
+use mimux_wire::pb::ErrorReason;
 use tokio::{
     io::BufReader,
     process::{Child, ChildStderr, ChildStdout},
 };
 
 use super::{
-    CONNECT_TIMEOUT_SECONDS_ATTACH, MIMUX_CONFLICT_EXIT_CODE, MIMUX_NOT_FOUND_EXIT_CODE,
-    SERVER_ALIVE_OPTIONS, SSH_FAILURE_EXIT_CODE, Ssh, SshRemoteHosts, UNSHARED_CONNECTION_OPTIONS,
+    CONNECT_TIMEOUT_SECONDS_ATTACH, MIMUX_CONFLICT_EXIT_CODE, MIMUX_ERROR_PREFIX,
+    MIMUX_NOT_FOUND_EXIT_CODE, SERVER_ALIVE_OPTIONS, SSH_FAILURE_EXIT_CODE, Ssh, SshRemoteHosts, UNSHARED_CONNECTION_OPTIONS,
     frames::{EndedStream, ended_stream, read_frame},
     remote_command, shown_stderr,
 };
@@ -93,6 +94,12 @@ impl SshAgentsObserver {
             None => anyhow::anyhow!("{host} closed its agent stream: {stderr}"),
         }
     }
+}
+
+/// The reason a host's `mimux agents answer` names on its output for a refusal; a host on an
+/// earlier version names none.
+fn answer_refusal_reason(stdout: &[u8]) -> Option<ErrorReason> {
+    ErrorReason::from_str_name(std::str::from_utf8(stdout).ok()?.trim())
 }
 
 /// A host on an earlier version rejects `--questions` as an unknown argument without typing.
@@ -195,6 +202,13 @@ impl RemoteAgentClient for SshRemoteHosts {
         let stderr = shown_stderr(&output.stderr);
         Err(match output.status.code() {
             Some(MIMUX_NOT_FOUND_EXIT_CODE) => RemoteAgentAnswerError::NotFound(stderr),
+            Some(MIMUX_CONFLICT_EXIT_CODE)
+                if answer_refusal_reason(&output.stdout) == Some(ErrorReason::AgentDialogOpen) =>
+            {
+                RemoteAgentAnswerError::DialogOpen(
+                    stderr.trim_prefix(MIMUX_ERROR_PREFIX).to_owned(),
+                )
+            }
             Some(MIMUX_CONFLICT_EXIT_CODE) => RemoteAgentAnswerError::Conflict(stderr),
             Some(SSH_FAILURE_EXIT_CODE) => {
                 RemoteAgentAnswerError::Unreachable(format!("cannot reach {host}: {stderr}"))
@@ -350,11 +364,23 @@ mod tests {
                 .unwrap_err();
             let kind = match error {
                 RemoteAgentAnswerError::Conflict(_) => "conflict",
+                RemoteAgentAnswerError::DialogOpen(_) => "dialog open",
                 RemoteAgentAnswerError::NotFound(_) => "not found",
                 RemoteAgentAnswerError::Unreachable(_) => "unreachable",
                 RemoteAgentAnswerError::Failed(_) => "failed",
             };
             assert_eq!(kind, expected);
         }
+        let (_directory, hosts) = remote_hosts(
+            "echo ERROR_REASON_AGENT_DIALOG_OPEN\necho 'mimux: still open' >&2\nexit 4",
+        );
+        let error = hosts
+            .answer_agent(&host(), &conversation, revision, &AgentAnswer::Option(0))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, RemoteAgentAnswerError::DialogOpen(reason) if reason == "still open"),
+            "{error:?}"
+        );
     }
 }

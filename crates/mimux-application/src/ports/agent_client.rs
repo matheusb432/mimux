@@ -40,6 +40,10 @@ pub enum RemoteAgentAnswerError {
     NotFound(String),
     #[error("{0}")]
     Conflict(String),
+    /// This answer's keys, or an earlier answer's, were typed into a question dialog that is
+    /// still open.
+    #[error("{0}")]
+    DialogOpen(String),
     #[error("{0}")]
     Unreachable(String),
     #[error(transparent)]

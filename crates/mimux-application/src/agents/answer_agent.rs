@@ -45,6 +45,10 @@ pub enum AnswerAgentError {
          finish it in the agent's pane"
     )]
     AlreadyTyped,
+    /// Another host's Mimux typed this answer, or refused it after an earlier one, into a
+    /// question dialog that is still open there.
+    #[error("{0}")]
+    RemoteDialogOpen(String),
 }
 
 /// This machine's agents, as far as answering them needs.
@@ -104,6 +108,9 @@ pub async fn execute(
             .map_err(|error| match error {
                 RemoteAgentAnswerError::NotFound(_) => AnswerAgentError::NotFound,
                 RemoteAgentAnswerError::Conflict(reason) => AnswerAgentError::Refused(reason),
+                RemoteAgentAnswerError::DialogOpen(reason) => {
+                    AnswerAgentError::RemoteDialogOpen(reason)
+                }
                 RemoteAgentAnswerError::Unreachable(reason) => {
                     AnswerAgentError::Unreachable(reason)
                 }

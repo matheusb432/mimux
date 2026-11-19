@@ -102,7 +102,8 @@ enum AgentsCommand {
     /// does, and 6 when this machine runs no session of one of the names.
     Wait(wait::WaitArguments),
     /// Answer a waiting or failed agent on this machine, at the activity revision it was chosen
-    /// for, as another host's Mimux relays an answer here.
+    /// for, as another host's Mimux relays an answer here. A refusal names its reason on stdout,
+    /// as `ErrorReason`'s Protobuf name, for that host to report.
     #[command(hide = true)]
     Answer(AnswerArguments),
     /// Register the hooks that report a Claude Code home's agents in its `settings.json`, keeping
@@ -218,14 +219,22 @@ pub(crate) async fn run(
                 revision: AgentActivityRevision::new(arguments.revision),
                 answer: arguments.choice.answer(),
             };
-            client
+            let answered = client
                 .agents()
                 .answer_agent(host_request(pb::AnswerAgentRequest::from(&answer)))
-                .await
-                .map_err(|status| rpc::error(&status))?;
-            Ok(Outcome::silent())
+                .await;
+            Ok(answered.map_or_else(|status| answer_refusal(&status), |_| Outcome::silent()))
         }
     }
+}
+
+/// A refused answer's error, with the server's reason on stdout for the host that relays it.
+fn answer_refusal(status: &tonic::Status) -> Outcome {
+    let mut outcome = Outcome::from_error(&rpc::error(status));
+    if let Some(reason) = mimux_client::RpcError::from_status(status).reason() {
+        outcome.stdout = format!("{}\n", reason.as_str_name());
+    }
+    outcome
 }
 
 fn now() -> AgentTime {
@@ -645,5 +654,29 @@ mod tests {
         assert_eq!(answer(&["--retry"]), Ok(AgentAnswer::Retry));
         assert!(answer(&[]).is_err());
         assert!(answer(&["--allow", "--deny"]).is_err());
+    }
+
+    #[test]
+    fn a_refused_answer_names_its_reason_for_the_relaying_host() {
+        use prost::Message as _;
+
+        let dialog_open = tonic::Status::with_details(
+            tonic::Code::FailedPrecondition,
+            "the dialog is still open",
+            pb::ErrorDetail {
+                reason: pb::ErrorReason::AgentDialogOpen.into(),
+                ..pb::ErrorDetail::default()
+            }
+            .encode_to_vec()
+            .into(),
+        );
+        let refusal = answer_refusal(&dialog_open);
+        assert_eq!(refusal.code, ExitCode::Conflict);
+        assert_eq!(refusal.stdout, "ERROR_REASON_AGENT_DIALOG_OPEN\n");
+        assert_eq!(refusal.stderr, "mimux: the dialog is still open\n");
+
+        let reasonless = answer_refusal(&tonic::Status::failed_precondition("moved on"));
+        assert_eq!(reasonless.code, ExitCode::Conflict);
+        assert_eq!(reasonless.stdout, "");
     }
 }
