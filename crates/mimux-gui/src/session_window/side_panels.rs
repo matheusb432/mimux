@@ -66,17 +66,17 @@ impl SessionWindow {
         self.slot.has_focus() || sidebar_has_focus
     }
 
-    /// Remembers whether Agents is the open panel for the next launch, and moves the keyboard as
-    /// [`KeyboardMoment::PanelChanged`] decides.
+    /// Remembers whether the Agents sidebar and the Branches panel are open for the next launch,
+    /// and moves the keyboard as [`KeyboardMoment::PanelChanged`] decides.
     pub(super) fn side_panel_changed(
         &self,
         change: SlotChange,
         terminal_shown: bool,
         appearance_open: bool,
     ) {
-        let agents = Some(SidePanel::Agents);
-        if change.closed == agents || change.opened == agents {
-            self.save_window_state(change.opened == agents);
+        let remembered = [Some(SidePanel::Agents), Some(SidePanel::Branches)];
+        if remembered.contains(&change.closed) || remembered.contains(&change.opened) {
+            self.save_window_state();
         }
         let moment = KeyboardMoment::PanelChanged {
             appearance_opened: change.opened == Some(SidePanel::Appearance),

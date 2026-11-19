@@ -59,7 +59,6 @@ use crate::{
 };
 
 mod app_item_row;
-mod branches;
 pub(crate) mod context_ring;
 pub(crate) mod row_column;
 mod row_mark;
@@ -128,14 +127,6 @@ pub(crate) enum AgentsPanelCommand {
     CancelResume,
     /// Opens the Closed list or folds it.
     ToggleClosed,
-    /// Opens the Branches zone or folds it.
-    ToggleBranches,
-    /// Pushes the project's branch to GitHub.
-    PushBranch(gtl_models::projects::catalogue::ProjectId),
-    /// Asks what Push all would push, for the owner to confirm.
-    AskPushAll,
-    ConfirmPushAll,
-    CancelPushAll,
 }
 
 pub(crate) type AgentsPanelHandler = Rc<dyn Fn(AgentsPanelCommand)>;
@@ -148,7 +139,6 @@ pub(crate) struct AgentsPanel {
     review: Zone,
     working: Zone,
     closed: ClosedZone,
-    branches: Rc<branches::BranchesZone>,
     empty: gtk4::Label,
     unreachable: RowColumn,
     rows: RefCell<HashMap<AgentKey, Rc<AgentRow>>>,
@@ -176,7 +166,6 @@ impl AgentsPanel {
         let review = Zone::new(ZoneMark::None, "agents-zone-review");
         let working = Zone::new(ZoneMark::WorkingDot, "agents-zone-working");
         let closed = ClosedZone::new(&handler);
-        let branches = branches::BranchesZone::new(&handler);
         let empty = gtk4::Label::builder()
             .label("No agents are running")
             .xalign(0.0)
@@ -193,7 +182,6 @@ impl AgentsPanel {
         column.append(&working.root);
         column.append(&empty);
         column.append(&closed.root);
-        column.append(&branches.root);
         column.append(&unreachable);
         let scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -217,7 +205,6 @@ impl AgentsPanel {
             review,
             working,
             closed,
-            branches,
             empty,
             unreachable,
             rows: RefCell::default(),
@@ -263,7 +250,6 @@ impl AgentsPanel {
         self.working
             .show(count_heading(view.working.len(), "working"));
         self.closed.show(view.closed.len(), view.closed_open);
-        self.branches.show(&view.branches);
         self.empty.set_visible(view.active() == 0);
         if previous.is_none_or(|drawn| drawn.unreachable != view.unreachable) {
             self.unreachable.clear();
@@ -280,7 +266,6 @@ impl AgentsPanel {
         }
         drop(drawn);
         self.drawn.replace(Some(AgentsPanelView {
-            branches: view.branches.clone(),
             usage: view.usage.clone(),
             needing_owner: view.needing_owner.clone(),
             to_review: view.to_review.clone(),
@@ -408,7 +393,6 @@ impl AgentsPanel {
 /// The Resume surface updates independently from the rows and usage line.
 fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
     let AgentsPanelView {
-        branches,
         usage,
         needing_owner,
         to_review,
@@ -421,7 +405,6 @@ fn panel_content(view: &AgentsPanelView) -> impl PartialEq + '_ {
         agent_rows,
     } = view;
     (
-        branches,
         usage,
         needing_owner,
         to_review,

@@ -66,6 +66,9 @@ impl SessionWindow {
             terminal_shown,
             appearance_open,
         );
+        if let (Some(panel), Some(drawn)) = (&self.branches, &view.branches) {
+            panel.show(drawn);
+        }
         if let Some(change) = self.slot.show(view.end_panel) {
             self.side_panel_changed(change, terminal_shown, appearance_open);
         }

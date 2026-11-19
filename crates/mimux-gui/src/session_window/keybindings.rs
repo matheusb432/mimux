@@ -87,6 +87,7 @@ impl SessionWindow {
             // The terminal surface pastes into the terminal that received the key.
             WindowAction::Paste(_) => false,
             WindowAction::ToggleAgentsPanel => self.toggle_side_panel(SidePanel::Agents),
+            WindowAction::ToggleBranchesPanel => self.toggle_side_panel(SidePanel::Branches),
             // A window without a task picker ignores it.
             WindowAction::ToggleTaskPicker => self.change_tabs(WindowShell::toggle_task_picker),
             WindowAction::TogglePin => self.toggle_quake_pin(),

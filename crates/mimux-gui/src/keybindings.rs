@@ -455,6 +455,9 @@ pub enum WindowAction {
     /// Ghostty's `toggle_tab_overview`: the session window's Agents panel, which overviews the
     /// sessions agents run in.
     ToggleAgentsPanel,
+    /// Ghostty's `inspector:toggle`: the session window's Branches panel, which inspects every
+    /// project's branches as Ghostty's inspector panel inspects its terminal.
+    ToggleBranchesPanel,
     /// Ghostty's `toggle_window_float_on_top`: pins the quake, which autohide then leaves shown.
     TogglePin,
     /// Ghostty's `new_split`, in any direction: the session window's task picker, which starts
@@ -564,6 +567,9 @@ fn other_effect(action: &OtherKeybindAction) -> BindingEffect {
         "toggle_maximize" => BindingEffect::Window(WindowAction::ToggleMaximize),
         "open_config" => BindingEffect::Window(WindowAction::OpenSettings),
         "toggle_tab_overview" => BindingEffect::Window(WindowAction::ToggleAgentsPanel),
+        "inspector" if action.parameter.as_deref() == Some("toggle") => {
+            BindingEffect::Window(WindowAction::ToggleBranchesPanel)
+        }
         "toggle_window_float_on_top" => BindingEffect::Window(WindowAction::TogglePin),
         "new_split" => BindingEffect::Window(WindowAction::ToggleTaskPicker),
         // mimux-gui has one window, so quitting closes it.

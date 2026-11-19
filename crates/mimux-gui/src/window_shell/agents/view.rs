@@ -147,7 +147,6 @@ impl AgentsPanel {
             .map(|state| (state.host.clone(), "Reconnecting…".to_owned()))
             .collect();
         AgentsPanelView {
-            branches: self.branches_view(now),
             usage: UsageView::new(&self.usage, now, usage_choices),
             needing_owner,
             to_review,
@@ -165,8 +164,6 @@ impl AgentsPanel {
 /// What the panel draws.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AgentsPanelView {
-    /// Each project's branch state, below the agents' zones.
-    pub branches: super::BranchesView,
     pub usage: UsageView,
     /// Waiting agents and apps' waiting items, oldest first, then failed agents. In each zone the
     /// pins lead.

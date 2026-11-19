@@ -89,6 +89,7 @@ pub(crate) fn perform_toplevel_action(
         | WindowAction::FontSize(_)
         | WindowAction::Paste(_)
         | WindowAction::ToggleAgentsPanel
+        | WindowAction::ToggleBranchesPanel
         | WindowAction::TogglePin
         | WindowAction::ToggleTaskPicker => return false,
     }

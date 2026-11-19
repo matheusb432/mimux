@@ -82,7 +82,7 @@ agents-preview *args:
     output=$(realpath -m .artifacts/agents-sidebar)
     mkdir -p "$output"
     scenes='status=0
-    for scene in triage calm branches compact review stale resume busy empty reopen arrival restart restart-limit glass-triage glass-calm glass-compact glass-resume glass-plain glass-long session-window; do
+    for scene in triage calm compact review stale resume busy empty reopen arrival restart restart-limit glass-triage glass-calm glass-compact glass-resume glass-plain glass-long session-window; do
       "$1" dev-agents --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
       echo "$2/$scene.png"
     done
@@ -97,6 +97,28 @@ agents-preview *args:
     status=0
     gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 600 \
       -- bash -c "$scenes" bash "$gui" "$output" "$@" || status=$?
+    just gui _contact-sheets "$output" "$started"
+    exit "$status"
+
+# Draw the Branches panel over sixteen invented projects in a private headless GNOME Shell at scale 2, or 1 with `MIMUX_SCENE_SCALE=1`, into `output` with a contact sheet of the pictures: the panel alone at the side panel slot's opening width, the panel with Push all asking to confirm, and the session window's own frame with the Agents column and the Branches panel open beside its stage. Arguments after `output`, such as `--glass-light bold`, reach each scene.
+[linux]
+[script('bash')]
+branches-preview output='.artifacts/branches-sidebar' *args:
+    set -Eeuo pipefail
+    cargo build --quiet -p mimux-gui
+    gui=$(realpath "$(cargo build -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    output=$(realpath -m "{{ output }}")
+    mkdir -p "$output"
+    scenes='status=0
+    for scene in branches-panel branches-panel-confirm branches-window; do
+      "$1" dev-agents --scene "$scene" --output "$2/$scene.png" "${@:3}" || status=1
+      echo "$2/$scene.png"
+    done
+    exit "$status"'
+    started=$(date +%s.%N)
+    status=0
+    gnome-shell/harness/session.sh --monitor {{ scene_monitor }} --scale {{ scene_scale }} --runtime-max 300 \
+      -- bash -c "$scenes" bash "$gui" "$output" "${@:2}" || status=$?
     just gui _contact-sheets "$output" "$started"
     exit "$status"
 

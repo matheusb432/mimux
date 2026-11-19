@@ -1,5 +1,6 @@
 //! The window's side panels: the Agents sidebar along the window's start, beside the header and
-//! tab row, and the slot beside the terminal at its end. Each side shows at most one panel,
+//! tab row, and the slot beside the terminal at its end, which holds the Branches and Appearance
+//! panels. Each side shows at most one panel,
 //! opening one replaces the one shown on its side, and closing it gives the terminal its width
 //! again.
 
@@ -9,6 +10,7 @@ use super::WindowShell;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SidePanel {
     Agents,
+    Branches,
     Appearance,
 }
 
@@ -26,7 +28,7 @@ impl SidePanel {
     pub const fn side(self) -> SidePanelSide {
         match self {
             Self::Agents => SidePanelSide::Start,
-            Self::Appearance => SidePanelSide::End,
+            Self::Branches | Self::Appearance => SidePanelSide::End,
         }
     }
 }
@@ -138,7 +140,11 @@ impl WindowShell {
 mod tests {
     use super::*;
 
-    const ALL: &[SidePanel] = &[SidePanel::Agents, SidePanel::Appearance];
+    const ALL: &[SidePanel] = &[
+        SidePanel::Agents,
+        SidePanel::Branches,
+        SidePanel::Appearance,
+    ];
 
     #[test]
     fn toggling_a_panel_opens_and_closes_its_side() {
@@ -165,6 +171,19 @@ mod tests {
         assert!(slot.toggle(SidePanel::Agents));
         assert_eq!(slot.shown(SidePanelSide::Start), None);
         assert!(slot.is_shown(SidePanel::Appearance));
+    }
+
+    #[test]
+    fn the_branches_panel_shows_beside_the_agents_sidebar_in_place_of_appearance() {
+        let mut slot = SidePanelSlot::new(ALL);
+        assert!(slot.open(SidePanel::Agents));
+        assert!(slot.open(SidePanel::Appearance));
+        assert!(slot.toggle(SidePanel::Branches));
+        assert_eq!(slot.shown(SidePanelSide::Start), Some(SidePanel::Agents));
+        assert_eq!(slot.shown(SidePanelSide::End), Some(SidePanel::Branches));
+        assert!(slot.toggle(SidePanel::Branches));
+        assert_eq!(slot.shown(SidePanelSide::End), None);
+        assert!(slot.is_shown(SidePanel::Agents));
     }
 
     #[test]

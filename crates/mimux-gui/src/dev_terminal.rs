@@ -339,6 +339,7 @@ impl BindingWindow for DevBindings {
                 .is_some_and(|window| perform_toplevel_action(&window, action)),
             WindowAction::OpenPalette
             | WindowAction::ToggleAgentsPanel
+            | WindowAction::ToggleBranchesPanel
             | WindowAction::TogglePin
             | WindowAction::ToggleTaskPicker
             | WindowAction::OpenSettings

@@ -151,8 +151,8 @@ async fn push_branch(
         .await;
 }
 
-/// Pushes, or with `GitEffect::DryRun` plans, every project of the default scope that push-all
-/// exclusions leave in, as `gtl push` does.
+/// Pushes, or with `GitEffect::DryRun` plans, every project that push-all exclusions leave in, as
+/// `gtl push --all` does.
 async fn push_all(
     access: ServerAccess,
     id: AgentRequestId,
@@ -163,7 +163,7 @@ async fn push_all(
         let client = access.connect().await?;
         let mut request = tonic::Request::new(gtl_wire::v1::PushProjectRepositoriesRequest {
             dry_run: matches!(effect, GitEffect::DryRun),
-            scope_filter: gtl_wire::v1::ProjectScopeFilter::DefaultScope as i32,
+            scope_filter: gtl_wire::v1::ProjectScopeFilter::All.into(),
         });
         request.set_timeout(PUSH_DURATION_MAX);
         let response = client

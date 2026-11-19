@@ -3,9 +3,11 @@
 //! `just gui agents-preview` runs it on a private display. Most scenes draw the bare sidebar over
 //! the terminal's flat background, the Resume scene with its confirmation over a wider stage; the
 //! [glass scenes](glass) draw its column over a terminal, and [the session window
-//! scene](window_frame) in the session window's own frame.
+//! scene](window_frame) in the session window's own frame. [The Branches scenes](branches) draw
+//! the Branches panel alone, and in the session window's frame beside the open column.
 
 mod arrival;
+mod branches;
 mod glass;
 mod inbox;
 mod layout_check;
@@ -142,8 +144,20 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
         arguments.drag_log.is_none(),
         "only the glass scenes have a column to drag"
     );
-    if let DevAgentsScene::SessionWindow = arguments.scene {
-        return window_frame::run(view, arguments);
+    match arguments.scene {
+        DevAgentsScene::SessionWindow => return window_frame::run(view, None, arguments),
+        DevAgentsScene::BranchesWindow => {
+            return window_frame::run(view, Some(branches::view(false)?), arguments);
+        }
+        DevAgentsScene::BranchesPanel | DevAgentsScene::BranchesPanelConfirm => {
+            let confirming = matches!(arguments.scene, DevAgentsScene::BranchesPanelConfirm);
+            return branches::run(
+                branches::view(confirming)?,
+                arguments.output.clone(),
+                arguments.glass_light,
+            );
+        }
+        _ => {}
     }
     let steps = match arguments.scene {
         DevAgentsScene::Reopen => reopen_steps()?,
@@ -230,7 +244,6 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         DevAgentsScene::GlassPlain | DevAgentsScene::GlassLong => Some(false),
         DevAgentsScene::Triage
         | DevAgentsScene::Calm
-        | DevAgentsScene::Branches
         | DevAgentsScene::Compact
         | DevAgentsScene::Review
         | DevAgentsScene::Stale
@@ -242,6 +255,9 @@ const fn glass_shader(scene: DevAgentsScene) -> Option<bool> {
         | DevAgentsScene::RestartLimit
         | DevAgentsScene::Arrival
         | DevAgentsScene::SessionWindow
+        | DevAgentsScene::BranchesPanel
+        | DevAgentsScene::BranchesPanelConfirm
+        | DevAgentsScene::BranchesWindow
         | DevAgentsScene::InboxStrip
         | DevAgentsScene::InboxStripFailed
         | DevAgentsScene::InboxPermission
@@ -903,7 +919,6 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         DevAgentsScene::Busy | DevAgentsScene::Empty => SidebarUsageWindows::WeekWithFiveHour,
         DevAgentsScene::Triage
         | DevAgentsScene::Calm
-        | DevAgentsScene::Branches
         | DevAgentsScene::Compact
         | DevAgentsScene::Review
         | DevAgentsScene::Stale
@@ -930,6 +945,9 @@ const fn usage_windows(scene: DevAgentsScene) -> SidebarUsageWindows {
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow
         | DevAgentsScene::SessionWindow
+        | DevAgentsScene::BranchesPanel
+        | DevAgentsScene::BranchesPanelConfirm
+        | DevAgentsScene::BranchesWindow
         | DevAgentsScene::InboxStrip
         | DevAgentsScene::InboxStripFailed
         | DevAgentsScene::InboxPermission
@@ -950,14 +968,9 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
     };
     let calm = AgentsPanelView {
         needing_owner: Vec::new(),
-        branches: branches_view(false)?,
         ..triage.clone()
     };
     Ok(match scene {
-        DevAgentsScene::Branches => AgentsPanelView {
-            branches: branches_view(true)?,
-            ..calm
-        },
         DevAgentsScene::Triage
         | DevAgentsScene::Restart
         | DevAgentsScene::RestartLimit
@@ -974,6 +987,9 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
         | DevAgentsScene::PanelScratch
         | DevAgentsScene::PanelTabGlow
         | DevAgentsScene::SessionWindow
+        | DevAgentsScene::BranchesPanel
+        | DevAgentsScene::BranchesPanelConfirm
+        | DevAgentsScene::BranchesWindow
         | DevAgentsScene::InboxStrip
         | DevAgentsScene::InboxStripFailed
         | DevAgentsScene::InboxPermission
@@ -1038,93 +1054,5 @@ fn scene_view(scene: DevAgentsScene) -> anyhow::Result<AgentsPanelView> {
             usage: triage.usage,
             ..AgentsPanelView::default()
         },
-    })
-}
-
-/// Three projects with something to see, among five on this machine: one dirty and ahead of
-/// GitHub but behind the other box with an agent's worktree, one only ahead of GitHub, and one
-/// behind the other box; `confirming` shows Push all's confirmation and a row's last push.
-fn branches_view(
-    confirming: bool,
-) -> anyhow::Result<mimux_gui::window_shell::agents::BranchesView> {
-    use mimux_gui::window_shell::agents::{
-        BranchMark, BranchPush, BranchRowView, BranchesView, PushAllView, WorktreeLineView,
-    };
-    let project = |id: &str| -> anyhow::Result<gtl_models::projects::catalogue::ProjectId> {
-        Ok(gtl_models::projects::catalogue::ProjectId::try_new(
-            id.to_owned(),
-        )?)
-    };
-    let remote = |name: &str, ahead, behind| BranchMark::Remote {
-        remote: mimux_gui::window_shell::agents::RemoteLabel::for_scene(name),
-        ahead,
-        behind,
-    };
-    let rows = vec![
-        BranchRowView {
-            project: project("MUX")?,
-            name: "mimux".to_owned(),
-            appearance: mimux_models::project::ProjectAppearance::default(),
-            branch: "main".to_owned(),
-            marks: vec![
-                BranchMark::Changes {
-                    tracked: 2,
-                    untracked: 1,
-                },
-                remote("GitHub", 3, 0),
-                remote("gus", 3, 1),
-            ],
-            push: BranchPush::Offered,
-            notice: None,
-            worktrees: vec![WorktreeLineView {
-                branch: "mux490".to_owned(),
-                comparison: "main".to_owned(),
-                ahead: Some(4),
-                behind: Some(0),
-                changes: gtl_models::repository::status::StatusChanges::Changed {
-                    tracked: gtl_models::repository::PathCount::new(1),
-                    untracked: gtl_models::repository::PathCount::new(0),
-                },
-            }],
-        },
-        BranchRowView {
-            project: project("PWF")?,
-            name: "pwf".to_owned(),
-            appearance: mimux_models::project::ProjectAppearance::default(),
-            branch: "main".to_owned(),
-            marks: vec![remote("GitHub", 1, 0)],
-            push: if confirming {
-                BranchPush::Hidden
-            } else {
-                BranchPush::Offered
-            },
-            notice: confirming.then(|| "Pushed pwf main".to_owned()),
-            worktrees: Vec::new(),
-        },
-        BranchRowView {
-            project: project("LOOM")?,
-            name: "loom".to_owned(),
-            appearance: mimux_models::project::ProjectAppearance::default(),
-            branch: "main".to_owned(),
-            marks: vec![remote("gus", 0, 2)],
-            push: BranchPush::Hidden,
-            notice: None,
-            worktrees: Vec::new(),
-        },
-    ];
-    Ok(BranchesView {
-        shown: true,
-        open: true,
-        rows,
-        up_to_date: 12,
-        push_all: if confirming {
-            PushAllView::Confirming {
-                pushes: vec!["mimux main".to_owned(), "harbor main".to_owned()],
-                excluded: vec!["scratchpad".to_owned()],
-            }
-        } else {
-            PushAllView::Offered
-        },
-        notice: None,
     })
 }

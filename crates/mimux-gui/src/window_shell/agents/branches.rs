@@ -1,7 +1,7 @@
-//! The Agents sidebar's Branches zone, after the MUX-0490 choices: each project's branch state as
-//! the git module reports it, a row for each project that has something to see, the rest counted
-//! as up to date, and pushing one branch, or all of them once the owner confirmed what Push all
-//! would push.
+//! The Branches panel's model: each project's branch state as the git module reports it, a row for
+//! every project checked out on this machine, those with something to see first and the rest
+//! marked up to date, and pushing one branch, or all of them once the owner confirmed what Push
+//! all would push. It lives beside the Agents panel's model, whose requests and notices it shares.
 
 use std::collections::BTreeSet;
 
@@ -64,26 +64,23 @@ pub(super) enum PushAllStage {
     Pushing,
 }
 
-/// What the zone keeps between redraws.
+/// What the panel keeps between redraws.
 #[derive(Debug, Default)]
 pub(super) struct BranchesFollowed {
     /// Absent until the git module sent its first state, and on a server without it.
     snapshot: Option<ProjectBranchesSnapshot>,
-    folded: bool,
     pushing: BTreeSet<ProjectId>,
     push_all: PushAllStage,
 }
 
-/// What the zone draws.
+/// What the panel draws.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BranchesView {
-    /// Whether the zone shows at all: once the git module reported any project on this machine.
-    pub shown: bool,
-    pub open: bool,
-    /// The projects with something to see, by project ID.
+    /// Whether the git module sent its branch state yet.
+    pub loaded: bool,
+    /// Every project checked out on this machine: those with something to see first, then those
+    /// up to date, each by name.
     pub rows: Vec<BranchRowView>,
-    /// The projects on this machine with nothing to see.
-    pub up_to_date: usize,
     pub push_all: PushAllView,
     /// What the last Push all did, or why it could not.
     pub notice: Option<String>,
@@ -111,8 +108,11 @@ pub struct BranchRowView {
     pub name: String,
     /// The project's icon and color, as its tabs draw them; filled in by the window.
     pub appearance: ProjectAppearance,
-    /// The checked-out branch, or what the checkout has instead.
-    pub branch: String,
+    /// The checked-out branch; absent while the head is detached or unreadable, which a mark says.
+    pub branch: Option<String>,
+    /// Whether the checkout has nothing to see, so the panel can draw it quieter.
+    pub up_to_date: bool,
+    /// What there is to see; empty while up to date.
     pub marks: Vec<BranchMark>,
     pub push: BranchPush,
     /// What the last push of this branch did, for a while.
@@ -127,9 +127,12 @@ pub enum BranchPush {
     Pushing,
 }
 
-/// One fact about a branch, as a short mark and the sentence its tooltip says.
+/// One fact about a branch, which the panel draws as status chips.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BranchMark {
+    /// No branch is checked out.
+    Detached,
+    HeadUnreadable,
     /// Uncommitted changes: changed tracked files and untracked ones.
     Changes {
         tracked: u64,
@@ -150,82 +153,97 @@ pub enum BranchMark {
 
 /// A remote as the sidebar names it: GitHub for `origin`, the other box by its name.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RemoteLabel(String);
+pub enum RemoteLabel {
+    GitHub,
+    Other(String),
+}
 
 impl RemoteLabel {
     fn new(remote: &RemoteName) -> Self {
         if *remote == RemoteName::origin() {
-            Self("GitHub".to_owned())
+            Self::GitHub
         } else {
-            Self(remote.to_string())
+            Self::Other(remote.to_string())
         }
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        match self {
+            Self::GitHub => "GitHub",
+            Self::Other(name) => name,
+        }
     }
+}
 
-    /// A label of the scenes' own, such as `GitHub` or `gus`.
-    #[must_use]
-    pub fn for_scene(label: &str) -> Self {
-        Self(label.to_owned())
+/// What a status chip says about a branch, which picks its color; declared from the most pressing.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ChipTone {
+    /// No branch, or a state that could not be read.
+    Problem,
+    /// Uncommitted changes.
+    Changes,
+    /// Commits the branch lacks.
+    Behind,
+    /// Commits the branch has that a remote or its comparison branch lacks.
+    Ahead,
+    /// A remote with no branch of this name.
+    Absent,
+}
+
+/// A short mark about a branch, such as `●3` or `↑2 ↓1 gus`, and the sentence its tooltip says.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StatusChip {
+    pub tone: ChipTone,
+    pub label: String,
+    pub tooltip: String,
+}
+
+impl StatusChip {
+    fn new(tone: ChipTone, label: String, tooltip: String) -> Self {
+        Self {
+            tone,
+            label,
+            tooltip,
+        }
     }
 }
 
 impl BranchMark {
-    /// Such as `●3`, `↑2 ↓1 GitHub` or `not on gus`.
+    /// The chip that says the mark, such as `●3`, `↑2 ↓1 gus` or `not on GitHub`.
     #[must_use]
-    pub fn label(&self) -> String {
+    pub fn chip(&self) -> StatusChip {
         match self {
-            Self::Changes { tracked, untracked } => format!("●{}", tracked + untracked),
-            Self::ChangesUnknown => "●?".to_owned(),
+            Self::Detached => StatusChip::new(
+                ChipTone::Problem,
+                "detached".to_owned(),
+                "No branch is checked out: the head is detached".to_owned(),
+            ),
+            Self::HeadUnreadable => StatusChip::new(
+                ChipTone::Problem,
+                "unreadable".to_owned(),
+                "Which branch is checked out could not be read".to_owned(),
+            ),
+            Self::Changes { tracked, untracked } => changes_chip(*tracked, *untracked),
+            Self::ChangesUnknown => changes_unknown_chip(),
             Self::Remote {
                 remote,
                 ahead,
                 behind,
-            } => format!("{} {}", divergence_label(*ahead, *behind), remote.as_str()),
-            Self::NotOnRemote(remote) => format!("not on {}", remote.as_str()),
-            Self::RemoteUnknown(remote) => format!("? {}", remote.as_str()),
-        }
-    }
-
-    #[must_use]
-    pub fn tooltip(&self) -> String {
-        match self {
-            Self::Changes { tracked, untracked } => match (*tracked, *untracked) {
-                (tracked, 0) => format!("{} uncommitted", files(tracked, "changed file")),
-                (0, untracked) => format!("{} uncommitted", files(untracked, "new file")),
-                (tracked, untracked) => format!(
-                    "{} and {} uncommitted",
-                    files(tracked, "changed file"),
-                    files(untracked, "new file")
-                ),
-            },
-            Self::ChangesUnknown => "Its uncommitted changes could not be read".to_owned(),
-            Self::Remote {
-                remote,
-                ahead,
-                behind,
-            } => {
-                let mut parts = Vec::new();
-                if *ahead > 0 {
-                    parts.push(format!("{} not on {}", commits(*ahead), remote.as_str()));
-                }
-                if *behind > 0 {
-                    parts.push(format!("{} behind {}", commits(*behind), remote.as_str()));
-                }
-                format!("{}, as of its last fetch", parts.join(", "))
-            }
-            Self::NotOnRemote(remote) => {
+            } => divergence_chip(*ahead, *behind, remote.as_str(), ", as of its last fetch"),
+            Self::NotOnRemote(remote) => StatusChip::new(
+                ChipTone::Absent,
+                format!("not on {}", remote.as_str()),
                 format!(
                     "{} had no branch of this name at its last fetch",
                     remote.as_str()
-                )
-            }
-            Self::RemoteUnknown(remote) => {
-                format!("How it compares with {} could not be read", remote.as_str())
-            }
+                ),
+            ),
+            Self::RemoteUnknown(remote) => StatusChip::new(
+                ChipTone::Problem,
+                format!("? {}", remote.as_str()),
+                format!("How it compares with {} could not be read", remote.as_str()),
+            ),
         }
     }
 
@@ -255,38 +273,89 @@ pub struct WorktreeLineView {
 }
 
 impl WorktreeLineView {
-    /// Such as `↑4 main ●1`.
+    /// Its commits against the comparison branch and its changes, such as `↑1 ↓3 main` and `●2`.
     #[must_use]
-    pub fn detail(&self) -> String {
-        let mut parts = Vec::new();
+    pub fn chips(&self) -> Vec<StatusChip> {
+        let comparison = &self.comparison;
+        let mut chips = Vec::new();
         match (self.ahead, self.behind) {
             (Some(0), Some(0)) => {}
             (Some(ahead), Some(behind)) => {
-                parts.push(format!(
-                    "{} {}",
-                    divergence_label(ahead, behind),
-                    self.comparison
-                ));
+                chips.push(divergence_chip(ahead, behind, comparison, ""));
             }
-            _ => parts.push(format!("? {}", self.comparison)),
+            _ => chips.push(StatusChip::new(
+                ChipTone::Problem,
+                format!("? {comparison}"),
+                format!("How it compares with {comparison} could not be read"),
+            )),
         }
         match self.changes {
             StatusChanges::Clean => {}
             StatusChanges::Changed { tracked, untracked } => {
-                parts.push(format!("●{}", tracked.value() + untracked.value()));
+                chips.push(changes_chip(tracked.value(), untracked.value()));
             }
-            StatusChanges::Unavailable => parts.push("●?".to_owned()),
+            StatusChanges::Unavailable => chips.push(changes_unknown_chip()),
         }
-        parts.join("  ")
+        chips
     }
 }
 
-fn divergence_label(ahead: u64, behind: u64) -> String {
-    match (ahead, behind) {
+/// Such as `↑2 GitHub` or `↑2 ↓1 gus`, violet while it lacks commits and blue while it only
+/// has commits `against` lacks; its tooltip says both counts and ends with `suffix`.
+fn divergence_chip(ahead: u64, behind: u64, against: &str, suffix: &str) -> StatusChip {
+    let mut parts = Vec::new();
+    if ahead > 0 {
+        parts.push(format!("{} not on {against}", commits(ahead)));
+    }
+    if behind > 0 {
+        parts.push(format!("{} on {against} that it lacks", commits(behind)));
+    }
+    let arrows = match (ahead, behind) {
+        (0, 0) => "=".to_owned(),
         (0, behind) => format!("↓{behind}"),
         (ahead, 0) => format!("↑{ahead}"),
         (ahead, behind) => format!("↑{ahead} ↓{behind}"),
-    }
+    };
+    let tooltip = if parts.is_empty() {
+        format!("Level with {against}{suffix}")
+    } else {
+        format!("{}{suffix}", parts.join(", "))
+    };
+    StatusChip::new(
+        if behind > 0 {
+            ChipTone::Behind
+        } else {
+            ChipTone::Ahead
+        },
+        format!("{arrows} {against}"),
+        tooltip,
+    )
+}
+
+/// Such as `●3`, saying the changed and new files apart in its tooltip.
+fn changes_chip(tracked: u64, untracked: u64) -> StatusChip {
+    let tooltip = match (tracked, untracked) {
+        (tracked, 0) => format!("{} uncommitted", files(tracked, "changed file")),
+        (0, untracked) => format!("{} uncommitted", files(untracked, "new file")),
+        (tracked, untracked) => format!(
+            "{} and {} uncommitted",
+            files(tracked, "changed file"),
+            files(untracked, "new file")
+        ),
+    };
+    StatusChip::new(
+        ChipTone::Changes,
+        format!("●{}", tracked + untracked),
+        tooltip,
+    )
+}
+
+fn changes_unknown_chip() -> StatusChip {
+    StatusChip::new(
+        ChipTone::Problem,
+        "●?".to_owned(),
+        "Its uncommitted changes could not be read".to_owned(),
+    )
 }
 
 fn commits(count: u64) -> String {
@@ -340,7 +409,7 @@ fn worktree_lines(linked: &LinkedWorktrees) -> Vec<WorktreeLineView> {
         .collect()
 }
 
-/// The project's row, or `None` when its checkout has nothing to see or is not on this machine.
+/// The project's row, or `None` when its checkout is not on this machine.
 fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView> {
     let ProjectCheckout::Present {
         head,
@@ -361,14 +430,17 @@ fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView
     let branch = match head {
         CheckoutHead::Branch { name, remotes } => {
             marks.extend(remotes.iter().map(remote_mark));
-            name.to_string()
+            Some(name.to_string())
         }
-        CheckoutHead::Detached => "detached".to_owned(),
-        CheckoutHead::Unavailable => "unreadable".to_owned(),
+        CheckoutHead::Detached => {
+            marks.insert(0, BranchMark::Detached);
+            None
+        }
+        CheckoutHead::Unavailable => {
+            marks.insert(0, BranchMark::HeadUnreadable);
+            None
+        }
     };
-    if !project.checkout.needs_look() && !pushing {
-        return None;
-    }
     let push_offered = head.pushable_to_origin();
     let worktrees = linked.as_ref().map_or_else(Vec::new, worktree_lines);
     marks.retain(BranchMark::needs_look);
@@ -377,6 +449,7 @@ fn project_row(project: &ProjectBranches, pushing: bool) -> Option<BranchRowView
         name: project.name.to_string(),
         appearance: ProjectAppearance::default(),
         branch,
+        up_to_date: !project.checkout.needs_look(),
         marks,
         push: match (pushing, push_offered) {
             (true, _) => BranchPush::Pushing,
@@ -429,40 +502,12 @@ impl BranchesFollowed {
     pub(super) fn observe(&mut self, snapshot: ProjectBranchesSnapshot) {
         self.snapshot = Some(snapshot);
     }
-
-    pub(super) fn toggle(&mut self) -> bool {
-        self.folded = !self.folded;
-        !self.folded
-    }
-
-    pub(super) const fn open(&self) -> bool {
-        !self.folded
-    }
-
-    pub(super) const fn restore_open(&mut self, open: bool) {
-        self.folded = !open;
-    }
 }
 
 impl AgentsPanel {
     /// Takes the git module's latest branch state, whole.
     pub fn observe_branches(&mut self, snapshot: ProjectBranchesSnapshot) {
         self.branches.observe(snapshot);
-    }
-
-    /// Opens the Branches zone or folds it; returns whether it is open now.
-    pub fn toggle_branches(&mut self) -> bool {
-        self.branches.toggle()
-    }
-
-    #[must_use]
-    pub const fn branches_open(&self) -> bool {
-        self.branches.open()
-    }
-
-    /// Opens the Branches zone or folds it, as a previous launch left it.
-    pub const fn restore_branches_open(&mut self, open: bool) {
-        self.branches.restore_open(open);
     }
 
     /// Pushes `project`'s branch to GitHub; `None` while it or Push all is pushing.
@@ -480,7 +525,7 @@ impl AgentsPanel {
         ))
     }
 
-    /// Asks what Push all would push, which the zone then asks the owner to confirm; `None`
+    /// Asks what Push all would push, which the panel then asks the owner to confirm; `None`
     /// while Push all is already under way.
     pub fn ask_push_all(&mut self) -> Option<AgentRequest> {
         if self.branches.push_all != PushAllStage::Idle {
@@ -554,18 +599,13 @@ impl AgentsPanel {
         }
     }
 
-    /// What the Branches zone draws at `now`.
+    /// What the Branches panel draws at `now`, with each row's default appearance.
     #[must_use]
     pub fn branches_view(&self, now: AgentTime) -> BranchesView {
         let Some(snapshot) = &self.branches.snapshot else {
             return BranchesView::default();
         };
-        let present = snapshot
-            .projects()
-            .iter()
-            .filter(|project| matches!(project.checkout, ProjectCheckout::Present { .. }))
-            .count();
-        let rows: Vec<_> = snapshot
+        let mut rows: Vec<_> = snapshot
             .projects()
             .iter()
             .filter_map(|project| {
@@ -574,6 +614,9 @@ impl AgentsPanel {
                 Some(row)
             })
             .collect();
+        rows.sort_by(|left, right| {
+            (left.up_to_date, &left.name).cmp(&(right.up_to_date, &right.name))
+        });
         let push_all = match &self.branches.push_all {
             PushAllStage::Idle if rows.iter().any(|row| row.push == BranchPush::Offered) => {
                 PushAllView::Offered
@@ -591,9 +634,7 @@ impl AgentsPanel {
             },
         };
         BranchesView {
-            shown: present > 0,
-            open: self.branches.open(),
-            up_to_date: present - rows.len(),
+            loaded: true,
             rows,
             push_all,
             notice: self.notice_for(&NoticeTarget::Branches, now),
@@ -657,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn only_projects_with_something_to_see_get_a_row_and_the_rest_count_as_up_to_date() {
+    fn every_checked_out_project_gets_a_row_and_those_with_something_to_see_lead() {
         let dirty = StatusChanges::Changed {
             tracked: PathCount::new(2),
             untracked: PathCount::new(1),
@@ -681,23 +722,27 @@ mod tests {
             },
         ]);
         let view = panel.branches_view(now());
-        assert!(view.shown);
-        assert_eq!(view.up_to_date, 1);
+        assert!(view.loaded);
         let rows: Vec<_> = view
             .rows
             .iter()
             .map(|row| {
                 (
                     row.project.to_string(),
-                    row.marks.iter().map(BranchMark::label).collect::<Vec<_>>(),
+                    row.up_to_date,
+                    row.marks
+                        .iter()
+                        .map(|mark| mark.chip().label)
+                        .collect::<Vec<_>>(),
                 )
             })
             .collect();
         assert_eq!(
             rows,
             vec![
-                ("BHD".to_owned(), vec!["↓2 gus".to_owned()]),
-                ("DRT".to_owned(), vec!["●3".to_owned()]),
+                ("BHD".to_owned(), false, vec!["↓2 gus".to_owned()]),
+                ("DRT".to_owned(), false, vec!["●3".to_owned()]),
+                ("CLN".to_owned(), true, Vec::new()),
             ]
         );
         assert_eq!(view.push_all, PushAllView::Hidden);
@@ -846,8 +891,10 @@ mod tests {
     }
 
     #[test]
-    fn the_zone_stays_hidden_until_the_git_module_reports_a_project_here() {
-        assert!(!AgentsPanel::default().branches_view(now()).shown);
-        assert!(!panel(Vec::new()).branches_view(now()).shown);
+    fn the_panel_knows_whether_the_git_module_reported_yet() {
+        assert!(!AgentsPanel::default().branches_view(now()).loaded);
+        let reported = panel(Vec::new()).branches_view(now());
+        assert!(reported.loaded);
+        assert_eq!(reported.rows, Vec::<BranchRowView>::new());
     }
 }

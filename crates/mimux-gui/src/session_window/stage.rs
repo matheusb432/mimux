@@ -5,7 +5,6 @@
 use std::rc::{Rc, Weak};
 
 use gtk4::prelude::*;
-use mimux_gui::window_shell::side_panel::SidePanel;
 
 use super::{SessionWindow, agents_chrome::AgentsChrome, weak_handler};
 use crate::{
@@ -45,8 +44,7 @@ impl SessionWindow {
             self.relayout();
         }
         if change == ColumnChange::Resized {
-            let open = self.shell.borrow().shows_side_panel(SidePanel::Agents);
-            self.save_window_state(open);
+            self.save_window_state();
         }
     }
 

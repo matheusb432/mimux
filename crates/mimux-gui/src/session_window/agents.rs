@@ -40,9 +40,7 @@ impl SessionWindow {
     pub(super) fn agents_command(&self, command: AgentsPanelCommand) {
         let remembered = matches!(
             command,
-            AgentsPanelCommand::TogglePin(_)
-                | AgentsPanelCommand::ToggleClosed
-                | AgentsPanelCommand::ToggleBranches
+            AgentsPanelCommand::TogglePin(_) | AgentsPanelCommand::ToggleClosed
         );
         {
             let mut shell = self.shell.borrow_mut();
@@ -76,17 +74,10 @@ impl SessionWindow {
                 AgentsPanelCommand::ToggleClosed => {
                     shell.toggle_agent_closed_list();
                 }
-                AgentsPanelCommand::ToggleBranches => {
-                    shell.toggle_branches();
-                }
-                AgentsPanelCommand::PushBranch(project) => shell.push_branch(&project),
-                AgentsPanelCommand::AskPushAll => shell.ask_push_all(),
-                AgentsPanelCommand::ConfirmPushAll => shell.confirm_push_all(),
-                AgentsPanelCommand::CancelPushAll => shell.cancel_push_all(),
             }
         }
         if remembered {
-            self.save_window_state(true);
+            self.save_window_state();
         }
         self.refresh();
     }

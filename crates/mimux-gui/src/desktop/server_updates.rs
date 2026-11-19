@@ -456,7 +456,9 @@ impl BranchesFollower {
         };
         self.stream = match client
             .git_projects()
-            .watch_project_branches(gtl_wire::v1::WatchProjectBranchesRequest {})
+            .watch_project_branches(gtl_wire::v1::WatchProjectBranchesRequest {
+                scope_filter: gtl_wire::v1::ProjectScopeFilter::All.into(),
+            })
             .await
         {
             Ok(response) => Some(response.into_inner()),

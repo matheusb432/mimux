@@ -288,7 +288,7 @@ fn header(layer: &OverlayLayer, view: &AgentsPanelView) -> anyhow::Result<Rc<Win
         "app.select-profile".to_owned(),
         || {},
         || {},
-        |_| {},
+        crate::window_header::HeaderPanelToggles::ignored(),
     ));
     header.show_profiles(Some("Work"), &invented_profiles()?);
     header.show_agents(view.needing_owner.len(), view.to_review.len(), true);

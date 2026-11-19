@@ -10,7 +10,6 @@ use mimux_gui::{
     window_shell::{
         RequestedProfile, WindowShell,
         palette::{PaletteCommand, PalettePage},
-        side_panel::SidePanel,
         tab_menu::TabMenuCommand,
         tabs::NativeTabId,
         task_picker::TaskPickerCommand,
@@ -101,8 +100,7 @@ impl SessionWindow {
         );
         self.shell.borrow_mut().run_tab_menu_command(id, command);
         if remembered {
-            let open = self.shell.borrow().shows_side_panel(SidePanel::Agents);
-            self.save_window_state(open);
+            self.save_window_state();
         }
         self.close_quake_list();
         self.refresh();

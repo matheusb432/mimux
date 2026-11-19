@@ -225,9 +225,6 @@ pub(crate) enum DevAgentsScene {
     /// Nothing needs the owner; the rows' rings show low, mid, high, and unknown context shares,
     /// and their task links end their last lines.
     Calm,
-    /// The calm agents above the Branches zone with Push all asking to confirm and a row saying
-    /// what its push did.
-    Branches,
     /// The triage agents in Compact rows.
     Compact,
     /// Threads to review that ended, one offering Resume, and the Closed list open.
@@ -268,6 +265,14 @@ pub(crate) enum DevAgentsScene {
     /// showing invented tabs, over the window's empty stage, so the picture shows the column's
     /// width and its place below the bar as the window lays them out.
     SessionWindow,
+    /// The Branches panel alone at the side panel slot's opening width, over sixteen invented
+    /// projects, those with something to see first, one saying what its push did.
+    BranchesPanel,
+    /// The Branches panel with Push all asking to confirm what it pushes and leaves out.
+    BranchesPanelConfirm,
+    /// The session window's own frame with the triage agents' column and the Branches panel open
+    /// beside the empty stage.
+    BranchesWindow,
     /// The triage agents' glass column in the session window's chrome over the animated shader,
     /// with no panel open, so nothing covers the header, the tab row, or the column.
     PanelChrome,

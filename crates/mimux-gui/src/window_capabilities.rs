@@ -97,7 +97,11 @@ impl WindowCapabilities {
     #[must_use]
     pub const fn side_panels(self) -> &'static [SidePanel] {
         if self.agents_panel {
-            &[SidePanel::Agents, SidePanel::Appearance]
+            &[
+                SidePanel::Agents,
+                SidePanel::Branches,
+                SidePanel::Appearance,
+            ]
         } else {
             &[SidePanel::Appearance]
         }

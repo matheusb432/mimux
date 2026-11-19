@@ -1,6 +1,6 @@
 # Agents panel
 
-The header stays across the window's full width above the tab row: its Agents button at the left end, then the profile selector and new tab, and the command palette button before the window controls, which shows the [session palette](palette.md#session-palette) with every session, as `toggle_command_palette` does, or hides it.
+The header stays across the window's full width above the tab row: its Agents button at the left end, then the profile selector and new tab, and the command palette button, which shows the [session palette](palette.md#session-palette) with every session, as `toggle_command_palette` does, or hides it, and the [Branches](branches.md) button before the window controls.
 The tab row holds no button, so its tabs take its whole width.
 Its middle stays empty, since each tab names its session, unless the window lost its server or connection.
 The Agents button opens the Agents sidebar along the window's left edge below the header and tab row, listing every Claude Code and Codex agent thread the server reports on this machine and on each configured host until you close it; [agent status](../agents/terminal/agents.md#agent-status) describes reporting and thread history.
@@ -13,7 +13,7 @@ Both catch [the glass light](panels.md#glass-light), and the header's buttons ar
 While the keyboard is in the sidebar, the terminal animates its shader as if it had the keyboard, so the picture behind the glass keeps moving.
 Drag the sidebar's right edge to resize it; the terminal keeps at least its minimum width, and its text moves once, as the drag ends.
 Closing the sidebar gives the terminal its width back; resizing the window gives the terminal the extra room, and a window too narrow for both narrows the sidebar first.
-The sidebar opens beside the right-side panel slot, so Agents and the Appearance panel can show at once; the file viewer, the drop card, the session palette, and the Resume confirmation cover it.
+The sidebar opens beside the right-side panel slot, so Agents and the Branches or Appearance panel can show at once; the file viewer, the drop card, the session palette, and the Resume confirmation cover it.
 
 The sidebar sorts agent threads by what they need from you into four zones, above usage at its foot, as [Claude and Codex usage](#claude-and-codex-usage) describes: needs you, to review, working, and Closed, each under a small, dim heading that counts it.
 Its rows are glass, with no shelf: rows that need you are raised cards lit amber behind their icon while they wait and coral once they failed, working rows carry a blue light, rows to review are lit green when their turn finished and coral when it failed, and closed rows are dim and unlit.
@@ -55,16 +55,6 @@ A host whose agents cannot be observed is listed with the reason.
 A row that changes zone moves at once and fades in at its new place, while the others close up without motion; GNOME's reduce-animations setting stills the fade.
 A sidebar that fails while drawing starts over by itself, keeping what it lists; after repeated failures it stops and says to restart `mimux-gui`, with the details in the window's log.
 [The panel model](../../crates/mimux-gui/src/window_shell/agents.rs) owns the order, answers, reviews, resumes, pins, and labels, with [the shared zones](../../crates/mimux-models/src/agents/thread_zones.rs), which join the live agents with the thread history, and [the apps' items](../../crates/mimux-gui/src/window_shell/agents/app_items.rs) among them; [the panel](../../crates/mimux-gui/src/agents_panel.rs) draws it, [the Resume confirmation](../../crates/mimux-gui/src/agents_resume_modal.rs) asks before a resume, and [the harness icon](../../crates/mimux-gui/src/harness_icon.rs) fills the marks the [shared model](../../crates/mimux-models/src/agents/harness_mark.rs) defines.
-
-## Branches
-
-Below the agent zones, a Branches zone shows the branch state of the git module's default-scope projects that are checked out on this machine, live from the git module's [branch state watch](../agents/git/project-status.md#branch-state).
-Its heading counts the projects with something to see and folds or opens them; the window remembers the fold, and the zone starts open.
-A project gets a row while its checkout has uncommitted changes, commits ahead of or behind GitHub or the other box, a detached or unreadable head, or a linked worktree with work in it, such as an agent's task branch; the rest fold into one "up to date" line.
-A row shows the project's icon, name, and branch, then its marks: `●` and the count of uncommitted files, `↑` and `↓` commits against GitHub (`origin`) and the other box's remote as of their last fetch, or that a remote has no branch of that name, each with a tooltip saying it in words; each linked worktree follows on its own line with its divergence from the comparison branch and its changes.
-Push on a row pushes that branch to GitHub at once, never forcing, and shows while GitHub lacks commits the branch has and has none it lacks, or lacks the branch; the row then says how the push ended for a few seconds.
-Push all on the heading first lists the branches it would push and the projects gtl's push-all exclusions leave out, and pushes them once you confirm, as `gtl push` does; the zone then sums up what it pushed and what failed.
-[The zone's model](../../crates/mimux-gui/src/window_shell/agents/branches.rs) builds its rows from [the branch state's rules](../../crates/gtl-models/src/projects/branches.rs) for which projects get one and when Push shows, and [its view](../../crates/mimux-gui/src/agents_panel/branches.rs) draws it.
 
 ## Claude and Codex usage
 

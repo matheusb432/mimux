@@ -19,6 +19,8 @@ mod ask_header;
 #[cfg(target_os = "linux")]
 mod backend;
 #[cfg(target_os = "linux")]
+mod branches_panel;
+#[cfg(target_os = "linux")]
 mod choice_button;
 #[cfg(target_os = "linux")]
 mod config_reload;

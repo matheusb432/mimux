@@ -1,9 +1,9 @@
 //! The header bar, which stays put across the window's full width while the Agents sidebar opens
 //! below it: the sidebar's toggle at its start, counting the agents that need the owner, then
-//! the profile selector and new-tab button, and the session palette's toggle before the window
-//! controls. Its buttons and the window controls are flat icons on the glass, the profile
-//! selector a flat label. Its middle stays empty, since the shown session's tab names it, unless
-//! the connection is in trouble, where an amber dot marks a lost server.
+//! the profile selector and new-tab button, and the session palette's and Branches panel's toggles
+//! before the window controls. Its buttons and the window controls are flat icons on the glass, the
+//! profile selector a flat label. Its middle stays empty, since the shown session's tab names it,
+//! unless the connection is in trouble, where an amber dot marks a lost server.
 
 use std::rc::Rc;
 
@@ -30,19 +30,36 @@ pub(crate) struct WindowHeader {
     /// The button's `toggled` handler, which reports the owner's toggles.
     agents_toggled: glib::SignalHandlerId,
     agents_count: gtk4::Label,
+    branches_button: gtk4::ToggleButton,
+    branches_toggled: glib::SignalHandlerId,
+}
+
+/// What the header's panel toggles report: each runs with whether its panel should open.
+pub(crate) struct HeaderPanelToggles {
+    pub(crate) agents: Box<dyn Fn(bool)>,
+    pub(crate) branches: Box<dyn Fn(bool)>,
+}
+
+impl HeaderPanelToggles {
+    /// Toggles that do nothing, for a header no window follows, as the scenes draw.
+    pub(crate) fn ignored() -> Self {
+        Self {
+            agents: Box::new(|_| {}),
+            branches: Box::new(|_| {}),
+        }
+    }
 }
 
 impl WindowHeader {
     /// The profile selector opens on `layer`. `select_profile` is the stateful action that
     /// selects a profile by id. `selector_opened` runs as the profile selector opens, and
-    /// `selector_closed` once it closed. `agents_toggled` runs with whether the Agents sidebar
-    /// should open.
+    /// `selector_closed` once it closed. `toggles` hear the Agents and Branches buttons.
     pub(crate) fn new(
         layer: &OverlayLayer,
         select_profile: String,
         selector_opened: impl Fn() + 'static,
         selector_closed: impl Fn() + 'static,
-        agents_toggled: impl Fn(bool) + 'static,
+        toggles: HeaderPanelToggles,
     ) -> Self {
         let profile_name = gtk4::Label::new(Some(PROFILE_PLACEHOLDER));
         let profile_content = gtk4::Box::builder()
@@ -92,14 +109,26 @@ impl WindowHeader {
             .tooltip_text("Agents")
             .css_classes([HEADER_BUTTON_CSS_CLASS])
             .build();
+        let HeaderPanelToggles {
+            agents: agents_toggled,
+            branches: branches_toggled,
+        } = toggles;
         let agents_toggled =
             agents_button.connect_toggled(move |button| agents_toggled(button.is_active()));
+        let branches_button = gtk4::ToggleButton::builder()
+            .icon_name("sidebar-show-right-symbolic")
+            .tooltip_text("Branches")
+            .css_classes([HEADER_BUTTON_CSS_CLASS])
+            .build();
+        let branches_toggled =
+            branches_button.connect_toggled(move |button| branches_toggled(button.is_active()));
         let notice = ConnectionNotice::new();
         let bar = libadwaita::HeaderBar::new();
         bar.add_css_class("window-header");
         bar.pack_start(&agents_button);
         bar.pack_start(&profile_button);
         bar.pack_start(&new_tab);
+        bar.pack_end(&branches_button);
         bar.pack_end(&palette);
         bar.set_title_widget(Some(notice.widget()));
         Self {
@@ -111,6 +140,17 @@ impl WindowHeader {
             agents_button,
             agents_toggled,
             agents_count,
+            branches_button,
+            branches_toggled,
+        }
+    }
+
+    /// Shows whether the Branches panel is open, without reporting a toggle.
+    pub(crate) fn show_branches(&self, open: bool) {
+        if self.branches_button.is_active() != open {
+            self.branches_button.block_signal(&self.branches_toggled);
+            self.branches_button.set_active(open);
+            self.branches_button.unblock_signal(&self.branches_toggled);
         }
     }
 

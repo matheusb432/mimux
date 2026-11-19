@@ -69,7 +69,7 @@ impl TopBarWindow {
             "app.select-profile".to_owned(),
             || {},
             || {},
-            |_| {},
+            crate::window_header::HeaderPanelToggles::ignored(),
         );
         let stage = gtk4::Box::builder().vexpand(true).build();
         let view = top_bar::new(&[header.widget().upcast_ref()], &stage, |_| {});

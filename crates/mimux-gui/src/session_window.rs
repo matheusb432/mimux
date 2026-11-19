@@ -24,6 +24,7 @@ mod agents_chrome;
 mod agents_inbox;
 mod batches;
 mod bottom_tabs_frame;
+mod branches;
 mod chrome_preview;
 mod conversation_frame;
 mod expiry;
@@ -68,6 +69,7 @@ pub(crate) use self::chrome_preview::ChromePreview;
 use self::{
     agents_chrome::AgentsChrome,
     bottom_tabs_frame::BottomTabsFrame,
+    branches::add_branches_panel,
     conversation_frame::{ConversationFrame, ask_window_size},
     expiry::Expiry,
     lost_server::lost_server_handler,
@@ -85,6 +87,7 @@ use crate::{
     agents_inbox_sheet::InboxSheet,
     appearance_panel_widget::ShaderStrip,
     backend::WindowLink,
+    branches_panel::BranchesPanel,
     config_reload::ConfigReload,
     content_area::ContentArea,
     glass_light::{self, GlassLight},
@@ -166,7 +169,6 @@ impl Frame {
     }
 
     /// The top bar's height in logical pixels; 0 for the frames without one.
-    #[cfg(test)]
     fn top_bar_height(&self) -> u32 {
         match self {
             Self::TopBar(frame) => frame.band_height(),
@@ -201,6 +203,8 @@ struct Chrome {
     frame: Frame,
     window: gtk4::ApplicationWindow,
     slot: SidePanelView,
+    /// The Branches panel in the slot; absent when the window offers no Agents panel.
+    branches: Option<Rc<BranchesPanel>>,
     features: Features,
 }
 
@@ -229,10 +233,14 @@ impl Chrome {
         let features = Features::new(capabilities, session, parts, column_width, files);
         let column = features.agents.as_ref().map(|agents| &agents.column);
         frame.keep_stage_below(parts.stage, column);
+        let branches = capabilities
+            .agents_panel
+            .then(|| add_branches_panel(session, &slot));
         Self {
             frame,
             window,
             slot,
+            branches,
             features,
         }
     }
@@ -321,6 +329,8 @@ pub(crate) struct SessionWindow {
     frame: Frame,
     /// Absent when the window offers no Agents panel.
     agents: Option<AgentsChrome>,
+    /// The Branches panel in the slot; absent when the window offers no Agents panel.
+    branches: Option<Rc<BranchesPanel>>,
     /// Absent when the window offers no path peeks.
     paths: Option<PathPeeks>,
     /// Absent when the window offers no session list.
@@ -398,6 +408,7 @@ impl SessionWindow {
                 frame,
                 window,
                 slot,
+                branches,
                 features:
                     Features {
                         agents,
@@ -425,6 +436,7 @@ impl SessionWindow {
                 capabilities,
                 frame,
                 agents,
+                branches,
                 paths,
                 session_list,
                 inbox,

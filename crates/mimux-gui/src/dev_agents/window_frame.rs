@@ -2,14 +2,18 @@
 //! [the session window's own frame and features](crate::session_window::ChromePreview), with
 //! invented tabs in its top bar, over the window's empty stage. Where the glass and panel scenes
 //! compose the column and the top bar themselves, this one lays them out as the window does, so
-//! its picture shows the column's width and its place below the bar as the owner sees them.
+//! its picture shows the column's width and its place below the bar as the owner sees them. The
+//! Branches window scene also opens the Branches panel beside the stage.
 
 use std::process::ExitCode;
 
 use anyhow::Context as _;
 use gtk4::{glib, prelude::*};
 use mimux_gui::window_shell::{
-    agents::AgentsPanelView, host_monogram::HostMonograms, row::TabRowEntry, side_panel::SidePanel,
+    agents::{AgentsPanelView, BranchesView},
+    host_monogram::HostMonograms,
+    row::TabRowEntry,
+    side_panel::SidePanel,
 };
 
 use super::SETTLE_DURATION;
@@ -27,6 +31,7 @@ const WINDOW_SIZE_PX: (i32, i32) = (1360, 860);
 
 pub(super) fn run(
     view: AgentsPanelView,
+    branches: Option<BranchesView>,
     arguments: &DevAgentsArguments,
 ) -> anyhow::Result<ExitCode> {
     let directory = tempfile::tempdir().context("making the scene's directory")?;
@@ -56,10 +61,16 @@ pub(super) fn run(
             dev_glass_light::load(&WidgetExt::display(&window), light);
             let (width, height) = WINDOW_SIZE_PX;
             window.set_default_size(width, height);
-            preview.show(&window_view(tabs, view));
+            preview.show(&window_view(tabs.clone(), view.clone(), None));
             window.present();
             let exit = exit.clone();
             glib::spawn_future_local(async move {
+                if branches.is_some() {
+                    // The slot opens at its width beside the stage once the window has its own.
+                    glib::timeout_future(SETTLE_DURATION).await;
+                    preview.place_slot_below_top_bar();
+                    preview.show(&window_view(tabs, view, branches));
+                }
                 // Keeps the chrome and the runtime its file viewer holds until the picture is
                 // taken.
                 let _kept = (preview, runtime);
@@ -72,9 +83,13 @@ pub(super) fn run(
     ))
 }
 
-/// What the window draws with `tabs` in its top bar and `panel` in its open Agents column, with
-/// no tab's terminal shown.
-fn window_view(tabs: Vec<TabRowEntry>, panel: AgentsPanelView) -> WindowView {
+/// What the window draws with `tabs` in its top bar, `panel` in its open Agents column, and
+/// `branches` in the Branches panel when given, with no tab's terminal shown.
+fn window_view(
+    tabs: Vec<TabRowEntry>,
+    panel: AgentsPanelView,
+    branches: Option<BranchesView>,
+) -> WindowView {
     WindowView {
         tabs,
         surfaces: Vec::new(),
@@ -93,7 +108,7 @@ fn window_view(tabs: Vec<TabRowEntry>, panel: AgentsPanelView) -> WindowView {
         upload_status: None,
         host_monograms: HostMonograms::default(),
         start_panel: Some(SidePanel::Agents),
-        end_panel: None,
+        end_panel: branches.as_ref().map(|_| SidePanel::Branches),
         closing: false,
         shown_session: None,
         agents: Some(AgentsView {
@@ -102,6 +117,7 @@ fn window_view(tabs: Vec<TabRowEntry>, panel: AgentsPanelView) -> WindowView {
             panel: Some(panel),
             resume_prompt: None,
         }),
+        branches,
         session_list: None,
         inbox: None,
         frame: FrameView::TopBar(TopBarView {

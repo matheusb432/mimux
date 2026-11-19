@@ -10,7 +10,7 @@ use mimux_gui::{
     window_shell::{
         DesktopStatus, TabStop, WindowShell,
         agents::{
-            AgentResumePromptView, AgentsPanelView, current_agent_time,
+            AgentResumePromptView, AgentsPanelView, BranchesView, current_agent_time,
             inbox::{InboxStripView, InboxView},
         },
         host_monogram::HostMonograms,
@@ -90,6 +90,8 @@ pub(crate) struct WindowView {
     pub(crate) shown_session: Option<(NativeTabId, HostSession)>,
     /// Absent when the window offers no Agents panel.
     pub(crate) agents: Option<AgentsView>,
+    /// What the Branches panel draws; absent while it is closed.
+    pub(crate) branches: Option<BranchesView>,
     /// Absent while the session list is closed, or when the window offers none.
     pub(crate) session_list: Option<QuakeListView>,
     /// The needs-you sheet; absent while it is closed, or when the window offers no inbox.
@@ -208,6 +210,9 @@ impl WindowView {
             agents: sources
                 .usage_choices
                 .map(|usage_choices| AgentsView::new(shell, usage_choices)),
+            branches: shell
+                .shows_side_panel(SidePanel::Branches)
+                .then(|| shell.branches_view(current_agent_time())),
             session_list,
             inbox: shell.agents_inbox_view(current_agent_time()),
             frame: FrameView::new(shell, sources.layout),

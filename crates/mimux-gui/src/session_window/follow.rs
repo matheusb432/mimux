@@ -111,14 +111,16 @@ fn spawn_server_watch(session: Weak<SessionWindow>, mut reach: watch::Receiver<S
     });
 }
 
-/// Redraws an open Agents panel's and needs-you sheet's elapsed times while the window lives, and
-/// reads the usage account choices again in case their file monitor missed a change.
+/// Redraws an open Agents panel's and needs-you sheet's elapsed times and an open Branches panel's
+/// expiring push outcomes while the window lives, and reads the usage account choices again in
+/// case their file monitor missed a change.
 fn spawn_agents_redraw(session: Weak<SessionWindow>) {
     glib::timeout_add_local(AGENTS_REDRAW_INTERVAL, move || {
         let Some(session) = session.upgrade() else {
             return glib::ControlFlow::Break;
         };
         session.refresh_agents();
+        session.refresh_branches();
         glib::ControlFlow::Continue
     });
 }

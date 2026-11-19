@@ -21,7 +21,7 @@ use crate::{
     side_panel_view::SidePanelView,
     tab_row::TabRow,
     top_bar,
-    window_header::WindowHeader,
+    window_header::{HeaderPanelToggles, WindowHeader},
     window_view::{TopBarView, WINDOW_TITLE, WindowView},
 };
 
@@ -57,9 +57,14 @@ impl TopBarFrame {
             format!("app.{}", profile_action.name()),
             profile_selector_handler(session.clone()),
             keyboard_return_handler(session.clone()),
-            weak_handler(session, |session, open| {
-                session.show_side_panel(SidePanel::Agents, open);
-            }),
+            HeaderPanelToggles {
+                agents: Box::new(weak_handler(session, |session, open| {
+                    session.show_side_panel(SidePanel::Agents, open);
+                })),
+                branches: Box::new(weak_handler(session, |session, open| {
+                    session.show_side_panel(SidePanel::Branches, open);
+                })),
+            },
         );
         let tab_row = TabRow::new(layer, PanelSide::Below, tab_menu_hooks(session));
         tab_row.enable_drag(Rc::new(weak_handler(session, SessionWindow::move_tabs)));
@@ -94,7 +99,6 @@ impl TopBarFrame {
         top_bar::keep_overlays_below(&self.band, stage);
     }
 
-    #[cfg(test)]
     pub(super) fn band_height(&self) -> u32 {
         top_bar::height(&self.band)
     }
@@ -129,6 +133,8 @@ impl TopBarFrame {
                 view.start_panel == Some(SidePanel::Agents),
             );
         }
+        self.header
+            .show_branches(view.end_panel == Some(SidePanel::Branches));
     }
 }
 

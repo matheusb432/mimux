@@ -56,9 +56,10 @@ A key no binding claims reaches the program, so tmux receives every key Ghostty 
 - The key table actions and `end_key_sequence` work as in Ghostty, with one key sequence and key table stack per window: a reload clears both, and switching tabs ends a sequence, sending its keys to the tab they were typed in.
 - `toggle_fullscreen` and `toggle_maximize` change the window, and `close_window` and `quit` close it.
 - `toggle_tab_overview`, which Ghostty binds to no key by default, opens and closes the [Agents panel](agents.md#agents-panel); the quake and Ask windows ignore it.
+- `inspector:toggle`, Ctrl+Shift+I by default, opens and closes the [Branches panel](branches.md) in place of Ghostty's inspector; the quake and Ask windows ignore it.
 - `new_split`, in any direction, Ctrl+Shift+O and Ctrl+Shift+E by default, opens and closes the [task picker](task-picker.md#task-picker); the quake and Ask windows ignore it.
 
-Other Ghostty actions, such as the other split actions, search, `jump_to_prompt` on Ctrl+Shift+Up and Ctrl+Shift+Down, and the inspector, do nothing, and unlike Ghostty a binding made only of them leaves its key to the program as if unbound, so those keys reach tmux.
+Other Ghostty actions, such as the other split actions, search, `jump_to_prompt` on Ctrl+Shift+Up and Ctrl+Shift+Down, and `inspector`'s other parameters, do nothing, and unlike Ghostty a binding made only of them leaves its key to the program as if unbound, so those keys reach tmux.
 The log lists the configured ones once on a single line, and notes that `global:` bindings act only while the window has focus.
 
 Plain Enter over a [stopped or disconnected tab's card](tabs.md#closing-tabs-and-the-window) runs the card's action before the input method and keybindings see it.

@@ -26,7 +26,7 @@ use mimux_gui::window_shell::side_panel::{SidePanel, SidePanelSide};
 use crate::motion::Motion;
 
 /// The slot's width when a panel first opens.
-const SLOT_WIDTH_DEFAULT_PX: i32 = 400;
+pub(crate) const SLOT_WIDTH_DEFAULT_PX: i32 = 400;
 
 /// A panel the slot shows.
 pub(crate) trait SlotPanel {

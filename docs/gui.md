@@ -12,6 +12,7 @@ Each page below describes one area of its behavior; open the one a task touches.
 | The task picker that starts `pwf session` on tasks and adds tasks | [Task picker](gui/task-picker.md) |
 | Keyboard, mouse, selection, clipboard, keybindings, clickable paths, and dropped or picked files | [Input](gui/input.md) |
 | The Agents sidebar, its rows and answers, and Claude and Codex usage | [Agents panel](gui/agents.md) |
+| The Branches panel: every checked-out project's branch state, Push, and Push all | [Branches panel](gui/branches.md) |
 | Overlay panels, their glass, the glass's light and the header's buttons, and window motion | [Panels and motion](gui/panels.md) |
 | The quake window, its session list, its local shells while the server is down, needs-you inbox and jump to waiting agents, startup projects, docking, and Mimux Shell with its top bar count, notifications, and edge glow | [Quake window](gui/quake.md) |
 | The Ask window and its Claude Code conversations | [Ask window](gui/ask.md) |

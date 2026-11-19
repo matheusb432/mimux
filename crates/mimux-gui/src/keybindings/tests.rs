@@ -314,6 +314,20 @@ fn actions_map_to_the_window_the_terminal_or_the_keyboard() {
     );
     assert_eq!(
         effect(&KeybindAction::Other(OtherKeybindAction {
+            name: "inspector",
+            parameter: Some("toggle".to_owned())
+        })),
+        BindingEffect::Window(WindowAction::ToggleBranchesPanel)
+    );
+    assert_eq!(
+        effect(&KeybindAction::Other(OtherKeybindAction {
+            name: "inspector",
+            parameter: Some("show".to_owned())
+        })),
+        BindingEffect::Unsupported("inspector")
+    );
+    assert_eq!(
+        effect(&KeybindAction::Other(OtherKeybindAction {
             name: "open_config",
             parameter: None
         })),

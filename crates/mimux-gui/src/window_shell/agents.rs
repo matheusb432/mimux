@@ -46,7 +46,7 @@ mod window;
 
 pub use branches::{
     BranchMark, BranchPush, BranchPushResult, BranchPushStatus, BranchRowView, BranchesView,
-    PushAllResults, PushAllView, RemoteLabel, WorktreeLineView,
+    ChipTone, PushAllResults, PushAllView, RemoteLabel, StatusChip, WorktreeLineView,
 };
 pub use peek::PeekScreen;
 pub use requests::{

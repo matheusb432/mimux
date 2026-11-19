@@ -79,10 +79,22 @@ impl ChromePreview {
         &self.chrome.window
     }
 
-    /// Draws the frame and the Agents sidebar as `view` says, opening the Agents column while it
-    /// shows the Agents panel.
+    /// Starts the side panel slot below the top bar, as the window does once its bar has a
+    /// height.
+    pub(crate) fn place_slot_below_top_bar(&self) {
+        self.chrome
+            .slot
+            .set_top_inset(self.chrome.frame.top_bar_height());
+    }
+
+    /// Draws the frame, the Agents sidebar, and the Branches panel as `view` says, opening the
+    /// Agents column while it shows the Agents panel and the slot with the panel it shows.
     pub(crate) fn show(&self, view: &WindowView) {
         self.chrome.frame.show(view);
+        if let (Some(panel), Some(drawn)) = (&self.chrome.branches, &view.branches) {
+            panel.show(drawn);
+        }
+        self.chrome.slot.show(view.end_panel);
         if let Some(agents) = &self.chrome.features.agents {
             if let Some(drawn) = &view.agents {
                 agents.show(drawn);

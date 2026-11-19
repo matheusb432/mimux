@@ -32,7 +32,14 @@ impl WindowShell {
                 item.appearance = self.project_appearance(project);
             }
         }
-        for row in &mut view.branches.rows {
+        view
+    }
+
+    /// What the Branches panel draws at `now`, each row in its project's appearance.
+    #[must_use]
+    pub fn branches_view(&self, now: AgentTime) -> super::BranchesView {
+        let mut view = self.agents.branches_view(now);
+        for row in &mut view.rows {
             if let Ok(project) = ProjectId::try_new(row.project.to_string()) {
                 row.appearance = self.project_appearance(&project);
             }
@@ -174,21 +181,6 @@ impl WindowShell {
     /// Opens the Closed list or folds it, as a previous launch left it.
     pub const fn restore_agent_closed_list(&mut self, open: bool) {
         self.agents.restore_closed_open(open);
-    }
-
-    /// Opens the Agents sidebar's Branches zone or folds it; returns whether it is open now.
-    pub fn toggle_branches(&mut self) -> bool {
-        self.agents.toggle_branches()
-    }
-
-    #[must_use]
-    pub const fn branches_open(&self) -> bool {
-        self.agents.branches_open()
-    }
-
-    /// Opens the Branches zone or folds it, as a previous launch left it.
-    pub const fn restore_branches_open(&mut self, open: bool) {
-        self.agents.restore_branches_open(open);
     }
 
     /// Pushes `project`'s branch to GitHub, unless a push of it is under way.

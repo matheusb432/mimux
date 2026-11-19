@@ -13,6 +13,7 @@ use crate::motion;
 const STYLESHEET: &str = concat!(
     include_str!("style.css"),
     include_str!("file_viewer_card.css"),
+    include_str!("branches_panel.css"),
 );
 /// The style class that gives a GTK window its opaque background.
 const WINDOW_BACKGROUND_CLASS: &str = "background";
