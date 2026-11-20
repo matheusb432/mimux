@@ -41,7 +41,7 @@ use mimux_models::{
     agents::AgentHarness,
     files::AbsolutePath,
     terminal::{
-        AttachedTerminal, QuitKeyInput, ScratchToggleInput, TerminalVisibility,
+        AttachedTerminal, QuitKeyInput, ScratchToggleInput, TerminalView, TerminalVisibility,
         dimensions::TerminalDimensions, foreground_agent_from_process_names,
         scratch_companion_name,
     },
@@ -69,16 +69,18 @@ mod link;
 /// Scrollback lines a flip asks herdr-core to paint before the screen, as many as the user's tmux
 /// keeps; herdr-core keeps fewer.
 const FLIP_HISTORY_LINES: u32 = 10_000;
-/// Written between two terminals' output on a flip: it cancels an escape sequence left
-/// unfinished, returns the modes the previous terminal's program may have set to their defaults
+/// Written before a terminal's paint on a flip or after withheld output: it cancels an escape
+/// sequence left unfinished, returns the modes the earlier output may have set to their defaults
 /// on both screens, as `hc attach` does when it detaches, leaves the alternate screen, and erases
-/// the screen and the scrollback.
-const FLIP_RESET: &[u8] = b"\x18\x1b[?2026l\x1b[?1049h\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\
+/// the screen.
+const VIEWER_RESET: &[u8] = b"\x18\x1b[?2026l\x1b[?1049h\x1b[=0;1u\x1b[?1049l\x1b[?1047l\x1b[?47l\
 \x1b[=0;1u\x1b[>4;0m\x1b[4l\x1b[20l\x1b[?1l\x1b[?5l\x1b[?6l\x1b[?66l\x1b[?67l\x1b[?69l\x1b[?9l\
 \x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1005l\x1b[?1006l\x1b[?1015l\
 \x1b[?1016l\x1b[?2004l\x1b[?2031l\x1b[?2033l\x1b[?2048l\x1b[?7h\x1b[?25h\x1b[?1007h\x1b[r\
 \x1b[0 q\x1b(B\x1b[0m\x1b]104\x1b\\\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\\x1b]22;\x1b\\\
-\x1b[H\x1b[2J\x1b[3J";
+\x1b[H\x1b[2J";
+/// Erases the viewer's scrollback, which a flip replaces with the other terminal's.
+const SCROLLBACK_ERASE: &[u8] = b"\x1b[3J";
 /// Output chunks waiting for the stream bridge; a full relay holds back the link's reader, and
 /// with it the credit the core streams on.
 const OUTPUT_RELAY_DEPTH: usize = 16;
@@ -199,6 +201,8 @@ struct StreamState {
     relay: Option<SyncSender<Relayed>>,
     dimensions: TerminalDimensions,
     visibility: TerminalVisibility,
+    /// Whether the viewer takes no output, so no channel is open until it does.
+    withheld: bool,
     display: DisplayFacts,
     /// Flips back from a scratch whose program ended, which run off the link's reader.
     returns: Vec<JoinHandle<()>>,
@@ -530,7 +534,7 @@ fn flip_to(shared: &Shared, attached: AttachedTerminal) {
     if let Some(channel) = replaced {
         let _ = shared.link.send(channel, FrameKind::Close, &[]);
     }
-    shared.relay(FLIP_RESET.to_vec());
+    shared.relay([VIEWER_RESET, SCROLLBACK_ERASE].concat());
     match shared.attach(attached, FLIP_HISTORY_LINES) {
         Ok(()) => {}
         Err(CallError::Refused(refusal)) => {
@@ -557,7 +561,7 @@ fn toggle(shared: &Shared) {
     }
     let attached = {
         let stream = shared.stream();
-        if stream.relay.is_none() {
+        if stream.relay.is_none() || stream.withheld {
             return;
         }
         stream.attached.toggled()
@@ -662,6 +666,7 @@ impl HerdrCoreAttachment {
                 relay: Some(relay),
                 dimensions: request.dimensions,
                 visibility: request.visibility,
+                withheld: false,
                 display: DisplayFacts::default(),
                 returns: Vec::new(),
             }),
@@ -779,26 +784,91 @@ impl TerminalSession for HerdrCoreAttachment {
     }
 }
 
-/// Lets a hidden attachment leave its terminal's size to shown ones.
+/// Lets a hidden attachment leave its terminal's size to shown ones, and a withheld one close its
+/// channel until a later view attaches its terminal again with its current screen.
 struct AttachmentVisibility {
     shared: Arc<Shared>,
 }
 
+/// What a view change does to the attachment's channel.
+enum ChannelChange {
+    Close(Option<FrameChannel>),
+    Reopen(AttachedTerminal),
+    Keep(Option<(FrameChannel, TerminalDimensions)>),
+}
+
 impl TerminalVisibilityControl for AttachmentVisibility {
-    fn set_visibility(&self, visibility: TerminalVisibility) -> anyhow::Result<()> {
-        let shown = {
-            let mut stream = self.shared.stream();
-            stream.visibility = visibility;
-            (visibility == TerminalVisibility::Shown)
-                .then_some(stream.channel.map(|channel| (channel, stream.dimensions)))
-                .flatten()
+    fn set_view(&self, view: TerminalView) -> anyhow::Result<()> {
+        let shared = &self.shared;
+        let flips = shared.flips();
+        let change = {
+            let mut stream = shared.stream();
+            stream.visibility = view.visibility();
+            let withheld = view == TerminalView::Withheld;
+            let was_withheld = std::mem::replace(&mut stream.withheld, withheld);
+            match (withheld, was_withheld) {
+                _ if stream.relay.is_none() || flips.stopping => return Ok(()),
+                (true, false) => {
+                    // Output the core sent before the close belongs to an earlier flip.
+                    stream.flip += 1;
+                    ChannelChange::Close(stream.channel.take())
+                }
+                (false, true) => ChannelChange::Reopen(stream.attached),
+                _ => ChannelChange::Keep(
+                    (view == TerminalView::Shown)
+                        .then_some(stream.channel.map(|channel| (channel, stream.dimensions)))
+                        .flatten(),
+                ),
+            }
         };
-        if let Some((channel, dimensions)) = shown {
-            self.shared.send_size(channel, dimensions);
-            // The viewer's colors may have changed while it showed something else.
-            self.shared.relay(ASK_DISPLAY.to_vec());
+        match change {
+            ChannelChange::Close(channel) => {
+                if let Some(channel) = channel {
+                    let _ = shared.link.send(channel, FrameKind::Close, &[]);
+                }
+            }
+            ChannelChange::Reopen(attached) => {
+                shared.relay(VIEWER_RESET.to_vec());
+                match shared.attach(attached, 0) {
+                    Ok(()) => {}
+                    Err(CallError::Refused(refusal)) => {
+                        tracing::info!(
+                            session = %shared.terminals.session_name,
+                            ?attached,
+                            %refusal,
+                            "herdr-core attach after withheld output failed"
+                        );
+                        match attached {
+                            AttachedTerminal::Scratch => flip_to(shared, AttachedTerminal::Session),
+                            AttachedTerminal::Session => shared.end_output(OutputEnd::Ended),
+                        }
+                    }
+                    Err(CallError::Lost) => shared.end_output(OutputEnd::Lost),
+                }
+                if view == TerminalView::Shown {
+                    shared.relay(ASK_DISPLAY.to_vec());
+                }
+            }
+            ChannelChange::Keep(Some((channel, dimensions))) => {
+                shared.send_size(channel, dimensions);
+                // The viewer's colors may have changed while it showed something else.
+                shared.relay(ASK_DISPLAY.to_vec());
+            }
+            ChannelChange::Keep(None) => {}
         }
+        drop(flips);
         Ok(())
+    }
+
+    fn repaints_withheld_output(&self) -> bool {
+        true
+    }
+
+    /// Closes the attachment's channel and attaches its terminal again, which paints its current
+    /// screen.
+    fn repaint(&self) -> anyhow::Result<()> {
+        self.set_view(TerminalView::Withheld)?;
+        self.set_view(TerminalView::Hidden)
     }
 }
 

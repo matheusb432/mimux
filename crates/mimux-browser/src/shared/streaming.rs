@@ -245,6 +245,15 @@ fn forget_session(generation: SessionGeneration) {
     }
 }
 
+/// Closes the open session, so the server ends its streams at once rather than once the
+/// connection idles out; the next subscription opens another.
+pub(crate) fn close_session() {
+    let retired = SESSION.with(|slot| slot.borrow_mut().clear());
+    if let Some(retired) = retired {
+        retired.close();
+    }
+}
+
 pub(crate) fn shutdown() {
     let retired = SESSION.with(|slot| slot.borrow_mut().clear());
     if let Some(retired) = retired {

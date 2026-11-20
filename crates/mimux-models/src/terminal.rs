@@ -47,7 +47,7 @@ pub use scratch_session::{
 pub use scratch_toggle_key::ScratchToggleInput;
 pub use session_name::{SessionName, SessionNameError};
 pub use shell_word::{shell_word, shell_words};
-pub use visibility::TerminalVisibility;
+pub use visibility::{TerminalView, TerminalVisibility};
 
 /// Returns the terminal control byte represented by a supported Ctrl character.
 #[must_use]

@@ -173,6 +173,12 @@ pub(crate) fn provide_foreground() {
             }
         },
     );
+    // A page leaving, or entering the back-forward cache, runs no scripts until it shows again,
+    // so it would leave its session to idle out on the server.
+    let _ =
+        leptos_use_event_listener::use_event_listener(window(), leptos::ev::pagehide, move |_| {
+            crate::shared::streaming::close_session();
+        });
     let online = context.clone();
     let _ =
         leptos_use_event_listener::use_event_listener(window(), leptos::ev::online, move |_| {

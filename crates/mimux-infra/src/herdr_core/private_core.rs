@@ -13,7 +13,7 @@ use mimux_application::ports::{
 };
 use mimux_models::{
     ProjectPath, SessionName,
-    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalView, TerminalVisibility, dimensions::TerminalDimensions},
 };
 
 use super::HerdrCore;
@@ -597,16 +597,12 @@ fn a_hidden_attachment_takes_the_size_from_no_one_until_shown() {
     assert_eq!(terminal_size(executable, "work"), (80, 24));
 
     let visibility = hidden.session.visibility_control();
-    visibility
-        .set_visibility(TerminalVisibility::Shown)
-        .unwrap();
+    visibility.set_view(TerminalView::Shown).unwrap();
     eventually(
         || terminal_size(executable, "work") == (110, 35),
         "the size of the attachment once shown",
     );
-    visibility
-        .set_visibility(TerminalVisibility::Hidden)
-        .unwrap();
+    visibility.set_view(TerminalView::Hidden).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         terminal_size(executable, "work"),

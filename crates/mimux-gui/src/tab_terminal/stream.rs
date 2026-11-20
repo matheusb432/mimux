@@ -374,7 +374,7 @@ impl StreamChannels {
                         continue;
                     }
                     attached.visibility = visibility;
-                    TerminalClientFrame::Visibility(visibility)
+                    TerminalClientFrame::Visibility(visibility.into())
                 }
             };
             let encoded = Bytes::from(encode_terminal_client_frame(&outgoing));

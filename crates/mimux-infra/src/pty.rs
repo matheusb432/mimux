@@ -316,6 +316,16 @@ fn terminate_child(
     }
 }
 
+/// Sends `SIGCONT` to process `pid`.
+#[cfg(unix)]
+pub(crate) fn continue_process(pid: u32) -> std::io::Result<()> {
+    if unsafe { libc::kill(pid.cast_signed(), libc::SIGCONT) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 #[cfg(unix)]
 fn signal_child(
     child: &(dyn portable_pty::Child + Send + Sync),

@@ -142,12 +142,24 @@ impl Sink<Bytes> for ClientStream {
     }
 }
 
+/// The `u32` length before each frame on a stream.
+const FRAME_LENGTH_PREFIX_BYTES: u64 = 4;
+
 /// A terminal stream that yields each server frame without its stream compression, so tests can
 /// decode frames one at a time with `decode_terminal_server_frame`.
 pub struct TerminalClientStream {
     stream: ClientStream,
     decoder: TerminalServerFrameDecoder,
     recent_files: RecentFiles,
+    received: ReceivedFrames,
+}
+
+/// The server frames a stream received, as they crossed the connection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReceivedFrames {
+    pub frames: u64,
+    /// Compressed frames with their length prefixes.
+    pub bytes: u64,
 }
 
 impl TerminalClientStream {
@@ -157,7 +169,13 @@ impl TerminalClientStream {
             stream,
             decoder: TerminalServerFrameDecoder::default(),
             recent_files: RecentFiles::default(),
+            received: ReceivedFrames::default(),
         }
+    }
+
+    #[must_use]
+    pub const fn received(&self) -> ReceivedFrames {
+        self.received
     }
 
     /// The recent files after every update received so far.
@@ -179,6 +197,8 @@ impl Stream for TerminalClientStream {
 
 impl TerminalClientStream {
     fn decode(&mut self, encoded: Bytes) -> io::Result<Bytes> {
+        self.received.frames += 1;
+        self.received.bytes += encoded.len() as u64 + FRAME_LENGTH_PREFIX_BYTES;
         let frame = self
             .decoder
             .decode(encoded)

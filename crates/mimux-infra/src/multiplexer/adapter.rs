@@ -3,7 +3,7 @@
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use mimux_application::ports::{
@@ -13,7 +13,7 @@ use mimux_application::ports::{
 use mimux_models::{
     ProjectPath, SessionName, SessionNameError,
     files::AbsolutePath,
-    terminal::{TerminalCell, TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{TerminalCell, TerminalView, TerminalVisibility, dimensions::TerminalDimensions},
 };
 
 use super::{
@@ -242,6 +242,8 @@ pub(super) fn open_pty_attachment<D: MultiplexerDriver>(
     let visibility_control = Arc::new(ClientVisibility {
         driver: driver.clone(),
         client_tty: process.tty_name(),
+        client_pid: process.child_pid(),
+        suspended: Mutex::new(false),
     });
     Ok(Box::new(MultiplexerTerminalSession {
         process,
@@ -266,18 +268,68 @@ impl<D: MultiplexerDriver> TerminalWorkingDirectory for SessionWorkingDirectory<
     }
 }
 
+/// Sizes the attach client's windows only while shown, and suspends it while its output is
+/// withheld when the driver can.
 struct ClientVisibility<D> {
     driver: D,
     client_tty: Option<PathBuf>,
+    client_pid: Option<u32>,
+    /// Whether the driver stopped drawing to the client, which resumes once its process continues.
+    suspended: Mutex<bool>,
+}
+
+impl<D: MultiplexerDriver> ClientVisibility<D> {
+    fn resume_client(&self) -> anyhow::Result<()> {
+        let pid = self
+            .client_pid
+            .ok_or_else(|| anyhow::anyhow!("the attachment's client has no process id"))?;
+        #[cfg(unix)]
+        return crate::pty::continue_process(pid).map_err(anyhow::Error::new);
+        #[cfg(not(unix))]
+        anyhow::bail!("process {pid} cannot be continued on this platform")
+    }
 }
 
 impl<D: MultiplexerDriver> TerminalVisibilityControl for ClientVisibility<D> {
-    fn set_visibility(&self, visibility: TerminalVisibility) -> anyhow::Result<()> {
+    fn set_view(&self, view: TerminalView) -> anyhow::Result<()> {
         let client_tty = self
             .client_tty
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("the attachment's terminal has no device name"))?;
-        self.driver.set_client_visibility(client_tty, visibility)
+        let mut suspended = self
+            .suspended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let sized = self
+            .driver
+            .set_client_visibility(client_tty, view.visibility());
+        match (view, *suspended) {
+            (TerminalView::Withheld, false) if self.repaints_withheld_output() => {
+                sized?;
+                self.driver.suspend_client(client_tty)?;
+                *suspended = true;
+            }
+            (TerminalView::Shown | TerminalView::Hidden, true) => {
+                // A failed size change still leaves the client drawing.
+                self.resume_client()?;
+                *suspended = false;
+                sized?;
+            }
+            _ => sized?,
+        }
+        Ok(())
+    }
+
+    fn repaints_withheld_output(&self) -> bool {
+        D::SUSPENDS_CLIENTS && cfg!(unix) && self.client_pid.is_some()
+    }
+
+    fn repaint(&self) -> anyhow::Result<()> {
+        let client_tty = self
+            .client_tty
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("the attachment's terminal has no device name"))?;
+        self.driver.redraw_client(client_tty)
     }
 }
 

@@ -21,6 +21,16 @@ mod pacing;
 use pacing::{OutputPacing, OutputRelease};
 
 const BATCH_BYTES_MAX: usize = 32 * 1024;
+/// CAN: cancels an escape sequence that dropped output may have left unfinished on the peer.
+const SEQUENCE_CANCEL: u8 = 0x18;
+
+/// Whether the stream writes the output it reads, or drops it while its attachment withholds
+/// output and will repaint its screen.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum OutputGate {
+    Open,
+    Dropping,
+}
 
 /// Output bytes gathered for one frame.
 enum Batch {
@@ -33,6 +43,37 @@ enum Batch {
 struct HeldOutput {
     bytes: Vec<u8>,
     release_at: Instant,
+}
+
+/// Output read but not written: held for the cadence, or dropped behind the gate.
+#[derive(Default)]
+struct UnwrittenOutput {
+    held: Option<HeldOutput>,
+    /// Whether output was dropped since the last output written, which then starts with CAN.
+    dropped: bool,
+}
+
+impl UnwrittenOutput {
+    fn release_at(&self) -> Option<Instant> {
+        self.held.as_ref().map(|held| held.release_at)
+    }
+
+    /// Drops held output along with `read_bytes` just read, and returns how many bytes it dropped.
+    fn drop_output(&mut self, read_bytes: usize) -> u64 {
+        self.dropped = true;
+        let held_bytes = self.held.take().map_or(0, |held| held.bytes.len());
+        (held_bytes + read_bytes) as u64
+    }
+
+    /// What output read now follows: held output and its release time, or CAN after dropped
+    /// output.
+    fn take_prefix(&mut self) -> (Option<Vec<u8>>, Option<Instant>) {
+        match self.held.take() {
+            Some(held) => (Some(held.bytes), Some(held.release_at)),
+            None if std::mem::take(&mut self.dropped) => (Some(vec![SEQUENCE_CANCEL]), None),
+            None => (None, None),
+        }
+    }
 }
 
 struct OutputQueue {
@@ -91,6 +132,22 @@ struct OutputStatistics {
     raw_frames: u64,
     control_frames: u64,
     batch_bytes_max: usize,
+    dropped_bytes: u64,
+}
+
+impl OutputStatistics {
+    const fn new(session: String) -> Self {
+        Self {
+            session,
+            output_bytes: 0,
+            frame_bytes: 0,
+            compressed_frames: 0,
+            raw_frames: 0,
+            control_frames: 0,
+            batch_bytes_max: 0,
+            dropped_bytes: 0,
+        }
+    }
 }
 
 impl Drop for OutputStatistics {
@@ -103,6 +160,7 @@ impl Drop for OutputStatistics {
             raw_frames = self.raw_frames,
             control_frames = self.control_frames,
             batch_bytes_max = self.batch_bytes_max,
+            dropped_bytes = self.dropped_bytes,
             "terminal output traffic"
         );
     }
@@ -121,12 +179,14 @@ pub(super) struct OutputPolicy {
     cadence: Option<TerminalOutputCadence>,
     /// When the peer last sent input, which releases held output under a cadence.
     input_last_at: watch::Receiver<Option<Instant>>,
+    gate: watch::Receiver<OutputGate>,
 }
 
 impl OutputPolicy {
     /// The policy, and the sender the bridge records the peer's input in.
     pub(super) fn new(
         cadence: Option<TerminalOutputCadence>,
+        gate: watch::Receiver<OutputGate>,
     ) -> (watch::Sender<Option<Instant>>, Self) {
         let (input_last_at, receiver) = watch::channel(None);
         (
@@ -134,14 +194,20 @@ impl OutputPolicy {
             Self {
                 cadence,
                 input_last_at: receiver,
+                gate,
             },
         )
+    }
+
+    fn drops_output(&self) -> bool {
+        *self.gate.borrow() == OutputGate::Dropping
     }
 }
 
 /// Control frames precede queued output. Coalescing drains available reads, and only a cadence
 /// holds output for a timer, which neither keystrokes' echo nor output after a quiet period waits
-/// for.
+/// for. Output read while the gate drops it, held output included, never goes out; the first
+/// output after it starts with CAN.
 pub(super) async fn forward_output(
     pty_output: Receiver<PtyOutput>,
     mut control: Receiver<TerminalServerFrame>,
@@ -156,32 +222,29 @@ pub(super) async fn forward_output(
         pending: None,
     };
     let mut pacing = OutputPacing::new(policy.cadence);
-    let mut held: Option<HeldOutput> = None;
-    let mut statistics = OutputStatistics {
-        session,
-        output_bytes: 0,
-        frame_bytes: 0,
-        compressed_frames: 0,
-        raw_frames: 0,
-        control_frames: 0,
-        batch_bytes_max: 0,
-    };
+    let mut unwritten = UnwrittenOutput::default();
+    let mut statistics = OutputStatistics::new(session);
     loop {
         let frame = tokio::select! {
             biased;
             () = stop.cancelled() => return Some(writer),
             _ = writer.get_mut().stream_mut().stopped() => return None,
             Some(frame) = control.recv() => frame,
-            () = held_output_due(held.as_ref().map(|held| held.release_at)) => {
-                let held = held.take()?;
+            () = held_output_due(unwritten.release_at()) => {
+                if policy.drops_output() {
+                    statistics.dropped_bytes += unwritten.drop_output(0);
+                    continue;
+                }
+                let held = unwritten.held.take()?;
                 TerminalServerFrame::Output(TerminalData::try_new(held.bytes).ok()?)
             }
             next = output.next() => match next {
                 Some(PtyOutput::Data(data)) => {
-                    let (prefix, release_at) = match held.take() {
-                        Some(held) => (Some(held.bytes), Some(held.release_at)),
-                        None => (None, None),
-                    };
+                    if policy.drops_output() {
+                        statistics.dropped_bytes += unwritten.drop_output(data.len());
+                        continue;
+                    }
+                    let (prefix, release_at) = unwritten.take_prefix();
                     let bytes = match output.gather(prefix, data) {
                         Batch::Full(bytes) => bytes,
                         Batch::Open(bytes) => {
@@ -189,7 +252,7 @@ pub(super) async fn forward_output(
                             match pacing.release(Instant::now(), input_last_at) {
                                 OutputRelease::Now => bytes,
                                 OutputRelease::At(due) => {
-                                    held = Some(HeldOutput {
+                                    unwritten.held = Some(HeldOutput {
                                         bytes,
                                         release_at: release_at.unwrap_or(due),
                                     });
@@ -227,7 +290,7 @@ pub(super) async fn forward_output(
         }
     }
     let _ = tokio::time::timeout(Duration::from_millis(limits::CLOSE_GRACE_MS), async {
-        if let Some(held) = held
+        if let Some(held) = unwritten.held
             && let Ok(data) = TerminalData::try_new(held.bytes)
             && let Ok(last) = frame_encoder.encode(&TerminalServerFrame::Output(data))
         {

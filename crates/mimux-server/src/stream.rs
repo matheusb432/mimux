@@ -17,7 +17,7 @@ use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
     AttachedTerminal, DecodeTerminalFrameError, TerminalClientFrame, TerminalData,
     TerminalOutputCadence, TerminalRecentFilesUpdate, TerminalServerFrame,
-    TerminalServerFrameEncoder, TerminalVisibility, decode_terminal_client_frame,
+    TerminalServerFrameEncoder, TerminalView, decode_terminal_client_frame,
     encode_terminal_server_frame, quick_read::TerminalQuickReadIngestor,
 };
 use tokio::sync::{mpsc::Sender, watch};
@@ -32,7 +32,7 @@ use crate::{
 pub(crate) mod limits;
 mod output;
 
-use output::{OutputPolicy, forward_output};
+use output::{OutputGate, OutputPolicy, forward_output};
 
 pub const ECHO_TERM: &str = "__mimux_echo__";
 
@@ -264,10 +264,11 @@ pub(crate) async fn bridge(
         quick_read_ingestor,
         candidate_sender,
     );
-    let (visibility, visibility_worker) = start_visibility_worker(visibility_control, &stop);
+    let (visibility, output_gate, visibility_worker) =
+        start_visibility_worker(visibility_control, &stop);
     let (control_sender, control_receiver) =
         tokio::sync::mpsc::channel(limits::CONTROL_CHANNEL_DEPTH);
-    let (input_last_at, output_policy) = OutputPolicy::new(output_cadence);
+    let (input_last_at, output_policy) = OutputPolicy::new(output_cadence, output_gate);
     let mut output = tokio::spawn(forward_output(
         pty_receiver,
         control_receiver,
@@ -337,8 +338,8 @@ pub(crate) async fn bridge(
 /// The session is borrowed mutably because `TerminalSession` is `Send` but not `Sync`.
 struct PeerState<'bridge> {
     session: &'bridge mut dyn TerminalSession,
-    /// The peer's latest visibility, which [`apply_visibility`] applies.
-    visibility: &'bridge watch::Sender<Option<TerminalVisibility>>,
+    /// The peer's latest view, which [`apply_visibility`] applies.
+    visibility: &'bridge watch::Sender<Option<TerminalView>>,
     input: &'bridge TerminalInput,
     /// When the peer last sent input, which the output task's cadence reads.
     input_last_at: &'bridge watch::Sender<Option<tokio::time::Instant>>,
@@ -384,8 +385,8 @@ impl PeerState<'_> {
                     .is_err()
                     .then_some(BridgeStop::ControlSaturated)
             }
-            Ok(TerminalClientFrame::Visibility(visibility)) => {
-                self.visibility.send_replace(Some(visibility));
+            Ok(TerminalClientFrame::Visibility(view)) => {
+                self.visibility.send_replace(Some(view));
                 None
             }
             Err(error) => {
@@ -396,28 +397,38 @@ impl PeerState<'_> {
     }
 }
 
-/// The sender of the peer's visibility changes, and the worker that applies them.
+/// The sender of the peer's view changes, the gate they set on the output, and the worker that
+/// applies them.
 fn start_visibility_worker(
     control: Arc<dyn TerminalVisibilityControl>,
     stop: &CancellationToken,
 ) -> (
-    watch::Sender<Option<TerminalVisibility>>,
+    watch::Sender<Option<TerminalView>>,
+    watch::Receiver<OutputGate>,
     tokio::task::JoinHandle<()>,
 ) {
     let (visibility, requests) = watch::channel(None);
-    let worker = tokio::spawn(apply_visibility(control, requests, stop.clone()));
-    (visibility, worker)
+    let (gate, gate_receiver) = watch::channel(OutputGate::Open);
+    let worker = tokio::spawn(apply_visibility(control, requests, gate, stop.clone()));
+    (visibility, gate_receiver, worker)
 }
 
-/// Applies the peer's latest visibility to the attachment off the bridge's loop, so a slow
-/// control, such as `ssh` to another host, holds back neither input nor output. Changes apply in
-/// order, and one that arrives while another applies replaces any not yet applied; a failure
-/// leaves the stream open.
+/// Applies the peer's latest view to the attachment off the bridge's loop, so a slow control,
+/// such as `ssh` to another host, holds back neither input nor output. Changes apply in order,
+/// and one that arrives while another applies replaces any not yet applied; a failure leaves the
+/// stream open.
+///
+/// For an attachment that repaints withheld output, the gate drops output from before a withheld
+/// view applies, so the attachment's last output before it stops does not reach the peer, and
+/// opens before a later view applies, so the repaint does. A withheld view that fails to apply
+/// reopens the gate and repaints, since the attachment kept drawing while its output dropped.
 async fn apply_visibility(
     control: Arc<dyn TerminalVisibilityControl>,
-    mut requested: watch::Receiver<Option<TerminalVisibility>>,
+    mut requested: watch::Receiver<Option<TerminalView>>,
+    gate: watch::Sender<OutputGate>,
     stop: CancellationToken,
 ) {
+    let repaints = control.repaints_withheld_output();
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
@@ -427,24 +438,57 @@ async fn apply_visibility(
                 }
             }
         }
-        let Some(visibility) = *requested.borrow_and_update() else {
+        let Some(view) = *requested.borrow_and_update() else {
             continue;
         };
-        let control = Arc::clone(&control);
-        let applying = tokio::task::spawn_blocking(move || control.set_visibility(visibility));
+        let withheld = view == TerminalView::Withheld;
+        if repaints {
+            gate.send_replace(if withheld {
+                OutputGate::Dropping
+            } else {
+                OutputGate::Open
+            });
+        }
+        let applying = tokio::task::spawn_blocking({
+            let control = Arc::clone(&control);
+            move || control.set_view(view)
+        });
         // A stopping bridge leaves a change already applying to finish within its control's bound.
         let applied = tokio::select! {
             () = stop.cancelled() => return,
             applied = applying => applied,
         };
-        match applied {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(
-                ?visibility,
-                error = format!("{error:#}"),
-                "terminal visibility change failed"
-            ),
-            Err(error) => tracing::warn!(%error, "terminal visibility worker failed"),
+        let failed = match applied {
+            Ok(Ok(())) => false,
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    ?view,
+                    error = format!("{error:#}"),
+                    "terminal visibility change failed"
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "terminal visibility worker failed");
+                true
+            }
+        };
+        if failed && withheld && repaints {
+            gate.send_replace(OutputGate::Open);
+            let control = Arc::clone(&control);
+            let repainting = tokio::task::spawn_blocking(move || control.repaint());
+            let repainted = tokio::select! {
+                () = stop.cancelled() => return,
+                repainted = repainting => repainted,
+            };
+            match repainted {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(
+                    error = format!("{error:#}"),
+                    "terminal repaint after a failed withheld view failed"
+                ),
+                Err(error) => tracing::warn!(%error, "terminal repaint worker failed"),
+            }
         }
     }
 }
@@ -481,9 +525,69 @@ async fn finish_detection_worker(worker: Option<DetectionWorker>) {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Read, path::Path};
+    use std::{
+        io::Read,
+        path::Path,
+        sync::{Arc, Mutex, PoisonError},
+        time::Duration,
+    };
 
-    use super::{OutputCapture, PtyOutput, capture_path, spawn_output_reader};
+    use mimux_application::ports::TerminalVisibilityControl;
+    use mimux_wire::terminal::TerminalView;
+    use tokio::sync::{Notify, watch};
+    use tokio_util::sync::CancellationToken;
+
+    use super::{
+        OutputCapture, OutputGate, PtyOutput, apply_visibility, capture_path, spawn_output_reader,
+    };
+
+    /// An attachment that repaints withheld output but cannot stop its output.
+    #[derive(Default)]
+    struct UnsuspendableAttachment {
+        repaints: Mutex<u32>,
+        repainted: Notify,
+    }
+
+    impl TerminalVisibilityControl for UnsuspendableAttachment {
+        fn set_view(&self, view: TerminalView) -> anyhow::Result<()> {
+            anyhow::ensure!(view != TerminalView::Withheld, "suspend-client failed");
+            Ok(())
+        }
+
+        fn repaints_withheld_output(&self) -> bool {
+            true
+        }
+
+        fn repaint(&self) -> anyhow::Result<()> {
+            *self.repaints.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+            self.repainted.notify_one();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_withheld_view_that_fails_reopens_the_output_and_repaints() {
+        let attachment = Arc::new(UnsuspendableAttachment::default());
+        let (views, requested) = watch::channel(None);
+        let (gate, gates) = watch::channel(OutputGate::Open);
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn(apply_visibility(
+            Arc::clone(&attachment) as Arc<dyn TerminalVisibilityControl>,
+            requested,
+            gate,
+            stop.clone(),
+        ));
+
+        views.send_replace(Some(TerminalView::Withheld));
+        tokio::time::timeout(Duration::from_secs(5), attachment.repainted.notified())
+            .await
+            .expect("the attachment was never repainted");
+        stop.cancel();
+        worker.await.unwrap();
+
+        assert_eq!(*gates.borrow(), OutputGate::Open);
+        assert_eq!(*attachment.repaints.lock().unwrap(), 1);
+    }
 
     struct EndlessRead;
 

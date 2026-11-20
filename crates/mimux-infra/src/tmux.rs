@@ -189,6 +189,7 @@ fn parse_session_line(line: &str) -> Result<String, String> {
 impl MultiplexerDriver for Tmux {
     const LABEL: &'static str = "tmux";
     const VERSION_FLAG: &'static str = "-V";
+    const SUSPENDS_CLIENTS: bool = true;
 
     fn executable(&self) -> &str {
         &self.executable
@@ -329,6 +330,45 @@ impl MultiplexerDriver for Tmux {
             output.status.success(),
             "{}",
             output_failure(Self::LABEL, "change client visibility", &output)
+        );
+        Ok(())
+    }
+
+    /// The client leaves its terminal's modes and alternate screen as tmux found them, then tmux
+    /// writes nothing to it until its `SIGCONT` handler asks to be woken, when tmux sets them up
+    /// again and redraws the whole screen.
+    fn suspend_client(&self, client_tty: &Path) -> anyhow::Result<()> {
+        let output = run_bounded(
+            Self::LABEL,
+            self.command(None)
+                .arg("suspend-client")
+                .arg("-t")
+                .arg(client_tty),
+            ChildProcessVerbosity::Info,
+        )
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            output_failure(Self::LABEL, "suspend client", &output)
+        );
+        Ok(())
+    }
+
+    fn redraw_client(&self, client_tty: &Path) -> anyhow::Result<()> {
+        let output = run_bounded(
+            Self::LABEL,
+            self.command(None)
+                .arg("refresh-client")
+                .arg("-t")
+                .arg(client_tty),
+            ChildProcessVerbosity::Info,
+        )
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            output_failure(Self::LABEL, "redraw client", &output)
         );
         Ok(())
     }
@@ -483,6 +523,25 @@ esac
             "refresh-client -t /dev/pts/7 -f ignore-size\n\
              refresh-client -t /dev/pts/7 -f !ignore-size\n\
              refresh-client -t /dev/pts/8 -f ignore-size\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redrawing_a_client_refreshes_it_without_flags() {
+        let (_fixture, executable) = fixture_executable(
+            Tmux::LABEL,
+            r#"
+printf '%s\n' "$*" >> "${0}.calls"
+"#,
+        );
+
+        Tmux::at(executable)
+            .redraw_client(std::path::Path::new("/dev/pts/7"))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(format!("{executable}.calls")).unwrap(),
+            "refresh-client -t /dev/pts/7\n"
         );
     }
 

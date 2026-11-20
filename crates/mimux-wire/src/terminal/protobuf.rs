@@ -1,6 +1,6 @@
 use bytes::{Buf, Bytes};
 pub use mimux_models::terminal::{
-    AttachedTerminal, TerminalOutputCadence, TerminalVisibility,
+    AttachedTerminal, TerminalOutputCadence, TerminalView, TerminalVisibility,
     dimensions::{TerminalDimensions, TerminalDimensionsError},
 };
 use mimux_models::{
@@ -86,7 +86,7 @@ pub enum TerminalClientFrame {
     Input(TerminalData),
     Resize(TerminalDimensions),
     ResumeProbe(u64),
-    Visibility(TerminalVisibility),
+    Visibility(TerminalView),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -215,9 +215,9 @@ pub fn decode_terminal_client_frame(
         pb::terminal_client_frame::Payload::ResumeProbe(probe) => {
             Ok(TerminalClientFrame::ResumeProbe(probe.nonce))
         }
-        pb::terminal_client_frame::Payload::Visibility(change) => Ok(
-            TerminalClientFrame::Visibility(decode_visibility(change.visibility)),
-        ),
+        pb::terminal_client_frame::Payload::Visibility(change) => {
+            Ok(TerminalClientFrame::Visibility(decode_view(change)))
+        }
     }
 }
 
@@ -305,9 +305,10 @@ fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame
         TerminalClientFrame::ResumeProbe(nonce) => {
             Payload::ResumeProbe(pb::TerminalResumeProbe { nonce: *nonce })
         }
-        TerminalClientFrame::Visibility(visibility) => {
+        TerminalClientFrame::Visibility(view) => {
             Payload::Visibility(pb::TerminalVisibilityChange {
-                visibility: encode_visibility(*visibility).into(),
+                visibility: encode_visibility(view.visibility()).into(),
+                output_withheld: *view == TerminalView::Withheld,
             })
         }
     };
@@ -429,6 +430,14 @@ fn decode_visibility(value: i32) -> TerminalVisibility {
         TerminalVisibility::Hidden
     } else {
         TerminalVisibility::Shown
+    }
+}
+
+fn decode_view(change: pb::TerminalVisibilityChange) -> TerminalView {
+    match decode_visibility(change.visibility) {
+        TerminalVisibility::Shown => TerminalView::Shown,
+        TerminalVisibility::Hidden if change.output_withheld => TerminalView::Withheld,
+        TerminalVisibility::Hidden => TerminalView::Hidden,
     }
 }
 
@@ -614,8 +623,9 @@ mod tests {
             TerminalClientFrame::Input(TerminalData::try_new(b"input".as_slice()).unwrap()),
             TerminalClientFrame::Resize(dimensions()),
             TerminalClientFrame::ResumeProbe(u64::MAX),
-            TerminalClientFrame::Visibility(TerminalVisibility::Hidden),
-            TerminalClientFrame::Visibility(TerminalVisibility::Shown),
+            TerminalClientFrame::Visibility(TerminalView::Hidden),
+            TerminalClientFrame::Visibility(TerminalView::Withheld),
+            TerminalClientFrame::Visibility(TerminalView::Shown),
         ];
         for frame in client_frames {
             assert_eq!(
@@ -676,6 +686,30 @@ mod tests {
                 frame
             );
         }
+    }
+
+    #[test]
+    fn withheld_output_only_qualifies_a_hidden_terminal() {
+        let decode = |visibility: pb::TerminalVisibility, output_withheld| {
+            let frame = pb::TerminalClientFrame {
+                payload: Some(pb::terminal_client_frame::Payload::Visibility(
+                    pb::TerminalVisibilityChange {
+                        visibility: visibility.into(),
+                        output_withheld,
+                    },
+                )),
+            };
+            decode_terminal_client_frame(frame.encode_to_vec().as_slice()).unwrap()
+        };
+
+        assert_eq!(
+            decode(pb::TerminalVisibility::Shown, true),
+            TerminalClientFrame::Visibility(TerminalView::Shown)
+        );
+        assert_eq!(
+            decode(pb::TerminalVisibility::Hidden, false),
+            TerminalClientFrame::Visibility(TerminalView::Hidden)
+        );
     }
 
     #[test]

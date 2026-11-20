@@ -80,6 +80,22 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Whether [`suspend_client`](Self::suspend_client) stops drawing to a client, which then
+    /// repaints its screen and modes once its process receives `SIGCONT`.
+    const SUSPENDS_CLIENTS: bool = false;
+
+    /// Stops drawing to the attached client on `client_tty` until its process receives
+    /// `SIGCONT`.
+    fn suspend_client(&self, _client_tty: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("{} cannot suspend its clients", Self::LABEL)
+    }
+
+    /// Redraws the whole screen of the attached client on `client_tty`, which a driver that
+    /// [suspends clients](Self::SUSPENDS_CLIENTS) can do.
+    fn redraw_client(&self, _client_tty: &Path) -> anyhow::Result<()> {
+        anyhow::bail!("{} cannot redraw its clients", Self::LABEL)
+    }
+
     /// Attaches the calling terminal to a session, creating it in `directory` when absent.
     fn attach_or_create(
         &self,

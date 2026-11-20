@@ -107,9 +107,11 @@ fn pump_input(mut writer: Box<dyn Write + Send>, master: &dyn MasterPty, directo
                     pixel_height: 0,
                 })
                 .is_ok(),
-            Ok(TerminalClientFrame::Visibility(change)) => {
-                record(&directory.join("remote-flags"), visibility(change)).is_ok()
-            }
+            Ok(TerminalClientFrame::Visibility(change)) => record(
+                &directory.join("remote-flags"),
+                visibility(change.visibility()),
+            )
+            .is_ok(),
             Ok(TerminalClientFrame::ResumeProbe(_)) | Err(_) => true,
         };
         if !applied {

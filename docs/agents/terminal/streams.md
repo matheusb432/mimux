@@ -62,13 +62,16 @@ A terminal out of view when it starts, such as every tab but the one in view whe
 [The pause policy](../../../crates/mimux-transport/src/pause.rs) owns the grace periods after which a session out of view, or every session of a hidden page, detaches its stream; the browser measures them on the wall clock, because Apple's monotonic clock stops while the device sleeps.
 Streams without automatic reconnect, such as a picker's, never pause, since their program would end.
 Showing a paused session opens a fresh stream, so its xterm scrollback and the quick-read paths of output produced while paused are lost; tmux keeps the history, and tab marks keep coming from the activity stream.
-Detaching is the only way to stop a hidden session's traffic: the server keeps reading an attached PTY, since buffering stalls and dropping bytes desynchronizes the multiplexer.
+While the page is hidden, every stream reports its session's output as withheld, which stops its traffic until the page returns: a tmux or herdr-core attachment stops its output at the multiplexer, [the bridge](../../../crates/mimux-server/src/stream.rs) drops output already read, and the next view repaints the current screen on the same stream, after a CAN that ends any escape sequence the dropped output cut short.
+When the attachment fails to stop its output, the bridge sends output again and asks the attachment to repaint: tmux redraws the client with `refresh-client`, and herdr-core attaches the terminal again.
+Other attachments keep sending while withheld, such as direct shells, whose PTY must keep draining, and relays to hosts whose server predates withheld output; otherwise the server keeps reading an attached PTY, since buffering stalls and dropping bytes desynchronizes the multiplexer.
 A terminal resume probe's nonce acknowledgement retains the stream and renderer; a deadline from [measured probe round trips](../../../crates/mimux-transport/src/round_trip.rs) opens a replacement when no reply arrives.
 The foreground deadline includes the probe, HTTP bootstrap, WebTransport readiness, and terminal handshake; subsequent attempts use the ordinary retry budget.
 An unanswered opening retires the shared transport only if no stream has received a response since that attempt started.
 Retiring a generation cancels its bootstrap and closes its transport; obsolete callbacks cannot clear its replacement.
 Activity streams reopen on resume through their `ResumeStrategy`, and saved-tab subscriptions restart with a bounded initial response.
 The application coordinates visibility, persisted page return, and online events; background terminal retry timers and saved-tab retries pause until the page returns.
+On `pagehide` the page closes its stream session, so the server ends its streams at once instead of after the QUIC idle timeout; a page the back-forward cache restores opens a new one.
 Foreground return restarts exhausted transient retries while preserving server rejections and direct-shell reconnect policy.
 The browser retains bounded input during the probe, or while a paused session reattaches, and releases it after acknowledgement or the new stream's handshake.
 A fresh multiplexer stream resets the renderer through its write queue, so output queued from the previous stream cannot reach the replacement; keep generation checks so obsolete runtimes cannot update it.

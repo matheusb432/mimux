@@ -20,18 +20,22 @@ type TerminalClient = TerminalSessionServiceClient<support::Channel>;
 
 /// A server whose tmux runs on the test's own socket, with a project `WRK` in `work` whose
 /// sessions are named `work`. Dropping it kills that tmux server through its socket alone.
-struct PaneFixture {
+pub(super) struct PaneFixture {
     terminal: TerminalClient,
     work: PathBuf,
     cwd: tempfile::TempDir,
     tmux: PathBuf,
     _tools: tempfile::TempDir,
-    _server: support::ServerProcess,
+    server: support::ServerProcess,
 }
 
 impl PaneFixture {
+    pub(super) fn port(&self) -> u16 {
+        self.server.port()
+    }
+
     /// A command for the fixture's tmux server, reached through its socket alone.
-    fn tmux(&self, arguments: &[&str]) -> Option<std::process::Command> {
+    pub(super) fn tmux(&self, arguments: &[&str]) -> Option<std::process::Command> {
         let user = std::fs::metadata(self.cwd.path()).ok()?.uid();
         let mut command = std::process::Command::new(&self.tmux);
         command
@@ -58,7 +62,7 @@ impl Drop for PaneFixture {
 }
 
 /// Starts the fixture, or returns `None` when tmux is not installed.
-async fn pane_fixture() -> Option<PaneFixture> {
+pub(super) async fn pane_fixture() -> Option<PaneFixture> {
     let Some(tmux) = std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|directory| directory.join("tmux"))
         .find(|candidate| candidate.is_file())
@@ -100,7 +104,7 @@ async fn pane_fixture() -> Option<PaneFixture> {
         cwd,
         tmux,
         _tools: tools,
-        _server: server,
+        server,
     })
 }
 

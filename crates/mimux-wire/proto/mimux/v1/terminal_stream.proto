@@ -55,6 +55,10 @@ enum TerminalVisibility {
 
 message TerminalVisibilityChange {
   TerminalVisibility visibility = 1;
+  // With HIDDEN, the client takes none of the terminal's output until it changes the visibility
+  // again, so the server may stop the output and repaint the screen then; ignored with SHOWN.
+  // Servers that predate it keep sending output.
+  bool output_withheld = 2;
 }
 
 message TerminalServerFrame {

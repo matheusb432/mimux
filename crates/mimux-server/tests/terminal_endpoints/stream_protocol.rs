@@ -92,7 +92,7 @@ async fn visibility_changes_keep_the_open_terminal() {
     });
     let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
     for visibility in [TerminalVisibility::Hidden, TerminalVisibility::Shown] {
-        send_client_frame(&mut ws, &TerminalClientFrame::Visibility(visibility)).await;
+        send_client_frame(&mut ws, &TerminalClientFrame::Visibility(visibility.into())).await;
     }
     send_terminal_input(&mut ws, b"same terminal after hiding\n".to_vec()).await;
     let output = collect_until_terminal_ready(&mut ws, "same terminal after hiding").await;

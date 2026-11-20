@@ -15,7 +15,7 @@ use mimux_wire::{
     terminal::{
         TerminalClientFrame, TerminalDimensions, TerminalDimensionsError, TerminalHello,
         TerminalRecentFilesUpdate, TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
-        TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget, TerminalVisibility,
+        TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget, TerminalView,
         encode_terminal_hello,
         input::{TerminalInput, TerminalModifier, encode_terminal_input},
     },
@@ -84,12 +84,13 @@ fn browser_is_visible() -> bool {
         .is_some_and(|document| !document.hidden())
 }
 
-/// Only the session on screen sizes the windows it shares with other clients.
-fn terminal_visibility(page_visible: bool, generation_active: bool) -> TerminalVisibility {
-    if page_visible && generation_active {
-        TerminalVisibility::Shown
-    } else {
-        TerminalVisibility::Hidden
+/// Only the session on screen sizes the windows it shares with other clients, and a page in the
+/// background takes no output until it returns.
+fn terminal_view(page_visible: bool, generation_active: bool) -> TerminalView {
+    match (page_visible, generation_active) {
+        (false, _) => TerminalView::Withheld,
+        (true, false) => TerminalView::Hidden,
+        (true, true) => TerminalView::Shown,
     }
 }
 
@@ -513,17 +514,19 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let open_session_name = session_name.clone();
     let open_client = client.clone();
     let open_foreground = foreground.clone();
-    let visibility_sent = Rc::new(Cell::new(TerminalVisibility::Shown));
-    let visibility_open = Rc::clone(&visibility_sent);
+    let view_sent = Rc::new(Cell::new(TerminalView::Shown));
+    let view_open = Rc::clone(&view_sent);
     let open_request = Box::new(move || {
         let (columns, rows) = open_renderer.dims();
         let dimensions = terminal_dimensions(columns, rows).unwrap_or_default();
         dimensions_sent.set(Some(dimensions));
-        let visibility = terminal_visibility(
+        let visibility = terminal_view(
             open_foreground.is_visible_untracked(),
             terminal_sessions_ctx.is_generation_active_untracked(generation),
-        );
-        visibility_open.set(visibility);
+        )
+        .visibility();
+        // A hello cannot withhold output, so a page hidden meanwhile says so once connected.
+        view_open.set(visibility.into());
         // The stream opens at once, on the box the route leads to now, which names its own
         // sessions with no host.
         let session = open_client
@@ -731,14 +734,13 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             demand_connection.reconcile_visibility();
         });
         Effect::new(move |_| {
-            let visibility = terminal_visibility(
+            let view = terminal_view(
                 visibility_foreground.is_visible(),
                 terminal_sessions_ctx.is_generation_active(generation),
             );
-            if connection_state.get() == ConnState::Connected && visibility_sent.get() != visibility
-            {
-                visibility_sent.set(visibility);
-                visibility_connection.send_frame(&TerminalClientFrame::Visibility(visibility));
+            if connection_state.get() == ConnState::Connected && view_sent.get() != view {
+                view_sent.set(view);
+                visibility_connection.send_frame(&TerminalClientFrame::Visibility(view));
             }
         });
     });

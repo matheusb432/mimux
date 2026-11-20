@@ -18,7 +18,9 @@ use mimux_infra::ssh::{
 };
 use mimux_models::{
     HostSession, RemoteHost, SessionName,
-    terminal::{AttachedTerminal, TerminalVisibility, dimensions::TerminalDimensions},
+    terminal::{
+        AttachedTerminal, TerminalView, TerminalVisibility, dimensions::TerminalDimensions,
+    },
 };
 use mimux_wire::{
     streaming::FRAME_BYTES_MAX,
@@ -311,14 +313,15 @@ impl TerminalSession for RelayedTerminal {
     }
 }
 
-/// Passes a viewer's visibility to the host's Mimux, which applies it to its own attachment.
+/// Passes a viewer's view to the host's Mimux, which applies it to its own attachment and
+/// withholds its output when that attachment can repaint.
 struct RelayedVisibility {
     input: Arc<Mutex<SshTerminalRelayInput>>,
 }
 
 impl TerminalVisibilityControl for RelayedVisibility {
-    fn set_visibility(&self, visibility: TerminalVisibility) -> anyhow::Result<()> {
-        let frame = encode_terminal_client_frame(&TerminalClientFrame::Visibility(visibility));
+    fn set_view(&self, view: TerminalView) -> anyhow::Result<()> {
+        let frame = encode_terminal_client_frame(&TerminalClientFrame::Visibility(view));
         Ok(write_frame(&self.input, &frame)?)
     }
 }

@@ -1,7 +1,8 @@
 //! When a hidden terminal stream should detach.
 //!
-//! A stream that nobody sees still transfers its program's output. These grace periods keep quick
-//! tab switches and app switches on the same stream while releasing streams that stay hidden.
+//! A stream out of view keeps its attachment, and on a shown page its program's output. These
+//! grace periods keep quick tab switches and app switches on the same stream while releasing
+//! streams that stay hidden.
 
 use crate::Millis;
 

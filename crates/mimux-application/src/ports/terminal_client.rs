@@ -4,7 +4,8 @@ use mimux_models::{
     ProjectPath, SessionName,
     files::AbsolutePath,
     terminal::{
-        AttachedTerminal, TerminalCell, TerminalVisibility, dimensions::TerminalDimensions,
+        AttachedTerminal, TerminalCell, TerminalView, TerminalVisibility,
+        dimensions::TerminalDimensions,
     },
 };
 use thiserror::Error;
@@ -54,21 +55,39 @@ impl TerminalWorkingDirectory for UnavailableTerminalWorkingDirectory {
     }
 }
 
-/// Applies a viewer's visibility to one terminal attachment.
+/// Applies a viewer's view to one terminal attachment.
 pub trait TerminalVisibilityControl: Send + Sync {
-    /// Lets a hidden attachment stop sizing windows it shares with other clients.
+    /// Lets a hidden attachment stop sizing windows it shares with other clients. An attachment
+    /// that [repaints withheld output](Self::repaints_withheld_output) also stops its output for
+    /// a withheld view and repaints its screen when the view changes again.
     ///
     /// # Errors
     ///
     /// Returns an error when the terminal adapter cannot apply the change.
-    fn set_visibility(&self, visibility: TerminalVisibility) -> anyhow::Result<()>;
+    fn set_view(&self, view: TerminalView) -> anyhow::Result<()>;
+
+    /// Whether a withheld view stops the attachment's output until a later view repaints its
+    /// screen, so the stream may drop output it reads in between.
+    fn repaints_withheld_output(&self) -> bool {
+        false
+    }
+
+    /// Repaints the attachment's whole screen, as after a withheld view that failed to apply,
+    /// whose output the stream dropped meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the terminal adapter cannot repaint.
+    fn repaint(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
 /// Controls an attachment that shares no windows with other clients.
 struct UnsharedTerminalVisibility;
 
 impl TerminalVisibilityControl for UnsharedTerminalVisibility {
-    fn set_visibility(&self, _visibility: TerminalVisibility) -> anyhow::Result<()> {
+    fn set_view(&self, _view: TerminalView) -> anyhow::Result<()> {
         Ok(())
     }
 }
