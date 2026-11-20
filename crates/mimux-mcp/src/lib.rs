@@ -45,7 +45,7 @@ use rmcp::{
 /// Server guidance shown to every agent; Codex shows only the first line before tool search.
 const INSTRUCTIONS: &str = "\
 mimux owns this box's terminal sessions (tmux or herdr-core), the Claude Code and Codex agents in them, and the mimux-gui window: find them with session_find and agent_find, read and type into panes with session_read and session_send, and run commands with session_run.
-Dispatch pwf tasks with agent_dispatch, which runs `pwf session`, rather than typing commands; answer a waiting agent with agent_answer; status reports the server, hosts, and your session.
+Start or resume Claude Code and Codex with agent_dispatch rather than typing commands; answer a waiting agent with agent_answer; status reports the server, hosts, and your session.
 Use gui only when the user asks to change the window; admin (projects, profiles, settings, deleting sessions) stays on the CLI: run `mimux <command> --json`, listed by `mimux --help`.
 Record resource usage with monitor, waiting on long recordings with `mimux monitor wait ID` as a background process.";
 
@@ -280,9 +280,7 @@ impl Tools {
         ))
     }
 
-    #[tool(
-        description = "Start Claude Code or Codex, via `pwf session` for tasks, or resume one, then await its report."
-    )]
+    #[tool(description = "Start Claude Code or Codex, or resume one, then await its report.")]
     async fn agent_dispatch(
         &self,
         Parameters(parameters): Parameters<agent_dispatch::Parameters>,
@@ -425,7 +423,7 @@ mod tests {
             json!({"session": "mux", "command": "ls", "busy": true})
         ));
         assert!(refuses::<agent_dispatch::Parameters>(
-            json!({"scratch": "agents", "tasks": "MUX-1"})
+            json!({"project": "MUX", "tasks": "MUX-1"})
         ));
         assert!(refuses::<agent_answer::Parameters>(
             json!({"conversation": "c-1", "revision": 1, "answer": "allow", "text": "yes"})

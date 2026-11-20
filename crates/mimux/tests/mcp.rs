@@ -253,11 +253,11 @@ fn dispatches_wait_for_the_agent_to_report_or_show_why_it_did_not() -> TestResul
     let port = tmux.server.port;
     fixture.add_project(port, "MUX", "Mimux")?;
     fixture.activate_profile_with(port, "MUX")?;
-    // pwf records its arguments as the shell split them, then reports the session start a
-    // Claude Code hook would and stays in the pane as the agent does.
-    let arguments = fixture.path("pwf-arguments");
+    // claude records its arguments as the shell split them, then reports the session start its
+    // hook would and stays in the pane as the agent does.
+    let arguments = fixture.path("claude-arguments");
     fixture.install(
-        "pwf",
+        "claude",
         &format!(
             "printf '%s\\n' \"$@\" > '{}'\n\
              printf '{{\"session_id\":\"c-dispatched\",\"hook_event_name\":\"SessionStart\",\
@@ -268,22 +268,15 @@ fn dispatches_wait_for_the_agent_to_report_or_show_why_it_did_not() -> TestResul
         ),
     )?;
     fixture.install(
-        "claude",
-        "echo 'claude: sign in with /login first'\nexec sleep 60\n",
+        "codex",
+        "echo 'codex: sign in with codex login first'\nexec sleep 60\n",
     )?;
     let mut mcp = fixture.mcp(port, "claude-code")?;
-
-    let unmatched = mcp.call("agent_dispatch", &json!({"tasks": "ZZZ-1"}))?;
-    assert!(
-        unmatched.is_error && unmatched.text.contains("pass project or session"),
-        "{unmatched:?}"
-    );
-    assert!(!fixture.path("pwf-arguments").exists());
 
     let dispatched = mcp.ok(
         "agent_dispatch",
         &json!({
-            "tasks": "MUX-0367",
+            "project": "MUX",
             "prompt": "Start with the tests; don't push $HOME",
             "wait": 20,
         }),
@@ -298,12 +291,12 @@ fn dispatches_wait_for_the_agent_to_report_or_show_why_it_did_not() -> TestResul
     );
     assert_eq!(
         std::fs::read_to_string(&arguments)?,
-        "session\nMUX-0367\n-y\n-p\nStart with the tests; don't push $HOME\n"
+        "Start with the tests; don't push $HOME\n"
     );
 
-    let silent = mcp.ok("agent_dispatch", &json!({"wait": 3}))?;
+    let silent = mcp.ok("agent_dispatch", &json!({"agent": "codex", "wait": 3}))?;
     assert!(
-        silent.starts_with("session: claude\npane: %") && silent.contains("\ncreated: true\n"),
+        silent.starts_with("session: codex\npane: %") && silent.contains("\ncreated: true\n"),
         "{silent}"
     );
     assert!(
@@ -311,7 +304,7 @@ fn dispatches_wait_for_the_agent_to_report_or_show_why_it_did_not() -> TestResul
         "{silent}"
     );
     assert!(
-        silent.ends_with("\nclaude: sign in with /login first\n"),
+        silent.ends_with("\ncodex: sign in with codex login first\n"),
         "{silent}"
     );
     Ok(())

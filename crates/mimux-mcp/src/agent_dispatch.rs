@@ -1,5 +1,5 @@
-//! Starts Claude Code or Codex in a session, through `pwf session` for pwf tasks, or resumes a
-//! conversation, then waits a bounded time for the agent to report.
+//! Starts Claude Code or Codex in a session, or resumes a conversation, then waits a bounded
+//! time for the agent to report.
 
 use std::{fmt::Write as _, path::Path, time::Duration};
 
@@ -7,18 +7,15 @@ use mimux_client::{MimuxClient, RpcError, RpcErrorKind, host_request};
 use mimux_models::{
     RemoteHost, SessionName,
     agents::{
-        AgentConversationId, AgentHarness, AgentStatus, AgentTaskId, AgentTaskIds, AgentThreadKey,
-        AgentsSnapshot, RemoteHostAgentsObservation,
+        AgentConversationId, AgentHarness, AgentStatus, AgentThreadKey, AgentsSnapshot,
+        RemoteHostAgentsObservation,
     },
     claude_usage::{ClaudeAccountUsage, ClaudeUsageSnapshot},
-    task_session::{
-        AgentAccountName, AgentChoice, AgentModelName, AgentPrompt, TaskSession,
-        TaskSessionChoices, TaskSessionEffort, TaskSessionSnippetId, TaskSessionTasks,
-    },
+    task_session::{AgentAccountName, AgentChoice, AgentModelName, AgentPrompt},
     terminal::{TerminalCaptureLineCount, TerminalCommandLine, shell_word, shell_words},
     terminal_activity::TerminalPaneId,
 };
-use mimux_wire::pb::{self, ErrorReason};
+use mimux_wire::pb;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio::time::Instant;
@@ -47,24 +44,18 @@ const SCREEN_LINES: u32 = 15;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Parameters {
-    /// New session of this project; defaults to the tasks' pwf code, else scratch.
+    /// New session of this project; defaults to a scratch session.
     project: Option<String>,
     /// Running session idle at a POSIX shell.
     session: Option<String>,
     host: Option<String>,
     /// Absolute directory for a new session.
     directory: Option<String>,
-    /// claude or codex, with :ACCOUNT optional; defaults to claude, or pwf's for tasks.
+    /// claude or codex, with :ACCOUNT optional; defaults to claude.
     agent: Option<String>,
-    /// Comma-separated pwf task IDs to start via `pwf session`.
-    tasks: Option<String>,
-    /// With tasks: use their Git worktree.
-    worktree: Option<bool>,
     /// First prompt, on one line.
     prompt: Option<String>,
     model: Option<String>,
-    /// With tasks: low|medium|high|xhigh|max.
-    effort: Option<String>,
     /// A conversation to resume instead.
     resume: Option<String>,
     /// Seconds to await its report, up to 45; defaults to 30.
@@ -83,9 +74,6 @@ struct Dispatch {
 enum DispatchKind {
     Start {
         target: RunTarget,
-        /// Whether the target is the project the tasks' pwf code names, rather than one the call
-        /// named.
-        project_implied: bool,
         launch: Launch,
     },
     Resume {
@@ -94,15 +82,8 @@ enum DispatchKind {
     },
 }
 
-/// What a start types into the session's shell.
-enum Launch {
-    /// `pwf session`, which claims the tasks and starts the agent inline.
-    Tasks(TaskSession),
-    /// The harness's own command.
-    Direct(DirectStart),
-}
-
-struct DirectStart {
+/// The harness command a start types into the session's shell.
+struct Launch {
     harness: AgentHarness,
     /// One of the accounts this machine's usage feed lists.
     account: Option<AgentAccountName>,
@@ -110,7 +91,7 @@ struct DirectStart {
     model: Option<AgentModelName>,
 }
 
-/// What a direct start sets in the harness's environment for its account, through `env`.
+/// What a start sets in the harness's environment for its account, through `env`.
 #[derive(Debug, PartialEq)]
 enum AccountEnvironment {
     /// The variable that points the harness at the account's home.
@@ -152,28 +133,15 @@ impl TryFrom<Parameters> for Dispatch {
                 .map(AgentModelName::try_new)
                 .transpose()
                 .map_err(invalid_input)?,
-            effort: parameters
-                .effort
-                .as_deref()
-                .map(str::parse::<TaskSessionEffort>)
-                .transpose()
-                .map_err(invalid_input)?,
-            worktree: parameters.worktree.unwrap_or(false),
         };
         let place = PlaceParameters {
             project: parameters.project,
             session: parameters.session,
             directory: parameters.directory,
         };
-        let kind = match (parameters.resume, parameters.tasks) {
-            (Some(_), Some(_)) => {
-                return Err(ToolError::InvalidInput(
-                    "give tasks or resume, not both".to_owned(),
-                ));
-            }
-            (Some(conversation), None) => resume(conversation, host, &place, options)?,
-            (None, Some(tasks)) => start_tasks(&tasks, host, place, options)?,
-            (None, None) => start_direct(host, place, options)?,
+        let kind = match parameters.resume {
+            Some(conversation) => resume(conversation, host, &place, options)?,
+            None => start(host, place, options)?,
         };
         Ok(Self {
             kind,
@@ -188,8 +156,6 @@ struct Options {
     agent: Option<AgentChoice>,
     prompt: Option<AgentPrompt>,
     model: Option<AgentModelName>,
-    effort: Option<TaskSessionEffort>,
-    worktree: bool,
 }
 
 /// Where the call says to start, before its kind decides the default.
@@ -202,11 +168,6 @@ struct PlaceParameters {
 impl PlaceParameters {
     const fn is_named(&self) -> bool {
         self.project.is_some() || self.session.is_some() || self.directory.is_some()
-    }
-
-    /// Whether the call leaves the session to its kind's default.
-    const fn is_default(&self) -> bool {
-        self.project.is_none() && self.session.is_none()
     }
 
     /// A new session of the project, the running session, or else a new `default` session.
@@ -241,10 +202,8 @@ fn resume(
         agent,
         prompt,
         model,
-        effort,
-        worktree,
     } = options;
-    if place.is_named() || prompt.is_some() || model.is_some() || effort.is_some() || worktree {
+    if place.is_named() || prompt.is_some() || model.is_some() {
         return invalid("resume takes only agent, host, wait, and tab; mimux picks the session");
     }
     let harness = match agent {
@@ -264,46 +223,11 @@ fn resume(
     })
 }
 
-fn start_tasks(
-    tasks: &str,
+fn start(
     host: Option<RemoteHost>,
     place: PlaceParameters,
     options: Options,
 ) -> Result<DispatchKind, ToolError> {
-    let tasks = parse_tasks(tasks)?;
-    let project_implied = place.is_default();
-    let place = place.decode(|| Ok(NewSession::Project(tasks.project_code().clone())))?;
-    let snippets = if options.worktree {
-        vec![TaskSessionSnippetId::worktree()]
-    } else {
-        Vec::new()
-    };
-    Ok(DispatchKind::Start {
-        target: RunTarget { host, place },
-        project_implied,
-        launch: Launch::Tasks(TaskSession {
-            tasks,
-            choices: TaskSessionChoices {
-                agent: options.agent,
-                snippets,
-                prompt: options.prompt,
-                model: options.model,
-                effort: options.effort,
-            },
-        }),
-    })
-}
-
-fn start_direct(
-    host: Option<RemoteHost>,
-    place: PlaceParameters,
-    options: Options,
-) -> Result<DispatchKind, ToolError> {
-    if options.worktree || options.effort.is_some() {
-        return Err(ToolError::InvalidInput(
-            "worktree and effort need tasks".to_owned(),
-        ));
-    }
     let (harness, account) = options
         .agent
         .map_or((AgentHarness::ClaudeCode, None), |agent| {
@@ -311,8 +235,7 @@ fn start_direct(
         });
     if account.is_some() && host.is_some() {
         return Err(ToolError::Refused(
-            "mimux knows only this box's accounts; dispatch tasks, whose account pwf resolves \
-             on the host, or drop the account"
+            "mimux knows only this box's accounts; drop the account to start on another host"
                 .to_owned(),
         ));
     }
@@ -323,13 +246,12 @@ fn start_direct(
             })?,
             host,
         },
-        project_implied: false,
-        launch: Launch::Direct(DirectStart {
+        launch: Launch {
             harness,
             account,
             prompt: options.prompt,
             model: options.model,
-        }),
+        },
     })
 }
 
@@ -358,17 +280,6 @@ fn parse_account(raw: &str) -> Result<AgentAccountName, ToolError> {
     })
 }
 
-/// Reads `MUX-0367,MUX-0368`, the IDs of one pwf project.
-fn parse_tasks(raw: &str) -> Result<TaskSessionTasks, ToolError> {
-    let invalid = || ToolError::InvalidInput(format!("{raw:?} is not comma-separated task IDs"));
-    let ids = raw
-        .split(',')
-        .map(|id| AgentTaskId::try_new(id.trim().to_owned()).map_err(|_| invalid()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let ids = AgentTaskIds::try_new(ids).map_err(invalid_input)?;
-    TaskSessionTasks::try_new(ids).map_err(invalid_input)
-}
-
 /// Arguments a model value refused, in its error's words.
 fn invalid_input(error: impl std::error::Error) -> ToolError {
     ToolError::InvalidInput(error.to_string())
@@ -391,16 +302,11 @@ impl Launch {
                 line.push_str("env -u CLAUDE_CONFIG_DIR ");
             }
         }
-        line.push_str(&match self {
-            Self::Tasks(session) => session.shell_line(),
-            Self::Direct(start) => shell_words(&start.words()),
-        });
+        line.push_str(&shell_words(&self.words()));
         TerminalCommandLine::try_new(line)
             .map_err(|error| ToolError::InvalidInput(format!("{error}; shorten the prompt")))
     }
-}
 
-impl DirectStart {
     /// `claude` or `codex`, its model, then its first prompt after `--` when that starts with
     /// `-`.
     fn words(&self) -> Vec<String> {
@@ -441,8 +347,7 @@ fn account_environment(
                 names => names.join(", "),
             };
             ToolError::Refused(format!(
-                "mimux knows no {} account {}; it knows {listed}, and pwf resolves its own \
-                 accounts for tasks",
+                "mimux knows no {} account {}; it knows {listed}",
                 vocabulary::harness_name(harness),
                 name
             ))
@@ -565,19 +470,13 @@ async fn dispatch_with(
 ) -> Result<Report, ToolError> {
     let Dispatch { kind, wait, tab } = dispatch;
     match kind {
-        DispatchKind::Start {
-            target,
-            project_implied,
-            launch,
-        } => {
+        DispatchKind::Start { target, launch } => {
             let environment = launch_environment(feeds, &launch).await?;
             let command = launch.command_line(environment.as_ref())?;
             let host = target.host.clone();
             let mut watch = feeds.watch_agents(host.is_none()).await?;
             let before = watch.first().await?;
-            let ran = session_run::run(client, &target, &command, false, true)
-                .await
-                .map_err(|error| refuse_implied_project(error, project_implied))?;
+            let ran = session_run::run(client, &target, &command, false, true).await?;
             let tab = if tab && session_run::starts_project_session(&target, &ran) {
                 Some(bounded_tab(session_run::save_tab(client, host.as_ref(), &ran.session)).await)
             } else {
@@ -652,25 +551,6 @@ async fn dispatch_with(
     }
 }
 
-/// Refuses a start whose tasks' pwf code names no mimux project, which the call did not name.
-fn refuse_implied_project(error: ToolError, project_implied: bool) -> ToolError {
-    match error {
-        ToolError::Rpc(error)
-            if project_implied && error.reason() == Some(ErrorReason::ProjectNotFound) =>
-        {
-            let project = error
-                .detail()
-                .and_then(|detail| detail.project_id.as_deref())
-                .unwrap_or("of their code");
-            ToolError::Refused(format!(
-                "no mimux project {project} matches the tasks' pwf project; pass project or \
-                 session to say where they start"
-            ))
-        }
-        error => error,
-    }
-}
-
 /// A failed resume, which may have started the session when its answer did not arrive, and
 /// which names Codex when a conversation the default harness does not know may be one.
 fn resume_error(status: tonic::Status, harness: AgentHarness) -> ToolError {
@@ -697,16 +577,16 @@ async fn bounded_tab(saving: impl Future<Output = Tab>) -> Tab {
         })
 }
 
-/// What a direct start with an account sets in the harness's environment.
+/// What a start with an account sets in the harness's environment.
 async fn launch_environment(
     feeds: &Feeds,
     launch: &Launch,
 ) -> Result<Option<AccountEnvironment>, ToolError> {
-    let Launch::Direct(DirectStart {
+    let Launch {
         harness,
         account: Some(account),
         ..
-    }) = launch
+    } = launch
     else {
         return Ok(None);
     };
@@ -862,36 +742,6 @@ mod tests {
     }
 
     #[test]
-    fn tasks_dispatch_through_pwf_session_with_its_flags() {
-        assert_eq!(
-            command(json!({"project": "MUX", "tasks": "MUX-0367"}), None),
-            "pwf session MUX-0367 -y"
-        );
-        assert_eq!(
-            command(
-                json!({
-                    "session": "mux",
-                    "tasks": "MUX-0367, MUX-0368",
-                    "agent": "codex:work",
-                    "worktree": true,
-                    "prompt": "Start with the tests; don't push",
-                    "model": "gpt-5.1",
-                    "effort": "xhigh",
-                }),
-                None
-            ),
-            r"pwf session MUX-0367,MUX-0368 -y -a codex:work -w:w -p 'Start with the tests; don'\''t push' -m gpt-5.1 -e xhigh"
-        );
-        assert_eq!(
-            command(
-                json!({"session": "agents", "tasks": "MUX-1", "prompt": "-v first"}),
-                None
-            ),
-            "pwf session MUX-1 -y '--push-prompt=-v first'"
-        );
-    }
-
-    #[test]
     fn direct_starts_run_the_harness_through_env_for_an_account() {
         assert_eq!(command(json!({"session": "agents"}), None), "claude");
         assert_eq!(
@@ -944,29 +794,6 @@ mod tests {
     }
 
     #[test]
-    fn tasks_without_a_place_start_in_their_pwf_codes_project() {
-        assert_eq!(
-            new_session(json!({"tasks": "MUX-0367,MUX-0368"})),
-            "project MUX"
-        );
-        assert_eq!(new_session(json!({"tasks": "pwf12"})), "project PWF");
-        assert_eq!(
-            new_session(json!({"tasks": "agentctl-1", "directory": "/src/agentctl"})),
-            "project agentctl"
-        );
-        assert!(matches!(
-            decoded(json!({"tasks": "MUX-1,MUX-2", "project": "PWF"})),
-            Ok(Dispatch {
-                kind: DispatchKind::Start {
-                    project_implied: false,
-                    ..
-                },
-                ..
-            })
-        ));
-    }
-
-    #[test]
     fn a_resume_that_finds_no_claude_conversation_points_to_codex() {
         let missing = || tonic::Status::not_found("no agent thread c-1 exists");
 
@@ -988,37 +815,9 @@ mod tests {
     }
 
     #[test]
-    fn starts_without_tasks_or_a_place_take_a_scratch_session_named_for_their_agent() {
+    fn starts_without_a_place_take_a_scratch_session_named_for_their_agent() {
         assert_eq!(new_session(json!({})), "scratch claude");
         assert_eq!(new_session(json!({"agent": "codex"})), "scratch codex");
-    }
-
-    #[test]
-    fn an_implied_project_that_does_not_exist_is_refused_with_how_to_name_one() {
-        use prost::Message as _;
-
-        let missing = || {
-            let detail = pb::ErrorDetail {
-                reason: ErrorReason::ProjectNotFound.into(),
-                project_id: Some("ZZZ".to_owned()),
-                ..pb::ErrorDetail::default()
-            };
-            ToolError::Rpc(RpcError::from(tonic::Status::with_details(
-                tonic::Code::NotFound,
-                "no project ZZZ exists",
-                detail.encode_to_vec().into(),
-            )))
-        };
-
-        assert_eq!(
-            refuse_implied_project(missing(), true).to_string(),
-            "no mimux project ZZZ matches the tasks' pwf project; pass project or session to \
-             say where they start"
-        );
-        assert!(matches!(
-            refuse_implied_project(missing(), false),
-            ToolError::Rpc(_)
-        ));
     }
 
     #[test]
@@ -1033,14 +832,6 @@ mod tests {
         for arguments in [
             json!({"project": "MUX", "session": "mux"}),
             json!({"session": "mux", "directory": "/src"}),
-            json!({"project": "MUX", "worktree": true}),
-            json!({"project": "MUX", "effort": "high"}),
-            json!({"project": "MUX", "tasks": "MUX-1", "effort": "huge"}),
-            json!({"project": "MUX", "tasks": "MUX-1,MUX-1"}),
-            json!({"project": "MUX", "tasks": "-y"}),
-            json!({"project": "MUX", "tasks": "MUX-1,PWF-2"}),
-            json!({"session": "mux", "tasks": "12"}),
-            json!({"project": "MUX", "tasks": "MUX-1", "resume": "c-1"}),
             json!({"project": "MUX", "resume": "c-1"}),
             json!({"resume": "c-1", "agent": "claude:alt"}),
             json!({"project": "MUX", "agent": "gemini"}),
@@ -1122,7 +913,7 @@ mod tests {
         );
         assert!(matches!(
             environment(AgentHarness::Codex, "alt"),
-            Err(ToolError::Refused(message)) if message.contains("it knows work,")
+            Err(ToolError::Refused(message)) if message.ends_with("it knows work")
         ));
     }
 
@@ -1151,7 +942,7 @@ mod tests {
     fn a_silent_agent_shows_the_end_of_its_pane() {
         let screen = || Captured {
             pane: TerminalPaneId::new(4),
-            text: "$ pwf session MUX-1 -y\npwf: no task MUX-1\n".to_owned(),
+            text: "$ claude\nclaude: sign in with /login first\n".to_owned(),
             truncated: false,
         };
 
@@ -1164,7 +955,7 @@ mod tests {
             })),
             "session: mux-1\npane: %4\ncreated: true\ntab: saved\n\
              agent: none reported within 30s; agent_find lists it once it does\n\n\
-             $ pwf session MUX-1 -y\npwf: no task MUX-1\n"
+             $ claude\nclaude: sign in with /login first\n"
         );
         assert!(
             render(&report(Outcome::Silent {
@@ -1183,7 +974,7 @@ mod tests {
             "session: mux-1\npane: %4\ncreated: true\ntab: saved\n\
              agent: not followed: the agents feed closed early; agent_find lists it once it \
              reports\n\n\
-             $ pwf session MUX-1 -y\npwf: no task MUX-1\n"
+             $ claude\nclaude: sign in with /login first\n"
         );
     }
 

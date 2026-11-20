@@ -16,7 +16,7 @@
 | Pane listings and the session, host, and pane that reads and input name | [Panes](../../crates/mimux-mcp/src/panes.rs) and [pane target](../../crates/mimux-mcp/src/pane_target.rs) |
 | New-session targets and saved tabs that session_run and agent_dispatch share | [session_run](../../crates/mimux-mcp/src/session_run.rs) |
 | Dispatch command lines and account homes | [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs) |
-| The `pwf session` command and agent choices dispatches share with mimux-gui, and their shell quoting | [Task session](../../crates/mimux-models/src/task_session.rs) and [shell words](../../crates/mimux-models/src/terminal/shell_word.rs) |
+| Agent choices dispatches share with mimux-gui, and their shell quoting | [Task session](../../crates/mimux-models/src/task_session.rs) and [shell words](../../crates/mimux-models/src/terminal/shell_word.rs) |
 | Words several results share: harnesses, agent states, times, panes, and host listings | [Vocabulary](../../crates/mimux-mcp/src/vocabulary.rs) |
 | The `mimux mcp` subcommand and its global `--port` | [Clap definitions](../../crates/mimux-cli/src/cli.rs) and [application shell](../../crates/mimux-cli/src/app.rs) |
 | RPC error kinds the CLI and this server phrase for their audiences | `RpcErrorKind` in [the client library](../../crates/mimux-client/src/lib.rs) |
@@ -58,14 +58,12 @@
 - A run or dispatch that starts a project's session saves it as a tab of the active profile by default, so the running mimux-gui shows it without a new window; `tab: false` skips it, and a `tab:` header reports `saved` or why not.
   Scratch sessions belong to no project, so they get no saved tab.
 - `agent_dispatch` types one command line into a new session of a project, a new scratch session, or an idle session, through `RunTerminalCommand`:
-  - With `tasks`, `pwf session IDS -y`, plus `-a AGENT[:ACCOUNT]`, `-w:w` for `worktree`, `-p PROMPT`, `-m MODEL`, and `-e EFFORT` when given, so pwf claims the tasks and resolves its own settings and accounts; the CLI equivalent is `mimux terminal run --project ID -- pwf session IDS -y …`.
-  - Without them, `claude` or `codex` with `--model` and the prompt.
-    An account then resolves by name and harness among the accounts this machine's usage feed lists, its `usage.accounts` first, and `env CLAUDE_CONFIG_DIR=HOME` or `env CODEX_HOME=HOME` runs the command, except for Claude's default home, which Claude Code reads only while that variable is unset, so `env -u CLAUDE_CONFIG_DIR` runs it; an account on a configured host is refused, since mimux knows only this machine's accounts.
+  - `claude` or `codex` with `--model` and the prompt.
+    An account resolves by name and harness among the accounts this machine's usage feed lists, its `usage.accounts` first, and `env CLAUDE_CONFIG_DIR=HOME` or `env CODEX_HOME=HOME` runs the command, except for Claude's default home, which Claude Code reads only while that variable is unset, so `env -u CLAUDE_CONFIG_DIR` runs it; an account on a configured host is refused, since mimux knows only this machine's accounts.
   - With `resume`, `ResumeAgentThread` picks the session instead; a conversation it does not find points to `agent: codex`, since the harness defaults to Claude Code.
   - Every word is quoted for a POSIX shell, bare when plain and single-quoted otherwise, so the run requires a shell of the POSIX family, and a model starting with `-` is refused.
-  - Tasks share one pwf project code, which starts each ID, as pwf requires of a session; other tasks are refused.
-    With tasks and neither `project` nor `session`, a new session of the mimux project whose ID is the tasks' pwf project code, since mimux project IDs match pwf codes on the user's boxes; a code no project has is refused with a hint to name `project` or `session`.
-    Without tasks or a target, a new scratch session named after the harness.
+  - Without `project` or `session`, a new scratch session named after the harness.
+  - It takes no pwf tasks: `pwf session`, which claims tasks and starts their agent, is the user's to run, as the mimux-gui task picker does.
 - `agent_dispatch` opens the agents feed before it types, then waits for a new agent in the pane, or the resumed conversation in its session, and lists it as `agent_find` does.
   Its `wait` counts from the start of the call, and saving the tab and reading the screen after it have their own short bounds, so a call at the largest `wait` normally ends well under the 60-second default of Codex's `tool_timeout_sec`, which bounds every call Codex makes; [agent_dispatch](../../crates/mimux-mcp/src/agent_dispatch.rs) owns the bounds.
   Once the command is typed the call succeeds: when the wait passes, or the feed fails or closes first, it answers with the session and pane, an `agent:` header saying which, and the pane's last lines, which show a confirmation or error the agent stopped at.
