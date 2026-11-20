@@ -272,12 +272,13 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
             return;
         }
         checked_generation.set(Some(generation));
+        // A setup link's pairing spent its code, so its credential is kept before a reload.
+        learn_from_check(gateway, upload_limit, &result);
         if reload_for_checked_contract(gateway.is_page_box(), &result) {
             return;
         }
         let first = first_check.get_value();
         first_check.set_value(false);
-        learn_from_check(gateway, upload_limit, &result);
         match result.map(|check| check.device_id) {
             Ok(Some(device)) => {
                 install_first.set(false);
