@@ -25,10 +25,11 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::ReadableStreamDefaultReader;
 
+pub(crate) use self::session_cache::{SessionGeneration, SessionSince};
 use self::{
     bindings::{WebTransport, WebTransportBidirectionalStream},
     reconnect_backoff::SessionOpenBackoff,
-    session_cache::{SessionAttempt, SessionCache, SessionGeneration},
+    session_cache::{SessionAttempt, SessionCache},
 };
 use crate::shared::foreground::now_ms;
 mod bindings;
@@ -77,6 +78,16 @@ pub(crate) fn is_session_open() -> bool {
     OPEN_SESSION.with(|open| open.borrow().generation.is_some())
 }
 
+/// The open stream session, to compare a later one with through [`session_since`].
+pub(crate) fn open_session_generation() -> Option<SessionGeneration> {
+    OPEN_SESSION.with(|open| open.borrow().generation)
+}
+
+/// How the open stream session relates to `earlier`, the one [`open_session_generation`] named.
+pub(crate) fn session_since(earlier: Option<SessionGeneration>) -> SessionSince {
+    SessionSince::new(earlier, open_session_generation())
+}
+
 /// Resolves when the open session closes; without one, it never resolves.
 pub(crate) fn session_closed() -> impl std::future::Future<Output = ()> {
     let (sender, receiver) = futures_channel::oneshot::channel();
@@ -116,7 +127,7 @@ fn mark_session_closed(generation: SessionGeneration) {
 
 /// Pages without WebTransport, such as plain LAN HTTP, cannot open a session, so they never ask
 /// the server for one.
-fn webtransport_available() -> bool {
+pub(crate) fn webtransport_available() -> bool {
     web_sys::window().is_some_and(|window| {
         window.is_secure_context()
             && js_sys::Reflect::has(&window, &JsValue::from_str("WebTransport")).unwrap_or(false)

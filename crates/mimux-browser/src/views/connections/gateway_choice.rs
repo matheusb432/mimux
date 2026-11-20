@@ -14,9 +14,9 @@ pub(crate) const BOX_CHECK_TIMEOUT_MS: u32 = 4_000;
 pub(crate) const LAUNCH_FIRST_BOX_GRACE_MS: u32 = 2_000;
 /// The interval between checks of the box the app calls while it answers and the page is visible.
 const CHECK_INTERVAL_MS: Millis = 5_000;
-/// The interval while a stream session to the box is open, whose closing reports a loss sooner
-/// than checks would.
-const CHECK_INTERVAL_STREAMING_MS: Millis = 30_000;
+/// The interval while a stream session to the box is open. Its closing ends the wait and reports a
+/// loss sooner than checks would, so this only bounds the wait.
+const CHECK_INTERVAL_STREAMING_MS: Millis = 300_000;
 /// The delay before rechecking a box whose last check failed.
 const RECHECK_DELAY_MS: Millis = 2_000;
 const OUTAGE_RECHECK_DELAY_MAX_MS: Millis = 30_000;
@@ -198,6 +198,13 @@ impl GatewayReachability {
         }
     }
 
+    /// Whether an open stream session to the box shows that it answers in place of a check: only
+    /// while its last check found it answering, since a doubtful box needs checks to confirm an
+    /// outage.
+    pub(crate) const fn trusts_stream_session(&self) -> bool {
+        self.failed_checks == 0
+    }
+
     /// Checks an answering box periodically, and rarely while `streaming` to it, a doubtful
     /// one soon, and an unreachable one with a bounded backoff.
     pub(crate) fn next_check_delay(&self, streaming: bool) -> Millis {
@@ -349,9 +356,12 @@ mod tests {
             reachability.next_check_delay(true),
             CHECK_INTERVAL_STREAMING_MS
         );
+        assert!(reachability.trusts_stream_session());
         reachability.record(check(Unreachable, 0, 100));
         assert_eq!(reachability.next_check_delay(true), RECHECK_DELAY_MS);
+        assert!(!reachability.trusts_stream_session());
         reachability.record(check(Paired, 2_100, 2_200));
+        assert!(reachability.trusts_stream_session());
         assert_eq!(
             reachability.next_check_delay(true),
             CHECK_INTERVAL_STREAMING_MS

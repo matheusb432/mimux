@@ -3,7 +3,7 @@
 //! queries, which reopen and refresh on the new box without a reload. When several boxes are
 //! known, the first check also asks the others, so a launch on a box that is off moves at once.
 
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use futures_util::{
     FutureExt as _, StreamExt as _,
@@ -12,7 +12,7 @@ use futures_util::{
 use leptos::{prelude::*, task::spawn_local};
 use leptos_fetch::QueryClient;
 use mimux_models::{GatewayMachine, connections::ConnectionOrigin};
-use mimux_transport::Millis;
+use mimux_transport::{Millis, limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 
 use super::{
     authentication_gate::ConnectionSession,
@@ -25,7 +25,12 @@ use super::{
     },
     workspace_boxes::BoxReachability,
 };
-use crate::shared::foreground::{ForegroundContext, ForegroundEvent, now_ms};
+use crate::shared::{
+    foreground::{ForegroundContext, ForegroundEvent, now_ms},
+    streaming::{SessionGeneration, SessionSince},
+};
+
+const SESSION_OPEN_POLL_MS: u32 = 250;
 
 impl From<BoxProbe> for BoxReachability {
     fn from(probe: BoxProbe) -> Self {
@@ -42,6 +47,9 @@ impl From<BoxProbe> for BoxReachability {
 enum CheckRequest {
     /// Checks the box the app calls, and the others when it does not answer.
     Gateway,
+    /// Checks the box the app calls as [`Self::Gateway`] does, unless a stream session to it
+    /// shows that it answers.
+    Resumed,
     /// Checks every box, as Connections does when it opens.
     Every,
     /// Moves the app to the box at this origin once it answers and recognizes the app, as the user
@@ -132,9 +140,16 @@ pub(super) fn follow_gateway_reachability(
     refresh_after_moves(session, gateway);
     let foreground = expect_context::<ForegroundContext>();
     let (resumed_sender, resumed) = futures_channel::mpsc::unbounded::<CheckRequest>();
-    let subscription = foreground.subscribe(move |event| {
-        if let ForegroundEvent::Resumed = event {
-            let _ = resumed_sender.unbounded_send(CheckRequest::Gateway);
+    let hidden_session = Rc::new(Cell::new(None));
+    let subscription = foreground.subscribe({
+        let hidden_session = Rc::clone(&hidden_session);
+        move |event| match event {
+            ForegroundEvent::Hidden => {
+                hidden_session.set(crate::shared::streaming::open_session_generation());
+            }
+            ForegroundEvent::Resumed => {
+                let _ = resumed_sender.unbounded_send(CheckRequest::Resumed);
+            }
         }
     });
     let (abort, registration) = AbortHandle::new_pair();
@@ -145,6 +160,7 @@ pub(super) fn follow_gateway_reachability(
         foreground,
         wake: futures_util::stream::select(resumed, requests),
         reachability: GatewayReachability::default(),
+        hidden_session,
     };
     spawn_local(
         Abortable::new(
@@ -198,6 +214,8 @@ struct ReachabilityWatcher {
         futures_channel::mpsc::UnboundedReceiver<CheckRequest>,
     >,
     reachability: GatewayReachability,
+    /// The stream session open when the page was last hidden, which a return cannot trust.
+    hidden_session: Rc<Cell<Option<SessionGeneration>>>,
 }
 
 impl ReachabilityWatcher {
@@ -268,15 +286,31 @@ impl ReachabilityWatcher {
         if request.is_some() {
             *left_checked_at = None;
         }
+        // A session that opened during the wait, or after the page was hidden, shows the box
+        // answers; one open before an uneventful wait or the hide shows only that it has not
+        // closed yet.
+        let session_answers = match request {
+            Some(CheckRequest::Resumed) => {
+                self.stream_session_answers(
+                    self.hidden_session.get(),
+                    STREAM_CONNECTION_OPEN_TIMEOUT_MS,
+                )
+                .await
+            }
+            None if !streaming => self.stream_session_answers(None, 0).await,
+            Some(_) | None => false,
+        };
         match request {
             Some(CheckRequest::Every) => self.check_every_box().await,
             Some(CheckRequest::Use(origin)) => self.use_box(&origin).await,
-            Some(CheckRequest::Gateway) | None => {}
+            Some(CheckRequest::Gateway | CheckRequest::Resumed) | None => {}
         }
-        match self.check_gateway().await {
-            ReachabilityVerdict::Answering => self.recover(),
-            ReachabilityVerdict::Doubtful => self.check_others().await,
-            ReachabilityVerdict::Unreachable => self.leave_unreachable_box().await,
+        if !session_answers {
+            match self.check_gateway().await {
+                ReachabilityVerdict::Answering => self.recover(),
+                ReachabilityVerdict::Doubtful => self.check_others().await,
+                ReachabilityVerdict::Unreachable => self.leave_unreachable_box().await,
+            }
         }
         let left = self.status.left.get_untracked();
         let due = left_checked_at.is_none_or(|checked_at| {
@@ -288,6 +322,36 @@ impl ReachabilityWatcher {
             *left_checked_at = Some(now_ms());
             let check = check_box_at(&left).await;
             self.status.record(self.gateway, &left, &check);
+        }
+    }
+
+    /// Whether a stream session to the box the app calls, opened after `earlier`, shows that it
+    /// still answers, waiting up to `wait_ms` for one to open while none is. Opening a session
+    /// takes a request the box authenticates, and its closing ends the next wait, which then
+    /// checks the box.
+    async fn stream_session_answers(
+        &self,
+        earlier: Option<SessionGeneration>,
+        wait_ms: Millis,
+    ) -> bool {
+        if !self.reachability.trusts_stream_session()
+            || self.session.state.try_get_untracked() != Some(AuthenticationState::Paired)
+            || !crate::shared::streaming::webtransport_available()
+        {
+            return false;
+        }
+        let started_at = now_ms();
+        loop {
+            match crate::shared::streaming::session_since(earlier) {
+                SessionSince::Opened => return true,
+                SessionSince::Kept => return false,
+                SessionSince::Closed if now_ms().saturating_sub(started_at) >= wait_ms => {
+                    return false;
+                }
+                SessionSince::Closed => {
+                    gloo_timers::future::TimeoutFuture::new(SESSION_OPEN_POLL_MS).await;
+                }
+            }
         }
     }
 

@@ -1,7 +1,29 @@
 //! Generation and response tracking for the one shared browser connection.
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SessionGeneration(u64);
+
+/// How the open stream session relates to one open at an earlier moment, such as when the page was
+/// hidden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SessionGeneration(u64);
+pub(crate) enum SessionSince {
+    /// A session opened after that moment, so the box answered since.
+    Opened,
+    /// The session open at that moment is still open, which shows only that it has not closed yet.
+    Kept,
+    /// No session is open.
+    Closed,
+}
+
+impl SessionSince {
+    pub(super) fn new(earlier: Option<SessionGeneration>, open: Option<SessionGeneration>) -> Self {
+        match open {
+            None => Self::Closed,
+            Some(open) if earlier.is_some_and(|earlier| open <= earlier) => Self::Kept,
+            Some(_) => Self::Opened,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct SessionAttempt {
@@ -89,7 +111,22 @@ impl<T> SessionCache<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::SessionCache;
+    use super::{SessionCache, SessionGeneration, SessionSince};
+
+    #[test]
+    fn only_a_session_opened_after_the_earlier_one_counts_as_opened_since() {
+        let (hidden, reopened) = (SessionGeneration(3), SessionGeneration(4));
+        assert_eq!(
+            SessionSince::new(Some(hidden), Some(hidden)),
+            SessionSince::Kept
+        );
+        assert_eq!(
+            SessionSince::new(Some(hidden), Some(reopened)),
+            SessionSince::Opened
+        );
+        assert_eq!(SessionSince::new(None, Some(hidden)), SessionSince::Opened);
+        assert_eq!(SessionSince::new(Some(hidden), None), SessionSince::Closed);
+    }
 
     #[test]
     fn concurrent_recovery_retires_once_and_old_events_preserve_the_replacement() {
