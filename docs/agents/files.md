@@ -123,7 +123,7 @@ Reads use bounded file admission and the file-read size limit.
 HTML runs in a frame sandboxed without `allow-same-origin`; direct document navigation enforces the same isolation.
 Preview responses disable caching and outgoing referrers.
 The authorization request sends only the app origin as Referer; that fallback applies only to preview GET and HEAD requests.
-Frame requests use random grants bound to the origin's authority and connection cancellation state, without requiring document cookies or referrers.
+Frame requests use random grants bound to the origin's authority and connection cancellation state, without requiring document cookies or referrers; a grant mounted by a page another computer served also lets that page embed the frame.
 Mounted responses allow opaque-origin scripts to fetch assets within their authorized directory, including Web Audio buffers.
 Both preview containers, and [app frames](apps.md#places-and-frames), delegate playback through the same frame permissions and load [the audio-session setup](../../crates/mimux-browser/pwa/audio-session.js) in the outer page, because WebKit ignores playback-session changes inside opaque frames.
 Keep grants expiring, bounded, and invalidated by device or listener revocation; [grant storage](../../crates/mimux-server/src/connections/file_previews.rs) owns their current limits.

@@ -11,7 +11,10 @@ use mimux_wire::pb::{
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::{ConfiguredApp, MEDIA_SIZE, StubApp, media, mount, pair, reason, spawn, write_config};
+use super::{
+    ConfiguredApp, MEDIA_SIZE, StubApp, media, mount, mount_from_page, pair, pair_from_page,
+    reason, spawn, write_config,
+};
 use crate::support;
 
 /// A server fronting one stub app, `stub`, and a browser paired with it.
@@ -284,6 +287,37 @@ async fn frames_reach_the_app_with_only_allowed_headers_and_answers_keep_its_san
     assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
     assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
+async fn frames_let_a_page_another_computer_served_embed_them() {
+    let fixture = StubFixture::start().await;
+    // Another port on the same host is the same site, like two computers in one tailnet.
+    let page = format!("http://127.0.0.1:{}", fixture.server.port().wrapping_add(1));
+    let (cookie, _) = pair_from_page(fixture.server.port(), &fixture.origin, &page).await;
+    let url = mount_from_page(&fixture.origin, &page, Some(&cookie), "stub", "", None)
+        .await
+        .unwrap();
+
+    let frame = fixture
+        .frame(&reqwest::Client::new(), &url, "")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(frame.status(), StatusCode::OK);
+    let embedded_policy = format!(
+        "{} {page}",
+        mimux_wire::file_preview::CONTENT_SECURITY_POLICY
+    );
+    assert_eq!(
+        frame
+            .headers()
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .collect::<Vec<_>>(),
+        ["default-src 'self'", embedded_policy.as_str()]
+    );
 }
 
 #[tokio::test]

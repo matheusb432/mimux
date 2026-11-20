@@ -16,6 +16,8 @@ const PREVIEW_GRANTS_PER_DEVICE_MAX: usize = 16;
 #[derive(Clone)]
 pub(crate) struct FilePreviewAccess {
     pub(crate) scope: FilePreviewScope,
+    /// The page another computer served that mounted the preview, which may embed it.
+    pub(crate) embedding_page: Option<ConnectionOrigin>,
     pub(super) connection: ConnectionAccess,
 }
 
@@ -117,6 +119,7 @@ mod tests {
         let cancellation = ConnectionCancellation::default();
         let access = FilePreviewAccess {
             scope,
+            embedding_page: None,
             connection: ConnectionAccess {
                 device: None,
                 cancellation: cancellation.clone(),
@@ -162,6 +165,7 @@ mod tests {
         let mut grants = FilePreviewGrants::default();
         let access = |device: Option<PairedDeviceId>| FilePreviewAccess {
             scope: scope.clone(),
+            embedding_page: None,
             connection: ConnectionAccess {
                 device: device.map(|id| AuthenticatedDevice {
                     id,

@@ -76,6 +76,20 @@ impl ConnectionRequestOrigin {
         let server = page.with_authority(authority).ok()?;
         (site(&page) == site(&server)).then_some(Self { page, server })
     }
+
+    /// A request from a page this server served at `origin`, such as one without `Origin`.
+    pub(crate) fn served_here(origin: &ConnectionOrigin) -> Self {
+        Self {
+            page: origin.clone(),
+            server: origin.clone(),
+        }
+    }
+
+    /// The calling page when another computer served it, which must be allowed to embed the
+    /// frames it mounts here.
+    pub(crate) fn foreign_page(&self) -> Option<&ConnectionOrigin> {
+        (self.page != self.server).then_some(&self.page)
+    }
 }
 
 /// The registrable domain that browsers compare for `SameSite` cookies, or the whole host when it
@@ -125,35 +139,40 @@ impl ConnectionSecurity {
     pub(crate) async fn issue_file_preview(
         &self,
         scope: mimux_application::files::open_file_preview::FilePreviewScope,
-        origin: ConnectionOrigin,
+        origin: &ConnectionRequestOrigin,
         connection: ConnectionAccess,
     ) -> anyhow::Result<String> {
         let credential = mimux_infra::connections::generate_credential()?;
         let url = mimux_wire::file_preview::mounted_url(&credential, scope.initial_path());
         self.previews.lock().await.insert(
             &credential,
-            origin,
-            file_previews::FilePreviewAccess { scope, connection },
+            origin.server.clone(),
+            file_previews::FilePreviewAccess {
+                scope,
+                embedding_page: origin.foreign_page().cloned(),
+                connection,
+            },
             Instant::now(),
         );
         Ok(url)
     }
 
-    /// Grants the calling device's connection the mounted app, at `origin`'s authority, reusing
-    /// the device's live grant for the same app and project.
+    /// Grants the calling device's connection the mounted app, at the authority `origin` reached,
+    /// reusing the device's live grant for the same app and project.
     pub(crate) async fn issue_app_grant(
         &self,
         mounted: mimux_application::apps::mount_app::MountedApp,
-        origin: ConnectionOrigin,
+        origin: &ConnectionRequestOrigin,
         connection: ConnectionAccess,
     ) -> anyhow::Result<app_grants::IssuedAppGrant> {
         let new_credential = mimux_infra::connections::generate_credential()?;
         Ok(self.apps.lock().await.issue(
             new_credential,
-            origin,
+            origin.server.clone(),
             app_grants::AppGrantAccess {
                 app: mounted.app,
                 project_path: mounted.project_path,
+                embedding_page: origin.foreign_page().cloned(),
                 connection,
             },
             Instant::now(),

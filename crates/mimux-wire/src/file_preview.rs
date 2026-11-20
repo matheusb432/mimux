@@ -23,9 +23,19 @@ pub const SANDBOX_TOKENS: &str = sandbox_tokens!();
 /// Opaque preview frames need explicit playback delegation.
 pub const FRAME_PERMISSIONS: &str = "clipboard-write; autoplay *";
 
-/// Response policy that enforces [`SANDBOX_TOKENS`] even when the preview URL is opened directly.
+/// Response policy that enforces [`SANDBOX_TOKENS`] even when the preview URL is opened directly,
+/// and lets only this server's own pages embed the response.
 pub const CONTENT_SECURITY_POLICY: &str =
     concat!("sandbox ", sandbox_tokens!(), "; frame-ancestors 'self'");
+
+/// [`CONTENT_SECURITY_POLICY`] that also lets `page` embed the response, for a frame mounted by
+/// a page another computer served, such as the installed client's while it uses this one.
+#[must_use]
+pub fn content_security_policy_embedded_by(
+    page: &mimux_models::connections::ConnectionOrigin,
+) -> String {
+    format!("{CONTENT_SECURITY_POLICY} {}", page.as_str())
+}
 
 #[derive(Debug, serde::Deserialize)]
 pub struct FilePreviewRequest {

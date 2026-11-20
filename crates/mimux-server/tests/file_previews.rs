@@ -36,10 +36,15 @@ fn spawn(workspace: &Path) -> support::ServerProcess {
 }
 
 async fn pair(port: u16, origin: &str) -> (String, String) {
+    pair_from_page(port, origin, origin).await
+}
+
+/// Pairs a browser at `server` from a page at `page`, which another computer may have served.
+async fn pair_from_page(port: u16, server: &str, page: &str) -> (String, String) {
     let mut host = ConnectionServiceClient::new(support::connect(port).await);
     let grant = host
         .issue_pairing_credential(IssuePairingCredentialRequest {
-            origin: origin.to_owned(),
+            origin: server.to_owned(),
         })
         .await
         .unwrap()
@@ -51,7 +56,7 @@ async fn pair(port: u16, origin: &str) -> (String, String) {
     });
     exchange
         .metadata_mut()
-        .insert("origin", origin.parse().unwrap());
+        .insert("origin", page.parse().unwrap());
     let paired = host.pair_device(exchange).await.unwrap();
     let cookie = paired
         .metadata()
@@ -67,14 +72,26 @@ async fn pair(port: u16, origin: &str) -> (String, String) {
 }
 
 async fn mount(client: &Client, origin: &str, path: &Path, cookie: Option<&str>) -> reqwest::Url {
+    mount_from_page(client, origin, origin, path, cookie).await
+}
+
+/// Mounts a preview at `server` as the browser holding `cookie` on a page at `page`, which
+/// another computer may have served, or as the host.
+async fn mount_from_page(
+    client: &Client,
+    server: &str,
+    page: &str,
+    path: &Path,
+    cookie: Option<&str>,
+) -> reqwest::Url {
     let preview = FilePreviewRequest {
         path: path.to_str().unwrap().to_owned(),
     };
-    let request = client.get(format!("{origin}{}", preview.mount_url()));
+    let request = client.get(format!("{server}{}", preview.mount_url()));
     let request = match cookie {
         Some(cookie) => request
             .header(header::COOKIE, cookie)
-            .header(header::REFERER, format!("{origin}/")),
+            .header(header::REFERER, format!("{page}/")),
         None => request.bearer_auth(support::test_credential()),
     };
     let response = request.send().await.unwrap();
@@ -82,7 +99,7 @@ async fn mount(client: &Client, origin: &str, path: &Path, cookie: Option<&str>)
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let location = response.text().await.unwrap();
     assert!(file_preview::decode_mounted_url(&location).is_some());
-    reqwest::Url::parse(origin)
+    reqwest::Url::parse(server)
         .unwrap()
         .join(&location)
         .unwrap()
@@ -224,6 +241,28 @@ async fn frame_navigation_requires_a_live_pairing_and_matching_parent_origin() {
             .unwrap()
             .status(),
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn mounted_previews_let_a_page_another_computer_served_embed_them() {
+    let workspace = tempfile::tempdir().unwrap();
+    let server = spawn(workspace.path());
+    let origin = format!("http://127.0.0.1:{}", server.port());
+    // Another port on the same host is the same site, like two computers in one tailnet.
+    let page = format!("http://127.0.0.1:{}", server.port().wrapping_add(1));
+    let path = workspace.path().join("page.html");
+    std::fs::write(&path, "<h1>Page</h1>").unwrap();
+    let client = Client::new();
+    let (cookie, _) = pair_from_page(server.port(), &origin, &page).await;
+    let url = mount_from_page(&client, &origin, &page, &path, Some(&cookie)).await;
+
+    let response = client.get(url).send().await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_SECURITY_POLICY],
+        format!("{} {page}", file_preview::CONTENT_SECURITY_POLICY)
     );
 }
 

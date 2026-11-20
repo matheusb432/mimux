@@ -216,10 +216,16 @@ async fn stub_app(State(requests): State<Requests>, request: Request) -> Respons
 
 /// Pairs a browser at `origin` and returns its cookie and device ID.
 async fn pair(port: u16, origin: &str) -> (String, String) {
+    pair_from_page(port, origin, origin).await
+}
+
+/// Pairs a browser at `server` from a page at `page`, which another computer may have served,
+/// and returns its cookie and device ID.
+async fn pair_from_page(port: u16, server: &str, page: &str) -> (String, String) {
     let mut host = ConnectionServiceClient::new(support::connect(port).await);
     let grant = host
         .issue_pairing_credential(IssuePairingCredentialRequest {
-            origin: origin.to_owned(),
+            origin: server.to_owned(),
         })
         .await
         .unwrap()
@@ -231,7 +237,7 @@ async fn pair(port: u16, origin: &str) -> (String, String) {
     });
     exchange
         .metadata_mut()
-        .insert("origin", origin.parse().unwrap());
+        .insert("origin", page.parse().unwrap());
     let paired = host.pair_device(exchange).await.unwrap();
     let cookie = paired
         .metadata()
@@ -254,7 +260,20 @@ async fn mount(
     link: &str,
     project: Option<&str>,
 ) -> Result<String, tonic::Status> {
-    let channel = tonic::transport::Endpoint::from_shared(origin.to_owned())
+    mount_from_page(origin, origin, cookie, app, link, project).await
+}
+
+/// Calls `MountApp` at `server` as the paired browser holding `cookie` on a page at `page`, which
+/// another computer may have served, or unauthenticated.
+async fn mount_from_page(
+    server: &str,
+    page: &str,
+    cookie: Option<&str>,
+    app: &str,
+    link: &str,
+    project: Option<&str>,
+) -> Result<String, tonic::Status> {
+    let channel = tonic::transport::Endpoint::from_shared(server.to_owned())
         .unwrap()
         .connect()
         .await
@@ -270,7 +289,7 @@ async fn mount(
             .insert("cookie", cookie.parse().unwrap());
         request
             .metadata_mut()
-            .insert("origin", origin.parse().unwrap());
+            .insert("origin", page.parse().unwrap());
     }
     AppServiceClient::new(channel)
         .mount_app(request)

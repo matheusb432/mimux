@@ -11,7 +11,10 @@ use mimux_application::files::{
     read_file::{self, ReadFile},
     read_file_preview,
 };
-use mimux_models::{connections::ConnectionCredential, files::FilePreviewPath};
+use mimux_models::{
+    connections::{ConnectionCredential, ConnectionOrigin},
+    files::FilePreviewPath,
+};
 use mimux_wire::file_preview::{self, FilePreviewRequest};
 
 use crate::{
@@ -61,8 +64,11 @@ pub(super) async fn mount(
         }
         Err(error) => return operation_error(error),
     };
-    let origin = origin.map_or_else(|| security.local_origin.clone(), |origin| origin.0.server);
-    match security.issue_file_preview(scope, origin, access).await {
+    let origin = origin.map_or_else(
+        || ConnectionRequestOrigin::served_here(&security.local_origin),
+        |origin| origin.0,
+    );
+    match security.issue_file_preview(scope, &origin, access).await {
         Ok(url) => private_headers(url.into_response()),
         Err(error) => {
             tracing::error!(%error, "file preview authorization failed");
@@ -98,6 +104,7 @@ pub(super) async fn read_mounted(
         let original = file_preview::mounted_url(&credential, access.scope.initial_path());
         return viewer_response(StatusCode::OK, &source, &original, "");
     }
+    let embedding_page = access.embedding_page.clone();
     let result = state
         .file_operations
         .run(move || async move {
@@ -111,7 +118,10 @@ pub(super) async fn read_mounted(
         })
         .await;
     let mut response = match result {
-        Ok(Ok(file)) => isolated(byte_range::response(file, &headers, &method)),
+        Ok(Ok(file)) => isolated(
+            byte_range::response(file, &headers, &method),
+            embedding_page.as_ref(),
+        ),
         Ok(Err(read_file_preview::Error::Read(error))) => read_error(&error),
         Ok(Err(read_file_preview::Error::OutsideDirectory)) => error_response(
             StatusCode::FORBIDDEN,
@@ -159,7 +169,7 @@ pub(super) async fn read(
         .await;
     match result {
         Ok(Ok(read)) => match read.into_whole() {
-            Some(file) => isolated(byte_range::response(file, &headers, &method)),
+            Some(file) => isolated(byte_range::response(file, &headers, &method), None),
             None => error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "The file could not be read.",
@@ -270,13 +280,24 @@ pub(crate) fn escape_html(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn isolated(mut response: Response) -> Response {
-    let headers = response.headers_mut();
-    headers.insert(
+fn isolated(mut response: Response, embedding_page: Option<&ConnectionOrigin>) -> Response {
+    response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(file_preview::CONTENT_SECURITY_POLICY),
+        sandbox_policy(embedding_page),
     );
     private_headers(response)
+}
+
+/// The sandbox policy of a frame's response, which `embedding_page` may embed beside this
+/// server's own pages.
+pub(crate) fn sandbox_policy(embedding_page: Option<&ConnectionOrigin>) -> HeaderValue {
+    embedding_page
+        .and_then(|page| {
+            HeaderValue::try_from(file_preview::content_security_policy_embedded_by(page)).ok()
+        })
+        .unwrap_or(HeaderValue::from_static(
+            file_preview::CONTENT_SECURITY_POLICY,
+        ))
 }
 
 pub(crate) fn private_headers(mut response: Response) -> Response {

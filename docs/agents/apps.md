@@ -37,7 +37,7 @@ The command and the socket's first answer each have their own bound; a non-zero 
 ## Grants and the proxy
 
 `MountApp` answers `/api/apps/<grant>/<link>` through the ordinary authenticated RPC path, with the grant's age.
-[App grants](../../crates/mimux-server/src/connections/app_grants.rs) live apart from preview grants: each binds the calling credential's connection cancellation, the authority the RPC reached, the app, and the project's path resolved from the catalog at mount, normalized as apps compare paths; they slide an idle lifetime within an absolute one and are bounded per device and overall.
+[App grants](../../crates/mimux-server/src/connections/app_grants.rs) live apart from preview grants: each binds the calling credential's connection cancellation, the authority the RPC reached, the calling page's origin when another computer served that page, the app, and the project's path resolved from the catalog at mount, normalized as apps compare paths; they slide an idle lifetime within an absolute one and are bounded per device and overall.
 A mount by the same device for the same app, project and authority answers with that device's live grant while enough of its absolute lifetime remains, sliding its idle lifetime and binding it to the mount's connection, so a remount keeps the frame's URLs and the browser's cache of the app's immutable assets; otherwise it issues a new grant.
 Revoking the device or disabling its listener invalidates its grants at once and ends their open responses.
 
@@ -46,7 +46,7 @@ The app routes join the router outside the global cross-origin layer, which woul
 
 [The proxy](../../crates/mimux-server/src/http/apps.rs) opens a connection of its own per request and holds one of the app's admission permits until the response ends, so streams count against the app's bound and never against the RPCs'.
 It forwards the path and query after the grant exactly as received, only allowlisted request headers plus `Host: localhost`, `Mimux-Apps-Version` and, for a project-bound grant, `Mimux-Project-Path`; whatever the browser sent under those names is dropped.
-Responses keep only allowlisted headers, a relative-path `Location` or else `502`, and gain a second sandbox CSP, `no-referrer`, `nosniff`, `no-store` when the app set no caching, `Vary: Origin`, and `null`-origin CORS headers for opaque-origin requests, which mimux's own errors carry too so the app's scripts can read a `410`, and the `Retry-After` of a `503` such as the per-app request cap's.
+Responses keep only allowlisted headers, a relative-path `Location` or else `502`, and gain a second sandbox CSP, whose `frame-ancestors` admit this server's pages and the grant's calling page from another computer, `no-referrer`, `nosniff`, `no-store` when the app set no caching, `Vary: Origin`, and `null`-origin CORS headers for opaque-origin requests, which mimux's own errors carry too so the app's scripts can read a `410`, and the `Retry-After` of a `503` such as the per-app request cap's.
 Those CORS headers add the range, validator and `Retry-After` headers to any the app exposes.
 Bodies stream both ways: a declared request length past the bound answers `413` before contacting the app, and an undeclared one is cut at the bound.
 The request ends with `410` if the grant's connection is cancelled before the app's headers arrive, and the response stream ends when the app ends it, the client leaves, or that connection is cancelled; shutdown ends it with the server's grace period.

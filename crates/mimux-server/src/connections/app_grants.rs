@@ -26,6 +26,8 @@ pub(crate) struct AppGrantAccess {
     pub(crate) app: AppId,
     /// The project the app was opened for, sent to it on every request.
     pub(crate) project_path: Option<AppPath>,
+    /// The page another computer served that mounted the frame, which may embed it.
+    pub(crate) embedding_page: Option<ConnectionOrigin>,
     pub(crate) connection: ConnectionAccess,
 }
 
@@ -172,6 +174,7 @@ mod tests {
         AppGrantAccess {
             app: AppId::try_new("heron".to_owned()).unwrap(),
             project_path: Some(AppPath::normalize(project).unwrap()),
+            embedding_page: None,
             connection: ConnectionAccess {
                 device: device.map(|id| AuthenticatedDevice {
                     id,

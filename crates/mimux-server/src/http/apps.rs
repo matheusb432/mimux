@@ -15,13 +15,13 @@ use futures_util::StreamExt as _;
 use http_body_util::{BodyStream, LengthLimitError, Limited};
 use hyper_util::rt::TokioIo;
 use mimux_application::ports::AppSocketError;
-use mimux_models::apps::LocalApp;
+use mimux_models::{apps::LocalApp, connections::ConnectionOrigin};
 use mimux_wire::{apps, file_preview};
 use tokio::sync::OwnedSemaphorePermit;
 
 use crate::{
     connections::app_grants::AppGrantAccess,
-    http::file_preview::{escape_html, private_headers, viewer_page},
+    http::file_preview::{escape_html, private_headers, sandbox_policy, viewer_page},
     state::AppState,
 };
 
@@ -242,7 +242,7 @@ async fn forward(
         tracing::warn!(app = %app.id, %error, "building the app request failed");
         (StatusCode::BAD_REQUEST, "The request cannot reach the app.")
     })?;
-    let cancellation = grant.connection.cancellation;
+    let (cancellation, embedding_page) = (grant.connection.cancellation, grant.embedding_page);
     let answered = tokio::select! {
         answered = tokio::time::timeout(RESPONSE_HEADERS_TIMEOUT, sender.send_request(upstream)) => {
             answered
@@ -287,7 +287,7 @@ async fn forward(
             "The app redirected to an address outside itself.",
         ));
     }
-    isolate(&request_headers, &mut headers);
+    isolate(embedding_page.as_ref(), &request_headers, &mut headers);
     let guard = (permit, connection);
     let body = BodyStream::new(body)
         .filter_map(|frame| async move {
@@ -401,11 +401,16 @@ fn is_relative_path_reference(location: &[u8]) -> bool {
         && !first_segment.contains(&b':')
 }
 
-/// Adds the headers that keep a response inside its opaque frame.
-fn isolate(request: &HeaderMap, response: &mut HeaderMap) {
+/// Adds the headers that keep a response inside its opaque frame, which only this server's pages
+/// and `embedding_page` may embed.
+fn isolate(
+    embedding_page: Option<&ConnectionOrigin>,
+    request: &HeaderMap,
+    response: &mut HeaderMap,
+) {
     response.append(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(file_preview::CONTENT_SECURITY_POLICY),
+        sandbox_policy(embedding_page),
     );
     response.insert(
         header::REFERRER_POLICY,
@@ -518,6 +523,7 @@ mod tests {
             app: mimux_models::apps::AppId::try_new("app".to_owned()).unwrap(),
             project_path: project_path
                 .map(|path| mimux_models::apps::AppPath::normalize(path).unwrap()),
+            embedding_page: None,
             connection: crate::connections::ConnectionAccess {
                 device: None,
                 cancellation: crate::connections::ConnectionCancellation::default(),
@@ -626,7 +632,7 @@ mod tests {
             header::CACHE_CONTROL,
             HeaderValue::from_static("max-age=60"),
         );
-        isolate(&request, &mut response);
+        isolate(None, &request, &mut response);
         assert_eq!(
             response
                 .get_all(header::CONTENT_SECURITY_POLICY)
@@ -647,7 +653,7 @@ mod tests {
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static("X-Round, etag"),
         );
-        isolate(&request, &mut response);
+        isolate(None, &request, &mut response);
         assert_eq!(
             response
                 .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
@@ -658,7 +664,7 @@ mod tests {
 
         let mut response = HeaderMap::new();
         response.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
-        isolate(&HeaderMap::new(), &mut response);
+        isolate(None, &HeaderMap::new(), &mut response);
         assert_eq!(
             response.get_all(header::VARY).iter().collect::<Vec<_>>(),
             ["Accept-Encoding", "Origin"]

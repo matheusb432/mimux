@@ -82,10 +82,8 @@ impl AppService for AppApi {
         let origin = request
             .extensions()
             .get::<ConnectionRequestOrigin>()
-            .map_or_else(
-                || security.local_origin.clone(),
-                |origin| origin.server.clone(),
-            );
+            .cloned()
+            .unwrap_or_else(|| ConnectionRequestOrigin::served_here(&security.local_origin));
         let request = request.into_inner();
         let command = MountApp {
             app: AppId::try_new(request.app_id).map_err(|_| invalid_argument("app_id"))?,
@@ -108,7 +106,7 @@ impl AppService for AppApi {
         .map_err(|error| mount_app_status(&error))?;
         let link = mounted.link.clone();
         let issued = security
-            .issue_app_grant(mounted, origin, access)
+            .issue_app_grant(mounted, &origin, access)
             .await
             .map_err(|error| {
                 logged_status(
