@@ -14,6 +14,9 @@ It announces `Ended` only when the host's stream does, and ends without it when 
 Unknown hosts and confirmed missing sessions still receive a terminal rejection.
 Terminal and subscription frames use reliable streams; terminal bytes require ordered delivery, and a resume probe must test their stream.
 Terminal streams compress server frames with one history per stream; clients keep a separate decoder for each stream.
+A terminal hello may carry [an output cadence](../../../crates/mimux-models/src/terminal/output_cadence.rs), which the PWA sends while this device's network saving setting is on; the server takes the supported interval nearest the one asked for, and without one, as from mimux-gui and older clients, output goes out as it is read.
+Under a cadence, [the output task](../../../crates/mimux-server/src/stream/output.rs) writes output at once when the peer sent input within [the echo window](../../../crates/mimux-server/src/stream/output/pacing.rs) or the cadence's interval has passed since the last output frame, and otherwise holds it until that interval has passed, coalescing it into one frame up to the frame bound; control frames do not wait for held output.
+A relayed session's cadence applies on the server the client connects to, which relays the host's frames without one.
 QUIC keep-alive and idle timeout detect vanished peers; a lost connection ends its streams without application heartbeats.
 
 A [`mimux-gui` tab terminal](../../../crates/mimux-gui/src/tab_terminal.rs) starts its engine with the configuration's [terminal defaults](../../../crates/mimux-gui/src/terminal_cells.rs), applies new defaults and input settings when the configuration reloads, reattaches after any loss without `Ended`, resets its engine to those defaults for a fresh stream, and discards input typed while disconnected.

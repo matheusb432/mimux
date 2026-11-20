@@ -351,6 +351,7 @@ async fn open_remote_terminal(
                 target: TerminalTarget::Named(remote(session)),
                 dimensions: TerminalDimensions::try_new(100, 30).unwrap(),
                 visibility: TerminalVisibility::Hidden,
+                output_cadence: None,
             })),
         )
         .await,

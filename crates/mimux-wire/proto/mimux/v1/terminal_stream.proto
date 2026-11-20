@@ -27,6 +27,9 @@ message TerminalClientHello {
   TerminalVisibility visibility = 5;
   // A configured SSH host that runs the named session; absent for this machine.
   optional string host = 6;
+  // How often, in milliseconds, the server may write output that follows neither input nor a
+  // quiet period; absent asks for output as soon as it is read.
+  optional uint32 output_cadence_ms = 7;
 }
 
 message TerminalPickerTarget {}

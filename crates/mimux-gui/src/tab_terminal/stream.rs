@@ -233,6 +233,7 @@ impl StreamChannels {
             target: TerminalTarget::Named(target.clone()),
             dimensions: *self.dimensions.borrow_and_update(),
             visibility: *self.visibility.borrow_and_update(),
+            output_cadence: None,
         };
         grace.set_shown(
             hello.visibility == TerminalVisibility::Shown,

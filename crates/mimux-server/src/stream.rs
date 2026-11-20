@@ -16,9 +16,9 @@ use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
     AttachedTerminal, DecodeTerminalFrameError, TerminalClientFrame, TerminalData,
-    TerminalRecentFilesUpdate, TerminalServerFrame, TerminalServerFrameEncoder, TerminalVisibility,
-    decode_terminal_client_frame, encode_terminal_server_frame,
-    quick_read::TerminalQuickReadIngestor,
+    TerminalOutputCadence, TerminalRecentFilesUpdate, TerminalServerFrame,
+    TerminalServerFrameEncoder, TerminalVisibility, decode_terminal_client_frame,
+    encode_terminal_server_frame, quick_read::TerminalQuickReadIngestor,
 };
 use tokio::sync::{mpsc::Sender, watch};
 use tokio_util::sync::CancellationToken;
@@ -32,7 +32,7 @@ use crate::{
 pub(crate) mod limits;
 mod output;
 
-use output::forward_output;
+use output::{OutputPolicy, forward_output};
 
 pub const ECHO_TERM: &str = "__mimux_echo__";
 
@@ -222,6 +222,7 @@ pub(crate) struct BridgeOutput {
     pub(crate) recent_files: Option<RecentFileBridge>,
     /// The recent files the handshake sent, which later updates describe changes from.
     pub(crate) recent_files_sent: RecentFiles,
+    pub(crate) output_cadence: Option<TerminalOutputCadence>,
 }
 
 pub(crate) async fn bridge(
@@ -235,6 +236,7 @@ pub(crate) async fn bridge(
         encoder,
         recent_files,
         mut recent_files_sent,
+        output_cadence,
     } = output;
     let working_directory = recent_files.as_ref().map(|_| session.working_directory());
     let visibility_control = session.visibility_control();
@@ -262,14 +264,10 @@ pub(crate) async fn bridge(
         quick_read_ingestor,
         candidate_sender,
     );
-    let (visibility, visibility_requests) = watch::channel(None);
-    let visibility_worker = tokio::spawn(apply_visibility(
-        visibility_control,
-        visibility_requests,
-        stop.clone(),
-    ));
+    let (visibility, visibility_worker) = start_visibility_worker(visibility_control, &stop);
     let (control_sender, control_receiver) =
         tokio::sync::mpsc::channel(limits::CONTROL_CHANNEL_DEPTH);
+    let (input_last_at, output_policy) = OutputPolicy::new(output_cadence);
     let mut output = tokio::spawn(forward_output(
         pty_receiver,
         control_receiver,
@@ -277,6 +275,7 @@ pub(crate) async fn bridge(
         stop.clone(),
         encoder,
         capture_label,
+        output_policy,
     ));
 
     let reason = loop {
@@ -292,6 +291,7 @@ pub(crate) async fn bridge(
                     session: session.as_mut(),
                     visibility: &visibility,
                     input: &input,
+                    input_last_at: &input_last_at,
                     control: &control_sender,
                     access_cancellation: &access_cancellation,
                 };
@@ -340,6 +340,8 @@ struct PeerState<'bridge> {
     /// The peer's latest visibility, which [`apply_visibility`] applies.
     visibility: &'bridge watch::Sender<Option<TerminalVisibility>>,
     input: &'bridge TerminalInput,
+    /// When the peer last sent input, which the output task's cadence reads.
+    input_last_at: &'bridge watch::Sender<Option<tokio::time::Instant>>,
     control: &'bridge Sender<TerminalServerFrame>,
     access_cancellation: &'bridge crate::connections::ConnectionCancellation,
 }
@@ -353,6 +355,8 @@ impl PeerState<'_> {
     ) -> Option<BridgeStop> {
         match frame {
             Ok(TerminalClientFrame::Input(data)) => {
+                self.input_last_at
+                    .send_replace(Some(tokio::time::Instant::now()));
                 // A full input queue stops peer reads, so QUIC flow control reaches the client.
                 tokio::select! {
                     sent = self.input.send(Vec::from(data.into_bytes())) => {
@@ -390,6 +394,19 @@ impl PeerState<'_> {
             }
         }
     }
+}
+
+/// The sender of the peer's visibility changes, and the worker that applies them.
+fn start_visibility_worker(
+    control: Arc<dyn TerminalVisibilityControl>,
+    stop: &CancellationToken,
+) -> (
+    watch::Sender<Option<TerminalVisibility>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let (visibility, requests) = watch::channel(None);
+    let worker = tokio::spawn(apply_visibility(control, requests, stop.clone()));
+    (visibility, worker)
 }
 
 /// Applies the peer's latest visibility to the attachment off the bridge's loop, so a slow

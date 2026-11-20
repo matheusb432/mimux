@@ -24,6 +24,7 @@ mod direct_shell;
 mod echo_terminal;
 pub(crate) mod herdr_core;
 mod mux_bridges;
+mod output_cadence;
 mod panes;
 mod paths;
 mod quick_read;
@@ -157,6 +158,7 @@ fn terminal_open_request(target: TerminalTarget) -> mimux_wire::pb::stream_open:
         target,
         dimensions: terminal_dimensions(),
         visibility: TerminalVisibility::Shown,
+        output_cadence: None,
     }))
 }
 

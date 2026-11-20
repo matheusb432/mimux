@@ -47,9 +47,12 @@ use super::{
         TerminalFitRows, TerminalRenderer, TerminalRendererConfig, create_terminal_renderer,
     },
 };
-use crate::shared::{
-    error::opaque_diagnostic, foreground::ForegroundContext,
-    keyboard_viewport::SoftwareKeyboardContext, wire_contract::use_wire_contract_check,
+use crate::{
+    shared::{
+        error::opaque_diagnostic, foreground::ForegroundContext,
+        keyboard_viewport::SoftwareKeyboardContext, wire_contract::use_wire_contract_check,
+    },
+    views::settings::network_saving_preference::NetworkSavingPreference,
 };
 
 /// Waits for the embedded terminal faces before xterm measures its cell width.
@@ -204,6 +207,7 @@ pub(in crate::views::terminal) struct TerminalRuntimeRegistration {
     client: mimux_client::MimuxClient,
     foreground: ForegroundContext,
     software_keyboard: SoftwareKeyboardContext,
+    network_saving: NetworkSavingPreference,
     terminal_sessions_ctx: TerminalSessionsContext,
     terminal_session_state: TerminalSessionState,
     generation: SessionGeneration,
@@ -348,6 +352,7 @@ impl TerminalRuntimeRegistration {
             client,
             foreground: expect_context(),
             software_keyboard: expect_context(),
+            network_saving: expect_context(),
             terminal_sessions_ctx,
             terminal_session_state,
             generation,
@@ -374,6 +379,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         client,
         foreground,
         software_keyboard,
+        network_saving,
         terminal_sessions_ctx,
         terminal_session_state,
         generation,
@@ -527,6 +533,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             target: TerminalTarget::Named(session),
             dimensions,
             visibility,
+            output_cadence: network_saving.terminal_output_cadence_untracked(),
         }))
     });
     let visibility_foreground = foreground.clone();

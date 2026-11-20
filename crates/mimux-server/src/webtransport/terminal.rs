@@ -15,9 +15,10 @@ use mimux_models::{RemoteHost, TerminalMultiplexer, terminal::SessionName};
 use mimux_wire::{
     pb,
     terminal::{
-        TerminalDimensions, TerminalHello, TerminalRecentFilesUpdate, TerminalReconnectPolicy,
-        TerminalRejection, TerminalServerFrame, TerminalServerFrameEncoder, TerminalStreamState,
-        TerminalTarget, TerminalVisibility, decode_terminal_hello,
+        TerminalDimensions, TerminalHello, TerminalOutputCadence, TerminalRecentFilesUpdate,
+        TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
+        TerminalServerFrameEncoder, TerminalStreamState, TerminalTarget, TerminalVisibility,
+        decode_terminal_hello,
     },
 };
 
@@ -83,6 +84,13 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
     }
 }
 
+/// What a terminal hello asks of the stream it opens.
+struct TerminalOpening {
+    dimensions: TerminalDimensions,
+    visibility: TerminalVisibility,
+    output_cadence: Option<TerminalOutputCadence>,
+}
+
 struct TerminalStreamPolicy {
     reconnect: TerminalReconnectPolicy,
     state: TerminalStreamState,
@@ -95,6 +103,7 @@ async fn accept_terminal_socket(
     capture_label: String,
     policy: TerminalStreamPolicy,
     recent_files: Option<RecentFileBridge>,
+    output_cadence: Option<TerminalOutputCadence>,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     let mut encoder = TerminalServerFrameEncoder::default();
@@ -131,6 +140,7 @@ async fn accept_terminal_socket(
             encoder,
             recent_files,
             recent_files_sent,
+            output_cadence,
         },
         cancellation,
     )
@@ -142,10 +152,14 @@ async fn handle_named_terminal_socket(
     socket: StreamSocket,
     state: AppState,
     session_name: SessionName,
-    dimensions: TerminalDimensions,
-    visibility: TerminalVisibility,
+    opening: TerminalOpening,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
+    let TerminalOpening {
+        dimensions,
+        visibility,
+        output_cadence,
+    } = opening;
     let stream_state = state.stream.clone();
     if session_name.as_ref() == ECHO_TERM {
         return match stream::open_echo_session(&stream_state, dimensions) {
@@ -160,6 +174,7 @@ async fn handle_named_terminal_socket(
                         multiplexer: None,
                     },
                     None,
+                    output_cadence,
                     cancellation,
                 )
                 .await
@@ -213,6 +228,7 @@ async fn handle_named_terminal_socket(
             multiplexer: state.active_terminal_shell_lifecycle.multiplexer(),
         },
         Some(recent_files),
+        output_cadence,
         cancellation,
     )
     .await
@@ -225,10 +241,14 @@ async fn handle_remote_terminal_socket(
     state: AppState,
     host: RemoteHost,
     session_name: SessionName,
-    dimensions: TerminalDimensions,
-    visibility: TerminalVisibility,
+    opening: TerminalOpening,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
+    let TerminalOpening {
+        dimensions,
+        visibility,
+        output_cadence,
+    } = opening;
     let label = format!("{host}:{session_name}");
     let started = Instant::now();
     // Held through publication, so this observation cannot replace a newer create or delete's.
@@ -295,6 +315,7 @@ async fn handle_remote_terminal_socket(
             multiplexer: None,
         },
         None,
+        output_cadence,
         cancellation,
     )
     .await
@@ -304,6 +325,7 @@ async fn handle_picker_terminal_socket(
     socket: StreamSocket,
     stream_state: StreamState,
     dimensions: TerminalDimensions,
+    output_cadence: Option<TerminalOutputCadence>,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     match mimux_infra::pty::PtyProcess::spawn(&stream_state.spec, &stream_state.cwd, dimensions) {
@@ -318,6 +340,7 @@ async fn handle_picker_terminal_socket(
                     multiplexer: None,
                 },
                 None,
+                output_cadence,
                 cancellation,
             )
             .await
@@ -343,6 +366,7 @@ pub(super) async fn handle_terminal_socket(
         target,
         dimensions,
         visibility,
+        output_cadence,
     } = match decode_terminal_hello(hello) {
         Ok(hello) => hello,
         Err(error) => {
@@ -360,8 +384,11 @@ pub(super) async fn handle_terminal_socket(
                     state.clone(),
                     host.clone(),
                     session.name().clone(),
-                    dimensions,
-                    visibility,
+                    TerminalOpening {
+                        dimensions,
+                        visibility,
+                        output_cadence,
+                    },
                     cancellation,
                 )
                 .await
@@ -371,16 +398,25 @@ pub(super) async fn handle_terminal_socket(
                     socket,
                     state,
                     session.name().clone(),
-                    dimensions,
-                    visibility,
+                    TerminalOpening {
+                        dimensions,
+                        visibility,
+                        output_cadence,
+                    },
                     cancellation,
                 )
                 .await
             }
         },
         TerminalTarget::Picker => {
-            handle_picker_terminal_socket(socket, state.stream.clone(), dimensions, cancellation)
-                .await
+            handle_picker_terminal_socket(
+                socket,
+                state.stream.clone(),
+                dimensions,
+                output_cadence,
+                cancellation,
+            )
+            .await
         }
     }
 }

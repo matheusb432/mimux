@@ -37,6 +37,7 @@ use crate::{
         },
     },
     views::settings::{
+        network_saving_preference::NetworkSavingPreference,
         push_device::{self, PushDeviceError, PushDeviceState},
         system_settings::{
             SystemSettingsContext, set_autostart, set_file_icon_theme,
@@ -233,6 +234,42 @@ fn WorkspaceResumeSetting() -> impl IntoView {
         <Show when=move || resume_preference.persistence_failed.get()>
             <Note>
                 {move || t_string!(i18n, system_settings.resume_last_session_persistence_failed)}
+            </Note>
+        </Show>
+    }
+}
+
+#[component]
+fn NetworkSavingSetting() -> impl IntoView {
+    let i18n = use_i18n();
+    let preference = expect_context::<NetworkSavingPreference>();
+    view! {
+        <Eyebrow>{move || t_string!(i18n, system_settings.network)}</Eyebrow>
+        <Card>
+            <SettingsRow>
+                <div class="settings-toggle-field">
+                    <FieldLabel
+                        for_id="network-saving"
+                        label=Signal::derive(move || {
+                            t_string!(i18n, system_settings.network_saving_label).to_owned()
+                        })
+                        hint=Signal::derive(move || {
+                            t_string!(i18n, system_settings.network_saving_hint).to_owned()
+                        })
+                    />
+                    <Toggle
+                        id="network-saving"
+                        checked=preference.enabled
+                        aria_label=t_string!(i18n, system_settings.network_saving_label)
+                        test_id=test_ids::NETWORK_SAVING_TOGGLE.value()
+                        on_change=preference.set_enabled
+                    />
+                </div>
+            </SettingsRow>
+        </Card>
+        <Show when=move || preference.persistence_failed.get()>
+            <Note>
+                {move || t_string!(i18n, system_settings.network_saving_persistence_failed)}
             </Note>
         </Show>
     }
@@ -793,6 +830,7 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                     <ApplicationLanguageSetting />
                     <WorkspaceRailSetting />
                     <WorkspaceResumeSetting />
+                    <NetworkSavingSetting />
                     <PushDeviceSetting />
                     <Eyebrow>{move || t_string!(i18n, system_settings.file_viewer)}</Eyebrow>
                     <file_sort_setting::FileSortSetting />

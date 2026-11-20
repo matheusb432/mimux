@@ -2,15 +2,38 @@ use std::time::Duration;
 
 use futures_util::SinkExt as _;
 use mimux_wire::terminal::{
-    TerminalData, TerminalDataError, TerminalServerFrame, TerminalServerFrameEncoder,
+    TerminalData, TerminalOutputCadence, TerminalServerFrame, TerminalServerFrameEncoder,
 };
-use tokio::sync::mpsc::{Receiver, error::TryRecvError};
+use tokio::{
+    sync::{
+        mpsc::{Receiver, error::TryRecvError},
+        watch,
+    },
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{PtyOutput, limits};
 use crate::webtransport::StreamWriter;
 
+mod pacing;
+
+use pacing::{OutputPacing, OutputRelease};
+
 const BATCH_BYTES_MAX: usize = 32 * 1024;
+
+/// Output bytes gathered for one frame.
+enum Batch {
+    /// Further reads would not fit, or the reader failed, so the batch goes out now.
+    Full(Vec<u8>),
+    Open(Vec<u8>),
+}
+
+/// Output the cadence holds until `release_at`.
+struct HeldOutput {
+    bytes: Vec<u8>,
+    release_at: Instant,
+}
 
 struct OutputQueue {
     receiver: Receiver<PtyOutput>,
@@ -26,8 +49,20 @@ impl OutputQueue {
         }
     }
 
-    fn coalesce(&mut self, data: TerminalData) -> Result<TerminalData, TerminalDataError> {
-        let mut bytes = Vec::from(data.into_bytes());
+    /// Appends `data` and the reads already queued to `held`, up to the frame bound, without
+    /// waiting for more.
+    fn gather(&mut self, held: Option<Vec<u8>>, data: TerminalData) -> Batch {
+        let mut bytes = match held {
+            None => Vec::from(data.into_bytes()),
+            Some(mut held) if held.len() + data.len() <= BATCH_BYTES_MAX => {
+                held.extend_from_slice(data.as_bytes());
+                held
+            }
+            Some(held) => {
+                self.pending = Some(PtyOutput::Data(data));
+                return Batch::Full(held);
+            }
+        };
         while bytes.len() < BATCH_BYTES_MAX {
             match self.receiver.try_recv() {
                 Ok(PtyOutput::Data(next)) if bytes.len() + next.len() <= BATCH_BYTES_MAX => {
@@ -35,12 +70,16 @@ impl OutputQueue {
                 }
                 Ok(next) => {
                     self.pending = Some(next);
-                    break;
+                    return Batch::Full(bytes);
                 }
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
-        TerminalData::try_new(bytes)
+        if bytes.len() < BATCH_BYTES_MAX {
+            Batch::Open(bytes)
+        } else {
+            Batch::Full(bytes)
+        }
     }
 }
 
@@ -69,8 +108,40 @@ impl Drop for OutputStatistics {
     }
 }
 
-/// Control frames precede queued output. Coalescing only drains available reads, so neither
-/// keystrokes nor the first output waits for a batching timer.
+/// Resolves at `release_at`, or never without held output.
+async fn held_output_due(release_at: Option<Instant>) {
+    match release_at {
+        Some(release_at) => tokio::time::sleep_until(release_at).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// What the output task writes and when.
+pub(super) struct OutputPolicy {
+    cadence: Option<TerminalOutputCadence>,
+    /// When the peer last sent input, which releases held output under a cadence.
+    input_last_at: watch::Receiver<Option<Instant>>,
+}
+
+impl OutputPolicy {
+    /// The policy, and the sender the bridge records the peer's input in.
+    pub(super) fn new(
+        cadence: Option<TerminalOutputCadence>,
+    ) -> (watch::Sender<Option<Instant>>, Self) {
+        let (input_last_at, receiver) = watch::channel(None);
+        (
+            input_last_at,
+            Self {
+                cadence,
+                input_last_at: receiver,
+            },
+        )
+    }
+}
+
+/// Control frames precede queued output. Coalescing drains available reads, and only a cadence
+/// holds output for a timer, which neither keystrokes' echo nor output after a quiet period waits
+/// for.
 pub(super) async fn forward_output(
     pty_output: Receiver<PtyOutput>,
     mut control: Receiver<TerminalServerFrame>,
@@ -78,11 +149,14 @@ pub(super) async fn forward_output(
     stop: CancellationToken,
     mut frame_encoder: TerminalServerFrameEncoder,
     session: String,
+    policy: OutputPolicy,
 ) -> Option<StreamWriter> {
     let mut output = OutputQueue {
         receiver: pty_output,
         pending: None,
     };
+    let mut pacing = OutputPacing::new(policy.cadence);
+    let mut held: Option<HeldOutput> = None;
     let mut statistics = OutputStatistics {
         session,
         output_bytes: 0,
@@ -98,13 +172,40 @@ pub(super) async fn forward_output(
             () = stop.cancelled() => return Some(writer),
             _ = writer.get_mut().stream_mut().stopped() => return None,
             Some(frame) = control.recv() => frame,
+            () = held_output_due(held.as_ref().map(|held| held.release_at)) => {
+                let held = held.take()?;
+                TerminalServerFrame::Output(TerminalData::try_new(held.bytes).ok()?)
+            }
             next = output.next() => match next {
-                Some(PtyOutput::Data(data)) => TerminalServerFrame::Output(output.coalesce(data).ok()?),
+                Some(PtyOutput::Data(data)) => {
+                    let (prefix, release_at) = match held.take() {
+                        Some(held) => (Some(held.bytes), Some(held.release_at)),
+                        None => (None, None),
+                    };
+                    let bytes = match output.gather(prefix, data) {
+                        Batch::Full(bytes) => bytes,
+                        Batch::Open(bytes) => {
+                            let input_last_at = *policy.input_last_at.borrow();
+                            match pacing.release(Instant::now(), input_last_at) {
+                                OutputRelease::Now => bytes,
+                                OutputRelease::At(due) => {
+                                    held = Some(HeldOutput {
+                                        bytes,
+                                        release_at: release_at.unwrap_or(due),
+                                    });
+                                    continue;
+                                }
+                            }
+                        }
+                    };
+                    TerminalServerFrame::Output(TerminalData::try_new(bytes).ok()?)
+                }
                 Some(PtyOutput::Failed) => return None,
                 None => break,
             },
         };
         if let TerminalServerFrame::Output(data) = &frame {
+            pacing.record_output(Instant::now());
             statistics.output_bytes += data.len() as u64;
             statistics.batch_bytes_max = statistics.batch_bytes_max.max(data.len());
         } else {
@@ -126,6 +227,12 @@ pub(super) async fn forward_output(
         }
     }
     let _ = tokio::time::timeout(Duration::from_millis(limits::CLOSE_GRACE_MS), async {
+        if let Some(held) = held
+            && let Ok(data) = TerminalData::try_new(held.bytes)
+            && let Ok(last) = frame_encoder.encode(&TerminalServerFrame::Output(data))
+        {
+            writer.send(last.bytes).await?;
+        }
         if let Ok(ended) = frame_encoder.encode(&TerminalServerFrame::Ended) {
             writer.send(ended.bytes).await?;
         }
@@ -151,10 +258,12 @@ mod tests {
             pending: None,
         };
 
-        let batch = queue.coalesce(first).unwrap();
+        let Batch::Open(batch) = queue.gather(None, first) else {
+            panic!("a lone read fills no batch");
+        };
 
-        assert_eq!(batch.as_bytes(), &[1; 8192]);
-        assert_eq!(batch.as_bytes().as_ptr(), pointer);
+        assert_eq!(batch, [1; 8192]);
+        assert_eq!(batch.as_ptr(), pointer);
     }
 
     #[tokio::test]
@@ -177,7 +286,10 @@ mod tests {
                 pending: None,
             };
 
-            assert_eq!(queue.coalesce(first).unwrap().as_bytes(), b"firstsecond");
+            assert!(matches!(
+                queue.gather(None, first),
+                Batch::Open(batch) if batch == b"firstsecond"
+            ));
             assert_eq!(retained.as_bytes(), b"first");
         }
     }
@@ -201,10 +313,11 @@ mod tests {
         let Some(PtyOutput::Data(first)) = queue.next().await else {
             panic!("missing first output");
         };
-        let batch = queue.coalesce(first).unwrap();
-        assert_eq!(batch.len(), 32000);
+        let Batch::Full(batch) = queue.gather(None, first) else {
+            panic!("an overflowing read fills the batch");
+        };
         assert_eq!(
-            batch.as_bytes(),
+            batch,
             (1..=4)
                 .flat_map(|byte| vec![byte; 8000])
                 .collect::<Vec<_>>()
@@ -212,7 +325,33 @@ mod tests {
         let Some(PtyOutput::Data(last)) = queue.next().await else {
             panic!("missing last output");
         };
-        assert_eq!(queue.coalesce(last).unwrap().as_bytes(), &[5; 8000]);
+        assert!(matches!(
+            queue.gather(None, last),
+            Batch::Open(batch) if batch == [5; 8000]
+        ));
         assert!(queue.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn held_output_takes_reads_up_to_the_frame_bound() {
+        let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let mut queue = OutputQueue {
+            receiver,
+            pending: None,
+        };
+        let read = |byte| TerminalData::try_new(vec![byte; 16 * 1024]).unwrap();
+
+        let Batch::Open(held) = queue.gather(Some(b"spin".to_vec()), read(1)) else {
+            panic!("a read that fits leaves the batch open");
+        };
+        assert_eq!(held.len(), 4 + 16 * 1024);
+        let Batch::Full(full) = queue.gather(Some(held.clone()), read(2)) else {
+            panic!("a read that does not fit fills the batch");
+        };
+        assert_eq!(full, held);
+        let Some(PtyOutput::Data(kept)) = queue.next().await else {
+            panic!("the read that did not fit stays queued");
+        };
+        assert_eq!(kept, read(2));
     }
 }

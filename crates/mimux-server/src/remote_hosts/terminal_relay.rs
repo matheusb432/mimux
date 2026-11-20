@@ -94,6 +94,7 @@ fn open(
         target: TerminalTarget::Named(HostSession::local(session.clone())),
         dimensions,
         visibility,
+        output_cadence: None,
     })
     .encode_to_vec();
     let (handshakes, handshake) = mpsc::sync_channel(1);

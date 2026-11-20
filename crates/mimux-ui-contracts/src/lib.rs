@@ -105,6 +105,7 @@ pub mod test_ids {
         "workspace-rail-preview-toggle"
     );
     define_test_id!(RESUME_LAST_SESSION_TOGGLE, "resume-last-session-toggle");
+    define_test_id!(NETWORK_SAVING_TOGGLE, "network-saving-toggle");
     define_test_id!(FILE_SORT_ORDER, "file-sort-order");
     define_test_id!(AUTOSTART, "autostart");
     define_test_id!(TERMINAL_HOST, "terminal-host");

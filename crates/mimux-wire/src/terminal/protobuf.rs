@@ -1,6 +1,6 @@
 use bytes::{Buf, Bytes};
 pub use mimux_models::terminal::{
-    AttachedTerminal, TerminalVisibility,
+    AttachedTerminal, TerminalOutputCadence, TerminalVisibility,
     dimensions::{TerminalDimensions, TerminalDimensionsError},
 };
 use mimux_models::{
@@ -77,6 +77,8 @@ pub struct TerminalHello {
     pub target: TerminalTarget,
     pub dimensions: TerminalDimensions,
     pub visibility: TerminalVisibility,
+    /// Absent for output written as soon as it is read.
+    pub output_cadence: Option<TerminalOutputCadence>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -461,6 +463,7 @@ pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
         }),
         dimensions: Some(dimensions_to_proto(hello.dimensions)),
         visibility: encode_visibility(hello.visibility).into(),
+        output_cadence_ms: hello.output_cadence.map(TerminalOutputCadence::interval_ms),
     }
 }
 
@@ -493,6 +496,9 @@ pub fn decode_terminal_hello(
         target,
         dimensions,
         visibility: decode_visibility(hello.visibility),
+        output_cadence: hello
+            .output_cadence_ms
+            .map(TerminalOutputCadence::from_interval_ms_clamped),
     })
 }
 
@@ -567,6 +573,8 @@ mod tests {
                 target,
                 dimensions: dimensions(),
                 visibility,
+                output_cadence: (visibility == TerminalVisibility::Shown)
+                    .then(|| TerminalOutputCadence::try_from_interval_ms(250).unwrap()),
             };
 
             assert_eq!(
@@ -777,17 +785,45 @@ mod tests {
     }
 
     #[test]
-    fn old_hellos_and_unknown_visibility_show_the_terminal() {
+    fn old_hellos_show_the_terminal_with_output_as_read() {
         let mut hello = encode_terminal_hello(&TerminalHello {
             target: TerminalTarget::Picker,
             dimensions: dimensions(),
             visibility: TerminalVisibility::Hidden,
+            output_cadence: Some(TerminalOutputCadence::try_from_interval_ms(250).unwrap()),
         });
+        hello.output_cadence_ms = None;
         for offered in [0, 99] {
             hello.visibility = offered;
+            let decoded = decode_terminal_hello(hello.clone()).unwrap();
+            assert_eq!(decoded.visibility, TerminalVisibility::Shown);
+            assert_eq!(decoded.output_cadence, None);
+        }
+    }
+
+    #[test]
+    fn hellos_outside_the_supported_cadences_get_the_nearest_one() {
+        let mut hello = encode_terminal_hello(&TerminalHello {
+            held_recent_files: None,
+            target: TerminalTarget::Picker,
+            dimensions: dimensions(),
+            visibility: TerminalVisibility::Shown,
+            output_cadence: None,
+        });
+        for (asked_ms, interval_ms) in [
+            (0, TerminalOutputCadence::INTERVAL_MS_MIN),
+            (
+                TerminalOutputCadence::INTERVAL_MS_MAX + 1,
+                TerminalOutputCadence::INTERVAL_MS_MAX,
+            ),
+        ] {
+            hello.output_cadence_ms = Some(asked_ms);
+            let decoded = decode_terminal_hello(hello.clone()).unwrap();
             assert_eq!(
-                decode_terminal_hello(hello.clone()).unwrap().visibility,
-                TerminalVisibility::Shown
+                decoded
+                    .output_cadence
+                    .map(TerminalOutputCadence::interval_ms),
+                Some(interval_ms)
             );
         }
     }

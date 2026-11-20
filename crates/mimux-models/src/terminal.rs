@@ -3,6 +3,7 @@
 mod attached_terminal;
 pub mod dimensions;
 mod key_frame;
+mod output_cadence;
 mod pane;
 mod pane_input;
 mod pasted_path;
@@ -16,6 +17,7 @@ mod shell_word;
 mod visibility;
 
 pub use attached_terminal::AttachedTerminal;
+pub use output_cadence::{TerminalOutputCadence, TerminalOutputCadenceError};
 pub use pane::{
     TERMINAL_CAPTURE_LINES_MAX, TerminalCaptureLineCount, TerminalCaptureLineCountError,
     TerminalPane, TerminalPaneForegroundGroup, TerminalPaneLookupError, TerminalSessionPanes,

@@ -479,6 +479,7 @@ async fn paired_terminal_stream(
                 ),
                 dimensions: mimux_wire::terminal::TerminalDimensions::default(),
                 visibility: mimux_wire::terminal::TerminalVisibility::Shown,
+                output_cadence: None,
             }),
         ))
         .await

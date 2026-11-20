@@ -119,6 +119,7 @@ mod tests {
             target,
             dimensions: TerminalDimensions::try_new(80, 24).unwrap(),
             visibility: TerminalVisibility::Shown,
+            output_cadence: None,
         })
         .encode_to_vec()
     }

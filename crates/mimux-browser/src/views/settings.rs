@@ -2,6 +2,7 @@
 
 mod application_settings_tour;
 pub(crate) mod application_settings_view;
+pub(crate) mod network_saving_preference;
 pub(crate) mod push_device;
 mod stored_bool_preference;
 pub(crate) mod system_settings;

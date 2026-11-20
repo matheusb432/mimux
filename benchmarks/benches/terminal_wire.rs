@@ -265,6 +265,7 @@ fn bench_client_controls(
             target: TerminalTarget::Named(mimux_models::HostSession::local(session_name.clone())),
             dimensions,
             visibility: mimux_wire::terminal::TerminalVisibility::Shown,
+            output_cadence: None,
         },
     );
     bench_client_frame(

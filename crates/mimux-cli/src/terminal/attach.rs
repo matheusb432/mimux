@@ -98,6 +98,7 @@ async fn attach(
                 target: TerminalTarget::Named(mimux_models::HostSession::local(session.clone())),
                 dimensions: Tty::dimensions()?,
                 visibility: TerminalVisibility::Shown,
+                output_cadence: None,
             },
         )))
         .await?;
