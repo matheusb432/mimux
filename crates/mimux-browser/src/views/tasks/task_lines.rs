@@ -1,4 +1,4 @@
-//! A project's task list as the tasks sheet draws it, which the gallery renders without a server.
+//! A project's task list as the tasks sheet draws it.
 
 use leptos::prelude::*;
 use leptos_i18n::t_string;

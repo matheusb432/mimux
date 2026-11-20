@@ -6,21 +6,11 @@ description = "Phone UI for remote terminal sessions and file browsing."
 license.workspace = true
 publish.workspace = true
 
-[[example]]
-name = "component-preview"
-path = "dev/main.rs"
-required-features = ["component-preview"]
-
-[features]
-default = []
-component-preview = ["dep:holt-book"]
-
 [dependencies]
 qrcode = { workspace = true }
 anyhow = { workspace = true }
 base64 = "0.22.1"
 bytes = { workspace = true }
-holt-book = { version = "0.2.1", optional = true }
 mimux-models = { workspace = true }
 gtl-models = { workspace = true }
 gtl-wire = { workspace = true, features = ["grpc"] }

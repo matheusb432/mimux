@@ -29,7 +29,7 @@ Keep related declarations together and nest state selectors and media queries in
 Use [shared mixins](src/shared/styles/_mixins.scss) for repeated styling behavior; do not add utility class catalogs or utility-string interpreters.
 These are ordinary SCSS modules; reserve `.module.scss` for a build that implements CSS Modules.
 The `components` layer owns shared controls; `compositions` owns their feature-specific layout and presentation overrides.
-[The native stylesheet compiler](../../xtask/src/verbs/styles.rs) builds the generated CSS consumed by both [the application](Trunk.toml) and [the component gallery](dev/Trunk.toml).
+[The native stylesheet compiler](../../xtask/src/verbs/styles.rs) builds the generated CSS [the application](Trunk.toml) consumes.
 Generated output stays outside source watchers, and identical output preserves its timestamp.
 Trunk's selected profile controls expanded development output or compressed release output with browser compatibility fallbacks.
 Webfonts are client assets with [their provenance](src/app/assets/fonts/PROVENANCE) and licenses, which the service worker precaches, so the application shell needs no third-party origin.

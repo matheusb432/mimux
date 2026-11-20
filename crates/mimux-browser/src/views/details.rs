@@ -1,4 +1,4 @@
-//! Agent and app activity shared by Home and the component gallery.
+//! Agent and app activity that Home shows.
 
 pub(crate) mod app_item_row;
 pub(crate) mod app_items_feed;

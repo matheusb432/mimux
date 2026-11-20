@@ -26,21 +26,16 @@ build *args:
 build-client *args:
     @just frontend build "$@"
 
-# Serve the development-only component preview gallery, building in the gallery's directory beside `_clippy`'s wasm32 runs.
-[group('build')]
-preview-components *args: _gallery-build-directory
-    @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' NO_COLOR=true trunk --config crates/mimux-browser/dev/Trunk.toml serve {{ args }}
-
-# Link the gallery's build directory, `target/build`, into Cargo's own when Cargo keeps that outside the checkout, as on a
-# cache volume, so the gallery's builds share its storage and cleanup. An existing `target/build` directory stays in place.
-_gallery-build-directory:
+# Link the wasm32 lint's build directory, `target/build`, into Cargo's own when Cargo keeps that outside the checkout, as on a
+# cache volume, so those builds share its storage and cleanup. An existing `target/build` directory stays in place.
+_wasm-build-directory:
     #!/usr/bin/env bash
     set -euo pipefail
     target='{{ justfile_directory() }}/target'
     build_directory=$(cargo metadata --no-deps --format-version 1 | jq -r .build_directory)
     if [[ $build_directory != "$target" && ( -L $target/build || ! -e $target/build ) ]]; then
-        mkdir -p "$build_directory/gallery" "$target"
-        ln -sfn "$build_directory/gallery" "$target/build"
+        mkdir -p "$build_directory/wasm" "$target"
+        ln -sfn "$build_directory/wasm" "$target/build"
     fi
 
 # Apply all repository formatters to workspace members and the GNOME Shell extension, leaving vendored path dependencies as upstream wrote them.
@@ -48,7 +43,7 @@ _gallery-build-directory:
 fmt *args:
     buf format -w
     cargo fmt
-    leptosfmt --quiet crates/mimux-browser/src crates/mimux-browser/dev
+    leptosfmt --quiet crates/mimux-browser/src
     bun fmt gnome-shell >/dev/null
 
 # Check workspace members' formatting without modifying files.
@@ -56,7 +51,7 @@ fmt *args:
 fmt-check *args:
     buf format --diff --exit-code
     cargo fmt --check
-    leptosfmt --quiet --check crates/mimux-browser/src crates/mimux-browser/dev
+    leptosfmt --quiet --check crates/mimux-browser/src
     bun fmt --check gnome-shell
 
 # Run Clippy across the workspace and the browser's wasm32 build with warnings denied.
@@ -66,9 +61,9 @@ lint *args: _check-setup
     just _clippy
 
 # Clippy's arguments are part of Cargo's fingerprint, so `setup` warms `lint` by running this same recipe.
-# The wasm32 runs build in the gallery's directory, so they lint beside the host run instead of waiting for
-# its build-directory lock; their output follows the host run's.
-_clippy: _gallery-build-directory
+# The wasm32 run builds in its own directory, so it lints beside the host run instead of waiting for
+# its build-directory lock; its output follows the host run's.
+_clippy: _wasm-build-directory
     #!/usr/bin/env bash
     set -euo pipefail
     wasm_output=$(mktemp)
@@ -76,7 +71,6 @@ _clippy: _gallery-build-directory
     (
       export CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build'
       cargo clippy -p mimux-browser --all-targets --target wasm32-unknown-unknown -- -D warnings
-      cargo clippy -p mimux-browser --example component-preview --features component-preview --target wasm32-unknown-unknown -- -D warnings
     ) >"$wasm_output" 2>&1 &
     wasm=$!
     host_status=0

@@ -1,5 +1,4 @@
-//! The boxes this app can call as Connections lists them, which the gallery renders without a
-//! server.
+//! The boxes this app can call as Connections lists them.
 
 use leptos::prelude::*;
 use leptos_i18n::t_string;

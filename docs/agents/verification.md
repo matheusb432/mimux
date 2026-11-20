@@ -42,8 +42,6 @@ Do not test Leptos primitives or repeat model invariants already covered at thei
 Browser journeys and rendering contracts are not part of the automated test suite.
 Inspect focus, layout, routing, and renderer lifecycle in the running client when changing those behaviors.
 
-For story work, use [the dev gallery](../../crates/mimux-browser/dev/stories) and `just preview-components` to inspect mobile and desktop states, keyboard use, overflow, pending work, and errors.
-Stories carry no tests; `just check` lints the gallery's build.
 Use `just up` for an isolated served client and `just build-client --release` for a release artifact.
 `just up`'s hermetic server has no terminal adapter, so it serves no project workspace; check workspace behavior against a non-hermetic debug server whose `HOME` and `XDG_*` directories are temporary, whose `TMUX_TMPDIR` points a private tmux at a temporary directory, with stub `systemd-run`, `systemctl` and `tailscale` first on `PATH` and an explicit `MIMUX_CONFIG`.
 

@@ -1,5 +1,5 @@
 //! The connection status's presentation: a tone-colored mark in the app bar and the details it
-//! opens, which the gallery renders without a server.
+//! opens.
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};

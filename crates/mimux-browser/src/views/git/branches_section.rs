@@ -1,4 +1,4 @@
-//! Home's Branches section as it draws its rows, which the gallery renders without a server.
+//! Home's Branches section as it draws its rows.
 
 use gtl_models::projects::catalogue::ProjectId;
 use leptos::prelude::*;

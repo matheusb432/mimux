@@ -1,5 +1,5 @@
 //! The workspace's section row: each section's icon over its short label, and the guide of the
-//! section shown at the row's end. The gallery renders it without a workspace.
+//! section shown at the row's end.
 
 use leptos::prelude::*;
 use leptos_i18n::t_string;
