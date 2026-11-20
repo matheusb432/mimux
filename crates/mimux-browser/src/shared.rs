@@ -1,5 +1,6 @@
 //! Domain-free presentation and browser infrastructure.
 
+pub(crate) mod app_shell;
 pub(crate) mod browser_storage;
 pub(crate) mod clipboard;
 pub(crate) mod error;

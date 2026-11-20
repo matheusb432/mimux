@@ -27,6 +27,8 @@ pub(crate) struct BoxAnswer {
     pub(crate) device: Option<PairedDeviceId>,
     pub(crate) machine: Option<MachineName>,
     pub(crate) peers: Vec<WorkspaceGateway>,
+    /// The box's wire contract, empty from boxes that predate reporting it.
+    pub(crate) wire_contract: String,
 }
 
 /// One box's check, with its answer when it gave one.
@@ -43,6 +45,7 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
     futures_util::pin_mut!(operation, timeout);
     match select(operation, timeout).await {
         Either::Left((Ok(authentication), _)) => {
+            let wire_contract = authentication.wire_contract.unwrap_or_default();
             let answer = match authentication.access {
                 ConnectionAuthenticationAccess::Authenticated {
                     device,
@@ -53,12 +56,14 @@ pub(crate) async fn check_box(client: &MimuxClient) -> BoxCheck {
                     device,
                     machine,
                     peers: workspace_peers,
+                    wire_contract,
                 },
                 ConnectionAuthenticationAccess::Unauthenticated => BoxAnswer {
                     paired: false,
                     device: None,
                     machine: None,
                     peers: Vec::new(),
+                    wire_contract,
                 },
             };
             BoxCheck {

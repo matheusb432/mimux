@@ -314,6 +314,7 @@ async fn open_session(
         .open_stream_connection(mimux_client::request(pb::OpenStreamConnectionRequest {}))
         .await?
         .into_inner();
+    crate::shared::wire_contract::report_server_contract(&bootstrap.wire_contract);
     let feed_compression = FeedCompression::offered(&bootstrap);
     let hashes = js_sys::Array::new();
     for bytes in bootstrap.certificate_hashes {

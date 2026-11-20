@@ -80,13 +80,26 @@ async function cacheShellAssets(assets) {
   await cache.addAll(fetched);
 }
 
+// Caching the build assets before the shell keeps the cached shell able to start offline.
+async function cacheNewestShell() {
+  const response = await fetchShell();
+  await cacheShellAssets(shellAssets(await response.clone().text()));
+  await rememberShell(response);
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    fetchShell()
-      .then(rememberShell)
-      .then(cacheShellAssets)
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil(cacheNewestShell().then(() => self.skipWaiting()));
+});
+
+// A page asks before it reloads onto a server's new client, so the reload starts that client even
+// when its navigation falls back to the cache; the reply on the sent port says whether it did.
+const CACHE_NEWEST_SHELL_MESSAGE = 'mimux.cache-newest-shell';
+
+self.addEventListener('message', (event) => {
+  const [port] = event.ports;
+  if (event.data !== CACHE_NEWEST_SHELL_MESSAGE || !port) return;
+  const cached = cacheNewestShell().then(() => true, () => false);
+  event.waitUntil(cached.then((reply) => port.postMessage(reply)));
 });
 
 async function activateShell() {

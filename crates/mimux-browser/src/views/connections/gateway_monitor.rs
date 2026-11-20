@@ -359,6 +359,9 @@ impl ReachabilityWatcher {
         let origin = self.gateway.origin_untracked();
         let started_at = now_ms();
         let check = check_box_at(&origin).await;
+        if let Some(answer) = &check.answer {
+            crate::shared::wire_contract::report_server_contract(&answer.wire_contract);
+        }
         self.status.record(self.gateway, &origin, &check);
         self.reachability.record(GatewayCheck {
             probe: check.probe,

@@ -39,6 +39,11 @@ async fn a_feed_compresses_only_for_a_client_that_asks_and_carries_the_same_upda
         FeedCompression::offered(&bootstrap),
         FeedCompression::StreamDeflate
     );
+    assert_eq!(
+        bootstrap.wire_contract,
+        mimux_wire::WIRE_CONTRACT,
+        "a resumed page learns of a server update from the session it reopens"
+    );
     let connection = support::stream_connection(server.port()).await;
     let watch =
         || pb::stream_open::Request::SystemSettings(pb::WatchSystemSettingsRequest::default());

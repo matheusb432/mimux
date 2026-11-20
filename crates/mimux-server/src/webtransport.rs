@@ -167,6 +167,7 @@ impl TransportRuntime {
             url: url.into(),
             certificate_hashes,
             feed_compression: true,
+            wire_contract: mimux_wire::WIRE_CONTRACT.to_owned(),
         })
     }
 

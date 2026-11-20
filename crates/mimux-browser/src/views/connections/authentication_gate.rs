@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use leptos::{prelude::*, task::spawn_local};
 use leptos_fetch::QueryClient;
 use leptos_i18n::t_string;
@@ -18,7 +20,7 @@ use mimux_wire::pb::ErrorReason;
 
 use super::{
     connection_status::AuthenticationState,
-    contract_reload::reload_for_contract,
+    contract_reload::{reload_for_contract, reload_reaches_new_client},
     device_credential,
     gateway::Gateway,
     gateway_choice::BOX_CHECK_TIMEOUT_MS,
@@ -28,6 +30,7 @@ use super::{
 };
 use crate::{
     shared::{
+        app_shell,
         browser_storage::{BrowserStorageKey, local_storage},
         foreground::ForegroundContext,
         grpc::RequestError,
@@ -172,15 +175,18 @@ fn reports_other_contract(authentication: LocalResource<CheckedAuthentication>) 
     })
 }
 
-/// Reloads a page whose own server now speaks another wire contract, at most once per contract.
+/// Reloads a page whose own server now speaks another wire contract, at most once per contract,
+/// once the service worker holds the shell that server serves. `reloading` holds while one
+/// prepares, and a failed preparation leaves the next check to try again.
 fn reload_for_checked_contract(
     calls_page_box: bool,
     result: &Result<AuthenticationCheck, RequestError>,
-) -> bool {
+    reloading: &Rc<Cell<bool>>,
+) {
     let (Some(window), Ok(check)) = (web_sys::window(), result) else {
-        return false;
+        return;
     };
-    let server_contract = check.server_contract.as_str();
+    let server_contract = check.server_contract.clone();
     let storage = window.session_storage().ok().flatten();
     let reloaded_for = storage
         .as_ref()
@@ -188,23 +194,32 @@ fn reload_for_checked_contract(
     if !reload_for_contract(
         calls_page_box,
         mimux_wire::WIRE_CONTRACT,
-        server_contract,
+        &server_contract,
         reloaded_for.as_deref(),
-    ) {
-        return false;
+    ) || reloading.get()
+    {
+        return;
     }
     // Without a record the guard cannot stop a loop, so a page without storage does not reload.
     let Some(storage) = storage else {
-        return false;
+        return;
     };
-    if storage
-        .set_item(CONTRACT_RELOAD_STORAGE_KEY, server_contract)
-        .is_err()
-    {
-        return false;
-    }
-    record_page_restart(PageRestartReason::ServerContractChanged);
-    window.location().reload().is_ok()
+    reloading.set(true);
+    let reloading = Rc::clone(reloading);
+    spawn_local(async move {
+        let reloads = reload_reaches_new_client(app_shell::cache_newest().await)
+            && storage
+                .set_item(CONTRACT_RELOAD_STORAGE_KEY, &server_contract)
+                .is_ok();
+        if !reloads {
+            reloading.set(false);
+            return;
+        }
+        record_page_restart(PageRestartReason::ServerContractChanged);
+        if window.location().reload().is_err() {
+            reloading.set(false);
+        }
+    });
 }
 
 /// Reports how this page started once its server recognizes the pairing, from within the gate.
@@ -263,6 +278,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let navigate = use_guarded_navigate();
     let first_check = StoredValue::new(true);
     let upload_limit = provide_reported_upload_limit();
+    let contract_reloading = Rc::new(Cell::new(false));
     let authentication = authentication_checks(client, gateway, refresh, entry);
     Effect::new(move || {
         let Some((generation, result)) = authentication.get() else {
@@ -274,9 +290,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         checked_generation.set(Some(generation));
         // A setup link's pairing spent its code, so its credential is kept before a reload.
         learn_from_check(gateway, upload_limit, &result);
-        if reload_for_checked_contract(gateway.is_page_box(), &result) {
-            return;
-        }
+        reload_for_checked_contract(gateway.is_page_box(), &result, &contract_reloading);
         let first = first_check.get_value();
         first_check.set_value(false);
         match result.map(|check| check.device_id) {
@@ -327,7 +341,9 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         pair,
     };
     provide_context(session);
-    provide_context(wire_contract_check(checked_generation, refresh));
+    let contract_check = wire_contract_check(checked_generation, refresh);
+    contract_check.register();
+    provide_context(contract_check);
     // A pairing link pairs with the page's box, so the app stays there.
     let at_launch = entry.with_value(Option::is_none);
     provide_context(follow_gateway_reachability(session, gateway, at_launch));

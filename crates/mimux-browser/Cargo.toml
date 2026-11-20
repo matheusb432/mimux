@@ -78,7 +78,7 @@ features = [
   "Navigator", "Headers", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
   "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "Touch", "TouchEvent", "TouchList", "HtmlTextAreaElement",
   "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "WheelEvent",
-  "ServiceWorkerContainer", "ServiceWorkerRegistration", "PushManager", "PushSubscription",
+  "ServiceWorker", "ServiceWorkerContainer", "ServiceWorkerRegistration", "MessageChannel", "MessagePort", "PushManager", "PushSubscription",
   "PushSubscriptionOptionsInit", "PushEncryptionKeyName", "Notification", "NotificationPermission",
 ]
 

@@ -329,6 +329,18 @@ fn a_replacement_service_worker_reloads_running_clients() {
 }
 
 #[test]
+fn the_service_worker_answers_the_page_asking_it_to_cache_the_newest_shell() {
+    let worker = read("pwa/sw.js");
+    assert!(
+        worker.contains(&format!(
+            "const CACHE_NEWEST_SHELL_MESSAGE = '{}';",
+            crate::shared::app_shell::CACHE_NEWEST_SHELL_MESSAGE
+        )),
+        "the page and the worker must name the same message"
+    );
+}
+
+#[test]
 fn the_service_worker_shows_declarative_push_payloads_and_opens_their_target() {
     let worker = read("pwa/sw.js");
     assert!(

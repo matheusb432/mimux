@@ -28,6 +28,7 @@ fn server() -> (Endpoint<Server>, pb::OpenStreamConnectionResponse) {
         url: format!("https://{}/streams", endpoint.local_addr().unwrap()),
         certificate_hashes,
         feed_compression: false,
+        wire_contract: mimux_wire::WIRE_CONTRACT.to_owned(),
     };
     (endpoint, bootstrap)
 }
