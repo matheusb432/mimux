@@ -579,9 +579,9 @@ mod tests {
         ));
 
         views.send_replace(Some(TerminalView::Withheld));
-        tokio::time::timeout(Duration::from_secs(5), attachment.repainted.notified())
-            .await
-            .expect("the attachment was never repainted");
+        let repainted =
+            tokio::time::timeout(Duration::from_secs(5), attachment.repainted.notified()).await;
+        assert!(repainted.is_ok(), "the attachment was never repainted");
         stop.cancel();
         worker.await.unwrap();
 

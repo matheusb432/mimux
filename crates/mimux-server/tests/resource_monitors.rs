@@ -244,6 +244,10 @@ async fn starts_are_bounded_and_snapshots_need_no_recording() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one server journey verifies traffic counted per client, stream, call and QUIC connection"
+)]
 async fn snapshots_count_each_client_stream_call_and_quic_traffic() {
     use pb::{call_traffic::Route, traffic_client::Client};
 
