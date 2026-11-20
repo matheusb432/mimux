@@ -5,6 +5,7 @@ pub mod apps;
 pub mod ask;
 pub mod claude_usage;
 pub mod desktop_entry;
+pub mod feed_fingerprint;
 pub mod file_preview;
 pub mod ghostty;
 pub mod quake;

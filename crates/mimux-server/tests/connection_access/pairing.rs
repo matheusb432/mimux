@@ -471,6 +471,7 @@ async fn paired_terminal_stream(
         .unwrap()
         .open(mimux_wire::pb::stream_open::Request::Terminal(
             mimux_wire::terminal::encode_terminal_hello(&mimux_wire::terminal::TerminalHello {
+                held_recent_files: None,
                 target: mimux_wire::terminal::TerminalTarget::Named(
                     mimux_models::HostSession::local(
                         mimux_models::SessionName::try_new(mimux_server::ECHO_TERM.to_owned())

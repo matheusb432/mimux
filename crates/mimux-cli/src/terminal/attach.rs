@@ -95,6 +95,7 @@ async fn attach(
     let mut stream = transport
         .open(pb::stream_open::Request::Terminal(encode_terminal_hello(
             &TerminalHello {
+                held_recent_files: None,
                 target: TerminalTarget::Named(mimux_models::HostSession::local(session.clone())),
                 dimensions: Tty::dimensions()?,
                 visibility: TerminalVisibility::Shown,

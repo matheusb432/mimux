@@ -319,12 +319,16 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     let mut client = ProfileTerminalTabServiceClient::new(server.channel.clone());
     let mut updates = super::profile_terminal_tabs::watch(
         &server.state,
-        WatchProfileTerminalTabsRequest { profile_id },
+        WatchProfileTerminalTabsRequest {
+            held_fingerprint: None,
+            profile_id,
+        },
     )
     .await?;
     let mut another_updates = super::profile_terminal_tabs::watch(
         &server.state,
         WatchProfileTerminalTabsRequest {
+            held_fingerprint: None,
             profile_id: another_profile_id,
         },
     )
@@ -428,7 +432,10 @@ async fn profile_terminal_tabs_stream_follows_project_reordering() -> TestResult
     }
     let mut updates = super::profile_terminal_tabs::watch(
         &server.state,
-        WatchProfileTerminalTabsRequest { profile_id },
+        WatchProfileTerminalTabsRequest {
+            held_fingerprint: None,
+            profile_id,
+        },
     )
     .await?;
     let session_names = |tabs: &mimux_wire::pb::ProfileTerminalTabs| {
@@ -484,7 +491,10 @@ async fn profile_terminal_tabs_stream_follows_anchored_opens_and_tab_reorders() 
     }
     let mut updates = super::profile_terminal_tabs::watch(
         &server.state,
-        WatchProfileTerminalTabsRequest { profile_id },
+        WatchProfileTerminalTabsRequest {
+            held_fingerprint: None,
+            profile_id,
+        },
     )
     .await?;
     let session_names = |tabs: &mimux_wire::pb::ProfileTerminalTabs| {

@@ -19,4 +19,5 @@ pub use protobuf::{
     TerminalServerFrame, TerminalStreamState, TerminalTarget, TerminalView, TerminalVisibility,
     decode_terminal_client_frame, decode_terminal_hello, decode_terminal_server_frame,
     encode_terminal_client_frame, encode_terminal_hello, encode_terminal_server_frame,
+    recent_files_fingerprint,
 };

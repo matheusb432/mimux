@@ -4,8 +4,8 @@ use leptos::prelude::*;
 use mimux_models::{
     HostSession,
     terminal_activity::{
-        TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalTitle,
-        notices::TerminalActivityNotices,
+        TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalSessionActivities,
+        TerminalTitle, notices::TerminalActivityNotices,
     },
 };
 use mimux_transport::client::{ConnState, ResumeStrategy};
@@ -61,6 +61,8 @@ impl TerminalActivityContext {
 }
 
 pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Memo<bool>) {
+    let available_sessions =
+        expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
     let page_visible = RwSignal::new(!document().hidden());
     let sessions = expect_context::<TerminalSessionsContext>();
     let selected = Memo::new(move |_| {
@@ -131,6 +133,9 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
             previous.shutdown();
         }
         connection.set(None);
+        if !enabled {
+            available_sessions.follow_sessions_from_activity(false);
+        }
         context.snapshot.set(if enabled {
             TerminalActivitySnapshot::Unavailable
         } else {
@@ -166,6 +171,19 @@ fn session_titles(
     }
 }
 
+/// Whether `next` names other sessions than the last snapshot the stream heard.
+fn sessions_moved(
+    heard: Option<&TerminalSessionActivities>,
+    next: &TerminalActivitySnapshot,
+) -> bool {
+    match next {
+        TerminalActivitySnapshot::Known(next) => {
+            heard.is_none_or(|heard| !heard.same_sessions(next))
+        }
+        TerminalActivitySnapshot::Unavailable | TerminalActivitySnapshot::Unsupported => false,
+    }
+}
+
 fn open_activity_connection(
     context: TerminalActivityContext,
     subscriptions: Memo<TerminalActivitySubscriptions>,
@@ -176,6 +194,9 @@ fn open_activity_connection(
     let client = expect_context::<mimux_client::MimuxClient>();
     let frame_client = client.clone();
     let subscribe_client = client.clone();
+    // Kept through reconnects, so a stream that comes back after a return to the page reloads
+    // the session listing only when the sessions it hears moved meanwhile.
+    let sessions_heard = StoredValue::new(None::<TerminalSessionActivities>);
     TerminalConnection::start(TerminalConnectionConfig {
         client,
         foreground: expect_context(),
@@ -198,6 +219,9 @@ fn open_activity_connection(
         }),
         resume_eligibility: Box::new(|| true),
         on_state: Box::new(move |state| {
+            if state != ConnState::Connected {
+                available_sessions.follow_sessions_from_activity(false);
+            }
             if state != ConnState::Connected
                 && !matches!(
                     context.snapshot.get_untracked(),
@@ -216,6 +240,7 @@ fn open_activity_connection(
             });
             let Ok(snapshot) = decoded else {
                 request_wire_contract_check();
+                available_sessions.follow_sessions_from_activity(false);
                 context.snapshot.set(TerminalActivitySnapshot::Unavailable);
                 connection.close_protocol();
                 return;
@@ -225,16 +250,14 @@ fn open_activity_connection(
                 connection.set_automatic_reconnect(false);
             }
             let sessions_changed =
-                context
-                    .snapshot
-                    .with_untracked(|previous| match (previous, &snapshot) {
-                        (
-                            TerminalActivitySnapshot::Known(previous),
-                            TerminalActivitySnapshot::Known(next),
-                        ) => !previous.same_sessions(next),
-                        (_, TerminalActivitySnapshot::Known(_)) => true,
-                        _ => false,
-                    });
+                sessions_heard.with_value(|heard| sessions_moved(heard.as_ref(), &snapshot));
+            if let TerminalActivitySnapshot::Known(activities) = &snapshot {
+                sessions_heard.set_value(Some(activities.clone()));
+            }
+            available_sessions.follow_sessions_from_activity(matches!(
+                snapshot,
+                TerminalActivitySnapshot::Known(_)
+            ));
             context.receive(snapshot);
             if sessions_changed {
                 available_sessions.refetch();
@@ -289,5 +312,30 @@ mod tests {
             titles
         );
         assert!(session_titles(&TerminalActivitySnapshot::Unsupported, Some(&titles)).is_empty());
+    }
+
+    #[test]
+    fn a_returning_stream_reloads_the_listing_only_when_its_sessions_moved() {
+        let activities = |keys: &[&str]| {
+            TerminalSessionActivities::try_new(keys.iter().map(|key| {
+                (
+                    TerminalActivitySession::try_from(session(key)).unwrap(),
+                    TerminalSessionActivity {
+                        attention: None,
+                        title: None,
+                    },
+                )
+            }))
+            .unwrap()
+        };
+        let heard = activities(&["work", "idle"]);
+        let known = |keys: &[&str]| TerminalActivitySnapshot::Known(activities(keys));
+        assert!(sessions_moved(None, &known(&["work"])));
+        assert!(!sessions_moved(Some(&heard), &known(&["idle", "work"])));
+        assert!(sessions_moved(Some(&heard), &known(&["work"])));
+        assert!(!sessions_moved(
+            Some(&heard),
+            &TerminalActivitySnapshot::Unavailable
+        ));
     }
 }

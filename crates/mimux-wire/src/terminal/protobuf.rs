@@ -10,7 +10,7 @@ use mimux_models::{
 use prost::Message as _;
 use thiserror::Error;
 
-use crate::pb;
+use crate::{feed_fingerprint::FeedFingerprint, pb};
 
 pub const TERMINAL_DATA_BYTES_MAX: usize = 64 * 1024;
 
@@ -79,6 +79,25 @@ pub struct TerminalHello {
     pub visibility: TerminalVisibility,
     /// Absent for output written as soon as it is read.
     pub output_cadence: Option<TerminalOutputCadence>,
+    /// The [`recent_files_fingerprint`] of the list the client holds for the session, which the
+    /// server leaves out of a new stream when it matches.
+    pub held_recent_files: Option<FeedFingerprint>,
+}
+
+/// Names a recent files list for [`TerminalHello::held_recent_files`].
+#[must_use]
+pub fn recent_files_fingerprint(files: &RecentFiles) -> FeedFingerprint {
+    FeedFingerprint::from_encoded(&recent_files_to_proto(files, false).encode_to_vec())
+}
+
+fn recent_files_to_proto(files: &RecentFiles, prepended: bool) -> pb::TerminalRecentFiles {
+    pb::TerminalRecentFiles {
+        paths: files
+            .iter()
+            .map(|path| host_path::to_text(path.as_path()))
+            .collect(),
+        prepended,
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -340,13 +359,7 @@ pub(super) fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::Terminal
                 TerminalRecentFilesUpdate::Replaced(files) => (files, false),
                 TerminalRecentFilesUpdate::Prepended(files) => (files, true),
             };
-            Payload::RecentFiles(pb::TerminalRecentFiles {
-                paths: files
-                    .iter()
-                    .map(|path| host_path::to_text(path.as_path()))
-                    .collect(),
-                prepended,
-            })
+            Payload::RecentFiles(recent_files_to_proto(files, prepended))
         }
         TerminalServerFrame::ResumeProbeAck(nonce) => {
             Payload::ResumeProbeAck(pb::TerminalResumeProbe { nonce: *nonce })
@@ -461,6 +474,7 @@ pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
         TerminalTarget::Picker => None,
     };
     pb::TerminalClientHello {
+        held_recent_files_fingerprint: hello.held_recent_files.map(FeedFingerprint::to_wire),
         host,
         target: Some(match &hello.target {
             TerminalTarget::Named(session) => {
@@ -508,6 +522,9 @@ pub fn decode_terminal_hello(
         output_cadence: hello
             .output_cadence_ms
             .map(TerminalOutputCadence::from_interval_ms_clamped),
+        held_recent_files: hello
+            .held_recent_files_fingerprint
+            .map(FeedFingerprint::from_wire),
     })
 }
 
@@ -584,6 +601,8 @@ mod tests {
                 visibility,
                 output_cadence: (visibility == TerminalVisibility::Shown)
                     .then(|| TerminalOutputCadence::try_from_interval_ms(250).unwrap()),
+                held_recent_files: (visibility == TerminalVisibility::Hidden)
+                    .then(|| FeedFingerprint::from_wire(9)),
             };
 
             assert_eq!(
@@ -821,6 +840,7 @@ mod tests {
     #[test]
     fn old_hellos_show_the_terminal_with_output_as_read() {
         let mut hello = encode_terminal_hello(&TerminalHello {
+            held_recent_files: None,
             target: TerminalTarget::Picker,
             dimensions: dimensions(),
             visibility: TerminalVisibility::Hidden,

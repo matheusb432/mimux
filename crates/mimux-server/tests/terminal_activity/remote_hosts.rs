@@ -328,7 +328,9 @@ async fn one_scan_serves_a_hosts_listing_and_its_sessions_activity() {
         support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path()));
     let mut hosts = support::open_stream(
         server.port(),
-        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {}),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
     )
     .await;
     let mut socket = connect(server.port()).await;

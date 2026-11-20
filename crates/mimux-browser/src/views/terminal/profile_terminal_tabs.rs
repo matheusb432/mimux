@@ -24,6 +24,7 @@ use crate::{
         foreground::{ForegroundContext, ForegroundGeneration},
         grpc::RequestError,
         snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
+        streaming::held_feed::{FeedReceipt, HeldFeed},
         unsaved_changes::use_guarded_navigate,
     },
     views::{
@@ -47,6 +48,7 @@ pub(crate) struct ProfileTerminalTabsContext {
     active_profile_id: RwSignal<Option<ProfileId>>,
     active_profile_loaded: RwSignal<bool>,
     project_selections: RwSignal<HashMap<(Option<ProfileId>, ProjectId), HostSession>>,
+    held: HeldFeed,
 }
 
 impl ProfileTerminalTabsContext {
@@ -94,6 +96,7 @@ impl ProfileTerminalTabsContext {
     }
 
     pub(in crate::views::terminal) fn remove_deleted_session(self, name: &HostSession) {
+        self.held.forget();
         self.tabs.update(|tabs| {
             if let Some(tabs) = tabs {
                 tabs.remove_session(name);
@@ -222,6 +225,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
         active_profile_id: RwSignal::new(None),
         active_profile_loaded: RwSignal::new(false),
         project_selections: RwSignal::new(HashMap::new()),
+        held: HeldFeed::new(),
     };
     provide_context(context);
 
@@ -381,6 +385,7 @@ async fn watch_tabs(
             grpc_client.clone(),
             mimux_wire::pb::stream_open::Request::ProfileTabs(WatchProfileTerminalTabsRequest {
                 profile_id: *profile_id.as_ref(),
+                held_fingerprint: context.held.request(&grpc_client),
             }),
             open_timeout_ms,
         )
@@ -423,16 +428,23 @@ async fn consume_tab_updates(
 ) {
     let gateway = updates.gateway().clone();
     loop {
-        match updates.message().await {
-            Ok(Some(update)) => handle_tab_update(
-                update,
-                &gateway,
-                profile_id,
-                context,
-                terminal_sessions,
-                navigate_to_picker,
-                navigate_to_terminal,
-            ),
+        match updates.update().await {
+            Ok(Some(update)) => {
+                let unchanged = update.message.unchanged;
+                if let FeedReceipt::Apply(update) =
+                    context.held.receive(&gateway, update, unchanged)
+                {
+                    handle_tab_update(
+                        update,
+                        &gateway,
+                        profile_id,
+                        context,
+                        terminal_sessions,
+                        navigate_to_picker,
+                        navigate_to_terminal,
+                    );
+                }
+            }
             Ok(None) => return,
             Err(error) => {
                 log_warning(
@@ -473,11 +485,17 @@ fn handle_tab_update(
             navigate_to_terminal,
             tabs,
         ),
-        Ok(_) => log_error(
-            "profile terminal tab stream returned another profile",
-            RequestError::InvalidResponse,
-        ),
-        Err(error) => log_error("decoding profile terminal tab update failed", error),
+        Ok(_) => {
+            context.held.forget();
+            log_error(
+                "profile terminal tab stream returned another profile",
+                RequestError::InvalidResponse,
+            );
+        }
+        Err(error) => {
+            context.held.forget();
+            log_error("decoding profile terminal tab update failed", error);
+        }
     }
 }
 
@@ -520,6 +538,7 @@ fn apply_no_profile(
     terminal_sessions
         .sessions
         .update(|sessions| sessions.reconcile_without_profile(previous_profile_id));
+    context.held.forget();
     context.tabs.set(None);
     leave_removed_active_terminal(terminal_sessions, navigate_to_picker);
 }

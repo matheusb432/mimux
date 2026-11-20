@@ -81,7 +81,9 @@ async fn agent_and_session_capabilities_recover_independently() {
 
     let mut hosts = support::open_stream(
         fixture.server.port(),
-        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {}),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
     )
     .await;
     let running = host_listing_where(&mut hosts, |host| {

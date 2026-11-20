@@ -235,12 +235,16 @@ async fn follow_streams(
     send_frame(&mut activity, subscribe_frame(&mut interests.activity)).await?;
     let mut settings = connection
         .open(pb::stream_open::Request::SystemSettings(
-            pb::WatchSystemSettingsRequest {},
+            pb::WatchSystemSettingsRequest {
+                held_fingerprint: None,
+            },
         ))
         .await?;
     let mut remote_hosts = connection
         .open(pb::stream_open::Request::RemoteHosts(
-            pb::WatchRemoteHostsRequest {},
+            pb::WatchRemoteHostsRequest {
+                held_fingerprint: None,
+            },
         ))
         .await?;
     let mut selected = interests
@@ -376,6 +380,7 @@ impl AgentsFollower {
             AgentsInterest::AgentsAndThreads => true,
         };
         let request = pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
+            held_summary_fingerprint: None,
             local_only: false,
             changes: true,
             summary: false,
@@ -501,7 +506,10 @@ const USAGE_REQUEST: pb::stream_open::Request =
 
 /// Follows every app's items in detail, one app per response.
 const APP_ITEMS_REQUEST: pb::stream_open::Request =
-    pb::stream_open::Request::AppItems(pb::WatchAppItemsRequest { summary: false });
+    pb::stream_open::Request::AppItems(pb::WatchAppItemsRequest {
+        held_summary_fingerprint: None,
+        summary: false,
+    });
 
 /// The configured apps' items, which their stream sends one app per response.
 struct AppItemsFollower {
@@ -576,6 +584,7 @@ async fn open_profile_tabs(
     Ok(connection
         .open(pb::stream_open::Request::ProfileTabs(
             pb::WatchProfileTerminalTabsRequest {
+                held_fingerprint: None,
                 profile_id: *subscription.profile_id.as_ref(),
             },
         ))

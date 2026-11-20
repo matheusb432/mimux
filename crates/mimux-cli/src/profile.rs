@@ -337,6 +337,7 @@ async fn tabs(
                 let mut stream = connection
                     .open(pb::stream_open::Request::ProfileTabs(
                         pb::WatchProfileTerminalTabsRequest {
+                            held_fingerprint: None,
                             profile_id: id.into_inner(),
                         },
                     ))

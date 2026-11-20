@@ -18,6 +18,7 @@ use mimux_wire::{
         TerminalServerFrameDecoder, TerminalStreamState, TerminalTarget, TerminalView,
         encode_terminal_hello,
         input::{TerminalInput, TerminalModifier, encode_terminal_input},
+        recent_files_fingerprint,
     },
 };
 use send_wrapper::SendWrapper;
@@ -532,11 +533,19 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         let session = open_client
             .gateway_machine()
             .relative_session(&open_session_name);
+        let held_recent_files = terminal_sessions.with_untracked(|sessions| {
+            // An empty list costs less to resend than naming it.
+            sessions
+                .find(&open_session_name)
+                .filter(|open| !open.recent_files.is_empty())
+                .map(|open| recent_files_fingerprint(&open.recent_files))
+        });
         pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
             target: TerminalTarget::Named(session),
             dimensions,
             visibility,
             output_cadence: network_saving.terminal_output_cadence_untracked(),
+            held_recent_files,
         }))
     });
     let visibility_foreground = foreground.clone();

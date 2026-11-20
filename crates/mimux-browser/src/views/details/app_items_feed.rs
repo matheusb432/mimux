@@ -18,7 +18,11 @@ use crate::shared::{
     foreground::{ForegroundContext, ForegroundGeneration, now_ms},
     grpc::RequestError,
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
-    streaming::{Updates, reconnect_backoff::ReconnectBackoff},
+    streaming::{
+        Updates,
+        held_feed::{FeedReceipt, HeldFeed},
+        reconnect_backoff::ReconnectBackoff,
+    },
     wire_contract::use_wire_contract_check,
 };
 
@@ -141,9 +145,14 @@ enum AppItemsDetail {
 }
 
 impl AppItemsDetail {
-    const fn request(self) -> WatchAppItemsRequest {
+    /// The request, which names the counts the feed holds when it asks for counts.
+    fn request(self, held_summary: HeldFeed, client: &MimuxClient) -> WatchAppItemsRequest {
         WatchAppItemsRequest {
             summary: matches!(self, Self::Summary),
+            held_summary_fingerprint: match self {
+                Self::Summary => held_summary.request(client),
+                Self::Details => None,
+            },
         }
     }
 }
@@ -177,6 +186,7 @@ pub(crate) fn provide_app_items_feed() {
         }
     });
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
+    let held_summary = HeldFeed::new();
     Effect::new(
         move |previous: Option<(Option<ForegroundGeneration>, AppItemsDetail)>| {
             let generation = foreground.is_visible().then(|| foreground.generation());
@@ -200,6 +210,7 @@ pub(crate) fn provide_app_items_feed() {
                     grpc_client: grpc_client.clone(),
                     feed,
                     detail,
+                    held_summary,
                     request_wire_contract_check: Rc::clone(&request_wire_contract_check),
                 };
                 spawn_local(async move {
@@ -225,6 +236,8 @@ struct AppItemsStream {
     grpc_client: MimuxClient,
     feed: RwSignal<AppItemsFeed>,
     detail: AppItemsDetail,
+    /// The counts response the feed shows, while it shows one.
+    held_summary: HeldFeed,
     /// Asks whether the server was updated when a frame cannot be decoded, so a stale page
     /// reloads instead of retrying forever.
     request_wire_contract_check: Rc<dyn Fn()>,
@@ -239,7 +252,9 @@ impl AppItemsStream {
         loop {
             let updates = Updates::<WatchAppItemsResponse>::open(
                 self.grpc_client.clone(),
-                stream_open::Request::AppItems(self.detail.request()),
+                stream_open::Request::AppItems(
+                    self.detail.request(self.held_summary, &self.grpc_client),
+                ),
             )
             .await;
             let open_ms = match updates {
@@ -260,9 +275,22 @@ impl AppItemsStream {
     }
 
     async fn consume(&self, mut updates: Updates<WatchAppItemsResponse>) {
+        let gateway = updates.gateway().clone();
         loop {
-            let response = match updates.message().await {
-                Ok(Some(response)) => response,
+            let response = match updates.update().await {
+                Ok(Some(update)) => match self.detail {
+                    AppItemsDetail::Summary => {
+                        let unchanged = update.message.unchanged;
+                        match self.held_summary.receive(&gateway, update, unchanged) {
+                            FeedReceipt::Keep => continue,
+                            FeedReceipt::Apply(response) => response,
+                        }
+                    }
+                    AppItemsDetail::Details => {
+                        self.held_summary.forget();
+                        update.message
+                    }
+                },
                 Ok(None) => break,
                 Err(error) => {
                     self.check_contract_after(&error);
@@ -276,6 +304,7 @@ impl AppItemsStream {
             match next {
                 Ok(next) => self.feed.set(next),
                 Err(error) => {
+                    self.held_summary.forget();
                     (self.request_wire_contract_check)();
                     log_warning("decoding app items failed", error);
                     break;
@@ -351,6 +380,7 @@ mod tests {
 
     fn detail(feed: &AppFeed) -> WatchAppItemsResponse {
         WatchAppItemsResponse {
+            unchanged: false,
             app: Some(feed.into()),
             summaries: Vec::new(),
         }
@@ -383,6 +413,7 @@ mod tests {
     fn counts_replace_items() {
         let heron = app("heron", AppFeedState::Following);
         let counts = WatchAppItemsResponse {
+            unchanged: false,
             app: None,
             summaries: vec![(&heron).into()],
         };

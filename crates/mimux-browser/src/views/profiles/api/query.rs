@@ -1,16 +1,17 @@
-use std::time::Duration;
-
 use leptos::prelude::*;
-use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
+use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{Profile, ProfileId};
 use mimux_wire::pb::{
     self, ErrorReason, GetActiveProfileRequest, GetProfileRequest, ListProfilesRequest,
 };
 
-use crate::shared::{
-    grpc::RequestError,
-    snapshot_store::{SnapshotStore, latest_answer, snapshot_format::SnapshotEntryName},
+use crate::{
+    app::catalog_changes::catalog_query_options,
+    shared::{
+        grpc::RequestError,
+        snapshot_store::{SnapshotStore, latest_answer, snapshot_format::SnapshotEntryName},
+    },
 };
 
 pub(crate) type ProfilesResource = Memo<Option<Result<Vec<Profile>, RequestError>>>;
@@ -101,20 +102,15 @@ fn seed_profile_queries(query_client: QueryClient, snapshot: SnapshotStore) {
 }
 
 fn profiles_query() -> QueryScopeLocal<(), Result<Vec<Profile>, RequestError>> {
-    QueryScopeLocal::new(list_profiles).with_options(profile_query_options())
+    QueryScopeLocal::new(list_profiles).with_options(catalog_query_options())
 }
 
 fn active_profile_query() -> QueryScopeLocal<(), Result<Option<Profile>, RequestError>> {
-    QueryScopeLocal::new(get_active_profile).with_options(
-        QueryOptions::new()
-            .with_gc_time(Duration::from_mins(30))
-            // Catalog changes reload them, on a timer while their stream is down.
-            .with_stale_time(Duration::from_mins(30)),
-    )
+    QueryScopeLocal::new(get_active_profile).with_options(catalog_query_options())
 }
 
 fn profile_query() -> QueryScopeLocal<ProfileId, Result<Profile, RequestError>> {
-    QueryScopeLocal::new(get_profile).with_options(profile_query_options())
+    QueryScopeLocal::new(get_profile).with_options(catalog_query_options())
 }
 
 pub(crate) fn use_list_profiles() -> ProfilesResource {
@@ -257,10 +253,4 @@ async fn get_profile(profile_id: ProfileId) -> Result<Profile, RequestError> {
         .ok_or(RequestError::InvalidResponse)?
         .try_into()
         .map_err(|_| RequestError::InvalidResponse)
-}
-
-fn profile_query_options() -> QueryOptions {
-    QueryOptions::new()
-        .with_stale_time(Duration::from_secs(30))
-        .with_gc_time(Duration::from_mins(5))
 }

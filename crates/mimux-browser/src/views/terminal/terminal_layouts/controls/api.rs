@@ -8,14 +8,17 @@ use mimux_models::terminal_controls::{
 };
 use mimux_wire::pb;
 
-use crate::shared::grpc::{RequestError, settle_mutation};
+use crate::{
+    app::catalog_changes::catalog_query_options,
+    shared::grpc::{RequestError, settle_mutation},
+};
 
 fn controls_query() -> QueryScopeLocal<(), Result<TerminalControlsCatalog, RequestError>> {
-    QueryScopeLocal::new(list_controls)
+    QueryScopeLocal::new(list_controls).with_options(catalog_query_options())
 }
 fn control_appearances_query()
 -> QueryScopeLocal<(), Result<TerminalControlAppearanceCatalog, RequestError>> {
-    QueryScopeLocal::new(list_control_appearances)
+    QueryScopeLocal::new(list_control_appearances).with_options(catalog_query_options())
 }
 pub(crate) fn invalidate_control_appearances() {
     expect_context::<QueryClient>().invalidate_query_scope(control_appearances_query());

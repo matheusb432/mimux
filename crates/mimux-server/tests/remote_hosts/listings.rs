@@ -62,7 +62,9 @@ async fn hosts_are_listed_only_while_a_client_follows_them_or_asks() {
 
     let mut hosts = support::open_stream(
         fixture.server.port(),
-        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {}),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
     )
     .await;
     std::fs::write(&fixture.sessions, "alpha\nalpha-1\n").unwrap();
@@ -82,7 +84,9 @@ async fn dormant_hosts_recover_on_the_background_retry() {
     let fixture = remote_fixture_with_connection(&["alpha"], true).await;
     let mut hosts = support::open_stream(
         fixture.server.port(),
-        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {}),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
     )
     .await;
     let dormant = remote_host_where(&mut hosts, |host| {
@@ -137,7 +141,9 @@ async fn remote_host_stream_shares_listings_mutations_and_last_known_sessions() 
     fixture.wait_for_listing(&["alpha"]).await;
     let mut hosts = support::open_stream(
         fixture.server.port(),
-        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {}),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {
+            held_fingerprint: None,
+        }),
     )
     .await;
     ProjectServiceClient::new(fixture.channel.clone())

@@ -209,6 +209,7 @@ async fn follow_streams(
 ) -> anyhow::Result<Stopped> {
     let mut agents: ClientStream = connection
         .open(pb::stream_open::Request::Agents(pb::WatchAgentsRequest {
+            held_summary_fingerprint: None,
             local_only: false,
             changes: true,
             summary: false,

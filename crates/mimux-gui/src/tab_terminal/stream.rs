@@ -230,6 +230,7 @@ impl StreamChannels {
         grace: &mut HiddenGrace,
     ) -> Attempt {
         let hello = TerminalHello {
+            held_recent_files: None,
             target: TerminalTarget::Named(target.clone()),
             dimensions: *self.dimensions.borrow_and_update(),
             visibility: *self.visibility.borrow_and_update(),

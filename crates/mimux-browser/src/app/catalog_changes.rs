@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc};
 use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
-use leptos_fetch::QueryClient;
+use leptos_fetch::{QueryClient, QueryOptions};
 use mimux_client::MimuxClient;
 use mimux_transport::Millis;
 use mimux_wire::pb::{
@@ -36,6 +36,15 @@ const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
 const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
 /// While the stream stays down, as on plain LAN HTTP, catalogs reload this often instead.
 const STREAM_DOWN_RELOAD_INTERVAL_MS: Millis = 30 * 60 * 1_000;
+
+/// Caches reads of the catalogs that [`follow_catalog_changes`] reloads for the page's life:
+/// they stay fresh until a response names their catalog, or a stream that stays down reloads
+/// every catalog, so remounting a view or returning to the page reads none of them again.
+pub(crate) fn catalog_query_options() -> QueryOptions {
+    QueryOptions::new()
+        .with_stale_time(std::time::Duration::MAX)
+        .with_gc_time(std::time::Duration::MAX)
+}
 
 /// Follows catalog changes while the page is visible. Each opening sends the revisions the page
 /// holds, so returning to the page or reconnecting reloads only catalogs changed meanwhile.

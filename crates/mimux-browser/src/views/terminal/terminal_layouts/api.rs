@@ -9,6 +9,7 @@ use mimux_models::{
 use mimux_wire::pb;
 
 use crate::{
+    app::catalog_changes::catalog_query_options,
     shared::grpc::{RequestError, settle_mutation},
     views::{
         projects::api::query::use_list_projects,
@@ -20,14 +21,14 @@ use crate::{
 };
 
 pub(super) fn layouts_query() -> QueryScopeLocal<(), Result<TerminalLayoutCatalog, RequestError>> {
-    QueryScopeLocal::new(get_layouts)
+    QueryScopeLocal::new(get_layouts).with_options(catalog_query_options())
 }
 pub(super) fn keybars_query() -> QueryScopeLocal<(), Result<Vec<TerminalKeybar>, RequestError>> {
-    QueryScopeLocal::new(list_keybars)
+    QueryScopeLocal::new(list_keybars).with_options(catalog_query_options())
 }
 pub(super) fn menus_query()
 -> QueryScopeLocal<(), Result<Vec<CmdPaletteMenuPlacementOption>, RequestError>> {
-    QueryScopeLocal::new(list_menus)
+    QueryScopeLocal::new(list_menus).with_options(catalog_query_options())
 }
 
 pub(crate) fn use_terminal_layouts() -> LocalResource<Result<TerminalLayoutCatalog, RequestError>> {

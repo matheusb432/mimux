@@ -13,12 +13,13 @@ use mimux_application::{
 };
 use mimux_models::{RemoteHost, TerminalMultiplexer, terminal::SessionName};
 use mimux_wire::{
+    feed_fingerprint::FeedFingerprint,
     pb,
     terminal::{
         TerminalDimensions, TerminalHello, TerminalOutputCadence, TerminalRecentFilesUpdate,
         TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
         TerminalServerFrameEncoder, TerminalStreamState, TerminalTarget, TerminalVisibility,
-        decode_terminal_hello,
+        decode_terminal_hello, recent_files_fingerprint,
     },
 };
 
@@ -89,6 +90,14 @@ struct TerminalOpening {
     dimensions: TerminalDimensions,
     visibility: TerminalVisibility,
     output_cadence: Option<TerminalOutputCadence>,
+    held_recent_files: Option<FeedFingerprint>,
+}
+
+/// A session's recent files and the fingerprint of the list the client says it holds, which the
+/// stream's first list is left out for when they match.
+struct HeldRecentFiles {
+    bridge: RecentFileBridge,
+    held: Option<FeedFingerprint>,
 }
 
 struct TerminalStreamPolicy {
@@ -102,7 +111,7 @@ async fn accept_terminal_socket(
     session: Box<dyn TerminalSession>,
     capture_label: String,
     policy: TerminalStreamPolicy,
-    recent_files: Option<RecentFileBridge>,
+    recent_files: Option<HeldRecentFiles>,
     output_cadence: Option<TerminalOutputCadence>,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
@@ -117,20 +126,22 @@ async fn accept_terminal_socket(
         .send(hello.bytes)
         .await
         .context("failed to send terminal server hello")?;
-    let recent_files_sent = match &recent_files {
-        Some(recent_files) => {
-            let snapshot = recent_files.snapshot();
-            let frame = encoder.encode(&TerminalServerFrame::RecentFiles(
-                TerminalRecentFilesUpdate::Replaced(snapshot.clone()),
-            ))?;
-            socket
-                .writer
-                .send(frame.bytes)
-                .await
-                .context("failed to send terminal recent files")?;
-            snapshot
+    let (recent_files, recent_files_sent) = match recent_files {
+        Some(HeldRecentFiles { bridge, held }) => {
+            let snapshot = bridge.snapshot();
+            if held != Some(recent_files_fingerprint(&snapshot)) {
+                let frame = encoder.encode(&TerminalServerFrame::RecentFiles(
+                    TerminalRecentFilesUpdate::Replaced(snapshot.clone()),
+                ))?;
+                socket
+                    .writer
+                    .send(frame.bytes)
+                    .await
+                    .context("failed to send terminal recent files")?;
+            }
+            (Some(bridge), snapshot)
         }
-        None => mimux_models::RecentFiles::default(),
+        None => (None, mimux_models::RecentFiles::default()),
     };
     stream::bridge(
         socket,
@@ -159,6 +170,7 @@ async fn handle_named_terminal_socket(
         dimensions,
         visibility,
         output_cadence,
+        held_recent_files,
     } = opening;
     let stream_state = state.stream.clone();
     if session_name.as_ref() == ECHO_TERM {
@@ -227,7 +239,10 @@ async fn handle_named_terminal_socket(
             },
             multiplexer: state.active_terminal_shell_lifecycle.multiplexer(),
         },
-        Some(recent_files),
+        Some(HeldRecentFiles {
+            bridge: recent_files,
+            held: held_recent_files,
+        }),
         output_cadence,
         cancellation,
     )
@@ -248,6 +263,7 @@ async fn handle_remote_terminal_socket(
         dimensions,
         visibility,
         output_cadence,
+        held_recent_files: _,
     } = opening;
     let label = format!("{host}:{session_name}");
     let started = Instant::now();
@@ -367,6 +383,7 @@ pub(super) async fn handle_terminal_socket(
         dimensions,
         visibility,
         output_cadence,
+        held_recent_files,
     } = match decode_terminal_hello(hello) {
         Ok(hello) => hello,
         Err(error) => {
@@ -388,6 +405,7 @@ pub(super) async fn handle_terminal_socket(
                         dimensions,
                         visibility,
                         output_cadence,
+                        held_recent_files,
                     },
                     cancellation,
                 )
@@ -402,6 +420,7 @@ pub(super) async fn handle_terminal_socket(
                         dimensions,
                         visibility,
                         output_cadence,
+                        held_recent_files,
                     },
                     cancellation,
                 )

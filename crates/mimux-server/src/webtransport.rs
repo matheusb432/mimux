@@ -3,11 +3,12 @@
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt as _, StreamExt as _};
+use held_updates::answer_held;
 use mimux_models::{
     connections::ConnectionOrigin,
     resource_monitors::traffic::{TrafficClient, TrafficStreamKind},
 };
-use mimux_wire::{pb, streaming::codec::FrameCodec};
+use mimux_wire::{feed_fingerprint::FeedFingerprint, pb, streaming::codec::FrameCodec};
 use prost::Message as _;
 use tokio::sync::{Mutex, Semaphore};
 use tonic::Status;
@@ -24,6 +25,7 @@ mod agents;
 mod app_items;
 mod catalog_changes;
 mod claude_usage;
+mod held_updates;
 mod modules;
 mod remote_hosts;
 mod terminal;
@@ -315,26 +317,39 @@ async fn dispatch(
             activity::handler(socket, state, access).await;
         }
         Some(pb::stream_open::Request::ProfileTabs(request)) => {
-            forward_updates(
-                socket,
-                crate::grpc::profile_terminal_tabs::watch(&state, request).await,
-            )
-            .await;
+            let held = held_fingerprint(request.held_fingerprint);
+            let updates = crate::grpc::profile_terminal_tabs::watch(&state, request).await;
+            forward_updates(socket, updates.map(|updates| answer_held(updates, held))).await;
         }
-        Some(pb::stream_open::Request::SystemSettings(_)) => {
-            forward_updates(socket, crate::grpc::system_settings::watch(&state).await).await;
+        Some(pb::stream_open::Request::SystemSettings(request)) => {
+            let held = held_fingerprint(request.held_fingerprint);
+            let updates = crate::grpc::system_settings::watch(&state).await;
+            forward_updates(socket, updates.map(|updates| answer_held(updates, held))).await;
         }
         Some(pb::stream_open::Request::CatalogChanges(request)) => {
             forward_updates(socket, Ok(catalog_changes::watch(&state, &request))).await;
         }
-        Some(pb::stream_open::Request::RemoteHosts(_)) => {
-            forward_updates(socket, Ok(remote_hosts::watch(&state))).await;
+        Some(pb::stream_open::Request::RemoteHosts(request)) => {
+            let held = held_fingerprint(request.held_fingerprint);
+            forward_updates(socket, Ok(answer_held(remote_hosts::watch(&state), held))).await;
         }
         Some(pb::stream_open::Request::Agents(request)) => {
-            forward_updates(socket, Ok(agents::watch(&state, request))).await;
+            let held =
+                held_fingerprint(request.held_summary_fingerprint.filter(|_| request.summary));
+            forward_updates(
+                socket,
+                Ok(answer_held(agents::watch(&state, request), held)),
+            )
+            .await;
         }
         Some(pb::stream_open::Request::AppItems(request)) => {
-            forward_updates(socket, Ok(app_items::watch(&state, request))).await;
+            let held =
+                held_fingerprint(request.held_summary_fingerprint.filter(|_| request.summary));
+            forward_updates(
+                socket,
+                Ok(answer_held(app_items::watch(&state, request), held)),
+            )
+            .await;
         }
         Some(pb::stream_open::Request::Usage(_)) => {
             forward_updates(socket, Ok(claude_usage::watch(&state))).await;
@@ -357,6 +372,10 @@ async fn dispatch(
         }
         _ => {}
     }
+}
+
+fn held_fingerprint(wire: Option<u64>) -> Option<FeedFingerprint> {
+    wire.map(FeedFingerprint::from_wire)
 }
 
 fn stream_kind(request: Option<&pb::stream_open::Request>) -> TrafficStreamKind {

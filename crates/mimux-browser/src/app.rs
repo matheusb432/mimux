@@ -3,7 +3,7 @@
 mod application_layout;
 pub(crate) mod application_navigation;
 mod application_router;
-mod catalog_changes;
+pub(crate) mod catalog_changes;
 mod files_route_view;
 mod gateway_moves;
 mod keyboard_viewport;

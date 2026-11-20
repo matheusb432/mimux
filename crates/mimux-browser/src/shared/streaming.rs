@@ -14,6 +14,7 @@ use mimux_client::MimuxClient;
 use mimux_models::GatewayMachine;
 use mimux_transport::limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS;
 use mimux_wire::{
+    feed_fingerprint::FeedFingerprint,
     pb,
     streaming::{FRAME_BYTES_MAX, QUEUE_BYTES_MAX, decode_frame, encode_frame},
 };
@@ -30,6 +31,7 @@ use self::{
 };
 use crate::shared::foreground::now_ms;
 mod bindings;
+pub(crate) mod held_feed;
 pub(crate) mod reconnect_backoff;
 mod session_cache;
 
@@ -490,7 +492,27 @@ impl Drop for BrowserStream {
 
 pub(crate) struct Updates<T> {
     stream: BrowserStream,
-    first_message: Option<T>,
+    first_message: Option<FeedUpdate<T>>,
+}
+
+/// One decoded update with the fingerprint and length of its encoded bytes.
+pub(crate) struct FeedUpdate<T> {
+    pub(crate) message: T,
+    pub(crate) fingerprint: FeedFingerprint,
+    pub(crate) encoded_bytes: usize,
+}
+
+impl<T: prost::Message + Default> FeedUpdate<T> {
+    fn decode(update: Bytes) -> Result<Self, Status> {
+        let fingerprint = FeedFingerprint::from_encoded(&update);
+        let encoded_bytes = update.len();
+        let message = T::decode(update).map_err(|_| Status::data_loss("Invalid stream update."))?;
+        Ok(Self {
+            message,
+            fingerprint,
+            encoded_bytes,
+        })
+    }
 }
 impl<T: prost::Message + Default> Updates<T> {
     pub(crate) async fn open(
@@ -512,8 +534,7 @@ impl<T: prost::Message + Default> Updates<T> {
                 let first = stream.next().await?.ok_or_else(|| {
                     Status::unavailable("The subscription ended before its initial update.")
                 })?;
-                let first_message =
-                    T::decode(first).map_err(|_| Status::data_loss("Invalid stream update."))?;
+                let first_message = FeedUpdate::decode(first)?;
                 Ok(Self {
                     stream,
                     first_message: Some(first_message),
@@ -533,13 +554,17 @@ impl<T: prost::Message + Default> Updates<T> {
     }
 
     pub(crate) async fn message(&mut self) -> Result<Option<T>, Status> {
-        if let Some(message) = self.first_message.take() {
-            return Ok(Some(message));
+        Ok(self.update().await?.map(|update| update.message))
+    }
+
+    pub(crate) async fn update(&mut self) -> Result<Option<FeedUpdate<T>>, Status> {
+        if let Some(update) = self.first_message.take() {
+            return Ok(Some(update));
         }
         self.stream
             .next()
             .await?
-            .map(|bytes| T::decode(bytes).map_err(|_| Status::data_loss("Invalid stream update.")))
+            .map(FeedUpdate::decode)
             .transpose()
     }
 }

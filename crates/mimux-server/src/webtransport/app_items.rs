@@ -61,6 +61,7 @@ impl AppItemsResponses {
                             .is_none_or(|sent| differs(&sent[*index], feed))
                     })
                     .map(|(_, feed)| pb::WatchAppItemsResponse {
+                        unchanged: false,
                         app: Some(feed.as_ref().into()),
                         summaries: Vec::new(),
                     })
@@ -78,6 +79,7 @@ impl AppItemsResponses {
                 }
                 *sent = Some(summaries.clone());
                 vec![pb::WatchAppItemsResponse {
+                    unchanged: false,
                     app: None,
                     summaries,
                 }]

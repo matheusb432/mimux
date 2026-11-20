@@ -18,7 +18,10 @@ use crate::shared::{
     error::{log_error, log_warning},
     foreground::{ForegroundContext, ForegroundGeneration},
     grpc::RequestError,
-    streaming::Updates,
+    streaming::{
+        Updates,
+        held_feed::{FeedReceipt, HeldFeed},
+    },
 };
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
@@ -39,6 +42,7 @@ pub(crate) struct SystemSettingsContext {
     pub(crate) load_failed: Memo<bool>,
     resource: LocalResource<(SettingsRead, Result<SystemSettingsSnapshot, RequestError>)>,
     state: RwSignal<SettingsState>,
+    held: HeldFeed,
     terminal_tab_title_mode: Memo<TerminalTabTitleMode>,
 }
 
@@ -92,6 +96,12 @@ impl SettingsState {
         self.streaming = false;
     }
 
+    /// Trusts a reopened stream that answered that the settings held are still current.
+    fn resume(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.streaming = true;
+    }
+
     /// Stops trusting the stream without discarding a pending read, which a newer stream update
     /// still supersedes.
     fn stop_streaming(&mut self) {
@@ -116,6 +126,8 @@ impl SystemSettingsContext {
 
     pub(crate) fn refresh(self) {
         if !self.state.with_untracked(|state| state.streaming) {
+            // The read replaces the settings the stream sent.
+            self.held.forget();
             self.resource.refetch();
         }
     }
@@ -145,6 +157,7 @@ pub(crate) fn provide_system_settings(grpc_client: &MimuxClient) -> SystemSettin
         load_failed,
         resource,
         state,
+        held: HeldFeed::new(),
         terminal_tab_title_mode: Memo::new(move |_| {
             snapshot
                 .with(|settings| settings.map(|settings| settings.terminal_tab_title_mode))
@@ -205,7 +218,9 @@ async fn watch_settings(grpc_client: MimuxClient, context: SystemSettingsContext
     loop {
         let updates = Updates::<WatchSystemSettingsResponse>::open(
             grpc_client.clone(),
-            mimux_wire::pb::stream_open::Request::SystemSettings(WatchSystemSettingsRequest {}),
+            mimux_wire::pb::stream_open::Request::SystemSettings(WatchSystemSettingsRequest {
+                held_fingerprint: context.held.request(&grpc_client),
+            }),
         )
         .await;
         let open_ms = match updates {
@@ -237,15 +252,24 @@ async fn consume_settings_updates(
     mut updates: Updates<WatchSystemSettingsResponse>,
     context: SystemSettingsContext,
 ) {
+    let gateway = updates.gateway().clone();
     loop {
-        match updates.message().await {
-            Ok(Some(update)) => match decode_settings(update.settings) {
-                Ok(settings) => context.state.update(|state| state.receive(settings)),
-                Err(error) => {
-                    log_error("decoding system settings update failed", error);
-                    return;
+        match updates.update().await {
+            Ok(Some(update)) => {
+                let unchanged = update.message.unchanged;
+                let FeedReceipt::Apply(update) = context.held.receive(&gateway, update, unchanged)
+                else {
+                    context.state.update(SettingsState::resume);
+                    continue;
+                };
+                match decode_settings(update.settings) {
+                    Ok(settings) => context.state.update(|state| state.receive(settings)),
+                    Err(error) => {
+                        log_error("decoding system settings update failed", error);
+                        return;
+                    }
                 }
-            },
+            }
             Ok(None) => return,
             Err(error) => {
                 log_warning("system settings stream failed", RequestError::from(error));

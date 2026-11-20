@@ -114,6 +114,7 @@ async fn built_in_action(
 }
 
 mod catalog_changes;
+mod feed_reopening;
 mod files;
 mod profile_workspace;
 mod profiles;

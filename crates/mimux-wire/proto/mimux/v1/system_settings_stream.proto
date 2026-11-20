@@ -4,9 +4,17 @@ package mimux.v1;
 
 import "mimux/v1/system_settings_service.proto";
 
-message WatchSystemSettingsRequest {}
+message WatchSystemSettingsRequest {
+  // On reopening: the `mimux_wire::feed_fingerprint` of the latest response the client applied.
+  // When the first response would be that same one, the server sends one with only `unchanged`
+  // set instead; servers that predate it send the whole first response.
+  optional fixed64 held_fingerprint = 1;
+}
 
 // Sent on opening and after each committed settings change.
 message WatchSystemSettingsResponse {
   SystemSettings settings = 1;
+  // Set alone in a first response that matches the request's `held_fingerprint`: the client
+  // keeps the settings it holds.
+  bool unchanged = 2;
 }

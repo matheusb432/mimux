@@ -282,6 +282,7 @@ impl RemoteFixture {
         support::open_stream(
             self.server.port(),
             pb::stream_open::Request::ProfileTabs(pb::WatchProfileTerminalTabsRequest {
+                held_fingerprint: None,
                 profile_id: self.profile_id,
             }),
         )
@@ -348,6 +349,7 @@ async fn open_remote_terminal(
         support::open_stream(
             port,
             pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+                held_recent_files: None,
                 target: TerminalTarget::Named(remote(session)),
                 dimensions: TerminalDimensions::try_new(100, 30).unwrap(),
                 visibility: TerminalVisibility::Hidden,

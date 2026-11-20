@@ -121,7 +121,10 @@ impl AppItemsWatch {
     async fn open(port: u16) -> Self {
         let stream = support::open_stream(
             port,
-            pb::stream_open::Request::AppItems(pb::WatchAppItemsRequest { summary: false }),
+            pb::stream_open::Request::AppItems(pb::WatchAppItemsRequest {
+                held_summary_fingerprint: None,
+                summary: false,
+            }),
         )
         .await;
         Self {

@@ -615,6 +615,7 @@ async fn saved_tabs(access: &ServerAccess, client: &MimuxClient, profile: i64) -
     let mut stream = connection
         .open(pb::stream_open::Request::ProfileTabs(
             pb::WatchProfileTerminalTabsRequest {
+                held_fingerprint: None,
                 profile_id: profile,
             },
         ))

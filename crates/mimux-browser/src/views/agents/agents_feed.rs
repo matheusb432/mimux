@@ -21,7 +21,11 @@ use crate::shared::{
     foreground::{ForegroundContext, ForegroundGeneration, now_ms},
     grpc::RequestError,
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
-    streaming::{Updates, reconnect_backoff::ReconnectBackoff},
+    streaming::{
+        Updates,
+        held_feed::{FeedReceipt, HeldFeed},
+        reconnect_backoff::ReconnectBackoff,
+    },
     wire_contract::use_wire_contract_check,
 };
 
@@ -170,8 +174,13 @@ enum AgentsDetail {
 }
 
 impl AgentsDetail {
-    const fn request(self) -> WatchAgentsRequest {
+    /// The request, which names the summary the feed holds when it asks for summaries.
+    fn request(self, held_summary: HeldFeed, client: &MimuxClient) -> WatchAgentsRequest {
         WatchAgentsRequest {
+            held_summary_fingerprint: match self {
+                Self::Summary => held_summary.request(client),
+                Self::Details => None,
+            },
             local_only: false,
             changes: true,
             summary: matches!(self, Self::Summary),
@@ -234,6 +243,7 @@ pub(crate) fn provide_agents_feed() {
         }
     });
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
+    let held_summary = HeldFeed::new();
     Effect::new(
         move |previous: Option<(Option<ForegroundGeneration>, AgentsDetail)>| {
             let generation = foreground.is_visible().then(|| foreground.generation());
@@ -258,6 +268,7 @@ pub(crate) fn provide_agents_feed() {
                     feed,
                     gateway,
                     detail,
+                    held_summary,
                     request_wire_contract_check: Rc::clone(&request_wire_contract_check),
                 };
                 spawn_local(async move {
@@ -284,6 +295,8 @@ struct AgentsStream {
     feed: RwSignal<AgentsFeed>,
     gateway: RwSignal<GatewayMachine>,
     detail: AgentsDetail,
+    /// The summary response the feed shows, while it shows one.
+    held_summary: HeldFeed,
     /// Asks whether the server was updated when a frame cannot be decoded, so a stale page
     /// reloads instead of retrying forever.
     request_wire_contract_check: Rc<dyn Fn()>,
@@ -298,7 +311,9 @@ impl AgentsStream {
         loop {
             let updates = Updates::<WatchAgentsResponse>::open(
                 self.grpc_client.clone(),
-                stream_open::Request::Agents(self.detail.request()),
+                stream_open::Request::Agents(
+                    self.detail.request(self.held_summary, &self.grpc_client),
+                ),
             )
             .await;
             let open_ms = match updates {
@@ -328,8 +343,20 @@ impl AgentsStream {
             Some(AgentsFeed::Loading)
         };
         loop {
-            let response = match updates.message().await {
-                Ok(Some(response)) => response,
+            let response = match updates.update().await {
+                Ok(Some(update)) => match self.detail {
+                    AgentsDetail::Summary => {
+                        let unchanged = update.message.unchanged;
+                        match self.held_summary.receive(&gateway, update, unchanged) {
+                            FeedReceipt::Keep => continue,
+                            FeedReceipt::Apply(response) => response,
+                        }
+                    }
+                    AgentsDetail::Details => {
+                        self.held_summary.forget();
+                        update.message
+                    }
+                },
                 Ok(None) => break,
                 Err(error) => {
                     self.check_contract_after(&error);
@@ -347,6 +374,7 @@ impl AgentsStream {
                     self.feed.set(next);
                 }
                 Err(error) => {
+                    self.held_summary.forget();
                     (self.request_wire_contract_check)();
                     log_warning("decoding agents failed", error);
                     break;

@@ -10,6 +10,10 @@ import "mimux/v1/app_service.proto";
 message WatchAppItemsRequest {
   // Responses carry only `WatchAppItemsResponse.summaries`, sent when they change.
   bool summary = 1;
+  // With `summary`, on reopening: the `mimux_wire::feed_fingerprint` of the latest response the
+  // client applied. When the first response would be that same one, the server sends one with
+  // only `unchanged` set instead; servers that predate it send the whole first response.
+  optional fixed64 held_summary_fingerprint = 2;
 }
 
 // Without `summary`, the first responses carry each configured app in configuration order, one
@@ -19,6 +23,9 @@ message WatchAppItemsResponse {
   AppItems app = 1;
   // With `summary`, every configured app in configuration order, complete in each response.
   repeated AppItemsSummary summaries = 2;
+  // Set alone in a first response that matches the request's `held_summary_fingerprint`: the client
+  // keeps the summaries it holds.
+  bool unchanged = 3;
 }
 
 message AppItems {

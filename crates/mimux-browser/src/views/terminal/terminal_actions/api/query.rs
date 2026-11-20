@@ -1,7 +1,5 @@
-use std::time::Duration;
-
 use leptos::prelude::*;
-use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
+use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
     CmdPaletteMenuGraph, CmdPaletteMenuId, TerminalAction, TerminalActionId,
@@ -13,7 +11,7 @@ use mimux_wire::pb::{
 };
 
 use crate::{
-    shared::grpc::RequestError,
+    app::catalog_changes::catalog_query_options, shared::grpc::RequestError,
     views::terminal::terminal_layouts::api::use_effective_terminal_layout,
 };
 
@@ -23,24 +21,22 @@ pub(crate) type TerminalKeybarResource =
 
 pub(super) fn terminal_actions_query()
 -> QueryScopeLocal<(), Result<Vec<TerminalAction>, RequestError>> {
-    QueryScopeLocal::new(list_terminal_actions).with_options(command_palette_query_options())
+    QueryScopeLocal::new(list_terminal_actions).with_options(catalog_query_options())
 }
 
 pub(super) fn command_palette_menu_graph_query()
 -> QueryScopeLocal<CmdPaletteMenuId, Result<CmdPaletteMenuGraph, RequestError>> {
-    QueryScopeLocal::new(get_command_palette_menu_graph)
-        .with_options(command_palette_query_options())
+    QueryScopeLocal::new(get_command_palette_menu_graph).with_options(catalog_query_options())
 }
 
 pub(super) fn terminal_keybar_query()
 -> QueryScopeLocal<TerminalKeybarId, Result<TerminalKeybarConfiguration, RequestError>> {
-    QueryScopeLocal::new(get_terminal_keybar).with_options(command_palette_query_options())
+    QueryScopeLocal::new(get_terminal_keybar).with_options(catalog_query_options())
 }
 
 pub(super) fn action_placements_query()
 -> QueryScopeLocal<TerminalActionId, Result<TerminalActionPlacements, RequestError>> {
-    QueryScopeLocal::new(get_terminal_action_placements)
-        .with_options(command_palette_query_options())
+    QueryScopeLocal::new(get_terminal_action_placements).with_options(catalog_query_options())
 }
 
 pub(crate) fn use_list_terminal_actions() -> LocalResource<Result<Vec<TerminalAction>, RequestError>>
@@ -191,10 +187,4 @@ async fn get_terminal_keybar(
         .ok_or(RequestError::InvalidResponse)?
         .try_into()
         .map_err(|_| RequestError::InvalidResponse)
-}
-
-fn command_palette_query_options() -> QueryOptions {
-    QueryOptions::new()
-        .with_stale_time(Duration::from_secs(30))
-        .with_gc_time(Duration::from_mins(5))
 }

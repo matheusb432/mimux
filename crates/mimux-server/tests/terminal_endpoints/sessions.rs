@@ -438,6 +438,7 @@ async fn shared_deletion_tabs(
         let mut stream = support::open_stream(
             port,
             pb::stream_open::Request::ProfileTabs(pb::WatchProfileTerminalTabsRequest {
+                held_fingerprint: None,
                 profile_id,
             }),
         )

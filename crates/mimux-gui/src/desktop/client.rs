@@ -694,6 +694,7 @@ async fn saved_tab_count(
     let mut stream = connection
         .open(pb::stream_open::Request::ProfileTabs(
             pb::WatchProfileTerminalTabsRequest {
+                held_fingerprint: None,
                 profile_id: *profile_id.as_ref(),
             },
         ))

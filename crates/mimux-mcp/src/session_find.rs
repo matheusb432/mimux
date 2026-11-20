@@ -302,6 +302,7 @@ async fn read_tabs(
         .first(
             "profile tabs",
             pb::stream_open::Request::ProfileTabs(pb::WatchProfileTerminalTabsRequest {
+                held_fingerprint: None,
                 profile_id,
             }),
         )

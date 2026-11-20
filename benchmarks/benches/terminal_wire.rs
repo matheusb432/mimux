@@ -262,6 +262,7 @@ fn bench_client_controls(
     bench_hello(
         c,
         &TerminalHello {
+            held_recent_files: None,
             target: TerminalTarget::Named(mimux_models::HostSession::local(session_name.clone())),
             dimensions,
             visibility: mimux_wire::terminal::TerminalVisibility::Shown,

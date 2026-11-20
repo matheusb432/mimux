@@ -4,11 +4,19 @@ package mimux.v1;
 
 import "mimux/v1/terminal_session_service.proto";
 
-message WatchRemoteHostsRequest {}
+message WatchRemoteHostsRequest {
+  // On reopening: the `mimux_wire::feed_fingerprint` of the latest response the client applied.
+  // When the first response would be that same one, the server sends one with only `unchanged`
+  // set instead; servers that predate it send the whole first response.
+  optional fixed64 held_fingerprint = 1;
+}
 
 // The server's latest complete snapshot, in configured host order. The first response is
 // immediate; later responses replace it when a listing or a session mutation changes it.
 // Hosts with a failed or pending listing have unknown availability, not an empty session list.
 message WatchRemoteHostsResponse {
   repeated RemoteHostSessions remote_hosts = 1;
+  // Set alone in a first response that matches the request's `held_fingerprint`: the client
+  // keeps the hosts it holds.
+  bool unchanged = 2;
 }

@@ -34,6 +34,7 @@ pub fn watch_request(variable: impl Fn(&str) -> Option<String>) -> pb::WatchAgen
         rows_only: flag(AGENTS_WATCH_ROWS_ONLY_VARIABLE),
     });
     pb::WatchAgentsRequest {
+        held_summary_fingerprint: None,
         local_only: true,
         changes: flag(AGENTS_WATCH_CHANGES_VARIABLE),
         summary: false,

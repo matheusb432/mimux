@@ -15,6 +15,7 @@ pub(super) fn watch(state: &AppState) -> Updates<pb::WatchRemoteHostsResponse> {
         let hosts = follower.listings.borrow_and_update().clone();
         Some((
             Ok(pb::WatchRemoteHostsResponse {
+                unchanged: false,
                 remote_hosts: hosts.into_iter().map(Into::into).collect(),
             }),
             follower,

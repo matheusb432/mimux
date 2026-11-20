@@ -30,6 +30,10 @@ message TerminalClientHello {
   // How often, in milliseconds, the server may write output that follows neither input nor a
   // quiet period; absent asks for output as soon as it is read.
   optional uint32 output_cadence_ms = 7;
+  // On reconnecting: the `mimux_wire::feed_fingerprint` of the recent files the client holds for
+  // the session, encoded as a `TerminalRecentFiles` that is not prepended. The server leaves out
+  // its first list when it matches; servers that predate it send the list.
+  optional fixed64 held_recent_files_fingerprint = 8;
 }
 
 message TerminalPickerTarget {}

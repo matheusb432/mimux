@@ -41,6 +41,82 @@ async fn named_terminal_detects_files_and_replays_session_history_after_reconnec
     let _ = reconnected.close().await;
 }
 
+async fn next_recent_files_update(
+    ws: &mut super::TestWebTransport,
+) -> mimux_wire::terminal::TerminalRecentFilesUpdate {
+    loop {
+        if let mimux_wire::terminal::TerminalServerFrame::RecentFiles(update) =
+            next_server_frame(ws).await
+        {
+            return update;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reconnect_holding_the_session_list_hears_only_later_files() {
+    use mimux_models::HostSession;
+    use mimux_wire::terminal::{
+        TerminalHello, TerminalRecentFilesUpdate, TerminalServerFrame, TerminalTarget,
+        TerminalVisibility, encode_terminal_hello, recent_files_fingerprint,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let first_path = tmp.path().join("first.md");
+    let later_path = tmp.path().join("later.md");
+    std::fs::write(&first_path, "first\n").unwrap();
+    std::fs::write(&later_path, "later\n").unwrap();
+    let tmux = common::stub_tmux_echo_args();
+    let tmux = tmux.to_str().unwrap();
+    let server = support::spawn_on_free_port(|port| common::spawn_server(port, tmp.path(), tmux));
+    let mut ws = connect_named_terminal(server.port(), "itest").await;
+    assert!(next_recent_files(&mut ws).await.is_empty());
+    send_terminal_input(&mut ws, format!("{}\n", first_path.display()).into_bytes()).await;
+    let held = next_recent_files(&mut ws).await;
+    ws.close().await.unwrap();
+    drop(ws);
+
+    let hello = encode_terminal_hello(&TerminalHello {
+        target: TerminalTarget::Named(HostSession::local(
+            mimux_models::terminal::SessionName::try_new("itest".to_owned()).unwrap(),
+        )),
+        dimensions: super::terminal_dimensions(),
+        visibility: TerminalVisibility::Shown,
+        output_cadence: None,
+        held_recent_files: Some(recent_files_fingerprint(&held)),
+    });
+    let mut reconnected = super::TestWebTransport::new(
+        support::open_stream(
+            server.port(),
+            mimux_wire::pb::stream_open::Request::Terminal(hello),
+        )
+        .await,
+    );
+    assert!(matches!(
+        next_server_frame(&mut reconnected).await,
+        TerminalServerFrame::Hello { .. }
+    ));
+    send_terminal_input(
+        &mut reconnected,
+        format!("{}\n", later_path.display()).into_bytes(),
+    )
+    .await;
+    let first_recent_files = tokio::time::timeout(
+        Duration::from_secs(3),
+        next_recent_files_update(&mut reconnected),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        first_recent_files,
+        TerminalRecentFilesUpdate::Prepended(
+            RecentFiles::try_new(vec![RecentFilePath::try_new(later_path).unwrap()]).unwrap()
+        ),
+        "the list the client holds is not sent again"
+    );
+    let _ = reconnected.close().await;
+}
+
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,

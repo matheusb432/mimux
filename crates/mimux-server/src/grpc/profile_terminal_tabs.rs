@@ -196,6 +196,7 @@ async fn load_tabs(state: &AppState, profile_id: ProfileId) -> Result<ProfileTer
 
 fn encode_tabs(tabs: &ProfileTerminalTabs) -> WatchProfileTerminalTabsResponse {
     WatchProfileTerminalTabsResponse {
+        unchanged: false,
         tabs: Some(tabs.into()),
     }
 }

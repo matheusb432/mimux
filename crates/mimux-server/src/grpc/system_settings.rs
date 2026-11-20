@@ -67,6 +67,7 @@ async fn load_settings(state: &AppState) -> Result<WatchSystemSettingsResponse, 
             .await
             .map_err(|error| get_system_settings_status(&error))?;
     Ok(WatchSystemSettingsResponse {
+        unchanged: false,
         settings: Some(encode_settings(
             settings,
             state.active_terminal_shell_lifecycle,

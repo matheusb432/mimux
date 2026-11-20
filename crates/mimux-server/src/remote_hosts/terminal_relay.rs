@@ -93,6 +93,7 @@ fn open(
 ) -> anyhow::Result<RelayedTerminal> {
     let input = Arc::new(Mutex::new(input));
     let hello = encode_terminal_hello(&TerminalHello {
+        held_recent_files: None,
         target: TerminalTarget::Named(HostSession::local(session.clone())),
         dimensions,
         visibility,

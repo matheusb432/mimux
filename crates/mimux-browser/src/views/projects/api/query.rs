@@ -1,14 +1,15 @@
-use std::time::Duration;
-
 use leptos::prelude::*;
-use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
+use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{Project, ProjectId};
 use mimux_wire::pb::{self, GetProjectRequest, ListProjectsRequest};
 
-use crate::shared::{
-    grpc::RequestError,
-    snapshot_store::{SnapshotStore, latest_answer, snapshot_format::SnapshotEntryName},
+use crate::{
+    app::catalog_changes::catalog_query_options,
+    shared::{
+        grpc::RequestError,
+        snapshot_store::{SnapshotStore, latest_answer, snapshot_format::SnapshotEntryName},
+    },
 };
 
 pub(crate) type ProjectCatalog = Memo<Option<Result<Vec<Project>, RequestError>>>;
@@ -82,12 +83,7 @@ fn list_projects_query(
                 .map_err(|_| RequestError::InvalidResponse)
         }
     })
-    .with_options(
-        QueryOptions::new()
-            .with_gc_time(Duration::from_mins(30))
-            // Catalog changes reload them, on a timer while their stream is down.
-            .with_stale_time(Duration::from_mins(30)),
-    )
+    .with_options(catalog_query_options())
 }
 
 fn project_query(
@@ -109,11 +105,7 @@ fn project_query(
                 .map_err(|_| RequestError::InvalidResponse)
         }
     })
-    .with_options(
-        QueryOptions::new()
-            .with_stale_time(Duration::from_secs(30))
-            .with_gc_time(Duration::from_mins(5)),
-    )
+    .with_options(catalog_query_options())
 }
 
 pub(crate) fn use_list_projects() -> ProjectCatalog {

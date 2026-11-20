@@ -13,7 +13,10 @@ use crate::shared::{
     foreground::{ForegroundContext, ForegroundGeneration},
     grpc::RequestError,
     snapshot_store::{SnapshotStore, snapshot_format::SnapshotEntryName},
-    streaming::Updates,
+    streaming::{
+        Updates,
+        held_feed::{FeedReceipt, HeldFeed},
+    },
 };
 
 const SESSIONS_SNAPSHOT: SnapshotEntryName = SnapshotEntryName::new("sessions.workspace");
@@ -97,9 +100,15 @@ impl AvailableSessionsState {
     }
 
     fn receive_remote_hosts(&mut self, hosts: Vec<RemoteHostSessions>) {
-        self.remote_generation = self.remote_generation.wrapping_add(1);
+        self.keep_remote_hosts();
         self.remote_hosts = hosts;
         self.merge_remote_sessions();
+    }
+
+    /// Takes the stream's word that the hosts held are current, which outranks reads already
+    /// under way as a new snapshot would.
+    const fn keep_remote_hosts(&mut self) {
+        self.remote_generation = self.remote_generation.wrapping_add(1);
     }
 
     fn merge_remote_sessions(&mut self) {
@@ -157,6 +166,11 @@ impl AvailableSessionsState {
 pub(crate) struct AvailableTerminalSessionsContext {
     resource: LocalResource<(ListingRead, Result<TerminalSessionListing, RequestError>)>,
     state: RwSignal<AvailableSessionsState>,
+    held_remote_hosts: HeldFeed,
+    /// Set while the activity stream is connected and its last snapshot knows this machine's
+    /// sessions, since it reloads the listing when they move, which makes reloading it on each
+    /// return to the page redundant.
+    sessions_followed_by_activity: StoredValue<bool>,
 }
 
 impl AvailableTerminalSessionsContext {
@@ -210,13 +224,19 @@ impl AvailableTerminalSessionsContext {
         self.resource.refetch();
     }
 
+    pub(in crate::views::terminal) fn follow_sessions_from_activity(self, following: bool) {
+        self.sessions_followed_by_activity.set_value(following);
+    }
+
     pub(crate) fn insert_created_session(self, session: &HostSession) {
+        self.held_remote_hosts.forget();
         self.state
             .update(|state| state.mutate_session(session, true));
         self.refetch();
     }
 
     pub(in crate::views::terminal) fn remove_deleted_session(self, session: &HostSession) {
+        self.held_remote_hosts.forget();
         self.state
             .update(|state| state.mutate_session(session, false));
         self.refetch();
@@ -260,14 +280,25 @@ pub(crate) fn provide_available_terminal_sessions() {
         let grpc_client = resource_client.clone();
         async move { (read, refresh_terminal_sessions(&grpc_client).await) }
     });
+    let held_remote_hosts = HeldFeed::new();
     Effect::new(move |_| {
-        if let Some((read, result)) = resource.get()
-            && let Some(Err(error)) = state.try_update(|state| state.finish_read(read, result))
-        {
+        let Some((read, result)) = resource.get() else {
+            return;
+        };
+        let hosts_streamed = state.with_untracked(|state| state.remote_hosts.clone());
+        if let Some(Err(error)) = state.try_update(|state| state.finish_read(read, result)) {
             log_error("loading available terminal sessions", error);
         }
+        if state.with_untracked(|state| state.remote_hosts != hosts_streamed) {
+            held_remote_hosts.forget();
+        }
     });
-    let context = AvailableTerminalSessionsContext { resource, state };
+    let context = AvailableTerminalSessionsContext {
+        resource,
+        state,
+        held_remote_hosts,
+        sessions_followed_by_activity: StoredValue::new(false),
+    };
     provide_context(context);
     follow_remote_hosts(grpc_client, context);
     retry_terminals_whose_sessions_return(context);
@@ -315,8 +346,8 @@ fn follow_remote_hosts(grpc_client: MimuxClient, context: AvailableTerminalSessi
         abort_stream(abort_handle);
         if generation.is_some() {
             // The resource's own first read covers launch; later foregrounds refresh this
-            // machine's sessions, which the stream does not carry.
-            if previous.is_some() {
+            // machine's sessions, which the remote hosts stream does not carry.
+            if previous.is_some() && !context.sessions_followed_by_activity.get_value() {
                 context.refetch();
             }
             let (handle, registration) = AbortHandle::new_pair();
@@ -348,7 +379,9 @@ async fn watch_remote_hosts(grpc_client: MimuxClient, context: AvailableTerminal
     loop {
         let open_ms = match Updates::<WatchRemoteHostsResponse>::open(
             grpc_client.clone(),
-            stream_open::Request::RemoteHosts(WatchRemoteHostsRequest {}),
+            stream_open::Request::RemoteHosts(WatchRemoteHostsRequest {
+                held_fingerprint: context.held_remote_hosts.request(&grpc_client),
+            }),
         )
         .await
         {
@@ -375,13 +408,27 @@ async fn consume_remote_hosts(
     mut updates: Updates<WatchRemoteHostsResponse>,
     context: AvailableTerminalSessionsContext,
 ) -> Result<(), RequestError> {
-    while let Some(update) = updates.message().await.map_err(RequestError::from)? {
+    let gateway = updates.gateway().clone();
+    while let Some(update) = updates.update().await.map_err(RequestError::from)? {
+        let unchanged = update.message.unchanged;
+        let FeedReceipt::Apply(update) = context
+            .held_remote_hosts
+            .receive(&gateway, update, unchanged)
+        else {
+            context
+                .state
+                .update(AvailableSessionsState::keep_remote_hosts);
+            continue;
+        };
         let hosts = update
             .remote_hosts
             .into_iter()
             .map(RemoteHostSessions::try_from)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| RequestError::InvalidResponse)?;
+            .map_err(|_| {
+                context.held_remote_hosts.forget();
+                RequestError::InvalidResponse
+            })?;
         context
             .state
             .update(|state| state.receive_remote_hosts(hosts));
@@ -509,6 +556,24 @@ mod tests {
             [named("gus", "mux"), named("gus", "mux-2")],
             "a session started on the box the app calls is one of its own"
         );
+    }
+
+    #[test]
+    fn hosts_the_stream_says_are_current_outrank_a_read_already_under_way() {
+        let mut state = AvailableSessionsState::default();
+        state.receive_remote_hosts(vec![remote_host("notebook", &["current"])]);
+        let read = state.begin_read();
+        state.keep_remote_hosts();
+        state
+            .finish_read(
+                read,
+                Ok(listing(
+                    &["local"],
+                    vec![remote_host("notebook", &["stale"])],
+                )),
+            )
+            .unwrap();
+        assert_eq!(state.remote_hosts, [remote_host("notebook", &["current"])]);
     }
 
     #[test]

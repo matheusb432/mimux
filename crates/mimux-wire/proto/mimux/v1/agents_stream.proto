@@ -19,6 +19,10 @@ message WatchAgentsRequest {
   AgentSyncRequest sync = 4;
   // Responses carry `WatchAgentsResponse.threads` whenever it changes, beside the agents.
   bool threads = 5;
+  // With `summary`, on reopening: the `mimux_wire::feed_fingerprint` of the latest response the
+  // client applied. When the first response would be that same one, the server sends one with
+  // only `unchanged` set instead; servers that predate it send the whole first response.
+  optional fixed64 held_summary_fingerprint = 6;
 }
 
 message AgentSyncRequest {
@@ -62,6 +66,9 @@ message WatchAgentsResponse {
   // When the request asked for threads: the threads this machine lists beside its agents, whole,
   // in the first response and whenever they change; absent while they stay the same.
   AgentThreads threads = 9;
+  // Set alone in a first response that matches the request's `held_summary_fingerprint`: the client
+  // keeps the summary it holds.
+  bool unchanged = 10;
 }
 
 // Names the host whose rows follow and the store they come from.
