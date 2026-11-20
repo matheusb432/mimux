@@ -6,10 +6,8 @@
 @use "../../shared/ui/floating_control" as floating-control;
 @use "../../shared/ui/screen" as screen;
 @use "../../shared/ui/screen_body" as screen-body;
-@use "../../../dev/stories/tab_rail" as tab-bar-preview;
 @use "../../shared/ui/tab_rail" as tab-rail;
 @use "../../shared/ui/tab_rail/drawer" as tab-rail-drawer;
-@use "../../../dev/tab_rail_multi_option" as tab-rail-multi-option-preview;
 @use "../../shared/ui/radial_menu" as radial-menu;
 @use "../../shared/ui/dpad" as dpad;
 @use "../../shared/ui/directional_input" as directional-input;
@@ -35,11 +33,9 @@
   @include screen.styles;
   @include screen-body.styles;
   @include screen.header-styles;
-  @include tab-bar-preview.styles;
   @include tab-rail.styles;
   @include tab-rail-drawer.styles;
   @include tab-rail.dismiss-styles;
-  @include tab-rail-multi-option-preview.styles;
   @include radial-menu.styles;
   @include dpad.styles;
   @include directional-input.styles;
