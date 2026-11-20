@@ -12,6 +12,7 @@ use bytes::Bytes;
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
 use mimux_models::RecentFiles;
 use mimux_wire::{
+    feed_frames::FeedCompression,
     pb,
     streaming::codec::FrameCodec,
     terminal::{TerminalServerFrame, TerminalServerFrameDecoder, encode_terminal_server_frame},
@@ -61,11 +62,21 @@ impl StreamConnection {
     }
 
     pub async fn open(&self, request: pb::stream_open::Request) -> Result<ClientStream, Status> {
+        self.open_with(request, FeedCompression::Off).await
+    }
+
+    /// Opens a stream whose feed updates come as `compression` frames them.
+    pub async fn open_with(
+        &self,
+        request: pb::stream_open::Request,
+        compression: FeedCompression,
+    ) -> Result<ClientStream, Status> {
         let mut stream = self.open_raw().await?;
         stream
             .send(Bytes::from(
                 pb::StreamOpen {
                     request: Some(request),
+                    feed_compression: compression.is_requested(),
                 }
                 .encode_to_vec(),
             ))

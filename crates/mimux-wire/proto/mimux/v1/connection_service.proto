@@ -68,6 +68,9 @@ message OpenStreamConnectionRequest {}
 message OpenStreamConnectionResponse {
   string url = 1;
   repeated bytes certificate_hashes = 2;
+  // The server compresses the feed streams that ask through `StreamOpen.feed_compression`;
+  // servers that predate it leave it unset.
+  bool feed_compression = 3;
 }
 
 message GetConnectionAuthenticationResponse {

@@ -27,6 +27,7 @@ fn server() -> (Endpoint<Server>, pb::OpenStreamConnectionResponse) {
     let bootstrap = pb::OpenStreamConnectionResponse {
         url: format!("https://{}/streams", endpoint.local_addr().unwrap()),
         certificate_hashes,
+        feed_compression: false,
     };
     (endpoint, bootstrap)
 }

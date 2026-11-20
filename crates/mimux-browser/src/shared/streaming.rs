@@ -15,6 +15,7 @@ use mimux_models::GatewayMachine;
 use mimux_transport::limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS;
 use mimux_wire::{
     feed_fingerprint::FeedFingerprint,
+    feed_frames::{DecodeFeedFrameError, FeedCompression, FeedFrameDecoder},
     pb,
     streaming::{FRAME_BYTES_MAX, QUEUE_BYTES_MAX, decode_frame, encode_frame},
 };
@@ -128,6 +129,8 @@ struct StreamSession {
     transport: WebTransport,
     /// The box the session reached, which an absent host in its streams names.
     gateway: GatewayMachine,
+    /// What feed streams on the session may ask for, as the server offered.
+    feed_compression: FeedCompression,
 }
 
 struct SessionConnection {
@@ -300,6 +303,7 @@ async fn open_session(
         .open_stream_connection(mimux_client::request(pb::OpenStreamConnectionRequest {}))
         .await?
         .into_inner();
+    let feed_compression = FeedCompression::offered(&bootstrap);
     let hashes = js_sys::Array::new();
     for bytes in bootstrap.certificate_hashes {
         let hash = js_sys::Object::new();
@@ -332,6 +336,7 @@ async fn open_session(
         generation,
         transport,
         gateway,
+        feed_compression,
     })
 }
 
@@ -377,7 +382,24 @@ impl BrowserStream {
         connection: StreamConnectionAttempt,
         request: pb::stream_open::Request,
     ) -> Result<Self, Status> {
+        Ok(Self::open_with(connection, request, FeedCompression::Off)
+            .await?
+            .0)
+    }
+
+    /// Opens a stream that asks for feed compression when `compression` and the session's server
+    /// allow it, returning what it asked for.
+    async fn open_with(
+        connection: StreamConnectionAttempt,
+        request: pb::stream_open::Request,
+        compression: FeedCompression,
+    ) -> Result<(Self, FeedCompression), Status> {
         let session = connection.session().await?;
+        let compression = if session.feed_compression.is_requested() {
+            compression
+        } else {
+            FeedCompression::Off
+        };
         let stream = bounded(
             async {
                 JsFuture::from(session.transport.create_bidirectional_stream())
@@ -432,10 +454,11 @@ impl BrowserStream {
         stream.sender.send(
             &pb::StreamOpen {
                 request: Some(request),
+                feed_compression: compression.is_requested(),
             }
             .encode_to_vec(),
         )?;
-        Ok(stream)
+        Ok((stream, compression))
     }
 
     /// The box whose own sessions the stream names with no host.
@@ -492,10 +515,12 @@ impl Drop for BrowserStream {
 
 pub(crate) struct Updates<T> {
     stream: BrowserStream,
+    decoder: FeedFrameDecoder,
     first_message: Option<FeedUpdate<T>>,
 }
 
-/// One decoded update with the fingerprint and length of its encoded bytes.
+/// One decoded update with the fingerprint and length of its encoded message, as it was before
+/// any feed frame compression.
 pub(crate) struct FeedUpdate<T> {
     pub(crate) message: T,
     pub(crate) fingerprint: FeedFingerprint,
@@ -530,13 +555,23 @@ impl<T: prost::Message + Default> Updates<T> {
         let connection = stream_connection(client);
         let result = bounded(
             async {
-                let mut stream = BrowserStream::open(connection.clone(), request).await?;
+                let (mut stream, compression) = BrowserStream::open_with(
+                    connection.clone(),
+                    request,
+                    FeedCompression::StreamDeflate,
+                )
+                .await?;
+                let mut decoder = FeedFrameDecoder::new(compression);
                 let first = stream.next().await?.ok_or_else(|| {
                     Status::unavailable("The subscription ended before its initial update.")
                 })?;
-                let first_message = FeedUpdate::decode(first)?;
+                let first_message = decoder
+                    .decode_encoded(first)
+                    .map_err(invalid_update)
+                    .and_then(FeedUpdate::decode)?;
                 Ok(Self {
                     stream,
+                    decoder,
                     first_message: Some(first_message),
                 })
             },
@@ -561,12 +596,19 @@ impl<T: prost::Message + Default> Updates<T> {
         if let Some(update) = self.first_message.take() {
             return Ok(Some(update));
         }
-        self.stream
-            .next()
-            .await?
-            .map(FeedUpdate::decode)
-            .transpose()
+        let Some(frame) = self.stream.next().await? else {
+            return Ok(None);
+        };
+        self.decoder
+            .decode_encoded(frame)
+            .map_err(invalid_update)
+            .and_then(FeedUpdate::decode)
+            .map(Some)
     }
+}
+
+fn invalid_update(_: DecodeFeedFrameError) -> Status {
+    Status::data_loss("Invalid stream update.")
 }
 
 async fn write_frames(

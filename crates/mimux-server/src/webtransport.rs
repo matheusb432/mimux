@@ -8,7 +8,12 @@ use mimux_models::{
     connections::ConnectionOrigin,
     resource_monitors::traffic::{TrafficClient, TrafficStreamKind},
 };
-use mimux_wire::{feed_fingerprint::FeedFingerprint, pb, streaming::codec::FrameCodec};
+use mimux_wire::{
+    feed_fingerprint::FeedFingerprint,
+    feed_frames::{FeedCompression, FeedFrameEncoder},
+    pb,
+    streaming::codec::FrameCodec,
+};
 use prost::Message as _;
 use tokio::sync::{Mutex, Semaphore};
 use tonic::Status;
@@ -161,6 +166,7 @@ impl TransportRuntime {
         Ok(pb::OpenStreamConnectionResponse {
             url: url.into(),
             certificate_hashes,
+            feed_compression: true,
         })
     }
 
@@ -286,20 +292,8 @@ async fn dispatch(
     access: ConnectionAccess,
     traffic: StreamTraffic,
 ) {
-    let opened = tokio::time::timeout(Duration::from_secs(5), socket.reader.next())
-        .await
-        .ok()
-        .flatten()
-        .and_then(Result::ok)
-        .map(pb::StreamOpen::decode);
-    let request = match opened {
-        Some(Ok(open)) => open.request,
-        Some(Err(_)) => {
-            reset_stream(&mut socket.writer);
-            None
-        }
-        None => None,
-    };
+    let (request, compression) = read_stream_open(&mut socket).await;
+    let feed = FeedFrameEncoder::new(compression);
     let _tracked = state.traffic.track_stream(
         traffic.client,
         stream_kind(request.as_ref()),
@@ -319,25 +313,41 @@ async fn dispatch(
         Some(pb::stream_open::Request::ProfileTabs(request)) => {
             let held = held_fingerprint(request.held_fingerprint);
             let updates = crate::grpc::profile_terminal_tabs::watch(&state, request).await;
-            forward_updates(socket, updates.map(|updates| answer_held(updates, held))).await;
+            forward_updates(
+                socket,
+                feed,
+                updates.map(|updates| answer_held(updates, held)),
+            )
+            .await;
         }
         Some(pb::stream_open::Request::SystemSettings(request)) => {
             let held = held_fingerprint(request.held_fingerprint);
             let updates = crate::grpc::system_settings::watch(&state).await;
-            forward_updates(socket, updates.map(|updates| answer_held(updates, held))).await;
+            forward_updates(
+                socket,
+                feed,
+                updates.map(|updates| answer_held(updates, held)),
+            )
+            .await;
         }
         Some(pb::stream_open::Request::CatalogChanges(request)) => {
-            forward_updates(socket, Ok(catalog_changes::watch(&state, &request))).await;
+            forward_updates(socket, feed, Ok(catalog_changes::watch(&state, &request))).await;
         }
         Some(pb::stream_open::Request::RemoteHosts(request)) => {
             let held = held_fingerprint(request.held_fingerprint);
-            forward_updates(socket, Ok(answer_held(remote_hosts::watch(&state), held))).await;
+            forward_updates(
+                socket,
+                feed,
+                Ok(answer_held(remote_hosts::watch(&state), held)),
+            )
+            .await;
         }
         Some(pb::stream_open::Request::Agents(request)) => {
             let held =
                 held_fingerprint(request.held_summary_fingerprint.filter(|_| request.summary));
             forward_updates(
                 socket,
+                feed,
                 Ok(answer_held(agents::watch(&state, request), held)),
             )
             .await;
@@ -347,30 +357,61 @@ async fn dispatch(
                 held_fingerprint(request.held_summary_fingerprint.filter(|_| request.summary));
             forward_updates(
                 socket,
+                feed,
                 Ok(answer_held(app_items::watch(&state, request), held)),
             )
             .await;
         }
         Some(pb::stream_open::Request::Usage(_)) => {
-            forward_updates(socket, Ok(claude_usage::watch(&state))).await;
+            forward_updates(socket, feed, Ok(claude_usage::watch(&state))).await;
         }
         Some(pb::stream_open::Request::Workspace(request)) => {
-            forward_updates(socket, workspace::watch(&state, &access, request).await).await;
+            forward_updates(
+                socket,
+                feed,
+                workspace::watch(&state, &access, request).await,
+            )
+            .await;
         }
         Some(pb::stream_open::Request::GitBranches(_)) => {
-            forward_updates(socket, modules::git_branches(&state)).await;
+            forward_updates(socket, feed, modules::git_branches(&state)).await;
         }
         Some(pb::stream_open::Request::TaskChanges(request)) => {
-            forward_updates(socket, modules::task_changes(&state, request).await).await;
+            forward_updates(socket, feed, modules::task_changes(&state, request).await).await;
         }
         Some(pb::stream_open::Request::Pairing(request)) => {
             forward_updates(
                 socket,
+                feed,
                 crate::grpc::connections::pairing_watch::watch(&security, request),
             )
             .await;
         }
         _ => {}
+    }
+}
+
+/// The request a stream's first frame opens and the feed compression it asks for; a frame that
+/// is not a `StreamOpen` resets the stream.
+async fn read_stream_open(
+    socket: &mut StreamSocket,
+) -> (Option<pb::stream_open::Request>, FeedCompression) {
+    let opened = tokio::time::timeout(Duration::from_secs(5), socket.reader.next())
+        .await
+        .ok()
+        .flatten()
+        .and_then(Result::ok)
+        .map(pb::StreamOpen::decode);
+    match opened {
+        Some(Ok(open)) => {
+            let compression = FeedCompression::requested(&open);
+            (open.request, compression)
+        }
+        Some(Err(_)) => {
+            reset_stream(&mut socket.writer);
+            (None, FeedCompression::Off)
+        }
+        None => (None, FeedCompression::Off),
     }
 }
 
@@ -403,6 +444,7 @@ type Updates<T> = std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<T, St
 
 async fn forward_updates<T: prost::Message>(
     mut socket: StreamSocket,
+    mut feed: FeedFrameEncoder,
     updates: Result<Updates<T>, Status>,
 ) {
     let result = match updates {
@@ -412,7 +454,10 @@ async fn forward_updates<T: prost::Message>(
                 _ = socket.reader.next() => return,
                 update = updates.next() => match update {
                     Some(Ok(update)) => {
-                        let frame = bytes::Bytes::from(update.encode_to_vec());
+                        let frame = match feed.encode(&update) {
+                            Ok(frame) => frame,
+                            Err(error) => break Err(Status::internal(error.to_string())),
+                        };
                         if !matches!(tokio::time::timeout(Duration::from_secs(5), socket.writer.send(frame)).await, Ok(Ok(()))) { return; }
                     },
                     Some(Err(error)) => break Err(error),

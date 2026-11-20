@@ -12,6 +12,8 @@ pub mod quake;
 pub mod session_window;
 
 #[cfg(feature = "grpc")]
+pub mod feed_frames;
+#[cfg(feature = "grpc")]
 mod grpc;
 #[cfg(feature = "grpc")]
 pub mod host_forward;

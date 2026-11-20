@@ -80,6 +80,8 @@ Each opening sends the catalog revisions of the latest update, or before the fir
 Queries of those catalogs use [the catalog query options](../../crates/mimux-browser/src/app/catalog_changes.rs), which keep them fresh and cached until catalog changes name them, so a remount or a return to the page reads none of them again.
 Feeds whose updates are whole snapshots (system settings, remote hosts, profile tabs, and the agents and app items summaries) reopen naming the fingerprint of the update they hold through [a held feed](../../crates/mimux-browser/src/shared/streaming/held_feed.rs), and [the server](../../crates/mimux-server/src/webtransport/held_updates.rs) answers `unchanged` instead of resending it; a feed forgets the update once anything else replaces its state.
 Feeds reopen their streams through [the shared session](../../crates/mimux-browser/src/shared/streaming.rs), whose [retry policy](../../crates/mimux-browser/src/shared/streaming/reconnect_backoff.rs) holds every feed while the session cannot open; a feed's own reconnect delay resets only after its stream stayed open.
+Feed streams ask for [stream-wide compression](../../crates/mimux-wire/src/feed_frames.rs) when the session's bootstrap offers it, so a server that predates it keeps sending plain updates; native clients do not ask.
+A held feed's fingerprint covers the update as encoded before compression, so it matches whether the stream that delivered it or the one that reopens it is compressed.
 [Push registration](../../crates/mimux-browser/src/views/settings/push_device.rs) bounds its service-worker readiness wait and resolves unavailable readiness through the existing browser fallback.
 
 ## Profile and project management

@@ -19,6 +19,11 @@ import "mimux/v1/workspace_stream.proto";
 message StreamOpen {
   reserved 1;
 
+  // A feed stream sends each update as a `FeedFrame`, compressed across the stream. Clients set
+  // it only toward a server whose `OpenStreamConnectionResponse.feed_compression` offers it;
+  // terminal and activity streams ignore it.
+  bool feed_compression = 15;
+
   oneof request {
     TerminalClientHello terminal = 5;
     bool activity = 2;
@@ -33,5 +38,16 @@ message StreamOpen {
     WatchWorkspaceRequest workspace = 12;
     WatchGitBranchesRequest git_branches = 13;
     WatchTaskChangesStreamRequest task_changes = 14;
+  }
+}
+
+// One update of a feed stream whose `StreamOpen.feed_compression` asked for compression.
+message FeedFrame {
+  oneof payload {
+    // The update's message, uncompressed, as a small update goes.
+    bytes update = 1;
+    // The update's message as raw DEFLATE, continuing the stream's history, with the sync flush
+    // whose `00 00 FF FF` marker is left out.
+    bytes deflated = 2;
   }
 }

@@ -8,6 +8,7 @@ use mimux_models::connections::PairingState;
 
 use crate::support;
 
+mod feed_compression;
 mod listeners;
 mod origins;
 mod pairing;

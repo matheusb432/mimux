@@ -112,6 +112,7 @@ impl StreamConnection {
             stream.send(Bytes::from(
                 pb::StreamOpen {
                     request: Some(request),
+                    feed_compression: false,
                 }
                 .encode_to_vec(),
             )),

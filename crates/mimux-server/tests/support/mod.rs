@@ -366,19 +366,21 @@ pub async fn connect(port: u16) -> Channel {
     Channel::new(channel, TestAuthorization)
 }
 
-pub async fn stream_connection(port: u16) -> streaming::StreamConnection {
+pub async fn stream_bootstrap(port: u16) -> mimux_wire::pb::OpenStreamConnectionResponse {
     let mut request = tonic::Request::new(mimux_wire::pb::OpenStreamConnectionRequest {});
     request.metadata_mut().insert(
         "origin",
         format!("http://127.0.0.1:{port}").parse().unwrap(),
     );
-    let bootstrap = mimux_wire::pb::connection_service_client::ConnectionServiceClient::new(
-        connect(port).await,
-    )
-    .open_stream_connection(request)
-    .await
-    .unwrap()
-    .into_inner();
+    mimux_wire::pb::connection_service_client::ConnectionServiceClient::new(connect(port).await)
+        .open_stream_connection(request)
+        .await
+        .unwrap()
+        .into_inner()
+}
+
+pub async fn stream_connection(port: u16) -> streaming::StreamConnection {
+    let bootstrap = stream_bootstrap(port).await;
     streaming::StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}"))
         .await
         .unwrap()
