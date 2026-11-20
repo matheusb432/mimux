@@ -153,7 +153,7 @@ impl AppGrants {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::connections::PairedDeviceId;
+    use mimux_models::connections::{AuthenticatedDevice, ConnectionLabel, PairedDeviceId};
 
     use super::*;
     use crate::connections::ConnectionCancellation;
@@ -173,7 +173,10 @@ mod tests {
             app: AppId::try_new("heron".to_owned()).unwrap(),
             project_path: Some(AppPath::normalize(project).unwrap()),
             connection: ConnectionAccess {
-                device,
+                device: device.map(|id| AuthenticatedDevice {
+                    id,
+                    label: ConnectionLabel::parse("phone".to_owned()).unwrap(),
+                }),
                 cancellation,
             },
         }

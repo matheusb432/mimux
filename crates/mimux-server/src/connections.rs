@@ -8,7 +8,9 @@ use axum::{
 };
 use mimux_application::connections::{ConnectionError, authenticate, revoke_device};
 use mimux_infra::connections::credential_hash;
-use mimux_models::connections::{ConnectionCredential, ConnectionOrigin, PairedDeviceId};
+use mimux_models::connections::{
+    AuthenticatedDevice, ConnectionCredential, ConnectionOrigin, PairedDeviceId,
+};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +34,7 @@ pub(crate) struct ConnectionSecurity {
 
 #[derive(Clone)]
 pub(crate) struct ConnectionAccess {
-    pub(crate) device: Option<PairedDeviceId>,
+    pub(crate) device: Option<AuthenticatedDevice>,
     pub(crate) cancellation: ConnectionCancellation,
 }
 
@@ -207,7 +209,10 @@ impl ConnectionSecurity {
             }
             let cancellation = devices.entry(device.id.clone()).or_default().clone();
             return Ok(Some(ConnectionAccess {
-                device: Some(device.id),
+                device: Some(AuthenticatedDevice {
+                    id: device.id,
+                    label: device.label,
+                }),
                 cancellation: ConnectionCancellation {
                     device: cancellation,
                     listener: CancellationToken::new(),

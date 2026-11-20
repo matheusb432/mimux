@@ -157,6 +157,13 @@ pub struct PairedDeviceId(String);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionLabel(String);
 
+/// A paired device, as a credential it sent identified it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AuthenticatedDevice {
+    pub id: PairedDeviceId,
+    pub label: ConnectionLabel,
+}
+
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectionOrigin(url::Url);
 

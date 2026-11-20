@@ -12,6 +12,7 @@ use super::{
         MultiplexerCompanions, MultiplexerServerUsage, ProcessGroupUsage, ResourceSample,
         SessionUsage,
     },
+    traffic::{TrafficUsage, write_clients},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,12 +23,19 @@ pub struct ResourceSnapshot {
     pub session_count: u32,
     /// How long the CPU shares were measured over.
     pub window: Duration,
+    /// What the server exchanged with its clients since it started.
+    pub traffic: TrafficUsage,
 }
 
 impl ResourceSnapshot {
     /// Keeps `top` sessions of `sample` by CPU and `top` by memory.
     #[must_use]
-    pub fn new(mut sample: ResourceSample, window: Duration, top: ReportTopCount) -> Self {
+    pub fn new(
+        mut sample: ResourceSample,
+        traffic: TrafficUsage,
+        window: Duration,
+        top: ReportTopCount,
+    ) -> Self {
         let session_count = u32::try_from(sample.sessions.len())
             .unwrap_or(u32::MAX)
             .saturating_add(sample.sessions_omitted);
@@ -56,6 +64,7 @@ impl ResourceSnapshot {
             sample,
             session_count,
             window,
+            traffic,
         }
     }
 }
@@ -200,6 +209,13 @@ impl Display for ResourceSnapshot {
                 writeln!(formatter, "rss {}", process.rss)?;
             }
         }
+        if !self.traffic.is_empty() {
+            writeln!(
+                formatter,
+                "traffic since the server started, sent to each client and received from it:"
+            )?;
+            write_clients(formatter, &self.traffic, |_| None)?;
+        }
         Ok(())
     }
 }
@@ -252,9 +268,11 @@ mod tests {
                 memory_total: MemoryBytes::GIB.saturating_mul(8),
                 memory_available: MemoryBytes::GIB.saturating_mul(4),
             },
+            traffic: None,
         };
         let snapshot = ResourceSnapshot::new(
             sample,
+            TrafficUsage::default(),
             Duration::from_secs(1),
             ReportTopCount::try_new(1).unwrap(),
         );
@@ -270,7 +288,12 @@ mod tests {
         let mut unread = snapshot.sample.clone();
         unread.multiplexer_unread = Some(TerminalMultiplexer::Tmux);
         unread.sessions.clear();
-        let unread = ResourceSnapshot::new(unread, Duration::from_secs(1), ReportTopCount::DEFAULT);
+        let unread = ResourceSnapshot::new(
+            unread,
+            TrafficUsage::default(),
+            Duration::from_secs(1),
+            ReportTopCount::DEFAULT,
+        );
         assert!(
             unread.to_string().starts_with(
                 "snapshot: 1970-01-01T00:00:00Z, cpu over 1s\n\
@@ -296,8 +319,12 @@ mod tests {
                 }),
             },
         });
-        let herdr_core =
-            ResourceSnapshot::new(herdr_core, Duration::from_secs(1), ReportTopCount::DEFAULT);
+        let herdr_core = ResourceSnapshot::new(
+            herdr_core,
+            TrafficUsage::default(),
+            Duration::from_secs(1),
+            ReportTopCount::DEFAULT,
+        );
         assert_eq!(
             herdr_core.to_string(),
             "snapshot: 1970-01-01T00:00:00Z, cpu over 1s\n\
@@ -311,11 +338,118 @@ mod tests {
         unread.multiplexer_server = None;
         unread.multiplexer_unread = Some(TerminalMultiplexer::HerdrCore);
         assert!(
-            ResourceSnapshot::new(unread, Duration::from_secs(1), ReportTopCount::DEFAULT)
-                .to_string()
-                .contains(
-                    "\nherdr-core server and sessions: missing, as herdr-core did not answer\n"
-                )
+            ResourceSnapshot::new(
+                unread,
+                TrafficUsage::default(),
+                Duration::from_secs(1),
+                ReportTopCount::DEFAULT
+            )
+            .to_string()
+            .contains("\nherdr-core server and sessions: missing, as herdr-core did not answer\n")
+        );
+    }
+
+    #[test]
+    fn snapshots_list_each_client_traffic_busiest_first() {
+        use crate::{
+            connections::{AuthenticatedDevice, ConnectionLabel, PairedDeviceId},
+            resource_monitors::traffic::{
+                CallTraffic, GrpcMethod, QuicTraffic, TrafficBytes, TrafficClient, TrafficRoute,
+                TrafficStreamKind,
+            },
+        };
+
+        let phone = TrafficClient::Device(AuthenticatedDevice {
+            id: PairedDeviceId::parse("a".repeat(32)).unwrap(),
+            label: ConnectionLabel::parse("iphone".to_owned()).unwrap(),
+        });
+        let mut traffic = TrafficUsage::default();
+        traffic.add_stream(
+            &TrafficClient::Local,
+            TrafficStreamKind::Agents,
+            TrafficBytes {
+                sent: 100,
+                received: 10,
+            },
+        );
+        traffic.add_stream(
+            &phone,
+            TrafficStreamKind::Terminal,
+            TrafficBytes {
+                sent: 200 * 1024,
+                received: 2048,
+            },
+        );
+        traffic.add_call(
+            &phone,
+            TrafficRoute::Grpc(
+                GrpcMethod::try_new("/mimux.v1.TerminalSessionService/ListTerminalSessions")
+                    .unwrap(),
+            ),
+            CallTraffic {
+                calls: 3,
+                bytes: TrafficBytes {
+                    sent: 3000,
+                    received: 900,
+                },
+            },
+        );
+        traffic.add_quic(
+            &phone,
+            QuicTraffic {
+                connections: 2,
+                datagrams_sent: 1466,
+                datagrams_received: 900,
+                bytes: TrafficBytes {
+                    sent: 300 * 1024,
+                    received: 100 * 1024,
+                },
+                ack_frames_sent: 300,
+                ack_frames_received: 800,
+                lost_packets: 3,
+                lost_bytes: 4096,
+            },
+        );
+        traffic.add_sessions_open(&phone, 1);
+        let mut sample = ResourceSnapshot::new(
+            ResourceSample {
+                sampled_at: MonitorTime::from_unix_micros(0),
+                multiplexer_unread: None,
+                multiplexer_server: None,
+                sessions: Vec::new(),
+                sessions_omitted: 0,
+                mimux_server: None,
+                mimux_gui: None,
+                system: SystemUsage {
+                    cpu_count: 4,
+                    load_average: LoadAverage {
+                        one_minute: 0.0,
+                        five_minutes: 0.0,
+                        fifteen_minutes: 0.0,
+                    },
+                    memory_total: MemoryBytes::GIB,
+                    memory_available: MemoryBytes::GIB,
+                },
+                traffic: None,
+            },
+            traffic,
+            Duration::from_secs(1),
+            ReportTopCount::DEFAULT,
+        )
+        .to_string();
+        let traffic_at = sample.find("traffic since").unwrap();
+        assert_eq!(
+            sample.split_off(traffic_at),
+            "traffic since the server started, sent to each client and received from it:\n\
+             - iphone (paired device): sent 202.9 KiB, received 2.9 KiB, 1 open session\n\
+             \x20 quic: 1466 datagrams sent (300.0 KiB), 900 received (100.0 KiB), acks 300 sent \
+             and 800 received, 3 packets lost (4.0 KiB), 2 connections\n\
+             \x20 streams: terminal sent 200.0 KiB, received 2.0 KiB\n\
+             \x20 calls: 3, sent 2.9 KiB, received 900 B\n\
+             \x20 - TerminalSessionService/ListTerminalSessions: 3 calls, sent 2.9 KiB, received \
+             900 B\n\
+             - local: sent 100 B, received 10 B\n\
+             \x20 streams: agents sent 100 B, received 10 B\n"
         );
     }
 }

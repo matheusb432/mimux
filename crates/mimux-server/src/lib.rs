@@ -27,6 +27,7 @@ pub mod state;
 pub mod stream;
 pub mod tasks_module;
 mod terminal_activity;
+mod traffic;
 mod usage_display;
 mod webtransport;
 mod workspace_replication;

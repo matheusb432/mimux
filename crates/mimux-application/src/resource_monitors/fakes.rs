@@ -16,13 +16,25 @@ use mimux_models::{
             ResourceReading, SystemUsage, TmuxReading,
         },
         sample::ResourceSample,
+        traffic::{TrafficBytes, TrafficClient, TrafficStreamKind, TrafficUsage},
     },
 };
 
 use super::resource_monitor_store::{
     AppendResourceSampleError, ResourceMonitorStore, ResourceMonitorStoreError, ResourceRecording,
 };
-use crate::ports::{ResourceReadError, ResourceReader};
+use crate::ports::{ResourceReadError, ResourceReader, TrafficReader};
+
+/// A tally of `sent` terminal bytes to a local client.
+pub(crate) fn traffic(sent: u64) -> TrafficUsage {
+    let mut usage = TrafficUsage::default();
+    usage.add_stream(
+        &TrafficClient::Local,
+        TrafficStreamKind::Terminal,
+        TrafficBytes { sent, received: 0 },
+    );
+    usage
+}
 
 pub(crate) fn schedule() -> ResourceMonitorSchedule {
     ResourceMonitorSchedule::try_new(Duration::from_mins(2), Some(Duration::from_secs(30))).unwrap()
@@ -88,6 +100,26 @@ pub(crate) fn reading(seconds: u64, cpu_ticks: u64) -> ResourceReading {
 }
 
 /// Hands out its readings in order, failing once they run out.
+/// Hands out its tallies in order, then empty ones.
+#[derive(Default)]
+pub(crate) struct FakeTraffic(Mutex<VecDeque<TrafficUsage>>);
+
+impl FakeTraffic {
+    pub(crate) fn new(tallies: impl IntoIterator<Item = TrafficUsage>) -> Self {
+        Self(Mutex::new(tallies.into_iter().collect()))
+    }
+}
+
+impl TrafficReader for FakeTraffic {
+    fn read_traffic(&self) -> TrafficUsage {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FakeReader(Mutex<VecDeque<ResourceReading>>);
 

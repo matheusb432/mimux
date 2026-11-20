@@ -96,7 +96,7 @@ pub(super) async fn forward_output(
         let frame = tokio::select! {
             biased;
             () = stop.cancelled() => return Some(writer),
-            _ = writer.get_mut().stopped() => return None,
+            _ = writer.get_mut().stream_mut().stopped() => return None,
             Some(frame) = control.recv() => frame,
             next = output.next() => match next {
                 Some(PtyOutput::Data(data)) => TerminalServerFrame::Output(output.coalesce(data).ok()?),

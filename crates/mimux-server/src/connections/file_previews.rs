@@ -90,7 +90,7 @@ impl FilePreviewGrants {
 mod tests {
     use mimux_application::files::{open_file_preview, read_file::ReadFile};
     use mimux_infra::fs::LocalFileSystem;
-    use mimux_models::connections::PairedDeviceId;
+    use mimux_models::connections::{AuthenticatedDevice, ConnectionLabel, PairedDeviceId};
 
     use super::*;
     use crate::connections::ConnectionCancellation;
@@ -160,10 +160,13 @@ mod tests {
         let origin = ConnectionOrigin::parse("https://phone.example").unwrap();
         let now = Instant::now();
         let mut grants = FilePreviewGrants::default();
-        let access = |device| FilePreviewAccess {
+        let access = |device: Option<PairedDeviceId>| FilePreviewAccess {
             scope: scope.clone(),
             connection: ConnectionAccess {
-                device,
+                device: device.map(|id| AuthenticatedDevice {
+                    id,
+                    label: ConnectionLabel::parse("phone".to_owned()).unwrap(),
+                }),
                 cancellation: ConnectionCancellation::default(),
             },
         };

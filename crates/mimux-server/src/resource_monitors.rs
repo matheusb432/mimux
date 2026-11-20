@@ -26,6 +26,8 @@ use mimux_models::resource_monitors::{
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::traffic::TrafficAccounting;
+
 /// The recordings of this server, or why it keeps none.
 #[derive(Clone)]
 pub(crate) struct ResourceMonitors(Result<Arc<Recorder>, MonitorsUnavailable>);
@@ -63,6 +65,7 @@ impl MonitorsUnavailable {
 pub(crate) struct Recorder {
     pub(crate) store: JsonlResourceMonitorStore,
     pub(crate) reader: ProcResourceReader,
+    pub(crate) traffic: TrafficAccounting,
     running: Mutex<RunningRecordings>,
     /// Serializes starts, so concurrent ones cannot both pass the running limit.
     starts: tokio::sync::Mutex<()>,
@@ -109,7 +112,11 @@ impl ResourceMonitors {
     /// Keeps recordings under `directory`, whose lock it holds for the server's life, and
     /// attributes usage to `multiplexer`'s sessions; disabled where the kernel offers no `/proc`
     /// or another server holds the directory.
-    pub(crate) fn new(directory: PathBuf, multiplexer: Option<ResourceMultiplexer>) -> Self {
+    pub(crate) fn new(
+        directory: PathBuf,
+        multiplexer: Option<ResourceMultiplexer>,
+        traffic: TrafficAccounting,
+    ) -> Self {
         if !cfg!(target_os = "linux") {
             return Self::disabled();
         }
@@ -134,6 +141,7 @@ impl ResourceMonitors {
         Self(Ok(Arc::new(Recorder {
             store,
             reader: ProcResourceReader::new(multiplexer),
+            traffic,
             running: Mutex::default(),
             starts: tokio::sync::Mutex::new(()),
         })))
@@ -292,6 +300,7 @@ async fn record(
                 now: clock.now(),
             },
             &recorder.reader,
+            &recorder.traffic,
             &recorder.store,
         )
         .await;
@@ -394,7 +403,11 @@ mod tests {
     #[tokio::test]
     async fn a_start_after_shutdown_began_is_refused_and_records_nothing() {
         let root = tempfile::tempdir().unwrap();
-        let monitors = ResourceMonitors::new(root.path().join("monitors"), None);
+        let monitors = ResourceMonitors::new(
+            root.path().join("monitors"),
+            None,
+            TrafficAccounting::default(),
+        );
         monitors.shutdown().await;
         let schedule =
             ResourceMonitorSchedule::try_new(Duration::from_mins(1), Some(Duration::from_secs(5)))

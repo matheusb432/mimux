@@ -185,7 +185,8 @@ impl ResourceMonitorService for ResourceMonitorApi {
         let query = GetResourceSnapshot {
             top: decode_top_count(request.into_inner().top_count)?,
         };
-        let snapshot = get_resource_snapshot::execute(query, &self.recorder()?.reader)
+        let recorder = self.recorder()?;
+        let snapshot = get_resource_snapshot::execute(query, &recorder.reader, &recorder.traffic)
             .await
             .map_err(|error| match error {
                 ResourceReadError::Unsupported => {

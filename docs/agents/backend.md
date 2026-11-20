@@ -39,7 +39,7 @@ While the tasks module has not started, as when another process holds pwf's sock
 
 ## Resource monitors
 
-Resource monitors record what this machine's multiplexer, each session's processes, mimux-server, mimux-gui, and the system use, so an agent can look for optimization chances over a stretch of work.
+Resource monitors record what this machine's multiplexer, each session's processes, mimux-server, mimux-gui, and the system use, and what the server exchanges with each client, so an agent can look for optimization chances over a stretch of work.
 The multiplexer is the lifecycle's: the tmux server with its clients, or herdr-core's core with its holders, the processes that run its terminals' programs.
 [The service contract](../../crates/mimux-wire/proto/mimux/v1/resource_monitor_service.proto) and [`mimux monitor`](../cli-api.md#resource-monitors) expose them on this machine only.
 
@@ -50,6 +50,11 @@ herdr-core does not count a terminal's viewers, so its samples and reports hold 
 [Sampling](../../crates/mimux-models/src/resource_monitors/sample.rs) gives each process to its nearest owning ancestor: a pane's process or herdr-core terminal's program for that session, mimux-server, or a mimux-gui process; the multiplexer's server and holders count only as themselves, even when mimux-server started them.
 A group's CPU share sums what each process it holds now used since the previous sample, with the children it reaped meanwhile less what they had used by then, so builds of short-lived processes count and a pane that moves to another session brings only its time since; a process's share counts its own time, and resident memory sums count shared pages once per process.
 The same module bounds the sessions and top processes one sample keeps.
+
+[The traffic tally](../../crates/mimux-server/src/traffic.rs) counts what the server exchanges with each client: each WebTransport stream's frames, headers included, under the kind its `StreamOpen` request names; each HTTP request's and response's body bytes under its gRPC method, or as other HTTP, including requests connection authentication rejects; and each WebTransport connection's own QUIC statistics: UDP datagrams and bytes each way, ACK frames, and lost packets.
+A client is the paired device whose credential it sent, otherwise its address, which `X-Forwarded-For` names when a proxy on this machine such as Tailscale Serve forwards the request, with this machine's own peers counted as local.
+What closed connections, streams, and calls exchanged stays in the running totals.
+[The traffic model](../../crates/mimux-models/src/resource_monitors/traffic.rs) bounds the clients and routes the tally keeps apart, counting later ones together, and gives each sample the change since the previous one, none in the first after a start or resume; a report sums the intervals and names each client's busiest, and a snapshot shows the totals since the server started.
 
 [The server runtime](../../crates/mimux-server/src/resource_monitors.rs) runs one sampling task per running recording on the recording's interval grid, timed by the monotonic clock so a step of the system clock neither stretches nor shortens it, serializes starts, and stops the tasks as soon as serving ends without ending their recordings, refusing starts from then on.
 [The store](../../crates/mimux-infra/src/resource_monitors/recording_files.rs) holds [an advisory lock](../../crates/mimux-infra/src/resource_monitors/directory_lock.rs) on the monitors directory for the server's life, so a second server sharing the state directory keeps no recordings and reports monitors as unavailable, naming the holder's process.

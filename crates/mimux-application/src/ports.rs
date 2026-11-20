@@ -17,6 +17,7 @@ pub mod task_tracker;
 pub mod terminal_activity_client;
 pub mod terminal_client;
 pub mod terminal_pane_client;
+pub mod traffic_reader;
 pub mod upload_staging;
 
 pub use agent_client::{AgentInputClient, RemoteAgentAnswerError, RemoteAgentClient};
@@ -46,4 +47,5 @@ pub use terminal_client::{
     TerminalWorkingDirectoryError,
 };
 pub use terminal_pane_client::TerminalPaneClient;
+pub use traffic_reader::TrafficReader;
 pub use upload_staging::{UploadStaging, UploadStagingError};

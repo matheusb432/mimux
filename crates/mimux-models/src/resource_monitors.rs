@@ -15,6 +15,7 @@ pub mod reading;
 pub mod report;
 pub mod sample;
 pub mod snapshot;
+pub mod traffic;
 
 pub const RESOURCE_MONITOR_DURATION_MIN: Duration = Duration::from_mins(1);
 pub const RESOURCE_MONITOR_DURATION_MAX: Duration = Duration::from_hours(24);
@@ -342,18 +343,28 @@ impl MemoryBytes {
 }
 
 impl Display for MemoryBytes {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        ByteCount(self.0).fmt(formatter)
+    }
+}
+
+/// Formats an amount of bytes to a few significant digits in binary units, such as `10.0 MiB`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ByteCount(pub(crate) u64);
+
+impl Display for ByteCount {
     #[expect(
         clippy::cast_precision_loss,
-        reason = "memory is displayed to a few significant digits"
+        reason = "byte counts are displayed to a few significant digits"
     )]
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         let bytes = self.0 as f64;
-        if self.0 >= Self::GIB.0 {
-            write!(formatter, "{:.2} GiB", bytes / Self::GIB.0 as f64)
-        } else if self.0 >= Self::MIB.0 {
-            write!(formatter, "{:.1} MiB", bytes / Self::MIB.0 as f64)
-        } else if self.0 >= Self::KIB.0 {
-            write!(formatter, "{:.1} KiB", bytes / Self::KIB.0 as f64)
+        if self.0 >= MemoryBytes::GIB.0 {
+            write!(formatter, "{:.2} GiB", bytes / MemoryBytes::GIB.0 as f64)
+        } else if self.0 >= MemoryBytes::MIB.0 {
+            write!(formatter, "{:.1} MiB", bytes / MemoryBytes::MIB.0 as f64)
+        } else if self.0 >= MemoryBytes::KIB.0 {
+            write!(formatter, "{:.1} KiB", bytes / MemoryBytes::KIB.0 as f64)
         } else {
             write!(formatter, "{} B", self.0)
         }

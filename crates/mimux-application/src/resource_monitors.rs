@@ -1,6 +1,7 @@
 //! Resource monitors: recordings of what the tmux server, its sessions, mimux, and the system use,
-//! which the server samples on a schedule and keeps in files, and the reports and instant
-//! snapshots computed from them. `docs/agents/backend.md` owns the contract.
+//! and what the server exchanges with its clients, which the server samples on a schedule and
+//! keeps in files, and the reports and instant snapshots computed from them.
+//! `docs/agents/backend.md` owns the contract.
 
 pub mod get_resource_monitor;
 pub mod get_resource_monitor_report;

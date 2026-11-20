@@ -17,6 +17,7 @@ use std::{
 use super::{
     CpuPercent, MemoryBytes, MonitorTime, ProcessCommand, ProcessId,
     reading::{MultiplexerReading, ProcessReading, ResourceReading, SystemUsage},
+    traffic::TrafficUsage,
 };
 use crate::{SessionName, system_settings::TerminalMultiplexer};
 
@@ -46,6 +47,9 @@ pub struct ResourceSample {
     /// Absent while no mimux-gui runs.
     pub mimux_gui: Option<ProcessGroupUsage>,
     pub system: SystemUsage,
+    /// What the server exchanged with its clients since the previous sample; absent in the
+    /// first sample after a start or resume.
+    pub traffic: Option<TrafficUsage>,
 }
 
 /// tmux's server or herdr-core's core, by its own time. Each CPU share is absent in the first
@@ -127,6 +131,7 @@ pub struct ProcessGroupUsage {
 pub struct SampleBaseline {
     uptime: Duration,
     processes: HashMap<ProcessId, BaselineProcess>,
+    traffic: TrafficUsage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,6 +171,21 @@ struct ProcessTicks {
 pub struct SampledResources {
     pub sample: ResourceSample,
     pub baseline: SampleBaseline,
+}
+
+impl SampledResources {
+    /// Adds the server's running traffic tally as read with the resources: the sample holds
+    /// what changed since `baseline`'s tally, and none without a baseline.
+    #[must_use]
+    pub fn with_traffic(
+        mut self,
+        traffic: TrafficUsage,
+        baseline: Option<&SampleBaseline>,
+    ) -> Self {
+        self.sample.traffic = baseline.map(|baseline| traffic.since(&baseline.traffic));
+        self.baseline.traffic = traffic;
+        self
+    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -274,6 +294,7 @@ pub fn sample_resources(
             mimux_server,
             mimux_gui,
             system: reading.system,
+            traffic: None,
         },
         baseline: SampleBaseline {
             uptime: reading.uptime,
@@ -282,6 +303,7 @@ pub fn sample_resources(
                 .iter()
                 .map(|process| (process.pid, BaselineProcess::new(process)))
                 .collect(),
+            traffic: TrafficUsage::default(),
         },
     }
 }
@@ -995,5 +1017,26 @@ mod tests {
         assert_eq!(sample.sessions.len(), SESSIONS_PER_SAMPLE_MAX);
         assert_eq!(sample.sessions_omitted, 6);
         assert_eq!(sample.sessions[0].name.as_ref(), "s06");
+    }
+
+    #[test]
+    fn samples_hold_the_traffic_since_the_previous_reading() {
+        use crate::resource_monitors::traffic::{TrafficBytes, TrafficClient, TrafficStreamKind};
+
+        let tally = |sent: u64| {
+            let mut usage = TrafficUsage::default();
+            usage.add_stream(
+                &TrafficClient::Local,
+                TrafficStreamKind::Terminal,
+                TrafficBytes { sent, received: 0 },
+            );
+            usage
+        };
+        let first =
+            sample_resources(&reading(1000, Vec::new()), None).with_traffic(tally(100), None);
+        assert_eq!(first.sample.traffic, None);
+        let second = sample_resources(&reading(1100, Vec::new()), Some(&first.baseline))
+            .with_traffic(tally(250), Some(&first.baseline));
+        assert_eq!(second.sample.traffic, Some(tally(150)));
     }
 }

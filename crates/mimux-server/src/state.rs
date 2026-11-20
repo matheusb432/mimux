@@ -181,6 +181,8 @@ pub struct AppState {
     pub(crate) app_admissions: Arc<HashMap<AppId, Arc<tokio::sync::Semaphore>>>,
     pub(crate) app_items: AppItemsMonitor,
     pub(crate) resource_monitors: ResourceMonitors,
+    /// What the server exchanged with each client, which resource monitors read.
+    pub(crate) traffic: crate::traffic::TrafficAccounting,
     /// The workspace store's change sequence, which streams to peers follow.
     pub(crate) workspace: crate::workspace_replication::WorkspaceReplication,
 }
@@ -255,6 +257,7 @@ impl AppState {
             app_admissions: Arc::default(),
             app_items: AppItemsMonitor::new(Arc::default(), AppItemsTiming::CONTRACT),
             resource_monitors: ResourceMonitors::disabled(),
+            traffic: crate::traffic::TrafficAccounting::default(),
             workspace: crate::workspace_replication::WorkspaceReplication::default(),
         }
     }
@@ -272,7 +275,8 @@ impl AppState {
             )),
             (None, None) => None,
         };
-        self.resource_monitors = ResourceMonitors::new(directory, multiplexer);
+        self.resource_monitors =
+            ResourceMonitors::new(directory, multiplexer, self.traffic.clone());
         self
     }
 

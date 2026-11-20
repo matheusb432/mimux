@@ -43,8 +43,10 @@ pub(super) async fn create(
     let owner = request
         .extensions()
         .get::<ConnectionAccess>()
-        .and_then(|access| access.device.clone())
-        .map_or(UploadSessionOwner::ThisMachine, UploadSessionOwner::Device);
+        .and_then(|access| access.device.as_ref())
+        .map_or(UploadSessionOwner::ThisMachine, |device| {
+            UploadSessionOwner::Device(device.id.clone())
+        });
     let request = request.into_inner();
     let destination = match request.destination {
         Some(create_upload_session_request::Destination::DirectoryPath(path)) => {

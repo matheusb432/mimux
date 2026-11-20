@@ -13,6 +13,10 @@ use mimux_models::resource_monitors::{
         SessionUsage,
     },
     snapshot::ResourceSnapshot,
+    traffic::{
+        ClientTraffic, QuicTraffic, TrafficBytes, TrafficClient, TrafficRoute, TrafficStreamKind,
+        TrafficUsage,
+    },
 };
 
 use super::DecodeModelError;
@@ -222,6 +226,18 @@ impl From<&ResourceReport> for pb::ResourceReport {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            traffic: report.traffic.as_ref().map_or_else(Vec::new, |summary| {
+                summary
+                    .usage
+                    .clients()
+                    .iter()
+                    .map(|traffic| client_traffic(traffic, summary.peak(traffic.client())))
+                    .collect()
+            }),
+            traffic_intervals: report
+                .traffic
+                .as_ref()
+                .map_or(0, |summary| summary.intervals),
         }
     }
 }
@@ -305,6 +321,117 @@ impl From<&ResourceSnapshot> for pb::ResourceSnapshot {
                 memory_total_bytes: system.memory_total.get(),
                 memory_available_bytes: system.memory_available.get(),
             }),
+            traffic: clients_traffic(&snapshot.traffic),
+        }
+    }
+}
+
+fn clients_traffic(usage: &TrafficUsage) -> Vec<pb::ClientTraffic> {
+    usage
+        .clients()
+        .iter()
+        .map(|traffic| client_traffic(traffic, None))
+        .collect()
+}
+
+fn client_traffic(
+    traffic: &ClientTraffic,
+    interval_peak: Option<TrafficBytes>,
+) -> pb::ClientTraffic {
+    use pb::{call_traffic::Route, traffic_client::Client};
+
+    let quic = traffic.quic();
+    pb::ClientTraffic {
+        client: Some(pb::TrafficClient {
+            client: Some(match traffic.client() {
+                TrafficClient::Device(device) => Client::Device(pb::TrafficDevice {
+                    id: device.id.as_str().to_owned(),
+                    label: device.label.as_str().to_owned(),
+                }),
+                TrafficClient::Local => Client::Local(true),
+                TrafficClient::Address(address) => Client::Address(address.to_string()),
+                TrafficClient::Others => Client::Others(true),
+            }),
+        }),
+        streams: traffic
+            .streams()
+            .map(|(kind, bytes)| pb::StreamTraffic {
+                kind: pb::TrafficStreamKind::from(kind).into(),
+                bytes: Some(bytes.into()),
+            })
+            .collect(),
+        calls: traffic
+            .routes()
+            .iter()
+            .filter(|(_, call)| !call.is_zero())
+            .map(|(route, call)| pb::CallTraffic {
+                route: Some(match route {
+                    TrafficRoute::Grpc(method) => Route::GrpcMethod(method.as_str().to_owned()),
+                    TrafficRoute::Http => Route::Http(true),
+                    TrafficRoute::OtherMethods => Route::OtherMethods(true),
+                }),
+                calls: call.calls,
+                bytes: Some(call.bytes.into()),
+            })
+            .collect(),
+        quic: (!quic.is_zero()).then(|| quic.into()),
+        sessions_open: traffic.sessions_open(),
+        interval_peak: interval_peak.map(Into::into),
+    }
+}
+
+impl From<TrafficBytes> for pb::TrafficBytes {
+    fn from(bytes: TrafficBytes) -> Self {
+        Self {
+            sent: bytes.sent,
+            received: bytes.received,
+        }
+    }
+}
+
+impl From<QuicTraffic> for pb::QuicTraffic {
+    fn from(quic: QuicTraffic) -> Self {
+        Self {
+            connections: quic.connections,
+            datagrams_sent: quic.datagrams_sent,
+            datagrams_received: quic.datagrams_received,
+            bytes: Some(quic.bytes.into()),
+            ack_frames_sent: quic.ack_frames_sent,
+            ack_frames_received: quic.ack_frames_received,
+            lost_packets: quic.lost_packets,
+            lost_bytes: quic.lost_bytes,
+        }
+    }
+}
+
+impl TryFrom<pb::TrafficStreamKind> for TrafficStreamKind {
+    type Error = DecodeModelError;
+
+    fn try_from(kind: pb::TrafficStreamKind) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|candidate| pb::TrafficStreamKind::from(*candidate) == kind)
+            .ok_or(DecodeModelError::UnknownEnum("kind"))
+    }
+}
+
+impl From<TrafficStreamKind> for pb::TrafficStreamKind {
+    fn from(kind: TrafficStreamKind) -> Self {
+        match kind {
+            TrafficStreamKind::Terminal => Self::Terminal,
+            TrafficStreamKind::Activity => Self::Activity,
+            TrafficStreamKind::ProfileTabs => Self::ProfileTabs,
+            TrafficStreamKind::SystemSettings => Self::SystemSettings,
+            TrafficStreamKind::CatalogChanges => Self::CatalogChanges,
+            TrafficStreamKind::RemoteHosts => Self::RemoteHosts,
+            TrafficStreamKind::Agents => Self::Agents,
+            TrafficStreamKind::AppItems => Self::AppItems,
+            TrafficStreamKind::Usage => Self::Usage,
+            TrafficStreamKind::Workspace => Self::Workspace,
+            TrafficStreamKind::GitBranches => Self::GitBranches,
+            TrafficStreamKind::TaskChanges => Self::TaskChanges,
+            TrafficStreamKind::Pairing => Self::Pairing,
+            TrafficStreamKind::Unopened => Self::Unopened,
         }
     }
 }
@@ -312,6 +439,17 @@ impl From<&ResourceSnapshot> for pb::ResourceSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_kinds_round_trip() {
+        for kind in TrafficStreamKind::ALL {
+            assert_eq!(
+                TrafficStreamKind::try_from(pb::TrafficStreamKind::from(kind)),
+                Ok(kind)
+            );
+        }
+        assert!(TrafficStreamKind::try_from(pb::TrafficStreamKind::Unspecified).is_err());
+    }
 
     #[test]
     fn monitors_round_trip_and_need_an_end_once_ended() {

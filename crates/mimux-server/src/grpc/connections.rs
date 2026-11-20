@@ -150,7 +150,7 @@ impl ConnectionService for ConnectionApi {
     ) -> Result<Response<pb::GetConnectionAuthenticationResponse>, Status> {
         let access = match request.extensions().get::<ConnectionAccess>() {
             Some(access) => ConnectionAuthenticationAccess::Authenticated {
-                device: access.device.clone(),
+                device: access.device.as_ref().map(|device| device.id.clone()),
                 machine: Some(self.local_machine.clone()),
                 workspace_peers: self
                     .workspace
@@ -365,7 +365,8 @@ impl ConnectionService for ConnectionApi {
         let device = request
             .extensions()
             .get::<ConnectionAccess>()
-            .and_then(|access| access.device.clone());
+            .and_then(|access| access.device.as_ref())
+            .map(|device| device.id.clone());
         let start = ClientStart::try_from(request.into_inner())
             .map_err(|error| super::invalid_argument(error.field()))?;
         tracing::info!(

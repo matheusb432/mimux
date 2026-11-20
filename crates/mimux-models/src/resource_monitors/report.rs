@@ -13,6 +13,7 @@ use super::{
     CompactDuration, CpuPercent, HERDR_CORE_HOLDERS_NAME, MemoryBytes, MemoryChange, MonitorTime,
     ProcessCommand, ProcessId, ResourceMonitor, multiplexer_server_name, plural,
     sample::{MultiplexerCompanions, ProcessGroupUsage, ResourceSample},
+    traffic::{TrafficSummary, write_clients},
 };
 use crate::{SessionName, system_settings::TerminalMultiplexer};
 
@@ -90,6 +91,8 @@ pub struct ResourceReport {
     pub mimux_server: Option<ProcessGroupSummary>,
     pub mimux_gui: Option<ProcessGroupSummary>,
     pub system: Option<SystemSummary>,
+    /// Absent when no sample measured traffic.
+    pub traffic: Option<TrafficSummary>,
     pub observations: Vec<ResourceObservation>,
 }
 
@@ -430,6 +433,9 @@ impl ResourceReport {
             mimux_server,
             mimux_gui,
             system,
+            traffic: TrafficSummary::new(
+                samples.iter().filter_map(|sample| sample.traffic.as_ref()),
+            ),
             observations,
         }
     }
@@ -1187,6 +1193,19 @@ impl Display for ResourceReport {
                 writeln!(formatter, "  - {process}")?;
             }
         }
+        if let Some(traffic) = self
+            .traffic
+            .as_ref()
+            .filter(|traffic| !traffic.usage.is_empty())
+        {
+            writeln!(
+                formatter,
+                "traffic over {} {}, sent to each client and received from it:",
+                traffic.intervals,
+                plural(traffic.intervals, "interval", "intervals")
+            )?;
+            write_clients(formatter, &traffic.usage, |client| traffic.peak(client))?;
+        }
         if !self.observations.is_empty() {
             writeln!(formatter, "observations:")?;
             for observation in &self.observations {
@@ -1283,6 +1302,7 @@ mod tests {
                 memory_total: MemoryBytes::GIB.saturating_mul(16),
                 memory_available: MemoryBytes::GIB.saturating_mul(8),
             },
+            traffic: None,
         }
     }
 

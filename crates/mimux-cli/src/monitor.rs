@@ -10,6 +10,7 @@ use mimux_models::{
     resource_monitors::{
         MonitorTime, ResourceMonitor, ResourceMonitorId, ResourceMonitorLabel,
         ResourceMonitorSchedule, ResourceMonitorState, report::ReportTopCount,
+        traffic::TrafficStreamKind,
     },
 };
 use mimux_wire::pb;
@@ -482,6 +483,9 @@ struct ReportRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<SystemSummaryRecord>,
     observations: Vec<String>,
+    /// Summed over the samples that measured traffic.
+    traffic: Vec<ClientTrafficRecord>,
+    traffic_intervals: u32,
 }
 
 impl TryFrom<pb::ResourceReport> for ReportRecord {
@@ -505,6 +509,8 @@ impl TryFrom<pb::ResourceReport> for ReportRecord {
             mimux_gui: report.mimux_gui.map(Into::into),
             system: report.system.map(Into::into),
             observations: report.observations,
+            traffic: report.traffic.into_iter().map(Into::into).collect(),
+            traffic_intervals: report.traffic_intervals,
         })
     }
 }
@@ -722,6 +728,8 @@ struct SnapshotRecord {
     mimux_gui: Option<GroupUsageRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     system: Option<SystemUsageRecord>,
+    /// Since the server started.
+    traffic: Vec<ClientTrafficRecord>,
 }
 
 impl From<pb::ResourceSnapshot> for SnapshotRecord {
@@ -774,6 +782,153 @@ impl From<pb::ResourceSnapshot> for SnapshotRecord {
                 memory_total_bytes: system.memory_total_bytes,
                 memory_available_bytes: system.memory_available_bytes,
             }),
+            traffic: snapshot.traffic.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// What the server exchanged with one client: sent counts bytes to the client, received bytes
+/// from it.
+#[derive(Serialize)]
+struct ClientTrafficRecord {
+    client: TrafficClientRecord,
+    streams: Vec<StreamTrafficRecord>,
+    calls: Vec<CallTrafficRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quic: Option<QuicTrafficRecord>,
+    sessions_open: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interval_peak: Option<TrafficBytesRecord>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TrafficClientRecord {
+    Device {
+        id: String,
+        label: String,
+    },
+    Local,
+    Address {
+        address: String,
+    },
+    Others,
+    /// A client kind this CLI does not know.
+    Unknown,
+}
+
+#[derive(Serialize)]
+struct TrafficBytesRecord {
+    sent: u64,
+    received: u64,
+}
+
+#[derive(Serialize)]
+struct StreamTrafficRecord {
+    kind: &'static str,
+    sent: u64,
+    received: u64,
+}
+
+#[derive(Serialize)]
+struct CallTrafficRecord {
+    /// A gRPC method's path, `http` for other requests, or `other_methods`.
+    route: String,
+    calls: u64,
+    sent: u64,
+    received: u64,
+}
+
+#[derive(Serialize)]
+struct QuicTrafficRecord {
+    connections: u64,
+    datagrams_sent: u64,
+    datagrams_received: u64,
+    bytes_sent: u64,
+    bytes_received: u64,
+    ack_frames_sent: u64,
+    ack_frames_received: u64,
+    lost_packets: u64,
+    lost_bytes: u64,
+}
+
+impl From<pb::TrafficBytes> for TrafficBytesRecord {
+    fn from(bytes: pb::TrafficBytes) -> Self {
+        Self {
+            sent: bytes.sent,
+            received: bytes.received,
+        }
+    }
+}
+
+impl From<pb::ClientTraffic> for ClientTrafficRecord {
+    fn from(traffic: pb::ClientTraffic) -> Self {
+        use pb::{call_traffic::Route, traffic_client::Client};
+
+        let client = match traffic.client.and_then(|client| client.client) {
+            Some(Client::Device(device)) => TrafficClientRecord::Device {
+                id: device.id,
+                label: device.label,
+            },
+            Some(Client::Local(_)) => TrafficClientRecord::Local,
+            Some(Client::Address(address)) => TrafficClientRecord::Address { address },
+            Some(Client::Others(_)) => TrafficClientRecord::Others,
+            None => TrafficClientRecord::Unknown,
+        };
+        let bytes = |bytes: Option<pb::TrafficBytes>| bytes.unwrap_or_default();
+        Self {
+            client,
+            streams: traffic
+                .streams
+                .into_iter()
+                .map(|stream| {
+                    let kind = pb::TrafficStreamKind::try_from(stream.kind)
+                        .ok()
+                        .and_then(|kind| TrafficStreamKind::try_from(kind).ok())
+                        .map_or("unknown", TrafficStreamKind::as_str);
+                    let bytes = bytes(stream.bytes);
+                    StreamTrafficRecord {
+                        kind,
+                        sent: bytes.sent,
+                        received: bytes.received,
+                    }
+                })
+                .collect(),
+            calls: traffic
+                .calls
+                .into_iter()
+                .map(|call| {
+                    let route = match call.route {
+                        Some(Route::GrpcMethod(path)) => path,
+                        Some(Route::Http(_)) => "http".to_owned(),
+                        Some(Route::OtherMethods(_)) => "other_methods".to_owned(),
+                        None => "unknown".to_owned(),
+                    };
+                    let bytes = bytes(call.bytes);
+                    CallTrafficRecord {
+                        route,
+                        calls: call.calls,
+                        sent: bytes.sent,
+                        received: bytes.received,
+                    }
+                })
+                .collect(),
+            quic: traffic.quic.map(|quic| {
+                let bytes = bytes(quic.bytes);
+                QuicTrafficRecord {
+                    connections: quic.connections,
+                    datagrams_sent: quic.datagrams_sent,
+                    datagrams_received: quic.datagrams_received,
+                    bytes_sent: bytes.sent,
+                    bytes_received: bytes.received,
+                    ack_frames_sent: quic.ack_frames_sent,
+                    ack_frames_received: quic.ack_frames_received,
+                    lost_packets: quic.lost_packets,
+                    lost_bytes: quic.lost_bytes,
+                }
+            }),
+            sessions_open: traffic.sessions_open,
+            interval_peak: traffic.interval_peak.map(Into::into),
         }
     }
 }
@@ -940,5 +1095,38 @@ mod tests {
             monitor_command(&["list"]),
             Some(Command::List { json: false })
         ));
+    }
+
+    #[test]
+    fn json_traffic_names_each_client_route_and_stream_kind() {
+        let traffic = pb::ClientTraffic {
+            client: Some(pb::TrafficClient {
+                client: Some(pb::traffic_client::Client::Address("100.64.0.7".to_owned())),
+            }),
+            streams: vec![pb::StreamTraffic {
+                kind: pb::TrafficStreamKind::Terminal.into(),
+                bytes: Some(pb::TrafficBytes {
+                    sent: 900,
+                    received: 40,
+                }),
+            }],
+            calls: vec![pb::CallTraffic {
+                route: Some(pb::call_traffic::Route::Http(true)),
+                calls: 2,
+                bytes: None,
+            }],
+            quic: None,
+            sessions_open: 1,
+            interval_peak: None,
+        };
+        assert_eq!(
+            serde_json::to_value(ClientTrafficRecord::from(traffic)).unwrap(),
+            serde_json::json!({
+                "client": {"kind": "address", "address": "100.64.0.7"},
+                "streams": [{"kind": "terminal", "sent": 900, "received": 40}],
+                "calls": [{"route": "http", "calls": 2, "sent": 0, "received": 0}],
+                "sessions_open": 1,
+            })
+        );
     }
 }

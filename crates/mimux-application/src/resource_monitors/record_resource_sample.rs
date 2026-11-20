@@ -9,7 +9,7 @@ use thiserror::Error;
 use super::resource_monitor_store::{
     AppendResourceSampleError, ResourceMonitorStore, ResourceMonitorStoreError,
 };
-use crate::ports::{ResourceReadError, ResourceReader};
+use crate::ports::{ResourceReadError, ResourceReader, TrafficReader};
 
 #[derive(Debug)]
 pub struct RecordResourceSample {
@@ -56,14 +56,15 @@ impl From<AppendResourceSampleError> for RecordResourceSampleError {
     }
 }
 
-/// Samples the recording now, then ends it once its deadline has come, or as interrupted when
-/// the store can keep no more of its samples; otherwise it says when the next sample is due, on
-/// the recording's interval grid. Any other failed read or write skips this sample without
-/// ending the recording.
+/// Samples the recording now, with the traffic since its previous sample, then ends it once its
+/// deadline has come, or as interrupted when the store can keep no more of its samples; otherwise
+/// it says when the next sample is due, on the recording's interval grid. Any other failed read or
+/// write skips this sample without ending the recording.
 #[cqrsy::command]
 pub async fn execute(
     command: RecordResourceSample,
     reader: &impl ResourceReader,
+    traffic: &impl TrafficReader,
     store: &impl ResourceMonitorStore,
 ) -> ResourceSampleRecorded {
     let RecordResourceSample {
@@ -74,7 +75,8 @@ pub async fn execute(
     let mut failure = None;
     let baseline = match reader.read_resources().await {
         Ok(reading) => {
-            let sampled = sample_resources(&reading, baseline.as_ref());
+            let sampled = sample_resources(&reading, baseline.as_ref())
+                .with_traffic(traffic.read_traffic(), baseline.as_ref());
             if let Err(error) = store.append_sample(&plan.id, &sampled.sample).await {
                 failure = Some(error.into());
             }
@@ -115,11 +117,13 @@ pub async fn execute(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
-    use mimux_models::resource_monitors::{CpuPercent, ResourceMonitorState};
+    use mimux_models::resource_monitors::{
+        CpuPercent, ResourceMonitorState, traffic::TrafficUsage,
+    };
 
     use super::*;
     use crate::resource_monitors::{
-        fakes::{FakeReader, FakeStore, plan, reading},
+        fakes::{self, FakeReader, FakeStore, FakeTraffic, plan, reading},
         record_resource_sample,
     };
 
@@ -129,6 +133,8 @@ mod tests {
         let store = FakeStore::default();
         store.create(&plan).await.unwrap();
         let reader = FakeReader::new([reading(100, 0), reading(130, 1500), reading(160, 1500)]);
+        let traffic =
+            FakeTraffic::new([fakes::traffic(10), fakes::traffic(25), fakes::traffic(25)]);
         let mut baseline = None;
         let mut nexts = Vec::new();
         for seconds in [0, 30, 120] {
@@ -139,6 +145,7 @@ mod tests {
                     now: MonitorTime::from_unix_micros(seconds * 1_000_000),
                 },
                 &reader,
+                &traffic,
                 &store,
             )
             .await;
@@ -163,6 +170,19 @@ mod tests {
             shares,
             [None, CpuPercent::try_new(50.0).ok(), Some(CpuPercent::ZERO)]
         );
+        let traffic = store
+            .samples(&plan.id)
+            .into_iter()
+            .map(|sample| sample.traffic)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            traffic,
+            [
+                None,
+                Some(fakes::traffic(15)),
+                Some(TrafficUsage::default())
+            ]
+        );
         let monitor = store.get(&plan.id).await.unwrap().unwrap();
         assert_eq!(monitor.state(), ResourceMonitorState::Finished);
     }
@@ -183,6 +203,7 @@ mod tests {
                         now: MonitorTime::from_unix_micros(seconds * 1_000_000),
                     },
                     &reader,
+                    &FakeTraffic::default(),
                     &store,
                 )
                 .await,
@@ -217,6 +238,7 @@ mod tests {
                 now: MonitorTime::from_unix_micros(10_000_000),
             },
             &FakeReader::default(),
+            &FakeTraffic::default(),
             &store,
         )
         .await;

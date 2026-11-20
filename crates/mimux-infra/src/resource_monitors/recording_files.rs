@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 
 use super::directory_lock::{DirectoryLock, OpenResourceMonitorStoreError};
 
+mod traffic_lines;
+
 const FORMAT_VERSION: u32 = 1;
 const EXTENSION: &str = "jsonl";
 /// Bounds what reading one recording holds in memory; a schedule's samples stay below it, and a
@@ -566,6 +568,8 @@ struct SampleLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mimux_gui: Option<GroupLine>,
     system: SystemLine,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    traffic: Option<Vec<traffic_lines::ClientTrafficLine>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -746,6 +750,7 @@ impl From<&ResourceSample> for SampleLine {
                 memory_total: system.memory_total.get(),
                 memory_available: system.memory_available.get(),
             },
+            traffic: sample.traffic.as_ref().map(traffic_lines::encode),
         }
     }
 }
@@ -816,6 +821,7 @@ impl SampleLine {
                 memory_total: MemoryBytes::new(self.system.memory_total),
                 memory_available: MemoryBytes::new(self.system.memory_available),
             },
+            traffic: self.traffic.map(traffic_lines::decode).transpose()?,
         })
     }
 }
@@ -850,7 +856,16 @@ impl SessionLine {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::resource_monitors::ResourceMonitorState;
+    use mimux_models::{
+        connections::{AuthenticatedDevice, ConnectionLabel, PairedDeviceId},
+        resource_monitors::{
+            ResourceMonitorState,
+            traffic::{
+                CallTraffic, GrpcMethod, QuicTraffic, TrafficBytes, TrafficClient, TrafficRoute,
+                TrafficStreamKind, TrafficUsage,
+            },
+        },
+    };
 
     use super::*;
 
@@ -865,6 +880,45 @@ mod tests {
             )
             .unwrap(),
         }
+    }
+
+    /// A phone's terminal stream, one call, and its QUIC connection.
+    fn traffic() -> TrafficUsage {
+        let phone = TrafficClient::Device(AuthenticatedDevice {
+            id: PairedDeviceId::parse("a".repeat(32)).unwrap(),
+            label: ConnectionLabel::parse("iphone".to_owned()).unwrap(),
+        });
+        let mut traffic = TrafficUsage::default();
+        traffic.add_stream(
+            &phone,
+            TrafficStreamKind::Terminal,
+            TrafficBytes {
+                sent: 900,
+                received: 40,
+            },
+        );
+        traffic.add_call(
+            &TrafficClient::Address("100.64.0.7".parse().unwrap()),
+            TrafficRoute::Grpc(GrpcMethod::try_new("/mimux.v1.S/M").unwrap()),
+            CallTraffic {
+                calls: 2,
+                bytes: TrafficBytes {
+                    sent: 30,
+                    received: 20,
+                },
+            },
+        );
+        traffic.add_quic(
+            &phone,
+            QuicTraffic {
+                connections: 1,
+                datagrams_sent: 12,
+                ack_frames_received: 9,
+                ..QuicTraffic::default()
+            },
+        );
+        traffic.add_sessions_open(&phone, 1);
+        traffic
     }
 
     fn sample(at: i64) -> ResourceSample {
@@ -912,6 +966,7 @@ mod tests {
                 memory_total: MemoryBytes::GIB.saturating_mul(32),
                 memory_available: MemoryBytes::GIB.saturating_mul(20),
             },
+            traffic: Some(traffic()),
         }
     }
 

@@ -288,10 +288,10 @@ Recordings live in the server's state files rather than its database, and the PW
 | -- | -- | -- |
 | `StartResourceMonitor` | `monitor start [--for DURATION] [--every INTERVAL] [--label LABEL]` | Starts a recording and prints it, read back through `GetResourceMonitor`. |
 | `ListResourceMonitors` | `monitor list` | Reads the kept recordings, newest first. |
-| `GetResourceMonitorReport` | `monitor report ID [--top N]` | Reads the server's text report of the samples so far, running or ended. |
+| `GetResourceMonitorReport` | `monitor report ID [--top N]` | Reads the server's text report of the samples so far, running or ended, with each client's traffic over them. |
 | `StopResourceMonitor` | `monitor stop ID` | Ends a running recording as stopped; its samples stay readable. |
 | `GetResourceMonitor` | `monitor wait ID` | Polls until the recording ends and prints it. |
-| `GetResourceSnapshot` | `monitor snapshot [--top N]` | Samples now, measuring CPU over about a second, without recording. |
+| `GetResourceSnapshot` | `monitor snapshot [--top N]` | Samples now, measuring CPU over about a second, with each client's traffic since the server started, without recording. |
 
 Durations read as `30s`, `90m`, `2h`, or `1h30m` in whole seconds; [the CLI owner](../crates/mimux-cli/src/monitor.rs) owns the defaults.
 `wait` exits 0 when the recording finished and 3 when it was stopped or interrupted, rides out a server restart, and fails as unavailable once the recording runs well past its deadline, naming the server's last failure when the server could not answer.

@@ -769,13 +769,25 @@ async fn compose_connections(
     let (grpc_router, grpc_health) = grpc_api.into_parts();
     let protect =
         axum::middleware::from_fn_with_state(security.clone(), crate::connections::protect);
+    // Outside `protect`, so the requests it rejects count too; `identify_traffic`, inside it,
+    // names the paired device a request authenticated as.
+    let count_traffic =
+        axum::middleware::from_fn_with_state(state.traffic.clone(), crate::traffic::count_http);
+    let identify_traffic = axum::middleware::from_fn(crate::traffic::identify_http_client);
     // The cross-origin layer would answer app frames' `null`-origin preflights itself, so app
     // routes join outside it and `protect` answers them.
     let application = crate::http::router(state.clone())
         .merge(grpc_router)
+        .layer(identify_traffic.clone())
         .layer(protect.clone())
+        .layer(count_traffic.clone())
         .route_layer(crate::connections::cross_origin_layer())
-        .merge(crate::http::apps::router(state.clone()).layer(protect));
+        .merge(
+            crate::http::apps::router(state.clone())
+                .layer(identify_traffic)
+                .layer(protect)
+                .layer(count_traffic),
+        );
     let application = std::sync::Arc::new(application);
     lan.initialize(&application).await?;
     Ok((application, grpc_health, lan, security))

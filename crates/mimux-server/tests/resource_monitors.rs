@@ -244,6 +244,132 @@ async fn starts_are_bounded_and_snapshots_need_no_recording() {
 }
 
 #[tokio::test]
+async fn snapshots_count_each_client_stream_call_and_quic_traffic() {
+    use pb::{call_traffic::Route, traffic_client::Client};
+
+    let root = tempfile::tempdir().unwrap();
+    let pane = PaneProcess(Command::new("sleep").arg("600").spawn().unwrap());
+    stub_tmux(root.path(), &pane);
+    support::migrate_data_home(&root.path().join("xdg-data"));
+    let server = support::spawn_on_free_port(|port| spawn_server(port, root.path()));
+    let port = server.port();
+
+    let connection = support::stream_connection(port).await;
+    let mut settings = connection
+        .open(pb::stream_open::Request::SystemSettings(
+            pb::WatchSystemSettingsRequest::default(),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        settings.message::<pb::WatchSystemSettingsResponse>().await,
+        Ok(Some(_))
+    ));
+    let mut forwarded = tonic::Request::new(pb::ListResourceMonitorsRequest {});
+    forwarded
+        .metadata_mut()
+        .insert("x-forwarded-for", "100.64.0.7".parse().unwrap());
+    client(port)
+        .await
+        .list_resource_monitors(forwarded)
+        .await
+        .unwrap();
+    let mut unpaired = tonic::Request::new(pb::ListResourceMonitorsRequest {});
+    unpaired
+        .metadata_mut()
+        .insert("x-forwarded-for", "100.64.0.9".parse().unwrap());
+    let unauthenticated =
+        tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{port}"))
+            .unwrap()
+            .connect()
+            .await
+            .unwrap();
+    assert!(
+        ResourceMonitorServiceClient::new(unauthenticated)
+            .list_resource_monitors(unpaired)
+            .await
+            .is_err()
+    );
+
+    let response = client(port)
+        .await
+        .get_resource_snapshot(pb::GetResourceSnapshotRequest { top_count: None })
+        .await
+        .unwrap()
+        .into_inner();
+    let text = response.text;
+    let traffic = response.snapshot.unwrap().traffic;
+    let of = |wanted: &Client| {
+        traffic.iter().find(|traffic| {
+            traffic
+                .client
+                .as_ref()
+                .and_then(|client| client.client.as_ref())
+                == Some(wanted)
+        })
+    };
+    let local = of(&Client::Local(true));
+    assert!(local.is_some(), "{text}");
+    let local = local.unwrap();
+    let feed = local
+        .streams
+        .iter()
+        .find(|stream| stream.kind() == pb::TrafficStreamKind::SystemSettings)
+        .and_then(|stream| stream.bytes)
+        .unwrap_or_default();
+    assert!(feed.sent > 0 && feed.received > 0, "{text}");
+    let quic = local.quic.unwrap();
+    assert_eq!((quic.connections, local.sessions_open), (1, 1), "{text}");
+    assert!(
+        quic.datagrams_sent > 0 && quic.datagrams_received > 0,
+        "{text}"
+    );
+    assert!(quic.bytes.unwrap().sent > feed.sent, "{text}");
+    let bootstrap = local
+        .calls
+        .iter()
+        .find(|call| {
+            call.route
+                == Some(Route::GrpcMethod(
+                    "/mimux.v1.ConnectionService/OpenStreamConnection".to_owned(),
+                ))
+        })
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(bootstrap.calls, 1, "{text}");
+    assert!(bootstrap.bytes.unwrap_or_default().sent > 0, "{text}");
+    let phone = of(&Client::Address("100.64.0.7".to_owned()));
+    assert!(phone.is_some(), "{text}");
+    let phone = phone.unwrap();
+    assert_eq!(phone.calls.len(), 1, "{text}");
+    assert_eq!(
+        phone.calls[0].route,
+        Some(Route::GrpcMethod(
+            "/mimux.v1.ResourceMonitorService/ListResourceMonitors".to_owned()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\ntraffic since the server started, sent to each client and received from it:\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n  streams: system_settings sent "),
+        "{text}"
+    );
+    assert!(text.contains("\n- 100.64.0.7: "), "{text}");
+    let rejected = of(&Client::Address("100.64.0.9".to_owned()));
+    assert_eq!(
+        rejected.map(|rejected| rejected.calls.iter().map(|call| call.calls).sum::<u64>()),
+        Some(1),
+        "a request authentication rejected is not counted: {text}"
+    );
+    drop(connection);
+}
+
+#[tokio::test]
 async fn a_server_finding_the_monitors_held_names_their_holder() {
     let root = tempfile::tempdir().unwrap();
     let monitors = root.path().join("xdg-state/mimux/monitors");

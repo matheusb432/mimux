@@ -3,7 +3,10 @@
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use mimux_models::connections::ConnectionOrigin;
+use mimux_models::{
+    connections::ConnectionOrigin,
+    resource_monitors::traffic::{TrafficClient, TrafficStreamKind},
+};
 use mimux_wire::{pb, streaming::codec::FrameCodec};
 use prost::Message as _;
 use tokio::sync::{Mutex, Semaphore};
@@ -13,6 +16,7 @@ use wtransport::{Endpoint, Identity, ServerConfig};
 use crate::{
     connections::{ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity},
     state::AppState,
+    traffic::{ByteCounters, CountedRecvStream, CountedSendStream},
 };
 
 mod activity;
@@ -25,8 +29,8 @@ mod remote_hosts;
 mod terminal;
 mod workspace;
 
-pub(crate) type StreamReader = tokio_util::codec::FramedRead<wtransport::RecvStream, FrameCodec>;
-pub(crate) type StreamWriter = tokio_util::codec::FramedWrite<wtransport::SendStream, FrameCodec>;
+pub(crate) type StreamReader = tokio_util::codec::FramedRead<CountedRecvStream, FrameCodec>;
+pub(crate) type StreamWriter = tokio_util::codec::FramedWrite<CountedSendStream, FrameCodec>;
 
 /// One feature stream. Finishing the writer ends it normally; [`reset_stream`] ends it abnormally.
 pub(crate) struct StreamSocket {
@@ -39,7 +43,10 @@ const STREAM_PROTOCOL_VIOLATION: wtransport::VarInt = wtransport::VarInt::from_u
 
 /// Ends a stream after a protocol violation, discarding frames the peer has not received.
 pub(crate) fn reset_stream(writer: &mut StreamWriter) {
-    let _ = writer.get_mut().reset(STREAM_PROTOCOL_VIOLATION);
+    let _ = writer
+        .get_mut()
+        .stream_mut()
+        .reset(STREAM_PROTOCOL_VIOLATION);
 }
 
 struct Ticket {
@@ -231,6 +238,13 @@ impl TransportRuntime {
         let Ok(connection) = request.accept().await else {
             return;
         };
+        let (client, _tracked) = state.traffic.track_connection(
+            TrafficClient::identify(
+                ticket.access.device.clone(),
+                Some(connection.remote_address().ip()),
+            ),
+            connection.quic_connection().clone(),
+        );
         let mut streams = tokio::task::JoinSet::new();
         loop {
             tokio::select! {
@@ -239,14 +253,16 @@ impl TransportRuntime {
                 incoming = connection.accept_bi() => {
                     let Ok((send, receive)) = incoming else { break; };
                     if streams.len() >= 64 { drop((send, receive)); continue; }
+                    let counters = Arc::new(ByteCounters::default());
                     let socket = StreamSocket {
-                        reader: StreamReader::new(receive, FrameCodec),
-                        writer: StreamWriter::new(send, FrameCodec),
+                        reader: StreamReader::new(CountedRecvStream::new(receive, Arc::clone(&counters)), FrameCodec),
+                        writer: StreamWriter::new(CountedSendStream::new(send, Arc::clone(&counters)), FrameCodec),
                     };
                     let state = state.clone();
                     let security = security.clone();
                     let access = ticket.access.clone();
-                    streams.spawn(dispatch(socket, state, security, access));
+                    let traffic = StreamTraffic { client: client.clone(), counters };
+                    streams.spawn(dispatch(socket, state, security, access, traffic));
                 }
             }
         }
@@ -255,22 +271,39 @@ impl TransportRuntime {
     }
 }
 
+/// The client a stream belongs to and what it exchanged, counted under the kind it opens as.
+struct StreamTraffic {
+    client: TrafficClient,
+    counters: Arc<ByteCounters>,
+}
+
 async fn dispatch(
     mut socket: StreamSocket,
     state: AppState,
     security: ConnectionSecurity,
     access: ConnectionAccess,
+    traffic: StreamTraffic,
 ) {
-    let Ok(Some(Ok(bytes))) =
-        tokio::time::timeout(Duration::from_secs(5), socket.reader.next()).await
-    else {
-        return;
+    let opened = tokio::time::timeout(Duration::from_secs(5), socket.reader.next())
+        .await
+        .ok()
+        .flatten()
+        .and_then(Result::ok)
+        .map(pb::StreamOpen::decode);
+    let request = match opened {
+        Some(Ok(open)) => open.request,
+        Some(Err(_)) => {
+            reset_stream(&mut socket.writer);
+            None
+        }
+        None => None,
     };
-    let Ok(open) = pb::StreamOpen::decode(bytes) else {
-        reset_stream(&mut socket.writer);
-        return;
-    };
-    match open.request {
+    let _tracked = state.traffic.track_stream(
+        traffic.client,
+        stream_kind(request.as_ref()),
+        traffic.counters,
+    );
+    match request {
         Some(pb::stream_open::Request::Terminal(hello)) => {
             if let Err(error) =
                 terminal::handle_terminal_socket(socket, state, hello, access.cancellation).await
@@ -323,6 +356,27 @@ async fn dispatch(
             .await;
         }
         _ => {}
+    }
+}
+
+fn stream_kind(request: Option<&pb::stream_open::Request>) -> TrafficStreamKind {
+    use pb::stream_open::Request;
+
+    match request {
+        Some(Request::Terminal(_)) => TrafficStreamKind::Terminal,
+        Some(Request::Activity(_)) => TrafficStreamKind::Activity,
+        Some(Request::ProfileTabs(_)) => TrafficStreamKind::ProfileTabs,
+        Some(Request::SystemSettings(_)) => TrafficStreamKind::SystemSettings,
+        Some(Request::CatalogChanges(_)) => TrafficStreamKind::CatalogChanges,
+        Some(Request::RemoteHosts(_)) => TrafficStreamKind::RemoteHosts,
+        Some(Request::Agents(_)) => TrafficStreamKind::Agents,
+        Some(Request::AppItems(_)) => TrafficStreamKind::AppItems,
+        Some(Request::Usage(_)) => TrafficStreamKind::Usage,
+        Some(Request::Workspace(_)) => TrafficStreamKind::Workspace,
+        Some(Request::GitBranches(_)) => TrafficStreamKind::GitBranches,
+        Some(Request::TaskChanges(_)) => TrafficStreamKind::TaskChanges,
+        Some(Request::Pairing(_)) => TrafficStreamKind::Pairing,
+        None => TrafficStreamKind::Unopened,
     }
 }
 
