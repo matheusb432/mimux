@@ -207,12 +207,13 @@ A project's landing replicates with its record and is one of:
 - A one-line shell command, such as `just land`, run in the worktree in place of all three; pwf then requires `main` to contain the branch head.
 
 Land accepts the IDs of one session, one to five from one project, and reads every task first: active tasks close, done tasks stay as they are, so a rerun after a stop finishes, and backlogged or cancelled tasks refuse the landing.
-It lands the linked worktree whose branch is the tasks' session branch, as [`session.md`](session.md) names it, else the linked worktree containing the caller's working directory; it refuses the main checkout, a worktree on `main` or a detached `HEAD`, and a directory in no worktree.
+It lands the linked worktree whose branch is the tasks' session branch, as [`session.md`](session.md) names it, looking in the project's repository and then in the repository holding the caller's working directory, so work done in another project's repository lands into that repository; else it lands the linked worktree containing the caller's working directory.
+It refuses the main checkout, a worktree on `main` or a detached `HEAD`, and a directory in no worktree.
 
 Before anything moves, land refuses:
 
 - a worktree with changes, including untracked files that are not ignored;
-- a main checkout that is not on `main` or has changes to tracked files;
+- a main checkout that is not on `main`, or that has uncommitted changes, untracked files included, to files the branch changes; its other uncommitted changes stay through the landing;
 - a branch that cannot fast-forward `main`, with a message to rebase onto `main` and verify again, since land does not rebase;
 - worktree artifacts the main checkout already holds, as described below.
 

@@ -27,69 +27,78 @@ pub(crate) struct LandingWorktree {
     pub branch: String,
 }
 
-/// The linked worktree on the tasks' session branch, else the linked worktree containing
-/// `directory`.
+/// The linked worktree on the tasks' session branch, in the project's repository or else in the
+/// repository holding `directory`, else the linked worktree containing `directory`. Looking in
+/// `directory`'s repository lands a task whose work happened in another project's repository.
 pub(crate) async fn locate(
     git: Git,
-    repository: &Path,
+    project_repository: Option<&Path>,
     session_branch: &SessionBranch,
     directory: &Path,
 ) -> Result<LandingWorktree, LandError> {
-    let entries = git.worktrees(repository).await?;
-    let Some((checkout, linked)) = entries.split_first() else {
-        return Err(LandError::NoWorktree {
-            branch: session_branch.to_string(),
-            directory: directory.to_path_buf(),
-        });
-    };
-    let on_session_branch = linked
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some(session_branch.as_ref()));
-    let entry = match on_session_branch {
-        Some(entry) => entry,
-        None => containing(git, checkout, linked, session_branch, directory).await?,
-    };
-    let branch = match entry.branch.as_deref() {
-        None | Some(MAIN_BRANCH) => {
-            return Err(LandError::NoTaskBranch {
-                worktree: entry.path.clone(),
-            });
+    if let Some(repository) = project_repository {
+        // A project directory outside Git holds no worktree, which leaves `directory`'s
+        // repository to search.
+        let entries = git.worktrees(repository).await.unwrap_or_default();
+        if let Some(worktree) = on_session_branch(&entries, session_branch) {
+            return Ok(worktree);
         }
-        Some(branch) => branch.to_string(),
+    }
+    let no_worktree = || LandError::NoWorktree {
+        branch: session_branch.to_string(),
+        directory: directory.to_path_buf(),
     };
-    Ok(LandingWorktree {
-        checkout: checkout.path.clone(),
-        path: entry.path.clone(),
-        branch,
-    })
-}
-
-/// The linked worktree containing `directory`.
-async fn containing<'entries>(
-    git: Git,
-    checkout: &WorktreeEntry,
-    linked: &'entries [WorktreeEntry],
-    session_branch: &SessionBranch,
-    directory: &Path,
-) -> Result<&'entries WorktreeEntry, LandError> {
-    let toplevel = git
+    let Some(toplevel) = git
         .run(directory, &["rev-parse", "--show-toplevel"])
         .await
         .ok()
-        .map(PathBuf::from);
-    let is_toplevel = |path: &Path| toplevel.as_deref().is_some_and(|top| same(path, top));
-    if is_toplevel(&checkout.path) {
+        .map(PathBuf::from)
+    else {
+        return Err(no_worktree());
+    };
+    let entries = git.worktrees(directory).await?;
+    if let Some(worktree) = on_session_branch(&entries, session_branch) {
+        return Ok(worktree);
+    }
+    let Some((checkout, linked)) = entries.split_first() else {
+        return Err(no_worktree());
+    };
+    if same(&checkout.path, &toplevel) {
         return Err(LandError::InMainCheckout {
             checkout: checkout.path.clone(),
             branch: session_branch.to_string(),
         });
     }
+    let entry = linked
+        .iter()
+        .find(|entry| same(&entry.path, &toplevel))
+        .ok_or_else(no_worktree)?;
+    match entry.branch.as_deref() {
+        None | Some(MAIN_BRANCH) => Err(LandError::NoTaskBranch {
+            worktree: entry.path.clone(),
+        }),
+        Some(branch) => Ok(LandingWorktree {
+            checkout: checkout.path.clone(),
+            path: entry.path.clone(),
+            branch: branch.to_string(),
+        }),
+    }
+}
+
+/// The linked worktree on the session branch among one repository's worktrees, whose first entry
+/// is the main checkout.
+fn on_session_branch(
+    entries: &[WorktreeEntry],
+    session_branch: &SessionBranch,
+) -> Option<LandingWorktree> {
+    let (checkout, linked) = entries.split_first()?;
     linked
         .iter()
-        .find(|entry| is_toplevel(&entry.path))
-        .ok_or_else(|| LandError::NoWorktree {
+        .find(|entry| entry.branch.as_deref() == Some(session_branch.as_ref()))
+        .map(|entry| LandingWorktree {
+            checkout: checkout.path.clone(),
+            path: entry.path.clone(),
             branch: session_branch.to_string(),
-            directory: directory.to_path_buf(),
         })
 }
 

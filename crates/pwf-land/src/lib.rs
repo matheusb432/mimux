@@ -1,10 +1,11 @@
 //! Lands verified tasks from their Git worktree on the frontend's host, where the worktree is.
 //!
-//! It refuses a project whose landing is off, a dirty worktree or main checkout, and a branch
-//! that cannot fast-forward main. It then fast-forwards main and the peer boxes' main, or runs the
-//! project's landing command instead, closes the tasks with the landed commit range, and empties
-//! and unregisters the worktree while keeping its folder. `pwf task land` and the MCP child's
-//! `task_land` share it; the server only stores the project's landing and closes the tasks.
+//! It refuses a project whose landing is off, a dirty worktree, uncommitted changes in the main
+//! checkout to files the branch changes, and a branch that cannot fast-forward main. It then
+//! fast-forwards main and the peer boxes' main, or runs the project's landing command instead,
+//! closes the tasks with the landed commit range, and empties and unregisters the worktree while
+//! keeping its folder. `pwf task land` and the MCP child's `task_land` share it; the server only
+//! stores the project's landing and closes the tasks.
 
 mod git;
 mod other_box;
@@ -162,9 +163,12 @@ pub enum LandError {
         checkout: PathBuf,
         branch: Option<String>,
     },
-    #[error("commit or drop the changes in the main checkout {} first:\n{}", checkout.display(), changes.join("\n"))]
-    MainCheckoutDirty {
+    /// Uncommitted changes, including untracked files, to files the branch changes; the main
+    /// checkout's other changes stay through the landing.
+    #[error("commit or drop the main checkout {}'s changes to files {branch} changes first:\n{}", checkout.display(), changes.join("\n"))]
+    MainCheckoutChangesOverlap {
         checkout: PathBuf,
+        branch: String,
         changes: Vec<String>,
     },
     #[error(
@@ -273,15 +277,14 @@ pub async fn land_tasks(
         ProjectLanding::Builtin => Landing::Builtin,
         ProjectLanding::Command(command) => Landing::Command(command),
     };
-    let repository = project
+    let project_repository = project
         .source_value
         .as_deref()
         .and_then(pwf_client::project::expand_home)
-        .filter(|source| source.is_dir())
-        .unwrap_or_else(|| request.directory.clone());
+        .filter(|source| source.is_dir());
     let worktree = worktree::locate(
         git,
-        &repository,
+        project_repository.as_deref(),
         &request.task_ids.branch(),
         &request.directory,
     )
@@ -395,7 +398,7 @@ async fn active_tasks(
 }
 
 async fn check(git: Git, worktree: LandingWorktree) -> Result<Preflight, LandError> {
-    let changes = git.changes(&worktree.path, false).await?;
+    let changes = git.changes(&worktree.path).await?;
     if !changes.is_empty() {
         return Err(LandError::WorktreeDirty {
             worktree: worktree.path,
@@ -413,13 +416,6 @@ async fn check(git: Git, worktree: LandingWorktree) -> Result<Preflight, LandErr
             branch: checkout_branch,
         });
     }
-    let changes = git.changes(checkout, true).await?;
-    if !changes.is_empty() {
-        return Err(LandError::MainCheckoutDirty {
-            checkout: checkout.clone(),
-            changes: listed(changes),
-        });
-    }
     let main_before = git.commit(checkout, MAIN_REFERENCE).await?;
     let branch_head = git
         .commit(checkout, &format!("refs/heads/{}", worktree.branch))
@@ -430,6 +426,23 @@ async fn check(git: Git, worktree: LandingWorktree) -> Result<Preflight, LandErr
     {
         return Err(LandError::BehindMain {
             branch: worktree.branch,
+        });
+    }
+    let landed_files = git
+        .changed_files(checkout, &main_before, &branch_head)
+        .await?;
+    let overlap: Vec<String> = git
+        .uncommitted_files(checkout)
+        .await?
+        .into_iter()
+        .filter(|file| landed_files.contains(&file.path))
+        .map(|file| file.to_string())
+        .collect();
+    if !overlap.is_empty() {
+        return Err(LandError::MainCheckoutChangesOverlap {
+            checkout: checkout.clone(),
+            branch: worktree.branch,
+            changes: listed(overlap),
         });
     }
     let commit_count = git

@@ -59,11 +59,7 @@ impl LandFixture {
             ),
             root,
         };
-        fixture.git(&checkout, &["init", "--quiet"]);
-        fs::write(checkout.join(".gitignore"), ".artifacts/\n").unwrap();
-        fs::write(checkout.join("README.md"), "alpha\n").unwrap();
-        fixture.git(&checkout, &["add", "."]);
-        fixture.git(&checkout, &["commit", "--quiet", "-m", "start"]);
+        fixture.repository(&checkout);
         fixture.database.add_directory_project(
             &project_id("ALP").unwrap(),
             "alpha",
@@ -71,19 +67,35 @@ impl LandFixture {
             &tasks,
         );
         fixture.pwf(&["task", "add", "alpha", "Ship it / ship it"]);
-        let worktree = fixture.worktree.to_string_lossy().into_owned();
-        fixture.git(
-            &checkout,
-            &[
-                "worktree", "add", "--quiet", "-b", "alp1", &worktree, "HEAD",
-            ],
-        );
-        for (file, message) in [("one.txt", "add one"), ("two.txt", "add two")] {
-            fs::write(fixture.worktree.join(file), message).unwrap();
-            fixture.git(&fixture.worktree, &["add", file]);
-            fixture.git(&fixture.worktree, &["commit", "--quiet", "-m", message]);
-        }
+        fixture.session_worktree(&checkout, &fixture.worktree, &["one.txt", "two.txt"]);
         fixture
+    }
+
+    /// Creates a repository on main with one commit that ignores `.artifacts/`.
+    fn repository(&self, checkout: &Path) {
+        fs::create_dir_all(checkout).unwrap();
+        self.git(checkout, &["init", "--quiet"]);
+        fs::write(checkout.join(".gitignore"), ".artifacts/\n").unwrap();
+        fs::write(checkout.join("README.md"), "start\n").unwrap();
+        self.git(checkout, &["add", "."]);
+        self.git(checkout, &["commit", "--quiet", "-m", "start"]);
+    }
+
+    /// Adds the worktree on ALP-0001's session branch, `alp1`, with one commit adding each file.
+    fn session_worktree(&self, checkout: &Path, worktree: &Path, files: &[&str]) {
+        let path = worktree.to_string_lossy().into_owned();
+        self.git(
+            checkout,
+            &["worktree", "add", "--quiet", "-b", "alp1", &path, "HEAD"],
+        );
+        for file in files {
+            fs::write(worktree.join(file), *file).unwrap();
+            self.git(worktree, &["add", file]);
+            self.git(
+                worktree,
+                &["commit", "--quiet", "-m", &format!("add {file}")],
+            );
+        }
     }
 
     fn home(&self) -> PathBuf {
@@ -400,4 +412,100 @@ fn a_landing_command_lands_from_the_worktree_and_must_leave_the_branch_on_main()
         ""
     );
     assert_eq!(fixture.task()["status"], "done");
+}
+
+#[test]
+fn uncommitted_changes_in_the_main_checkout_refuse_only_files_the_branch_changes() {
+    let fixture = LandFixture::new();
+    fixture.set_landing(&["--land", "builtin"]);
+    let main_before = fixture.main(&fixture.checkout);
+    let branch_head = fixture.git(&fixture.worktree, &["rev-parse", "HEAD"]);
+    fs::write(
+        fixture.checkout.join("README.md"),
+        "another session's edit\n",
+    )
+    .unwrap();
+    fs::write(fixture.checkout.join("staged.txt"), "staged").unwrap();
+    fixture.git(&fixture.checkout, &["add", "staged.txt"]);
+    fs::write(fixture.checkout.join("one.txt"), "in the way").unwrap();
+
+    let output = fixture.land();
+
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(
+        message.contains(&format!(
+            "commit or drop the main checkout {}'s changes to files alp1 changes first:\n?? one.txt\n",
+            fixture.checkout.display()
+        )),
+        "{message}"
+    );
+    assert!(!message.contains("README.md"), "{message}");
+    fixture.assert_nothing_moved(&main_before);
+
+    fs::remove_file(fixture.checkout.join("one.txt")).unwrap();
+    let output = fixture.land();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fixture.main(&fixture.checkout), branch_head);
+    assert_eq!(
+        fs::read_to_string(fixture.checkout.join("README.md")).unwrap(),
+        "another session's edit\n"
+    );
+    assert_eq!(
+        fixture.git(&fixture.checkout, &["diff", "--cached", "--name-only"]),
+        "staged.txt"
+    );
+    assert_eq!(fixture.task()["status"], "done");
+}
+
+#[test]
+fn a_worktree_in_another_repository_lands_on_that_repository_main_here_and_on_the_peer() {
+    let mut fixture = LandFixture::new();
+    fixture.set_landing(&["--land", "builtin"]);
+    // The task's work happened in beta, so alpha, the project's repository, holds no worktree.
+    let alpha_worktree = fixture.worktree.to_string_lossy().into_owned();
+    fixture.git(
+        &fixture.checkout,
+        &["worktree", "remove", "--force", &alpha_worktree],
+    );
+    fixture.git(&fixture.checkout, &["branch", "--quiet", "-D", "alp1"]);
+    let alpha_main = fixture.main(&fixture.checkout);
+    let beta = fixture.home().join("src/beta");
+    let beta_worktree = fixture.home().join("src/beta.alp1");
+    fixture.repository(&beta);
+    fixture.session_worktree(&beta, &beta_worktree, &["beta.txt"]);
+    let peer_home = fixture.configure_peer(true).parent().unwrap().to_path_buf();
+    let peer_beta = peer_home.join("beta").to_string_lossy().into_owned();
+    let beta_path = beta.to_string_lossy().into_owned();
+    fixture.git(&peer_home, &["clone", "--quiet", &beta_path, &peer_beta]);
+    let beta_before = fixture.main(&beta);
+    let branch_head = fixture.git(&beta_worktree, &["rev-parse", "HEAD"]);
+
+    let output = fixture.pwf_output(
+        &beta_worktree,
+        &["task", "land", "alp1", "--report", "Shipped."],
+    );
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "landed alp1 on main at {} (1 commit); gus synced; ALP-0001 closed; worktree \
+             removed, continue in {}\n",
+            &branch_head[..12],
+            beta.display()
+        )
+    );
+    assert_eq!(fixture.main(&beta), branch_head);
+    assert_eq!(fixture.main(Path::new(&peer_beta)), branch_head);
+    assert_eq!(fixture.main(&fixture.checkout), alpha_main);
+    assert_eq!(fs::read_dir(&beta_worktree).unwrap().count(), 0);
+    assert_eq!(fixture.git(&beta, &["branch", "--list", "alp1"]), "");
+    let task = fixture.task();
+    assert_eq!(task["status"], "done");
+    assert_eq!(
+        task["commits"],
+        format!("{}..{}", &beta_before[..12], &branch_head[..12])
+    );
 }

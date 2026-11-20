@@ -14,7 +14,7 @@ pub(crate) struct Parameters {
     report: String,
 }
 
-/// Lands from the worktree on the tasks' branch, else the one this process started in.
+/// Lands the tasks' worktree, looking from the directory this process started in.
 pub(crate) async fn execute(
     client: &PwfClient,
     parameters: Parameters,

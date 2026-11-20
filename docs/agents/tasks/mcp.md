@@ -48,7 +48,7 @@ Follow [`architecture.md`](architecture.md) for the frontend boundary and [`veri
   Without a status, `report` and `commits` amend a closed task through `UpdateTask`.
   Reopening a closed task accepts the activation confirmation because the agent requested it.
   Mutations send a fresh request ID.
-- `task_land` takes `ids` and `report` and lands from the worktree on the tasks' branch, else the one containing the child's working directory, through `pwf-land` as [`task.md`](task.md#landing) describes; it returns the status line, or a refusal or failure as an error that says whether `main` moved.
+- `task_land` takes `ids` and `report` and lands from the child's working directory through `pwf-land` as [`task.md`](task.md#landing) describes; it returns the status line, or a refusal or failure as an error that says whether `main` moved.
   The landing command's output goes to the child's stderr.
   `project` with an ID reports the project's `landing:`.
 - Each claim keeps one `ClaimTask` stream open for the life of the process; the server releases it when the agent exits.

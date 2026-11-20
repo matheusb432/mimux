@@ -1,6 +1,8 @@
 //! Runs the local Git commands land needs, each within a time limit.
 
 use std::{
+    collections::HashSet,
+    fmt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -25,6 +27,21 @@ pub enum GitError {
     },
     #[error(transparent)]
     Program(#[from] ProgramError),
+}
+
+/// One file `git status --porcelain` reports; [`fmt::Display`] writes its status line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UncommittedFile {
+    /// The two status letters, such as ` M` or `??`.
+    pub status: String,
+    /// The path from the checkout's root.
+    pub path: String,
+}
+
+impl fmt::Display for UncommittedFile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} {}", self.status, self.path)
+    }
 }
 
 /// One entry of `git worktree list`; the first is the main checkout.
@@ -89,24 +106,60 @@ impl Git {
         Ok(parse_worktrees(&listed))
     }
 
-    /// Changed and, unless `tracked_only`, untracked files that are not ignored, one
-    /// `git status --porcelain` line each.
-    pub(crate) async fn changes(
-        self,
-        directory: &Path,
-        tracked_only: bool,
-    ) -> Result<Vec<String>, GitError> {
-        let untracked = if tracked_only {
-            "--untracked-files=no"
-        } else {
-            "--untracked-files=normal"
-        };
+    /// Changed files and untracked files that are not ignored, one `git status --porcelain` line
+    /// each, an untracked folder as one line.
+    pub(crate) async fn changes(self, directory: &Path) -> Result<Vec<String>, GitError> {
         let status = self
-            .run(directory, &["status", "--porcelain", untracked])
+            .run(
+                directory,
+                &["status", "--porcelain", "--untracked-files=normal"],
+            )
             .await?;
         Ok(status
             .lines()
             .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Every changed file, staged or not, and every untracked file that is not ignored, each by
+    /// its own path, so a rename shows as its two paths.
+    pub(crate) async fn uncommitted_files(
+        self,
+        directory: &Path,
+    ) -> Result<Vec<UncommittedFile>, GitError> {
+        let status = self
+            .run(
+                directory,
+                &[
+                    "status",
+                    "--porcelain",
+                    "-z",
+                    "--untracked-files=all",
+                    "--no-renames",
+                ],
+            )
+            .await?;
+        Ok(parse_uncommitted_files(&status))
+    }
+
+    /// The files whose content differs between two commits, each by its own path, so a rename
+    /// shows as its two paths.
+    pub(crate) async fn changed_files(
+        self,
+        directory: &Path,
+        from: &str,
+        to: &str,
+    ) -> Result<HashSet<String>, GitError> {
+        let listed = self
+            .run(
+                directory,
+                &["diff", "--name-only", "--no-renames", "-z", from, to],
+            )
+            .await?;
+        Ok(listed
+            .split('\0')
+            .filter(|path| !path.is_empty())
             .map(str::to_string)
             .collect())
     }
@@ -180,6 +233,20 @@ fn parse_worktrees(listed: &str) -> Vec<WorktreeEntry> {
     }
     entries.extend(current);
     entries
+}
+
+/// Parses `git status --porcelain -z --no-renames`: a NUL-terminated `XY PATH` entry per file.
+fn parse_uncommitted_files(listed: &str) -> Vec<UncommittedFile> {
+    listed
+        .split('\0')
+        .filter_map(|entry| {
+            let (status, path) = (entry.get(..2)?, entry.get(3..)?);
+            (!path.is_empty()).then(|| UncommittedFile {
+                status: status.to_string(),
+                path: path.to_string(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
