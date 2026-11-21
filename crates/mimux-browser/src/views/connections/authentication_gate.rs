@@ -18,6 +18,10 @@ use mimux_models::{
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::ErrorReason;
 
+mod install_before_pairing;
+
+use install_before_pairing::InstallBeforePairing;
+
 use super::{
     connection_status::AuthenticationState,
     contract_reload::{reload_for_contract, reload_reaches_new_client},
@@ -27,6 +31,7 @@ use super::{
     gateway_monitor::follow_gateway_reachability,
     page_start::{record_page_restart, report_page_start},
     pair_device,
+    pasted_pairing::PastedPairing,
     version_notice::{self, VersionMismatch},
     workspace_boxes,
 };
@@ -34,12 +39,14 @@ use crate::{
     shared::{
         app_shell,
         browser_storage::{BrowserStorageKey, local_storage},
+        clipboard,
         foreground::ForegroundContext,
         grpc::RequestError,
         snapshot_store::SnapshotStore,
         ui::{
             button::{Button, ButtonType, ButtonVariant},
             field_label::FieldLabel,
+            lucide_icon::LucideIcon,
             text_input::{TextInput, TextInputSurface},
         },
         unsaved_changes::use_guarded_navigate,
@@ -75,6 +82,16 @@ struct PairingEntry {
     setup: bool,
 }
 
+impl PairingEntry {
+    /// The code a pairing link brought, which the install screen shows so the Home Screen app,
+    /// whose storage is separate from the browser's, can pair with it; a setup link brings none.
+    fn linked_code(&self) -> Option<PairingCredential> {
+        (!self.setup)
+            .then(|| PairingCredential::parse(self.credential.clone()).ok())
+            .flatten()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct ConnectionSession {
     pub state: RwSignal<AuthenticationState>,
@@ -87,6 +104,8 @@ pub(crate) struct ConnectionSession {
     /// A pairing check is running.
     pub checking: Signal<bool>,
     install_first: RwSignal<bool>,
+    /// The code the page's pairing link brought, kept after the link leaves the address bar.
+    linked_code: StoredValue<Option<PairingCredential>>,
     credential: RwSignal<String>,
     label: RwSignal<String>,
     pending: RwSignal<bool>,
@@ -297,6 +316,9 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let device_id = RwSignal::new(None);
     let refresh = RwSignal::new(0_u32);
     let checked_generation = RwSignal::new(None);
+    let linked_code = StoredValue::new(
+        entry.with_value(|entry| entry.as_ref().and_then(PairingEntry::linked_code)),
+    );
     let initial_credential = entry
         .get_value()
         .map_or_else(String::new, |entry| entry.credential);
@@ -363,6 +385,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         refresh,
         checking: Signal::derive(move || checked_generation.get() != Some(refresh.get())),
         install_first,
+        linked_code,
         credential,
         label,
         pending,
@@ -611,19 +634,7 @@ pub(super) fn PairingForm() -> impl IntoView {
             <Show when=move || {
                 install_first.get() && session.state.get() == AuthenticationState::Unpaired
             }>
-                <div data-testid="install-before-pairing" class="connection-install">
-                    <h2 class="connection-title">{t_string!(i18n, connections.install_title)}</h2>
-                    <p class="connection-description">
-                        {t_string!(i18n, connections.install_hint)}
-                    </p>
-                    <InstallationGuide />
-                    <Button
-                        variant=ButtonVariant::Secondary
-                        on_click=Callback::new(move |()| install_first.set(false))
-                    >
-                        {t_string!(i18n, connections.continue_browser)}
-                    </Button>
-                </div>
+                <InstallBeforePairing session />
             </Show>
             <Show when=move || {
                 !install_first.get() || session.state.get() != AuthenticationState::Unpaired
@@ -697,6 +708,23 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
         (attempted.get() && label.with(Option::is_none))
             .then(|| t_string!(i18n, connections.name_error).to_owned())
     });
+    let paste_notice = RwSignal::new(None::<PasteNotice>);
+    let paste_message = move || {
+        paste_notice.with(|notice| {
+            notice.as_ref().map(|notice| match notice {
+                PasteNotice::NoCode => t_string!(i18n, connections.paste_no_code).to_owned(),
+                PasteNotice::OtherOrigin(origin) => {
+                    t_string!(
+                        i18n,
+                        connections.paste_other_origin,
+                        origin = origin.as_str()
+                    )
+                }
+                PasteNotice::Unreadable => t_string!(i18n, connections.paste_unreadable).to_owned(),
+            })
+        })
+    };
+    let paste = paste_and_pair(session, attempted, label, paste_notice);
     view! {
         <form
             novalidate
@@ -721,23 +749,53 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                         label=t_string!(i18n, connections.code)
                         hint=t_string!(i18n, connections.code_hint)
                     />
-                    <TextInput
-                        id="pairing-code-input"
-                        name="pairing-code"
-                        value=session.credential
-                        on_input=Callback::new(move |value| {
-                            session.credential.set(value);
-                            session.error.set(None);
-                        })
-                        placeholder="000000"
-                        aria_label=t_string!(i18n, connections.code)
-                        max_length=6
-                        input_mode="numeric"
-                        autocomplete="one-time-code"
-                        required=true
-                        surface=TextInputSurface::Raised
-                        error=credential_error
-                    />
+                    <div class="connection-code-entry">
+                        <TextInput
+                            id="pairing-code-input"
+                            name="pairing-code"
+                            value=session.credential
+                            on_input=Callback::new(move |value| {
+                                session.credential.set(value);
+                                session.error.set(None);
+                                paste_notice.set(None);
+                            })
+                            placeholder="000000"
+                            aria_label=t_string!(i18n, connections.code)
+                            max_length=6
+                            input_mode="numeric"
+                            autocomplete="one-time-code"
+                            required=true
+                            surface=TextInputSurface::Raised
+                            error=credential_error
+                        />
+                        {clipboard::clipboard_read_supported()
+                            .then(|| {
+                                view! {
+                                    <Button
+                                        variant=ButtonVariant::Secondary
+                                        on_click=paste
+                                        test_id="pairing-paste-code"
+                                    >
+                                        <LucideIcon icon=icondata::LuClipboardPaste size=16 />
+                                        {t_string!(i18n, connections.paste_code)}
+                                    </Button>
+                                }
+                            })}
+                        {move || {
+                            paste_message()
+                                .map(|message| {
+                                    view! {
+                                        <p
+                                            role="alert"
+                                            class="connection-paste-notice"
+                                            data-testid="pairing-paste-notice"
+                                        >
+                                            {message}
+                                        </p>
+                                    }
+                                })
+                        }}
+                    </div>
                 </div>
                 <div class="connection-field">
                     <FieldLabel
@@ -773,6 +831,74 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
     }
 }
 
+/// Why a paste did not pair, shown under the code field until the user types.
+#[derive(Clone, Debug)]
+enum PasteNotice {
+    NoCode,
+    /// The pasted link pairs with this other box, not the one that served the app.
+    OtherOrigin(ConnectionOrigin),
+    /// The browser refused or did not finish the clipboard read.
+    Unreadable,
+}
+
+/// Reads the clipboard within the tap's user activation, which iOS requires, and pairs with a
+/// code it finds for the page's box.
+fn paste_and_pair(
+    session: ConnectionSession,
+    attempted: RwSignal<bool>,
+    label: Signal<Option<ConnectionLabel>>,
+    paste_notice: RwSignal<Option<PasteNotice>>,
+) -> Callback<()> {
+    let gateway = expect_context::<Gateway>();
+    Callback::new(move |()| {
+        if session.pending.get_untracked() {
+            return;
+        }
+        let request = clipboard::request_clipboard_read();
+        paste_notice.set(None);
+        spawn_local(async move {
+            let text = match request {
+                Ok(request) => request.resolve().await,
+                Err(error) => Err(error),
+            };
+            if paste_notice.is_disposed() {
+                return;
+            }
+            let pasted = match text {
+                Ok(text) => PastedPairing::from_text(&text, &gateway.page()),
+                Err(error) => {
+                    crate::shared::error::log_error("reading the pairing code failed", error);
+                    paste_notice.set(Some(PasteNotice::Unreadable));
+                    return;
+                }
+            };
+            let Some(code) = pasted_code(pasted, paste_notice) else {
+                return;
+            };
+            session.credential.set(code.expose().to_owned());
+            session.error.set(None);
+            attempted.set(true);
+            if let Some(label) = label.get_untracked() {
+                session.pair.run((code, label));
+            }
+        });
+    })
+}
+
+/// The code a paste found, or none after saying why under the code field.
+fn pasted_code(
+    pasted: PastedPairing,
+    paste_notice: RwSignal<Option<PasteNotice>>,
+) -> Option<PairingCredential> {
+    let notice = match pasted {
+        PastedPairing::Code(code) => return Some(code),
+        PastedPairing::OtherOrigin(origin) => PasteNotice::OtherOrigin(origin),
+        PastedPairing::NoCode => PasteNotice::NoCode,
+    };
+    paste_notice.set(Some(notice));
+    None
+}
+
 fn phone_browser() -> bool {
     let Some(window) = web_sys::window() else {
         return false;
@@ -790,114 +916,28 @@ fn phone_browser() -> bool {
     window.is_secure_context() && !standalone && narrow_touch
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InstallPlatform {
-    Apple,
-    Android,
-    Other,
-}
-
-impl InstallPlatform {
-    fn from_browser(user_agent: &str, touch_points: i32) -> Self {
-        if user_agent.contains("iPhone")
-            || user_agent.contains("iPad")
-            || user_agent.contains("iPod")
-            || (user_agent.contains("Macintosh") && touch_points > 1)
-        {
-            Self::Apple
-        } else if user_agent.contains("Android") {
-            Self::Android
-        } else {
-            Self::Other
-        }
-    }
-}
-
-#[component]
-fn InstallationGuide() -> impl IntoView {
-    let i18n = use_i18n();
-    let platform = web_sys::window().map_or(InstallPlatform::Other, |window| {
-        let navigator = window.navigator();
-        InstallPlatform::from_browser(
-            &navigator.user_agent().unwrap_or_default(),
-            navigator.max_touch_points(),
-        )
-    });
-    view! {
-        <InstallPlatformSteps platform />
-        <details>
-            <summary class="connection-details-toggle">
-                {t_string!(i18n, connections.other_device)}
-            </summary>
-            {(platform != InstallPlatform::Apple)
-                .then(|| {
-                    view! {
-                        <h3 class="connection-heading">
-                            {t_string!(i18n, connections.apple_devices)}
-                        </h3>
-                        <InstallPlatformSteps platform=InstallPlatform::Apple />
-                    }
-                })}
-            {(platform != InstallPlatform::Android)
-                .then(|| {
-                    view! {
-                        <h3 class="connection-heading">"Android"</h3>
-                        <InstallPlatformSteps platform=InstallPlatform::Android />
-                    }
-                })}
-        </details>
-    }
-}
-
-#[component]
-fn InstallPlatformSteps(platform: InstallPlatform) -> impl IntoView {
-    let i18n = use_i18n();
-    let instruction = match platform {
-        InstallPlatform::Apple => {
-            t_string!(i18n, connections.install_apple)
-        }
-        InstallPlatform::Android => {
-            t_string!(i18n, connections.install_android)
-        }
-        InstallPlatform::Other => {
-            t_string!(i18n, connections.install_other)
-        }
-    };
-    view! {
-        <ol class="connection-install-steps">
-            <li>{instruction}</li>
-            <li>{t_string!(i18n, connections.install_open)}</li>
-        </ol>
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::InstallPlatform;
+    use mimux_models::connections::PairingCredential;
+
+    use super::PairingEntry;
+
+    fn entry(credential: &str, setup: bool) -> PairingEntry {
+        PairingEntry {
+            credential: credential.to_owned(),
+            setup,
+        }
+    }
 
     #[test]
-    fn installation_instructions_follow_the_device() {
-        for agent in ["Mozilla iPhone", "Mozilla iPad", "Mozilla iPod"] {
-            assert_eq!(
-                InstallPlatform::from_browser(agent, 1),
-                InstallPlatform::Apple
-            );
-        }
+    fn only_a_pairing_links_code_reaches_the_install_screen() {
+        let linked = entry("123456", false).linked_code();
+
         assert_eq!(
-            InstallPlatform::from_browser("Mozilla Macintosh", 5),
-            InstallPlatform::Apple
+            linked.as_ref().map(PairingCredential::expose),
+            Some("123456")
         );
-        assert_eq!(
-            InstallPlatform::from_browser("Mozilla Macintosh", 0),
-            InstallPlatform::Other
-        );
-        assert_eq!(
-            InstallPlatform::from_browser("Mozilla Android", 5),
-            InstallPlatform::Android
-        );
-        assert_eq!(
-            InstallPlatform::from_browser("Mozilla Linux", 0),
-            InstallPlatform::Other
-        );
+        assert!(entry("123456", true).linked_code().is_none());
+        assert!(entry("12345x", false).linked_code().is_none());
     }
 }

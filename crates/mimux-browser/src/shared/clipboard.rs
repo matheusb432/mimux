@@ -45,6 +45,13 @@ pub(crate) fn request_clipboard_read() -> Result<ClipboardReadRequest, Clipboard
     Ok(ClipboardReadRequest(promise))
 }
 
+/// The browser offers clipboard reads, which browsers expose on secure pages.
+pub(crate) fn clipboard_read_supported() -> bool {
+    browser_clipboard()
+        .and_then(|clipboard| clipboard_function(&clipboard, "readText"))
+        .is_ok()
+}
+
 /// Starts writing `text` to the clipboard immediately and returns a future for the outcome.
 pub(crate) fn copy_text(text: &str) -> impl Future<Output = Result<(), ClipboardError>> + use<> {
     let request = request_clipboard_write(text);

@@ -21,6 +21,7 @@ pub(crate) mod page_start;
 mod pair_device;
 mod pairing_address;
 mod pairing_code;
+mod pasted_pairing;
 mod remote_ssh_hosts;
 mod secure_access_setup;
 pub(crate) mod version_notice;

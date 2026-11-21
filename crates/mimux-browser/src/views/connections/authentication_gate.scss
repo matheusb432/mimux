@@ -7,4 +7,60 @@
     flex-direction: column;
     gap: ui.space(4);
   }
+
+  .connection-linked-code {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(2);
+    border-radius: var(--radius-lg);
+    background-color: var(--bg2);
+    padding: ui.space(4);
+  }
+
+  .connection-linked-code-label {
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+  }
+
+  .connection-linked-code-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+  }
+
+  .connection-linked-code-status {
+    @include ui.type(sm);
+    color: var(--dim);
+
+    &:empty {
+      display: none;
+    }
+
+    &[data-state="failed"] {
+      color: var(--danger);
+    }
+  }
+
+  .connection-code-entry {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: ui.space(2);
+
+    // The field's one-line error slot runs on under the button instead of wrapping in its column.
+    .ui-field-error {
+      white-space: nowrap;
+    }
+  }
+
+  .connection-paste-notice {
+    grid-column: 1 / -1;
+    @include ui.type(sm);
+    line-height: var(--leading-relaxed);
+    color: var(--danger);
+  }
 }
