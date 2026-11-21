@@ -1,9 +1,9 @@
 use clap::{Args, Subcommand};
 use mimux_client::request;
 use mimux_models::{
-    TerminalAction, TerminalActionConfiguration, TerminalActionDefinition, TerminalActionId,
-    TerminalActionPlacement, TerminalActionPlacements, TerminalBuiltInAction,
-    TerminalKeyCombinationModifier, connections::ConfiguredServerPort,
+    TerminalActionAppearance, TerminalActionCatalog, TerminalActionConfiguration,
+    TerminalActionDefinition, TerminalActionId, TerminalActionPlacement, TerminalActionPlacements,
+    TerminalBuiltInAction, TerminalKeyCombinationModifier, connections::ConfiguredServerPort,
 };
 use mimux_wire::pb;
 use serde::Deserialize;
@@ -76,16 +76,16 @@ pub(super) async fn run(
             return Outcome::mutation("Added terminal action", id, arguments.json);
         }
         Command::List | Command::Get { .. } => {
-            let records = client
+            let response = client
                 .terminal_actions()
                 .list_terminal_actions(request(pb::ListTerminalActionsRequest {}))
                 .await
                 .map_err(|status| rpc::error(&status))?
-                .into_inner()
-                .actions
-                .into_iter()
-                .map(action_json)
-                .collect::<Result<Vec<_>, _>>()?;
+                .into_inner();
+            let records = catalog_json(
+                &TerminalActionCatalog::try_from(response)
+                    .map_err(|error| Error::Unexpected(error.to_string()))?,
+            );
             if let Command::Get { id } = arguments.command {
                 let record = records
                     .into_iter()
@@ -159,12 +159,19 @@ pub(super) async fn run(
     Outcome::mutation("Updated terminal action", id.into_inner(), arguments.json)
 }
 
-fn action_json(action: pb::TerminalAction) -> Result<Value, Error> {
-    let action =
-        TerminalAction::try_from(action).map_err(|error| Error::Unexpected(error.to_string()))?;
-    Ok(
-        json!({"id": *action.id().as_ref(), "configuration": configuration_json(action.configuration())}),
-    )
+/// Lists an action whose kind this build does not know with the definition kind `unsupported`.
+fn catalog_json(catalog: &TerminalActionCatalog) -> Vec<Value> {
+    let supported = catalog.supported().iter().map(|action| {
+        json!({"id": *action.id().as_ref(), "configuration": configuration_json(action.configuration())})
+    });
+    let unsupported = catalog.unsupported().iter().map(|action| {
+        json!({"id": *action.id().as_ref(), "configuration": {"appearance": action.appearance().map(appearance_json), "definition": {"kind": "unsupported"}}})
+    });
+    supported.chain(unsupported).collect()
+}
+
+fn appearance_json(appearance: &TerminalActionAppearance) -> Value {
+    json!({"label": appearance.label().map(ToString::to_string), "icon": appearance.icon().to_string(), "color": appearance.color().map(|color| color.to_string())})
 }
 
 fn placements_json(id: TerminalActionId, placements: &TerminalActionPlacements) -> Value {
@@ -186,7 +193,7 @@ fn configuration_json(configuration: &TerminalActionConfiguration) -> Value {
             json!({"kind": "built_in", "action": action.as_str()})
         }
     };
-    json!({"appearance": configuration.appearance().map(|appearance| json!({"label": appearance.label().map(ToString::to_string), "icon": appearance.icon().to_string(), "color": appearance.color().map(|color| color.to_string())})), "definition": definition})
+    json!({"appearance": configuration.appearance().map(appearance_json), "definition": definition})
 }
 
 #[derive(Deserialize)]
