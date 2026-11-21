@@ -1,6 +1,6 @@
 //! The project `work`, whose sessions run in a private tmux server, with stand-ins for pwf and
-//! git-tools first on its `PATH`. Each stand-in runs under its tool's name, the process name
-//! mimux recognizes, and exits on the first key it reads.
+//! git-tools first on its `PATH`. Each stand-in records its arguments, runs under its tool's name,
+//! the process name mimux recognizes, and exits on the first key it reads.
 
 use std::{
     ffi::OsString,
@@ -11,26 +11,37 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
-use mimux_browser_benchmarks::app::{ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed};
 
-pub(super) const PROJECT_ID: &str = "WRK";
-const PROJECT_NAME: &str = "work";
+use crate::app::{ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed};
+
+pub const PROJECT_ID: &str = "WRK";
+pub const PROJECT_NAME: &str = "work";
+/// The stand-ins the fixture puts first on the sessions' `PATH`.
+const STAND_IN_TOOLS: [&str; 2] = ["pwf", "git-tools"];
+/// Separates the arguments of one invocation in a stand-in's record, which holds one per line.
+const STAND_IN_ARGUMENT_SEPARATOR: char = '\u{1f}';
 /// The project's sessions the fixture starts: its main session and a second one.
 const SESSIONS: [&str; 2] = ["work", "work-1"];
 const TMUX_COMMAND_MAX: Duration = Duration::from_secs(10);
 
-/// The disposable home, runtime, and tmux server the check's server uses.
-pub(super) struct Fixture {
+/// The disposable home, runtime, and tmux server a check's server uses.
+pub struct TmuxProjectFixture {
     tmux: Tmux,
-    _root: tempfile::TempDir,
+    project: PathBuf,
+    stand_in_records: PathBuf,
+    root: tempfile::TempDir,
 }
 
-impl Fixture {
+impl TmuxProjectFixture {
     /// Starts the project's sessions and returns the options that start a server on them, with
-    /// its home, runtime, and cache directories inside the fixture.
-    pub(super) fn create() -> Result<(Self, ServerOptions)> {
+    /// its home, runtime, and cache directories inside a fixture folder named after `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the folders, the stand-ins, or the tmux server cannot be made.
+    pub fn create(prefix: &str) -> Result<(Self, ServerOptions)> {
         let root = tempfile::Builder::new()
-            .prefix("mimux-tool-tabs-")
+            .prefix(prefix)
             .tempdir()
             .context("creating the fixture folder")?;
         let directory = |name: &str| -> Result<PathBuf> {
@@ -63,11 +74,13 @@ impl Fixture {
             .path()
             .to_path_buf();
         let bash = find_executable("bash")?;
-        for tool in ["pwf", "git-tools"] {
+        let stand_in_records = directory("stand-in-arguments")?;
+        for tool in STAND_IN_TOOLS {
+            let record = shell_quote(&stand_in_records.join(tool))?;
             write_executable(
                 &executables.join(tool),
                 &format!(
-                    "#!{}\nprintf '{tool} stand-in: %s\\n' \"$*\"\nstty -icanon -echo min 1\nexec -a {tool} head -c 1 >/dev/null\n",
+                    "#!{}\n(IFS=$'\\x1f'; printf '%s\\n' \"$*\") >> {record}\nprintf '{tool} stand-in: %s\\n' \"$*\"\nstty -icanon -echo min 1\nexec -a {tool} head -c 1 >/dev/null\n",
                     path_text(&bash)?
                 ),
             )?;
@@ -108,11 +121,62 @@ impl Fixture {
                 ["SHELL", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME"].contains(&name.as_str())
             })
             .collect();
-        Ok((Self { tmux, _root: root }, options))
+        Ok((
+            Self {
+                tmux,
+                project,
+                stand_in_records,
+                root,
+            },
+            options,
+        ))
+    }
+
+    /// The project's folder, where its sessions start.
+    #[must_use]
+    pub fn project_directory(&self) -> &Path {
+        &self.project
+    }
+
+    /// An empty folder inside the fixture, made on first use, such as for a project's pwf tasks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the folder cannot be made.
+    pub fn scratch_directory(&self, name: &str) -> Result<PathBuf> {
+        let path = self.root.path().join("scratch").join(name);
+        fs::create_dir_all(&path).with_context(|| format!("creating {}", path.display()))?;
+        Ok(path)
+    }
+
+    /// The arguments of each run of `tool`'s stand-in so far, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a tool without a stand-in and a record that cannot be read.
+    pub fn stand_in_invocations(&self, tool: &str) -> Result<Vec<Vec<String>>> {
+        ensure!(
+            STAND_IN_TOOLS.contains(&tool),
+            "the fixture has no stand-in for {tool}"
+        );
+        let record = self.stand_in_records.join(tool);
+        if !record.exists() {
+            return Ok(Vec::new());
+        }
+        let text =
+            fs::read_to_string(&record).with_context(|| format!("reading {}", record.display()))?;
+        Ok(text
+            .lines()
+            .map(|line| {
+                line.split(STAND_IN_ARGUMENT_SEPARATOR)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .collect())
     }
 }
 
-impl Drop for Fixture {
+impl Drop for TmuxProjectFixture {
     fn drop(&mut self) {
         let _ = self.tmux.run(&["kill-server"]);
     }

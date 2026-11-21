@@ -8,9 +8,6 @@ use super::{guided_tour::GuidedTourAnchor, reduced_motion::prefers_reduced_motio
 
 #[path = "tab_rail/drawer.rs"]
 pub mod drawer;
-#[cfg(target_arch = "wasm32")]
-#[path = "tab_rail/long_press.rs"]
-mod long_press;
 #[path = "tab_rail/scrub.rs"]
 pub(crate) mod scrub;
 
@@ -445,7 +442,7 @@ pub fn TabRailItemTrigger(
 ) -> impl IntoView {
     let class = format!("{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-item-trigger");
     #[cfg(target_arch = "wasm32")]
-    long_press::install(node_ref, on_long_press);
+    super::long_press::install(node_ref, on_long_press);
     #[cfg(not(target_arch = "wasm32"))]
     let _ = on_long_press;
 

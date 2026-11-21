@@ -366,6 +366,13 @@ e2e-tool-tabs:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin tool_tabs_check
 
+# Check, in headless Chromium at phone size against a stand-in pwf, that marking two tasks in the tasks sheet and starting them runs one `pwf session` on both.
+[group('quality')]
+e2e-task-session:
+    @just build
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin task_session_check
+
 # Check the different-version notice in headless Chromium at phone size against a client and server built with a fixed build identity, writing screenshots under `.artifacts/version-notice-check/`.
 [group('quality')]
 e2e-version-notice:

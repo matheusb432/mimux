@@ -1703,6 +1703,18 @@
     "empty_body": "Esta tarefa não tem descrição.",
     "back": "Tarefas",
     "listed_one": "{{ count }} tarefa aberta",
-    "listed_other": "{{ count }} tarefas abertas"
+    "listed_other": "{{ count }} tarefas abertas",
+    "hold_hint": "Segure uma tarefa para marcar várias para uma sessão",
+    "marked_one": "{{ count }} marcada",
+    "marked_other": "{{ count }} marcadas",
+    "start_marked_one": "Iniciar {{ count }} tarefa",
+    "start_marked_other": "Iniciar {{ count }} tarefas",
+    "marks_full": "Uma sessão aceita no máximo {{ count }} tarefas",
+    "session_title_one": "Uma sessão com {{ count }} tarefa",
+    "session_title_other": "Uma sessão com {{ count }} tarefas",
+    "session_tasks_one": "{{ count }} tarefa",
+    "session_tasks_other": "{{ count }} tarefas",
+    "session_where": "nova sessão deste projeto",
+    "unmark": "Desmarcar {{ id }}"
   }
 }

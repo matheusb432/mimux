@@ -1703,6 +1703,18 @@
     "empty_body": "This task has no description.",
     "back": "Tasks",
     "listed_one": "{{ count }} open task",
-    "listed_other": "{{ count }} open tasks"
+    "listed_other": "{{ count }} open tasks",
+    "hold_hint": "Hold a task to mark several for one session",
+    "marked_one": "{{ count }} marked",
+    "marked_other": "{{ count }} marked",
+    "start_marked_one": "Start {{ count }} task",
+    "start_marked_other": "Start {{ count }} tasks",
+    "marks_full": "{{ count }} tasks is the most one session takes",
+    "session_title_one": "One session on {{ count }} task",
+    "session_title_other": "One session on {{ count }} tasks",
+    "session_tasks_one": "{{ count }} task",
+    "session_tasks_other": "{{ count }} tasks",
+    "session_where": "new session of this project",
+    "unmark": "Unmark {{ id }}"
   }
 }

@@ -1,5 +1,5 @@
-//! Starts an agent on a task: `pwf session` with pwf's defaults, typed into a new session of the
-//! task's project on the machine of the workspace context that asked.
+//! Starts an agent on tasks: `pwf session` with pwf's defaults, typed into a new session of the
+//! tasks' project on the machine of the workspace context that asked.
 
 use mimux_client::{MimuxClient, host_request};
 use mimux_models::{
@@ -11,28 +11,32 @@ use mimux_wire::pb::{RunTerminalCommandRequest, run_terminal_command_request::Ta
 use pwf_models::task::TaskId;
 use tonic::Status;
 
-/// The `pwf session` command line that claims `task` and starts pwf's default agent on it.
-pub(crate) fn session_command(task: &TaskId) -> Option<String> {
-    let id = AgentTaskId::try_new(task.to_string()).ok()?;
-    let tasks = TaskSessionTasks::try_new(AgentTaskIds::try_new(vec![id]).ok()?).ok()?;
-    Some(
-        TaskSession {
-            tasks,
-            choices: TaskSessionChoices::default(),
-        }
-        .shell_line(),
-    )
+/// The tasks as one `pwf session` takes them, in the order given; `None` when pwf could not take
+/// them together, such as tasks of several projects.
+pub(crate) fn session_tasks(tasks: &[TaskId]) -> Option<TaskSessionTasks> {
+    let ids = tasks
+        .iter()
+        .map(|task| AgentTaskId::try_new(task.to_string()).ok())
+        .collect::<Option<Vec<_>>>()?;
+    TaskSessionTasks::try_new(AgentTaskIds::try_new(ids).ok()?).ok()
+}
+
+/// The `pwf session` command line that claims `tasks` and starts pwf's default agent on them.
+pub(crate) fn session_command(tasks: &TaskSessionTasks) -> String {
+    TaskSession {
+        tasks: tasks.clone(),
+        choices: TaskSessionChoices::default(),
+    }
+    .shell_line()
 }
 
 /// Starts the session and names it absolutely.
-pub(crate) async fn start_task(
+pub(crate) async fn start_session(
     client: &MimuxClient,
     context: &HostSession,
     project: &ProjectId,
-    task: &TaskId,
+    tasks: &TaskSessionTasks,
 ) -> Result<HostSession, Status> {
-    let command = session_command(task)
-        .ok_or_else(|| Status::invalid_argument("pwf session cannot start this task"))?;
     let gateway = client.gateway_machine();
     let host = gateway.relative_host(context.host());
     let ran = client
@@ -41,7 +45,7 @@ pub(crate) async fn start_task(
             host: host.as_ref().map(ToString::to_string),
             target: Some(Target::ProjectId(project.to_string())),
             directory: None,
-            command,
+            command: session_command(tasks),
             busy_allowed: false,
             posix_shell_required: true,
             idle_session_name: None,
@@ -62,13 +66,35 @@ pub(crate) async fn start_task(
 mod tests {
     use super::*;
 
+    fn tasks(ids: &[&str]) -> Option<TaskSessionTasks> {
+        let ids: Vec<TaskId> = ids.iter().map(|id| TaskId::try_new(*id).unwrap()).collect();
+        session_tasks(&ids)
+    }
+
     #[test]
     fn the_command_claims_the_task_and_skips_pwfs_confirmation() {
-        let task = TaskId::try_new("MUX-0496").unwrap();
-
         assert_eq!(
-            session_command(&task).as_deref(),
+            tasks(&["MUX-0496"])
+                .as_ref()
+                .map(session_command)
+                .as_deref(),
             Some("pwf session MUX-0496 -y")
         );
+    }
+
+    #[test]
+    fn several_tasks_go_to_pwf_as_one_comma_separated_word_in_the_order_given() {
+        assert_eq!(
+            tasks(&["MUX-0501", "MUX-0496"])
+                .as_ref()
+                .map(session_command)
+                .as_deref(),
+            Some("pwf session MUX-0501,MUX-0496 -y")
+        );
+    }
+
+    #[test]
+    fn tasks_of_several_projects_make_no_session() {
+        assert_eq!(tasks(&["MUX-0496", "PWF-0012"]), None);
     }
 }

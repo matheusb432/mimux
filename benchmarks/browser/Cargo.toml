@@ -17,9 +17,11 @@ mimux-wire = { workspace = true, features = ["grpc"] }
 parking_lot = "0.12.5"
 playwright-rs = { version = "=0.18.0", default-features = false, features = ["native-tls", "ring"] }
 prost = { workspace = true }
+pwf-wire = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+tonic = { workspace = true, features = ["transport"] }
 tokio = { workspace = true, features = [
     "io-util",
     "macros",

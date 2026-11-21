@@ -1,3 +1,6 @@
+//! Holding a button still runs an action in place of its click: half a second without moving
+//! more than a few pixels, after which the click that ends the press is swallowed.
+
 use std::time::Duration;
 
 use leptos::{
@@ -9,7 +12,7 @@ use leptos_use_event_listener::{
     UseEventListenerOptions, use_event_listener, use_event_listener_with_options,
 };
 
-pub(super) fn install(trigger: NodeRef<html::Button>, action: Option<Callback<()>>) {
+pub(crate) fn install(trigger: NodeRef<html::Button>, action: Option<Callback<()>>) {
     let Some(action) = action else {
         return;
     };

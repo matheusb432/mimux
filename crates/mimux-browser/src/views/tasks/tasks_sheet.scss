@@ -30,6 +30,35 @@
     @include ui.type(caption);
   }
 
+  .tasks-sheet-cancel {
+    height: ui.space(8);
+    flex: none;
+    margin-left: auto;
+    border-radius: ui.space(4);
+    @include ui.alpha(background-color, var(--text), 8%);
+    padding-inline: ui.space(2.5);
+    color: var(--text);
+    font-size: 0.875rem;
+    font-weight: var(--font-weight-semibold);
+
+    &:active {
+      @include ui.alpha(background-color, var(--text), 14%);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring();
+    }
+  }
+
+  .tasks-sheet-hint {
+    display: flex;
+    align-items: center;
+    gap: ui.space(1.5);
+    margin: ui.space(0.5) ui.space(4) ui.space(1);
+    color: var(--faint);
+    @include ui.type(caption);
+  }
+
   .tasks-sheet-back {
     display: grid;
     width: ui.space(8);
@@ -94,6 +123,10 @@
     padding-left: calc(#{ui.space(4)} + var(--task-depth, 0) * #{ui.space(3.5)});
     text-align: left;
     color: var(--text);
+    // Holding a row marks it, so the press must not select text or open the system's callout.
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
 
     &:active {
       @include ui.alpha(background-color, var(--text), 6%);
@@ -102,6 +135,40 @@
     &:focus-visible {
       @include ui.focus-ring(var(--accent), 2px, true);
     }
+
+    &[data-marked] {
+      @include ui.alpha(background-color, var(--accent), 9%);
+    }
+
+    &[aria-disabled="true"] .task-row-body {
+      opacity: 45%;
+    }
+  }
+
+  .task-row-mark {
+    display: grid;
+    width: ui.space(5.5);
+    height: ui.space(5.5);
+    flex: none;
+    margin-top: 1px;
+    margin-right: ui.space(1);
+    place-items: center;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1.5px ui.alpha-color(var(--text), 34%);
+    color: var(--bg2);
+
+    .task-row[data-marked] & {
+      background-color: var(--accent);
+      box-shadow: none;
+    }
+
+    .task-row[aria-disabled="true"] & {
+      opacity: 30%;
+    }
+  }
+
+  .task-lines-start-room {
+    height: ui.space(24);
   }
 
   .task-row-dependent {
@@ -264,5 +331,11 @@
       @include ui.type(xs);
       white-space: pre-wrap;
     }
+  }
+}
+
+@mixin tasks-sheet-composition {
+  .tasks-sheet-cancel + .ui-glass-sheet-close {
+    margin-left: 0;
   }
 }

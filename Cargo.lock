@@ -6866,10 +6866,12 @@ dependencies = [
  "parking_lot",
  "playwright-rs",
  "prost",
+ "pwf-wire",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tonic",
 ]
 
 [[package]]

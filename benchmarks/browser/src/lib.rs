@@ -1,5 +1,5 @@
-//! Isolated server and browser support for performance benchmarks and the Heron and tool tabs
-//! checks.
+//! Isolated server and browser support for performance benchmarks and the Heron, tool tabs, and
+//! task session checks.
 pub mod app;
 pub mod browser;
 pub mod console;
@@ -8,6 +8,7 @@ pub mod handles;
 pub mod pointer;
 pub mod profile_projects;
 pub mod terminal;
+pub mod tmux_project;
 
 use std::path::{Path, PathBuf};
 

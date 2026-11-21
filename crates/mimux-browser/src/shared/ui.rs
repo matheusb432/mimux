@@ -41,6 +41,8 @@ pub(crate) mod link_row;
 pub(crate) mod list_item_text;
 pub(crate) mod list_row;
 pub(crate) mod loading_ping;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod long_press;
 pub(crate) mod lucide_icon;
 pub(crate) mod note;
 pub(crate) mod notice_panel;

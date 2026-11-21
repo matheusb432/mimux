@@ -1,0 +1,226 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin task-session-start-components {
+  .task-session-open {
+    position: absolute;
+    bottom: calc(var(--spacing-visible-safe-area-bottom) + #{ui.space(5)});
+    left: 50%;
+    z-index: 1;
+    display: flex;
+    height: ui.space(12);
+    align-items: center;
+    gap: ui.space(2);
+    translate: -50% 0;
+    border-radius: ui.space(6);
+    background-color: var(--accent);
+    padding-inline: ui.space(4.5) ui.space(5.5);
+    color: var(--bg2);
+    font-size: 1rem;
+    font-weight: var(--font-weight-bold);
+    white-space: nowrap;
+    box-shadow:
+      inset 0 0 0 1px rgb(255 255 255 / 12%),
+      0 10px 30px rgb(0 0 0 / 55%);
+
+    &:active {
+      @include ui.alpha(background-color, var(--accent), 85%);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--text));
+    }
+  }
+
+  .task-session-limit {
+    position: absolute;
+    bottom: calc(var(--spacing-visible-safe-area-bottom) + #{ui.space(19.5)});
+    left: 50%;
+    z-index: 1;
+    margin: 0;
+    translate: -50% 0;
+    border-radius: var(--radius-lg);
+    background-color: var(--surface);
+    padding: ui.space(1.75) ui.space(3);
+    color: var(--warning);
+    white-space: nowrap;
+    box-shadow:
+      inset 0 0 0 1px var(--line),
+      0 8px 24px rgb(0 0 0 / 50%);
+    @include ui.type(caption);
+  }
+
+  .task-session-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background-color: var(--glass-scrim);
+  }
+
+  .task-session-panel {
+    position: absolute;
+    bottom: 0;
+    inset-inline: 0;
+    z-index: 2;
+    display: flex;
+    max-height: 88%;
+    flex-direction: column;
+    border-radius: ui.space(4.5) ui.space(4.5) 0 0;
+    @include ui.alpha(background-color, var(--bg2), 97%);
+    transform-origin: bottom center;
+    box-shadow:
+      inset 0 1px 0 ui.alpha-color(var(--text), 14%),
+      0 -18px 40px rgb(0 0 0 / 45%);
+
+    @include ui.motion {
+      animation: task-session-panel-grow var(--transition-duration-glass-sheet) var(--ease-glass-sheet) both;
+    }
+  }
+
+  @keyframes task-session-panel-grow {
+    from {
+      opacity: 0%;
+      transform: translateY(#{ui.space(6)}) scale(0.92);
+    }
+  }
+
+  .task-session-head {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+    padding: ui.space(2.5) ui.space(1.5) ui.space(1) ui.space(4);
+  }
+
+  .task-session-title {
+    min-width: 0;
+    flex: 1;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.9375rem;
+    font-weight: var(--font-weight-bold);
+  }
+
+  .task-session-close,
+  .task-session-unmark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    border-radius: 50%;
+    color: var(--faint);
+
+    &:active {
+      @include ui.alpha(background-color, var(--text), 10%);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring();
+    }
+
+    &:disabled {
+      opacity: 40%;
+    }
+  }
+
+  .task-session-close {
+    width: ui.space(9);
+    height: ui.space(9);
+  }
+
+  .task-session-unmark {
+    width: ui.space(9);
+    height: ui.space(9);
+  }
+
+  .task-session-body {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    gap: ui.space(2.5);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: ui.space(1) ui.space(4) ui.space(2.5);
+  }
+
+  .task-session-tasks {
+    margin: 0;
+    border-radius: var(--radius-xl);
+    @include ui.alpha(background-color, var(--text), 4%);
+    padding: 0;
+    list-style: none;
+    box-shadow: inset 0 0 0 1px ui.alpha-color(var(--text), 6%);
+  }
+
+  .task-session-task {
+    display: flex;
+    min-height: ui.space(11);
+    align-items: center;
+    gap: ui.space(2.5);
+    padding-left: ui.space(3);
+    padding-right: ui.space(0.5);
+
+    & + & {
+      border-top: 1px solid ui.alpha-color(var(--text), 6%);
+    }
+  }
+
+  .task-session-task-id {
+    flex: none;
+    color: var(--faint);
+    font-family: var(--default-mono-font-family);
+    @include ui.type(caption);
+  }
+
+  .task-session-task-title {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.875rem;
+  }
+
+  .task-session-command {
+    margin: 0;
+    border-radius: var(--radius-lg);
+    @include ui.alpha(background-color, var(--bg2), 70%);
+    padding: ui.space(2.5) ui.space(3);
+    color: var(--text);
+    font-family: var(--default-mono-font-family);
+    font-size: 0.78125rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    box-shadow: inset 0 0 0 1px ui.alpha-color(var(--text), 7%);
+  }
+
+  .task-session-prompt {
+    color: var(--faint);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .task-session-foot {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2.5);
+    padding: ui.space(2) ui.space(3) calc(var(--spacing-visible-safe-area-bottom) + #{ui.space(3)}) ui.space(4);
+  }
+
+  .task-session-summary {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+
+    b {
+      font-size: 0.9375rem;
+      font-weight: var(--font-weight-bold);
+    }
+
+    span {
+      color: var(--faint);
+      @include ui.type(caption);
+    }
+  }
+}

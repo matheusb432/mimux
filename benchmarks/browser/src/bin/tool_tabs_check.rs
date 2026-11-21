@@ -13,9 +13,6 @@
 //! `just e2e-tool-tabs` builds the debug application and runs it; a failure leaves a screenshot,
 //! the page's accessibility tree, and the server log under `.artifacts/tool-tabs-check/`.
 
-#[path = "tool_tabs_check/fixture.rs"]
-mod fixture;
-
 use std::{
     fs,
     sync::Arc,
@@ -28,6 +25,7 @@ use mimux_browser_benchmarks::{
     app::{self, ServerProcess},
     browser::{self, Engine},
     handles,
+    tmux_project::{PROJECT_ID, TmuxProjectFixture},
 };
 use mimux_client::request;
 use mimux_wire::pb::{
@@ -38,8 +36,6 @@ use playwright_rs::{
     expect,
     protocol::{AriaRole, BrowserContext, GetByRoleOptions, Locator, Page, SelectOption},
 };
-
-use self::fixture::{Fixture, PROJECT_ID};
 
 const SECOND_TAB_PATH: &str = "/workspaces/projects/wrk/2/terminal";
 const MAIN_TAB_PATH: &str = "/workspaces/projects/wrk/1/terminal";
@@ -70,7 +66,7 @@ async fn main() -> Result<()> {
     }
     fs::create_dir_all(&artifacts)?;
 
-    let (fixture, mut options) = Fixture::create()?;
+    let (fixture, mut options) = TmuxProjectFixture::create("mimux-tool-tabs-")?;
     options.log_path = Some(artifacts.join("server.log"));
     let server = app::start(options).await?;
     show_layout_in_project(&server, PROJECT_LAYOUT_TITLE).await?;

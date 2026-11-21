@@ -9,7 +9,7 @@ use pwf_models::task::TaskId;
 use pwf_wire::pb;
 
 use super::{
-    start_task::start_task,
+    start_task::{session_tasks, start_session},
     task_list::{effort, priority},
     task_markdown::task_body_html,
 };
@@ -114,7 +114,12 @@ fn StartTaskDialog(
         let (client, start, id) = (client.clone(), start.clone(), id.clone());
         let locale = i18n.get_locale_untracked();
         spawn_local(async move {
-            let started = start_task(&client, &start.context, &start.project, &id).await;
+            let started = match session_tasks(std::slice::from_ref(&id)) {
+                Some(tasks) => start_session(&client, &start.context, &start.project, &tasks).await,
+                None => Err(tonic::Status::invalid_argument(
+                    "pwf session cannot start this task",
+                )),
+            };
             starting.try_set(false);
             open.try_set(false);
             match started {

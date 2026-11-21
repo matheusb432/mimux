@@ -5,14 +5,16 @@ use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_client::{MimuxClient, tasks_request};
 use mimux_i18n::use_i18n;
-use mimux_models::{HostSession, ProjectId};
+use mimux_models::{HostSession, ProjectId, task_session::SESSION_TASKS_MAX};
 use pwf_models::task::TaskId;
 
 use super::{
     task_changes_feed::use_task_changes,
     task_detail::{TaskDetail, TaskStart},
-    task_lines::{TaskLines, TaskListHeading},
+    task_lines::{MarkedTasksHeading, TaskLines, TaskListHeading},
     task_list::{TaskList, list_request},
+    task_marks::TaskMarks,
+    task_session_start::MarkedTasksStart,
 };
 use crate::shared::{
     grpc::module_status_message,
@@ -68,7 +70,15 @@ pub(crate) fn TasksSheet(
     let i18n = use_i18n();
     let state = route.state;
     let open = Signal::derive(move || shown.get() && state.with(TasksSheetState::is_open));
-    let expanded = Signal::derive(move || state.with(|state| state.task().is_some()));
+    let marks = RwSignal::new(TaskMarks::new(SESSION_TASKS_MAX));
+    let marking = Memo::new(move |_| !marks.with(TaskMarks::is_empty));
+    Effect::new(move |_| {
+        if !open.get() && marks.with_untracked(|marks| !marks.is_empty()) {
+            marks.update(TaskMarks::clear);
+        }
+    });
+    let expanded =
+        Signal::derive(move || state.with(|state| state.task().is_some()) || marking.get());
     view! {
         <GlassSheet
             open
@@ -76,7 +86,13 @@ pub(crate) fn TasksSheet(
             on_close=route.close
             expanded
         >
-            <TasksSheetContent project=project.clone() context=context.clone() route on_started />
+            <TasksSheetContent
+                project=project.clone()
+                context=context.clone()
+                route
+                marks
+                on_started
+            />
         </GlassSheet>
     }
 }
@@ -86,6 +102,8 @@ fn TasksSheetContent(
     project: ProjectId,
     context: HostSession,
     route: TasksSheetRoute,
+    /// The tasks marked for one session, which taps on rows toggle while any is marked.
+    marks: RwSignal<TaskMarks>,
     on_started: Callback<HostSession>,
 ) -> impl IntoView {
     let Ok(tasks_project) = pwf_models::project::ProjectId::try_new(project.to_string()) else {
@@ -110,12 +128,24 @@ fn TasksSheetContent(
         }
     });
     let selected = Memo::new(move |_| route.state.with(|state| state.task().cloned()));
-    let open_count = Signal::derive(move || {
-        list.get()
-            .and_then(Result::ok)
-            .map(|list| list.open_count())
+    // A read that returns what the sheet already shows keeps its rows, and a press held on one.
+    let read = Memo::new(move |_| list.get());
+    let listed = Memo::new(move |_| read.get().and_then(Result::ok));
+    Effect::new(move |_| {
+        listed.with(|listed| {
+            if let Some(listed) = listed
+                && marks.with_untracked(|marks| marks.listed(listed).len() != marks.len())
+            {
+                marks.update(|marks| marks.retain_listed(listed));
+            }
+        });
     });
+    let open_count =
+        Signal::derive(move || listed.with(|list| list.as_ref().map(TaskList::open_count)));
+    let marking = Memo::new(move |_| !marks.with(TaskMarks::is_empty));
     let close_label = Signal::derive(move || t_string!(i18n, common.close).to_owned());
+    let start_project = project.clone();
+    let start_context = context.clone();
     view! {
         <GlassSheetHeader close_label on_close=route.close>
             {move || match selected.get() {
@@ -133,6 +163,7 @@ fn TasksSheetContent(
                     }
                         .into_any()
                 }
+                None if marking.get() => view! { <MarkedTasksHeading marks /> }.into_any(),
                 None => view! { <TaskListHeading open_count /> }.into_any(),
             }}
         </GlassSheetHeader>
@@ -152,17 +183,29 @@ fn TasksSheetContent(
                     }
                         .into_any()
                 }
-                None => view! { <TaskListContent list select=route.select /> }.into_any(),
+                None => view! { <TaskListContent list=read select=route.select marks /> }.into_any(),
             }}
         </GlassSheetBody>
+        <Show when=move || selected.with(Option::is_none) && marking.get()>
+            <MarkedTasksStart
+                list=listed
+                marks
+                start=TaskStart {
+                    project: start_project.clone(),
+                    context: start_context.clone(),
+                    on_started,
+                }
+            />
+        </Show>
     }
     .into_any()
 }
 
 #[component]
 fn TaskListContent(
-    list: LocalResource<Result<TaskList, String>>,
+    list: Memo<Option<Result<TaskList, String>>>,
     select: Callback<Option<TaskId>>,
+    marks: RwSignal<TaskMarks>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     move || {
@@ -183,7 +226,7 @@ fn TaskListContent(
         Some(Ok(list)) if list.lines.is_empty() => {
             view! { <StatusState message=t_string!(i18n, tasks.none) /> }.into_any()
         }
-        Some(Ok(list)) => view! { <TaskLines list select /> }.into_any(),
+        Some(Ok(list)) => view! { <TaskLines list select marks /> }.into_any(),
     }
     }
 }
