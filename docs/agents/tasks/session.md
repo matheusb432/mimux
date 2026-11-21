@@ -54,7 +54,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
   Shutdown answers a prompt still waiting with `UNAVAILABLE`, and each stream's task is tracked so that accepted work gets the shutdown grace period.
   A result the frontend left before receiving is logged by session ID only.
 - Frontend prompting races the confirmation stream; a stream that ends first abandons the prompt and restores the terminal.
-  Dialoguer cannot cancel a thread already taking raw input, so terminal restoration is best effort; keep that workaround in `crates/pwf-cli/src/confirmation.rs`.
+  Dialoguer cannot be cancelled, so a prompt abandoned before it starts never touches the terminal, and one that has started is restored once it takes raw input, within a bound; `crates/pwf-cli/src/confirmation.rs` owns that workaround.
   Ctrl-C restores the cursor and ends by SIGINT.
   A result before preflight is a protocol violation; preflight/result deadlines and error classification belong to the client confirmation state machine.
   Exit behavior follows [`cli.md`](cli.md#exit-status).

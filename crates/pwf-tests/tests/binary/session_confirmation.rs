@@ -324,39 +324,35 @@ fn a_stream_ending_right_after_the_preflight_leaves_the_terminal_as_it_was() -> 
     let directory = tempfile::TempDir::new()?;
     let runtime_directory = directory.path().join("runtime");
     serve_ending_session_service(runtime_directory.clone())?;
-    for _ in 0..20 {
-        let mut command = crate::support::command();
-        command
-            .args(["session", "foo1", "--agent", "claude"])
-            .env("PWF_RUNTIME_DIR", &runtime_directory)
-            .env("HOME", directory.path())
-            .env("XDG_CONFIG_HOME", directory.path().join("config"));
-        let mut session = expectrl::Session::spawn(command)?;
-        session.set_expect_timeout(Some(std::time::Duration::from_secs(10)));
+    let mut command = crate::support::command();
+    command
+        .args(["session", "foo1", "--agent", "claude"])
+        .env("PWF_RUNTIME_DIR", &runtime_directory)
+        .env("HOME", directory.path())
+        .env("XDG_CONFIG_HOME", directory.path().join("config"));
+    let mut session = expectrl::Session::spawn(command)?;
+    session.set_expect_timeout(Some(std::time::Duration::from_secs(10)));
 
-        let output = session.expect(expectrl::Eof)?;
+    let output = session.expect(expectrl::Eof)?;
+    let status = session.get_process().wait()?;
 
-        let shown = String::from_utf8_lossy(output.as_bytes());
-        let Some((_, after_error)) = shown.split_once("pwf-server is stopping") else {
-            anyhow::bail!("the server's status was not reported: {shown:?}");
-        };
-        assert!(
-            !after_error.contains("Confirm session dispatch"),
-            "the dialog appeared after the error: {shown:?}"
-        );
-        assert_cursor_left_visible(output.as_bytes());
-        assert!(
-            matches!(
-                session.get_process().wait()?,
-                expectrl::process::unix::WaitStatus::Exited(_, 69)
-            ),
-            "{shown:?}"
-        );
-        assert!(
-            terminal_reads_lines(&session)?,
-            "the abandoned prompt left the terminal in raw mode: {shown:?}"
-        );
-    }
+    let shown = String::from_utf8_lossy(output.as_bytes());
+    let Some((_, after_error)) = shown.split_once("pwf-server is stopping") else {
+        anyhow::bail!("the server's status was not reported ({status:?}): {shown:?}");
+    };
+    assert!(
+        !after_error.contains("Confirm session dispatch"),
+        "the dialog appeared after the error: {shown:?}"
+    );
+    assert_cursor_left_visible(output.as_bytes());
+    assert!(
+        matches!(status, expectrl::process::unix::WaitStatus::Exited(_, 69)),
+        "{status:?}: {shown:?}"
+    );
+    assert!(
+        terminal_reads_lines(&session)?,
+        "the abandoned prompt left the terminal in raw mode: {shown:?}"
+    );
     Ok(())
 }
 

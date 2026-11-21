@@ -66,13 +66,13 @@ impl Console {
         self,
         dialog: &ConfirmationDialog,
     ) -> dialoguer::Result<ConfirmationAnswer> {
-        self.confirm_unless_abandoned(dialog, &std::sync::atomic::AtomicBool::new(false))
+        self.confirm_unless_abandoned(dialog, &confirmation::PromptHandoff::default())
     }
 
     pub(crate) fn confirm_unless_abandoned(
         self,
         dialog: &ConfirmationDialog,
-        abandoned: &std::sync::atomic::AtomicBool,
+        handoff: &confirmation::PromptHandoff,
     ) -> dialoguer::Result<ConfirmationAnswer> {
         if !self.confirmation_terminal() {
             return Err(std::io::Error::other(
@@ -83,7 +83,7 @@ impl Console {
         confirmation::interact(
             dialog,
             self.color_forced.unwrap_or(self.stderr_terminal),
-            abandoned,
+            handoff,
         )
     }
 
