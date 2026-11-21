@@ -12,6 +12,9 @@ service AgentService {
   rpc SyncAgentHosts(SyncAgentHostsRequest) returns (SyncAgentHostsResponse);
   rpc ListClosedAgentThreads(ListClosedAgentThreadsRequest) returns (ListClosedAgentThreadsResponse);
   rpc ResumeAgentThread(ResumeAgentThreadRequest) returns (ResumeAgentThreadResponse);
+  rpc ListAgentTranscripts(ListAgentTranscriptsRequest) returns (ListAgentTranscriptsResponse);
+  rpc SearchAgentTranscripts(SearchAgentTranscriptsRequest) returns (SearchAgentTranscriptsResponse);
+  rpc GetAgentTranscript(GetAgentTranscriptRequest) returns (GetAgentTranscriptResponse);
 }
 
 // One Claude Code hook or status line run in a pane of the multiplexer this machine's server
@@ -439,4 +442,184 @@ enum AgentThreadReviewDecision {
   AGENT_THREAD_REVIEW_DECISION_UNSPECIFIED = 0;
   AGENT_THREAD_REVIEW_DECISION_CLOSED = 1;
   AGENT_THREAD_REVIEW_DECISION_REOPENED = 2;
+}
+
+// The transcript RPCs read this machine's index of the Claude Code and Codex transcripts in every
+// account home. They change nothing: each asks the index to catch up, waits briefly for it, and
+// answers from what it holds, with the backlog it has not read yet.
+
+// Which sessions a transcript query reads: sessions no other session started, as subagents are.
+message AgentTranscriptFilter {
+  // A registered project's ID, or its name in any case: sessions whose first working directory is
+  // the project's path, lies under it, or lies under its `.worktrees` sibling.
+  optional string project = 1;
+  // An account name, such as `main` or the suffix of a discovered home like `~/.claude-wrk`.
+  optional string account = 2;
+  optional AgentHarness harness = 3;
+  // Sessions active at or after this bound, or at or before `until`: an age before now such as
+  // `90m`, `24h`, `7d` or `2w`, an RFC 3339 time, or a date or local time in the server's
+  // time zone. A date as `until` includes the whole day.
+  optional string since = 4;
+  optional string until = 5;
+}
+
+// Pages sessions, latest activity first. INVALID_ARGUMENT for an unknown project, an unreadable
+// account name or times, or a page token issued for another request.
+message ListAgentTranscriptsRequest {
+  AgentTranscriptFilter filter = 1;
+  // At most 100; zero asks for 25.
+  uint32 page_size = 2;
+  // The `next_page_token` of the page before, absent for the first.
+  optional string page_token = 3;
+}
+
+message ListAgentTranscriptsResponse {
+  repeated AgentTranscriptSession sessions = 1;
+  // Empty after the last page.
+  string next_page_token = 2;
+  AgentTranscriptBacklog backlog = 3;
+}
+
+// Pages the turns whose prompt or final answer matches, latest prompt first; subagents' turns are
+// not searched. INVALID_ARGUMENT as for listing, or for a query with no word, over 512 characters,
+// or over 16 words and phrases.
+message SearchAgentTranscriptsRequest {
+  AgentTranscriptFilter filter = 1;
+  // Words, each matching the words it starts, and "quoted phrases"; every term must match.
+  // Diacritics and case are ignored.
+  string query = 2;
+  AgentTranscriptTextScope scope = 3;
+  // At most 50; zero asks for 20.
+  uint32 page_size = 4;
+  optional string page_token = 5;
+}
+
+// Which texts of a turn a search reads; unspecified reads both.
+enum AgentTranscriptTextScope {
+  AGENT_TRANSCRIPT_TEXT_SCOPE_UNSPECIFIED = 0;
+  AGENT_TRANSCRIPT_TEXT_SCOPE_PROMPTS = 1;
+  AGENT_TRANSCRIPT_TEXT_SCOPE_ANSWERS = 2;
+  AGENT_TRANSCRIPT_TEXT_SCOPE_PROMPTS_AND_ANSWERS = 3;
+}
+
+message SearchAgentTranscriptsResponse {
+  repeated AgentTranscriptHit hits = 1;
+  string next_page_token = 2;
+  AgentTranscriptBacklog backlog = 3;
+}
+
+message AgentTranscriptHit {
+  AgentTranscriptSession session = 1;
+  uint32 turn_index = 2;
+  int64 prompt_at_unix_micros = 3;
+  // The passages that matched, each match between « and », for each text that matched.
+  optional string prompt_snippet = 4;
+  optional string answer_snippet = 5;
+}
+
+// Reads one session with a range of its turns and its subagents. NOT_FOUND when no session's ID
+// starts with `session_id`; INVALID_ARGUMENT when it starts several sessions' IDs, whose IDs the
+// message names.
+message GetAgentTranscriptRequest {
+  // A session ID or a prefix of exactly one.
+  string session_id = 1;
+  // The first turn, from zero.
+  uint32 turns_from = 2;
+  // At most 100; zero asks for 20. A response cut to fit its size bound ends earlier, and the next
+  // request starts after its last turn.
+  uint32 turns_max = 3;
+  // Cuts each prompt and answer to this many characters, ending a cut one with an ellipsis; at most
+  // 32768, and zero asks for 2000.
+  uint32 text_chars_max = 4;
+}
+
+message GetAgentTranscriptResponse {
+  AgentTranscriptSession session = 1;
+  repeated AgentTranscriptTurn turns = 2;
+  // Earliest first, at most 200.
+  repeated AgentTranscriptSubagent subagents = 3;
+  AgentTranscriptBacklog backlog = 4;
+}
+
+// One session's statistics. Durations are in microseconds.
+message AgentTranscriptSession {
+  string id = 1;
+  AgentHarness harness = 2;
+  string account = 3;
+  // The registered project with the longest path the session's first working directory matches.
+  optional string project_id = 4;
+  optional string project_name = 5;
+  optional string cwd = 6;
+  optional string branch = 7;
+  optional string title = 8;
+  optional string model = 9;
+  optional int64 started_at_unix_micros = 10;
+  optional int64 last_at_unix_micros = 11;
+  uint32 turns = 12;
+  // Time from each prompt to its turn's last record.
+  uint64 active_micros = 13;
+  // Time between a turn's end and the next prompt.
+  uint64 waiting_micros = 14;
+  AgentTranscriptTokens tokens = 15;
+  uint64 tool_calls = 16;
+  uint64 tool_failures = 17;
+  // Failed model calls the harness retried, and those that failed for good.
+  uint64 api_retries = 18;
+  uint64 api_errors = 19;
+  uint64 interrupts = 20;
+  uint64 compactions = 21;
+  // The subagents the session started, theirs included, and what they add up to.
+  uint64 subagents = 22;
+  AgentTranscriptTokens subagent_tokens = 23;
+  uint64 subagent_tool_calls = 24;
+  uint64 subagent_tool_failures = 25;
+  uint64 subagent_api_retries = 26;
+  uint64 subagent_api_errors = 27;
+}
+
+// Tokens as both harnesses bill them: input outside the cache, cache reads, cache writes, output.
+message AgentTranscriptTokens {
+  uint64 input = 1;
+  uint64 cache_read = 2;
+  uint64 cache_write = 3;
+  uint64 output = 4;
+}
+
+message AgentTranscriptTurn {
+  uint32 index = 1;
+  int64 prompt_at_unix_micros = 2;
+  int64 end_at_unix_micros = 3;
+  uint64 waiting_before_micros = 4;
+  string prompt = 5;
+  // The text of the turn's last response, or the final answer the harness named.
+  optional string answer = 6;
+  uint64 tool_calls = 7;
+  uint64 tool_failures = 8;
+  AgentTranscriptTokens tokens = 9;
+}
+
+message AgentTranscriptSubagent {
+  string id = 1;
+  optional string agent_type = 2;
+  optional string description = 3;
+  optional string model = 4;
+  optional int64 started_at_unix_micros = 5;
+  optional int64 last_at_unix_micros = 6;
+  uint32 turns = 7;
+  uint64 active_micros = 8;
+  AgentTranscriptTokens tokens = 9;
+  uint64 tool_calls = 10;
+  uint64 tool_failures = 11;
+  uint64 api_retries = 12;
+  uint64 api_errors = 13;
+  uint64 interrupts = 14;
+  uint64 compactions = 15;
+}
+
+// What the index had not read when it answered, so a client can say an answer is partial.
+message AgentTranscriptBacklog {
+  uint64 files_pending = 1;
+  uint64 bytes_pending = 2;
+  // A catch-up pass was still running.
+  bool pass_running = 3;
 }

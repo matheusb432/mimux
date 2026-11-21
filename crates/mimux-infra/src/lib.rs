@@ -2,6 +2,7 @@
 //! PTYs, and the local filesystem.
 
 pub mod agent_processes;
+pub mod agent_transcripts;
 pub mod apps;
 pub mod autostart;
 mod child_process_log;

@@ -103,6 +103,12 @@ impl StateDirectory {
     pub fn resource_monitors(&self) -> PathBuf {
         self.0.join("monitors")
     }
+
+    /// The transcript index's cache database, which the server rebuilds from the transcripts.
+    #[must_use]
+    pub fn agent_transcripts(&self) -> PathBuf {
+        self.0.join("agent-transcripts.sqlite")
+    }
 }
 
 /// Selects the server state directory by the same precedence as the data root.
@@ -327,6 +333,22 @@ mod tests {
         assert_eq!(
             directory.resource_monitors(),
             Path::new("/xdg/state/mimux/monitors")
+        );
+    }
+
+    #[test]
+    fn the_transcript_index_lives_beside_the_logs() {
+        let directory = resolve_state_directory(
+            false,
+            Some("/xdg/state".to_owned()),
+            false,
+            Path::new(CWD),
+            None,
+        );
+
+        assert_eq!(
+            directory.agent_transcripts(),
+            Path::new("/xdg/state/mimux/agent-transcripts.sqlite")
         );
     }
 

@@ -1,5 +1,6 @@
 //! Server implementation shared by the `mimux-server` process root and integration tests.
 
+mod agent_transcripts;
 mod agents;
 mod app_items;
 mod apps;

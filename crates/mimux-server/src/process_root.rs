@@ -211,6 +211,28 @@ async fn ensure_herdr_core_login_environment(herdr_core: mimux_infra::herdr_core
     }
 }
 
+/// Opens the transcript index beside the server's logs; the server serves on without it when its
+/// database cannot be opened.
+async fn compose_agent_transcripts(
+    state_directory: &crate::paths::StateDirectory,
+    accounts: Vec<mimux_models::claude_usage::ClaudeAccount>,
+    home: PathBuf,
+) -> Option<crate::agent_transcripts::AgentTranscripts> {
+    crate::agent_transcripts::AgentTranscripts::open(
+        state_directory.agent_transcripts(),
+        accounts,
+        home,
+    )
+    .await
+    .inspect_err(|error| {
+        tracing::error!(
+            error = format!("{error:#}"),
+            "serving without the agent transcript index"
+        );
+    })
+    .ok()
+}
+
 /// Follows the usage of `accounts` and the account choice native surfaces save on this machine.
 fn compose_usage(
     state: AppState,
@@ -300,7 +322,10 @@ async fn serve(
     let claude_accounts = crate::claude_usage::configured_accounts(arguments.hermetic);
     let homes = mimux_infra::agent_processes::AgentHomes::configured(&claude_accounts);
     let state = compose_agents(state, local_machine.into(), &database_path, homes).await?;
+    let transcripts =
+        compose_agent_transcripts(state_directory, claude_accounts.clone(), home.clone()).await;
     let state = compose_usage(state, arguments.hermetic, claude_accounts)
+        .with_agent_transcripts(transcripts)
         .with_apps(
             crate::apps::configured_apps(arguments.hermetic),
             crate::apps::compose_starter(arguments.hermetic, home),
@@ -872,6 +897,7 @@ async fn serve_application(
         activity_cancellation.clone(),
     ));
     let usage_worker = spawn_usage(&state, &activity_cancellation);
+    let transcripts_worker = spawn_agent_transcripts(&state, &activity_cancellation);
     let activity_worker = spawn_activity_monitor(
         LocalActivity {
             monitor: state.terminal_activity,
@@ -906,6 +932,7 @@ async fn serve_application(
     if let Some(worker) = activity_worker {
         workers.push(("joining terminal activity monitor", worker));
     }
+    workers.extend(transcripts_worker.map(|worker| ("joining the transcript index", worker)));
     workers.extend([
         ("joining remote host listings", remote_hosts_worker),
         ("joining agent monitor", agents_worker),
@@ -937,6 +964,15 @@ fn spawn_usage(
     tokio::spawn(async move {
         tokio::join!(usage, display);
     })
+}
+
+/// Keeps the transcript index caught up until `cancellation`.
+fn spawn_agent_transcripts(
+    state: &AppState,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let transcripts = state.agent_transcripts.clone()?;
+    Some(tokio::spawn(transcripts.run(cancellation.clone())))
 }
 
 async fn join_workers(

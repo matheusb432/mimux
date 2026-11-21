@@ -13,6 +13,7 @@ mod thread_resume;
 mod thread_review;
 mod thread_sync;
 pub mod thread_zones;
+pub mod transcripts;
 
 use std::{fmt, time::Duration};
 

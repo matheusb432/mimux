@@ -6720,6 +6720,7 @@ dependencies = [
  "anyhow",
  "cqrsy",
  "image",
+ "jiff",
  "mime_guess",
  "mimux-ast-parser",
  "mimux-models",

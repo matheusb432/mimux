@@ -32,14 +32,20 @@ pub struct AgentHomes {
     pub codex: Vec<PathBuf>,
 }
 
+/// `CODEX_HOME` when it is absolute, else `~/.codex`.
+#[must_use]
+pub fn default_codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .or_else(|| dirs::home_dir().map(|home| home.join(CODEX_DEFAULT_HOME_NAME)))
+}
+
 impl AgentHomes {
     /// The default Claude home, `CODEX_HOME` or the default Codex home, and `accounts`' homes.
     #[must_use]
     pub fn configured(accounts: &[ClaudeAccount]) -> Self {
-        let codex_default = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute())
-            .or_else(|| dirs::home_dir().map(|home| home.join(CODEX_DEFAULT_HOME_NAME)));
+        let codex_default = default_codex_home();
         let mut homes = Self {
             claude: crate::claude_usage::default_claude_home()
                 .into_iter()

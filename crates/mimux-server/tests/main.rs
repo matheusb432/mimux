@@ -1,5 +1,6 @@
 //! One integration test binary, so a dependency change links it once instead of once per file.
 
+mod agent_transcripts;
 mod agents;
 // Cargo requires integration tests to belong to a package; their source stays workspace-owned.
 #[cfg(test)]

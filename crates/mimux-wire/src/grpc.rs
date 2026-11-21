@@ -1,4 +1,5 @@
 pub(crate) mod agent_threads;
+pub(crate) mod agent_transcripts;
 pub(crate) mod agents;
 mod apps;
 pub(crate) mod claude_usage;

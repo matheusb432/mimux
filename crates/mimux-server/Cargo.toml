@@ -27,7 +27,7 @@ url = { workspace = true }
 qrcode = { workspace = true }
 gtl-models = { workspace = true }
 gtl-server = { workspace = true }
-jiff = { workspace = true }
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo"] }
 pwf-application = { workspace = true }
 pwf-models = { workspace = true }
 pwf-server = { workspace = true }

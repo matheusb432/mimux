@@ -181,6 +181,8 @@ pub struct AppState {
     pub(crate) app_admissions: Arc<HashMap<AppId, Arc<tokio::sync::Semaphore>>>,
     pub(crate) app_items: AppItemsMonitor,
     pub(crate) resource_monitors: ResourceMonitors,
+    /// The transcript index, absent when its database could not be opened.
+    pub(crate) agent_transcripts: Option<crate::agent_transcripts::AgentTranscripts>,
     /// What the server exchanged with each client, which resource monitors read.
     pub(crate) traffic: crate::traffic::TrafficAccounting,
     /// The workspace store's change sequence, which streams to peers follow.
@@ -257,6 +259,7 @@ impl AppState {
             app_admissions: Arc::default(),
             app_items: AppItemsMonitor::new(Arc::default(), AppItemsTiming::CONTRACT),
             resource_monitors: ResourceMonitors::disabled(),
+            agent_transcripts: None,
             traffic: crate::traffic::TrafficAccounting::default(),
             workspace: crate::workspace_replication::WorkspaceReplication::default(),
         }
@@ -343,6 +346,15 @@ impl AppState {
             }),
             homes,
         );
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_agent_transcripts(
+        mut self,
+        transcripts: Option<crate::agent_transcripts::AgentTranscripts>,
+    ) -> Self {
+        self.agent_transcripts = transcripts;
         self
     }
 
