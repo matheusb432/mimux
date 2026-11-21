@@ -82,7 +82,7 @@ impl TaskSearchRanker for AnswerRanker {
 }
 
 #[sqlx::test(migrator = "pwf_infra::database::FIXTURE_MIGRATOR")]
-async fn semantic_queries_keep_heading_matches_and_prefer_active_before_the_limit(
+async fn semantic_queries_rank_heading_matches_before_provider_only_picks_and_prefer_active(
     pool: sqlx::SqlitePool,
 ) {
     let directory = tempfile::tempdir().unwrap();
@@ -119,13 +119,23 @@ async fn semantic_queries_keep_heading_matches_and_prefer_active_before_the_limi
         "FOO-0003".to_owned(),
     ];
     let local_expected = vec!["FOO-0001", "FOO-0004", "FOO-0006", "FOO-0005", "FOO-0002"];
+    // FOO-0003 is the provider's only pick without "invoice" in its title, so every heading
+    // match, even a closed one, ranks before it.
     for (answer, limit, expected, hidden) in [
-        (Some(model_ids.clone()), 1, vec!["FOO-0003"], 5),
+        (Some(model_ids.clone()), 1, vec!["FOO-0001"], 5),
+        (
+            Some(model_ids.clone()),
+            5,
+            vec!["FOO-0001", "FOO-0004", "FOO-0006", "FOO-0002", "FOO-0005"],
+            1,
+        ),
         (
             Some(model_ids),
-            5,
-            vec!["FOO-0003", "FOO-0001", "FOO-0004", "FOO-0006", "FOO-0002"],
-            1,
+            6,
+            vec![
+                "FOO-0001", "FOO-0004", "FOO-0006", "FOO-0002", "FOO-0005", "FOO-0003",
+            ],
+            0,
         ),
         (Some(Vec::new()), 6, local_expected.clone(), 0),
         (None, 6, local_expected, 0),
@@ -312,8 +322,8 @@ async fn semantic_candidates_and_projected_paths_share_the_group_selection(pool:
     assert_eq!(
         found,
         [
-            ("FOO-0001".to_string(), "release_prep".to_string()),
             ("FOO-0002".to_string(), "release_prep/docs".to_string()),
+            ("FOO-0001".to_string(), "release_prep".to_string()),
         ]
     );
     assert_eq!(result.hidden, 0);

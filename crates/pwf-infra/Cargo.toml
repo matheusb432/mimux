@@ -36,6 +36,7 @@ sqlx = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "process", "rt", "sync", "time"] }
+tracing = { workspace = true }
 walkdir = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -46,6 +47,7 @@ rustix = { version = "1.1.4", features = ["fs"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "net", "rt", "test-util"] }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
