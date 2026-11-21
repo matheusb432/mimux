@@ -14,9 +14,10 @@ use std::{
 
 use mimux_models::{
     ProjectId,
-    agents::{AGENT_TASKS_MAX, AgentTaskId},
+    agents::AgentTaskId,
     task_session::{
-        TASK_SESSION_COMMAND_WORDS, TaskSession, TaskSessionChoices, task_project_code,
+        SESSION_TASKS_MAX, TASK_SESSION_COMMAND_WORDS, TaskSession, TaskSessionChoices,
+        task_project_code,
     },
     task_tracker::{
         TrackedTask, TrackedTaskDraft, TrackedTaskRequestId, TrackedTaskRequestIdError,
@@ -198,9 +199,9 @@ impl TaskPicker {
                  is {project}'s."
             ));
         }
-        if self.marks.len() >= AGENT_TASKS_MAX {
+        if self.marks.len() >= SESSION_TASKS_MAX {
             return Err(format!(
-                "A session takes at most {AGENT_TASKS_MAX} tasks, so the new task cannot join the \
+                "A session takes at most {SESSION_TASKS_MAX} tasks, so the new task cannot join the \
                  {} marked ones.",
                 self.marks.len()
             ));

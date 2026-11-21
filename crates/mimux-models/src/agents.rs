@@ -65,7 +65,8 @@ use crate::{
 
 /// Bounds the agents one machine reports.
 pub const AGENTS_MAX: usize = 64;
-pub const AGENT_TASKS_MAX: usize = 8;
+/// An agent links the tasks of the pwf session that started it.
+pub const AGENT_TASKS_MAX: usize = mimux_replica_models::SESSION_TASKS_MAX;
 pub const AGENT_QUESTIONS_MAX: usize = 4;
 /// A digit key chooses an option, so a question offers at most nine.
 pub const AGENT_QUESTION_OPTIONS_MAX: usize = 9;

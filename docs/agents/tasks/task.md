@@ -206,7 +206,7 @@ A project's landing replicates with its record and is one of:
 - `builtin`: pwf fast-forwards `main`, synchronizes the peer boxes' `main`, and removes the worktree.
 - A one-line shell command, such as `just land`, run in the worktree in place of all three; pwf then requires `main` to contain the branch head.
 
-Land accepts the IDs of one session, one to five from one project, and reads every task first: active tasks close, done tasks stay as they are, so a rerun after a stop finishes, and backlogged or cancelled tasks refuse the landing.
+Land accepts the IDs of one session, as [`session.md`](session.md#contracts) bounds them, and reads every task first: active tasks close, done tasks stay as they are, so a rerun after a stop finishes, and backlogged or cancelled tasks refuse the landing.
 It lands the linked worktree whose branch is the tasks' session branch, as [`session.md`](session.md) names it, looking in the project's repository and then in the repository holding the caller's working directory, so work done in another project's repository lands into that repository; else it lands the linked worktree containing the caller's working directory.
 It refuses the main checkout, a worktree on `main` or a detached `HEAD`, and a directory in no worktree.
 

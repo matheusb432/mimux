@@ -22,10 +22,10 @@ use std::collections::HashSet;
 
 use mimux_models::{
     HostSession, ProjectId, ProjectName,
-    agents::{AGENT_TASKS_MAX, AgentTaskId},
+    agents::AgentTaskId,
     task_session::{
-        AgentChoice, AgentModelName, AgentPrompt, TaskSessionEffort, TaskSessionOptions,
-        TaskSessionSnippetId, task_project_code,
+        AgentChoice, AgentModelName, AgentPrompt, SESSION_TASKS_MAX, TaskSessionEffort,
+        TaskSessionOptions, TaskSessionSnippetId, task_project_code,
     },
     task_tracker::{TrackedTask, TrackedTaskDraft, TrackedTaskListing},
 };
@@ -520,8 +520,8 @@ impl TaskPicker {
                  {code}'s."
             ));
         }
-        (self.marks.len() >= AGENT_TASKS_MAX)
-            .then(|| format!("A session takes at most {AGENT_TASKS_MAX} tasks."))
+        (self.marks.len() >= SESSION_TASKS_MAX)
+            .then(|| format!("A session takes at most {SESSION_TASKS_MAX} tasks."))
     }
 
     fn toggle_snippet(&mut self, index: usize) {

@@ -519,7 +519,9 @@ mod tests {
             request(&[]),
             request(&["foo1", "foo1"]),
             request(&["foo1", "bar2"]),
-            request(&["foo1", "foo2", "foo3", "foo4", "foo5", "foo6"]),
+            request(&[
+                "foo1", "foo2", "foo3", "foo4", "foo5", "foo6", "foo7", "foo8", "foo9",
+            ]),
         ];
 
         for request in cases {

@@ -8,8 +8,7 @@ use crate::{project::ProjectId, task::TaskId};
 /// Maximum Unicode scalar count accepted for one pushed prompt.
 pub const PUSHED_PROMPT_CHAR_MAX: usize = 2000;
 
-/// Maximum number of tasks accepted by one agent session.
-pub const SESSION_TASK_ID_LIMIT: usize = 5;
+pub use mimux_replica_models::SESSION_TASKS_MAX;
 
 /// Frontends stop a setup command that has not finished in this time.
 pub const SESSION_SETUP_DURATION_MAX: std::time::Duration = std::time::Duration::from_mins(30);
@@ -35,10 +34,10 @@ impl SessionTaskIds {
         let Some(first) = task_ids.first() else {
             return Err(SessionTaskIdsError::Empty);
         };
-        if task_ids.len() > SESSION_TASK_ID_LIMIT {
+        if task_ids.len() > SESSION_TASKS_MAX {
             return Err(SessionTaskIdsError::TooMany {
                 count: task_ids.len(),
-                max: SESSION_TASK_ID_LIMIT,
+                max: SESSION_TASKS_MAX,
             });
         }
 
@@ -562,9 +561,16 @@ pub struct SessionEffortError;
 mod tests {
     use super::{
         Agent, AgentExecutable, AgentModel, AgentSelection, PUSHED_PROMPT_CHAR_MAX, PushedPrompt,
-        SessionLaunchContext, SessionTaskIds, SessionWorkingDirectory,
-        SessionWorkingDirectoryError,
+        SESSION_TASKS_MAX, SessionLaunchContext, SessionTaskIds, SessionTaskIdsError,
+        SessionWorkingDirectory, SessionWorkingDirectoryError,
     };
+    use crate::task::TaskId;
+
+    fn foo_task_ids(count: usize) -> Vec<TaskId> {
+        (1..=count)
+            .map(|number| format!("foo{number}").parse().unwrap())
+            .collect()
+    }
 
     #[test]
     fn branch_sorts_compact_ids_and_joins_them_with_hyphens() {
@@ -702,30 +708,15 @@ mod tests {
         assert!(
             SessionTaskIds::try_new(["foo1".parse().unwrap(), "bar2".parse().unwrap(),]).is_err()
         );
-        assert!(
-            SessionTaskIds::try_new([
-                "foo1".parse().unwrap(),
-                "foo2".parse().unwrap(),
-                "foo3".parse().unwrap(),
-                "foo4".parse().unwrap(),
-                "foo5".parse().unwrap(),
-                "foo6".parse().unwrap(),
-            ])
-            .is_err()
-        );
     }
 
     #[test]
-    fn session_task_ids_accept_the_five_task_limit() {
-        assert!(
-            SessionTaskIds::try_new([
-                "foo1".parse().unwrap(),
-                "foo2".parse().unwrap(),
-                "foo3".parse().unwrap(),
-                "foo4".parse().unwrap(),
-                "foo5".parse().unwrap(),
-            ])
-            .is_ok()
+    fn session_task_ids_take_up_to_eight_tasks() {
+        assert_eq!(SESSION_TASKS_MAX, 8);
+        assert!(SessionTaskIds::try_new(foo_task_ids(8)).is_ok());
+        assert_eq!(
+            SessionTaskIds::try_new(foo_task_ids(9)),
+            Err(SessionTaskIdsError::TooMany { count: 9, max: 8 })
         );
     }
 }

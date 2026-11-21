@@ -45,6 +45,50 @@ fn marks_stay_within_one_project_and_dispatch_together_in_marking_order() {
 }
 
 #[test]
+fn marks_stop_at_pwfs_session_limit_and_the_new_task_row_says_so() {
+    let mut fixture = Fixture::new();
+    let fetch = fixture.open();
+    let tasks = (1..=9)
+        .map(|number| task(&format!("ALP-000{number}"), "chore", "2026-11-01"))
+        .collect();
+    fixture.fetched(
+        fetch,
+        Ok(TrackedTaskListing {
+            tasks,
+            skipped_task_count: 0,
+        }),
+        Ok(options()),
+    );
+    for _ in 0..8 {
+        fixture.run(TaskPickerCommand::ToggleMark);
+    }
+    assert_eq!(fixture.notice(), None);
+    assert_eq!(
+        fixture.task_rows().iter().filter(|row| row.marked).count(),
+        8
+    );
+
+    fixture.run(TaskPickerCommand::ToggleMark);
+    assert_eq!(
+        fixture.notice(),
+        Some(Notice::Hint("A session takes at most 8 tasks.".to_owned()))
+    );
+    assert_eq!(
+        fixture.task_rows().iter().filter(|row| row.marked).count(),
+        8
+    );
+
+    fixture.search("one more");
+    assert_eq!(
+        fixture.command_line(),
+        TaskPickerCommandLine::Blocked(
+            "A session takes at most 8 tasks, so the new task cannot join the 8 marked ones."
+                .to_owned()
+        )
+    );
+}
+
+#[test]
 fn each_enter_names_where_its_command_runs() {
     let mut fixture = Fixture::new();
     fixture.open_loaded();

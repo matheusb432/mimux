@@ -5,6 +5,7 @@ mod options;
 
 use std::{fmt, str::FromStr};
 
+pub use mimux_replica_models::SESSION_TASKS_MAX;
 pub use options::{
     TaskSessionAgent, TaskSessionDefaults, TaskSessionModelEffort, TaskSessionOptions,
     TaskSessionSnippet,
@@ -104,8 +105,8 @@ impl TaskSessionChoices {
     }
 }
 
-/// The tasks one session claims: one or more distinct task IDs of one pwf project, in the order
-/// given.
+/// The tasks one session claims: one to [`SESSION_TASKS_MAX`] distinct task IDs of one pwf
+/// project, in the order given. [`AgentTaskIds`] holds them, so its bound is pwf's.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskSessionTasks {
     ids: AgentTaskIds,
@@ -575,6 +576,25 @@ mod tests {
             );
         }
         assert_eq!(tasks(&[]), Err(TaskSessionTasksError::Empty));
+    }
+
+    #[test]
+    fn a_session_takes_up_to_pwfs_task_limit() {
+        let ids = |count: usize| {
+            (1..=count)
+                .map(|number| AgentTaskId::try_new(format!("MUX-{number}")).unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        let most = AgentTaskIds::try_new(ids(SESSION_TASKS_MAX)).unwrap();
+        assert_eq!(
+            TaskSessionTasks::try_new(most).unwrap().ids().len(),
+            SESSION_TASKS_MAX
+        );
+        assert_eq!(
+            AgentTaskIds::try_new(ids(SESSION_TASKS_MAX + 1)),
+            Err(crate::agents::AgentTaskIdsError::TooMany)
+        );
     }
 
     #[test]

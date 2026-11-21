@@ -457,8 +457,22 @@ mod tests {
     }
 
     #[test]
+    fn session_accepts_eight_task_ids() {
+        let arguments = vec![
+            "session".to_string(),
+            "foo1,foo2,foo3,foo4,foo5,foo6,foo7,foo8".to_string(),
+        ];
+
+        assert!(super::parse_argv(arguments).is_ok());
+    }
+
+    #[test]
     fn session_rejects_duplicate_mixed_project_and_oversized_id_lists() {
-        for ids in ["foo1,foo1", "foo1,bar2", "foo1,foo2,foo3,foo4,foo5,foo6"] {
+        for ids in [
+            "foo1,foo1",
+            "foo1,bar2",
+            "foo1,foo2,foo3,foo4,foo5,foo6,foo7,foo8,foo9",
+        ] {
             let error = super::parse_argv(vec![
                 "session".to_string(),
                 "--id".to_string(),

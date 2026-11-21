@@ -10,6 +10,7 @@ mod presence;
 mod record;
 mod refusal;
 mod sequence;
+mod session;
 
 pub use clock::{REPLICA_CLOCK_LEAD_MAX, ReplicaHlc, ReplicaVersion};
 pub use kind::{RecordKindMerge, RecordKindSpec};
@@ -28,3 +29,4 @@ pub use sequence::{
     REPLICA_FORMAT, ReplicaAnnouncement, ReplicaCursor, ReplicaFormat, ReplicaStoreIncarnation,
     ReplicaSyncRevision,
 };
+pub use session::SESSION_TASKS_MAX;

@@ -12,7 +12,7 @@ pwf session app1
 
 Sessions run in the current terminal. The default agent is Codex, and `--agent claude` selects Claude. The selected agent must already be installed.
 
-One session can include up to five tasks from the same project. Supply them as one comma-separated value:
+One session can include up to eight tasks from the same project. Supply them as one comma-separated value:
 
 ```bash
 pwf session app1,app2

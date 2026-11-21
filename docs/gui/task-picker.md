@@ -16,7 +16,7 @@ On the Settings tab or a tab outside every project, the row stays but adds nothi
 The picker takes the keyboard while it shows and gives it back to the terminal once it closes; its keys act before window keybindings, which Ghostty's defaults give some of them, such as Alt+1 and Ctrl+Enter, and other keybindings still act, so the chord that opened it closes it.
 
 - In the search, Up and Down move the highlight, and Page Up and Page Down move it to the first and last row; a click on a row highlights it.
-- Tab marks the highlighted task for a session of several tasks, or unmarks it, then moves down to the next task; marks stay within one pwf project, and marking another project's task says why it cannot.
+- Tab marks the highlighted task for a session of several tasks, or unmarks it, then moves down to the next task; marks stay within one pwf project and within [pwf's session limit](../agents/tasks/session.md#contracts), and a mark past either, or a New task row that would join one mark too many, says why it cannot.
 - Alt+Enter adds the search text as a task without starting it: the search clears unless it changed meanwhile, the picker stays and reads the tasks again, the notice names the new task's ID, and the marks stay as they were.
 - Alt+1 through Alt+9 turn pwf's snippets on and off in pwf's order, as a click on their chips does, and a chip's tooltip shows what its snippet adds.
 - Alt+A cycles the agent through pwf's default and each agent and agent:account, and Alt+E the effort through pwf's default and each effort; Shift goes back, as a right click on the chip does.
