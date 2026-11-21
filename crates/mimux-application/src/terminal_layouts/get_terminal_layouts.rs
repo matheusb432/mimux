@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use anyhow::Context;
 use mimux_models::{
     CmdPaletteMenuId,
     rgb_color::RgbColor,
+    terminal_activity::TerminalTool,
     terminal_controls::TerminalControlsId,
     terminal_keybar::TerminalKeybarId,
     terminal_layout::{
@@ -52,9 +55,25 @@ pub async fn execute(
     .fetch_one(&mut *transaction)
     .await
     .context("reading default terminal layout")?;
+    let tool_layout_ids = sqlx::query!(
+        "SELECT terminal_tool, terminal_layout_id AS `terminal_layout_id!: i64` FROM terminal_tool_layout WHERE terminal_layout_id IS NOT NULL"
+    )
+    .fetch_all(&mut *transaction)
+    .await
+    .context("reading tools' layouts")?
+    .into_iter()
+    .map(|row| {
+        Ok((
+            TerminalTool::parse(&row.terminal_tool).context("decoding a tool's name")?,
+            TerminalLayoutId::try_new(row.terminal_layout_id)
+                .context("decoding a tool's layout")?,
+        ))
+    })
+    .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
     let catalog = TerminalLayoutCatalog::try_new(
         layouts,
         TerminalLayoutId::try_new(default_id).context("decoding default layout")?,
+        tool_layout_ids,
     )
     .context("decoding layout catalog")?;
     transaction

@@ -12,8 +12,8 @@ use mimux_models::{
         TerminalActionReference, TerminalActionValue, TerminalBuiltInActionValue,
         TerminalControlPlacementValue, TerminalControlReference, TerminalControlsValue,
         TerminalControlsVariantValue, TerminalKeybarValue, TerminalLayoutValue,
-        TerminalWidgetControlValue, WorkspaceRecord, WorkspaceRecordId, WorkspaceRecordKind,
-        WorkspaceRecordValue,
+        TerminalToolLayoutValue, TerminalWidgetControlValue, WorkspaceRecord, WorkspaceRecordId,
+        WorkspaceRecordKind, WorkspaceRecordValue,
     },
 };
 use mimux_replica_models::{
@@ -280,6 +280,7 @@ pub fn encode_workspace_record_value(value: &WorkspaceRecordValue) -> EncodedRec
         CoreValue::TerminalControls(message) => message.encode_to_vec(),
         CoreValue::TerminalLayout(message) => message.encode_to_vec(),
         CoreValue::SystemSettings(message) => message.encode_to_vec(),
+        CoreValue::TerminalToolLayout(message) => message.encode_to_vec(),
         CoreValue::Project(message) => message.encode_to_vec(),
         CoreValue::ProjectTabs(message) => message.encode_to_vec(),
         CoreValue::Profile(message) => message.encode_to_vec(),
@@ -321,6 +322,9 @@ pub fn decode_workspace_record_value(
         WorkspaceRecordKind::SystemSettings => {
             CoreValue::SystemSettings(pb::WorkspaceSystemSettings::decode(bytes).map_err(invalid)?)
         }
+        WorkspaceRecordKind::TerminalToolLayout => CoreValue::TerminalToolLayout(
+            pb::WorkspaceTerminalToolLayout::decode(bytes).map_err(invalid)?,
+        ),
         WorkspaceRecordKind::Project => CoreValue::Project(Box::new(
             pb::WorkspaceProject::decode(bytes).map_err(invalid)?,
         )),
@@ -353,6 +357,7 @@ enum CoreValue {
     TerminalControls(pb::WorkspaceTerminalControls),
     TerminalLayout(pb::WorkspaceTerminalLayout),
     SystemSettings(pb::WorkspaceSystemSettings),
+    TerminalToolLayout(pb::WorkspaceTerminalToolLayout),
     Project(Box<pb::WorkspaceProject>),
     ProjectTabs(pb::WorkspaceProjectTabs),
     Profile(pb::WorkspaceProfile),
@@ -406,6 +411,11 @@ fn encode_value(value: &WorkspaceRecordValue) -> CoreValue {
                 file_icon_theme: settings.file_icon_theme.clone(),
                 terminal_tab_title_mode: settings.terminal_tab_title_mode.clone(),
                 default_terminal_layout: settings.default_terminal_layout.to_string(),
+            })
+        }
+        WorkspaceRecordValue::TerminalToolLayout(tool) => {
+            CoreValue::TerminalToolLayout(pb::WorkspaceTerminalToolLayout {
+                terminal_layout: tool.terminal_layout.as_ref().map(ToString::to_string),
             })
         }
         WorkspaceRecordValue::Project(project) => {
@@ -603,6 +613,14 @@ fn decode_value(value: CoreValue) -> Result<WorkspaceRecordValue, DecodeWorkspac
                     settings.default_terminal_layout,
                     "settings.default_terminal_layout",
                 )?,
+            })
+        }
+        CoreValue::TerminalToolLayout(tool) => {
+            WorkspaceRecordValue::TerminalToolLayout(TerminalToolLayoutValue {
+                terminal_layout: tool
+                    .terminal_layout
+                    .map(|id| shared_id(id, "tool_layout.terminal_layout"))
+                    .transpose()?,
             })
         }
         CoreValue::Project(project) => {
@@ -874,7 +892,7 @@ fn decode_control_reference(
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::connections::PairedDeviceId;
+    use mimux_models::{connections::PairedDeviceId, terminal_activity::TerminalTool};
 
     use super::*;
 
@@ -998,6 +1016,32 @@ mod tests {
                 })),
             ),
             record(7, WorkspaceRecordId::Profile(id(5)), None),
+        ]
+        .into_iter()
+        .chain(tool_layout_values())
+        .collect()
+    }
+
+    fn tool_layout_values() -> [WorkspaceRecord; 2] {
+        [
+            record(
+                8,
+                WorkspaceRecordId::TerminalToolLayout(TerminalTool::Pwf),
+                Some(WorkspaceRecordValue::TerminalToolLayout(
+                    TerminalToolLayoutValue {
+                        terminal_layout: Some(id(6)),
+                    },
+                )),
+            ),
+            record(
+                9,
+                WorkspaceRecordId::TerminalToolLayout(TerminalTool::Gtl),
+                Some(WorkspaceRecordValue::TerminalToolLayout(
+                    TerminalToolLayoutValue {
+                        terminal_layout: None,
+                    },
+                )),
+            ),
         ]
     }
 

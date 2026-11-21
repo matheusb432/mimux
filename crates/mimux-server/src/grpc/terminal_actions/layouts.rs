@@ -7,13 +7,17 @@ use mimux_application::{
     terminal_layouts::{
         self, TerminalLayoutError, create_terminal_layout, delete_terminal_layout,
         get_terminal_layouts, list_cmd_palette_root_menus, list_terminal_keybars,
-        set_default_terminal_layout, update_terminal_layout,
+        set_default_terminal_layout, set_terminal_tool_layout, update_terminal_layout,
     },
 };
 use mimux_models::{
-    CmdPaletteMenuId, terminal_keybar::TerminalKeybarId, terminal_layout::TerminalLayoutId,
+    CmdPaletteMenuId, terminal_activity::TerminalTool, terminal_keybar::TerminalKeybarId,
+    terminal_layout::TerminalLayoutId,
 };
-use mimux_wire::{decode_command_palette_graph, decode_terminal_keybar_configuration, pb};
+use mimux_wire::{
+    decode_command_palette_graph, decode_terminal_keybar_configuration, pb,
+    terminal_activity::{decode_tool, encode_tool},
+};
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
@@ -73,6 +77,13 @@ pub(super) async fn get_terminal_layouts(
     Ok(Response::new(pb::GetTerminalLayoutsResponse {
         layouts: result.layouts().iter().map(Into::into).collect(),
         default_terminal_layout_id: *result.default_layout_id().as_ref(),
+        tool_layouts: TerminalTool::ALL
+            .into_iter()
+            .map(|tool| pb::TerminalToolLayout {
+                tool: encode_tool(tool).into(),
+                terminal_layout_id: result.tool_layout_id(tool).map(|id| *id.as_ref()),
+            })
+            .collect(),
     }))
 }
 
@@ -145,6 +156,22 @@ pub(super) async fn set_default_terminal_layout(
         .await
         .map_err(setup_error)?;
     Ok(Response::new(pb::SetDefaultTerminalLayoutResponse {}))
+}
+
+pub(super) async fn set_terminal_tool_layout(
+    state: &AppState,
+    request: Request<pb::SetTerminalToolLayoutRequest>,
+) -> Result<Response<pb::SetTerminalToolLayoutResponse>, Status> {
+    let request = request.into_inner();
+    let command = terminal_layouts::set_terminal_tool_layout::SetTerminalToolLayout {
+        tool: decode_tool(request.tool).ok_or_else(|| invalid_argument("tool"))?,
+        layout: request.terminal_layout_id.map(layout_id).transpose()?,
+    };
+    let mut connection = acquire_database_connection(&state.database).await?;
+    set_terminal_tool_layout::execute(command, &mut connection)
+        .await
+        .map_err(setup_error)?;
+    Ok(Response::new(pb::SetTerminalToolLayoutResponse {}))
 }
 
 pub(super) async fn list_terminal_keybars(

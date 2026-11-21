@@ -498,6 +498,11 @@ CREATE TABLE terminal_layout_controls (
     terminal_controls_id INTEGER NOT NULL REFERENCES terminal_controls ON DELETE RESTRICT
 ) STRICT;
 
+CREATE TABLE terminal_tool_layout (
+    terminal_tool TEXT PRIMARY KEY CHECK (terminal_tool IN ('pwf', 'gtl')),
+    terminal_layout_id INTEGER REFERENCES terminal_layout ON DELETE SET NULL
+) STRICT;
+
 CREATE INDEX agent_thread_owner_settled
     ON agent_thread (owner_host, settles_at DESC, harness, conversation_id);
 
@@ -1195,6 +1200,16 @@ WHEN NEW.shared_id IS NULL
 BEGIN
     UPDATE terminal_layout SET shared_id = lower(hex(randomblob(16)))
     WHERE terminal_layout_id = NEW.terminal_layout_id;
+END;
+
+CREATE TRIGGER terminal_tool_layout_replica_insert AFTER INSERT ON terminal_tool_layout
+BEGIN
+    INSERT INTO replica_touch VALUES ('core.terminal_tool_layout', NEW.terminal_tool, 0);
+END;
+
+CREATE TRIGGER terminal_tool_layout_replica_update AFTER UPDATE ON terminal_tool_layout
+BEGIN
+    INSERT INTO replica_touch VALUES ('core.terminal_tool_layout', NEW.terminal_tool, 0);
 END;
 
 CREATE VIEW replica_touch (kind, key, deleted) AS SELECT NULL, NULL, NULL WHERE 0;

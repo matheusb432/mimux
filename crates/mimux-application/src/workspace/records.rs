@@ -12,7 +12,8 @@ use mimux_models::{
         TerminalActionReference, TerminalActionValue, TerminalBuiltInActionValue,
         TerminalControlPlacementValue, TerminalControlReference, TerminalControlsValue,
         TerminalControlsVariantValue, TerminalKeybarValue, TerminalLayoutValue,
-        TerminalWidgetControlValue, WorkspaceRecordId, WorkspaceRecordValue,
+        TerminalToolLayoutValue, TerminalWidgetControlValue, WorkspaceRecordId,
+        WorkspaceRecordValue,
     },
 };
 use sqlx::{Row as _, SqliteConnection, sqlite::SqliteRow};
@@ -49,6 +50,9 @@ pub(crate) async fn read_value(
         WorkspaceRecordId::SystemSettings => Ok(system_settings(connection)
             .await?
             .map(WorkspaceRecordValue::SystemSettings)),
+        WorkspaceRecordId::TerminalToolLayout(tool) => Ok(tool_layout(connection, tool.as_str())
+            .await?
+            .map(WorkspaceRecordValue::TerminalToolLayout)),
         WorkspaceRecordId::Project(id) => Ok(project(connection, id)
             .await?
             .map(|project| WorkspaceRecordValue::Project(Box::new(project)))),
@@ -424,6 +428,28 @@ async fn system_settings(
             file_icon_theme: row.try_get("file_icon_theme")?,
             terminal_tab_title_mode: row.try_get("terminal_tab_title_mode")?,
             default_terminal_layout: shared_id(row.try_get("default_layout")?)?,
+        })
+    })
+    .transpose()
+}
+
+async fn tool_layout(
+    connection: &mut SqliteConnection,
+    tool: &str,
+) -> anyhow::Result<Option<TerminalToolLayoutValue>> {
+    let row = sqlx::query(
+        "SELECT layout.shared_id AS layout FROM terminal_tool_layout AS tool \
+         LEFT JOIN terminal_layout AS layout \
+           ON layout.terminal_layout_id = tool.terminal_layout_id \
+         WHERE tool.terminal_tool = ?1",
+    )
+    .bind(tool)
+    .fetch_optional(connection)
+    .await
+    .context("reading a tool's layout")?;
+    row.map(|row| {
+        Ok(TerminalToolLayoutValue {
+            terminal_layout: optional_shared_id(row.try_get("layout")?)?,
         })
     })
     .transpose()

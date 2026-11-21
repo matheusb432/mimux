@@ -175,6 +175,12 @@ message WorkspaceSystemSettings {
   string default_terminal_layout = 3;
 }
 
+// The layout a tool shows while it is in front, keyed by the tool's short name; absent when the
+// tool has none.
+message WorkspaceTerminalToolLayout {
+  optional string terminal_layout = 1;
+}
+
 message WorkspaceProject {
   string display_name = 1;
   string directory = 2;

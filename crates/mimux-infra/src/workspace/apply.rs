@@ -8,12 +8,13 @@ use mimux_application::workspace::workspace_store::WorkspaceApplied;
 use mimux_models::{
     ProfileId, ProjectId,
     connections::PairedDeviceId,
+    terminal_activity::TerminalTool,
     workspace::{
         CmdPaletteMenuEntryValue, CmdPaletteMenuValue, PairedDeviceValue, ProfileOrderValue,
         ProfileProjectsValue, ProfileValue, ProjectTabsValue, ProjectValue, SharedId,
         SystemSettingsValue, TerminalActionPayloadValue, TerminalActionReference,
         TerminalActionValue, TerminalBuiltInActionValue, TerminalControlReference,
-        TerminalControlsValue, TerminalKeybarValue, TerminalLayoutValue,
+        TerminalControlsValue, TerminalKeybarValue, TerminalLayoutValue, TerminalToolLayoutValue,
         TerminalWidgetControlValue, WorkspaceRecordId, WorkspaceRecordValue,
     },
 };
@@ -115,6 +116,10 @@ async fn apply_value(
         (WorkspaceRecordId::SystemSettings, WorkspaceRecordValue::SystemSettings(settings)) => {
             put_system_settings(tx.connection(), settings).await?;
         }
+        (
+            WorkspaceRecordId::TerminalToolLayout(tool),
+            WorkspaceRecordValue::TerminalToolLayout(layout),
+        ) => put_tool_layout(tx.connection(), *tool, layout).await?,
         (WorkspaceRecordId::Project(id), WorkspaceRecordValue::Project(project)) => {
             before_project_write(tx).await;
             let profiles = put_project(tx.connection(), id, project).await?;
@@ -237,9 +242,10 @@ async fn apply_tombstone(
                 applied.device_removed = Some(id.clone());
             }
         }
-        // Built-in actions, widgets, and the singletons are never deleted.
+        // Built-in actions, widgets, tools' layouts, and the singletons are never deleted.
         WorkspaceRecordId::TerminalBuiltInAction(_)
         | WorkspaceRecordId::TerminalWidgetControl(_)
+        | WorkspaceRecordId::TerminalToolLayout(_)
         | WorkspaceRecordId::SystemSettings
         | WorkspaceRecordId::ProfileOrder => {}
     }
@@ -858,8 +864,8 @@ async fn stamp_cascaded(
     Ok(())
 }
 
-/// Deletes a layout, which clears it from the profiles and projects that used it, and stamps
-/// those records, since this box may hold some its peer does not.
+/// Deletes a layout, which clears it from the profiles, projects, and tools that used it, and
+/// stamps those records, since this box may hold some its peer does not.
 async fn delete_layout(
     tx: &mut SqliteAppDbTransaction,
     id: &SharedId,
@@ -882,6 +888,14 @@ async fn delete_layout(
     .bind(id.as_str())
     .fetch_all(&mut *connection)
     .await?;
+    let tools: Vec<String> = sqlx::query_scalar(
+        "SELECT tool.terminal_tool FROM terminal_tool_layout AS tool \
+         JOIN terminal_layout AS layout ON layout.terminal_layout_id = tool.terminal_layout_id \
+         WHERE layout.shared_id = ?1",
+    )
+    .bind(id.as_str())
+    .fetch_all(&mut *connection)
+    .await?;
     sqlx::query("DELETE FROM terminal_layout WHERE shared_id = ?1")
         .bind(id.as_str())
         .execute(&mut *connection)
@@ -894,6 +908,32 @@ async fn delete_layout(
         let id = ProjectId::try_new(project).context("decoding a project ID")?;
         stamp_cascaded(&mut *connection, &WorkspaceRecordId::Project(id), version).await?;
     }
+    for tool in tools {
+        let tool = TerminalTool::parse(&tool).context("decoding a tool's name")?;
+        stamp_cascaded(
+            &mut *connection,
+            &WorkspaceRecordId::TerminalToolLayout(tool),
+            version,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn put_tool_layout(
+    connection: &mut SqliteConnection,
+    tool: TerminalTool,
+    value: &TerminalToolLayoutValue,
+) -> Written {
+    let layout = optional_layout_id(&mut *connection, value.terminal_layout.as_ref()).await?;
+    sqlx::query(
+        "INSERT INTO terminal_tool_layout (terminal_tool, terminal_layout_id) VALUES (?1, ?2) \
+         ON CONFLICT (terminal_tool) DO UPDATE SET terminal_layout_id = excluded.terminal_layout_id",
+    )
+    .bind(tool.as_str())
+    .bind(layout)
+    .execute(connection)
+    .await?;
     Ok(())
 }
 

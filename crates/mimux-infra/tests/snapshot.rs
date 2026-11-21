@@ -579,5 +579,12 @@ async fn an_imported_record_keeps_the_shared_id_of_the_record_it_replaces() {
         .filter(|record| *record != phone)
         .collect();
     assert_eq!(matched, replaced_ids);
-    assert_eq!(kept.renamed, replaced_ids.len());
+    let minted_apart = replaced_ids
+        .iter()
+        .filter(|record| !imported_ids.contains(record))
+        .count();
+    assert_eq!(
+        kept.renamed, minted_apart,
+        "records seeded under the same ID on every box keep it"
+    );
 }

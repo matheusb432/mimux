@@ -11,9 +11,9 @@ pub use record::{
     ProjectValue, SystemSettingsValue, TerminalActionPayloadValue, TerminalActionReference,
     TerminalActionValue, TerminalBuiltInActionValue, TerminalControlPlacementValue,
     TerminalControlReference, TerminalControlsValue, TerminalControlsVariantValue,
-    TerminalKeybarValue, TerminalLayoutValue, TerminalWidgetControlValue, WorkspaceRecord,
-    WorkspaceRecordError, WorkspaceRecordId, WorkspaceRecordIdError, WorkspaceRecordKind,
-    WorkspaceRecordValue,
+    TerminalKeybarValue, TerminalLayoutValue, TerminalToolLayoutValue, TerminalWidgetControlValue,
+    WorkspaceRecord, WorkspaceRecordError, WorkspaceRecordId, WorkspaceRecordIdError,
+    WorkspaceRecordKind, WorkspaceRecordValue,
 };
 pub use replacement::{
     WorkspaceIdentities, WorkspaceJoinMatch, WorkspaceLiveRecord, match_identities,

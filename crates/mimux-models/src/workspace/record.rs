@@ -10,7 +10,7 @@ use thiserror::Error;
 use super::SharedId;
 use crate::{
     MachineName, ProjectId, SessionName, TerminalBuiltInAction, connections::PairedDeviceId,
-    terminal_controls::TerminalControlWidget,
+    terminal_activity::TerminalTool, terminal_controls::TerminalControlWidget,
 };
 
 /// The kinds of record, in the order a page applies their values: a record's references point
@@ -25,6 +25,7 @@ pub enum WorkspaceRecordKind {
     TerminalControls,
     TerminalLayout,
     SystemSettings,
+    TerminalToolLayout,
     Project,
     ProjectTabs,
     Profile,
@@ -34,7 +35,7 @@ pub enum WorkspaceRecordKind {
 }
 
 impl WorkspaceRecordKind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::TerminalAction,
         Self::TerminalBuiltInAction,
         Self::TerminalWidgetControl,
@@ -43,6 +44,7 @@ impl WorkspaceRecordKind {
         Self::TerminalControls,
         Self::TerminalLayout,
         Self::SystemSettings,
+        Self::TerminalToolLayout,
         Self::Project,
         Self::ProjectTabs,
         Self::Profile,
@@ -63,6 +65,7 @@ impl WorkspaceRecordKind {
             Self::TerminalControls => "core.terminal_controls",
             Self::TerminalLayout => "core.terminal_layout",
             Self::SystemSettings => "core.system_settings",
+            Self::TerminalToolLayout => "core.terminal_tool_layout",
             Self::Project => "core.project",
             Self::ProjectTabs => "core.project_tabs",
             Self::Profile => "core.profile",
@@ -93,6 +96,7 @@ pub enum WorkspaceRecordId {
     TerminalControls(SharedId),
     TerminalLayout(SharedId),
     SystemSettings,
+    TerminalToolLayout(TerminalTool),
     Project(ProjectId),
     ProjectTabs(ProjectId),
     Profile(SharedId),
@@ -113,6 +117,7 @@ impl WorkspaceRecordId {
             Self::TerminalControls(_) => WorkspaceRecordKind::TerminalControls,
             Self::TerminalLayout(_) => WorkspaceRecordKind::TerminalLayout,
             Self::SystemSettings => WorkspaceRecordKind::SystemSettings,
+            Self::TerminalToolLayout(_) => WorkspaceRecordKind::TerminalToolLayout,
             Self::Project(_) => WorkspaceRecordKind::Project,
             Self::ProjectTabs(_) => WorkspaceRecordKind::ProjectTabs,
             Self::Profile(_) => WorkspaceRecordKind::Profile,
@@ -135,6 +140,7 @@ impl WorkspaceRecordId {
             | Self::ProfileProjects(id) => id.as_str(),
             Self::TerminalBuiltInAction(action) => action.as_str(),
             Self::TerminalWidgetControl(widget) => widget.id(),
+            Self::TerminalToolLayout(tool) => tool.as_str(),
             Self::SystemSettings | Self::ProfileOrder => "",
             Self::Project(id) | Self::ProjectTabs(id) => id.as_ref(),
             Self::PairedDevice(id) => id.as_str(),
@@ -168,6 +174,9 @@ impl WorkspaceRecordId {
             WorkspaceRecordKind::TerminalControls => shared().map(Self::TerminalControls),
             WorkspaceRecordKind::TerminalLayout => shared().map(Self::TerminalLayout),
             WorkspaceRecordKind::SystemSettings => singleton(Self::SystemSettings),
+            WorkspaceRecordKind::TerminalToolLayout => TerminalTool::parse(key)
+                .map(Self::TerminalToolLayout)
+                .ok_or(WorkspaceRecordIdError),
             WorkspaceRecordKind::Project => project().map(Self::Project),
             WorkspaceRecordKind::ProjectTabs => project().map(Self::ProjectTabs),
             WorkspaceRecordKind::Profile => shared().map(Self::Profile),
@@ -285,6 +294,7 @@ pub enum WorkspaceRecordValue {
     TerminalControls(TerminalControlsValue),
     TerminalLayout(TerminalLayoutValue),
     SystemSettings(SystemSettingsValue),
+    TerminalToolLayout(TerminalToolLayoutValue),
     Project(Box<ProjectValue>),
     ProjectTabs(ProjectTabsValue),
     Profile(ProfileValue),
@@ -305,6 +315,7 @@ impl WorkspaceRecordValue {
             Self::TerminalControls(_) => WorkspaceRecordKind::TerminalControls,
             Self::TerminalLayout(_) => WorkspaceRecordKind::TerminalLayout,
             Self::SystemSettings(_) => WorkspaceRecordKind::SystemSettings,
+            Self::TerminalToolLayout(_) => WorkspaceRecordKind::TerminalToolLayout,
             Self::Project(_) => WorkspaceRecordKind::Project,
             Self::ProjectTabs(_) => WorkspaceRecordKind::ProjectTabs,
             Self::Profile(_) => WorkspaceRecordKind::Profile,
@@ -432,6 +443,12 @@ pub struct SystemSettingsValue {
     pub file_icon_theme: String,
     pub terminal_tab_title_mode: String,
     pub default_terminal_layout: SharedId,
+}
+
+/// The layout a tool shows while it is in front, if it has one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalToolLayoutValue {
+    pub terminal_layout: Option<SharedId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

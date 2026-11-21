@@ -374,6 +374,15 @@ impl TerminalActionService for TerminalActionApi {
         Ok(response)
     }
 
+    async fn set_terminal_tool_layout(
+        &self,
+        request: Request<mimux_wire::pb::SetTerminalToolLayoutRequest>,
+    ) -> Result<Response<mimux_wire::pb::SetTerminalToolLayoutResponse>, Status> {
+        let response = layouts::set_terminal_tool_layout(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
+    }
+
     async fn list_terminal_keybars(
         &self,
         request: Request<mimux_wire::pb::ListTerminalKeybarsRequest>,

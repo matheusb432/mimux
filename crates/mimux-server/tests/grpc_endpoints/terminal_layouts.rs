@@ -209,3 +209,103 @@ async fn assert_shared_setup_updates(
         Code::FailedPrecondition
     );
 }
+
+/// Each tool with the title of its layout, if it has one.
+async fn tool_layouts(
+    actions: &mut TerminalActionServiceClient<Channel>,
+) -> Vec<(pb::TerminalTool, Option<String>)> {
+    let catalog = actions
+        .get_terminal_layouts(pb::GetTerminalLayoutsRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    catalog
+        .tool_layouts
+        .iter()
+        .map(|tool| {
+            let title = tool.terminal_layout_id.map(|id| {
+                catalog
+                    .layouts
+                    .iter()
+                    .find(|layout| layout.terminal_layout_id == id)
+                    .unwrap()
+                    .configuration
+                    .as_ref()
+                    .unwrap()
+                    .title
+                    .clone()
+            });
+            (pb::TerminalTool::try_from(tool.tool).unwrap(), title)
+        })
+        .collect()
+}
+
+async fn set_tool_layout(
+    actions: &mut TerminalActionServiceClient<Channel>,
+    tool: pb::TerminalTool,
+    terminal_layout_id: Option<i64>,
+) -> Result<(), Status> {
+    actions
+        .set_terminal_tool_layout(pb::SetTerminalToolLayoutRequest {
+            tool: tool.into(),
+            terminal_layout_id,
+        })
+        .await
+        .map(drop)
+}
+
+#[tokio::test]
+async fn each_tool_keeps_its_layout_until_cleared_or_its_layout_is_deleted() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut actions = TerminalActionServiceClient::new(connect(server.port()).await);
+    let personal = actions
+        .get_terminal_layouts(pb::GetTerminalLayoutsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .default_terminal_layout_id;
+    let seeded = |pwf: &str, gtl: Option<&str>| {
+        vec![
+            (pb::TerminalTool::Pwf, Some(pwf.to_owned())),
+            (pb::TerminalTool::Gtl, gtl.map(str::to_owned)),
+        ]
+    };
+    assert_eq!(tool_layouts(&mut actions).await, seeded("pwf", Some("gtl")));
+
+    set_tool_layout(&mut actions, pb::TerminalTool::Pwf, Some(personal))
+        .await
+        .unwrap();
+    set_tool_layout(&mut actions, pb::TerminalTool::Gtl, None)
+        .await
+        .unwrap();
+    assert_eq!(tool_layouts(&mut actions).await, seeded("personal", None));
+
+    let missing = set_tool_layout(&mut actions, pb::TerminalTool::Gtl, Some(9_999))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), Code::NotFound, "{missing:?}");
+    let unknown = set_tool_layout(&mut actions, pb::TerminalTool::Unspecified, Some(personal))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code(), Code::InvalidArgument, "{unknown:?}");
+
+    let reading = create_layout(&mut actions, "reading", 1).await;
+    set_tool_layout(&mut actions, pb::TerminalTool::Gtl, Some(reading))
+        .await
+        .unwrap();
+    assert_eq!(
+        tool_layouts(&mut actions).await,
+        seeded("personal", Some("reading"))
+    );
+    actions
+        .delete_terminal_layout(pb::DeleteTerminalLayoutRequest {
+            terminal_layout_id: reading,
+        })
+        .await
+        .unwrap();
+    assert_eq!(tool_layouts(&mut actions).await, seeded("personal", None));
+}

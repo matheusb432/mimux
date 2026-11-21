@@ -4,6 +4,7 @@ pub mod get_terminal_layouts;
 pub mod list_cmd_palette_root_menus;
 pub mod list_terminal_keybars;
 pub mod set_default_terminal_layout;
+pub mod set_terminal_tool_layout;
 pub mod terminal_layout_store;
 pub mod update_terminal_layout;
 

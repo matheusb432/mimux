@@ -363,6 +363,9 @@ pub fn translate_value(
         WorkspaceRecordValue::SystemSettings(settings) => {
             settings.default_terminal_layout = layout(&settings.default_terminal_layout);
         }
+        WorkspaceRecordValue::TerminalToolLayout(tool) => {
+            tool.terminal_layout = tool.terminal_layout.as_ref().map(layout);
+        }
         WorkspaceRecordValue::Project(project) => {
             project.terminal_layout = project.terminal_layout.as_ref().map(layout);
         }
@@ -500,6 +503,7 @@ fn record_label(
         }
         (_, WorkspaceRecordValue::TerminalLayout(layout)) => format!("layout {}", layout.title),
         (_, WorkspaceRecordValue::SystemSettings(_)) => "settings".to_owned(),
+        (_, WorkspaceRecordValue::TerminalToolLayout(_)) => format!("layout of {}", id.key()),
         (_, WorkspaceRecordValue::Project(project)) => {
             format!("project {} ({})", id.key(), project.display_name)
         }

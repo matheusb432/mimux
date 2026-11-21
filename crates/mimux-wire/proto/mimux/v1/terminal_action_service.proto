@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/terminal_tool.proto";
+
 service TerminalActionService {
   rpc ListTerminalControlAppearances(ListTerminalControlAppearancesRequest) returns (ListTerminalControlAppearancesResponse);
   rpc UpdateTerminalControlAppearance(UpdateTerminalControlAppearanceRequest) returns (UpdateTerminalControlAppearanceResponse);
@@ -14,6 +16,8 @@ service TerminalActionService {
   rpc UpdateTerminalLayout(UpdateTerminalLayoutRequest) returns (UpdateTerminalLayoutResponse);
   rpc DeleteTerminalLayout(DeleteTerminalLayoutRequest) returns (DeleteTerminalLayoutResponse);
   rpc SetDefaultTerminalLayout(SetDefaultTerminalLayoutRequest) returns (SetDefaultTerminalLayoutResponse);
+  // Chooses the layout a tool shows while it is in front in any project, or leaves it without one.
+  rpc SetTerminalToolLayout(SetTerminalToolLayoutRequest) returns (SetTerminalToolLayoutResponse);
   rpc ListTerminalKeybars(ListTerminalKeybarsRequest) returns (ListTerminalKeybarsResponse);
   rpc ListCommandPaletteRootMenus(ListCommandPaletteRootMenusRequest) returns (ListCommandPaletteRootMenusResponse);
   rpc CreateTerminalKeybar(CreateTerminalKeybarRequest) returns (CreateTerminalKeybarResponse);
@@ -244,6 +248,13 @@ message GetTerminalLayoutsRequest {}
 message GetTerminalLayoutsResponse {
   repeated TerminalLayout layouts = 1;
   int64 default_terminal_layout_id = 2;
+  // One entry per tool.
+  repeated TerminalToolLayout tool_layouts = 3;
+}
+message TerminalToolLayout {
+  TerminalTool tool = 1;
+  // Absent when the tool has no layout of its own.
+  optional int64 terminal_layout_id = 2;
 }
 message CreateTerminalLayoutRequest {
   TerminalLayoutConfiguration configuration = 1;
@@ -272,6 +283,12 @@ message SetDefaultTerminalLayoutRequest {
   int64 terminal_layout_id = 1;
 }
 message SetDefaultTerminalLayoutResponse {}
+message SetTerminalToolLayoutRequest {
+  TerminalTool tool = 1;
+  // Absent leaves the tool without a layout of its own.
+  optional int64 terminal_layout_id = 2;
+}
+message SetTerminalToolLayoutResponse {}
 message TerminalKeybar {
   int64 terminal_keybar_id = 1;
   string title = 2;

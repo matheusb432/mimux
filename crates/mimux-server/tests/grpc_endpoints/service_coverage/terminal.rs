@@ -88,13 +88,17 @@ async fn terminal_service_rpcs_manage_actions_palettes_and_sessions_and_rest_is_
             }
         ))
     );
-    let layout = command_palette
+    let layouts = command_palette
         .get_terminal_layouts(mimux_wire::pb::GetTerminalLayoutsRequest {})
         .await
         .unwrap()
-        .into_inner()
+        .into_inner();
+    let default_layout_id = layouts.default_terminal_layout_id;
+    let layout = layouts
         .layouts
-        .remove(0)
+        .into_iter()
+        .find(|layout| layout.terminal_layout_id == default_layout_id)
+        .unwrap()
         .configuration
         .unwrap();
     let menu_id = layout.cmd_palette_menu_id;
@@ -146,7 +150,11 @@ async fn terminal_service_rpcs_manage_actions_palettes_and_sessions_and_rest_is_
         .into_inner()
         .placements
         .unwrap();
-    assert_eq!(placement_context.keybars.len(), 1);
+    assert_eq!(
+        placement_context.keybars.len(),
+        3,
+        "the fallback's keybar and each tool's"
+    );
     assert_eq!(
         placement_context
             .placement

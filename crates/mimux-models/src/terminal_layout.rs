@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
+
 use nutype::nutype;
 
 use crate::{
-    CmdPaletteMenuId, SetField, rgb_color::RgbColor, terminal_controls::TerminalControlsId,
-    terminal_keybar::TerminalKeybarId,
+    CmdPaletteMenuId, SetField, rgb_color::RgbColor, terminal_activity::TerminalTool,
+    terminal_controls::TerminalControlsId, terminal_keybar::TerminalKeybarId,
 };
 
 #[nutype(
@@ -207,29 +209,80 @@ mod tests {
         assert_eq!(inherited.resolve(work), work);
         assert_eq!(selected.resolve(work), personal);
     }
+
+    fn layout(id: i64) -> TerminalLayout {
+        TerminalLayout::new(
+            TerminalLayoutId::try_new(id).unwrap(),
+            TerminalLayoutConfiguration::new(
+                TerminalLayoutTitle::try_new(format!("layout {id}")).unwrap(),
+                TerminalLayoutIcon::try_new("terminal".to_owned()).unwrap(),
+                RgbColor::try_new("#f47700").unwrap(),
+                CmdPaletteMenuId::try_new(1).unwrap(),
+                TerminalKeybarId::try_new(1).unwrap(),
+                TerminalControlsId::try_new(1).unwrap(),
+            ),
+        )
+    }
+
+    #[test]
+    fn a_catalog_refuses_a_tool_layout_it_does_not_list() {
+        let personal = TerminalLayoutId::try_new(1).unwrap();
+        let listed = TerminalLayoutId::try_new(2).unwrap();
+        let catalog = TerminalLayoutCatalog::try_new(
+            vec![layout(1), layout(2)],
+            personal,
+            BTreeMap::from([(TerminalTool::Pwf, listed)]),
+        )
+        .unwrap();
+        assert_eq!(catalog.tool_layout_id(TerminalTool::Pwf), Some(listed));
+        assert_eq!(catalog.tool_layout_id(TerminalTool::Gtl), None);
+        assert!(
+            TerminalLayoutCatalog::try_new(
+                vec![layout(1)],
+                personal,
+                BTreeMap::from([(TerminalTool::Gtl, listed)]),
+            )
+            .is_err()
+        );
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalLayoutCatalog {
     layouts: Vec<TerminalLayout>,
     default_layout_id: TerminalLayoutId,
+    tool_layout_ids: BTreeMap<TerminalTool, TerminalLayoutId>,
 }
 impl TerminalLayoutCatalog {
+    /// A catalog whose default and tool layouts are among its layouts; a tool missing from
+    /// `tool_layout_ids` has no layout of its own.
     pub fn try_new(
         layouts: Vec<TerminalLayout>,
         default_layout_id: TerminalLayoutId,
+        tool_layout_ids: BTreeMap<TerminalTool, TerminalLayoutId>,
     ) -> Result<Self, TerminalLayoutCatalogError> {
         let mut ids = std::collections::HashSet::new();
         if layouts.len() > 256
             || layouts.iter().any(|layout| !ids.insert(layout.id()))
             || !ids.contains(&default_layout_id)
+            || tool_layout_ids.values().any(|id| !ids.contains(id))
         {
             return Err(TerminalLayoutCatalogError);
         }
         Ok(Self {
             layouts,
             default_layout_id,
+            tool_layout_ids,
         })
+    }
+    /// The layout `tool` shows while it is in front, if it has one.
+    #[must_use]
+    pub fn tool_layout_id(&self, tool: TerminalTool) -> Option<TerminalLayoutId> {
+        self.tool_layout_ids.get(&tool).copied()
+    }
+    #[must_use]
+    pub const fn tool_layout_ids(&self) -> &BTreeMap<TerminalTool, TerminalLayoutId> {
+        &self.tool_layout_ids
     }
     #[must_use]
     pub fn layouts(&self) -> &[TerminalLayout] {
@@ -241,7 +294,7 @@ impl TerminalLayoutCatalog {
     }
 }
 #[derive(Debug, thiserror::Error)]
-#[error("terminal layout catalog must contain unique layouts and its default")]
+#[error("terminal layout catalog must contain unique layouts, its default, and its tools' layouts")]
 pub struct TerminalLayoutCatalogError;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

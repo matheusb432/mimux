@@ -7,6 +7,7 @@ mod database;
 mod directory_listing;
 mod replica_upgrade;
 mod snapshot;
+mod tool_layout_seed;
 mod workspace_apply;
 mod workspace_backup;
 mod workspace_capture;

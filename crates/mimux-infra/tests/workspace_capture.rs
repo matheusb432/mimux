@@ -296,6 +296,15 @@ async fn terminal_configuration_writes_stamp_the_aggregate_that_owns_them() {
     run_statement(&pool, "UPDATE terminal_layout SET color = '#123456'").await;
     assert!(record(&pool, "terminal_layout", &layout).await.is_some());
 
+    run_statement(&pool, "DELETE FROM terminal_layout WHERE title = 'gtl'").await;
+    assert_eq!(
+        record(&pool, "terminal_tool_layout", "gtl")
+            .await
+            .map(|r| r.1),
+        Some(false),
+        "deleting a tool's layout clears it from the tool's record"
+    );
+
     run_statement(
         &pool,
         "DELETE FROM terminal_action WHERE display_name = 'Deploy'",
@@ -426,7 +435,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
     let triggers = capture::stamping_triggers(&pool).await.unwrap();
-    let replicated: [(&str, &[&str]); 26] = [
+    let replicated: [(&str, &[&str]); 27] = [
         ("profile", &["insert", "update", "position", "delete"]),
         ("profile_project", &EVERY_WRITE),
         ("project", &EVERY_WRITE),
@@ -446,6 +455,7 @@ async fn every_table_carries_its_stamping_triggers_or_is_listed_as_unreplicated(
         ("terminal_control_placement", &EVERY_WRITE),
         ("terminal_layout", &EVERY_WRITE),
         ("terminal_layout_controls", &EVERY_WRITE),
+        ("terminal_tool_layout", &["insert", "update"]),
         ("system_settings", &["update"]),
         ("paired_device", &EVERY_WRITE),
         ("tasks_project_settings", &EVERY_WRITE),

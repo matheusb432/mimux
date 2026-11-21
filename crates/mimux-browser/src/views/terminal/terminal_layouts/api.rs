@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
@@ -6,7 +8,7 @@ use mimux_models::{
     terminal_keybar::{TerminalKeybar, TerminalKeybarId},
     terminal_layout::{TerminalLayout, TerminalLayoutCatalog, TerminalLayoutId},
 };
-use mimux_wire::pb;
+use mimux_wire::{pb, terminal_activity::decode_tool};
 
 use crate::{
     app::catalog_changes::catalog_query_options,
@@ -129,7 +131,22 @@ async fn get_layouts() -> Result<TerminalLayoutCatalog, RequestError> {
         .map_err(|_| RequestError::InvalidResponse)?;
     let default = TerminalLayoutId::try_new(response.default_terminal_layout_id)
         .map_err(|_| RequestError::InvalidResponse)?;
-    TerminalLayoutCatalog::try_new(layouts, default).map_err(|_| RequestError::InvalidResponse)
+    let tool_layout_ids = response
+        .tool_layouts
+        .into_iter()
+        .filter_map(|tool_layout| {
+            let layout = tool_layout.terminal_layout_id?;
+            // A tool this build does not know has no controls here.
+            let tool = decode_tool(tool_layout.tool)?;
+            Some(
+                TerminalLayoutId::try_new(layout)
+                    .map(|layout| (tool, layout))
+                    .map_err(|_| RequestError::InvalidResponse),
+            )
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    TerminalLayoutCatalog::try_new(layouts, default, tool_layout_ids)
+        .map_err(|_| RequestError::InvalidResponse)
 }
 async fn list_keybars() -> Result<Vec<TerminalKeybar>, RequestError> {
     expect_context::<MimuxClient>()

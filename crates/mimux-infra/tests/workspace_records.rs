@@ -8,7 +8,7 @@ use mimux_application::{
     ports::app_db::AppDb as _,
     workspace::kinds::{CoreRecordKinds, core_records},
 };
-use mimux_infra::app_db::SqliteAppDb;
+use mimux_infra::{app_db::SqliteAppDb, workspace::store::SqliteWorkspaceStore};
 use mimux_models::workspace::{
     ProjectTabValue, TerminalActionReference, TerminalControlReference, WorkspaceRecord,
     WorkspaceRecordId, WorkspaceRecordKind, WorkspaceRecordValue,
@@ -17,7 +17,7 @@ use mimux_replica_application::{
     list_replica_records::{self, ListReplicaRecords},
     open_replica_store::{self, OpenReplicaStore},
 };
-use mimux_replica_models::{ReplicaStoreIncarnation, ReplicaSyncRevision};
+use mimux_replica_models::{RecordEnvelope, ReplicaStoreIncarnation, ReplicaSyncRevision};
 
 async fn seeded_pool(root: &std::path::Path) -> sqlx::SqlitePool {
     let pool = mimux_infra::db::build_runtime_pool(&mimux_infra::db::database_path_in(root))
@@ -40,6 +40,27 @@ async fn seeded_pool(root: &std::path::Path) -> sqlx::SqlitePool {
     pool
 }
 
+/// Every record the store lists through `through`, page by page.
+async fn records_through(
+    db: &SqliteAppDb,
+    kinds: &CoreRecordKinds<SqliteWorkspaceStore>,
+    through: ReplicaSyncRevision,
+) -> Vec<RecordEnvelope> {
+    let mut records = Vec::new();
+    let mut after = ReplicaSyncRevision::default();
+    loop {
+        let page = list_replica_records::execute(ListReplicaRecords { after, through }, db, kinds)
+            .await
+            .unwrap();
+        after = page.through();
+        let done = page.records().is_empty();
+        records.extend(page.into_records());
+        if done || after == through {
+            return records;
+        }
+    }
+}
+
 #[tokio::test]
 async fn every_live_aggregate_reads_as_a_record_whose_references_name_other_records() {
     let directory = tempfile::tempdir().unwrap();
@@ -56,27 +77,7 @@ async fn every_live_aggregate_reads_as_a_record_whose_references_name_other_reco
     .await
     .unwrap();
 
-    let mut records = Vec::new();
-    let mut after = ReplicaSyncRevision::default();
-    loop {
-        let page = list_replica_records::execute(
-            ListReplicaRecords {
-                after,
-                through: opened.identity.sync_rev,
-            },
-            &db,
-            &kinds,
-        )
-        .await
-        .unwrap();
-        after = page.through();
-        let done = page.records().is_empty();
-        records.extend(page.into_records());
-        if done || after == opened.identity.sync_rev {
-            break;
-        }
-    }
-
+    let records = records_through(&db, &kinds, opened.identity.sync_rev).await;
     let records = core_records(&records).unwrap();
     let kinds: HashSet<WorkspaceRecordKind> =
         records.iter().map(|record| record.id().kind()).collect();
@@ -138,6 +139,10 @@ async fn every_live_aggregate_reads_as_a_record_whose_references_name_other_reco
                 assert!(ids.contains(&WorkspaceRecordId::TerminalLayout(
                     settings.default_terminal_layout.clone()
                 )));
+            }
+            WorkspaceRecordValue::TerminalToolLayout(tool) => {
+                let layout = tool.terminal_layout.clone().unwrap();
+                assert!(ids.contains(&WorkspaceRecordId::TerminalLayout(layout)));
             }
             _ => {}
         }

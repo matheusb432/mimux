@@ -275,6 +275,14 @@ pub enum TerminalTool {
 }
 
 impl TerminalTool {
+    pub const ALL: [Self; 2] = [Self::Pwf, Self::Gtl];
+
+    /// The tool whose short name is `name`.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.as_str() == name)
+    }
+
     /// The tool `name`, a process name as the multiplexer reports it, runs; `git-tools` and its
     /// `gtl` alias both run gtl.
     #[must_use]

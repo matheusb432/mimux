@@ -753,7 +753,8 @@ pub(crate) async fn publish_kinds(
             | WorkspaceRecordKind::TerminalWidgetControl
             | WorkspaceRecordKind::TerminalKeybar
             | WorkspaceRecordKind::CmdPaletteMenu
-            | WorkspaceRecordKind::TerminalControls => {
+            | WorkspaceRecordKind::TerminalControls
+            | WorkspaceRecordKind::TerminalToolLayout => {
                 changes.push(CommittedChange::TerminalConfiguration);
             }
             WorkspaceRecordKind::TerminalLayout => changes.extend([

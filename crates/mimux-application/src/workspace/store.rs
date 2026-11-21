@@ -19,6 +19,7 @@ macro_rules! live_records {
          UNION ALL SELECT 'core.terminal_layout', shared_id FROM terminal_layout \
              WHERE shared_id IS NOT NULL \
          UNION ALL SELECT 'core.system_settings', '' FROM system_settings \
+         UNION ALL SELECT 'core.terminal_tool_layout', terminal_tool FROM terminal_tool_layout \
          UNION ALL SELECT 'core.project', project_id FROM project \
          UNION ALL SELECT 'core.project_tabs', project_id FROM project \
          UNION ALL SELECT 'core.profile', shared_id FROM profile WHERE shared_id IS NOT NULL \

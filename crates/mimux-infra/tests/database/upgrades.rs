@@ -35,16 +35,24 @@ async fn navigation_controls_upgrade_preserves_layouts_and_action_appearance() {
     let placements_before = placements().fetch_all(&pool).await.unwrap();
     let controls_before = controls().fetch_all(&pool).await.unwrap();
     migrator.run(&pool).await.unwrap();
-    assert_eq!(
-        placements().fetch_all(&pool).await.unwrap(),
-        placements_before
-    );
+    let placements_after: Vec<_> = placements()
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|placement| {
+            placements_before
+                .iter()
+                .any(|before| before.0 == placement.0)
+        })
+        .collect();
+    assert_eq!(placements_after, placements_before);
     let controls_after = controls().fetch_all(&pool).await.unwrap();
     assert_eq!(&controls_after[..controls_before.len()], &controls_before);
     assert_eq!(
         controls_after.len(),
-        controls_before.len() + 4,
-        "session navigation's three controls and the tasks toggle's"
+        controls_before.len() + 4 + 20,
+        "session navigation's three controls, the tasks toggle's, and the tools' twenty actions'"
     );
     let appearance: (String, String, String) = sqlx::query_as("SELECT a.display_name, a.icon_id, a.color_override FROM terminal_action a JOIN terminal_action_built_in b USING (terminal_action_id) WHERE b.built_in_action = 'escape'")
         .fetch_one(&pool).await.unwrap();
