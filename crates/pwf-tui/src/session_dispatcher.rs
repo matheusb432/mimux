@@ -3,6 +3,7 @@
 //! them as it does task IDs given on its command line.
 
 mod backend;
+mod choices;
 mod picker;
 
 use std::{io, time::Duration};
@@ -10,16 +11,25 @@ use std::{io, time::Duration};
 use anyhow::{Context as _, Result};
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt as _;
-use pwf_client::pb;
-use pwf_models::session::SessionTaskIds;
+use pwf_client::{pb, session_dispatcher_state::SessionDispatcherState};
+use pwf_models::session::{
+    SessionTaskIds,
+    options::{SessionChoices, SessionOptions},
+};
 use tokio::{
     sync::mpsc,
     task::JoinHandle,
     time::{Instant, sleep_until},
 };
 
-use self::picker::PickerExit;
-pub(crate) use self::picker::{Listing, MouseTarget, Picker, PlanOutcome, PlanWarning};
+pub(crate) use self::{
+    choices::TypedChoice,
+    picker::{ChoiceTarget, Listing, MouseTarget, Picker, PlanOutcome, PlanWarning},
+};
+use self::{
+    choices::{Choices, EarlierValues, starting_choices},
+    picker::{Notice, PickerExit},
+};
 use crate::{
     runtime::{FRAME_INTERVAL, TerminalSession},
     view,
@@ -28,13 +38,20 @@ use crate::{
 /// Lets a burst of highlight moves pass before planning what Enter would start.
 const PLAN_DELAY: Duration = Duration::from_millis(150);
 
-/// What `pwf session` was given besides task IDs.
+/// What `pwf session` was given besides task IDs, and what it offers.
 pub struct SessionDispatchOptions {
-    /// The request each selection is planned with, its task IDs left empty.
-    pub request: pb::SessionRequest,
-    /// The options of the command Enter runs, quoted for a shell, which the command line shows
-    /// after the task IDs.
-    pub command_line_options: String,
+    pub options: SessionOptions,
+    /// Where the choices start: what the command line chose.
+    pub choices: SessionChoices,
+    /// Whether Enter plans the session rather than starting it.
+    pub dry_run: bool,
+}
+
+/// The session Enter picks: its tasks, in the order they were marked, and its choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionDispatch {
+    pub task_ids: SessionTaskIds,
+    pub choices: SessionChoices,
 }
 
 /// Aborts the dispatcher's reads when it ends.
@@ -58,17 +75,39 @@ impl Drop for Workers {
     }
 }
 
-/// Runs until Enter picks the tasks to dispatch, returning them, or Esc leaves, returning
+/// Runs until Enter picks the session to dispatch, returning it, or Esc leaves, returning
 /// `None`; the terminal is restored either way before it returns.
 /// The binary edge must verify that stdin and stdout are interactive terminals first.
-pub async fn run(options: SessionDispatchOptions) -> Result<Option<SessionTaskIds>> {
+pub async fn run(options: SessionDispatchOptions) -> Result<Option<SessionDispatch>> {
     let directory = std::env::current_dir().context("Cannot read the working directory.")?;
-    let mut picker = Picker::new(options.command_line_options, std::env::home_dir());
+    let state_path = SessionDispatcherState::path();
+    let (state, state_error) = match state_path.as_deref().map(SessionDispatcherState::load_from) {
+        Some(Ok(state)) => (state, None),
+        Some(Err(error)) => (SessionDispatcherState::default(), Some(error)),
+        None => (SessionDispatcherState::default(), None),
+    };
+    let start = starting_choices(&options.options, options.choices, state.last_dispatch());
+    let earlier = EarlierValues {
+        models: state.model_recents().to_vec(),
+        prompts: state.prompt_recents().to_vec(),
+    };
+    let dry_run = options.dry_run;
+    let mut picker = Picker::new(
+        Choices::new(options.options, start, earlier),
+        dry_run,
+        std::env::home_dir(),
+    );
+    if let Some(error) = state_error {
+        picker.notice = Some(Notice {
+            text: format!("{:#}", anyhow::Error::from(error)),
+            alert: true,
+        });
+    }
     let mut workers = Workers {
         load: Some(tokio::spawn(backend::load(directory))),
         plan: None,
     };
-    let (plans, mut planned) = mpsc::channel::<(SessionTaskIds, PlanOutcome)>(4);
+    let (plans, mut planned) = mpsc::channel::<(SessionDispatch, PlanOutcome)>(4);
     let mut terminal = TerminalSession::new()?;
     let mut input = EventStream::new();
     let mut plan_due = None;
@@ -96,21 +135,23 @@ pub async fn run(options: SessionDispatchOptions) -> Result<Option<SessionTaskId
                 picker.loaded(loaded.unwrap_or_else(|| Err("Listing the open tasks failed.".into())));
                 None
             }
-            Some((task_ids, outcome)) = planned.recv() => {
+            Some((session, outcome)) = planned.recv() => {
                 redraw = true;
-                picker.planned(&task_ids, outcome);
+                picker.planned(&session, outcome);
                 None
             }
             () = sleep_until(plan_due.unwrap_or_else(Instant::now)), if plan_due.is_some() => {
                 plan_due = None;
                 if let Some(plan) = &picker.plan {
-                    let task_ids = plan.task_ids.clone();
-                    let mut request = options.request.clone();
-                    request.task_ids = task_ids.iter().map(ToString::to_string).collect();
+                    let session = SessionDispatch {
+                        task_ids: plan.task_ids.clone(),
+                        choices: plan.choices.clone(),
+                    };
+                    let request = pb::SessionRequest::from_choices(&session.task_ids, &session.choices);
                     let plans = plans.clone();
                     workers.plan = Some(tokio::spawn(async move {
                         let outcome = backend::plan(request).await;
-                        let _ = plans.send((task_ids, outcome)).await;
+                        let _ = plans.send((session, outcome)).await;
                     }));
                 }
                 None
@@ -119,10 +160,7 @@ pub async fn run(options: SessionDispatchOptions) -> Result<Option<SessionTaskId
         };
         if let Some(exit) = exit {
             drop(terminal);
-            return Ok(match exit {
-                PickerExit::Dispatch(task_ids) => Some(task_ids),
-                PickerExit::Leave => None,
-            });
+            return Ok(finish(exit, state, state_path.filter(|_| !dry_run)));
         }
         if picker.plan_wanted().is_some() {
             if let Some(worker) = workers.plan.take() {
@@ -131,4 +169,23 @@ pub async fn run(options: SessionDispatchOptions) -> Result<Option<SessionTaskId
             plan_due = Some(Instant::now() + PLAN_DELAY);
         }
     }
+}
+
+/// The session to dispatch, if any, after recording its choices at `state_path`, which the next
+/// dispatcher starts from; a failure to record only warns, since the session starts either way.
+fn finish(
+    exit: PickerExit,
+    mut state: SessionDispatcherState,
+    state_path: Option<std::path::PathBuf>,
+) -> Option<SessionDispatch> {
+    let PickerExit::Dispatch(session) = exit else {
+        return None;
+    };
+    if let Some(path) = state_path {
+        state.remember(&session.choices);
+        if let Err(error) = state.store_to(&path) {
+            eprintln!("warning: {:#}", anyhow::Error::from(error));
+        }
+    }
+    Some(session)
 }

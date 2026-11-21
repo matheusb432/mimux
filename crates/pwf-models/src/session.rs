@@ -5,6 +5,8 @@ use thiserror::Error;
 
 use crate::{project::ProjectId, task::TaskId};
 
+pub mod options;
+
 /// Maximum Unicode scalar count accepted for one pushed prompt.
 pub const PUSHED_PROMPT_CHAR_MAX: usize = 2000;
 

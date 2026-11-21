@@ -56,8 +56,6 @@ fn session_dispatches_multiple_tasks_without_persisting_ephemeral_context() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_dispatcher_marks_two_tasks_and_dispatches_them_as_one_session() {
-    use std::time::{Duration, Instant};
-
     use crate::support::terminal::Terminal;
 
     let fixture = SessionFixture::new().unwrap();
@@ -80,14 +78,7 @@ fn the_dispatcher_marks_two_tasks_and_dispatches_them_as_one_session() {
     terminal.expect("$ pwf session FOO-0003,FOO-0001 -a claude -y");
     terminal.send("\r");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let dispatch = loop {
-        let dispatch = fs::read_to_string(&claude_log_path).unwrap_or_default();
-        if dispatch.ends_with('\0') || Instant::now() > deadline {
-            break dispatch;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let dispatch = completed_dispatch(&claude_log_path);
     let session = dispatch
         .split('\0')
         .find_map(|field| field.strip_prefix("session="))
@@ -100,4 +91,59 @@ fn the_dispatcher_marks_two_tasks_and_dispatches_them_as_one_session() {
     let second = dispatch.find("id: FOO-0001").unwrap();
     assert!(first < second, "{dispatch:?}");
     assert!(!dispatch.contains("id: FOO-0002"), "{dispatch:?}");
+}
+
+/// The dispatcher's Alt chords choose the agent, a snippet, and the effort, as the GUI task
+/// picker's do, and Enter dispatches with them.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_dispatcher_dispatches_with_the_agent_snippet_and_effort_its_keys_choose() {
+    use crate::support::terminal::Terminal;
+
+    let fixture = SessionFixture::new().unwrap();
+    fixture.install_claude().unwrap();
+    let config = fixture.database.write_user_config("").unwrap();
+    fs::write(
+        config.with_file_name("session.toml"),
+        "[snippets]\ng = 'grill me.'\n",
+    )
+    .unwrap();
+    let claude_log_path = fixture.directory().join("claude.log");
+    let mut command = fixture.database.command();
+    command
+        .arg("session")
+        .current_dir(fixture.directory().join("project"))
+        .env("PATH", &fixture.child_path)
+        .env("CLAUDE_STUB_LOG", &claude_log_path);
+    let mut terminal = Terminal::spawn(command);
+    terminal.expect("$ pwf session FOO-0001 -y");
+    terminal.send("\x1ba");
+    terminal.send("\x1b2");
+    terminal.send("\x1be");
+    terminal.expect("$ pwf session FOO-0001 -a claude -w:g -e low -y");
+    terminal.send("\r");
+
+    let dispatch = completed_dispatch(&claude_log_path);
+    let session = dispatch
+        .split('\0')
+        .find_map(|field| field.strip_prefix("session="))
+        .unwrap_or_else(|| panic!("{dispatch:?}"));
+    assert!(session.ends_with(":claude:FOO-0001"), "{session:?}");
+    assert!(dispatch.contains("arg=--effort\0arg=low\0"), "{dispatch:?}");
+    assert!(dispatch.contains("grill me."), "{dispatch:?}");
+}
+
+/// What the Claude stub logged once it finished, or what it had logged after ten seconds.
+#[cfg(target_os = "linux")]
+fn completed_dispatch(log_path: &std::path::Path) -> String {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let dispatch = fs::read_to_string(log_path).unwrap_or_default();
+        if dispatch.ends_with('\0') || Instant::now() > deadline {
+            return dispatch;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

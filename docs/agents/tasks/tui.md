@@ -50,12 +50,21 @@ Keys follow the GUI's [task picker](../../gui/task-picker.md):
 
 - Up and Down move the highlight, and Page Up and Page Down move it to the first and last row; a click or tap on a row highlights it, and the wheel moves it.
 - Tab marks the highlighted task, or unmarks it, then moves down; marks keep the order they were made in, which the prompt keeps, and stay within one project and `SESSION_TASKS_MAX`, the footer saying why a mark is refused.
-- Enter hands back the marked tasks, or else the highlighted one, and Esc or Ctrl-c leaves without dispatching; a click on a footer hint sends its key.
+- Alt+A cycles the agent through the settings' default, then each agent alone and through each of its accounts, and Alt+E the effort through the default and each effort; Shift with either, or a right click on its chip, goes back.
+- Alt+1 through Alt+9 turn the snippets on and off in the order the chips show them, and a click on a chip does what its key does.
+- Alt+M and Alt+P turn the model or prompt chip into a field that takes the keys, where Up and Down walk earlier values and Enter or Esc returns to the search; a blank model, or `default`, leaves the model to the settings.
+- Alt+R returns the snippets, agent, effort, and model to the settings' defaults.
+- Enter hands back the marked tasks, or else the highlighted one, with the choices, and Esc or Ctrl-c leaves without dispatching; a click on a footer hint sends its key.
 
-A shaded band under the header shows the command line Enter runs, `pwf session` with the selection and the options the CLI was given, and at its right a dot for each task a session can take, filled for each mark, so the command names marked tasks the search hides.
-Under the command, the band shows the selection's blocker and claim warnings from `PlanSession`, planned once the selection rests for `PLAN_DELAY`; a plan of an earlier selection is dropped, and warnings that do not fit end with how many more there are.
+A shaded band under the header shows the command line Enter runs, `pwf session` with the selection and the choices, and at its right a dot for each task a session can take, filled for each mark, so the command names marked tasks the search hides.
+Under the command, chips show the choices `pwf session`'s flags set, wrapping onto at most `CHOICE_ROWS_MAX` rows: the agent or agent:account, the model, the effort, each snippet with `w` first, and the pushed prompt.
+A choice left to the session settings shows the value [the shared session options](../../../crates/pwf-models/src/session/options.rs) resolve it to, faint and marked `(default)` on a grey chip; a changed one shows bright on a warm chip, and a snippet that is on fills orange.
+The choices start as the flags give them; each choice the flags leave out starts as the last session the dispatcher started left it, whatever its project, while the settings still offer it, and the prompt starts empty.
+Starting a session, but not a dry run, records its agent, model, effort, and snippets, and puts its model and prompt first among the earlier values the fields walk, in [`<state>/pwf/session-dispatcher.toml`](../../../crates/pwf-client/src/session_dispatcher_state.rs); the model field then walks the models the settings name.
+A file that cannot be read shows in the footer, and the choices start from the defaults.
+Under the choices, the band shows the selection's blocker and claim warnings from `PlanSession`, planned with the choices once the selection and choices rest for `PLAN_DELAY`; a plan of an earlier selection or earlier choices is dropped, and warnings that do not fit end with how many more there are.
 Marked rows keep a warm tint and an orange bar at their start, so they stay apart from the highlight.
-[Its state](../../../crates/pwf-tui/src/session_dispatcher/picker.rs) owns these decisions, [its view](../../../crates/pwf-tui/src/view/session_dispatcher.rs) the screen, and [its runtime](../../../crates/pwf-tui/src/session_dispatcher.rs) the reads and the terminal, which it restores before handing the selection back.
+[Its state](../../../crates/pwf-tui/src/session_dispatcher/picker.rs) and [its choices](../../../crates/pwf-tui/src/session_dispatcher/choices.rs) own these decisions, [its view](../../../crates/pwf-tui/src/view/session_dispatcher.rs) the screen, and [its runtime](../../../crates/pwf-tui/src/session_dispatcher.rs) the reads, the remembered choices, and the terminal, which it restores before handing the selection back.
 
 ## Ownership
 

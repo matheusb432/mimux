@@ -6,7 +6,10 @@ use std::collections::BTreeMap;
 use anyhow::Context as _;
 use clap::Args;
 use pwf_models::{
-    session::{Agent, SessionEffort, SessionSnippetId},
+    session::{
+        SessionEffort,
+        options::{SessionOptions, SessionSnippetOption},
+    },
     settings::SessionSettings,
 };
 use serde::Serialize;
@@ -31,15 +34,17 @@ pub(in crate::task) fn run(
     console: Console,
     settings: &SessionSettings,
 ) -> anyhow::Result<String> {
-    let options = SessionOptions::from_settings(settings);
+    let options = SessionOptions::new(settings.clone());
+    let document = OptionsDocument::new(&options);
     if arguments.json {
-        return serde_json::to_string_pretty(&options).context("serializing session options");
+        return serde_json::to_string_pretty(&document).context("serializing session options");
     }
-    Ok(render(&options, console.color(), console.stdout_columns()))
+    Ok(render(&document, console.color(), console.stdout_columns()))
 }
 
+/// The options as `--json` writes them.
 #[derive(Debug, Serialize)]
-struct SessionOptions<'a> {
+struct OptionsDocument<'a> {
     snippets: Vec<SnippetOption<'a>>,
     agents: Vec<AgentOption<'a>>,
     efforts: [&'static str; SessionEffort::ALL.len()],
@@ -73,28 +78,26 @@ struct SessionDefaults<'a> {
     effort_fallback: &'static str,
 }
 
-impl<'a> SessionOptions<'a> {
-    fn from_settings(settings: &'a SessionSettings) -> Self {
-        let worktree = SnippetOption {
-            id: SessionSnippetId::WORKTREE,
-            text: None,
-        };
-        let configured = settings.snippets().iter().map(|(id, text)| SnippetOption {
-            id: id.as_ref(),
-            text: Some(text.as_ref()),
-        });
+impl<'a> OptionsDocument<'a> {
+    fn new(options: &'a SessionOptions) -> Self {
+        let settings = options.settings();
         let model = settings.model();
         Self {
-            snippets: std::iter::once(worktree).chain(configured).collect(),
-            agents: Agent::ALL
-                .into_iter()
-                .map(|agent| AgentOption {
-                    id: agent.as_str(),
-                    accounts: settings
-                        .accounts()
-                        .names(agent)
-                        .map(AsRef::as_ref)
-                        .collect(),
+            snippets: options
+                .snippets()
+                .map(|snippet| SnippetOption {
+                    id: snippet.id(),
+                    text: match snippet {
+                        SessionSnippetOption::Worktree => None,
+                        SessionSnippetOption::Configured { text, .. } => Some(text.as_ref()),
+                    },
+                })
+                .collect(),
+            agents: options
+                .agents()
+                .map(|option| AgentOption {
+                    id: option.agent.as_str(),
+                    accounts: option.accounts.into_iter().map(AsRef::as_ref).collect(),
                 })
                 .collect(),
             efforts: SessionEffort::ALL.map(SessionEffort::as_str),
@@ -114,7 +117,7 @@ impl<'a> SessionOptions<'a> {
     }
 }
 
-fn render(options: &SessionOptions<'_>, color: bool, columns: Option<usize>) -> String {
+fn render(options: &OptionsDocument<'_>, color: bool, columns: Option<usize>) -> String {
     let defaults = &options.defaults;
     let mut fields = vec![
         Field::new(
@@ -182,9 +185,9 @@ mod tests {
         settings::{AgentAccounts, SessionSettings},
     };
 
-    use super::{SessionOptions, render};
+    use super::{OptionsDocument, SessionOptions, render};
 
-    fn configured() -> SessionSettings {
+    fn configured() -> SessionOptions {
         let accounts = AgentAccounts::new(
             BTreeMap::from([
                 ("work".parse().unwrap(), "claude-work".parse().unwrap()),
@@ -193,28 +196,30 @@ mod tests {
             BTreeMap::new(),
         );
         let account = accounts.get(Agent::Claude, &"alt".parse().unwrap());
-        SessionSettings::new(
-            Agent::Claude,
-            Some("opus".parse().unwrap()),
-            SessionEffort::High,
+        SessionOptions::new(
+            SessionSettings::new(
+                Agent::Claude,
+                Some("opus".parse().unwrap()),
+                SessionEffort::High,
+            )
+            .with_model_efforts(BTreeMap::from([
+                ("opus".parse().unwrap(), SessionEffort::XHigh),
+                ("fable".parse().unwrap(), SessionEffort::Medium),
+            ]))
+            .with_snippets(BTreeMap::from([
+                ("sub".parse().unwrap(), "use subagents.".parse().unwrap()),
+                ("g".parse().unwrap(), "grill me.".parse().unwrap()),
+            ]))
+            .with_accounts(accounts, account),
         )
-        .with_model_efforts(BTreeMap::from([
-            ("opus".parse().unwrap(), SessionEffort::XHigh),
-            ("fable".parse().unwrap(), SessionEffort::Medium),
-        ]))
-        .with_snippets(BTreeMap::from([
-            ("sub".parse().unwrap(), "use subagents.".parse().unwrap()),
-            ("g".parse().unwrap(), "grill me.".parse().unwrap()),
-        ]))
-        .with_accounts(accounts, account)
     }
 
     #[test]
     fn options_list_the_worktree_snippet_first_and_resolve_a_bare_sessions_defaults() {
-        let settings = configured();
+        let options = configured();
 
         assert_eq!(
-            serde_json::to_value(SessionOptions::from_settings(&settings)).unwrap(),
+            serde_json::to_value(OptionsDocument::new(&options)).unwrap(),
             serde_json::json!({
                 "snippets": [
                     {"id": "w", "text": null},
@@ -240,9 +245,9 @@ mod tests {
 
     #[test]
     fn missing_settings_default_to_codex_with_its_own_model() {
-        let settings = SessionSettings::default();
+        let options = SessionOptions::new(SessionSettings::default());
 
-        let options = serde_json::to_value(SessionOptions::from_settings(&settings)).unwrap();
+        let options = serde_json::to_value(OptionsDocument::new(&options)).unwrap();
 
         assert_eq!(
             options["snippets"],
@@ -263,10 +268,10 @@ mod tests {
 
     #[test]
     fn text_lists_defaults_then_choices() {
-        let settings = configured();
+        let options = configured();
 
         assert_eq!(
-            render(&SessionOptions::from_settings(&settings), false, None),
+            render(&OptionsDocument::new(&options), false, None),
             [
                 "  Default agent   claude:alt",
                 "  Default model   opus",

@@ -519,14 +519,19 @@ mod tests {
     }
 
     #[test]
-    fn sessions_read_no_user_settings_on_the_frontend() {
-        let cli = super::parse_argv(["session", "foo1"].map(str::to_string).to_vec()).unwrap();
-        let command = match cli.command {
-            RootCommand::Task(command) => Some(command),
-            _ => None,
-        }
-        .unwrap();
-        assert!(!command.needs_settings(crate::console::Console::plain()));
+    fn only_the_dispatcher_reads_user_settings_on_the_frontend() {
+        let needs_settings = |arguments: &[&str]| {
+            let cli =
+                super::parse_argv(arguments.iter().map(ToString::to_string).collect()).unwrap();
+            let command = match cli.command {
+                RootCommand::Task(command) => Some(command),
+                _ => None,
+            }
+            .unwrap();
+            command.needs_settings(crate::console::Console::plain())
+        };
+        assert!(!needs_settings(&["session", "foo1"]));
+        assert!(needs_settings(&["session", "-a", "claude"]));
     }
 
     #[test]

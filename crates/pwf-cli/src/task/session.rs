@@ -18,7 +18,9 @@ use pwf_models::{
     session::{
         AgentModel, AgentModelError, AgentSelection, PushedPrompt, SessionEffort, SessionIdentity,
         SessionSnippetId, SessionTaskIds,
+        options::{SessionChoices, SessionOptions},
     },
+    settings::SessionSettings,
     task::TaskId,
 };
 
@@ -77,31 +79,24 @@ fn session_effort_parser() -> impl clap::builder::TypedValueParser<Value = Sessi
 }
 
 impl Arguments {
-    /// The request for `task_ids`; without them, the options the dispatcher plans each
-    /// selection with.
-    fn session_request(&self, task_ids: Option<&SessionTaskIds>) -> pb::SessionRequest {
-        let selection = self.agent.as_ref();
-        pb::SessionRequest {
-            task_ids: task_ids
-                .into_iter()
-                .flat_map(SessionTaskIds::iter)
-                .map(ToString::to_string)
-                .collect(),
-            pushed_prompt: self.pushed_prompt.as_ref().map(ToString::to_string),
-            snippet_ids: self.snippet_ids.iter().map(ToString::to_string).collect(),
-            agent: selection.map_or(pb::Agent::Unspecified, |selection| selection.agent.into())
-                as i32,
-            account: selection
-                .and_then(|selection| selection.account.as_ref())
-                .map(ToString::to_string),
-            model_override: match &self.model {
-                Some(SessionModelChoice::Concrete(model)) => Some(model.to_string()),
+    /// What the flags choose; `--model default` chooses what an omitted model does.
+    fn choices(&self) -> SessionChoices {
+        SessionChoices {
+            agent: self.agent.clone(),
+            model: match &self.model {
+                Some(SessionModelChoice::Concrete(model)) => Some(model.clone()),
                 Some(SessionModelChoice::Configured) | None => None,
             },
-            effort: self
-                .effort
-                .map_or(pb::SessionEffort::Unspecified, Into::into) as i32,
+            effort: self.effort,
+            snippets: self.snippet_ids.clone(),
+            pushed_prompt: self.pushed_prompt.clone(),
         }
+    }
+
+    /// Whether the dispatcher picks the tasks, which offers the session settings' choices; a
+    /// session given its tasks leaves the settings to the server.
+    pub(crate) const fn opens_dispatcher(&self) -> bool {
+        self.identifiers.task_ids.is_none()
     }
 
     /// Fails as a missing argument does when the task IDs are absent and no terminal can open
@@ -114,44 +109,6 @@ impl Arguments {
             return Err(SessionTaskIdsMissing);
         }
         Ok(())
-    }
-
-    /// The options of the command the dispatcher runs, quoted for a shell, as its command line
-    /// shows them after the task IDs. Enter there is the confirmation, hence `-y`.
-    fn command_line_options(&self) -> String {
-        let mut words = Vec::new();
-        if let Some(agent) = &self.agent {
-            words.extend(["-a".to_string(), agent.to_string()]);
-        }
-        if let Some(prompt) = &self.pushed_prompt {
-            words.extend(["-p".to_string(), prompt.to_string()]);
-        }
-        if !self.snippet_ids.is_empty() {
-            let snippet_ids = self
-                .snippet_ids
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
-            words.push(format!("-w:{}", snippet_ids.join(",")));
-        }
-        if let Some(model) = &self.model {
-            words.extend([
-                "-m".to_string(),
-                match model {
-                    SessionModelChoice::Configured => "default".to_string(),
-                    SessionModelChoice::Concrete(model) => model.to_string(),
-                },
-            ]);
-        }
-        if let Some(effort) = self.effort {
-            words.extend(["-e".to_string(), effort.as_str().to_string()]);
-        }
-        words.push(if self.dry_run { "--dry-run" } else { "-y" }.to_string());
-        words
-            .iter()
-            .map(|word| shell_words::quote(word))
-            .collect::<Vec<_>>()
-            .join(" ")
     }
 }
 
@@ -307,16 +264,23 @@ pub(crate) struct SessionTaskIdsMissing;
 pub(super) async fn run(
     arguments: &Arguments,
     console: Console,
+    settings: &SessionSettings,
     client: &TaskClient,
 ) -> anyhow::Result<String> {
     arguments.ensure_task_ids_source(console)?;
-    let Some((task_ids, assume_yes)) = session_task_ids(arguments).await? else {
+    let Some(SessionStart {
+        task_ids,
+        choices,
+        assume_yes,
+    }) = session_start(arguments, settings).await?
+    else {
         return Ok(String::new());
     };
     let task_ids = &task_ids;
     let identity = task_ids.identity();
+    let request = pb::SessionRequest::from_choices(task_ids, &choices);
     if arguments.dry_run {
-        return run_dry_run(arguments, task_ids, &identity, client).await;
+        return run_dry_run(request, &identity, client).await;
     }
     let prompt = SessionPrompt {
         console,
@@ -324,7 +288,7 @@ pub(super) async fn run(
         identity: identity.clone(),
     };
     let start = pb::DispatchSessionStart {
-        session: Some(arguments.session_request(Some(task_ids))),
+        session: Some(request),
     };
     let outcome = client
         .dispatch_session(start, prompt)
@@ -341,30 +305,49 @@ pub(super) async fn run(
     }
 }
 
-/// The task IDs on the command line, or else those the dispatcher picks, whose Enter confirms
-/// them; with whether the dispatch is confirmed already. `None` when the dispatcher was left.
-async fn session_task_ids(arguments: &Arguments) -> anyhow::Result<Option<(SessionTaskIds, bool)>> {
+/// What one session starts with.
+struct SessionStart {
+    task_ids: SessionTaskIds,
+    choices: SessionChoices,
+    /// Whether the dispatch is confirmed already.
+    assume_yes: bool,
+}
+
+/// The task IDs and choices on the command line, or else those the dispatcher picks, whose Enter
+/// confirms them. `None` when the dispatcher was left.
+async fn session_start(
+    arguments: &Arguments,
+    settings: &SessionSettings,
+) -> anyhow::Result<Option<SessionStart>> {
     if let Some(task_ids) = &arguments.identifiers.task_ids {
-        return Ok(Some((task_ids.clone(), arguments.confirmation.assume_yes)));
+        return Ok(Some(SessionStart {
+            task_ids: task_ids.clone(),
+            choices: arguments.choices(),
+            assume_yes: arguments.confirmation.assume_yes,
+        }));
     }
     let options = pwf_tui::session_dispatcher::SessionDispatchOptions {
-        request: arguments.session_request(None),
-        command_line_options: arguments.command_line_options(),
+        options: SessionOptions::new(settings.clone()),
+        choices: arguments.choices(),
+        dry_run: arguments.dry_run,
     };
     Ok(pwf_tui::session_dispatcher::run(options)
         .await?
-        .map(|task_ids| (task_ids, true)))
+        .map(|dispatch| SessionStart {
+            task_ids: dispatch.task_ids,
+            choices: dispatch.choices,
+            assume_yes: true,
+        }))
 }
 
 async fn run_dry_run(
-    arguments: &Arguments,
-    task_ids: &SessionTaskIds,
+    request: pb::SessionRequest,
     identity: &SessionIdentity,
     client: &TaskClient,
 ) -> anyhow::Result<String> {
     let dry_run = client
         .plan_session(pb::PlanSessionRequest {
-            session: Some(arguments.session_request(Some(task_ids))),
+            session: Some(request),
         })
         .await
         .map_err(crate::rpc_error)?;
@@ -641,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dispatcher_shows_every_given_option_and_confirms_with_enter() {
+    fn flags_become_the_choices_and_model_default_chooses_what_an_omitted_model_does() {
         let arguments = parsed(&[
             "session",
             "-a",
@@ -656,12 +639,18 @@ mod tests {
         ]);
         assert!(arguments.identifiers.task_ids.is_none());
         assert_eq!(
-            arguments.command_line_options(),
-            "-a claude:alt -p 'fix it first' -w:w,g -m default -e high -y"
+            arguments.choices(),
+            pwf_models::session::options::SessionChoices {
+                agent: Some("claude:alt".parse().unwrap()),
+                model: None,
+                effort: Some(pwf_models::session::SessionEffort::High),
+                snippets: vec!["w".parse().unwrap(), "g".parse().unwrap()],
+                pushed_prompt: Some("fix it first".parse().unwrap()),
+            }
         );
         assert_eq!(
-            parsed(&["session", "--dry"]).command_line_options(),
-            "--dry-run"
+            parsed(&["session", "-m", "opus"]).choices().model,
+            Some("opus".parse().unwrap())
         );
     }
 

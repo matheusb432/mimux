@@ -40,7 +40,7 @@ fn a_listed_task_reads_its_date_blockers_claim_and_group() {
 
 #[test]
 fn a_bare_session_offers_the_worktree_snippet_and_pwfs_default_agent() {
-    let options = session_options(&SessionSettings::default()).unwrap();
+    let options = session_options(SessionSettings::default()).unwrap();
     assert_eq!(options.snippets[0].id.as_str(), "w");
     assert!(options.snippets[0].text.is_none());
     assert_ne!(options.agents.len(), 0);

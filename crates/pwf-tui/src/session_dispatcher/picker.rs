@@ -1,5 +1,6 @@
-//! The dispatcher's state: the listed tasks, the search, the highlight, the marks, and the plan
-//! of what Enter would start. Keys and clicks change it and say when the dispatcher ends.
+//! The dispatcher's state: the listed tasks, the search, the highlight, the marks, the session
+//! choices, and the plan of what Enter would start. Keys and clicks change it and say when the
+//! dispatcher ends.
 
 use std::{ops::Range, path::PathBuf};
 
@@ -7,12 +8,16 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use pwf_models::{
-    session::{SessionTaskIds, SessionTaskIdsError},
+    session::{SessionTaskIds, SessionTaskIdsError, options::SessionChoices},
     task::TaskId,
 };
 use ratatui::layout::{Position, Rect};
 use ratatui_textarea::TextArea;
 
+use super::{
+    SessionDispatch,
+    choices::{Choices, TypedChoice},
+};
 use crate::{
     backend::OpenTasks,
     browser::{ProjectScope, Record},
@@ -24,7 +29,7 @@ const QUERY_BYTES_MAX: usize = 256;
 /// How the dispatcher ends.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PickerExit {
-    Dispatch(SessionTaskIds),
+    Dispatch(SessionDispatch),
     Leave,
 }
 
@@ -66,9 +71,10 @@ pub(crate) enum PlanOutcome {
     Failed(String),
 }
 
-/// The plan of the tasks Enter would start.
+/// The plan of the session Enter would start.
 pub(crate) struct Plan {
     pub task_ids: SessionTaskIds,
+    pub choices: SessionChoices,
     pub outcome: PlanOutcome,
 }
 
@@ -82,6 +88,35 @@ pub(crate) enum MouseTarget {
     /// A list row, by its position among the matches.
     Row(usize),
     Key(KeyCode),
+    /// A choice in the band, which a click changes as its Alt chord does, and a right click as
+    /// Shift with it.
+    Choice(ChoiceTarget),
+}
+
+/// A choice in the band that a key or a click changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChoiceTarget {
+    Agent,
+    Model,
+    Effort,
+    Prompt,
+    /// A snippet by its position among the offered ones.
+    Snippet(usize),
+}
+
+impl ChoiceTarget {
+    /// The choice an Alt chord's key changes: `a` the agent, `m` the model, `e` the effort, `p`
+    /// the prompt, and a digit from 1 a snippet.
+    fn from_key(key: char) -> Option<Self> {
+        Some(match key {
+            'a' => Self::Agent,
+            'm' => Self::Model,
+            'e' => Self::Effort,
+            'p' => Self::Prompt,
+            '1'..='9' => Self::Snippet(usize::from(key as u8 - b'1')),
+            _ => return None,
+        })
+    }
 }
 
 pub(crate) struct Picker {
@@ -93,10 +128,11 @@ pub(crate) struct Picker {
     /// Position of the highlighted task in `matches`.
     highlight: usize,
     marks: Option<SessionTaskIds>,
+    pub(crate) choices: Choices,
+    /// Whether Enter plans the session rather than starting it.
+    dry_run: bool,
     pub(crate) notice: Option<Notice>,
     pub(crate) plan: Option<Plan>,
-    /// The options of the command Enter runs, quoted for a shell, after the task IDs.
-    command_line_options: String,
     pub(crate) home_directory: Option<PathBuf>,
     /// The first list row shown, which the view keeps around the highlight.
     pub(crate) list_scroll: usize,
@@ -104,7 +140,7 @@ pub(crate) struct Picker {
 }
 
 impl Picker {
-    pub(crate) fn new(command_line_options: String, home_directory: Option<PathBuf>) -> Self {
+    pub(crate) fn new(choices: Choices, dry_run: bool, home_directory: Option<PathBuf>) -> Self {
         Self {
             listing: Listing::Loading,
             tasks: Vec::new(),
@@ -112,9 +148,10 @@ impl Picker {
             matches: Vec::new(),
             highlight: 0,
             marks: None,
+            choices,
+            dry_run,
             notice: None,
             plan: None,
-            command_line_options,
             home_directory,
             list_scroll: 0,
             mouse_targets: Vec::new(),
@@ -201,7 +238,7 @@ impl Picker {
             .join(",");
         Some(format!(
             "pwf session {task_ids} {}",
-            self.command_line_options
+            self.choices.command_line_flags(self.dry_run)
         ))
     }
 
@@ -241,23 +278,32 @@ impl Picker {
             .collect()
     }
 
-    /// Starts planning a selection that changed since the last plan, returning it.
-    pub(crate) fn plan_wanted(&mut self) -> Option<SessionTaskIds> {
-        let selection = self.selection();
-        if self.plan.as_ref().map(|plan| &plan.task_ids) == selection.as_ref() {
+    /// Starts planning a session that changed since the last plan, returning what to plan.
+    pub(crate) fn plan_wanted(&mut self) -> Option<SessionDispatch> {
+        let wanted = self.selection().map(|task_ids| SessionDispatch {
+            task_ids,
+            choices: self.choices.current(),
+        });
+        let planned = self.plan.as_ref().map(|plan| SessionDispatch {
+            task_ids: plan.task_ids.clone(),
+            choices: plan.choices.clone(),
+        });
+        if planned == wanted {
             return None;
         }
-        self.plan = selection.clone().map(|task_ids| Plan {
-            task_ids,
+        self.plan = wanted.clone().map(|wanted| Plan {
+            task_ids: wanted.task_ids,
+            choices: wanted.choices,
             outcome: PlanOutcome::Pending,
         });
-        selection
+        wanted
     }
 
-    /// Keeps a plan only while its tasks are still the selection.
-    pub(crate) fn planned(&mut self, task_ids: &SessionTaskIds, outcome: PlanOutcome) {
+    /// Keeps a plan only while it is still of the session Enter would start.
+    pub(crate) fn planned(&mut self, planned: &SessionDispatch, outcome: PlanOutcome) {
         if let Some(plan) = &mut self.plan
-            && plan.task_ids == *task_ids
+            && plan.task_ids == planned.task_ids
+            && plan.choices == planned.choices
         {
             plan.outcome = outcome;
         }
@@ -268,11 +314,35 @@ impl Picker {
             return None;
         }
         self.notice = None;
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Some(PickerExit::Leave);
+        }
+        if let KeyCode::Char(character) = key.code
+            && key.modifiers.contains(KeyModifiers::ALT)
+            && !key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            let backward =
+                key.modifiers.contains(KeyModifiers::SHIFT) || character.is_ascii_uppercase();
+            let character = character.to_ascii_lowercase();
+            if character == 'r' {
+                self.choices.reset();
+            } else if let Some(target) = ChoiceTarget::from_key(character) {
+                self.choose(target, backward);
+            }
+            return None;
+        }
+        if self.choices.focus().is_some() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => self.choices.stop_typing(),
+                KeyCode::Tab | KeyCode::BackTab => {}
+                _ => {
+                    self.choices.type_key(key);
+                }
+            }
+            return None;
+        }
         match key.code {
             KeyCode::Esc => Some(PickerExit::Leave),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                Some(PickerExit::Leave)
-            }
             KeyCode::Enter => self.dispatch(),
             KeyCode::Tab => {
                 self.toggle_mark();
@@ -304,8 +374,34 @@ impl Picker {
     }
 
     pub(crate) fn paste(&mut self, text: &str) {
+        if self.choices.focus().is_some() {
+            self.choices.paste(text);
+            return;
+        }
         text_input::paste(&mut self.query, text, false, QUERY_BYTES_MAX);
         self.refilter();
+    }
+
+    /// Cycles the agent or effort, backward when asked, moves the keys into the model or
+    /// prompt field, or turns a snippet on or off.
+    fn choose(&mut self, target: ChoiceTarget, backward: bool) {
+        match target {
+            ChoiceTarget::Agent => self.choices.cycle_agent(!backward),
+            ChoiceTarget::Effort => self.choices.cycle_effort(!backward),
+            ChoiceTarget::Model => self.choices.start_typing(TypedChoice::Model),
+            ChoiceTarget::Prompt => self.choices.start_typing(TypedChoice::Prompt),
+            ChoiceTarget::Snippet(position) => {
+                if let Err(offered) = self.choices.toggle_snippet(position) {
+                    self.notice = Some(Notice {
+                        text: format!(
+                            "No snippet {}: pwf offers {offered}, `w` first.",
+                            position + 1
+                        ),
+                        alert: true,
+                    });
+                }
+            }
+        }
     }
 
     pub(crate) fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<PickerExit> {
@@ -326,7 +422,25 @@ impl Picker {
                     MouseTarget::Key(code) => {
                         self.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
                     }
+                    MouseTarget::Choice(target) => {
+                        self.notice = None;
+                        self.choose(target, false);
+                        None
+                    }
                 }
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                let position = Position::new(mouse.column, mouse.row);
+                if let Some(MouseTarget::Choice(target)) = self
+                    .mouse_targets
+                    .iter()
+                    .find(|(area, _)| area.contains(position))
+                    .map(|(_, target)| *target)
+                {
+                    self.notice = None;
+                    self.choose(target, true);
+                }
+                None
             }
             MouseEventKind::ScrollUp => {
                 self.highlight = self.highlight.saturating_sub(1);
@@ -345,14 +459,17 @@ impl Picker {
     }
 
     fn dispatch(&mut self) -> Option<PickerExit> {
-        let selection = self.selection();
-        if selection.is_none() {
+        let Some(task_ids) = self.selection() else {
             self.notice = Some(Notice {
                 text: "No task to start.".into(),
                 alert: true,
             });
-        }
-        selection.map(PickerExit::Dispatch)
+            return None;
+        };
+        Some(PickerExit::Dispatch(SessionDispatch {
+            task_ids,
+            choices: self.choices.current(),
+        }))
     }
 
     /// Marks or unmarks the highlighted task, then moves down to the next one.
@@ -485,10 +602,16 @@ fn compact_id(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use pwf_models::{
         project::ProjectId,
-        session::{SESSION_TASKS_MAX, SessionTaskIds},
+        session::{
+            SESSION_TASKS_MAX, SessionEffort, SessionTaskIds,
+            options::{SessionChoices, SessionOptions},
+        },
+        settings::SessionSettings,
         task::TaskId,
     };
 
@@ -496,6 +619,10 @@ mod tests {
     use crate::{
         backend::OpenTasks,
         browser::{ProjectScope, Record, RecordId},
+        session_dispatcher::{
+            SessionDispatch,
+            choices::{Choices, EarlierValues},
+        },
     };
 
     fn task(raw: &str, title: &str) -> Record {
@@ -508,8 +635,16 @@ mod tests {
         )
     }
 
+    fn bare_picker() -> Picker {
+        let options = SessionOptions::new(SessionSettings::default().with_snippets(
+            BTreeMap::from([("g".parse().unwrap(), "grill me.".parse().unwrap())]),
+        ));
+        let choices = Choices::new(options, SessionChoices::default(), EarlierValues::default());
+        Picker::new(choices, false, None)
+    }
+
     fn picker(records: Vec<Record>) -> Picker {
-        let mut picker = Picker::new("-y".into(), None);
+        let mut picker = bare_picker();
         picker.loaded(Ok(OpenTasks {
             scope: ProjectScope::Project(ProjectId::try_new("FOO").unwrap()),
             records,
@@ -524,6 +659,17 @@ mod tests {
 
     fn task_ids(raw: &[&str]) -> SessionTaskIds {
         SessionTaskIds::try_new(raw.iter().map(|raw| raw.parse().unwrap())).unwrap()
+    }
+
+    fn dispatch(raw: &[&str]) -> PickerExit {
+        PickerExit::Dispatch(SessionDispatch {
+            task_ids: task_ids(raw),
+            choices: SessionChoices::default(),
+        })
+    }
+
+    fn alt(picker: &mut Picker, character: char) -> Option<PickerExit> {
+        picker.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::ALT))
     }
 
     fn listed(picker: &Picker) -> Vec<&str> {
@@ -552,7 +698,7 @@ mod tests {
         );
         assert_eq!(
             press(&mut picker, KeyCode::Enter),
-            Some(PickerExit::Dispatch(task_ids(&["FOO-0003", "FOO-0001"])))
+            Some(dispatch(&["FOO-0003", "FOO-0001"]))
         );
     }
 
@@ -562,11 +708,11 @@ mod tests {
         press(&mut picker, KeyCode::PageDown);
         assert_eq!(
             press(&mut picker, KeyCode::Enter),
-            Some(PickerExit::Dispatch(task_ids(&["FOO-0001"])))
+            Some(dispatch(&["FOO-0001"]))
         );
         assert_eq!(press(&mut picker, KeyCode::Esc), Some(PickerExit::Leave));
 
-        let mut empty = super::Picker::new("-y".into(), None);
+        let mut empty = bare_picker();
         assert_eq!(press(&mut empty, KeyCode::Enter), None);
         assert!(empty.notice.is_some());
     }
@@ -623,18 +769,116 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_counts_only_while_its_tasks_are_still_what_enter_starts() {
+    fn a_plan_counts_only_while_its_tasks_and_choices_are_still_what_enter_starts() {
         let mut picker = picker(vec![task("FOO-0002", "second"), task("FOO-0001", "first")]);
-        assert_eq!(picker.plan_wanted(), Some(task_ids(&["FOO-0002"])));
-        assert_eq!(picker.plan_wanted(), None);
+        let wanted = |picker: &mut Picker| picker.plan_wanted().map(|wanted| wanted.task_ids);
+        assert_eq!(wanted(&mut picker), Some(task_ids(&["FOO-0002"])));
+        assert_eq!(wanted(&mut picker), None);
         press(&mut picker, KeyCode::Down);
-        assert_eq!(picker.plan_wanted(), Some(task_ids(&["FOO-0001"])));
-        picker.planned(&task_ids(&["FOO-0002"]), PlanOutcome::Ready(Vec::new()));
+        let first = picker.plan_wanted().unwrap();
+        assert_eq!(first.task_ids, task_ids(&["FOO-0001"]));
+        alt(&mut picker, 'e');
+        let low = picker.plan_wanted().unwrap();
+        assert_eq!(low.choices.effort, Some(SessionEffort::Low));
+        picker.planned(&first, PlanOutcome::Ready(Vec::new()));
         assert_eq!(picker.plan.as_ref().unwrap().outcome, PlanOutcome::Pending);
-        picker.planned(&task_ids(&["FOO-0001"]), PlanOutcome::Ready(Vec::new()));
+        picker.planned(&low, PlanOutcome::Ready(Vec::new()));
         assert_eq!(
             picker.plan.as_ref().unwrap().outcome,
             PlanOutcome::Ready(Vec::new())
         );
+    }
+
+    #[test]
+    fn alt_chords_change_the_choices_enter_dispatches_and_typing_goes_to_the_focused_field() {
+        let mut picker = picker(vec![task("FOO-0002", "second"), task("FOO-0001", "first")]);
+        alt(&mut picker, 'a');
+        alt(&mut picker, 'e');
+        alt(&mut picker, 'E');
+        alt(&mut picker, 'E');
+        alt(&mut picker, '2');
+        alt(&mut picker, 'p');
+        picker.paste("fix it");
+        press(&mut picker, KeyCode::Char('!'));
+        press(&mut picker, KeyCode::Down);
+        press(&mut picker, KeyCode::Esc);
+        press(&mut picker, KeyCode::Down);
+        assert_eq!(
+            picker.command_line().as_deref(),
+            Some("pwf session FOO-0001 -a claude -p 'fix it!' -w:g -e max -y")
+        );
+        alt(&mut picker, '3');
+        assert!(picker.notice.take().unwrap().text.contains("pwf offers 2"));
+        alt(&mut picker, 'r');
+        assert_eq!(
+            press(&mut picker, KeyCode::Enter),
+            Some(PickerExit::Dispatch(SessionDispatch {
+                task_ids: task_ids(&["FOO-0001"]),
+                choices: SessionChoices {
+                    pushed_prompt: Some("fix it!".parse().unwrap()),
+                    ..SessionChoices::default()
+                },
+            }))
+        );
+    }
+
+    #[test]
+    fn choice_chips_wrap_at_a_phone_width_and_a_click_or_right_click_changes_them() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        use ratatui::{Terminal, backend::TestBackend};
+
+        use super::{ChoiceTarget, MouseTarget};
+
+        let mut picker = picker(vec![task("FOO-0001", "first")]);
+        let mut terminal = Terminal::new(TestBackend::new(45, 19)).unwrap();
+        let mut draw = |picker: &mut Picker| {
+            terminal
+                .draw(|frame| crate::view::session_dispatcher::render(frame, picker))
+                .unwrap();
+        };
+        draw(&mut picker);
+        let target = |picker: &Picker, wanted: ChoiceTarget| {
+            picker
+                .mouse_targets
+                .iter()
+                .find(|(_, target)| *target == MouseTarget::Choice(wanted))
+                .map(|(area, _)| *area)
+                .unwrap()
+        };
+        let agent = target(&picker, ChoiceTarget::Agent);
+        let effort = target(&picker, ChoiceTarget::Effort);
+        let snippet = target(&picker, ChoiceTarget::Snippet(1));
+        let prompt = target(&picker, ChoiceTarget::Prompt);
+        assert!(prompt.y > agent.y, "{agent:?} {prompt:?}");
+        let click = |picker: &mut Picker, area: ratatui::layout::Rect, button: MouseButton| {
+            picker.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(button),
+                column: area.x,
+                row: area.y,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+
+        click(&mut picker, agent, MouseButton::Left);
+        click(&mut picker, effort, MouseButton::Right);
+        click(&mut picker, snippet, MouseButton::Left);
+        click(&mut picker, prompt, MouseButton::Left);
+        picker.paste("go");
+        draw(&mut picker);
+
+        assert_eq!(
+            picker.command_line().as_deref(),
+            Some("pwf session FOO-0001 -a claude -p go -w:g -e max -y")
+        );
+        let band = (1..6)
+            .map(|y| {
+                (0..45)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(band.contains("agent claude "), "{band}");
+        assert!(band.contains("model agent config (default)"), "{band}");
     }
 }

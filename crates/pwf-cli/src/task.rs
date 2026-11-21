@@ -323,7 +323,7 @@ impl Command {
             Self::Task(TaskArguments {
                 command: TaskCommand::Add(arguments),
             }) => arguments.needs_settings(),
-            Self::Session(_) => false,
+            Self::Session(arguments) => arguments.opens_dispatcher(),
             _ => true,
         }
     }
@@ -417,7 +417,9 @@ pub async fn run(
             TaskCommand::Sections(arguments) => sections::run(arguments, client, projects).await?,
             TaskCommand::Watch(arguments) => watch::run(arguments, client).await?,
         },
-        Command::Session(arguments) => session::run(arguments, console, client).await?,
+        Command::Session(arguments) => {
+            session::run(arguments, console, settings.session(), client).await?
+        }
         Command::SessionOptions(arguments) => {
             session::options::run(arguments, console, settings.session())?
         }

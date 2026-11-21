@@ -25,6 +25,7 @@ pub use error::ClientError;
 pub mod note;
 pub mod project;
 mod release;
+pub mod session_dispatcher_state;
 pub mod settings;
 pub mod task;
 pub mod view_state;

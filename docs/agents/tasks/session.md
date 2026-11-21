@@ -9,8 +9,10 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 | Concern | Owner |
 | -- | -- |
 | Parsing, confirmation, request mapping, and rendering | `crates/pwf-cli/src/task/session.rs` and `crates/pwf-cli/src/task/render/{session,session_confirmation}.rs` |
-| Picking the tasks when the IDs are omitted ([`tui.md`](tui.md#session-dispatcher)) | `crates/pwf-tui/src/session_dispatcher.rs`, `crates/pwf-tui/src/session_dispatcher/`, and `crates/pwf-tui/src/view/session_dispatcher.rs` |
-| The `session-options` listing of choices and defaults ([`cli.md`](cli.md#session-options)) | `crates/pwf-cli/src/task/session/options.rs` |
+| Picking the tasks and choices when the IDs are omitted ([`tui.md`](tui.md#session-dispatcher)) | `crates/pwf-tui/src/session_dispatcher.rs`, `crates/pwf-tui/src/session_dispatcher/`, and `crates/pwf-tui/src/view/session_dispatcher.rs`; the remembered choices in `crates/pwf-client/src/session_dispatcher_state.rs` |
+| The choices a session offers and how omitted ones resolve, which `session-options`, the dispatcher, and mimux's task picker share | `crates/pwf-models/src/session/options.rs` |
+| The `session-options` listing ([`cli.md`](cli.md#session-options)) | `crates/pwf-cli/src/task/session/options.rs` |
+| The request a session's tasks and choices map to | `crates/pwf-wire/src/proto/session.rs` |
 | Everything that launches on the frontend's host: worktree creation, setup supervision, the program lookup, Codex thread creation, and argv | `crates/pwf-cli/src/task/session/{worktree,setup,launch,process_tree}.rs` and `crates/pwf-cli/src/task/session/launch/` |
 | Tonic operation calls | `crates/pwf-client/src/task.rs` |
 | The state machine and error classification of every confirmation stream | `crates/pwf-client/src/confirmation.rs` |
@@ -27,7 +29,7 @@ Dispatch keeps preflight, the frontend decision, and execution on one bidirectio
 
 ## Flow
 
-1. The CLI maps one comma-separated task-ID value, or the dispatcher's selection, and the flags into a generated request.
+1. The CLI maps one comma-separated task-ID value and the flags, or the dispatcher's selection and choices, into a generated request.
 2. For dry-run, `PlanSession` calls `plan_session::execute`, which keeps the plan and warnings of `prepare_session::execute`.
    The CLI looks up the program and builds the argv it renders.
 3. For dispatch, `DispatchSession` calls `dispatch_confirmed_session::execute`, which starts from the same `prepare_session::execute`.

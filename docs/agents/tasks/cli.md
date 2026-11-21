@@ -237,7 +237,8 @@ An explicit project, including `pwf PROJECT`, and `--all` bypass both, so `--all
 ## Session dispatcher
 
 `pwf session` without task IDs, with standard input and output on a terminal, opens [the dispatcher](tui.md#session-dispatcher) to pick them; elsewhere it fails as a missing argument does, with exit 2, before connecting to the server.
-The other options apply to the picked tasks as they would to IDs on the command line, and the dispatcher's command line shows them.
+The other options are where the dispatcher's choices start, which it can change before dispatching, as [the dispatcher](tui.md#session-dispatcher) describes; its command line shows what applies to the picked tasks.
+It reads [the settings snapshot](settings.md#session-defaults) for those choices, so invalid settings fail it as they fail `session-options`; a session given its IDs leaves the settings to the server.
 Enter there is the confirmation, so the dispatch runs as `-y` would, and `--dry-run` prints the selection's dry run instead; Esc leaves with exit 0 and no output.
 [`session.md`](session.md) owns the dispatch that follows.
 

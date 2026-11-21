@@ -5,7 +5,7 @@ use std::time::Duration;
 use pwf_models::{
     session::{
         Agent, AgentAccountName, AgentModel, AgentSelection, PushedPrompt, SessionEffort,
-        SessionLaunchContext, SessionTaskIds,
+        SessionLaunchContext, SessionTaskIds, options::SessionChoices,
     },
     task::TaskId,
 };
@@ -80,6 +80,28 @@ impl TryFrom<pb::DispatchSessionStart> for session::PlanSession {
 
     fn try_from(start: pb::DispatchSessionStart) -> Result<Self, Self::Error> {
         required("session", start.session)?.try_into()
+    }
+}
+
+impl pb::SessionRequest {
+    /// The request that starts `task_ids` with `choices`.
+    #[must_use]
+    pub fn from_choices(task_ids: &SessionTaskIds, choices: &SessionChoices) -> Self {
+        let selection = choices.agent.as_ref();
+        Self {
+            task_ids: task_ids.iter().map(ToString::to_string).collect(),
+            pushed_prompt: choices.pushed_prompt.as_ref().map(ToString::to_string),
+            snippet_ids: choices.snippets.iter().map(ToString::to_string).collect(),
+            agent: selection.map_or(pb::Agent::Unspecified, |selection| selection.agent.into())
+                as i32,
+            account: selection
+                .and_then(|selection| selection.account.as_ref())
+                .map(ToString::to_string),
+            model_override: choices.model.as_ref().map(ToString::to_string),
+            effort: choices
+                .effort
+                .map_or(pb::SessionEffort::Unspecified, Into::into) as i32,
+        }
     }
 }
 
@@ -387,6 +409,45 @@ mod tests {
             session: Some(request),
         }
         .try_into()
+    }
+
+    #[test]
+    fn choices_reach_the_planned_session_as_given_and_absent_ones_stay_absent() {
+        let task_ids =
+            SessionTaskIds::try_new(["FOO-0002".parse().unwrap(), "FOO-0001".parse().unwrap()])
+                .unwrap();
+        let choices = SessionChoices {
+            agent: Some("claude:alt".parse().unwrap()),
+            model: Some("opus".parse().unwrap()),
+            effort: Some(SessionEffort::Max),
+            snippets: vec!["w".parse().unwrap(), "g".parse().unwrap()],
+            pushed_prompt: Some("fix it first".parse().unwrap()),
+        };
+
+        let planned =
+            plan_session_request(pb::SessionRequest::from_choices(&task_ids, &choices)).unwrap();
+        let bare = plan_session_request(pb::SessionRequest::from_choices(
+            &task_ids,
+            &SessionChoices::default(),
+        ))
+        .unwrap();
+
+        assert_eq!(planned.task_ids, task_ids);
+        assert_eq!(planned.agent, choices.agent);
+        assert_eq!(planned.model_override, choices.model);
+        assert_eq!(planned.effort, choices.effort);
+        assert_eq!(planned.snippet_ids, choices.snippets);
+        assert_eq!(planned.pushed_prompt, choices.pushed_prompt);
+        assert_eq!(
+            (
+                bare.agent,
+                bare.model_override,
+                bare.effort,
+                bare.snippet_ids,
+                bare.pushed_prompt
+            ),
+            (None, None, None, Vec::new(), None)
+        );
     }
 
     #[test]

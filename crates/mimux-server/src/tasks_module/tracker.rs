@@ -18,7 +18,10 @@ use mimux_models::{
     },
 };
 use pwf_models::{
-    session::{Agent, SessionEffort, SessionSnippetId},
+    session::{
+        Agent, SessionEffort,
+        options::{SessionChoices, SessionOptions, SessionSnippetOption},
+    },
     settings::SessionSettings,
 };
 use pwf_wire::pb;
@@ -120,7 +123,7 @@ impl TaskTracker for ModuleTaskTracker {
                 .map_err(|error| TaskTrackerError::Failed {
                     reason: format!("{error:#}"),
                 })?;
-        session_options(&settings).map_err(TaskTrackerError::Undecodable)
+        session_options(settings).map_err(TaskTrackerError::Undecodable)
     }
 
     async fn add_task(
@@ -286,37 +289,41 @@ fn harness(agent: Agent) -> Option<AgentHarness> {
         .find(|harness| harness.command() == agent.as_str())
 }
 
-/// The choices `pwf session` accepts: the worktree snippet first, then the configured ones,
-/// each agent mimux runs with its accounts, the efforts mimux knows, and the defaults.
-fn session_options(settings: &SessionSettings) -> anyhow::Result<TaskSessionOptions> {
-    let worktree = TaskSessionSnippet {
-        id: TaskSessionSnippetId::try_new(SessionSnippetId::WORKTREE.to_owned())
-            .context("the worktree snippet ID")?,
-        text: None,
-    };
-    let mut snippets = vec![worktree];
-    for (id, text) in settings.snippets() {
-        snippets.push(TaskSessionSnippet {
-            id: TaskSessionSnippetId::try_new(id.as_ref().to_owned()).context("a snippet ID")?,
-            text: Some(AsRef::<str>::as_ref(text).to_owned()),
-        });
-    }
-    let agents = Agent::ALL
-        .into_iter()
-        .filter_map(|agent| Some((agent, harness(agent)?)))
-        .map(|(agent, harness)| {
-            Ok::<_, anyhow::Error>(TaskSessionAgent {
-                harness,
-                accounts: settings
-                    .accounts()
-                    .names(agent)
-                    .map(|name| AgentAccountName::try_new(AsRef::<str>::as_ref(name).to_owned()))
-                    .collect::<Result<_, _>>()
-                    .with_context(|| format!("the accounts of {}", agent.as_str()))?,
+/// The choices `pwf session` accepts, as pwf offers them, keeping the agents mimux runs.
+fn session_options(settings: SessionSettings) -> anyhow::Result<TaskSessionOptions> {
+    let options = SessionOptions::new(settings);
+    let snippets = options
+        .snippets()
+        .map(|snippet| {
+            Ok::<_, anyhow::Error>(TaskSessionSnippet {
+                id: TaskSessionSnippetId::try_new(snippet.id().to_owned())
+                    .context("a snippet ID")?,
+                text: match snippet {
+                    SessionSnippetOption::Worktree => None,
+                    SessionSnippetOption::Configured { text, .. } => {
+                        Some(AsRef::<str>::as_ref(text).to_owned())
+                    }
+                },
             })
         })
         .collect::<Result<_, _>>()?;
-    let model = settings.model();
+    let agents = options
+        .agents()
+        .filter_map(|option| Some((harness(option.agent)?, option)))
+        .map(|(harness, option)| {
+            Ok::<_, anyhow::Error>(TaskSessionAgent {
+                harness,
+                accounts: option
+                    .accounts
+                    .into_iter()
+                    .map(|name| AgentAccountName::try_new(AsRef::<str>::as_ref(name).to_owned()))
+                    .collect::<Result<_, _>>()
+                    .with_context(|| format!("the accounts of {}", option.agent.as_str()))?,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let defaults = options.resolve(&SessionChoices::default());
+    let settings = options.settings();
     Ok(TaskSessionOptions {
         snippets,
         agents,
@@ -326,22 +333,21 @@ fn session_options(settings: &SessionSettings) -> anyhow::Result<TaskSessionOpti
             .collect(),
         defaults: TaskSessionDefaults {
             agent: AgentChoice {
-                harness: harness(settings.agent())
-                    .with_context(|| format!("the default agent {}", settings.agent().as_str()))?,
-                account: settings
-                    .account()
-                    .map(|account| {
-                        AgentAccountName::try_new(AsRef::<str>::as_ref(&account.name).to_owned())
-                    })
+                harness: harness(defaults.agent)
+                    .with_context(|| format!("the default agent {}", defaults.agent.as_str()))?,
+                account: defaults
+                    .account
+                    .map(|account| AgentAccountName::try_new(account.to_string()))
                     .transpose()
                     .context("the default account")?,
             },
-            model: model
-                .map(|model| AgentModelName::try_new(AsRef::<str>::as_ref(model).to_owned()))
+            model: defaults
+                .model
+                .map(|model| AgentModelName::try_new(model.into_inner()))
                 .transpose()
                 .context("the default model")?,
-            effort: settings
-                .effort_for_model(model)
+            effort: defaults
+                .effort
                 .as_str()
                 .parse()
                 .context("the default effort")?,

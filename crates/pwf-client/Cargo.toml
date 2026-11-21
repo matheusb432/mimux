@@ -10,6 +10,7 @@ publish.workspace = true
 atomic-write-file = { workspace = true }
 directories = { workspace = true }
 pwf-local-transport = { workspace = true }
+pwf-models = { workspace = true }
 pwf-wire = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

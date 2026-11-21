@@ -1,10 +1,11 @@
-//! Draws the session dispatcher: the header with the search, a band with the command Enter runs
-//! and the plan's warnings, the open tasks beside the highlighted one's preview, and key hints.
+//! Draws the session dispatcher: the header with the search, a band with the command Enter runs,
+//! the session choices, and the plan's warnings, the open tasks beside the highlighted one's
+//! preview, and key hints.
 
 use std::fmt::Write as _;
 
 use crossterm::event::KeyCode;
-use pwf_models::session::SESSION_TASKS_MAX;
+use pwf_models::session::{AgentSelection, SESSION_TASKS_MAX, options::SessionSnippetOption};
 use ratatui::{
     Frame,
     layout::{Position, Rect},
@@ -20,11 +21,24 @@ use super::{
 };
 use crate::{
     browser::{ProjectScope, Record},
-    session_dispatcher::{Listing, MouseTarget, Picker, PlanOutcome, PlanWarning},
+    session_dispatcher::{
+        ChoiceTarget, Listing, MouseTarget, Picker, PlanOutcome, PlanWarning, TypedChoice,
+    },
 };
 
 const COLOR_BAND: Color = Color::Rgb(0x26, 0x2b, 0x38);
 const COLOR_MARKED_ROW: Color = Color::Rgb(0x3a, 0x30, 0x26);
+/// A choice left at the settings' default.
+const COLOR_CHIP: Color = Color::Rgb(0x34, 0x3a, 0x48);
+/// A choice the user made, warm as marked rows are.
+const COLOR_CHOSEN_CHIP: Color = COLOR_MARKED_ROW;
+const COLOR_FIELD: Color = Color::Rgb(0x14, 0x18, 0x22);
+/// Rows the choices may wrap onto before the rest are left out.
+const CHOICE_ROWS_MAX: usize = 4;
+/// A prompt chip shows at most this much of the prompt until it is edited.
+const PROMPT_CHIP_WIDTH_MAX: usize = 40;
+/// A field is at least this wide, so a blank one still reads as a place to type.
+const FIELD_WIDTH_MIN: usize = 12;
 const LIST_WIDTH_PERCENT: u32 = 58;
 /// Narrower lists leave out the priority and effort columns.
 const TIERS_LIST_WIDTH_MIN: u16 = 56;
@@ -44,7 +58,9 @@ pub(crate) fn render(frame: &mut Frame, picker: &mut Picker) {
     }
     let roomy = area.height >= ROOMY_HEIGHT_MIN;
     let warning_rows = if roomy { BAND_WARNING_ROWS } else { 1 };
-    let band = Rect::new(area.x, area.y + 1, area.width, 1 + warning_rows);
+    let choice_rows = choice_rows(picker, usize::from(area.width.saturating_sub(2)));
+    let band_height = 1 + u16::try_from(choice_rows.len()).unwrap_or(0) + warning_rows;
+    let band = Rect::new(area.x, area.y + 1, area.width, band_height);
     let body_top = band.bottom() + u16::from(roomy);
     let footer = Rect::new(area.x, area.bottom() - 1, area.width, 1);
     let body = Rect::new(
@@ -76,7 +92,7 @@ pub(crate) fn render(frame: &mut Frame, picker: &mut Picker) {
         list,
         tiers,
     );
-    render_band(frame, band, picker);
+    render_band(frame, band, picker, &choice_rows);
     let highlighted_row = render_list(frame, list, picker, tiers);
     if let Some(preview) = preview {
         for row in list.y..list.bottom() {
@@ -165,8 +181,8 @@ fn render_header(frame: &mut Frame, area: Rect, picker: &Picker, list: Rect, tie
     }
 }
 
-/// The command Enter runs with the room left for marks, then the plan's warnings.
-fn render_band(frame: &mut Frame, area: Rect, picker: &Picker) {
+/// The command Enter runs with the room left for marks, the choices, then the plan's warnings.
+fn render_band(frame: &mut Frame, area: Rect, picker: &mut Picker, choice_rows: &[Vec<Chip>]) {
     frame
         .buffer_mut()
         .set_style(area, Style::new().bg(COLOR_BAND));
@@ -203,10 +219,230 @@ fn render_band(frame: &mut Frame, area: Rect, picker: &Picker) {
             .buffer_mut()
             .set_line(inner.right() - slots_width, inner.y, &slots, slots_width);
     }
-    let rows = usize::from(area.height.saturating_sub(1));
+    let mut y = inner.y + 1;
+    for row in choice_rows {
+        render_chips(frame, inner.x, y, inner.width, picker, row);
+        y += 1;
+    }
+    let rows = usize::from(area.bottom().saturating_sub(y));
     for (offset, line) in band_warnings(picker, rows).iter().enumerate() {
-        let y = inner.y + 1 + u16::try_from(offset).unwrap_or(u16::MAX);
+        let y = y + u16::try_from(offset).unwrap_or(u16::MAX);
         set_cut_line(frame, inner.x, y, line, inner.width);
+    }
+}
+
+/// One choice in the band: what it shows, the choice a click changes, and, for the field taking
+/// the keys, where its cursor sits.
+struct Chip {
+    line: Line<'static>,
+    target: ChoiceTarget,
+    /// Columns from the chip's start to the field's cursor.
+    cursor: Option<usize>,
+    /// Snippet chips sit closer together.
+    snippet: bool,
+}
+
+impl Chip {
+    fn width(&self) -> usize {
+        self.line.width()
+    }
+}
+
+/// The choices as chips, wrapped onto at most `CHOICE_ROWS_MAX` rows of `width` columns.
+fn choice_rows(picker: &Picker, width: usize) -> Vec<Vec<Chip>> {
+    let mut rows: Vec<Vec<Chip>> = Vec::new();
+    let mut used = 0;
+    for chip in choice_chips(picker, width) {
+        let gap = match rows.last().and_then(|row| row.last()) {
+            Some(previous) if previous.snippet && chip.snippet => 1,
+            Some(_) => 2,
+            None => 0,
+        };
+        if rows.is_empty() || (used > 0 && used + gap + chip.width() > width) {
+            if rows.len() == CHOICE_ROWS_MAX {
+                break;
+            }
+            used = chip.width();
+            rows.push(vec![chip]);
+        } else {
+            used += gap + chip.width();
+            if let Some(row) = rows.last_mut() {
+                row.push(chip);
+            }
+        }
+    }
+    rows
+}
+
+fn choice_chips(picker: &Picker, width: usize) -> Vec<Chip> {
+    let choices = &picker.choices;
+    let current = choices.current();
+    let resolved = choices.resolved();
+    let agent = AgentSelection {
+        agent: resolved.agent,
+        account: resolved.account,
+    }
+    .to_string();
+    let model = resolved
+        .model
+        .map_or_else(|| "agent config".to_string(), |model| model.to_string());
+    let mut chips = vec![
+        value_chip(
+            "agent",
+            &agent,
+            current.agent.is_some(),
+            ChoiceTarget::Agent,
+        ),
+        match choices.focus() {
+            Some(TypedChoice::Model) => field_chip(picker, TypedChoice::Model, width),
+            _ => value_chip(
+                "model",
+                &model,
+                current.model.is_some(),
+                ChoiceTarget::Model,
+            ),
+        },
+        value_chip(
+            "effort",
+            resolved.effort.as_str(),
+            current.effort.is_some(),
+            ChoiceTarget::Effort,
+        ),
+    ];
+    for (position, snippet) in choices.options().snippets().enumerate() {
+        chips.push(snippet_chip(snippet, choices.is_on(snippet), position));
+    }
+    chips.push(match choices.focus() {
+        Some(TypedChoice::Prompt) => field_chip(picker, TypedChoice::Prompt, width),
+        _ => prompt_chip(current.pushed_prompt.as_ref().map(AsRef::as_ref)),
+    });
+    chips
+}
+
+/// `agent claude:alt`, warm when chosen, or faint and marked `(default)` when the settings
+/// choose it.
+fn value_chip(label: &str, value: &str, chosen: bool, target: ChoiceTarget) -> Chip {
+    let background = if chosen {
+        COLOR_CHOSEN_CHIP
+    } else {
+        COLOR_CHIP
+    };
+    let mut spans = vec![
+        format!(" {label} ").fg(COLOR_MUTED),
+        if chosen {
+            clean(value).fg(COLOR_EMPHASIS).bold()
+        } else {
+            clean(value).fg(COLOR_MUTED)
+        },
+    ];
+    if !chosen {
+        spans.push(" (default)".fg(COLOR_MUTED).italic());
+    }
+    spans.push(Span::raw(" "));
+    Chip {
+        line: Line::from(spans).bg(background),
+        target,
+        cursor: None,
+        snippet: false,
+    }
+}
+
+fn snippet_chip(snippet: SessionSnippetOption<'_>, on: bool, position: usize) -> Chip {
+    let text = format!(" {} ", clean(snippet.id()));
+    let style = if on {
+        Style::new().fg(COLOR_ACCENT_TEXT).bg(COLOR_ACCENT).bold()
+    } else {
+        Style::new().fg(COLOR_MUTED).bg(COLOR_CHIP)
+    };
+    Chip {
+        line: Line::from(Span::styled(text, style)),
+        target: ChoiceTarget::Snippet(position),
+        cursor: None,
+        snippet: true,
+    }
+}
+
+fn prompt_chip(prompt: Option<&str>) -> Chip {
+    let (text, background) = match prompt {
+        Some(prompt) => (
+            truncate_to_width(&clean(prompt), PROMPT_CHIP_WIDTH_MAX).fg(COLOR_EMPHASIS),
+            COLOR_CHOSEN_CHIP,
+        ),
+        None => ("none".fg(COLOR_MUTED), COLOR_CHIP),
+    };
+    Chip {
+        line: Line::from(vec![" prompt ".fg(COLOR_MUTED), text, Span::raw(" ")]).bg(background),
+        target: ChoiceTarget::Prompt,
+        cursor: None,
+        snippet: false,
+    }
+}
+
+/// The label, then the field's text on a dark ground, scrolled so its cursor stays in the row's
+/// `width`.
+fn field_chip(picker: &Picker, choice: TypedChoice, width: usize) -> Chip {
+    let (label, target) = match choice {
+        TypedChoice::Model => ("model", ChoiceTarget::Model),
+        TypedChoice::Prompt => ("prompt", ChoiceTarget::Prompt),
+    };
+    let label = format!(" {label} ");
+    let room = width.saturating_sub(label.width() + 1).max(1);
+    let before = clean(picker.choices.text_before_cursor(choice));
+    let text = clean(picker.choices.text(choice));
+    let after = text.get(before.len()..).unwrap_or_default();
+    let mut shown_before = before.as_str();
+    while shown_before.width() + 1 > room {
+        let mut characters = shown_before.chars();
+        characters.next();
+        shown_before = characters.as_str();
+    }
+    let shown = truncate_to_width(&format!("{shown_before}{after}"), room);
+    let padding = FIELD_WIDTH_MIN.min(room).saturating_sub(shown.width());
+    let field = Style::new().fg(COLOR_EMPHASIS).bg(COLOR_FIELD);
+    Chip {
+        line: Line::from(vec![
+            label.clone().fg(COLOR_ACCENT).bold().bg(COLOR_CHOSEN_CHIP),
+            Span::styled(shown, field),
+            Span::styled(" ".repeat(padding), field),
+        ]),
+        target,
+        cursor: Some(label.width() + shown_before.width()),
+        snippet: false,
+    }
+}
+
+/// Draws one row of chips from `x`, registering each as a click target and placing the
+/// terminal cursor in a field.
+fn render_chips(frame: &mut Frame, x: u16, y: u16, width: u16, picker: &mut Picker, row: &[Chip]) {
+    let right = x + width;
+    let mut chip_x = x;
+    let mut previous_snippet = None;
+    for chip in row {
+        if let Some(previous_snippet) = previous_snippet {
+            chip_x += if previous_snippet && chip.snippet {
+                1
+            } else {
+                2
+            };
+        }
+        previous_snippet = Some(chip.snippet);
+        if chip_x >= right {
+            break;
+        }
+        let room = right - chip_x;
+        set_cut_line(frame, chip_x, y, &chip.line, room);
+        let chip_width = u16::try_from(chip.width()).unwrap_or(u16::MAX).min(room);
+        picker.mouse_targets.push((
+            Rect::new(chip_x, y, chip_width, 1),
+            MouseTarget::Choice(chip.target),
+        ));
+        if let Some(cursor) = chip.cursor {
+            let cursor_x = chip_x + u16::try_from(cursor).unwrap_or(u16::MAX);
+            if cursor_x < right {
+                frame.set_cursor_position(Position::new(cursor_x, y));
+            }
+        }
+        chip_x += chip_width;
     }
 }
 
@@ -456,12 +692,20 @@ fn render_preview(frame: &mut Frame, area: Rect, picker: &Picker) {
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, picker: &mut Picker) {
-    let hints = [
-        ("⏎", "dispatch", Some(KeyCode::Enter)),
-        ("tab", "mark", Some(KeyCode::Tab)),
-        ("↑↓", "move", None),
-        ("esc", "leave", Some(KeyCode::Esc)),
-    ];
+    let hints: &[(&str, &str, Option<KeyCode>)] = if picker.choices.focus().is_some() {
+        &[
+            ("⏎", "done", Some(KeyCode::Enter)),
+            ("↑↓", "earlier values", None),
+            ("esc", "back to search", Some(KeyCode::Esc)),
+        ]
+    } else {
+        &[
+            ("⏎", "dispatch", Some(KeyCode::Enter)),
+            ("tab", "mark", Some(KeyCode::Tab)),
+            ("alt+a m e p 1-9", "choose", None),
+            ("esc", "leave", Some(KeyCode::Esc)),
+        ]
+    };
     let notice_width = picker
         .notice
         .as_ref()
@@ -475,7 +719,7 @@ fn render_footer(frame: &mut Frame, area: Rect, picker: &mut Picker) {
     let mut spans = Vec::new();
     let mut targets = Vec::new();
     let mut used = 0_usize;
-    for (key, label, code) in hints {
+    for &(key, label, code) in hints {
         if !spans.is_empty() {
             let gap = if labeled { "   " } else { "  " };
             spans.push(Span::raw(gap));
