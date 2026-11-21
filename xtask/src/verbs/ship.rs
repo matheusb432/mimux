@@ -280,12 +280,61 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    const FIXTURE_PROCESS_READY_TIMEOUT: Duration = Duration::from_secs(5);
+    #[cfg(target_os = "linux")]
+    const FIXTURE_PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+    #[cfg(target_os = "linux")]
+    impl ServerProcess {
+        /// Starts the `sleep` copy at `path` and returns once `/proc` reports the process running
+        /// it. `/proc/<pid>/exe` can still name the test binary right after `spawn` returns, and a
+        /// just-written copy can stay open for writing a moment after it is closed, which fails
+        /// exec with `ETXTBSY`.
+        fn start_sleep_copy(path: &Path) -> Result<Self> {
+            use std::os::unix::fs::MetadataExt as _;
+
+            let expected = std::fs::metadata(path)?;
+            let deadline = std::time::Instant::now() + FIXTURE_PROCESS_READY_TIMEOUT;
+            let process = loop {
+                match std::process::Command::new(path).arg("30").spawn() {
+                    Ok(child) => break Self(child),
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(FIXTURE_PROCESS_POLL_INTERVAL);
+                    }
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("starting {}", path.display()));
+                    }
+                }
+            };
+            let running_executable = format!("/proc/{}/exe", process.0.id());
+            loop {
+                let running = std::fs::metadata(&running_executable).ok();
+                if running.is_some_and(|running| {
+                    running.dev() == expected.dev() && running.ino() == expected.ino()
+                }) {
+                    return Ok(process);
+                }
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "fixture process {} did not start running {}",
+                    process.0.id(),
+                    path.display()
+                );
+                std::thread::sleep(FIXTURE_PROCESS_POLL_INTERVAL);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn deployment_rejects_a_running_old_executable_after_its_path_is_replaced() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join(SLEEP_COPY_NAME);
         std::fs::copy("/bin/sleep", &path)?;
-        let process = ServerProcess(std::process::Command::new(&path).arg("30").spawn()?);
+        let process = ServerProcess::start_sleep_copy(&path)?;
         let pid = NonZeroU32::new(process.0.id()).context("fixture process has no PID")?;
         let original = ReleaseExecutable::open(&path)?;
         original.verify_process(pid)?;
@@ -314,7 +363,7 @@ mod tests {
         let path = directory.path().join(SLEEP_COPY_NAME);
         std::fs::copy("/bin/sleep", &path)?;
         let release = ReleaseExecutable::open(&path)?;
-        let process = ServerProcess(std::process::Command::new(&path).arg("30").spawn()?);
+        let process = ServerProcess::start_sleep_copy(&path)?;
         let pid = NonZeroU32::new(process.0.id()).context("fixture process has no PID")?;
 
         release.verify_process(pid)
