@@ -615,7 +615,7 @@ impl TaskPicker {
             self.notice = Some(options_pending());
             return;
         };
-        let entries = options::agent_entries(options);
+        let entries = options.agent_entries();
         self.agent = options::cycle(&entries, &self.agent, forward).flatten();
     }
 
@@ -624,7 +624,7 @@ impl TaskPicker {
             self.notice = Some(options_pending());
             return;
         };
-        let entries = options::effort_entries(options);
+        let entries = options.effort_entries();
         self.effort = options::cycle(&entries, &self.effort, forward).flatten();
     }
 
@@ -684,12 +684,7 @@ impl TaskPicker {
     /// Drops the chosen snippets, agent, and effort that pwf no longer offers.
     fn retain_offered(&mut self) {
         if let Some(options) = &self.options {
-            options::retain_offered(
-                options,
-                &mut self.snippets,
-                &mut self.agent,
-                &mut self.effort,
-            );
+            options.retain_offered(&mut self.snippets, &mut self.agent, &mut self.effort);
         }
     }
 

@@ -1,13 +1,15 @@
-//! Starts an agent on tasks: `pwf session` with pwf's defaults, typed into a new session of the
+//! Starts an agent on tasks: `pwf session` with the choices made, typed into a new session of the
 //! tasks' project on the machine of the workspace context that asked.
 
-use mimux_client::{MimuxClient, host_request};
+use mimux_client::{MimuxClient, host_request, request};
 use mimux_models::{
     HostSession, ProjectId,
     agents::{AgentTaskId, AgentTaskIds},
-    task_session::{TaskSession, TaskSessionChoices, TaskSessionTasks},
+    task_session::{TaskSession, TaskSessionOptions, TaskSessionTasks},
 };
-use mimux_wire::pb::{RunTerminalCommandRequest, run_terminal_command_request::Target};
+use mimux_wire::pb::{
+    GetTaskSessionOptionsRequest, RunTerminalCommandRequest, run_terminal_command_request::Target,
+};
 use pwf_models::task::TaskId;
 use tonic::Status;
 
@@ -21,13 +23,18 @@ pub(crate) fn session_tasks(tasks: &[TaskId]) -> Option<TaskSessionTasks> {
     TaskSessionTasks::try_new(AgentTaskIds::try_new(ids).ok()?).ok()
 }
 
-/// The `pwf session` command line that claims `tasks` and starts pwf's default agent on them.
-pub(crate) fn session_command(tasks: &TaskSessionTasks) -> String {
-    TaskSession {
-        tasks: tasks.clone(),
-        choices: TaskSessionChoices::default(),
-    }
-    .shell_line()
+/// The choices `pwf session` accepts, as the server's pwf reports them.
+pub(crate) async fn read_session_options(
+    client: &MimuxClient,
+) -> Result<TaskSessionOptions, Status> {
+    let response = client
+        .task_tracker()
+        .get_task_session_options(request(GetTaskSessionOptionsRequest {}))
+        .await?
+        .into_inner();
+    TaskSessionOptions::try_from(response).map_err(|_| {
+        Status::data_loss("the server sent pwf's session choices in a form this page can't read")
+    })
 }
 
 /// Starts the session and names it absolutely.
@@ -35,7 +42,7 @@ pub(crate) async fn start_session(
     client: &MimuxClient,
     context: &HostSession,
     project: &ProjectId,
-    tasks: &TaskSessionTasks,
+    session: &TaskSession,
 ) -> Result<HostSession, Status> {
     let gateway = client.gateway_machine();
     let host = gateway.relative_host(context.host());
@@ -45,7 +52,7 @@ pub(crate) async fn start_session(
             host: host.as_ref().map(ToString::to_string),
             target: Some(Target::ProjectId(project.to_string())),
             directory: None,
-            command: session_command(tasks),
+            command: session.shell_line(),
             busy_allowed: false,
             posix_shell_required: true,
             idle_session_name: None,
@@ -69,6 +76,14 @@ mod tests {
     fn tasks(ids: &[&str]) -> Option<TaskSessionTasks> {
         let ids: Vec<TaskId> = ids.iter().map(|id| TaskId::try_new(*id).unwrap()).collect();
         session_tasks(&ids)
+    }
+
+    fn session_command(tasks: &TaskSessionTasks) -> String {
+        TaskSession {
+            tasks: tasks.clone(),
+            choices: mimux_models::task_session::TaskSessionChoices::default(),
+        }
+        .shell_line()
     }
 
     #[test]

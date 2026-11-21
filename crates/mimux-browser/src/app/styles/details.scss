@@ -6,6 +6,7 @@
 @use "../../views/git/home_branches" as home-branches;
 @use "../../views/tasks/tasks_sheet" as tasks-sheet;
 @use "../../views/tasks/task_session_start" as task-session-start;
+@use "../../views/tasks/task_session_panel" as task-session-panel;
 
 @layer components {
   @include details-lifecycle.details-lifecycle-components;
@@ -23,6 +24,8 @@
   @include tasks-sheet.tasks-sheet-components;
 
   @include task-session-start.task-session-start-components;
+
+  @include task-session-panel.task-session-panel-components;
 
 }
 

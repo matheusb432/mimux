@@ -10,10 +10,11 @@ use pwf_models::task::TaskId;
 
 use super::{
     task_changes_feed::use_task_changes,
-    task_detail::{TaskDetail, TaskStart},
+    task_detail::TaskDetail,
     task_lines::{MarkedTasksHeading, TaskLines, TaskListHeading},
     task_list::{TaskList, list_request},
     task_marks::TaskMarks,
+    task_session_panel::{SessionTask, TaskSessionPanel, TaskStart},
     task_session_start::MarkedTasksStart,
 };
 use crate::shared::{
@@ -144,8 +145,26 @@ fn TasksSheetContent(
         Signal::derive(move || listed.with(|list| list.as_ref().map(TaskList::open_count)));
     let marking = Memo::new(move |_| !marks.with(TaskMarks::is_empty));
     let close_label = Signal::derive(move || t_string!(i18n, common.close).to_owned());
-    let start_project = project.clone();
-    let start_context = context.clone();
+    let start = TaskStart {
+        project,
+        context,
+        on_started,
+        session_options: RwSignal::new(None),
+    };
+    // The task whose Start panel shows over its view.
+    let task_start = RwSignal::new(None::<SessionTask>);
+    Effect::new(move |_| {
+        let selected = selected.get();
+        if task_start.with_untracked(|shown| {
+            shown
+                .as_ref()
+                .is_some_and(|shown| Some(&shown.id) != selected.as_ref())
+        }) {
+            task_start.set(None);
+        }
+    });
+    let detail_start = start.clone();
+    let marked_start = start.clone();
     view! {
         <GlassSheetHeader close_label on_close=route.close>
             {move || match selected.get() {
@@ -173,11 +192,7 @@ fn TasksSheetContent(
                     view! {
                         <TaskDetail
                             id
-                            start=TaskStart {
-                                project: project.clone(),
-                                context: context.clone(),
-                                on_started,
-                            }
+                            on_start=Callback::new(move |task| task_start.set(Some(task)))
                             revision
                         />
                     }
@@ -187,16 +202,24 @@ fn TasksSheetContent(
             }}
         </GlassSheetBody>
         <Show when=move || selected.with(Option::is_none) && marking.get()>
-            <MarkedTasksStart
-                list=listed
-                marks
-                start=TaskStart {
-                    project: start_project.clone(),
-                    context: start_context.clone(),
-                    on_started,
-                }
-            />
+            <MarkedTasksStart list=listed marks start=marked_start.clone() />
         </Show>
+        {move || {
+            task_start
+                .get()
+                .map(|task| {
+                    let id = task.id.to_string();
+                    view! {
+                        <TaskSessionPanel
+                            tasks=Signal::stored(vec![task])
+                            title=t_string!(i18n, tasks.single_title, id = id.clone()).to_owned()
+                            summary=id
+                            start=detail_start.clone()
+                            on_close=Callback::new(move |()| task_start.set(None))
+                        />
+                    }
+                })
+        }}
     }
     .into_any()
 }

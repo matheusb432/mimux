@@ -1696,8 +1696,7 @@
     "priority": "prioridade {{ tier }}",
     "effort": "esforço {{ tier }}",
     "start": "Iniciar",
-    "start_title": "Iniciar um agente em {{ id }}?",
-    "start_description": "Executa pwf session {{ id }} em uma nova sessão deste projeto, com o agente e as configurações padrão do pwf.",
+    "single_title": "Iniciar {{ id }}",
     "start_failed": "Não foi possível iniciar {{ id }}: {{ reason }}",
     "read_failed": "Não foi possível ler {{ id }}: {{ reason }}",
     "empty_body": "Esta tarefa não tem descrição.",
@@ -1715,6 +1714,19 @@
     "session_tasks_one": "{{ count }} tarefa",
     "session_tasks_other": "{{ count }} tarefas",
     "session_where": "nova sessão deste projeto",
-    "unmark": "Desmarcar {{ id }}"
+    "unmark": "Desmarcar {{ id }}",
+    "choice_agent": "Agente",
+    "choice_effort": "Esforço",
+    "choice_model": "Modelo",
+    "choice_model_own": "o do próprio agente",
+    "choice_default": "padrão",
+    "choice_snippets": "Snippets",
+    "choice_worktree": "worktree",
+    "choice_prompt": "Prompt para o agente (opcional)",
+    "choices_failed": "Não foi possível ler as escolhas de sessão do pwf: {{ reason }}",
+    "session_unavailable": "pwf session não aceita estas tarefas juntas",
+    "model_leading_dash": "O modelo não pode começar com -",
+    "model_not_one_line": "O modelo deve ter uma linha, sem tabulações",
+    "prompt_not_one_line": "O prompt deve ter uma linha, sem tabulações"
   }
 }

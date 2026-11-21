@@ -1696,8 +1696,7 @@
     "priority": "{{ tier }} priority",
     "effort": "{{ tier }} effort",
     "start": "Start",
-    "start_title": "Start an agent on {{ id }}?",
-    "start_description": "Runs pwf session {{ id }} in a new session of this project, with pwf's default agent and settings.",
+    "single_title": "Start {{ id }}",
     "start_failed": "Couldn't start {{ id }}: {{ reason }}",
     "read_failed": "Couldn't read {{ id }}: {{ reason }}",
     "empty_body": "This task has no description.",
@@ -1715,6 +1714,19 @@
     "session_tasks_one": "{{ count }} task",
     "session_tasks_other": "{{ count }} tasks",
     "session_where": "new session of this project",
-    "unmark": "Unmark {{ id }}"
+    "unmark": "Unmark {{ id }}",
+    "choice_agent": "Agent",
+    "choice_effort": "Effort",
+    "choice_model": "Model",
+    "choice_model_own": "the agent's own",
+    "choice_default": "default",
+    "choice_snippets": "Snippets",
+    "choice_worktree": "worktree",
+    "choice_prompt": "Prompt for the agent (optional)",
+    "choices_failed": "Couldn't read pwf's session choices: {{ reason }}",
+    "session_unavailable": "pwf session can't take these tasks together",
+    "model_leading_dash": "A model can't start with -",
+    "model_not_one_line": "The model has to be one line, without tabs",
+    "prompt_not_one_line": "The prompt has to be one line, without tabs"
   }
 }

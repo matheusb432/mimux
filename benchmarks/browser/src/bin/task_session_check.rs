@@ -1,12 +1,15 @@
 //! Checks, in headless Chromium at phone size, that marking two tasks in a project's tasks sheet
-//! and starting them runs one `pwf session` on both: an isolated server whose project `work`
-//! runs in a private tmux with a stand-in pwf, and whose tasks module holds three of the project's
-//! tasks, which the check adds through pwf's services.
+//! and starting them runs one `pwf session` on both with the choices made: an isolated server
+//! whose project `work` runs in a private tmux with a stand-in pwf, and whose tasks module holds
+//! three of the project's tasks, which the check adds through pwf's services, and pwf's default
+//! session settings, which run Codex.
 //!
 //! The check opens the project's main tab with its tasks sheet shown, holds the last of the listed
-//! tasks and taps the first, which marks both, opens the confirmation, which lists both tasks and
-//! the command, and starts it; the stand-in pwf then records `session <first>,<last> -y`, the
-//! list's order rather than the order they were marked in, and the page shows the new session.
+//! tasks and taps the first, which marks both, opens the panel, which lists both tasks and the
+//! command, picks Claude and the most effort from their menus and turns the worktree snippet on,
+//! and starts it; the stand-in pwf then records `session <first>,<last> -y -a claude -w:w -e max`,
+//! the list's order rather than the order they were marked in, and the page shows the new
+//! session. The middle task's own Start then begins with the choices the browser remembered.
 //!
 //! `just e2e-task-session` builds the debug application and runs it; a failure leaves a
 //! screenshot, the page's accessibility tree, and the server log under
@@ -46,6 +49,9 @@ const TASK_TITLES: [&str; 3] = [
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// Longer than the half second a press must last to mark a task.
 const HOLD_MILLISECONDS: f64 = 900.0;
+/// What the check picks over pwf's defaults, as `pwf session` takes them after its tasks and
+/// `-y`.
+const CHOICE_WORDS: [&str; 5] = ["-a", "claude", "-w:w", "-e", "max"];
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -178,13 +184,20 @@ impl Check<'_> {
         };
         let marked = [last, first];
         self.mark_tasks(&marked).await?;
-        let command = format!("pwf session {first},{last} -y");
-        self.confirm_start(&command, marked.len()).await?;
-        self.expect_pwf_invocation(&["session", &format!("{first},{last}"), "-y"])
-            .await?;
+        let started = format!("{first},{last}");
+        self.choose_and_start(&started, marked.len()).await?;
+        let mut arguments = vec!["session", started.as_str(), "-y"];
+        arguments.extend(CHOICE_WORDS);
+        self.expect_pwf_invocation(&arguments).await?;
         self.expect_new_session_shown()
             .await
             .context("the page opens the session it started")?;
+        let Some(unstarted) = listed.iter().find(|task| *task != first && *task != last) else {
+            bail!("the sheet lists no third task");
+        };
+        self.expect_remembered_choices(unstarted)
+            .await
+            .context("a task's own Start begins with the choices last started")?;
 
         let errors = page_errors.lock().clone();
         ensure!(errors.is_empty(), "the page threw: {errors:?}");
@@ -236,9 +249,9 @@ impl Check<'_> {
         Ok(())
     }
 
-    /// Opens the confirmation, checks that it lists the `count` marked tasks and shows `command`,
-    /// and starts the session.
-    async fn confirm_start(&self, command: &str, count: usize) -> Result<()> {
+    /// Opens the panel, checks that it lists the `count` marked tasks and shows the command with
+    /// pwf's defaults, picks [`CHOICE_WORDS`], checks the command again, and starts the session.
+    async fn choose_and_start(&self, tasks: &str, count: usize) -> Result<()> {
         self.page
             .get_by_role(
                 AriaRole::Button,
@@ -246,21 +259,74 @@ impl Check<'_> {
             )
             .click(None)
             .await?;
-        let confirmation = self.page.get_by_role(
+        let panel = self.page.get_by_role(
             AriaRole::Dialog,
             Some(named(&format!("One session on {count} tasks"))),
         );
-        expect(confirmation.get_by_role(AriaRole::Listitem, None))
+        expect(panel.get_by_role(AriaRole::Listitem, None))
             .to_have_count(count)
             .await
-            .context("the confirmation lists the marked tasks")?;
-        expect(confirmation.get_by_text(command, false))
+            .context("the panel lists the marked tasks")?;
+        expect(panel.get_by_text(&format!("pwf session {tasks} -y"), false))
             .to_be_visible()
             .await
-            .context("the confirmation shows the command it runs")?;
-        confirmation
+            .context("the panel shows the command with pwf's defaults")?;
+        self.pick_from_menu(&panel, "Agent", "claude").await?;
+        self.pick_from_menu(&panel, "Effort", "max").await?;
+        let worktree = panel.get_by_role(AriaRole::Button, Some(named("w worktree")));
+        worktree.click(None).await?;
+        expect(worktree)
+            .to_have_attribute("aria-pressed", "true")
+            .await
+            .context("a tap turns the worktree snippet on")?;
+        let command = format!("pwf session {tasks} -y {}", CHOICE_WORDS.join(" "));
+        expect(panel.get_by_text(&command, false))
+            .to_be_visible()
+            .await
+            .context("the panel shows the command with the choices made")?;
+        panel
             .get_by_role(AriaRole::Button, Some(named("Start")))
             .click(None)
+            .await?;
+        Ok(())
+    }
+
+    /// Opens the menu of the panel's row named `row` and picks `value` from it.
+    async fn pick_from_menu(&self, panel: &Locator, row: &str, value: &str) -> Result<()> {
+        panel
+            .get_by_role(
+                AriaRole::Button,
+                Some(GetByRoleOptions::default().name(row)),
+            )
+            .click(None)
+            .await?;
+        let menu = panel.get_by_role(AriaRole::Menu, Some(named(row)));
+        menu.get_by_role(AriaRole::Menuitemradio, Some(named(value)))
+            .click(None)
+            .await
+            .with_context(|| format!("picking {value} from the {row} menu"))?;
+        expect(menu)
+            .to_be_hidden()
+            .await
+            .with_context(|| format!("picking from the {row} menu closes it"))?;
+        Ok(())
+    }
+
+    /// Opens `task`'s view, whose Start shows a panel with the command the last start's choices
+    /// make for it.
+    async fn expect_remembered_choices(&self, task: &str) -> Result<()> {
+        let task_path = format!("{MAIN_TAB_PATH}?task={task}");
+        self.page.goto(&self.server.url(&task_path), None).await?;
+        self.page
+            .get_by_role(AriaRole::Button, Some(named("Start")))
+            .click(None)
+            .await?;
+        let panel = self
+            .page
+            .get_by_role(AriaRole::Dialog, Some(named(&format!("Start {task}"))));
+        let command = format!("pwf session {task} -y {}", CHOICE_WORDS.join(" "));
+        expect(panel.get_by_text(&command, false))
+            .to_be_visible()
             .await?;
         Ok(())
     }

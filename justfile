@@ -366,7 +366,7 @@ e2e-tool-tabs:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- chromium
     @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/debug/mimux-server" MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin tool_tabs_check
 
-# Check, in headless Chromium at phone size against a stand-in pwf, that marking two tasks in the tasks sheet and starting them runs one `pwf session` on both.
+# Check, in headless Chromium at phone size against a stand-in pwf, that marking two tasks in the tasks sheet and starting them runs one `pwf session` on both with the agent, effort, and snippet chosen, and that a task's own Start then begins with those choices.
 [group('quality')]
 e2e-task-session:
     @just build

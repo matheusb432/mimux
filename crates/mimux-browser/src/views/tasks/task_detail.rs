@@ -1,37 +1,24 @@
-//! One task, read in full, with Start to run an agent on it.
+//! One task, read in full, with Start to open the panel that starts an agent on it.
 
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_client::{MimuxClient, tasks_request};
 use mimux_i18n::use_i18n;
-use mimux_models::{HostSession, ProjectId};
 use pwf_models::task::TaskId;
 use pwf_wire::pb;
 
 use super::{
-    start_task::{session_tasks, start_session},
     task_list::{effort, priority},
     task_markdown::task_body_html,
+    task_session_panel::SessionTask,
 };
 use crate::shared::{
     grpc::module_status_message,
-    toast::toast_context::ToastContext,
     ui::{
         button::Button,
-        dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
-        icon_button::{IconButton, IconButtonVariant},
-        lucide_icon::LucideIcon,
         status_state::{StatusState, StatusStateVariant},
     },
 };
-
-/// Where a started task runs and what opens its session.
-#[derive(Clone)]
-pub(super) struct TaskStart {
-    pub(super) project: ProjectId,
-    pub(super) context: HostSession,
-    pub(super) on_started: Callback<HostSession>,
-}
 
 /// Reads `id` again after each change the revision counts, keeping why a read failed.
 fn use_task(id: TaskId, revision: ReadSignal<u64>) -> LocalResource<Result<pb::Task, String>> {
@@ -60,14 +47,13 @@ fn use_task(id: TaskId, revision: ReadSignal<u64>) -> LocalResource<Result<pb::T
 #[component]
 pub(super) fn TaskDetail(
     id: TaskId,
-    start: TaskStart,
+    /// Opens the panel that starts the task.
+    on_start: Callback<SessionTask>,
     /// Counts changes to the project's tasks, so the task reads again after one.
     revision: ReadSignal<u64>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let task = use_task(id.clone(), revision);
-    let confirm_open = RwSignal::new(false);
-    let starting = RwSignal::new(false);
     let shown_id = id.to_string();
     view! {
         {move || match task.get() {
@@ -87,81 +73,19 @@ pub(super) fn TaskDetail(
                 view! { <StatusState message variant=StatusStateVariant::Error /> }.into_any()
             }
             Some(Ok(task)) => {
-                let on_start = Callback::new(move |()| confirm_open.set(true));
-                view! { <TaskContent task starting on_start /> }.into_any()
+                let started = SessionTask {
+                    id: id.clone(),
+                    title: task.title.clone(),
+                };
+                let on_start = Callback::new(move |()| on_start.run(started.clone()));
+                view! { <TaskContent task on_start /> }.into_any()
             }
         }}
-        <StartTaskDialog id start open=confirm_open starting />
     }
 }
 
 #[component]
-fn StartTaskDialog(
-    id: TaskId,
-    start: TaskStart,
-    open: RwSignal<bool>,
-    starting: RwSignal<bool>,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let client = expect_context::<MimuxClient>();
-    let toasts = expect_context::<ToastContext>();
-    let shown_id = id.to_string();
-    let run = Callback::new(move |()| {
-        if starting.get_untracked() {
-            return;
-        }
-        starting.set(true);
-        let (client, start, id) = (client.clone(), start.clone(), id.clone());
-        let locale = i18n.get_locale_untracked();
-        spawn_local(async move {
-            let started = match session_tasks(std::slice::from_ref(&id)) {
-                Some(tasks) => start_session(&client, &start.context, &start.project, &tasks).await,
-                None => Err(tonic::Status::invalid_argument(
-                    "pwf session cannot start this task",
-                )),
-            };
-            starting.try_set(false);
-            open.try_set(false);
-            match started {
-                Ok(session) => start.on_started.run(session),
-                Err(status) => {
-                    let reason = module_status_message(locale, &status);
-                    toasts.error(td_string!(
-                        locale,
-                        tasks.start_failed,
-                        id = id.to_string(),
-                        reason = reason
-                    ));
-                }
-            }
-        });
-    });
-    view! {
-        <ConfirmationDialog open trigger_test_id="start-task">
-            <ConfirmationDialogContent
-                title=t_string!(i18n, tasks.start_title, id = shown_id.clone())
-                description=t_string!(i18n, tasks.start_description, id = shown_id.clone())
-                close_label=t_string!(i18n, common.close)
-                close_disabled=Signal::derive(move || starting.get())
-            >
-                <DialogActions slot:actions>
-                    <IconButton
-                        variant=IconButtonVariant::Primary
-                        aria_label_signal=Signal::derive(move || t_string!(i18n, tasks.start))
-                        aria_busy=Signal::derive(move || starting.get())
-                        disabled=Signal::derive(move || starting.get())
-                        on_click=run
-                    >
-                        <LucideIcon icon=icondata::LuPlay size=24 />
-                    </IconButton>
-                </DialogActions>
-            </ConfirmationDialogContent>
-        </ConfirmationDialog>
-    }
-}
-
-#[component]
-fn TaskContent(task: pb::Task, starting: RwSignal<bool>, on_start: Callback<()>) -> impl IntoView {
+fn TaskContent(task: pb::Task, on_start: Callback<()>) -> impl IntoView {
     let i18n = use_i18n();
     let locale = i18n.get_locale_untracked();
     let body = task.body.trim();
@@ -184,9 +108,8 @@ fn TaskContent(task: pb::Task, starting: RwSignal<bool>, on_start: Callback<()>)
                 {chips
                     .into_iter()
                     .map(|chip| view! { <span class="task-chip">{chip}</span> })
-                    .collect_view()} <Button loading=starting disabled=starting on_click=on_start>
-                    {move || t_string!(i18n, tasks.start)}
-                </Button>
+                    .collect_view()}
+                <Button on_click=on_start>{move || t_string!(i18n, tasks.start)}</Button>
             </div>
             {match body {
                 Some(html) => view! { <div class="task-body" inner_html=html></div> }.into_any(),
