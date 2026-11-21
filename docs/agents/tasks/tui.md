@@ -11,16 +11,32 @@ The in-app project picker can switch to all projects, bypassing the default scop
 Browsing is borderless so the top of the record list and the selected record get the space.
 One header row shows the scope, status, a non-default kind filter, and the search on the left, and pending work, the edited record, or record counts and the change feed on the right.
 From 100 columns the list takes 42% of the width, at most 64 columns, left of the preview; a rule separates them, and its `▶` points from the selected row to its preview.
-Narrower terminals stack the list, a third of the height and at least five rows, above the preview.
+From 72 to 99 columns the list, a third of the height and at least five rows, stacks above the preview.
+Narrower terminals use the [compact layout](#compact-layout).
 Orange marks focus only: the selected row, the search prompt, and the editor.
 Panes retain the terminal background; dialogs and forms keep muted rounded borders.
 Running tasks use the configured running color for their identifiers and gutter markers, and the preview names the agent; see [`settings.md`](settings.md) for the palette and companion configuration.
 Keep modal panels inside the main area so feedback and keyboard hints remain visible.
-One borderless footer row shows the latest message on the left and key hints on the right.
+One borderless footer row shows the latest message on the left and key hints on the right; a click or tap on a hint sends its key.
 Messages take the room of optional hints, but never the last, essential hint; an error may keep half the row, reducing that hint to its key.
 A successful load leaves no message, since the header counts confirm it.
 Long messages show an ellipsis; click the row, or press `!` while browsing, for the complete scrollable message.
 Escape, Enter, or a click closes the details without changing the underlying draft, dialog, or editor.
+
+## Compact layout
+
+Below 72 columns, such as in the phone app, the main area shows one pane at a time: the record list, or the selected record's preview, which is called its details there.
+Each start shows the list; `l` switches panes without changing the remembered list choice, which governs only wider terminals.
+A tap on a row, or on a folded group's representative, or `→` on a row that cannot expand opens its details; `←`, Esc, or a tap on `‹ list` in the header returns to the list, and `/` returns to it and starts a search.
+In the details, `↑`/`↓` step through records, and PageUp/PageDown, the wheel, and the phone app's scroll roller scroll the body.
+`Enter` edits inline from either pane, and leaving the editor returns to that pane.
+The details header shows `‹ list` and the record's identifier on the left, and its position among the listed rows and the change feed on the right.
+Rows wrap titles beside their identifiers in at most three rows aligned under the title's first column, ending in `…` when cut; a blocker's `+N` ends its last row, and content-search snippets keep one row.
+A folded group is one item: its `⏵ name count` row, then its representative's rows.
+The selection covers every row of an item, and scrolling keeps it whole near the middle of the list.
+A tap on a fold chevron or a group's row expands or collapses it.
+Without a message, footer hints sit on the left with short labels, `Enter` reading as `⏎`.
+Help, pickers, confirmations, and forms take the whole width; the actions menu keeps its size.
 
 ## Ownership
 
@@ -102,6 +118,7 @@ Notes follow tasks in descending note-ID order; exact task-ID searches still pri
 
 `Enter` edits the selected task or note inline in nvim, replacing the preview; `o` opens task actions; `T` and `n` create drafts.
 `l` hides or shows the record list so that the preview or editor fills the main area; `/` shows the list again.
+The [compact layout](#compact-layout) shows one pane at a time instead.
 Each box remembers that choice in `tui.toml` below the platform state directory (`$XDG_STATE_HOME/pwf/tui.toml` on Linux), whose path and format `pwf-client` owns, as it does `client.toml`.
 Startup restores the remembered list choice before the first frame.
 A background task writes changes, coalescing quick toggles, and quitting waits up to one second for the latest write.

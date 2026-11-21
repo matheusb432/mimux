@@ -377,7 +377,16 @@ impl Iterator for VerbatimRows {
 
 /// Breaks text between words, splitting only words wider than a row.
 pub(super) fn wrap(text: String, first_width: usize, rest_width: usize) -> Vec<String> {
-    WrapRows::new(text, first_width, rest_width).collect()
+    wrap_rows(text, first_width, rest_width).collect()
+}
+
+/// Wraps lazily, so a caller that keeps a few rows lays out only those.
+pub(super) fn wrap_rows(
+    text: String,
+    first_width: usize,
+    rest_width: usize,
+) -> impl Iterator<Item = String> {
+    WrapRows::new(text, first_width, rest_width)
 }
 
 struct WrapRows {

@@ -108,13 +108,13 @@ const ACTION_SPECS: &[ActionSpec] = &[
         KeyAction::Navigate(Navigation::Left),
         "left",
         &["Left", "r"],
-        "Collapse a folded row or select its parent; choose left in pickers",
+        "Collapse a folded row or select its parent, or leave compact details; choose left in pickers",
     ),
     spec(
         KeyAction::Navigate(Navigation::Right),
         "right",
         &["Right", "t"],
-        "Expand a folded row; choose right in pickers and confirmations",
+        "Expand a folded row, or open compact details; choose right in pickers and confirmations",
     ),
     spec(
         KeyAction::Navigate(Navigation::PageUp),
@@ -151,7 +151,7 @@ const ACTION_SPECS: &[ActionSpec] = &[
         KeyAction::ToggleList,
         "toggle_list",
         &["l"],
-        "Hide or show the record list; remembered on this box",
+        "Hide or show the record list, remembered on this box; switch panes when compact",
     ),
     spec(
         KeyAction::Search,
@@ -357,11 +357,26 @@ impl Chord {
         }
         label + &key
     }
+
+    /// The spelling for the compact footer, where Enter reads as `⏎`.
+    pub fn label_compact(self) -> String {
+        if self.code == KeyCode::Enter && self.modifiers.is_empty() {
+            "⏎".into()
+        } else {
+            self.label()
+        }
+    }
 }
 
 impl From<KeyEvent> for Chord {
     fn from(key: KeyEvent) -> Self {
         Self::new(key.code, key.modifiers)
+    }
+}
+
+impl From<Chord> for KeyEvent {
+    fn from(chord: Chord) -> Self {
+        Self::new(chord.code, chord.modifiers)
     }
 }
 
@@ -531,7 +546,12 @@ impl Keymap {
 
     /// The first key of an action, for hints; unbound actions have none.
     pub fn hint(&self, action: KeyAction) -> Option<String> {
-        self.chords(action).first().map(|chord| chord.label())
+        self.chord(action).map(Chord::label)
+    }
+
+    /// The first chord of an action, which its hint names and a tap on the hint sends.
+    pub fn chord(&self, action: KeyAction) -> Option<Chord> {
+        self.chords(action).first().copied()
     }
 
     /// One guide row per action: its keys, then what it does.

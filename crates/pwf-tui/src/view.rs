@@ -1,5 +1,6 @@
 use std::{path::Path, sync::PoisonError};
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use pwf_models::settings::task_group_color;
 use ratatui::{
     Frame,
@@ -12,11 +13,13 @@ use ratatui::{
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::{
-    app::{App, BlockerPicker, Dialog, FeedState, MouseAction, ProjectPurpose},
+    app::{
+        App, BlockerPicker, CompactPane, Dialog, FeedState, MouseAction, ProjectPurpose, RowTap,
+    },
     browser::{Browser, KindFilter, ListRow, ListRowKind, ProjectScope, Record, SearchMode},
     draft::{DraftKind, FieldKind, TIERS, TaskAction, TierField},
     group_picker::{GroupChoice, GroupPicker},
-    keymap::{KeyAction, Keymap, Navigation},
+    keymap::{Chord, KeyAction, Keymap, Navigation},
     nvim_editor::NvimScreen,
 };
 
@@ -33,8 +36,13 @@ const COLOR_ALERT: Color = Color::Rgb(0xf2, 0x87, 0x79);
 const COLOR_MUTED: Color = Color::Rgb(0x70, 0x7a, 0x8c);
 const COLOR_RULE: Color = Color::Rgb(0x3e, 0x45, 0x52);
 
+/// Terminals up to this width show the record list or the preview, one at a time.
+const COMPACT_WIDTH_MAX: u16 = 71;
 /// Narrower terminals stack the record list above the preview.
 const SIDE_BY_SIDE_WIDTH_MIN: u16 = 100;
+const COMPACT_TITLE_ROWS_MAX: usize = 3;
+/// The compact list's identifier column, including the space before the title.
+const COMPACT_ID_WIDTH: usize = 9;
 const LIST_WIDTH_PERCENT: u32 = 42;
 const LIST_WIDTH_MAX: u16 = 64;
 const STACKED_LIST_HEIGHT_MIN: u16 = 5;
@@ -51,7 +59,10 @@ const HELP_BROWSE_FIXED: &[(&str, &str)] = &[
     ("esc", "Cancel a running read, or clear the search"),
     ("ctrl-c", "Quit; running writes finish first"),
     ("wheel", "Scroll records or Markdown under the pointer"),
-    ("click", "Select a record; right-click a task for actions"),
+    (
+        "click",
+        "Select a record, or open it when compact; right-click a task for actions",
+    ),
 ];
 
 const HELP_OTHER: &[&str] = &[
@@ -115,6 +126,35 @@ struct PreviewBodyKey {
     body_length: usize,
 }
 
+/// How the main area holds the record list and the preview, chosen by terminal width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaneArrangement {
+    /// The list or the preview fills the main area.
+    Compact,
+    Stacked,
+    SideBySide,
+}
+
+impl PaneArrangement {
+    fn from_width(width: u16) -> Self {
+        if width <= COMPACT_WIDTH_MAX {
+            Self::Compact
+        } else if width < SIDE_BY_SIDE_WIDTH_MIN {
+            Self::Stacked
+        } else {
+            Self::SideBySide
+        }
+    }
+
+    /// Dialogs and forms take the whole width of a compact main area.
+    fn popup_width_percent(self, percent: u16) -> u16 {
+        match self {
+            Self::Compact => 100,
+            Self::Stacked | Self::SideBySide => percent,
+        }
+    }
+}
+
 enum Divider {
     Hidden,
     Vertical(Rect),
@@ -124,33 +164,47 @@ enum Divider {
 struct Panes {
     list: Option<Rect>,
     divider: Divider,
-    content: Rect,
+    content: Option<Rect>,
+    /// Where the inline editor appears, which sizes the resident instance even while hidden.
+    editor: Rect,
 }
 
 impl Panes {
     fn new(main: Rect, app: &App) -> Self {
-        if app.records_hidden {
-            return Self {
-                list: None,
-                divider: Divider::Hidden,
-                content: main,
-            };
-        }
-        if main.width >= SIDE_BY_SIDE_WIDTH_MIN {
-            let list_width = u16::try_from(u32::from(main.width) * LIST_WIDTH_PERCENT / 100)
-                .unwrap_or(LIST_WIDTH_MAX)
-                .min(LIST_WIDTH_MAX);
-            let [list, divider, content] = Layout::horizontal([
-                Constraint::Length(list_width),
-                Constraint::Length(1),
-                Constraint::Min(0),
-            ])
-            .areas(main);
-            return Self {
-                list: Some(list),
-                divider: Divider::Vertical(divider),
-                content,
-            };
+        let whole = |list| Self {
+            list,
+            divider: Divider::Hidden,
+            content: list.is_none().then_some(main),
+            editor: main,
+        };
+        match app.arrangement {
+            PaneArrangement::Compact => {
+                return whole(
+                    (app.inline_edit.is_none() && app.compact_pane == CompactPane::List)
+                        .then_some(main),
+                );
+            }
+            PaneArrangement::Stacked | PaneArrangement::SideBySide if app.records_hidden => {
+                return whole(None);
+            }
+            PaneArrangement::Stacked => {}
+            PaneArrangement::SideBySide => {
+                let list_width = u16::try_from(u32::from(main.width) * LIST_WIDTH_PERCENT / 100)
+                    .unwrap_or(LIST_WIDTH_MAX)
+                    .min(LIST_WIDTH_MAX);
+                let [list, divider, content] = Layout::horizontal([
+                    Constraint::Length(list_width),
+                    Constraint::Length(1),
+                    Constraint::Min(0),
+                ])
+                .areas(main);
+                return Self {
+                    list: Some(list),
+                    divider: Divider::Vertical(divider),
+                    content: Some(content),
+                    editor: content,
+                };
+            }
         }
         let rows_per_record = if app.browser.content_search_active() {
             2
@@ -171,7 +225,8 @@ impl Panes {
         Self {
             list: Some(list),
             divider: Divider::Horizontal(divider),
-            content,
+            content: Some(content),
+            editor: content,
         }
     }
 }
@@ -184,6 +239,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         Constraint::Length(1),
     ])
     .areas(frame.area());
+    app.arrangement = PaneArrangement::from_width(main.width);
     render_header(frame, header, app);
     let panes = Panes::new(main, app);
     let selected_row = panes.list.and_then(|list| render_records(frame, list, app));
@@ -193,7 +249,10 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         selected_row,
         app.inline_edit.is_some(),
     );
-    render_content(frame, panes.content, app);
+    app.editor_area = panes.editor;
+    if let Some(content) = panes.content {
+        render_content(frame, content, app);
+    }
     render_footer(frame, footer, app);
     if app.draft.is_some() {
         app.mouse_targets.clear();
@@ -207,6 +266,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App) {
         render_dialog(
             frame,
             main,
+            app.arrangement,
             dialog,
             &app.browser.projects,
             &app.keymap,
@@ -240,6 +300,10 @@ fn render_header(frame: &mut Frame, area: Rect, app: &mut App) {
         area.width.saturating_sub(status_width + 2),
         1,
     );
+    if app.inline_edit.is_none() && app.compact_pane_shown() == Some(CompactPane::Details) {
+        render_details_header(frame, filters_area, app);
+        return;
+    }
     let browser = &app.browser;
     let query = browser.query.lines().join(" ");
     let mut search = Vec::new();
@@ -308,6 +372,21 @@ fn render_header(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
+/// `‹ list`, which returns to the list when tapped, then the shown record's identifier.
+fn render_details_header(frame: &mut Frame, area: Rect, app: &mut App) {
+    let back = Line::from(vec!["‹".fg(COLOR_ACCENT).bold(), Span::raw(" list")]);
+    let back_width = u16::try_from(back.width()).unwrap_or(u16::MAX);
+    let mut line = back;
+    if let Some(record) = app.browser.current() {
+        line.extend([Span::raw(GAP), Span::raw(record.id.as_str().to_string())]);
+    }
+    frame.render_widget(Paragraph::new(line), area);
+    app.mouse_targets.push((
+        Rect::new(area.x, area.y, back_width, 1).intersection(area),
+        MouseAction::ShowList,
+    ));
+}
+
 fn header_status(app: &App, width: u16) -> Line<'static> {
     if let Some(pending) = &app.pending {
         return Line::from(vec![
@@ -327,24 +406,6 @@ fn header_status(app: &App, width: u16) -> Line<'static> {
             edit.id.as_str().to_string().fg(COLOR_ACCENT).bold(),
         ]);
     }
-    let browser = &app.browser;
-    let (visible, loaded) = (browser.records_matched, browser.records.len());
-    let counts = if visible == loaded {
-        format!(
-            "{loaded} {}",
-            if loaded == 1 { "record" } else { "records" }
-        )
-    } else {
-        format!("{visible} of {loaded}")
-    };
-    let hidden = (browser.tasks_hidden > 0).then(|| format!("+{}", browser.tasks_hidden));
-    let mut details = Vec::new();
-    if let Some(hidden) = &hidden {
-        details.push(format!("{hidden} hidden").fg(COLOR_MUTED));
-    }
-    if !browser.references.is_empty() {
-        details.push(format!("{} marked", browser.references.len()).fg(COLOR_EMPHASIS));
-    }
     let (feed, feed_short) = match &app.feed {
         FeedState::Connecting => (
             "connecting to changes".fg(COLOR_MUTED),
@@ -358,49 +419,143 @@ fn header_status(app: &App, width: u16) -> Line<'static> {
             "STALE  r retries".fg(COLOR_ALERT).bold(),
         ),
     };
-    let detailed = |feed: Span<'static>| {
-        let mut spans = vec![counts.clone().fg(COLOR_MUTED)];
-        spans.extend(details.iter().cloned());
-        spans.push(feed);
-        spans
+    let browser = &app.browser;
+    let candidates = if app.compact_pane_shown() == Some(CompactPane::Details) {
+        let shown = browser.current_row().map_or(0, |_| browser.selected + 1);
+        let position = format!("{shown} of {}", browser.visible.len()).fg(COLOR_MUTED);
+        vec![
+            vec![position.clone(), feed],
+            vec![position, feed_short.clone()],
+            vec![feed_short],
+        ]
+    } else {
+        let (visible, loaded) = (browser.records_matched, browser.records.len());
+        let counts = if visible == loaded {
+            format!(
+                "{loaded} {}",
+                if loaded == 1 { "record" } else { "records" }
+            )
+        } else {
+            format!("{visible} of {loaded}")
+        };
+        let hidden = (browser.tasks_hidden > 0).then(|| format!("+{}", browser.tasks_hidden));
+        let mut details = Vec::new();
+        if let Some(hidden) = &hidden {
+            details.push(format!("{hidden} hidden").fg(COLOR_MUTED));
+        }
+        if !browser.references.is_empty() {
+            details.push(format!("{} marked", browser.references.len()).fg(COLOR_EMPHASIS));
+        }
+        let detailed = |feed: Span<'static>| {
+            let mut spans = vec![counts.clone().fg(COLOR_MUTED)];
+            spans.extend(details.iter().cloned());
+            spans.push(feed);
+            spans
+        };
+        vec![
+            detailed(feed),
+            detailed(feed_short.clone()),
+            [format!("{visible}/{loaded}")]
+                .into_iter()
+                .chain(hidden)
+                .map(|count| count.fg(COLOR_MUTED))
+                .chain([feed_short.clone()])
+                .collect(),
+            vec![feed_short],
+        ]
     };
     let budget = usize::from(width) * 3 / 5;
-    [
-        detailed(feed),
-        detailed(feed_short.clone()),
-        [format!("{visible}/{loaded}")]
-            .into_iter()
-            .chain(hidden)
-            .map(|count| count.fg(COLOR_MUTED))
-            .chain([feed_short.clone()])
-            .collect(),
-        vec![feed_short],
-    ]
-    .into_iter()
-    .map(|spans| {
-        Line::from(
-            spans
-                .into_iter()
-                .enumerate()
-                .flat_map(|(index, span)| {
-                    (index > 0)
-                        .then(|| Span::raw(GAP))
-                        .into_iter()
-                        .chain([span])
-                })
-                .collect::<Vec<_>>(),
-        )
-    })
-    .reduce(|wide, narrow| if wide.width() <= budget { wide } else { narrow })
-    .unwrap_or_default()
+    candidates
+        .into_iter()
+        .map(|spans| {
+            Line::from(
+                spans
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(|(index, span)| {
+                        (index > 0)
+                            .then(|| Span::raw(GAP))
+                            .into_iter()
+                            .chain([span])
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .reduce(|wide, narrow| if wide.width() <= budget { wide } else { narrow })
+        .unwrap_or_default()
 }
 
-/// The message on the left and key hints on the right. Messages take the room optional keys
-/// would use; an error may also keep half the row, leaving only the essential key's name.
+/// A footer hint: the keys that run something, and what they do.
+struct KeyHint {
+    keys: HintKeys,
+    label: &'static str,
+}
+
+enum HintKeys {
+    /// One key, which a tap on the hint sends.
+    Chord(Chord),
+    /// Keys a tap cannot stand for, such as typing or a pair of arrows.
+    Text(String),
+}
+
+impl KeyHint {
+    fn chord(chord: Chord, label: &'static str) -> Self {
+        Self {
+            keys: HintKeys::Chord(chord),
+            label,
+        }
+    }
+
+    fn key(code: KeyCode, label: &'static str) -> Self {
+        Self::chord(Chord::from(KeyEvent::new(code, KeyModifiers::NONE)), label)
+    }
+
+    fn control(character: char, label: &'static str) -> Self {
+        Self::chord(
+            Chord::from(KeyEvent::new(
+                KeyCode::Char(character),
+                KeyModifiers::CONTROL,
+            )),
+            label,
+        )
+    }
+
+    fn text(keys: impl Into<String>, label: &'static str) -> Self {
+        Self {
+            keys: HintKeys::Text(keys.into()),
+            label,
+        }
+    }
+
+    fn keys_text(&self, arrangement: PaneArrangement) -> String {
+        match (&self.keys, arrangement) {
+            (HintKeys::Chord(chord), PaneArrangement::Compact) => chord.label_compact(),
+            (HintKeys::Chord(chord), PaneArrangement::Stacked | PaneArrangement::SideBySide) => {
+                chord.label()
+            }
+            (HintKeys::Text(text), _) => text.clone(),
+        }
+    }
+
+    fn tap_key(&self) -> Option<KeyEvent> {
+        match &self.keys {
+            HintKeys::Chord(chord) => Some(KeyEvent::from(*chord)),
+            HintKeys::Text(_) => None,
+        }
+    }
+}
+
+/// The message on the left and key hints on the right, or on the left in a compact footer
+/// without a message. Messages take the room optional keys would use; an error may also keep
+/// half the row, leaving only the essential key's name. A tap on a hint sends its key.
 fn render_footer(frame: &mut Frame, area: Rect, app: &mut App) {
-    app.notice_area = area;
-    let keys = footer_keys(app);
-    let Some((essential, optional)) = keys.split_last() else {
+    app.hint_targets.clear();
+    app.notice_area = Rect::default();
+    let hints = footer_keys(app)
+        .into_iter()
+        .map(|hint| (hint.keys_text(app.arrangement), hint.label, hint.tap_key()))
+        .collect::<Vec<_>>();
+    let Some((essential, optional)) = hints.split_last() else {
         return;
     };
     let measure_hint = |key: &str, label: &str| key.width() + 1 + label.width();
@@ -428,17 +583,18 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &mut App) {
     let room = width.saturating_sub(notice_width + if notice_width > 0 { GAP.len() } else { 0 });
     let mut shown_width = essential_width;
     let mut shown = Vec::new();
-    for (key, label) in optional {
+    for (key, label, tap) in optional {
         let next = shown_width + GAP.len() + measure_hint(key, label);
         if essential_label.is_none() || next > room {
             break;
         }
-        shown.push((key, Some(*label)));
+        shown.push((key, Some(*label), *tap));
         shown_width = next;
     }
-    shown.push((&essential.0, essential_label));
+    shown.push((&essential.0, essential_label, essential.2));
     let clipped = notice.width() > notice_width;
     let notice_width = u16::try_from(notice_width).unwrap_or(u16::MAX);
+    app.notice_area = Rect::new(area.x, area.y, notice_width, 1);
     frame.render_widget(
         Paragraph::new(notice),
         Rect::new(
@@ -457,163 +613,204 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &mut App) {
     let shown_width = u16::try_from(shown_width)
         .unwrap_or(u16::MAX)
         .min(area.width);
+    let hints_area = if app.arrangement == PaneArrangement::Compact && app.notice.text.is_empty() {
+        Rect::new(area.x, area.y, shown_width, 1)
+    } else {
+        Rect::new(area.right() - shown_width, area.y, shown_width, 1)
+    };
     let mut spans = Vec::new();
-    for (index, (key, label)) in shown.into_iter().enumerate() {
+    let mut x = hints_area.x;
+    for (index, (key, label, tap)) in shown.into_iter().enumerate() {
         if index > 0 {
             spans.push(Span::raw(GAP));
+            x = x.saturating_add(u16::try_from(GAP.len()).unwrap_or(u16::MAX));
         }
-        spans.push(Span::raw(key.as_str()).bold());
+        let hint_width = label.map_or(key.width(), |label| measure_hint(key, label));
+        let hint_width = u16::try_from(hint_width).unwrap_or(u16::MAX);
+        if let Some(tap) = tap {
+            app.hint_targets.push((
+                Rect::new(x, area.y, hint_width, 1).intersection(hints_area),
+                tap,
+            ));
+        }
+        x = x.saturating_add(hint_width);
+        spans.push(Span::raw(key.clone()).bold());
         if let Some(label) = label {
             spans.extend([Span::raw(" "), label.fg(COLOR_MUTED)]);
         }
     }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)),
-        Rect::new(area.right() - shown_width, area.y, shown_width, 1),
-    );
+    frame.render_widget(Paragraph::new(Line::from(spans)), hints_area);
 }
 
 /// Key hints for the focused surface, most useful first; the last one is always shown.
-fn footer_keys(app: &App) -> Vec<(String, &'static str)> {
+fn footer_keys(app: &App) -> Vec<KeyHint> {
     let keymap = &app.keymap;
     let up_down = navigation_hint(keymap, Navigation::Up, Navigation::Down);
-    let fixed = |hints: &[(&str, &'static str)]| {
-        hints
-            .iter()
-            .map(|(key, label)| ((*key).to_string(), *label))
-            .collect::<Vec<_>>()
-    };
-    let with_navigation = |label: &'static str, rest: &[(&str, &'static str)]| {
+    let with_navigation = |label: &'static str, rest: Vec<KeyHint>| {
         up_down
             .clone()
-            .map(|keys| (keys, label))
+            .map(|keys| KeyHint::text(keys, label))
             .into_iter()
-            .chain(fixed(rest))
+            .chain(rest)
             .collect::<Vec<_>>()
     };
+    let esc = |label| KeyHint::key(KeyCode::Esc, label);
+    let enter = |label| KeyHint::key(KeyCode::Enter, label);
     if app.notice.details.is_some() {
-        return with_navigation("scroll", &[("esc", "close")]);
+        return with_navigation("scroll", vec![esc("close")]);
     }
     if app.inline_edit.is_some() {
-        return fixed(&[(":q!", "discard"), ("ctrl-q", "normal: save/return")]);
+        return vec![
+            KeyHint::text(":q!", "discard"),
+            KeyHint::control('q', "normal: save/return"),
+        ];
     }
     if app.confirmation.is_some() {
         return navigation_hint(keymap, Navigation::Left, Navigation::Right)
-            .map(|keys| (keys, "choose"))
+            .map(|keys| KeyHint::text(keys, "choose"))
             .into_iter()
-            .chain(fixed(&[("esc", "cancel"), ("enter", "answer")]))
+            .chain([esc("cancel"), enter("answer")])
             .collect();
     }
     match &app.dialog {
         Some(Dialog::Blockers(_)) => {
-            return fixed(&[
-                ("type", "search"),
-                ("↑↓", "move"),
-                ("space", "mark"),
-                ("esc", "return"),
-                ("enter", "apply"),
-            ]);
+            return vec![
+                KeyHint::text("type", "search"),
+                KeyHint::text("↑↓", "move"),
+                KeyHint::key(KeyCode::Char(' '), "mark"),
+                esc("return"),
+                enter("apply"),
+            ];
         }
         Some(Dialog::Groups(_)) => {
-            return fixed(&[
-                ("type", "filter or name a new path"),
-                ("↑↓", "move"),
-                ("esc", "return"),
-                ("enter", "apply"),
-            ]);
+            return vec![
+                KeyHint::text("type", "filter or name a new path"),
+                KeyHint::text("↑↓", "move"),
+                esc("return"),
+                enter("apply"),
+            ];
         }
         Some(Dialog::Grouping(review)) => {
             return match (&app.pending, &review.items) {
-                (Some(pending), _) if !pending.writes => fixed(&[("esc", "cancel")]),
+                (Some(pending), _) if !pending.writes => vec![esc("cancel")],
                 (None, Some(_)) => with_navigation(
                     "move",
-                    &[
-                        ("space", "accept/reject"),
-                        ("esc", "discard"),
-                        ("ctrl-s", "apply"),
+                    vec![
+                        KeyHint::key(KeyCode::Char(' '), "accept/reject"),
+                        esc("discard"),
+                        KeyHint::control('s', "apply"),
                     ],
                 ),
-                _ => fixed(&[("esc", "close")]),
+                _ => vec![esc("close")],
             };
         }
         Some(Dialog::Inspection { .. }) => {
-            return with_navigation(
-                "scroll",
-                &[("esc", "return"), ("enter", "accept saved state")],
-            );
+            return with_navigation("scroll", vec![esc("return"), enter("accept saved state")]);
         }
-        Some(Dialog::Help { .. }) => return with_navigation("scroll", &[("esc", "return")]),
+        Some(Dialog::Help { .. }) => return with_navigation("scroll", vec![esc("return")]),
         Some(Dialog::Projects { .. } | Dialog::Actions { .. }) => {
-            return with_navigation("move", &[("esc", "return"), ("enter", "select")]);
+            return with_navigation("move", vec![esc("return"), enter("select")]);
         }
         None => {}
     }
     if let Some(draft) = &app.draft {
+        let inspect = |label| KeyHint::key(KeyCode::F(5), label);
         return if draft.requires_inspection {
-            fixed(&[("esc", "return"), ("F5", "inspect saved state")])
+            vec![esc("return"), inspect("inspect saved state")]
         } else if matches!(draft.kind, DraftKind::Tier { .. }) {
             with_navigation(
                 "choose",
-                &[("enter", "save"), ("esc", "return"), ("0–4", "save")],
+                vec![enter("save"), esc("return"), KeyHint::text("0–4", "save")],
             )
         } else {
-            fixed(&[
-                ("tab", "field"),
-                ("F5", "inspect"),
-                ("esc", "return"),
-                ("ctrl-s", "save"),
-            ])
+            vec![
+                KeyHint::key(KeyCode::Tab, "field"),
+                inspect("inspect"),
+                esc("return"),
+                KeyHint::control('s', "save"),
+            ]
         };
     }
     if app.browser.searching {
-        return fixed(&[
-            ("↑↓", "move"),
-            ("ctrl-g", "IDs/contents"),
-            ("esc", "leave"),
-            ("enter", "keep query"),
-        ]);
+        return search_keys(app.arrangement);
     }
     browse_keys(app)
 }
 
-fn browse_keys(app: &App) -> Vec<(String, &'static str)> {
+fn search_keys(arrangement: PaneArrangement) -> Vec<KeyHint> {
+    let esc = KeyHint::key(KeyCode::Esc, "leave");
+    let toggle = KeyHint::control('g', "IDs/contents");
+    let move_selection = KeyHint::text("↑↓", "move");
+    match arrangement {
+        PaneArrangement::Compact => vec![
+            KeyHint::key(KeyCode::Enter, "done"),
+            esc,
+            move_selection,
+            toggle,
+        ],
+        PaneArrangement::Stacked | PaneArrangement::SideBySide => vec![
+            move_selection,
+            toggle,
+            esc,
+            KeyHint::key(KeyCode::Enter, "keep query"),
+        ],
+    }
+}
+
+fn browse_keys(app: &App) -> Vec<KeyHint> {
     let mut keys = Vec::new();
     if app.pending.as_ref().is_some_and(|pending| !pending.writes) {
-        keys.push(("esc".to_string(), "cancel read"));
+        keys.push(KeyHint::key(KeyCode::Esc, "cancel read"));
     }
-    let list_label = if app.records_hidden {
-        "show list"
-    } else {
-        "hide list"
+    let actions = |actions: &[(KeyAction, &'static str)]| {
+        actions
+            .iter()
+            .filter_map(|(action, label)| {
+                app.keymap
+                    .chord(*action)
+                    .map(|chord| KeyHint::chord(chord, label))
+            })
+            .collect::<Vec<_>>()
     };
-    keys.extend(
-        [
+    if let Some(pane) = app.compact_pane_shown() {
+        keys.extend(actions(&[
             (KeyAction::Edit, "edit"),
-            (KeyAction::Search, "search"),
+            match pane {
+                CompactPane::List => (KeyAction::Search, "search"),
+                CompactPane::Details => (KeyAction::Navigate(Navigation::Left), "list"),
+            },
             (KeyAction::Actions, "actions"),
-        ]
-        .into_iter()
-        .filter_map(|(action, label)| app.keymap.hint(action).map(|key| (key, label))),
-    );
+            (KeyAction::Help, "keys"),
+        ]));
+        return keys;
+    }
+    keys.extend(actions(&[
+        (KeyAction::Edit, "edit"),
+        (KeyAction::Search, "search"),
+        (KeyAction::Actions, "actions"),
+    ]));
     if app.browser.tree.has_folds() {
         keys.extend(
             navigation_hint(&app.keymap, Navigation::Left, Navigation::Right)
-                .map(|keys| (keys, "fold")),
+                .map(|keys| KeyHint::text(keys, "fold")),
         );
     }
-    keys.extend(
-        [
-            (KeyAction::ToggleList, list_label),
-            (KeyAction::Priority, "priority"),
-            (KeyAction::Effort, "effort"),
-            (KeyAction::Status, "status"),
-            (KeyAction::Project, "project"),
-            (KeyAction::Quit, "quit"),
-            (KeyAction::Help, "keys"),
-        ]
-        .into_iter()
-        .filter_map(|(action, label)| app.keymap.hint(action).map(|key| (key, label))),
-    );
+    keys.extend(actions(&[
+        (
+            KeyAction::ToggleList,
+            if app.records_hidden {
+                "show list"
+            } else {
+                "hide list"
+            },
+        ),
+        (KeyAction::Priority, "priority"),
+        (KeyAction::Effort, "effort"),
+        (KeyAction::Status, "status"),
+        (KeyAction::Project, "project"),
+        (KeyAction::Quit, "quit"),
+        (KeyAction::Help, "keys"),
+    ]));
     keys
 }
 
@@ -630,7 +827,7 @@ fn navigation_hint(keymap: &Keymap, first: Navigation, second: Navigation) -> Op
 }
 
 fn render_notice_details(frame: &mut Frame, bounds: Rect, app: &mut App) {
-    let area = popup(bounds, 94, 90);
+    let area = popup(bounds, app.arrangement.popup_width_percent(94), 90);
     let block = panel(if app.notice.is_error() {
         " Error "
     } else {
@@ -666,6 +863,10 @@ fn render_notice_details(frame: &mut Frame, bounds: Rect, app: &mut App) {
 
 /// Returns the selected row so the divider can point at it.
 fn render_records(frame: &mut Frame, area: Rect, app: &mut App) -> Option<Rect> {
+    if app.arrangement == PaneArrangement::Compact {
+        render_compact_records(frame, area, app);
+        return None;
+    }
     app.mouse_targets.push((area, MouseAction::ScrollRecords));
     let start = app
         .browser
@@ -693,13 +894,7 @@ fn render_records(frame: &mut Frame, area: Rect, app: &mut App) -> Option<Rect> 
         .zip(matched_lines)
         .map(|(position, matched_line)| {
             let row = browser.visible[position];
-            let fold = if !browser.tree.has_members(row) {
-                RowFold::Leaf
-            } else if browser.row_open(position) {
-                RowFold::Open
-            } else {
-                RowFold::Closed
-            };
+            let fold = row_fold(browser, position);
             let record = browser.row_record(row);
             let marked = record
                 .id
@@ -718,14 +913,7 @@ fn render_records(frame: &mut Frame, area: Rect, app: &mut App) -> Option<Rect> 
         })
         .collect::<Vec<_>>();
     if rows.is_empty() {
-        frame.render_widget(
-            Paragraph::new(vec![
-                Line::from("No matching records."),
-                Line::from("Change the search, status, or project filter.").fg(COLOR_MUTED),
-            ])
-            .wrap(Wrap { trim: true }),
-            inset(area),
-        );
+        render_no_records(frame, area);
         return None;
     }
     let heights = rows.iter().map(ListItem::height).collect::<Vec<_>>();
@@ -747,11 +935,369 @@ fn render_records(frame: &mut Frame, area: Rect, app: &mut App) -> Option<Rect> 
         if position == selected {
             selected_row = Some(row);
         }
-        app.mouse_targets
-            .push((row, MouseAction::SelectRow(app.browser.visible[listed])));
+        app.mouse_targets.push((
+            row,
+            MouseAction::Row {
+                row: app.browser.visible[listed],
+                tap: RowTap::Select,
+            },
+        ));
         y += height;
     }
     selected_row
+}
+
+fn render_no_records(frame: &mut Frame, area: Rect) {
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from("No matching records."),
+            Line::from("Change the search, status, or project filter.").fg(COLOR_MUTED),
+        ])
+        .wrap(Wrap { trim: true }),
+        inset(area),
+    );
+}
+
+/// Lays out items of varying height around the selection, which stays whole and near the
+/// middle; a tap on an item opens its details, or toggles its fold on a chevron or group line.
+fn render_compact_records(frame: &mut Frame, area: Rect, app: &mut App) {
+    app.mouse_targets.push((area, MouseAction::ScrollRecords));
+    let visible_count = app.browser.visible.len();
+    if visible_count == 0 {
+        render_no_records(frame, area);
+        return;
+    }
+    let height = usize::from(area.height);
+    if height == 0 || area.width == 0 {
+        return;
+    }
+    let selected = app.browser.selected.min(visible_count - 1);
+    // Every item takes at least one line, so at most `height` items show on either side.
+    let first = selected.saturating_sub(height);
+    let end = visible_count.min(selected + height + 1);
+    let items = compact_items(&mut app.browser, first..end, usize::from(area.width));
+    let heights = items
+        .iter()
+        .map(|item| item.lines.len())
+        .collect::<Vec<_>>();
+    let shown = compact_window(&heights, selected - first, height);
+    let mut y = area.y;
+    for index in shown {
+        let item = &items[index];
+        let lines_shown = item.lines.len().min(usize::from(area.bottom() - y));
+        let Ok(lines_shown_u16) = u16::try_from(lines_shown) else {
+            break;
+        };
+        if lines_shown == 0 {
+            break;
+        }
+        for (line, line_y) in item.lines.iter().take(lines_shown).zip(y..) {
+            frame
+                .buffer_mut()
+                .set_line(area.x, line_y, line, area.width);
+        }
+        let item_area = Rect::new(area.x, y, area.width, lines_shown_u16);
+        if first + index == selected {
+            frame.buffer_mut().set_style(item_area, focus_style());
+        }
+        let row = app.browser.visible[first + index];
+        app.mouse_targets.extend(
+            item.tap_areas(item_area)
+                .into_iter()
+                .filter(|(area, _)| !area.is_empty())
+                .map(|(area, tap)| (area, MouseAction::Row { row, tap })),
+        );
+        y += lines_shown_u16;
+    }
+}
+
+/// The compact items at `positions` of the visible rows.
+fn compact_items(
+    browser: &mut Browser,
+    positions: std::ops::Range<usize>,
+    width: usize,
+) -> Vec<CompactItem> {
+    let matched_lines = positions
+        .clone()
+        .map(
+            |position| match browser.tree.row(browser.visible[position]).kind {
+                ListRowKind::Record(record) => browser.content_match_line(record),
+                ListRowKind::Group { .. } => None,
+            },
+        )
+        .collect::<Vec<_>>();
+    let browser = &*browser;
+    let containers = container_colors(browser, positions.end);
+    positions
+        .zip(matched_lines)
+        .map(|(position, matched_line)| {
+            let row = browser.visible[position];
+            let record = browser.row_record(row);
+            compact_item(
+                record,
+                &ListRowView {
+                    row: browser.tree.row(row),
+                    fold: row_fold(browser, position),
+                    marked: record
+                        .id
+                        .task()
+                        .is_some_and(|id| browser.references.contains(id)),
+                    containers: &containers[position],
+                },
+                matched_line,
+                width,
+            )
+        })
+        .collect()
+}
+
+/// The indexes of the items to draw in `height` lines: the selected one whole and centered when
+/// the items around it allow, then as many below and above as fill the lines.
+fn compact_window(heights: &[usize], selected: usize, height: usize) -> std::ops::Range<usize> {
+    let selected_height = heights[selected].min(height);
+    let above_max = (height - selected_height) / 2;
+    let (mut start, mut used) = (selected, 0);
+    while start > 0 && used + heights[start - 1] <= above_max {
+        start -= 1;
+        used += heights[start];
+    }
+    used += selected_height;
+    let mut stop = selected + 1;
+    while stop < heights.len() && used < height {
+        used += heights[stop];
+        stop += 1;
+    }
+    while start > 0 && used + heights[start - 1] <= height {
+        start -= 1;
+        used += heights[start];
+    }
+    start..stop
+}
+
+fn row_fold(browser: &Browser, position: usize) -> RowFold {
+    if !browser.tree.has_members(browser.visible[position]) {
+        RowFold::Leaf
+    } else if browser.row_open(position) {
+        RowFold::Open
+    } else {
+        RowFold::Closed
+    }
+}
+
+/// One compact list item: its lines, and the part whose tap toggles its fold.
+struct CompactItem {
+    lines: Vec<Line<'static>>,
+    fold_tap: FoldTap,
+}
+
+impl CompactItem {
+    /// The parts of the item drawn at `area` and what a tap on each does.
+    fn tap_areas(&self, area: Rect) -> Vec<(Rect, RowTap)> {
+        let rest = Rect::new(
+            area.x,
+            area.y + 1,
+            area.width,
+            area.height.saturating_sub(1),
+        );
+        match self.fold_tap {
+            FoldTap::None => vec![(area, RowTap::OpenDetails)],
+            FoldTap::FirstLine => vec![
+                (Rect::new(area.x, area.y, area.width, 1), RowTap::ToggleFold),
+                (rest, RowTap::OpenDetails),
+            ],
+            FoldTap::Chevron(width) => {
+                let width = width.min(area.width);
+                vec![
+                    (Rect::new(area.x, area.y, width, 1), RowTap::ToggleFold),
+                    (
+                        Rect::new(area.x + width, area.y, area.width - width, 1),
+                        RowTap::OpenDetails,
+                    ),
+                    (rest, RowTap::OpenDetails),
+                ]
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FoldTap {
+    None,
+    /// A group's own line.
+    FirstLine,
+    /// The first line's columns through a blocker's chevron.
+    Chevron(u16),
+}
+
+/// A group is its `⏵ name count` line and, while folded, its representative below; a task's
+/// title wraps beside its identifier, aligned under the title's first column.
+fn compact_item(
+    record: &Record,
+    view: &ListRowView,
+    matched_line: Option<usize>,
+    width: usize,
+) -> CompactItem {
+    let gutter = if view.marked {
+        "+".fg(COLOR_EMPHASIS)
+    } else if record.running.is_some() {
+        "●".fg(record_color(record))
+    } else {
+        Span::raw(" ")
+    };
+    let stripes = view
+        .containers
+        .iter()
+        .map(|container| match container {
+            Some(color) => "▎ ".fg(*color),
+            None => Span::raw("  "),
+        })
+        .collect::<Vec<_>>();
+    let line_start = |gutter: Span<'static>, fold: Span<'static>| {
+        let mut spans = vec![gutter];
+        spans.extend(stripes.iter().cloned());
+        spans.push(fold);
+        spans
+    };
+    let prefix_width = 1 + 2 * view.containers.len() + 2;
+    let tint = match &view.row.kind {
+        ListRowKind::Group { path, .. } => group_color(path),
+        ListRowKind::Record(_) => COLOR_ACCENT,
+    };
+    let chevron = match view.fold {
+        RowFold::Leaf => Span::raw("  "),
+        RowFold::Closed => "⏵ ".fg(tint),
+        RowFold::Open => "⏷ ".fg(tint),
+    };
+    let task_lines = |first: Vec<Span<'static>>, suffix: Option<String>| {
+        compact_task_lines(
+            record,
+            &first,
+            &line_start(Span::raw(" "), Span::raw("  ")),
+            width.saturating_sub(prefix_width),
+            suffix,
+        )
+    };
+    let (mut lines, fold_tap) = match &view.row.kind {
+        ListRowKind::Group { path, .. } => {
+            let label = if view.row.depth == 0 {
+                path.as_str()
+            } else {
+                path.rsplit('/').next().unwrap_or(path.as_str())
+            };
+            let mut heading = line_start(Span::raw(" "), chevron);
+            heading.extend([
+                Span::raw(clean(label)).fg(tint).bold(),
+                format!(" {}", view.row.folded_count).fg(COLOR_MUTED),
+            ]);
+            let mut lines = vec![Line::from(heading)];
+            if view.fold != RowFold::Open {
+                lines.extend(task_lines(line_start(gutter, Span::raw("  ")), None));
+            }
+            (lines, FoldTap::FirstLine)
+        }
+        ListRowKind::Record(_) => {
+            let fold_tap = if view.fold == RowFold::Leaf {
+                FoldTap::None
+            } else {
+                FoldTap::Chevron(u16::try_from(prefix_width).unwrap_or(u16::MAX))
+            };
+            let suffix =
+                (view.fold == RowFold::Closed).then(|| format!("+{}", view.row.folded_count));
+            (task_lines(line_start(gutter, chevron), suffix), fold_tap)
+        }
+    };
+    if let Some((number, text)) =
+        matched_line.and_then(|number| record.body().lines().nth(number).map(|text| (number, text)))
+    {
+        let mut spans = line_start(Span::raw(" "), Span::raw("  "));
+        let label = format!(
+            "{:<width$}",
+            format!(":{}", number + 1),
+            width = COMPACT_ID_WIDTH
+        );
+        let room = width.saturating_sub(prefix_width + label.width());
+        spans.extend([
+            label.fg(COLOR_MUTED),
+            truncate_to_width(&clean_truncated(text.trim(), 240), room).fg(COLOR_MUTED),
+        ]);
+        lines.push(Line::from(spans));
+    }
+    CompactItem { lines, fold_tap }
+}
+
+/// The identifier, then the title wrapped in at most `COMPACT_TITLE_ROWS_MAX` rows of
+/// `width` columns that each continuation row starts with `continuation` below; `suffix`,
+/// such as a blocker's `+2`, ends the last row.
+fn compact_task_lines(
+    record: &Record,
+    first: &[Span<'static>],
+    continuation: &[Span<'static>],
+    width: usize,
+    suffix: Option<String>,
+) -> Vec<Line<'static>> {
+    let faint = |span: Span<'static>| {
+        if record.blocked {
+            span.dim().italic()
+        } else {
+            span
+        }
+    };
+    let id = format!(
+        "{:<width$} ",
+        record.id.as_str(),
+        width = COMPACT_ID_WIDTH - 1
+    );
+    let id_width = id.width();
+    let suffix = suffix.map(|suffix| format!(" {suffix}"));
+    let rows = compact_title_rows(
+        &clean(&record.title),
+        width.saturating_sub(id_width).max(1),
+        suffix
+            .as_deref()
+            .map_or(0, unicode_width::UnicodeWidthStr::width),
+    );
+    let last = rows.len() - 1;
+    rows.into_iter()
+        .enumerate()
+        .map(|(number, row)| {
+            let mut spans = if number == 0 {
+                let mut spans = first.to_vec();
+                spans.push(faint(id.clone().fg(record_color(record))));
+                spans
+            } else {
+                let mut spans = continuation.to_vec();
+                spans.push(Span::raw(" ".repeat(id_width)));
+                spans
+            };
+            spans.push(faint(Span::raw(row)));
+            if number == last
+                && let Some(suffix) = &suffix
+            {
+                spans.push(suffix.clone().fg(COLOR_MUTED));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// Word-wraps `title` into at most `COMPACT_TITLE_ROWS_MAX` rows of `width`, ending in `…` when
+/// cut, with room for `suffix_width` columns after the last row.
+fn compact_title_rows(title: &str, width: usize, suffix_width: usize) -> Vec<String> {
+    let mut rows = markdown::wrap_rows(title.to_string(), width, width)
+        .take(COMPACT_TITLE_ROWS_MAX + 1)
+        .collect::<Vec<_>>();
+    let cut = rows.len() > COMPACT_TITLE_ROWS_MAX;
+    rows.truncate(COMPACT_TITLE_ROWS_MAX);
+    let room = width.saturating_sub(suffix_width);
+    let full = rows.len() == COMPACT_TITLE_ROWS_MAX;
+    match rows.last_mut() {
+        None => rows.push(String::new()),
+        Some(last) if cut => *last = truncate_to_width(&format!("{last} …"), room),
+        Some(last) if last.width() > room && full => *last = truncate_to_width(last, room),
+        Some(last) if last.width() > room => rows.push(String::new()),
+        Some(_) => {}
+    }
+    rows
 }
 
 /// Whether a list row folds members and shows them.
@@ -909,7 +1455,6 @@ fn render_divider(
 }
 
 fn render_content(frame: &mut Frame, area: Rect, app: &mut App) {
-    app.editor_area = area;
     if app.inline_edit.is_some() {
         render_inline_edit(frame, app);
     } else {
@@ -956,7 +1501,10 @@ fn render_nvim_row(buffer: &mut Buffer, screen: &NvimScreen, row: usize, area: R
 /// A heading that stays in place (title, facts, diagnostic, path) above the scrolling body.
 fn render_preview(frame: &mut Frame, area: Rect, app: &mut App) {
     app.mouse_targets.push((area, MouseAction::ScrollPreview));
-    let area = inset(area);
+    let area = match app.arrangement {
+        PaneArrangement::Compact => area,
+        PaneArrangement::Stacked | PaneArrangement::SideBySide => inset(area),
+    };
     let Some(index) = app
         .browser
         .current_row()
@@ -1237,7 +1785,7 @@ fn render_draft(frame: &mut Frame, bounds: Rect, app: &mut App) {
     let Some(draft) = &mut app.draft else {
         return;
     };
-    let area = popup(bounds, 86, 86);
+    let area = popup(bounds, app.arrangement.popup_width_percent(86), 86);
     frame.render_widget(Clear, area);
     let block = panel(format!(" {} ", draft.title()));
     let inner = block.inner(area);
@@ -1363,6 +1911,7 @@ fn render_tier_picker(frame: &mut Frame, bounds: Rect, app: &mut App) {
 fn render_dialog(
     frame: &mut Frame,
     bounds: Rect,
+    arrangement: PaneArrangement,
     dialog: &mut Dialog,
     projects: &[crate::browser::Project],
     keymap: &Keymap,
@@ -1370,7 +1919,7 @@ fn render_dialog(
 ) {
     let area = match dialog {
         Dialog::Actions { anchor, .. } => action_menu_area(bounds, *anchor),
-        _ => popup(bounds, 76, 80),
+        _ => popup(bounds, arrangement.popup_width_percent(76), 80),
     };
     frame.render_widget(Clear, area);
     match dialog {
@@ -1550,7 +2099,7 @@ fn render_confirmation(frame: &mut Frame, bounds: Rect, app: &App) {
     let Some(confirmation) = &app.confirmation else {
         return;
     };
-    let area = popup(bounds, 76, 65);
+    let area = popup(bounds, app.arrangement.popup_width_percent(76), 65);
     frame.render_widget(Clear, area);
     let block = panel(format!(" {} ", clean(&confirmation.question.title)))
         .border_style(Style::new().fg(COLOR_ALERT));
@@ -1722,7 +2271,10 @@ mod tests {
         })
         .unwrap();
         assert!(help_text(&app.keymap).contains("(unbound)"));
-        let keys = footer_keys(&app);
+        let keys = footer_keys(&app)
+            .iter()
+            .map(|hint| (hint.keys_text(app.arrangement), hint.label))
+            .collect::<Vec<_>>();
         assert!(keys.contains(&("ctrl-s".to_string(), "status")), "{keys:?}");
         assert_eq!(keys.last(), Some(&("q".to_string(), "quit")));
     }
@@ -1901,9 +2453,10 @@ mod tests {
                 .mouse_targets
                 .iter()
                 .filter_map(|(area, action)| match action {
-                    MouseAction::SelectRow(row) => {
-                        Some((*area, app.browser.row_record(*row).id.clone()))
-                    }
+                    MouseAction::Row {
+                        row,
+                        tap: RowTap::Select | RowTap::OpenDetails,
+                    } => Some((*area, app.browser.row_record(*row).id.clone())),
                     _ => None,
                 })
                 .collect::<Vec<_>>();
@@ -1913,7 +2466,11 @@ mod tests {
                     .map(|x| terminal.backend().buffer()[(x, area.y)].symbol())
                     .collect::<String>();
                 assert!(row.contains(id.as_str()), "{width}x{height}: {row:?}");
-                assert_eq!(area.height, 2);
+                // A compact title can wrap above its snippet row, and the last item can be cut.
+                assert!(
+                    area.height >= 2 || area.bottom() == height - 1,
+                    "{width}x{height}: {area:?}"
+                );
             }
             let (area, id) = &targets[0];
             let snippet = Rect::new(area.right() - 1, area.y + 1, 1, 1);
@@ -1941,7 +2498,7 @@ mod tests {
             .mouse_targets
             .iter()
             .find_map(|(area, action)| {
-                matches!(action, MouseAction::SelectRow(row) if app.browser.row_record(*row).id.task().is_none())
+                matches!(action, MouseAction::Row { row, .. } if app.browser.row_record(*row).id.task().is_none())
                     .then_some(*area)
             })
             .unwrap();
@@ -2021,6 +2578,7 @@ mod tests {
         let mut app = app();
         app.browser.records[0].title = "Long task title ".repeat(40);
         app.browser.preview_scroll = 20;
+        app.compact_pane = CompactPane::Details;
         let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
         for (width, height) in [(140, 40), (80, 30), (45, 30), (24, 10)] {
             terminal.backend_mut().resize(width, height);
@@ -2103,9 +2661,12 @@ mod tests {
 
     #[test]
     fn preview_pins_its_heading_and_scrolls_reflowed_body_rows() {
-        for (width, height) in [(70, 16), (40, 24)] {
+        for (width, height) in [(80, 16), (40, 24)] {
             let mut app = app();
             app.records_hidden = true;
+            app.compact_pane = CompactPane::Details;
+            let indent = if width > COMPACT_WIDTH_MAX { " " } else { "" };
+            let column = u16::try_from(indent.len()).unwrap();
             app.browser.records[0].metadata = vec![("created".into(), "17/10/2026 15:45".into())];
             app.browser.records[0].diagnostic = Some("preview warning".into());
             app.browser.records[0].set_body(format!(
@@ -2120,33 +2681,55 @@ mod tests {
                 .iter()
                 .position(|row| row.ends_with("## Heading"))
                 .unwrap();
-            assert_eq!(rows[1], " PWF-0007  Build the picker", "{screen}");
+            assert_eq!(
+                rows[1],
+                format!("{indent}PWF-0007  Build the picker"),
+                "{screen}"
+            );
             assert!(rows[2].contains("priority none"), "{screen}");
             assert!(screen.contains("preview warning"), "{screen}");
             assert!(screen.contains("/tasks/PWF-0007.md"), "{screen}");
             assert_eq!(
                 &rows[heading..heading + 4],
-                [" ## Heading", " - bullet joined", "", " plain text more"],
+                ["## Heading", "- bullet joined", "", "plain text more"].map(|row| {
+                    if row.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{indent}{row}")
+                    }
+                }),
                 "{screen}"
             );
             let buffer = terminal.backend().buffer();
             let y = u16::try_from(heading).unwrap();
-            assert_eq!(buffer[(1, y)].fg, COLOR_EMPHASIS);
-            assert_eq!(buffer[(1, y + 1)].fg, COLOR_EMPHASIS);
-            assert_eq!(buffer[(3, y + 1)].fg, Color::Reset);
+            assert_eq!(buffer[(column, y)].fg, COLOR_EMPHASIS);
+            assert_eq!(buffer[(column, y + 1)].fg, COLOR_EMPHASIS);
+            assert_eq!(buffer[(column + 2, y + 1)].fg, Color::Reset);
 
             app.browser.scroll_preview(3);
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
             let screen = screen_text(&terminal);
             let rows = screen.lines().map(str::trim_end).collect::<Vec<_>>();
-            assert_eq!(rows[1], " PWF-0007  Build the picker", "{screen}");
-            assert_eq!(rows[heading], " plain text more", "{screen}");
+            assert_eq!(
+                rows[1],
+                format!("{indent}PWF-0007  Build the picker"),
+                "{screen}"
+            );
+            assert_eq!(
+                rows[heading],
+                format!("{indent}plain text more"),
+                "{screen}"
+            );
             app.browser.scroll_preview(isize::MAX);
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
             assert_eq!(app.browser.preview_scroll, app.browser.preview_scroll_max);
             let screen = screen_text(&terminal);
             let rows = screen.lines().map(str::trim_end).collect::<Vec<_>>();
-            assert_eq!(rows[usize::from(height) - 2], " last", "{screen}");
+            assert_eq!(
+                rows[usize::from(height) - 2],
+                format!("{indent}last"),
+                "{screen}"
+            );
 
             app.browser.search_mode = crate::browser::SearchMode::Contents;
             app.browser.query = ratatui_textarea::TextArea::from(["last"]);
@@ -2154,7 +2737,9 @@ mod tests {
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
             let screen = screen_text(&terminal);
             assert!(
-                screen.lines().any(|row| row.trim_end() == " last"),
+                screen
+                    .lines()
+                    .any(|row| row.trim_end() == format!("{indent}last")),
                 "{screen}"
             );
         }
@@ -2491,11 +3076,11 @@ mod tests {
 
     #[test]
     fn borderless_panes_render_focus_at_wide_and_narrow_sizes() {
-        for (width, height) in [(120, 36), (60, 30), (24, 10), (12, 5), (1, 1)] {
+        for (width, height) in [(120, 36), (80, 30), (24, 10), (12, 5), (1, 1)] {
             let mut app = app();
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| render(frame, &mut app)).unwrap();
-            if width < 60 {
+            if width < 80 {
                 continue;
             }
             let screen = screen_text(&terminal);
@@ -2522,5 +3107,388 @@ mod tests {
                     .any(|cell| cell.bg == COLOR_ACCENT)
             );
         }
+    }
+
+    /// The folded snapshot with phone-length titles: `release_prep` folds FOO-0012, whose task
+    /// runs, and FOO-0013; FOO-0003's title outgrows three rows and folds FOO-0004.
+    fn compact_app() -> App {
+        let mut app = app();
+        app.browser.replace(crate::test_support::folded_snapshot());
+        let titles = [
+            "gui: open the pwf and gtl TUIs in a project's context with per-tool controls",
+            "core: serve every module on one socket",
+            "Measure the render thread against the phase 1 baselines on both boxes after the \
+             measurement freeze, then compare every frame time with the previous release",
+            "git: cut inotify access delivery",
+            "add excalidraw generation support for 'pwf task dag'",
+        ];
+        for (record, title) in app.browser.records.iter_mut().zip(titles) {
+            record.title = title.into();
+            record.set_body("- Search saved Markdown\n".repeat(80));
+        }
+        app.browser.records[0].running = Some("claude@gus".into());
+        app.feed = FeedState::Live;
+        app.notify(String::new(), false);
+        app
+    }
+
+    fn draw_rows(terminal: &mut Terminal<TestBackend>, app: &mut App) -> Vec<String> {
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        screen_text(terminal).lines().map(str::to_string).collect()
+    }
+
+    fn find_target(app: &App, wanted: impl Fn(&MouseAction) -> bool) -> Rect {
+        app.mouse_targets
+            .iter()
+            .find_map(|(area, action)| wanted(action).then_some(*area))
+            .unwrap()
+    }
+
+    fn row_target(app: &App, id: &str, wanted: fn(&MouseAction) -> Option<usize>) -> Rect {
+        find_target(app, |action| {
+            wanted(action).is_some_and(|row| app.browser.row_record(row).id.as_str() == id)
+        })
+    }
+
+    fn open_row(action: &MouseAction) -> Option<usize> {
+        match action {
+            MouseAction::Row {
+                row,
+                tap: RowTap::OpenDetails,
+            } => Some(*row),
+            _ => None,
+        }
+    }
+
+    fn toggle_fold(action: &MouseAction) -> Option<usize> {
+        match action {
+            MouseAction::Row {
+                row,
+                tap: RowTap::ToggleFold,
+            } => Some(*row),
+            _ => None,
+        }
+    }
+
+    /// Clicks the first cell of `text` on the footer row.
+    fn click_footer(
+        terminal: &Terminal<TestBackend>,
+        app: &mut App,
+        text: &str,
+    ) -> (bool, Option<Effect>) {
+        let screen = screen_text(terminal);
+        let footer = screen.lines().last().unwrap();
+        let column = footer[..footer.find(text).unwrap()].chars().count();
+        let row = terminal.backend().buffer().area.height - 1;
+        app.handle_mouse(click(Rect::new(u16::try_from(column).unwrap(), row, 1, 1)))
+    }
+
+    /// The title rows of the item whose identifier starts `rows[first]` after the fold column,
+    /// joined; continuation rows are blank up to the title column.
+    fn compact_item_title(rows: &[String], first: usize) -> String {
+        let title_column = 3 + COMPACT_ID_WIDTH;
+        let tail = |row: &str| row.chars().skip(title_column).collect::<String>();
+        std::iter::once(tail(&rows[first]))
+            .chain(
+                rows[first + 1..]
+                    .iter()
+                    .take_while(|row| {
+                        !row.trim().is_empty()
+                            && row.chars().take(title_column).all(|cell| cell == ' ')
+                    })
+                    .map(|row| tail(row)),
+            )
+            .map(|row| row.trim().to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn compact_rows_wrap_titles_beside_their_ids_and_fold_groups_into_one_item() {
+        for (width, height) in [(52, 38), (61, 40), (61, 19), (40, 20)] {
+            let mut app = compact_app();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let rows = draw_rows(&mut terminal, &mut app);
+            let screen = rows.join("\n");
+            assert_eq!(rows[1].trim_end(), " ⏵ release_prep 2", "{screen}");
+            assert!(rows[2].starts_with("●  FOO-0012 gui: open"), "{screen}");
+            assert_eq!(
+                compact_item_title(&rows, 2),
+                app.browser.records[0].title,
+                "{screen}"
+            );
+            let blocker = rows
+                .iter()
+                .position(|row| row.starts_with(" ⏵ FOO-0003 Measure"))
+                .unwrap();
+            assert!(rows[blocker + 2].trim_end().ends_with("… +1"), "{screen}");
+            assert!(rows[blocker + 3].starts_with("   FOO-0005 add"), "{screen}");
+            let cut = compact_item_title(&rows, blocker);
+            let shown = cut.trim_end_matches(" +1").trim_end_matches('…');
+            assert!(
+                app.browser.records[2].title.starts_with(shown),
+                "{width}x{height}: {cut:?}"
+            );
+            let buffer = terminal.backend().buffer();
+            let selection =
+                (1..u16::try_from(blocker).unwrap()).flat_map(|y| [(0, y), (width - 1, y)]);
+            for cell in selection {
+                assert_eq!(buffer[cell].bg, COLOR_ACCENT, "{cell:?}\n{screen}");
+            }
+            let blocker_y = u16::try_from(blocker).unwrap();
+            assert_ne!(buffer[(0, blocker_y)].bg, COLOR_ACCENT, "{screen}");
+            assert!(
+                rows[usize::from(height) - 1].starts_with("⏎ edit  / search  o actions  ? keys"),
+                "{screen}"
+            );
+
+            app.browser.records[4].set_body(format!("zebra {}", "stripes ".repeat(20)));
+            app.handle_key(KeyEvent::new(KeyCode::Char('F'), KeyModifiers::SHIFT));
+            app.handle_key(KeyCode::Char('/').into());
+            app.paste("zebra");
+            app.handle_key(KeyCode::Enter.into());
+            let rows = draw_rows(&mut terminal, &mut app);
+            let screen = rows.join("\n");
+            assert!(rows[1].starts_with("   FOO-0005 add"), "{screen}");
+            let snippet = rows
+                .iter()
+                .position(|row| row.starts_with("   :1       zebra stripes"))
+                .unwrap();
+            assert!(rows[snippet].ends_with('…'), "{screen}");
+            assert!(rows[snippet + 1].trim().is_empty(), "{screen}");
+        }
+    }
+
+    #[test]
+    fn compact_scrolling_keeps_the_selected_item_whole_near_the_middle() {
+        let mut app = app_with_tasks();
+        for record in app.browser.records.iter_mut().step_by(3) {
+            record.title = "Measure the render thread against the phase 1 baselines on both \
+                            boxes after the measurement freeze"
+                .into();
+        }
+        let mut terminal = Terminal::new(TestBackend::new(61, 19)).unwrap();
+        let list_rows = 17_usize;
+        for selected in 0..30 {
+            app.browser.selected = selected;
+            draw_rows(&mut terminal, &mut app);
+            let buffer = terminal.backend().buffer();
+            let lit = (1..=17_u16)
+                .filter(|y| buffer[(0, *y)].bg == COLOR_ACCENT)
+                .map(usize::from)
+                .collect::<Vec<_>>();
+            let item_height = if selected % 3 == 0 { 3 } else { 1 };
+            assert_eq!(lit.len(), item_height, "{selected}: {lit:?}");
+            assert_eq!(lit[item_height - 1] - lit[0] + 1, item_height, "{selected}");
+            let top = lit[0] - 1;
+            let ideal = (list_rows - item_height) / 2;
+            // Near either end the list fills the pane instead.
+            if (3..23).contains(&selected) {
+                assert!(
+                    top.abs_diff(ideal) <= 2,
+                    "{selected}: top {top}, ideal {ideal}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_details_fill_the_main_area_under_a_header_back_to_the_list() {
+        let mut app = compact_app();
+        let mut terminal = Terminal::new(TestBackend::new(61, 40)).unwrap();
+        draw_rows(&mut terminal, &mut app);
+        let task = row_target(&app, "FOO-0005", open_row);
+        assert!(matches!(app.handle_mouse(click(task)), (true, None)));
+        let rows = draw_rows(&mut terminal, &mut app);
+        let screen = rows.join("\n");
+        assert!(rows[0].starts_with("‹ list  FOO-0005 "), "{screen}");
+        assert!(rows[0].ends_with("3 of 3  live"), "{screen}");
+        assert_eq!(terminal.backend().buffer()[(0, 0)].fg, COLOR_ACCENT);
+        assert!(rows[1].starts_with("FOO-0005  add excalidraw"), "{screen}");
+        assert!(!screen.contains("release_prep"), "{screen}");
+        assert!(
+            rows[39].starts_with("⏎ edit  ← list  o actions  ? keys"),
+            "{screen}"
+        );
+        let preview = find_target(&app, |action| matches!(action, MouseAction::ScrollPreview));
+        assert_eq!(preview, Rect::new(0, 1, 61, 38));
+
+        app.handle_key(KeyCode::Up.into());
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert!(rows[0].starts_with("‹ list  FOO-0003 "), "{}", rows[0]);
+        assert!(rows[0].ends_with("2 of 3  live"), "{}", rows[0]);
+        app.handle_mouse(mouse(preview, MouseEventKind::ScrollDown));
+        assert_eq!(app.browser.preview_scroll, 3);
+        app.handle_key(KeyCode::PageDown.into());
+        assert_eq!(app.browser.preview_scroll, 13);
+        assert_eq!(app.browser.selected, 1);
+        draw_rows(&mut terminal, &mut app);
+
+        let back = find_target(&app, |action| matches!(action, MouseAction::ShowList));
+        assert_eq!(back, Rect::new(0, 0, 6, 1));
+        assert!(app.handle_mouse(click(back)).0);
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert_eq!(
+            rows[1].trim_end(),
+            " ⏵ release_prep 2",
+            "{}",
+            rows.join("\n")
+        );
+        let list = find_target(&app, |action| matches!(action, MouseAction::ScrollRecords));
+        app.handle_mouse(mouse(list, MouseEventKind::ScrollDown));
+        assert_eq!(app.browser.selected, 2);
+        assert_eq!(app.compact_pane, CompactPane::List);
+    }
+
+    #[test]
+    fn compact_taps_toggle_folds_on_chevrons_and_group_lines() {
+        let mut app = compact_app();
+        let mut terminal = Terminal::new(TestBackend::new(52, 34)).unwrap();
+        draw_rows(&mut terminal, &mut app);
+        let group = row_target(&app, "FOO-0012", toggle_fold);
+        assert_eq!(group, Rect::new(0, 1, 52, 1));
+        assert!(app.handle_mouse(click(group)).0);
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert_eq!(
+            rows[1].trim_end(),
+            " ⏷ release_prep 2",
+            "{}",
+            rows.join("\n")
+        );
+        assert!(
+            rows[2].starts_with("●▎   FOO-0012 gui"),
+            "{}",
+            rows.join("\n")
+        );
+        app.handle_mouse(click(group));
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert_eq!(
+            rows[1].trim_end(),
+            " ⏵ release_prep 2",
+            "{}",
+            rows.join("\n")
+        );
+        assert_eq!(app.compact_pane, CompactPane::List);
+
+        let chevron = row_target(&app, "FOO-0003", toggle_fold);
+        assert_eq!(chevron.width, 3);
+        app.handle_mouse(click(chevron));
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert!(
+            rows.iter()
+                .any(|row| row.starts_with(" ⏷ FOO-0003 Measure"))
+        );
+        assert!(rows.iter().any(|row| row.starts_with("     FOO-0004 git")));
+        assert_eq!(app.compact_pane, CompactPane::List);
+
+        let blocker = row_target(&app, "FOO-0003", open_row);
+        app.handle_mouse(mouse(blocker, MouseEventKind::Down(MouseButton::Right)));
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Actions { id, .. }) if id.as_ref() == "FOO-0003")
+        );
+        assert_eq!(app.compact_pane, CompactPane::List);
+        app.handle_key(KeyCode::Esc.into());
+        draw_rows(&mut terminal, &mut app);
+
+        let representative = row_target(&app, "FOO-0012", open_row);
+        assert_eq!(representative.y, 2);
+        app.handle_mouse(click(representative));
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert!(rows[0].starts_with("‹ list  FOO-0012 "), "{}", rows[0]);
+    }
+
+    #[test]
+    fn compact_keys_switch_panes_without_remembering_the_list_choice() {
+        let mut app = compact_app();
+        let mut terminal = Terminal::new(TestBackend::new(61, 19)).unwrap();
+        draw_rows(&mut terminal, &mut app);
+        assert!(app.handle_key(KeyCode::Right.into()).is_none());
+        assert_eq!(app.browser.visible.len(), 5);
+        assert_eq!(app.compact_pane, CompactPane::List);
+        app.handle_key(KeyCode::Right.into());
+        assert_eq!(app.compact_pane, CompactPane::Details);
+        app.handle_key(KeyCode::Left.into());
+        assert_eq!(app.compact_pane, CompactPane::List);
+        assert_eq!(app.browser.visible.len(), 5);
+        app.handle_key(KeyCode::End.into());
+        app.handle_key(KeyCode::Right.into());
+        assert_eq!(app.compact_pane, CompactPane::Details);
+        app.handle_key(KeyCode::Esc.into());
+        assert_eq!(app.compact_pane, CompactPane::List);
+
+        for pane in [CompactPane::Details, CompactPane::List] {
+            assert!(app.handle_key(KeyCode::Char('l').into()).is_none());
+            assert_eq!(app.compact_pane, pane);
+        }
+        assert!(!app.records_hidden);
+        app.handle_key(KeyCode::Char('l').into());
+        assert!(app.handle_key(KeyCode::Char('/').into()).is_none());
+        assert!(app.browser.searching);
+        assert_eq!(app.compact_pane, CompactPane::List);
+        app.handle_key(KeyCode::Enter.into());
+
+        app.handle_key(KeyCode::Char('l').into());
+        let id = app.browser.current().unwrap().id.clone();
+        assert!(matches!(
+            app.handle_key(KeyCode::Enter.into()),
+            Some(Effect::EditInline { id: edited, .. }) if edited == id
+        ));
+        let nvim = nvim_screen(&["# Goals"], (0, 0));
+        app.inline_edit_started(id, std::sync::Arc::new(std::sync::Mutex::new(nvim)));
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert_eq!(app.editor_area, Rect::new(0, 1, 61, 17));
+        assert!(rows[0].ends_with("editing FOO-0005"), "{}", rows[0]);
+        app.inline_edit_finished(None);
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert!(rows[0].starts_with("‹ list  FOO-0005 "), "{}", rows[0]);
+
+        terminal.backend_mut().resize(100, 19);
+        draw_rows(&mut terminal, &mut app);
+        assert!(matches!(
+            app.handle_key(KeyCode::Char('l').into()),
+            Some(Effect::RememberRecordsHidden(true))
+        ));
+    }
+
+    #[test]
+    fn footer_hint_taps_send_their_keys_in_every_arrangement() {
+        let mut app = compact_app();
+        let mut terminal = Terminal::new(TestBackend::new(61, 40)).unwrap();
+        draw_rows(&mut terminal, &mut app);
+        assert!(click_footer(&terminal, &mut app, "/ search").0);
+        assert!(app.browser.searching);
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert!(
+            rows[39].starts_with("⏎ done  esc leave  ↑↓ move  ctrl-g IDs/contents"),
+            "{}",
+            rows[39]
+        );
+        click_footer(&terminal, &mut app, "⏎ done");
+        assert!(!app.browser.searching);
+
+        terminal.backend_mut().resize(140, 40);
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert!(rows[39].ends_with("? keys"), "{}", rows[39]);
+        click_footer(&terminal, &mut app, "? keys");
+        assert!(matches!(app.dialog, Some(Dialog::Help { .. })));
+        let rows = draw_rows(&mut terminal, &mut app);
+        assert!(rows[39].ends_with("esc return"), "{}", rows[39]);
+        click_footer(&terminal, &mut app, "esc return");
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
+    fn compact_dialogs_take_the_main_area_width_and_the_menu_keeps_its_size() {
+        let mut app = compact_app();
+        let mut terminal = Terminal::new(TestBackend::new(61, 40)).unwrap();
+        app.handle_key(KeyCode::Char('?').into());
+        let rows = draw_rows(&mut terminal, &mut app);
+        let top = rows.iter().find(|row| row.contains('╭')).unwrap();
+        assert!(top.starts_with('╭') && top.ends_with('╮'), "{top}");
+        app.handle_key(KeyCode::Esc.into());
+        app.handle_key(KeyCode::Char('o').into());
+        let rows = draw_rows(&mut terminal, &mut app);
+        let top = rows.iter().find(|row| row.contains('╭')).unwrap();
+        assert_eq!(top.trim().chars().count(), 36, "{top}");
     }
 }

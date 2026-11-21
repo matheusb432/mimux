@@ -24,7 +24,7 @@ use crate::{
     keymap::{KeyAction, Keymap, Navigation},
     nvim_editor::{NvimInput, NvimScreen},
     text_input,
-    view::PreviewBody,
+    view::{PaneArrangement, PreviewBody},
 };
 
 const QUERY_BYTES_MAX: usize = 4096;
@@ -191,7 +191,12 @@ pub(super) enum MouseAction {
     ScrollRecords,
     ScrollPreview,
     /// A row of the loaded list tree.
-    SelectRow(usize),
+    Row {
+        row: usize,
+        tap: RowTap,
+    },
+    /// The compact details header's way back to the list.
+    ShowList,
     ActionMenu,
     SelectAction(usize),
     EditTier {
@@ -199,6 +204,16 @@ pub(super) enum MouseAction {
         field: TierField,
     },
     SelectTier(usize),
+}
+
+/// What a left click on a list row does besides selecting it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RowTap {
+    Select,
+    /// Shows a compact item's details.
+    OpenDetails,
+    /// Expands or collapses a compact item from its chevron or group line.
+    ToggleFold,
 }
 
 /// Whether loaded records follow the server's change stream.
@@ -210,6 +225,14 @@ pub(super) enum FeedState {
     Stale {
         reason: String,
     },
+}
+
+/// The pane the compact arrangement shows; it starts on the list and is not remembered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CompactPane {
+    #[default]
+    List,
+    Details,
 }
 
 /// A task named on the command line, edited inline once its project's records first load.
@@ -229,7 +252,11 @@ pub(super) struct App {
     pub inline_edit: Option<InlineEdit>,
     /// Where the editor grid appears, measured each frame so the resident editor stays sized.
     pub editor_area: Rect,
+    /// The remembered choice for the stacked and side-by-side arrangements.
     pub records_hidden: bool,
+    /// The arrangement of the last frame, so keys act on the panes they see.
+    pub arrangement: PaneArrangement,
+    pub compact_pane: CompactPane,
     /// Shortens preview paths to `~`.
     pub home_directory: Option<PathBuf>,
     /// The current record's reflowed Markdown, reused until its record, body, or width changes.
@@ -242,6 +269,9 @@ pub(super) struct App {
     pub notice_area: Rect,
     pub tick: usize,
     pub mouse_targets: Vec<(Rect, MouseAction)>,
+    /// Footer hints and the key a tap on each sends; kept apart from `mouse_targets`, which
+    /// modal surfaces replace.
+    pub hint_targets: Vec<(Rect, KeyEvent)>,
     pub feed: FeedState,
     pub startup_edit: Option<StartupEdit>,
     pub keymap: Keymap,
@@ -256,6 +286,8 @@ impl App {
             inline_edit: None,
             editor_area: Rect::default(),
             records_hidden: false,
+            arrangement: PaneArrangement::SideBySide,
+            compact_pane: CompactPane::List,
             home_directory: None,
             preview_body: None,
             draft: None,
@@ -270,11 +302,17 @@ impl App {
             notice_area: Rect::default(),
             tick: 0,
             mouse_targets: Vec::new(),
+            hint_targets: Vec::new(),
             feed: FeedState::Connecting,
             startup_edit: None,
             keymap: Keymap::default(),
             reload_requested: false,
         }
+    }
+
+    /// The pane shown while the compact arrangement shows one at a time.
+    pub fn compact_pane_shown(&self) -> Option<CompactPane> {
+        (self.arrangement == PaneArrangement::Compact).then_some(self.compact_pane)
     }
 
     /// Reloads records when the change stream goes live or reports changes, deferring the reload
@@ -382,6 +420,7 @@ impl App {
             return Some(Effect::EditorInput(NvimInput::Key(key)));
         }
         self.mouse_targets.clear();
+        self.hint_targets.clear();
         if self.confirmation.is_some() {
             return self.handle_confirmation(key);
         }
@@ -405,11 +444,18 @@ impl App {
         if self.notice.details.is_some() {
             return (self.handle_notice_details_mouse(mouse.kind), None);
         }
-        if self.notice_area.contains(position)
-            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
-        {
-            self.open_notice_details();
-            return (true, None);
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            if self.notice_area.contains(position) {
+                self.open_notice_details();
+                return (true, None);
+            }
+            if let Some(key) = self
+                .hint_targets
+                .iter()
+                .find_map(|(area, key)| area.contains(position).then_some(*key))
+            {
+                return (true, self.handle_key(key));
+            }
         }
         if self.inline_edit.is_some() {
             let area = self.editor_area;
@@ -446,7 +492,7 @@ impl App {
             }
             let before = (self.browser.selected, self.browser.preview_scroll);
             match action {
-                Some(MouseAction::ScrollRecords | MouseAction::SelectRow(_)) => {
+                Some(MouseAction::ScrollRecords | MouseAction::Row { .. }) => {
                     self.browser.move_selection(delta);
                 }
                 Some(MouseAction::ScrollPreview) => self.browser.scroll_preview(delta),
@@ -457,21 +503,10 @@ impl App {
                 None,
             );
         }
-        if let Some(MouseAction::SelectRow(row)) = action.as_ref()
+        if let Some(MouseAction::Row { row, tap }) = action
             && self.draft.is_none()
         {
-            self.browser.select_row(*row);
-            self.browser.searching = false;
-            if mouse.kind == MouseEventKind::Down(MouseButton::Right)
-                && let Some(id) = self.browser.current().and_then(|record| record.id.task())
-            {
-                self.dialog = Some(Dialog::Actions {
-                    id: id.clone(),
-                    state: ListState::default().with_selected(Some(0)),
-                    anchor: Some(position),
-                });
-            }
-            self.mouse_targets.clear();
+            self.click_row(row, tap, mouse.kind, position);
             return (true, None);
         }
         if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
@@ -488,10 +523,41 @@ impl App {
                 }))
             }
             Some(MouseAction::SelectTier(index)) => self.select_tier(index),
+            Some(MouseAction::ShowList) => {
+                self.compact_pane = CompactPane::List;
+                None
+            }
             _ => return (false, None),
         };
         self.mouse_targets.clear();
         (true, effect)
+    }
+
+    /// Selects the clicked row; a right click opens its task's actions, and a left click opens a
+    /// compact item's details or toggles its fold.
+    fn click_row(&mut self, row: usize, tap: RowTap, kind: MouseEventKind, position: Position) {
+        self.browser.select_row(row);
+        self.browser.searching = false;
+        self.mouse_targets.clear();
+        if kind == MouseEventKind::Down(MouseButton::Right) {
+            if let Some(id) = self.browser.current().and_then(|record| record.id.task()) {
+                self.dialog = Some(Dialog::Actions {
+                    id: id.clone(),
+                    state: ListState::default().with_selected(Some(0)),
+                    anchor: Some(position),
+                });
+            }
+            return;
+        }
+        match tap {
+            RowTap::Select => {}
+            RowTap::OpenDetails => self.compact_pane = CompactPane::Details,
+            RowTap::ToggleFold => {
+                if !self.browser.expand_selected() && self.browser.row_open(self.browser.selected) {
+                    self.browser.collapse_selected();
+                }
+            }
+        }
     }
 
     fn handle_menu_mouse(
@@ -600,11 +666,16 @@ impl App {
     }
 
     fn handle_browser(&mut self, key: KeyEvent) -> Option<Effect> {
+        let compact_pane = self.compact_pane_shown();
         if key.code == KeyCode::Esc {
             if self.pending.as_ref().is_some_and(|pending| !pending.writes) {
                 return Some(Effect::CancelRead);
             }
-            self.browser.clear_query();
+            if compact_pane == Some(CompactPane::Details) {
+                self.compact_pane = CompactPane::List;
+            } else {
+                self.browser.clear_query();
+            }
             return None;
         }
         let idle = self.pending.is_none();
@@ -612,25 +683,28 @@ impl App {
             KeyAction::Quit => return self.quit(),
             KeyAction::Help => self.dialog = Some(Dialog::Help { scroll: 0 }),
             KeyAction::Message => self.open_notice_details(),
-            KeyAction::Navigate(navigation) => match navigation {
-                Navigation::Up => self.browser.move_selection(-1),
-                Navigation::Down => self.browser.move_selection(1),
-                Navigation::First => self.browser.move_selection(isize::MIN),
-                Navigation::Last => self.browser.move_selection(isize::MAX),
-                Navigation::PageUp => self.browser.scroll_preview(-10),
-                Navigation::PageDown => self.browser.scroll_preview(10),
-                Navigation::Left => {
-                    self.browser.collapse_selected();
-                }
-                Navigation::Right => {
-                    self.browser.expand_selected();
-                }
-            },
+            KeyAction::Navigate(navigation) => self.navigate(navigation),
             KeyAction::Search => {
                 self.browser.searching = true;
+                if compact_pane.is_some() {
+                    self.compact_pane = CompactPane::List;
+                    return None;
+                }
                 return self.set_records_hidden(false);
             }
-            KeyAction::ToggleList => return self.set_records_hidden(!self.records_hidden),
+            KeyAction::ToggleList => {
+                return match compact_pane {
+                    Some(CompactPane::List) => {
+                        self.compact_pane = CompactPane::Details;
+                        None
+                    }
+                    Some(CompactPane::Details) => {
+                        self.compact_pane = CompactPane::List;
+                        None
+                    }
+                    None => self.set_records_hidden(!self.records_hidden),
+                };
+            }
             KeyAction::SearchMode => self.toggle_search_mode(),
             KeyAction::Status => {
                 self.browser.status = self.browser.status.next();
@@ -690,6 +764,37 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    /// Moves through records; left and right fold rows, and in the compact arrangement they also
+    /// leave the details, or open them from a row that cannot expand.
+    fn navigate(&mut self, navigation: Navigation) {
+        let compact_pane = self.compact_pane_shown();
+        match navigation {
+            Navigation::Up => self.browser.move_selection(-1),
+            Navigation::Down => self.browser.move_selection(1),
+            Navigation::First => self.browser.move_selection(isize::MIN),
+            Navigation::Last => self.browser.move_selection(isize::MAX),
+            Navigation::PageUp => self.browser.scroll_preview(-10),
+            Navigation::PageDown => self.browser.scroll_preview(10),
+            Navigation::Left => match compact_pane {
+                Some(CompactPane::Details) => self.compact_pane = CompactPane::List,
+                Some(CompactPane::List) | None => {
+                    self.browser.collapse_selected();
+                }
+            },
+            Navigation::Right => match compact_pane {
+                Some(CompactPane::Details) => {}
+                Some(CompactPane::List) => {
+                    if !self.browser.expand_selected() && self.browser.current().is_some() {
+                        self.compact_pane = CompactPane::Details;
+                    }
+                }
+                None => {
+                    self.browser.expand_selected();
+                }
+            },
+        }
     }
 
     fn set_records_hidden(&mut self, hidden: bool) -> Option<Effect> {

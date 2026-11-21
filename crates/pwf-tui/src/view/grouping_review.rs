@@ -23,7 +23,7 @@ pub(super) fn render(frame: &mut Frame, bounds: Rect, app: &App) {
     let Some(Dialog::Grouping(review)) = &app.dialog else {
         return;
     };
-    let area = popup(bounds, 86, 86);
+    let area = popup(bounds, app.arrangement.popup_width_percent(86), 86);
     frame.render_widget(Clear, area);
     let block = panel(format!(" Grouping proposals · {} ", review.project));
     let inner = block.inner(area);

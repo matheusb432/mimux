@@ -466,6 +466,56 @@ mod terminal {
         quit(&mut terminal);
     }
 
+    #[test]
+    fn phone_width_shows_the_list_or_one_task_and_keeps_that_choice_to_the_session() {
+        let fixture = Fixture::new();
+        let output = fixture
+            .database
+            .command_args(&[
+                "task",
+                "add",
+                "FOO",
+                "Measure the render thread against the phase one baselines after the freeze",
+            ])
+            .output()
+            .unwrap();
+        assert_success(&output, "create a long-titled task");
+        let mut command = fixture.database.command();
+        command.args(["tui", "FOO"]);
+        let mut terminal = Terminal::spawn(command);
+        terminal
+            .session
+            .get_process_mut()
+            .set_window_size(61, 40)
+            .unwrap();
+        terminal.parser.screen_mut().set_size(40, 61);
+        terminal.expect_records(2);
+        terminal.expect("   FOO-0002 Measure the render thread against the phase one");
+        terminal.expect("\n            baselines after the freeze");
+        terminal.expect("⏎ edit  / search  o actions  ? keys");
+        terminal.click("FOO-0002");
+        terminal.expect("‹ list  FOO-0002");
+        terminal.expect("⏎ edit  ← list  o actions  ? keys");
+        terminal.send("\x1b[B");
+        terminal.expect("‹ list  FOO-0001");
+        terminal.click(" list");
+        terminal.expect("⏎ edit  / search  o actions  ? keys");
+        terminal.send("l");
+        terminal.expect("‹ list  FOO-0001");
+        terminal.send("\x1b");
+        terminal.expect("/ search");
+        terminal.send("l");
+        terminal.expect("← list");
+        quit(&mut terminal);
+
+        let mut command = fixture.database.command();
+        command.args(["tui", "FOO"]);
+        let mut terminal = Terminal::spawn(command);
+        terminal.expect_records(2);
+        terminal.expect("l hide list");
+        quit(&mut terminal);
+    }
+
     /// Opens the fixture task, whose inline edit cannot start without a usable nvim.
     fn task_terminal(fixture: &Fixture) -> Terminal {
         let mut command = fixture.database.command();
@@ -848,8 +898,8 @@ done
                 terminal.expect("ctrl-q normal: save/return");
                 terminal.click("Editing FOO-0001");
                 terminal.expect("Message");
-                terminal.expect("Editing FOO-0001 in nvim. Ctrl-q in");
-                terminal.expect("normal mode saves and returns");
+                terminal.expect("Editing FOO-0001 in nvim. Ctrl-q in normal");
+                terminal.expect("mode saves and returns; :q! discards.");
                 terminal.send("\x1b");
                 terminal.expect("ctrl-q normal: save/return");
             }
