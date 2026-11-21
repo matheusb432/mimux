@@ -1,14 +1,17 @@
 //! Which projects Home's Branches section gives a row, and what each row shows, from the git
 //! module's branch state.
 
-use std::collections::BTreeSet;
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use gtl_models::{
-    git::{AheadBehind, GitHead, RemoteName},
+    git::{AheadBehind, CommitCount, GitHead, RemoteName},
     projects::{
         branches::{
-            CheckoutHead, LinkedWorktrees, ProjectBranchesSnapshot, ProjectCheckout, RemoteBranch,
-            RemoteDivergence,
+            CheckoutHead, LinkedWorktrees, ProjectBranches, ProjectBranchesSnapshot,
+            ProjectCheckout, RemoteBranch, RemoteDivergence,
         },
         catalogue::ProjectId,
     },
@@ -80,6 +83,58 @@ pub(crate) struct BranchRow {
     pub(crate) worktrees: Vec<WorktreeLine>,
 }
 
+/// Branches whose push to GitHub succeeded, each with the state the watch showed when it did.
+/// Until the watch reports another state for the project, its rows show GitHub matching the
+/// branch, as a push without forcing leaves it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PushedBranches(BTreeMap<ProjectId, ProjectBranches>);
+
+impl PushedBranches {
+    /// Records that the pushes of the projects `states` describe succeeded while `states` were
+    /// the watch's latest reports of them.
+    pub(crate) fn record(&mut self, states: impl IntoIterator<Item = ProjectBranches>) {
+        self.0
+            .extend(states.into_iter().map(|state| (state.id.clone(), state)));
+    }
+
+    /// Forgets each push whose project the watch has reported another state for since; true
+    /// when it forgot any.
+    pub(crate) fn forget_superseded(&mut self, snapshot: &ProjectBranchesSnapshot) -> bool {
+        let recorded = self.0.len();
+        self.0.retain(|id, recorded| {
+            snapshot
+                .projects()
+                .iter()
+                .any(|state| state.id == *id && state == recorded)
+        });
+        self.0.len() != recorded
+    }
+
+    /// `project` as GitHub has it after a recorded push that the watch has not reported since.
+    fn applied_to<'state>(&self, project: &'state ProjectBranches) -> Cow<'state, ProjectBranches> {
+        if self.0.get(&project.id) != Some(project) {
+            return Cow::Borrowed(project);
+        }
+        let mut pushed = project.clone();
+        if let ProjectCheckout::Present {
+            head: CheckoutHead::Branch { remotes, .. },
+            ..
+        } = &mut pushed.checkout
+        {
+            for remote in remotes
+                .iter_mut()
+                .filter(|remote| remote.remote == RemoteName::origin())
+            {
+                remote.divergence = RemoteDivergence::Counted(AheadBehind {
+                    ahead: CommitCount::new(0),
+                    behind: CommitCount::new(0),
+                });
+            }
+        }
+        Cow::Owned(pushed)
+    }
+}
+
 /// The section's rows, in project ID order, and how many checkouts have nothing to see.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct BranchRows {
@@ -90,9 +145,14 @@ pub(crate) struct BranchRows {
 impl BranchRows {
     /// A row for each checkout on this machine with something to see, or whose push is under
     /// way, so its row stays until the push ends.
-    pub(crate) fn new(snapshot: &ProjectBranchesSnapshot, pushing: &BTreeSet<ProjectId>) -> Self {
+    pub(crate) fn new(
+        snapshot: &ProjectBranchesSnapshot,
+        pushing: &BTreeSet<ProjectId>,
+        pushed: &PushedBranches,
+    ) -> Self {
         let mut rows = Self::default();
         for project in snapshot.projects() {
+            let project = pushed.applied_to(project);
             let ProjectCheckout::Present {
                 head,
                 changes,
@@ -245,7 +305,7 @@ mod tests {
             },
         ]);
 
-        let rows = BranchRows::new(&snapshot, &BTreeSet::new());
+        let rows = BranchRows::new(&snapshot, &BTreeSet::new(), &PushedBranches::default());
 
         assert_eq!(rows.up_to_date, 1, "an absent checkout is not counted");
         assert_eq!(rows.rows.len(), 1);
@@ -273,11 +333,62 @@ mod tests {
             ProjectBranchesSnapshot::new(vec![project("AB", vec![("origin", counted(0, 0))], 0)]);
         let pushing = BTreeSet::from([ProjectId::try_new("AB").unwrap()]);
 
-        let rows = BranchRows::new(&snapshot, &pushing);
+        let rows = BranchRows::new(&snapshot, &pushing, &PushedBranches::default());
 
         assert_eq!(rows.up_to_date, 0);
         assert!(rows.rows[0].pushing);
         assert_eq!(rows.pushable_count(), 0);
+    }
+
+    #[test]
+    fn a_pushed_branch_matches_github_until_the_watch_reports_it_again() {
+        let before_push = ProjectBranchesSnapshot::new(vec![
+            project(
+                "AB",
+                vec![("origin", counted(2, 0)), ("gus", counted(1, 0))],
+                3,
+            ),
+            project("CD", vec![("origin", RemoteDivergence::Missing)], 0),
+        ]);
+        let mut pushed = PushedBranches::default();
+        pushed.record([before_push.projects()[0].clone()]);
+
+        let rows = BranchRows::new(&before_push, &BTreeSet::new(), &pushed);
+
+        assert!(!rows.rows[0].pushable);
+        assert_eq!(
+            rows.rows[0].marks,
+            [
+                BranchMark::Changes(3),
+                BranchMark::Diverged {
+                    remote: RemoteLabel::OtherBox("gus".to_owned()),
+                    ahead: 1,
+                    behind: 0
+                },
+            ],
+            "only GitHub caught up"
+        );
+        assert!(rows.rows[1].pushable, "another project's push is its own");
+
+        let committed_again =
+            ProjectBranchesSnapshot::new(vec![project("AB", vec![("origin", counted(3, 0))], 3)]);
+        assert!(!pushed.forget_superseded(&before_push));
+        assert!(pushed.forget_superseded(&committed_again));
+        let rows = BranchRows::new(&committed_again, &BTreeSet::new(), &pushed);
+        assert!(rows.rows[0].pushable, "the watch's newer state stands");
+    }
+
+    #[test]
+    fn a_pushed_branch_with_nothing_else_to_see_counts_as_up_to_date() {
+        let snapshot =
+            ProjectBranchesSnapshot::new(vec![project("AB", vec![("origin", counted(2, 0))], 0)]);
+        let mut pushed = PushedBranches::default();
+        pushed.record(snapshot.projects().to_vec());
+
+        let rows = BranchRows::new(&snapshot, &BTreeSet::new(), &pushed);
+
+        assert_eq!(rows.rows, []);
+        assert_eq!(rows.up_to_date, 1);
     }
 
     #[test]

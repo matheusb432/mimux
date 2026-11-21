@@ -3,14 +3,14 @@
 
 use std::collections::BTreeSet;
 
-use gtl_models::projects::catalogue::ProjectId;
+use gtl_models::projects::{branches::ProjectBranches, catalogue::ProjectId};
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, use_i18n};
 
 use super::{
-    branch_rows::BranchRows,
+    branch_rows::{BranchRows, PushedBranches},
     branches_feed::{BranchesFeed, use_branches_feed},
     branches_section::BranchesSection,
     push::{PushAllResults, PushOutcome, PushResult, push_all, push_branch},
@@ -39,16 +39,22 @@ enum PushAllStage {
 /// The section's pushes under way and what they report.
 #[derive(Clone, Copy)]
 struct BranchPushes {
+    feed: ReadSignal<BranchesFeed>,
     pushing: RwSignal<BTreeSet<ProjectId>>,
+    /// Pushes that succeeded since the watch last reported their projects, so their rows show
+    /// GitHub caught up at once.
+    pushed: RwSignal<PushedBranches>,
     stage: RwSignal<PushAllStage>,
     confirm_open: RwSignal<bool>,
     toasts: ToastContext,
 }
 
 impl BranchPushes {
-    fn new() -> Self {
+    fn new(feed: ReadSignal<BranchesFeed>) -> Self {
         Self {
+            feed,
             pushing: RwSignal::new(BTreeSet::new()),
+            pushed: RwSignal::new(PushedBranches::default()),
             stage: RwSignal::new(PushAllStage::Idle),
             confirm_open: RwSignal::new(false),
             toasts: expect_context::<ToastContext>(),
@@ -71,8 +77,40 @@ impl BranchPushes {
         });
         spawn_local(async move {
             let pushed = push_branch(&client, &project).await;
+            if let Ok(result) = &pushed
+                && result.outcome.left_github_matching()
+            {
+                self.record_pushed(|state| state.id == project);
+            }
             self.pushing.try_update(|pushing| pushing.remove(&project));
             self.report_push(locale, pushed);
+        });
+    }
+
+    /// Records the pushes that succeeded, for the projects `pushed` selects in the watch's
+    /// latest state.
+    fn record_pushed(self, pushed: impl Fn(&ProjectBranches) -> bool) {
+        let states = self.feed.with_untracked(|feed| match feed {
+            BranchesFeed::Known(snapshot) => snapshot
+                .projects()
+                .iter()
+                .filter(|state| pushed(state))
+                .cloned()
+                .collect(),
+            BranchesFeed::Loading | BranchesFeed::Absent => Vec::new(),
+        });
+        self.pushed.try_update(|recorded| recorded.record(states));
+    }
+
+    /// Forgets each recorded push once the watch reports its project again.
+    fn follow_feed(self) {
+        Effect::new(move |_| {
+            self.feed.with(|feed| match feed {
+                BranchesFeed::Known(snapshot) => self
+                    .pushed
+                    .maybe_update(|pushed| pushed.forget_superseded(snapshot)),
+                BranchesFeed::Loading | BranchesFeed::Absent => (),
+            });
         });
     }
 
@@ -133,6 +171,10 @@ impl BranchPushes {
         self.confirm_open.set(false);
         spawn_local(async move {
             let pushed = push_all(&client, false).await;
+            if let Ok(results) = &pushed {
+                let matching = results.left_github_matching();
+                self.record_pushed(|state| matching.contains(state.name.as_str()));
+            }
             self.stage.try_set(PushAllStage::Idle);
             match pushed {
                 Ok(results) if results.failures().is_empty() => {
@@ -163,13 +205,16 @@ pub(crate) fn HomeBranches() -> impl IntoView {
     let i18n = use_i18n();
     let client = expect_context::<MimuxClient>();
     let feed = use_branches_feed();
-    let pushes = BranchPushes::new();
+    let pushes = BranchPushes::new(feed);
     pushes.follow_confirmation();
+    pushes.follow_feed();
     let rows = Memo::new(move |_| {
         feed.with(|feed| match feed {
-            BranchesFeed::Known(snapshot) => pushes
-                .pushing
-                .with(|pushing| BranchRows::new(snapshot, pushing)),
+            BranchesFeed::Known(snapshot) => pushes.pushing.with(|pushing| {
+                pushes
+                    .pushed
+                    .with(|pushed| BranchRows::new(snapshot, pushing, pushed))
+            }),
             BranchesFeed::Loading | BranchesFeed::Absent => BranchRows::default(),
         })
     });

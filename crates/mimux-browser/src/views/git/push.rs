@@ -1,7 +1,7 @@
 //! Pushing a project's branch, or every branch Push all covers, to GitHub through the git
 //! module, and what each push did.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use gtl_models::projects::catalogue::ProjectId;
 use gtl_wire::v1;
@@ -23,6 +23,11 @@ pub(crate) enum PushOutcome {
 }
 
 impl PushOutcome {
+    /// Whether GitHub has the branch as the checkout does after this push.
+    pub(crate) fn left_github_matching(self) -> bool {
+        matches!(self, Self::Pushed | Self::UpToDate)
+    }
+
     fn from_wire(status: i32) -> Self {
         match v1::RepositorySyncStatus::try_from(status) {
             Ok(v1::RepositorySyncStatus::Pushed) => Self::Pushed,
@@ -78,6 +83,15 @@ impl PushAllResults {
             .iter()
             .filter(|result| result.outcome == PushOutcome::WouldPush)
             .map(PushResult::subject)
+            .collect()
+    }
+
+    /// The projects, by name, whose branch GitHub has as the checkout does after the push.
+    pub(crate) fn left_github_matching(&self) -> BTreeSet<&str> {
+        self.results
+            .iter()
+            .filter(|result| result.outcome.left_github_matching())
+            .map(|result| result.project.as_str())
             .collect()
     }
 
@@ -173,5 +187,6 @@ mod tests {
         assert_eq!(results.planned(), ["ab main"]);
         assert_eq!(results.pushed(), 1);
         assert_eq!(results.failures(), ["gh: rejected"]);
+        assert_eq!(results.left_github_matching(), BTreeSet::from(["cd", "ef"]));
     }
 }
