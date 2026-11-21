@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use gtl_infra::testing::TestRepository;
 use gtl_models::{
@@ -17,6 +17,8 @@ use super::{ServerHarness, TestResult};
 use crate::GitPeers;
 
 const WATCH_DEADLINE: Duration = Duration::from_secs(20);
+/// Well inside the status monitor's poll interval, so only the push itself can show its result.
+const PUSHED_WATCH_DEADLINE: Duration = Duration::from_secs(10);
 
 fn counts(ahead: u64, behind: u64) -> RemoteDivergence {
     RemoteDivergence::Counted(AheadBehind {
@@ -25,13 +27,48 @@ fn counts(ahead: u64, behind: u64) -> RemoteDivergence {
     })
 }
 
+async fn create_project(
+    projects: &mut ProjectServiceClient<tonic::transport::Channel>,
+    id: &str,
+    title: &str,
+    path: &Path,
+) -> TestResult {
+    projects
+        .create_project(v1::CreateProjectRequest {
+            project_id: id.into(),
+            project: Some(v1::ProjectCreation {
+                title: title.into(),
+                source: Some(v1::ProjectSource {
+                    source: Some(v1::project_source::Source::Directory(v1::DirectorySource {
+                        path: path.to_string_lossy().into_owned(),
+                    })),
+                }),
+                git_remote: None,
+                color: None,
+                groups: Vec::new(),
+                include_in_full_export: None,
+            }),
+        })
+        .await?;
+    Ok(())
+}
+
 /// The project's branches once `matches` accepts them, from the snapshots the watch sends.
 async fn await_project(
     stream: &mut Streaming<v1::WatchProjectBranchesResponse>,
     id: &str,
     matches: impl Fn(&ProjectBranches) -> bool,
 ) -> TestResult<ProjectBranches> {
-    let deadline = tokio::time::Instant::now() + WATCH_DEADLINE;
+    await_project_within(stream, id, WATCH_DEADLINE, matches).await
+}
+
+async fn await_project_within(
+    stream: &mut Streaming<v1::WatchProjectBranchesResponse>,
+    id: &str,
+    within: Duration,
+    matches: impl Fn(&ProjectBranches) -> bool,
+) -> TestResult<ProjectBranches> {
+    let deadline = tokio::time::Instant::now() + within;
     let mut last = None;
     loop {
         let response = tokio::time::timeout_at(deadline, stream.message())
@@ -98,23 +135,7 @@ async fn the_watch_compares_branches_with_github_and_the_other_box_and_push_catc
         ServerHarness::start_with_peers(directory.path(), None, GitPeers::from_box_names(["gus"]))
             .await?;
     let mut projects = ProjectServiceClient::new(server.native_channel());
-    projects
-        .create_project(v1::CreateProjectRequest {
-            project_id: "BRN".into(),
-            project: Some(v1::ProjectCreation {
-                title: "branchy".into(),
-                source: Some(v1::ProjectSource {
-                    source: Some(v1::project_source::Source::Directory(v1::DirectorySource {
-                        path: repository.path().to_string_lossy().into_owned(),
-                    })),
-                }),
-                git_remote: None,
-                color: None,
-                groups: Vec::new(),
-                include_in_full_export: None,
-            }),
-        })
-        .await?;
+    create_project(&mut projects, "BRN", "branchy", repository.path()).await?;
     let mut stream = projects
         .watch_project_branches(v1::WatchProjectBranchesRequest::default())
         .await?
@@ -197,6 +218,57 @@ async fn the_watch_compares_branches_with_github_and_the_other_box_and_push_catc
     Ok(())
 }
 
+#[tokio::test]
+#[serial(server_tracing)]
+async fn a_push_shows_in_the_watch_before_the_status_monitor_reads_the_checkout_again() -> TestResult
+{
+    let directory = tempfile::tempdir()?;
+    let repository = TestRepository::init(directory.path().join("projects").join("polled"));
+    repository.commit_all("base");
+    repository.add_bare_origin(directory.path().join("origin.git"));
+    repository.commit_all("ahead");
+    for index in 0..2_100 {
+        std::fs::create_dir(repository.path().join(format!("source-{index}")))?;
+    }
+    let server = ServerHarness::start(directory.path(), None).await?;
+    let mut projects = ProjectServiceClient::new(server.native_channel());
+    create_project(&mut projects, "POL", "polled", repository.path()).await?;
+    let mut stream = projects
+        .watch_project_branches(v1::WatchProjectBranchesRequest::default())
+        .await?
+        .into_inner();
+    await_project(&mut stream, "POL", |project| {
+        remote_divergences(project) == [("origin".to_owned(), counts(1, 0))]
+    })
+    .await?;
+    assert_eq!(
+        server.project_status_observations().1,
+        0,
+        "the checkout must be too large to watch, so its status is only polled"
+    );
+
+    let pushed = projects
+        .push_project_branch(v1::PushProjectBranchRequest {
+            project_id: "POL".into(),
+        })
+        .await?
+        .into_inner()
+        .result
+        .ok_or("push result")?;
+    assert_eq!(
+        pushed.status,
+        v1::RepositorySyncStatus::Pushed as i32,
+        "{pushed:?}"
+    );
+    await_project_within(&mut stream, "POL", PUSHED_WATCH_DEADLINE, |project| {
+        remote_divergences(project) == [("origin".to_owned(), counts(0, 0))]
+    })
+    .await?;
+    drop(stream);
+    server.stop().await?;
+    Ok(())
+}
+
 /// The project IDs of the first snapshot the watch sends that lists `expected`.
 async fn await_ids(
     stream: &mut Streaming<v1::WatchProjectBranchesResponse>,
@@ -235,23 +307,7 @@ async fn the_watch_covers_the_default_scope_unless_the_request_asks_for_all() ->
     let server = ServerHarness::start(directory.path(), None).await?;
     let mut projects = ProjectServiceClient::new(server.native_channel());
     for (id, title) in [("API", "api"), ("DOCS", "docs"), ("WEB", "web")] {
-        projects
-            .create_project(v1::CreateProjectRequest {
-                project_id: id.into(),
-                project: Some(v1::ProjectCreation {
-                    title: title.into(),
-                    source: Some(v1::ProjectSource {
-                        source: Some(v1::project_source::Source::Directory(v1::DirectorySource {
-                            path: directory.path().join(title).to_string_lossy().into_owned(),
-                        })),
-                    }),
-                    git_remote: None,
-                    color: None,
-                    groups: Vec::new(),
-                    include_in_full_export: None,
-                }),
-            })
-            .await?;
+        create_project(&mut projects, id, title, &directory.path().join(title)).await?;
     }
     server
         .project_catalogue()

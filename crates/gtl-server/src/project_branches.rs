@@ -10,7 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -118,6 +118,16 @@ impl GitPeers {
     }
 }
 
+/// Branches a push moved, which the worker compares with their remotes on its next pass
+/// instead of waiting for the status monitor to see the remote-tracking refs change.
+#[derive(Debug, Default)]
+enum PushedBranches {
+    #[default]
+    None,
+    Projects(BTreeSet<ProjectId>),
+    Every,
+}
+
 /// What watchers and the services share with the worker and the fetcher.
 #[derive(Clone)]
 pub(crate) struct ProjectBranchesHub {
@@ -125,6 +135,7 @@ pub(crate) struct ProjectBranchesHub {
     remotes: BranchRemotes,
     /// Wakes the worker when a watcher joins, a push finished, or a fetch round ended.
     wake: Arc<Notify>,
+    pushed_branches: Arc<Mutex<PushedBranches>>,
     /// Counts finished fetch rounds, so the worker compares every branch again after one.
     fetch_rounds: watch::Sender<u64>,
 }
@@ -135,6 +146,7 @@ impl ProjectBranchesHub {
             snapshot: watch::Sender::new(None),
             remotes: BranchRemotes::new(peers.0),
             wake: Arc::new(Notify::new()),
+            pushed_branches: Arc::new(Mutex::new(PushedBranches::None)),
             fetch_rounds: watch::Sender::new(0),
         }
     }
@@ -146,9 +158,37 @@ impl ProjectBranchesHub {
         receiver
     }
 
-    /// Asks the worker to read the state again, as after a push.
-    pub(crate) fn refresh(&self) {
+    /// Has the worker compare `project`'s branch with its remotes at once, after a push to it.
+    pub(crate) fn pushed(&self, project: ProjectId) {
+        {
+            let mut pushed = self.lock_pushed();
+            match &mut *pushed {
+                PushedBranches::None => {
+                    *pushed = PushedBranches::Projects(BTreeSet::from([project]));
+                }
+                PushedBranches::Projects(projects) => {
+                    projects.insert(project);
+                }
+                PushedBranches::Every => {}
+            }
+        }
         self.wake.notify_one();
+    }
+
+    /// Has the worker compare every branch with its remotes at once, after Push all.
+    pub(crate) fn pushed_every(&self) {
+        *self.lock_pushed() = PushedBranches::Every;
+        self.wake.notify_one();
+    }
+
+    fn take_pushed(&self) -> PushedBranches {
+        std::mem::take(&mut *self.lock_pushed())
+    }
+
+    fn lock_pushed(&self) -> std::sync::MutexGuard<'_, PushedBranches> {
+        self.pushed_branches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -401,9 +441,15 @@ async fn follow(state: AppState) {
         for project in projects {
             track_project(&mut followed, project);
         }
+        let pushed = hub.take_pushed();
         if let Some(updates) = status_updates.as_mut() {
-            drain_statuses(updates, &mut followed).await;
+            let settle = match pushed {
+                PushedBranches::None => STATUS_SETTLE,
+                PushedBranches::Projects(_) | PushedBranches::Every => Duration::ZERO,
+            };
+            drain_statuses(updates, &mut followed, settle).await;
         }
+        mark_pushed(&mut followed, pushed);
         read_branches(&state, &mut followed).await;
         let read = BranchesRead {
             projects: ProjectBranchesSnapshot::new(
@@ -465,13 +511,33 @@ async fn next_status(
     }
 }
 
-/// Takes the updates that arrive until none follows within [`STATUS_SETTLE`].
+/// Takes the updates that arrive until none follows within `settle`; a zero `settle` takes
+/// only those already waiting, so a pushed branch's state goes out at once.
 async fn drain_statuses(
     updates: &mut mpsc::Receiver<ViewerProjectStatusUpdate>,
     followed: &mut BTreeMap<ProjectId, Followed>,
+    settle: Duration,
 ) {
-    while let Ok(Some(update)) = tokio::time::timeout(STATUS_SETTLE, updates.recv()).await {
+    while let Ok(Some(update)) = tokio::time::timeout(settle, updates.recv()).await {
         record_status(followed, update);
+    }
+}
+
+fn mark_pushed(followed: &mut BTreeMap<ProjectId, Followed>, pushed: PushedBranches) {
+    match pushed {
+        PushedBranches::None => {}
+        PushedBranches::Projects(projects) => {
+            for project in projects {
+                if let Some(entry) = followed.get_mut(&project) {
+                    entry.status_changed = true;
+                }
+            }
+        }
+        PushedBranches::Every => {
+            for entry in followed.values_mut() {
+                entry.status_changed = true;
+            }
+        }
     }
 }
 

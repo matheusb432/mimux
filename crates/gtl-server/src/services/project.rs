@@ -18,7 +18,7 @@ use gtl_models::{
     git::GitEffectMode,
     paths::ProjectName,
     projects::{
-        catalogue::{ProjectStatus, ProjectStatusFilter},
+        catalogue::{ProjectId, ProjectStatus, ProjectStatusFilter},
         scope::{ProjectScope, ProjectScopeFilter},
     },
 };
@@ -331,8 +331,9 @@ impl ProjectService for ProjectGrpcService {
         request: Request<v1::PushProjectRepositoriesRequest>,
     ) -> Result<Response<v1::PushProjectRepositoriesResponse>, Status> {
         let request = request.into_inner();
+        let mode = effect_mode(request.dry_run);
         let request = push_repositories::PushRepositories {
-            mode: effect_mode(request.dry_run),
+            mode,
             scope: resolve_scope(&self.state, request.scope_filter).await?,
         };
         let state = self.state.clone();
@@ -346,6 +347,9 @@ impl ProjectService for ProjectGrpcService {
         )
         .await
         .into_grpc()?;
+        if mode == GitEffectMode::Apply {
+            state.project_branches.pushed_every();
+        }
 
         Ok(Response::new(push_response(
             result.selected,
@@ -377,14 +381,14 @@ impl ProjectService for ProjectGrpcService {
     ) -> Result<Response<v1::PushProjectBranchResponse>, Status> {
         use gtl_application::projects::push_project_branch::{self, PushProjectBranch};
 
-        let project_id = request
+        let project_id: ProjectId = request
             .into_inner()
             .project_id
             .try_into()
             .map_err(|_| invalid_request("project_id"))?;
         let result = push_project_branch::execute(
             PushProjectBranch {
-                project_id,
+                project_id: project_id.clone(),
                 mode: GitEffectMode::Apply,
             },
             &self.state.git,
@@ -392,7 +396,7 @@ impl ProjectService for ProjectGrpcService {
         )
         .await
         .into_grpc()?;
-        self.state.project_branches.refresh();
+        self.state.project_branches.pushed(project_id);
         Ok(Response::new(v1::PushProjectBranchResponse {
             result: Some(sync_result(result)),
         }))
