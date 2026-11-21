@@ -246,7 +246,7 @@ gix = { version = "0.89.0", default-features = false, features = ["revision", "s
 hyper-util = { version = "0.1.20", default-features = false }
 lru = "0.18.1"
 natord = "1.0.9"
-notify = { version = "8.2.0", default-features = false }
+notify = { version = "9.0.0", default-features = false }
 parking_lot = "0.12.5"
 predicates = "3"
 serde_with = { version = "3", default-features = false, features = ["macros"] }

@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{
+    Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _, event::EventKindMask,
+};
 use planning::{Plan, index_coverage_missing, plan_with_registration};
 
 use crate::git_client::metadata_stamp::RepositoryMetadataStamp;
@@ -123,9 +125,6 @@ impl ProjectStatusWatch {
         let event_wake = wake.clone();
         let watcher = RecommendedWatcher::new(
             move |event| {
-                if ignored_access(&event) {
-                    return;
-                }
                 let Ok(mut changes) = event_changes.lock() else {
                     return;
                 };
@@ -136,7 +135,7 @@ impl ProjectStatusWatch {
                     event_wake();
                 }
             },
-            Config::default().with_follow_symlinks(false),
+            watcher_config(),
         )
         .ok();
         Self {
@@ -423,11 +422,13 @@ impl ProjectStatusWatch {
     }
 }
 
-/// `notify` subscribes every inotify watch to open and close-after-write with no way to opt out, so
-/// these are dropped on arrival. A write's `Modify` event, delivered before its close, is the
-/// change.
-fn ignored_access(event: &notify::Result<Event>) -> bool {
-    matches!(event, Ok(event) if matches!(event.kind, EventKind::Access(_)) && !event.need_rescan())
+/// Leaves out access events, which notify's default keeps and every inotify open and
+/// close-after-write would deliver. A write's `Modify` event is the change, and a rescan still
+/// arrives because the mask always passes `EventKind::Other`.
+fn watcher_config() -> Config {
+    Config::default()
+        .with_follow_symlinks(false)
+        .with_event_kinds(EventKindMask::CORE)
 }
 
 /// Returns whether a project with nothing pending gained a change.
@@ -493,7 +494,6 @@ fn unwatch(watcher: &mut RecommendedWatcher, directories: &[PathBuf]) {
 mod tests {
     use std::{fs::OpenOptions, io::Write as _};
 
-    use notify::event::{AccessKind, AccessMode};
     use planning::WatchCoverage;
 
     use super::*;
@@ -946,27 +946,11 @@ mod tests {
     }
 
     #[test]
-    fn only_rescan_free_access_events_are_ignored() {
-        let access = |kind| Event::new(EventKind::Access(kind));
-        let ignored = [
-            access(AccessKind::Any),
-            access(AccessKind::Open(AccessMode::Any)),
-            access(AccessKind::Close(AccessMode::Read)),
-            access(AccessKind::Close(AccessMode::Write)),
-        ];
-        for event in ignored {
-            assert!(ignored_access(&Ok(event)));
-        }
-        let handled = [
-            Event::new(EventKind::Modify(notify::event::ModifyKind::Any)),
-            Event::new(EventKind::Create(notify::event::CreateKind::Any)),
-            Event::new(EventKind::Remove(notify::event::RemoveKind::Any)),
-            access(AccessKind::Any).set_flag(notify::event::Flag::Rescan),
-        ];
-        for event in handled {
-            assert!(!ignored_access(&Ok(event)));
-        }
-        assert!(!ignored_access(&Err(notify::Error::generic("overflow"))));
+    fn watcher_masks_access_events_but_keeps_rescans() {
+        let kinds = watcher_config().event_kinds();
+        assert!(!kinds.intersects(EventKindMask::ALL_ACCESS));
+        assert!(kinds.contains(EventKindMask::CORE));
+        assert!(kinds.matches(&EventKind::Other));
     }
 
     #[test]
