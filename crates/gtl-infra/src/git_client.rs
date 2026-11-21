@@ -27,8 +27,8 @@ use gtl_application::ports::{
 use gtl_models::{
     diffs::{Commit, CommitId, ExtensionSelection},
     git::{
-        AheadBehind, BranchName, CommitCount, GitDiffSpec, GitEffectMode, GitHead, GitObjectId,
-        GitRange, GitRefName, GitRevision, RemoteName, RemoteUrl, TagName,
+        AheadBehind, BranchName, CommitCount, GitConfigKey, GitDiffSpec, GitEffectMode, GitHead,
+        GitObjectId, GitRange, GitRefName, GitRevision, RemoteName, RemoteUrl, TagName,
     },
     paths::RepositoryRoot,
     tags::Tag,
@@ -36,6 +36,9 @@ use gtl_models::{
 
 use self::parsing::{parse_local_tags, parse_remote_tags};
 pub use crate::git_process::{with_deadline, with_read_deadline};
+
+/// A configuration read or write gives up after this long.
+const CONFIG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Production Git adapter using stable `gix` facade APIs with a private process fallback.
 #[derive(Debug, Clone, Copy, Default)]
@@ -368,6 +371,72 @@ impl GitClient for HybridGitClient {
             GitEffect::Rejected(output.error_line())
         })
     }
+    fn fast_forward_unattended(
+        &self,
+        repo_path: &RepositoryRoot,
+        revision: &GitRevision,
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<GitEffect<String>> {
+        let output = crate::git_process::run_unattended_until(
+            repo_path,
+            &["merge", "--ff-only", "--quiet", revision.as_ref()],
+            timeout,
+        )?;
+        Ok(if output.success() {
+            GitEffect::Applied(output.combined())
+        } else {
+            GitEffect::Rejected(output.error_line())
+        })
+    }
+    fn local_config_values(
+        &self,
+        repo_path: &RepositoryRoot,
+        key: &GitConfigKey,
+    ) -> anyhow::Result<Vec<String>> {
+        let output = crate::git_process::run_bounded(
+            repo_path,
+            &["config", "--local", "--null", "--get-all", key.as_ref()],
+            CONFIG_TIMEOUT,
+        )?;
+        match output.exit_code {
+            0 => Ok(output
+                .stdout
+                .split_terminator('\0')
+                .map(str::to_owned)
+                .collect()),
+            1 => Ok(Vec::new()),
+            _ => anyhow::bail!("reading {key} failed: {}", output.error_line()),
+        }
+    }
+    fn replace_local_config(
+        &self,
+        repo_path: &RepositoryRoot,
+        key: &GitConfigKey,
+        value: &str,
+    ) -> anyhow::Result<GitEffect<()>> {
+        bounded_effect(
+            repo_path,
+            &["config", "--local", "--replace-all", key.as_ref(), value],
+        )
+    }
+    fn unset_local_config(
+        &self,
+        repo_path: &RepositoryRoot,
+        key: &GitConfigKey,
+    ) -> anyhow::Result<GitEffect<()>> {
+        bounded_effect(
+            repo_path,
+            &["config", "--local", "--unset-all", key.as_ref()],
+        )
+    }
+    fn add_remote(
+        &self,
+        repo_path: &RepositoryRoot,
+        remote: &RemoteName,
+        url: &RemoteUrl,
+    ) -> anyhow::Result<GitEffect<()>> {
+        bounded_effect(repo_path, &["remote", "add", remote.as_ref(), url.as_ref()])
+    }
     fn create_annotated_tag(
         &self,
         repo_path: &RepositoryRoot,
@@ -614,6 +683,15 @@ fn effect<T>(
     } else {
         Ok(GitEffect::Rejected(output.error_line()))
     }
+}
+
+fn bounded_effect(repo_path: &Path, args: &[&str]) -> anyhow::Result<GitEffect<()>> {
+    let output = crate::git_process::run_bounded(repo_path, args, CONFIG_TIMEOUT)?;
+    Ok(if output.success() {
+        GitEffect::Applied(())
+    } else {
+        GitEffect::Rejected(output.error_line())
+    })
 }
 
 fn effect_result<T>(

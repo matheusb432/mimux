@@ -381,6 +381,12 @@ async fn serve_connections(
             .configured()
             .iter()
             .map(|host| host.as_ref().to_owned()),
+    )
+    .with_upstream(
+        state
+            .remote_hosts
+            .upstream()
+            .map(|host| host.as_ref().to_owned()),
     );
     let git_module = start_git_module(
         &state,
@@ -535,7 +541,10 @@ async fn start_git_module(
         catalogue.clone(),
         &data_root,
         settings,
-        peers,
+        gtl_server::GitBoxSync {
+            peers,
+            peer_checkouts: std::sync::Arc::new(gtl_server::SshPeerCheckouts::new()),
+        },
         crate::git_module::diff_window(hermetic, port),
         shutdown,
     )

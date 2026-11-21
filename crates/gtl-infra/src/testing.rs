@@ -8,13 +8,18 @@
 )]
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Command,
 };
 
+use gtl_application::ports::{LfsCopy, PeerCheckouts, PeerProbeError};
 #[cfg(test)]
 use gtl_models::diffs::{CommitId, PinnedRange};
-use gtl_models::paths::RepositoryRoot;
+use gtl_models::{
+    git::{RemoteName, RemoteUrl},
+    paths::RepositoryRoot,
+};
 use tempfile::TempDir;
 
 #[cfg(test)]
@@ -169,5 +174,68 @@ impl TestRepository {
         self.git(&["add", "--all"]);
         self.git(&["commit", "-q", "--allow-empty", "-m", message]);
         self.git(&["rev-parse", "HEAD"])
+    }
+}
+
+/// Peers that keep their checkouts below a local directory each, at the checkouts' absolute
+/// paths, so the box sync fetches and fast-forwards real repositories without SSH. A peer without
+/// a directory is unreachable, and no peer uses Git LFS.
+#[derive(Debug, Clone, Default)]
+pub struct LocalPeerCheckouts {
+    roots: BTreeMap<RemoteName, PathBuf>,
+}
+
+impl LocalPeerCheckouts {
+    pub fn new(roots: impl IntoIterator<Item = (RemoteName, PathBuf)>) -> Self {
+        Self {
+            roots: roots.into_iter().collect(),
+        }
+    }
+
+    /// Where a peer whose checkouts sit below `root` keeps the checkout at `checkout`.
+    pub fn checkout_below(root: &Path, checkout: &Path) -> PathBuf {
+        root.join(checkout.strip_prefix("/").unwrap_or(checkout))
+    }
+}
+
+impl PeerCheckouts for LocalPeerCheckouts {
+    fn checkout_url(&self, peer: &RemoteName, checkout: &RepositoryRoot) -> RemoteUrl {
+        match self.roots.get(peer) {
+            Some(root) => RemoteUrl::try_new(
+                Self::checkout_below(root, checkout.as_ref())
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .unwrap(),
+            None => RemoteUrl::on_ssh_host(peer.as_ref(), checkout),
+        }
+    }
+
+    fn probe(
+        &self,
+        peer: &RemoteName,
+        checkouts: &[RepositoryRoot],
+    ) -> Result<BTreeSet<RepositoryRoot>, PeerProbeError> {
+        let root = self
+            .roots
+            .get(peer)
+            .ok_or_else(|| PeerProbeError::Unreachable(format!("{peer} has no directory")))?;
+        Ok(checkouts
+            .iter()
+            .filter(|checkout| {
+                Self::checkout_below(root, checkout.as_ref())
+                    .join(".git")
+                    .exists()
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn copy_lfs_objects(
+        &self,
+        _peer: &RemoteName,
+        _checkout: &RepositoryRoot,
+    ) -> anyhow::Result<LfsCopy> {
+        Ok(LfsCopy::NotUsed)
     }
 }

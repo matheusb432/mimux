@@ -206,6 +206,62 @@ impl RemoteName {
 )]
 pub struct RemoteUrl(String);
 
+impl RemoteUrl {
+    /// The SCP-like URL `host:path` of `path` on the SSH host `host`.
+    #[must_use]
+    pub fn on_ssh_host(host: &str, path: &crate::paths::RepositoryRoot) -> Self {
+        known_valid(Self::try_new(format!("{host}:{}", path.as_ref().display())))
+    }
+}
+
+/// A Git configuration key in `section.subsection.name` form, built from validated parts.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GitConfigKey(String);
+
+impl GitConfigKey {
+    /// `remote.<remote>.url`, where `remote` fetches from.
+    #[must_use]
+    pub fn remote_url(remote: &RemoteName) -> Self {
+        Self(format!("remote.{remote}.url"))
+    }
+
+    /// `remote.<remote>.pushurl`, where `remote` pushes to in place of its URL.
+    #[must_use]
+    pub fn remote_push_url(remote: &RemoteName) -> Self {
+        Self(format!("remote.{remote}.pushurl"))
+    }
+
+    /// `branch.<branch>.remote`, the remote `branch` tracks.
+    #[must_use]
+    pub fn branch_remote(branch: &BranchName) -> Self {
+        Self(format!("branch.{branch}.remote"))
+    }
+
+    /// `branch.<branch>.merge`, the reference on its remote that `branch` tracks.
+    #[must_use]
+    pub fn branch_merge(branch: &BranchName) -> Self {
+        Self(format!("branch.{branch}.merge"))
+    }
+
+    /// `receive.denyCurrentBranch`, whether and how a push may update the checked-out branch.
+    #[must_use]
+    pub fn receive_deny_current_branch() -> Self {
+        Self("receive.denyCurrentBranch".to_owned())
+    }
+}
+
+impl AsRef<str> for GitConfigKey {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for GitConfigKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
 /// A symbolic or concrete revision expression interpreted by Git.
 #[nutype(
     validate(predicate = |value| !value.trim().is_empty()),

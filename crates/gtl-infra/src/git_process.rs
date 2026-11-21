@@ -374,6 +374,41 @@ pub(crate) fn run_unattended(
     )
 }
 
+/// Runs Git as [`run_unattended`] does, but killing it and the processes it started, such as
+/// hooks and checkout filters, once `timeout` passes, and waiting on its output without polling.
+pub(crate) fn run_unattended_until(
+    repo: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> anyhow::Result<GitProcessOutput> {
+    let mut command = command();
+    command
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never");
+    run_program(command, timeout)
+}
+
+/// Runs `command`, Git or another program, with nothing on its standard input, killing it and
+/// the processes it started once `timeout` passes.
+pub(crate) fn run_program(
+    mut command: Command,
+    timeout: Duration,
+) -> anyhow::Result<GitProcessOutput> {
+    command.stdin(Stdio::null());
+    let program = command.get_program().to_string_lossy().into_owned();
+    let output = with_deadline(Instant::now() + timeout, || capture(command))
+        .with_context(|| format!("running {program}"))?;
+    Ok(GitProcessOutput {
+        stdout: String::from_utf8(output.stdout)
+            .with_context(|| format!("{program}'s output was not valid UTF-8"))?,
+        stderr: String::from_utf8_lossy_owned(output.stderr),
+        exit_code: output.exit_code,
+    })
+}
+
 fn run_timed_command(
     mut command: Command,
     cancellation: &AtomicBool,

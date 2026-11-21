@@ -12,6 +12,7 @@ mod extension_filter_store;
 mod file_system_client;
 mod git_client;
 mod html_renderer;
+mod peer_checkouts;
 mod project_catalogue;
 mod project_client;
 mod project_comparison_reader;
@@ -40,6 +41,7 @@ pub use html_renderer::{
     ArtifactCurrentReviewComment, ArtifactFileReview, ArtifactReview, ArtifactReviewComment,
     HtmlRenderer,
 };
+pub use peer_checkouts::{LfsCopy, PeerCheckouts, PeerProbeError, SharedPeerCheckouts};
 #[cfg(any(test, feature = "testing"))]
 pub use project_catalogue::InMemoryProjectCatalogue;
 pub use project_catalogue::{

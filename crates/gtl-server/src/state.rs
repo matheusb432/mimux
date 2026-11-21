@@ -31,6 +31,7 @@ pub(crate) struct AppState {
     pub(crate) project_statuses: crate::project_statuses::ProjectStatusMonitor,
     pub(crate) worktree_statuses: crate::worktree_statuses::WorktreeStatusCache,
     pub(crate) project_branches: crate::project_branches::ProjectBranchesHub,
+    pub(crate) peer_checkouts: gtl_application::ports::SharedPeerCheckouts,
     pub(crate) project_branch_watches: Arc<tokio::sync::Semaphore>,
     pub(crate) artifacts: StoreArtifacts,
     pub(crate) renderer: ArtifactRenderer,
@@ -58,7 +59,7 @@ impl AppState {
         database: SqliteAppState,
         data_root: &Path,
         user_settings: TomlSettingsStore,
-        peers: crate::project_branches::GitPeers,
+        box_sync: crate::project_branches::GitBoxSync,
     ) -> anyhow::Result<Self> {
         let status_workers = StatusWorkers::start().context("starting status workers")?;
         Ok(Self {
@@ -84,7 +85,8 @@ impl AppState {
                 database.clone(),
             )
             .context("starting the worktree status cache")?,
-            project_branches: crate::project_branches::ProjectBranchesHub::new(peers),
+            project_branches: crate::project_branches::ProjectBranchesHub::new(box_sync.peers),
+            peer_checkouts: box_sync.peer_checkouts,
             project_branch_watches: Arc::new(tokio::sync::Semaphore::new(16)),
             artifacts: StoreArtifacts,
             renderer: ArtifactRenderer,

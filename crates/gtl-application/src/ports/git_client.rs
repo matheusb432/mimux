@@ -6,8 +6,8 @@ use std::{
 use gtl_models::{
     diffs::{Commit, CommitId, DiffLineCount, ExtensionSelection},
     git::{
-        AheadBehind, BranchName, CommitCount, GitDiffSpec, GitEffectMode, GitHead, GitObjectId,
-        GitRange, GitRefName, GitRevision, RemoteName, RemoteUrl, TagName,
+        AheadBehind, BranchName, CommitCount, GitConfigKey, GitDiffSpec, GitEffectMode, GitHead,
+        GitObjectId, GitRange, GitRefName, GitRevision, RemoteName, RemoteUrl, TagName,
     },
     paths::{RepositoryRelativePath, RepositoryRoot},
     repository::{PathCount, working_tree::CommitFile},
@@ -342,6 +342,57 @@ pub trait GitClient: Clone + Send + Sync + 'static {
             GitEffect::Applied(_) => GitEffect::Applied(()),
             GitEffect::Rejected(detail) => GitEffect::Rejected(detail),
         })
+    }
+
+    /// Merges `revision` into the checked-out branch only when that fast-forwards it, with
+    /// nothing to answer a prompt, giving up once `timeout` passes; hooks such as `post-merge`
+    /// and checkout filters run as they do for a merge in a terminal.
+    fn fast_forward_unattended(
+        &self,
+        repo_path: &RepositoryRoot,
+        revision: &GitRevision,
+        _timeout: std::time::Duration,
+    ) -> anyhow::Result<GitEffect<String>> {
+        self.fast_forward(repo_path, revision)
+    }
+
+    /// Every value of `key` in the repository's own configuration file, ignoring global, system
+    /// and included files; none when it is unset.
+    fn local_config_values(
+        &self,
+        _repo_path: &RepositoryRoot,
+        _key: &GitConfigKey,
+    ) -> anyhow::Result<Vec<String>> {
+        anyhow::bail!("Git client does not read configuration")
+    }
+
+    /// Sets `key` to `value` alone in the repository's own configuration file.
+    fn replace_local_config(
+        &self,
+        _repo_path: &RepositoryRoot,
+        _key: &GitConfigKey,
+        _value: &str,
+    ) -> anyhow::Result<GitEffect<()>> {
+        anyhow::bail!("Git client does not write configuration")
+    }
+
+    /// Removes every value of `key` from the repository's own configuration file.
+    fn unset_local_config(
+        &self,
+        _repo_path: &RepositoryRoot,
+        _key: &GitConfigKey,
+    ) -> anyhow::Result<GitEffect<()>> {
+        anyhow::bail!("Git client does not write configuration")
+    }
+
+    /// Adds a remote named `remote` fetching from `url`, with Git's default fetch refspec.
+    fn add_remote(
+        &self,
+        _repo_path: &RepositoryRoot,
+        _remote: &RemoteName,
+        _url: &RemoteUrl,
+    ) -> anyhow::Result<GitEffect<()>> {
+        anyhow::bail!("Git client does not add remotes")
     }
 
     fn create_annotated_tag(

@@ -4,6 +4,7 @@
 //! status watches, and the launch of its diff window; mimux-server serves its routes on its own
 //! listener and on gtl's local socket.
 
+mod box_sync;
 mod diff_window;
 #[cfg(any(test, feature = "testing"))]
 mod harness;
@@ -21,16 +22,18 @@ pub use diff_window::DiffWindowCommand;
 #[cfg(feature = "testing")]
 pub use gtl_application::ports::InMemoryProjectCatalogue;
 pub use gtl_application::ports::{
-    NewCatalogueProject, ProjectCatalogue, ProjectCatalogueAccessError,
-    RegisterCatalogueProjectError, SetCatalogueProjectStatusError, SharedProjectCatalogue,
+    NewCatalogueProject, PeerCheckouts, ProjectCatalogue, ProjectCatalogueAccessError,
+    RegisterCatalogueProjectError, SetCatalogueProjectStatusError, SharedPeerCheckouts,
+    SharedProjectCatalogue,
 };
 pub use gtl_infra::{
     app_state::legacy_import::LegacyImport,
+    peer_checkouts::SshPeerCheckouts,
     record_kinds::{GitApplied, GitRecordKind, GitRecordKinds},
 };
 pub use gtl_local_transport::{LocalEndpoint, LocalListener};
 #[cfg(feature = "testing")]
 pub use harness::ServerHarness;
 pub use module::{GitModule, GitSettings, SERVICE_NAMES};
-pub use project_branches::{GitPeers, ProjectBranchUpdates, ProjectBranchWatches};
+pub use project_branches::{GitBoxSync, GitPeers, ProjectBranchUpdates, ProjectBranchWatches};
 pub use project_membership::GitProjectMembership;

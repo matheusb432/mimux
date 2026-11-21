@@ -46,4 +46,15 @@ Test SQL ordering and pagination, and watcher fallback and cancellation, when th
 Its fetcher runs `git fetch` for those remotes in every active project's checkout on a fixed interval whether or not anything watches, bounded per fetch and with Git's and SSH's prompts off, so behind counts follow the remotes; [the application slice](../../../crates/gtl-application/src/projects/branches.rs) owns the comparisons and the fetch, and the worker's constants own the intervals.
 [Branch state watches](../../../crates/gtl-server/src/project_branches.rs) admit the service's streams and mimux-server's browser stream, `StreamOpen.git_branches`, under one watcher limit.
 Which checkouts need a look and whether Push is offered are [the branch state's own rules](../../../crates/gtl-models/src/projects/branches.rs), which both clients follow.
-The server test [project_branches](../../../crates/gtl-server/src/server/tests/project_branches.rs) covers the stream and push against real repositories.
+The server test [project_branches](../../../crates/gtl-server/src/server/tests/project_branches.rs) covers the stream, push, and a box sync round against real repositories.
+
+### Box sync
+
+Each fetch round also keeps the checkouts the boxes share converged and fast-forwarded, through [the box sync](../../../crates/gtl-server/src/box_sync.rs); each box writes to its own checkouts only, so the two boxes together cover both directions.
+
+- Before the fetch, one SSH probe per peer asks which active projects checked out here the peer also holds at the same absolute path; an unreachable peer holds none that round, so its checkouts keep their configuration and stay as they are.
+- For each shared checkout, [convergence](../../../crates/gtl-application/src/projects/converge_peer_remotes.rs) gives it a remote named after each peer holding it, at `<peer>:<path>` with no push URL, accepts pushes into its checked-out branch (`receive.denyCurrentBranch=updateInstead`), and, when `[remote] upstream` names one of those peers, has its checked-out branch track that peer's branch of the same name. It reads each key first and writes only drifted ones, and it never removes a remote.
+- After the fetch, [the fast-forward](../../../crates/gtl-application/src/projects/fast_forward_from_peer.rs) reads the checkout's status and refs again and applies [`PeerSync`](../../../crates/gtl-models/src/projects/branches.rs) to each peer's copy: a clean checkout whose branch is only behind first copies the peer's missing Git LFS objects, when it uses Git LFS, then runs `git merge --ff-only`, so `post-merge` hooks fire. A checkout with uncommitted changes, or one that diverged, is held, and the branch state shows the same rule's verdict, since it compares the same remote-tracking refs. Linked worktrees are left alone.
+- [The SSH adapter](../../../crates/gtl-infra/src/peer_checkouts.rs) runs the probe and `rsync` without prompts, and every step is bounded by its owner's constants; a failure in one checkout is logged and leaves the others to go on.
+
+mimux-server passes `[remote] hosts` and `[remote] upstream` with that adapter as the module's `GitBoxSync`; the test harness defaults to peers it cannot reach and can map each peer to a local directory instead, and runs a round on demand.

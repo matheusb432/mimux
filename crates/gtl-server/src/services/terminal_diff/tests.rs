@@ -79,7 +79,10 @@ async fn state(data: &Path) -> TestResult<AppState> {
         gtl_infra::app_state::SqliteAppState::open_for_test(data).await?,
         data,
         TomlSettingsStore::new(None),
-        crate::GitPeers::default(),
+        crate::GitBoxSync {
+            peers: crate::GitPeers::default(),
+            peer_checkouts: std::sync::Arc::new(gtl_infra::testing::LocalPeerCheckouts::default()),
+        },
     )?)
 }
 

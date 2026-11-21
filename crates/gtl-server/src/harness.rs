@@ -5,8 +5,8 @@ use std::{
 };
 
 use anyhow::{Context as _, anyhow};
-use gtl_application::ports::InMemoryProjectCatalogue;
-use gtl_infra::user_config::TomlSettingsStore;
+use gtl_application::ports::{InMemoryProjectCatalogue, SharedPeerCheckouts};
+use gtl_infra::{testing::LocalPeerCheckouts, user_config::TomlSettingsStore};
 use gtl_local_transport::{LocalEndpoint, LocalListener};
 use tokio::{sync::oneshot, task::JoinHandle};
 use tonic::transport::Channel;
@@ -50,6 +50,25 @@ impl ServerHarness {
         peers: crate::GitPeers,
         catalogue: Arc<InMemoryProjectCatalogue>,
     ) -> anyhow::Result<Self> {
+        Self::start_with_peer_checkouts(
+            data_root,
+            settings_path,
+            peers,
+            Arc::new(LocalPeerCheckouts::default()),
+            catalogue,
+        )
+        .await
+    }
+
+    /// Starts the module reaching the peers' checkouts through `peer_checkouts`; the other
+    /// starts find every peer unreachable, so the box sync changes nothing.
+    pub async fn start_with_peer_checkouts(
+        data_root: &Path,
+        settings_path: Option<PathBuf>,
+        peers: crate::GitPeers,
+        peer_checkouts: SharedPeerCheckouts,
+        catalogue: Arc<InMemoryProjectCatalogue>,
+    ) -> anyhow::Result<Self> {
         let endpoint = LocalEndpoint::from_root(data_root)?;
         let listener = LocalListener::bind(&endpoint, Duration::from_secs(1)).await?;
         let database_path = data_root.join("mimux.db");
@@ -61,7 +80,10 @@ impl ServerHarness {
             catalogue.clone(),
             data_root,
             TomlSettingsStore::new(settings_path),
-            peers,
+            crate::GitBoxSync {
+                peers,
+                peer_checkouts,
+            },
             None,
         )
         .await?;
@@ -113,6 +135,13 @@ impl ServerHarness {
     #[must_use]
     pub fn project_status_monitor_ticks(&self) -> u64 {
         self.state.project_statuses.ticks()
+    }
+
+    /// Runs a fetch round, with the box sync around it, now rather than on schedule, and returns
+    /// once it ended.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn run_fetch_round(&self) {
+        self.state.project_branches.run_round().await;
     }
 
     /// The project catalogue the module reads, which stands in for core's.

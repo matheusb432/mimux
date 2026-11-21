@@ -6,7 +6,9 @@
 //! status monitor's updates; a project whose status changed, or every project after a fetch
 //! round, has its branch compared with its remotes again, and linked worktrees are read again on
 //! a short interval, since the monitor does not watch them. The fetcher fetches each project's
-//! compared remotes every few minutes, whether or not anything watches.
+//! compared remotes every few minutes, whether or not anything watches, inside the box sync's
+//! round: [`crate::box_sync`] converges the peer remotes before the fetch and fast-forwards
+//! checkouts from the peers after it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -102,20 +104,51 @@ impl BranchesRead {
     }
 }
 
-/// The remote names of the other boxes, which name their peer remotes in each checkout.
+/// The remote names of the other boxes, which name their peer remotes in each checkout, and the
+/// one this box's branches track.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GitPeers(Vec<RemoteName>);
+pub struct GitPeers {
+    remotes: Vec<RemoteName>,
+    upstream: Option<RemoteName>,
+}
 
 impl GitPeers {
     /// Takes each box name that is a valid remote name, and leaves out the rest.
     pub fn from_box_names<Name: Into<String>>(names: impl IntoIterator<Item = Name>) -> Self {
-        Self(
-            names
+        Self {
+            remotes: names
                 .into_iter()
                 .filter_map(|name| RemoteName::try_new(name.into()).ok())
                 .collect(),
-        )
+            upstream: None,
+        }
     }
+
+    /// Names the box whose branches this box's checkouts track; a name that is not among the
+    /// peers is ignored.
+    #[must_use]
+    pub fn with_upstream<Name: Into<String>>(mut self, upstream: Option<Name>) -> Self {
+        self.upstream = upstream
+            .and_then(|name| RemoteName::try_new(name.into()).ok())
+            .filter(|upstream| self.remotes.contains(upstream));
+        self
+    }
+
+    pub(crate) fn remotes(&self) -> &[RemoteName] {
+        &self.remotes
+    }
+
+    pub(crate) const fn upstream(&self) -> Option<&RemoteName> {
+        self.upstream.as_ref()
+    }
+}
+
+/// How the git module reaches the other boxes: their remote names, and their checkouts for the
+/// box sync.
+#[derive(Clone)]
+pub struct GitBoxSync {
+    pub peers: GitPeers,
+    pub peer_checkouts: gtl_application::ports::SharedPeerCheckouts,
 }
 
 /// Branches a push moved, which the worker compares with their remotes on its next pass
@@ -132,23 +165,47 @@ enum PushedBranches {
 #[derive(Clone)]
 pub(crate) struct ProjectBranchesHub {
     snapshot: watch::Sender<SharedSnapshot>,
+    pub(crate) peers: GitPeers,
     remotes: BranchRemotes,
     /// Wakes the worker when a watcher joins, a push finished, or a fetch round ended.
     wake: Arc<Notify>,
     pushed_branches: Arc<Mutex<PushedBranches>>,
     /// Counts finished fetch rounds, so the worker compares every branch again after one.
     fetch_rounds: watch::Sender<u64>,
+    /// Counts requests for a fetch round ahead of schedule.
+    round_requests: watch::Sender<u64>,
+    /// The last request a finished fetch round started after.
+    rounds_served: watch::Sender<u64>,
 }
 
 impl ProjectBranchesHub {
     pub(crate) fn new(peers: GitPeers) -> Self {
         Self {
             snapshot: watch::Sender::new(None),
-            remotes: BranchRemotes::new(peers.0),
+            remotes: BranchRemotes::new(peers.remotes.iter().cloned()),
+            peers,
             wake: Arc::new(Notify::new()),
             pushed_branches: Arc::new(Mutex::new(PushedBranches::None)),
             fetch_rounds: watch::Sender::new(0),
+            round_requests: watch::Sender::new(0),
+            rounds_served: watch::Sender::new(0),
         }
+    }
+
+    /// Has the fetcher run a round now rather than on schedule, and returns once a round that
+    /// started after the request ended.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) async fn run_round(&self) {
+        let mut request = 0;
+        self.round_requests.send_modify(|requests| {
+            *requests += 1;
+            request = *requests;
+        });
+        let _ = self
+            .rounds_served
+            .subscribe()
+            .wait_for(|served| *served >= request)
+            .await;
     }
 
     /// Follows the state, which is `None` until the worker read it.
@@ -337,20 +394,38 @@ async fn active_projects(state: &AppState) -> Vec<ViewerProject> {
 }
 
 async fn fetch_periodically(state: AppState) {
-    tokio::time::sleep(FETCH_FIRST_DELAY).await;
+    let hub = state.project_branches.clone();
+    let mut requests = hub.round_requests.subscribe();
+    wait_for_round(&mut requests, FETCH_FIRST_DELAY).await;
     loop {
+        let request = *requests.borrow_and_update();
         fetch_round(&state).await;
-        state
-            .project_branches
-            .fetch_rounds
-            .send_modify(|rounds| *rounds += 1);
-        state.project_branches.wake.notify_one();
-        tokio::time::sleep(FETCH_INTERVAL).await;
+        hub.fetch_rounds.send_modify(|rounds| *rounds += 1);
+        hub.rounds_served.send_replace(request);
+        hub.wake.notify_one();
+        wait_for_round(&mut requests, FETCH_INTERVAL).await;
     }
 }
 
+/// Waits `delay`, or less when a round is requested.
+async fn wait_for_round(requests: &mut watch::Receiver<u64>, delay: Duration) {
+    tokio::select! {
+        () = tokio::time::sleep(delay) => {}
+        Ok(()) = requests.changed() => {}
+    }
+}
+
+/// Converges the peer remotes of the checkouts the other boxes hold too, fetches every active
+/// project's compared remotes, then fast-forwards those checkouts from the peers.
 async fn fetch_round(state: &AppState) {
     let projects = active_projects(state).await;
+    let shared = crate::box_sync::shared_checkouts(state, &projects).await;
+    crate::box_sync::converge_remotes(state, &shared).await;
+    fetch_projects(state, projects).await;
+    crate::box_sync::fast_forward(state, &shared).await;
+}
+
+async fn fetch_projects(state: &AppState, projects: Vec<ViewerProject>) {
     stream::iter(projects)
         .map(|project| {
             let git = state.git;

@@ -72,7 +72,7 @@ pub fn read_checkout_head(
     }
 }
 
-fn read_divergence(
+pub(crate) fn read_divergence(
     git: &impl GitClient,
     path: &RepositoryRoot,
     remote: &RemoteName,

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::Context as _;
 use gtl_server::{
-    DiffWindowCommand, GitModule, GitPeers, GitProjectMembership, GitSettings, LegacyImport,
+    DiffWindowCommand, GitBoxSync, GitModule, GitProjectMembership, GitSettings, LegacyImport,
     LocalEndpoint, LocalListener, ProjectBranchWatches,
 };
 use mimux_application::ports::GitProjects;
@@ -137,7 +137,7 @@ impl GitModuleHost {
         catalogue: gtl_server::SharedProjectCatalogue,
         data_root: &GitDataRoot,
         settings: GitSettings,
-        peers: GitPeers,
+        box_sync: GitBoxSync,
         diff_window: Option<DiffWindowCommand>,
         shutdown: &CancellationToken,
     ) -> anyhow::Result<Self> {
@@ -149,7 +149,7 @@ impl GitModuleHost {
             catalogue,
             &data_root.0,
             settings,
-            peers,
+            box_sync,
             diff_window,
         )
         .await

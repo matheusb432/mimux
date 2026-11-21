@@ -1273,6 +1273,59 @@ impl GitClient for ScriptedGitClient {
             str::to_string,
         )
     }
+    /// Reads one scripted response, whose lines are the values; a rejection reads as unset.
+    fn local_config_values(
+        &self,
+        repo_path: &RepositoryRoot,
+        key: &gtl_models::git::GitConfigKey,
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(scripted_capture(
+            self,
+            repo_path,
+            &["config", "--local", "--get-all", key.as_ref()],
+        )?
+        .map_or_else(Vec::new, |values| {
+            values.lines().map(str::to_owned).collect()
+        }))
+    }
+    fn replace_local_config(
+        &self,
+        repo_path: &RepositoryRoot,
+        key: &gtl_models::git::GitConfigKey,
+        value: &str,
+    ) -> anyhow::Result<GitEffect<()>> {
+        scripted_effect(
+            self,
+            repo_path,
+            &["config", "--local", "--replace-all", key.as_ref(), value],
+            |_| (),
+        )
+    }
+    fn unset_local_config(
+        &self,
+        repo_path: &RepositoryRoot,
+        key: &gtl_models::git::GitConfigKey,
+    ) -> anyhow::Result<GitEffect<()>> {
+        scripted_effect(
+            self,
+            repo_path,
+            &["config", "--local", "--unset-all", key.as_ref()],
+            |_| (),
+        )
+    }
+    fn add_remote(
+        &self,
+        repo_path: &RepositoryRoot,
+        remote: &RemoteName,
+        url: &RemoteUrl,
+    ) -> anyhow::Result<GitEffect<()>> {
+        scripted_effect(
+            self,
+            repo_path,
+            &["remote", "add", remote.as_ref(), url.as_ref()],
+            |_| (),
+        )
+    }
     fn push_branch(
         &self,
         repo_path: &RepositoryRoot,

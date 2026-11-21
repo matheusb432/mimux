@@ -1,9 +1,11 @@
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
-use gtl_infra::testing::TestRepository;
+use gtl_infra::testing::{LocalPeerCheckouts, TestRepository};
 use gtl_models::{
-    git::{AheadBehind, CommitCount, GitHead},
-    projects::branches::{CheckoutHead, ProjectBranches, ProjectCheckout, RemoteDivergence},
+    git::{AheadBehind, CommitCount, GitHead, RemoteName},
+    projects::branches::{
+        CheckoutHead, PeerSync, ProjectBranches, ProjectCheckout, RemoteDivergence, RemotePeerSync,
+    },
     repository::status::StatusChanges,
 };
 use gtl_wire::{
@@ -264,6 +266,182 @@ async fn a_push_shows_in_the_watch_before_the_status_monitor_reads_the_checkout_
         remote_divergences(project) == [("origin".to_owned(), counts(0, 0))]
     })
     .await?;
+    drop(stream);
+    server.stop().await?;
+    Ok(())
+}
+
+/// A project checked out here and, one commit ahead, on the `tower` box below `tower_root`.
+fn checkout_behind_tower(
+    projects: &Path,
+    tower_root: &Path,
+    name: &str,
+) -> (TestRepository, TestRepository) {
+    let local = TestRepository::init(projects.join(name));
+    local.commit_all("base");
+    let tower = TestRepository::init(LocalPeerCheckouts::checkout_below(tower_root, local.path()));
+    tower.git(&[
+        "pull",
+        "-q",
+        local.path().to_str().unwrap_or_default(),
+        "main",
+    ]);
+    tower.commit_all("landed on the tower");
+    (local, tower)
+}
+
+fn peer_syncs(project: &ProjectBranches) -> Vec<RemotePeerSync> {
+    project.checkout.peer_syncs()
+}
+
+#[tokio::test]
+#[serial(server_tracing)]
+async fn a_fetch_round_converges_box_remotes_and_fast_forwards_only_clean_checkouts_behind_a_peer()
+-> TestResult {
+    let directory = tempfile::tempdir()?;
+    let projects = directory.path().join("projects");
+    let tower_root = directory.path().join("tower");
+    let gus_root = directory.path().join("gus");
+    let (clean, clean_on_tower) = checkout_behind_tower(&projects, &tower_root, "clean");
+    let (dirty, _) = checkout_behind_tower(&projects, &tower_root, "dirty");
+    dirty.write("draft.txt", "unsaved\n");
+    let dirty_head = dirty.git(&["rev-parse", "HEAD"]);
+    let (diverged, _) = checkout_behind_tower(&projects, &tower_root, "diverged");
+    let diverged_head = diverged.commit_all("only on this box");
+    let solo = TestRepository::init(projects.join("solo"));
+    solo.commit_all("base");
+    let clean_on_gus =
+        TestRepository::init(LocalPeerCheckouts::checkout_below(&gus_root, clean.path()));
+    clean_on_gus.git(&["pull", "-q", clean.path().to_str().ok_or("path")?, "main"]);
+
+    let tower = RemoteName::try_new("tower")?;
+    let gus = RemoteName::try_new("gus")?;
+    let server = ServerHarness::start_with_peer_checkouts(
+        directory.path(),
+        None,
+        GitPeers::from_box_names(["tower", "gus"]).with_upstream(Some("tower")),
+        Arc::new(LocalPeerCheckouts::new([
+            (tower.clone(), tower_root.clone()),
+            (gus.clone(), gus_root.clone()),
+        ])),
+        Arc::default(),
+    )
+    .await?;
+    let mut client = ProjectServiceClient::new(server.native_channel());
+    for (id, repository) in [
+        ("CLN", &clean),
+        ("DRT", &dirty),
+        ("DIV", &diverged),
+        ("SOL", &solo),
+    ] {
+        let title = repository
+            .path()
+            .file_name()
+            .ok_or("name")?
+            .to_string_lossy();
+        create_project(&mut client, id, &title, repository.path()).await?;
+    }
+
+    server.run_fetch_round().await;
+
+    let peer_url = |root: &Path, repository: &TestRepository| {
+        LocalPeerCheckouts::checkout_below(root, repository.path())
+            .to_string_lossy()
+            .into_owned()
+    };
+    for repository in [&clean, &dirty, &diverged] {
+        assert_eq!(
+            repository.git(&["config", "--local", "remote.tower.url"]),
+            peer_url(&tower_root, repository)
+        );
+        assert_eq!(
+            repository.git(&["config", "--local", "receive.denyCurrentBranch"]),
+            "updateInstead"
+        );
+        assert_eq!(
+            repository.git(&["config", "--local", "branch.main.remote"]),
+            "tower"
+        );
+        assert_eq!(
+            repository.git(&["config", "--local", "branch.main.merge"]),
+            "refs/heads/main"
+        );
+    }
+    assert_eq!(
+        clean.git(&["config", "--local", "remote.gus.url"]),
+        peer_url(&gus_root, &clean)
+    );
+    assert_eq!(
+        dirty.git(&["remote"]),
+        "tower",
+        "only peers holding it get a remote"
+    );
+    assert_eq!(solo.git(&["remote"]), "", "no peer holds it");
+
+    assert_eq!(
+        clean.git(&["rev-parse", "HEAD"]),
+        clean_on_tower.git(&["rev-parse", "HEAD"])
+    );
+    assert_eq!(dirty.git(&["rev-parse", "HEAD"]), dirty_head);
+    assert!(dirty.path().join("draft.txt").exists());
+    assert_eq!(diverged.git(&["rev-parse", "HEAD"]), diverged_head);
+
+    let mut stream = client
+        .watch_project_branches(v1::WatchProjectBranchesRequest::default())
+        .await?
+        .into_inner();
+    let one = CommitCount::new(1);
+    let expected = [
+        (
+            "CLN",
+            vec![
+                RemotePeerSync {
+                    remote: tower.clone(),
+                    sync: PeerSync::Idle,
+                },
+                RemotePeerSync {
+                    remote: gus.clone(),
+                    sync: PeerSync::Idle,
+                },
+            ],
+        ),
+        (
+            "DRT",
+            vec![RemotePeerSync {
+                remote: tower.clone(),
+                sync: PeerSync::HeldByChanges { behind: one },
+            }],
+        ),
+        (
+            "DIV",
+            vec![RemotePeerSync {
+                remote: tower.clone(),
+                sync: PeerSync::HeldByDivergence {
+                    ahead: one,
+                    behind: one,
+                },
+            }],
+        ),
+    ];
+    let deadline = tokio::time::Instant::now() + WATCH_DEADLINE;
+    let mut last = Vec::new();
+    while last != expected {
+        let response = tokio::time::timeout_at(deadline, stream.message())
+            .await
+            .map_err(|_| format!("the watch never showed the expected syncs; last: {last:?}"))??
+            .ok_or("the watch ended")?;
+        let snapshot = decode_snapshot(response)?;
+        last = expected
+            .iter()
+            .filter_map(|(id, _)| {
+                let project = snapshot
+                    .projects()
+                    .iter()
+                    .find(|project| project.id.as_ref() == *id)?;
+                Some((*id, peer_syncs(project)))
+            })
+            .collect();
+    }
     drop(stream);
     server.stop().await?;
     Ok(())

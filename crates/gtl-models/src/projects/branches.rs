@@ -2,7 +2,7 @@
 //! remotes it is compared with, and its linked worktrees.
 
 use crate::{
-    git::{AheadBehind, BranchName, RemoteName},
+    git::{AheadBehind, BranchName, CommitCount, RemoteName},
     paths::ProjectName,
     projects::catalogue::ProjectId,
     repository::{status::StatusChanges, worktree_status::WorktreeStatus},
@@ -68,6 +68,61 @@ impl CheckoutHead {
     }
 }
 
+/// What the box sync does with a checkout's branch for one peer remote, the remote named after
+/// another box, as that remote's last fetch recorded it. Each box only fast-forwards its own
+/// checkouts, so a branch that is ahead is left for the peer to pull.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerSync {
+    /// Both copies match, the peer lacks the branch, the branch is only ahead, or the counts
+    /// could not be read.
+    Idle,
+    /// The branch is only behind and the checkout has no uncommitted change.
+    FastForward { behind: CommitCount },
+    /// The branch is only behind, but the checkout has uncommitted changes, tracked or
+    /// untracked, or its changes could not be read.
+    HeldByChanges { behind: CommitCount },
+    /// Each copy has commits the other lacks.
+    HeldByDivergence {
+        ahead: CommitCount,
+        behind: CommitCount,
+    },
+}
+
+impl PeerSync {
+    /// Decides what the sync does with a branch at `divergence` from a peer's copy, in a checkout
+    /// with `changes`.
+    #[must_use]
+    pub fn decide(divergence: RemoteDivergence, changes: StatusChanges) -> Self {
+        let RemoteDivergence::Counted(AheadBehind { ahead, behind }) = divergence else {
+            return Self::Idle;
+        };
+        match (ahead.into_inner(), behind.into_inner(), changes) {
+            (_, 0, _) => Self::Idle,
+            (0, _, StatusChanges::Clean) => Self::FastForward { behind },
+            (0, _, StatusChanges::Changed { .. } | StatusChanges::Unavailable) => {
+                Self::HeldByChanges { behind }
+            }
+            _ => Self::HeldByDivergence { ahead, behind },
+        }
+    }
+
+    /// Whether the sync holds the checkout back, which the checkout's owner resolves.
+    #[must_use]
+    pub const fn is_held(self) -> bool {
+        matches!(
+            self,
+            Self::HeldByChanges { .. } | Self::HeldByDivergence { .. }
+        )
+    }
+}
+
+/// One peer remote's [`PeerSync`] for a checkout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePeerSync {
+    pub remote: RemoteName,
+    pub sync: PeerSync,
+}
+
 /// The linked worktrees with work in them, compared with the project's comparison branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedWorktrees {
@@ -114,6 +169,31 @@ impl ProjectCheckout {
     }
 }
 
+impl ProjectCheckout {
+    /// What the box sync does with the checked-out branch for each compared remote other than
+    /// `origin`, in comparison order. An absent checkout, or a head that is not a branch, has
+    /// nothing to sync; linked worktrees are left alone.
+    #[must_use]
+    pub fn peer_syncs(&self) -> Vec<RemotePeerSync> {
+        let Self::Present {
+            head: CheckoutHead::Branch { remotes, .. },
+            changes,
+            ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        remotes
+            .iter()
+            .filter(|remote| remote.remote != RemoteName::origin())
+            .map(|remote| RemotePeerSync {
+                remote: remote.remote.clone(),
+                sync: PeerSync::decide(remote.divergence, *changes),
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectBranches {
     pub id: ProjectId,
@@ -147,7 +227,6 @@ impl ProjectBranchesSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::CommitCount;
 
     fn remote(name: &str, divergence: RemoteDivergence) -> RemoteBranch {
         RemoteBranch {
@@ -202,6 +281,91 @@ mod tests {
             }
             .needs_look()
         );
+    }
+
+    #[test]
+    fn a_peer_copy_is_fast_forwarded_only_when_the_branch_is_only_behind_and_clean() {
+        use crate::repository::PathCount;
+        let changed = StatusChanges::Changed {
+            tracked: PathCount::new(0),
+            untracked: PathCount::new(1),
+        };
+        let count = CommitCount::new;
+        let cases = [
+            (counted(0, 0), StatusChanges::Clean, PeerSync::Idle),
+            (counted(0, 0), changed, PeerSync::Idle),
+            (counted(3, 0), changed, PeerSync::Idle),
+            (
+                RemoteDivergence::Missing,
+                StatusChanges::Clean,
+                PeerSync::Idle,
+            ),
+            (RemoteDivergence::Unavailable, changed, PeerSync::Idle),
+            (
+                counted(0, 2),
+                StatusChanges::Clean,
+                PeerSync::FastForward { behind: count(2) },
+            ),
+            (
+                counted(0, 2),
+                changed,
+                PeerSync::HeldByChanges { behind: count(2) },
+            ),
+            (
+                counted(0, 2),
+                StatusChanges::Unavailable,
+                PeerSync::HeldByChanges { behind: count(2) },
+            ),
+            (
+                counted(1, 2),
+                StatusChanges::Clean,
+                PeerSync::HeldByDivergence {
+                    ahead: count(1),
+                    behind: count(2),
+                },
+            ),
+            (
+                counted(1, 2),
+                changed,
+                PeerSync::HeldByDivergence {
+                    ahead: count(1),
+                    behind: count(2),
+                },
+            ),
+        ];
+        for (divergence, changes, expected) in cases {
+            assert_eq!(
+                PeerSync::decide(divergence, changes),
+                expected,
+                "{divergence:?} with {changes:?}"
+            );
+        }
+        assert!(PeerSync::HeldByChanges { behind: count(1) }.is_held());
+        assert!(!PeerSync::FastForward { behind: count(1) }.is_held());
+    }
+
+    #[test]
+    fn peer_syncs_cover_each_peer_remote_of_a_checked_out_branch_but_not_origin() {
+        let checkout = on_branch(vec![
+            remote("origin", counted(0, 4)),
+            remote("tower", counted(0, 1)),
+        ]);
+        assert_eq!(
+            checkout.peer_syncs(),
+            vec![RemotePeerSync {
+                remote: RemoteName::try_new("tower").unwrap(),
+                sync: PeerSync::FastForward {
+                    behind: CommitCount::new(1)
+                },
+            }]
+        );
+        let detached = ProjectCheckout::Present {
+            head: CheckoutHead::Detached,
+            changes: StatusChanges::Clean,
+            linked: None,
+        };
+        assert_eq!(detached.peer_syncs(), Vec::new());
+        assert_eq!(ProjectCheckout::Absent.peer_syncs(), Vec::new());
     }
 
     #[test]

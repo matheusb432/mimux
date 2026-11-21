@@ -14,6 +14,7 @@ mod git_capture;
 pub mod git_client;
 mod git_process;
 mod history_projects;
+pub mod peer_checkouts;
 mod project_comparison_reader;
 pub mod project_repository_client;
 pub mod project_status_watch;

@@ -20,7 +20,7 @@ use gtl_local_transport::LocalListener;
 
 use crate::{
     DiffWindowCommand,
-    project_branches::{GitPeers, ProjectBranchesTasks},
+    project_branches::{GitBoxSync, ProjectBranchesTasks},
     server,
     state::AppState,
     viewer_runtime,
@@ -62,8 +62,9 @@ impl GitModule {
     /// Starts the module on the application database at `database_path`, whose git catalog is
     /// applied, for the projects `catalogue` lists, with gtl's data root holding its artifacts,
     /// diffs and the legacy `gtl.db` this start imports. Branches are compared with `origin` and
-    /// with the remotes named after `peers`, the other boxes. `diff_window` shows the diffs
-    /// `gtl diff` opens; without it they render as artifacts.
+    /// with the remotes named after `box_sync`'s peers, the other boxes, whose checkouts the box
+    /// sync reaches through its adapter. `diff_window` shows the diffs `gtl diff` opens; without it
+    /// they render as artifacts.
     ///
     /// The first start after the module's settings moved out of config.toml imports its
     /// `[[projects]]` entries into the git projects' settings; gtl ignores them from then on.
@@ -80,7 +81,7 @@ impl GitModule {
         catalogue: SharedProjectCatalogue,
         data_root: &Path,
         settings: GitSettings,
-        peers: GitPeers,
+        box_sync: GitBoxSync,
         diff_window: Option<DiffWindowCommand>,
     ) -> anyhow::Result<Self> {
         Self::start_with_settings(
@@ -88,7 +89,7 @@ impl GitModule {
             catalogue,
             data_root,
             settings.store(),
-            peers,
+            box_sync,
             diff_window,
         )
         .await
@@ -99,7 +100,7 @@ impl GitModule {
         catalogue: SharedProjectCatalogue,
         data_root: &Path,
         user_settings: TomlSettingsStore,
-        peers: GitPeers,
+        box_sync: GitBoxSync,
         diff_window: Option<DiffWindowCommand>,
     ) -> anyhow::Result<Self> {
         let database = SqliteAppState::open(database_path, catalogue).await?;
@@ -109,7 +110,7 @@ impl GitModule {
         import_config_projects(&database, &user_settings).await;
         let mut state = tokio::task::spawn_blocking({
             let data_root = data_root.to_path_buf();
-            move || AppState::open(database, &data_root, user_settings, peers)
+            move || AppState::open(database, &data_root, user_settings, box_sync)
         })
         .await
         .context("starting the git module's state")??;
