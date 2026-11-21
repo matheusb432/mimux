@@ -29,6 +29,7 @@
 
 mod custom_programs;
 mod custom_shaders;
+mod draw_probe;
 mod glass;
 mod images;
 mod shaders;
@@ -39,8 +40,10 @@ use bytemuck::{Pod, Zeroable};
 use glow::HasContext as _;
 use thiserror::Error;
 
+use self::draw_probe::Unprobed;
 pub use self::{
     custom_programs::{CustomProgramBinary, link_custom_program_binary},
+    draw_probe::{DrawProbe, DrawStage},
     glass::{GLASS_PANES_MAX, GlassFilter, GlassPane, GlassRect, GlassStrip},
 };
 use crate::{
@@ -517,6 +520,16 @@ impl CellRenderer {
         self.draw_at(gl, frame, Instant::now())
     }
 
+    /// Draws `frame` as [`Self::draw`] does, telling `probe` as each [`DrawStage`] ends.
+    pub fn draw_probed(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CellFrame<'_>,
+        probe: &mut dyn DrawProbe,
+    ) -> Result<(), CellRendererError> {
+        self.draw_with(gl, frame, Instant::now(), probe)
+    }
+
     /// Draws `frame` as [`Self::draw`] does, with the custom shaders' clock and the cursor's
     /// motion at `now` instead of the current time, as a picture of a shader's moment needs.
     pub fn draw_at(
@@ -524,6 +537,16 @@ impl CellRenderer {
         gl: &glow::Context,
         frame: &CellFrame<'_>,
         now: Instant,
+    ) -> Result<(), CellRendererError> {
+        self.draw_with(gl, frame, now, &mut Unprobed)
+    }
+
+    fn draw_with<P: DrawProbe + ?Sized>(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CellFrame<'_>,
+        now: Instant,
+        probe: &mut P,
     ) -> Result<(), CellRendererError> {
         let SurfaceGeometry { width, height, .. } = frame.surface;
         if width == 0 || height == 0 {
@@ -534,9 +557,10 @@ impl CellRenderer {
         // every object used below was created in it, and sizes come from the uploaded data.
         unsafe {
             let saved = SavedState::read(gl);
-            let result = self.draw_current(gl, frame, linear, saved.draw_framebuffer, now);
+            let result = self.draw_current(gl, frame, (linear, saved.draw_framebuffer), now, probe);
             saved.restore(gl);
             let result = result.and_then(|()| first_gl_error(gl));
+            probe.stage_ended(gl, DrawStage::Finished);
             if result.is_err() {
                 self.cell_passes_drawn = None;
             }
@@ -547,13 +571,13 @@ impl CellRenderer {
     /// # Safety
     ///
     /// The renderer's context must be current.
-    unsafe fn draw_current(
+    unsafe fn draw_current<P: DrawProbe + ?Sized>(
         &mut self,
         gl: &glow::Context,
         frame: &CellFrame<'_>,
-        linear: bool,
-        destination: Option<glow::Framebuffer>,
+        (linear, destination): (bool, Option<glow::Framebuffer>),
         now: Instant,
+        probe: &mut P,
     ) -> Result<(), CellRendererError> {
         let SurfaceGeometry { width, height, .. } = frame.surface;
         // SAFETY: guaranteed by the caller.
@@ -577,7 +601,9 @@ impl CellRenderer {
             );
             self.grayscale.sync(gl, frame.grid);
             self.color.sync(gl, frame.grid);
+            probe.stage_ended(gl, DrawStage::AtlasesSynced);
             let foreground_count = self.upload_cells(gl, frame.cells);
+            probe.stage_ended(gl, DrawStage::CellsUploaded);
             let inputs = CellPassInputs {
                 cells: frame.cells.upload_key(),
                 atlases: [self.grayscale.synced, self.color.synced],
@@ -599,6 +625,7 @@ impl CellRenderer {
                 )?;
                 self.cell_passes_drawn = Some(inputs);
             }
+            probe.stage_ended(gl, DrawStage::CellPassesDrawn);
 
             let mut glass = Ok(());
             if let Some(passes) = self.custom_shaders.as_mut() {
@@ -610,10 +637,14 @@ impl CellRenderer {
                     self.full_screen_vertices,
                     now,
                 );
+                probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
                 if frame.glass.is_some() || frame.glass_panes.iter().any(Option::is_some) {
                     glass = self.draw_glass(gl, frame.glass, frame.glass_panes, picture);
                 }
+            } else {
+                probe.stage_ended(gl, DrawStage::CustomShadersDrawn);
             }
+            probe.stage_ended(gl, DrawStage::GlassDrawn);
 
             if let Some(target) = target {
                 // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
@@ -634,6 +665,7 @@ impl CellRenderer {
                     glow::NEAREST,
                 );
             }
+            probe.stage_ended(gl, DrawStage::Copied);
             glass
         }
     }

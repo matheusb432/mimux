@@ -105,6 +105,11 @@ pub(crate) enum DevelopmentCommand {
     /// terminal text, without a server, and writes the window to a PNG file.
     #[command(name = "dev-task-picker", hide = true)]
     TaskPicker(DevTaskPickerArguments),
+    /// Development only: measures how long the GTK main thread spends drawing the terminal in
+    /// the session window's chrome under a load, and whether the window misses refreshes, and
+    /// writes its frame log, draw log, and report into a directory.
+    #[command(name = "dev-frame-budget", hide = true)]
+    FrameBudget(DevFrameBudgetArguments),
 }
 
 #[derive(Debug, Args)]
@@ -480,6 +485,45 @@ pub(crate) struct DevTerminalArguments {
     /// The program to run and its arguments, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct DevFrameBudgetArguments {
+    /// What the terminal and the window do while the scene measures.
+    #[arg(long, value_enum)]
+    pub load: FrameLoad,
+    /// How long the scene measures, once the window settled.
+    #[arg(long, default_value = "10")]
+    pub seconds: NonZeroU64,
+    /// The directory the frame log, the draw log, and the report go into.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// Times the frames' stages on the CPU alone, without GL timer queries.
+    #[arg(long)]
+    pub cpu_only: bool,
+    /// Blocks the main thread this many milliseconds once a second, between frames, to check that
+    /// the scene counts the refreshes a stall misses.
+    #[arg(long)]
+    pub stall_ms: Option<NonZeroU64>,
+}
+
+/// What the terminal and the window do while `dev-frame-budget` measures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub(crate) enum FrameLoad {
+    /// Invented text under a blinking cursor.
+    Idle,
+    /// Invented colored text written as fast as the terminal reads it.
+    Flood,
+    /// The idle text under an animated custom shader.
+    Shader,
+    /// The idle text under the animated shader, with the Agents column and the session palette
+    /// opening and closing in turn, so their glass fades in and out.
+    Glass,
+    /// Bursts of CJK ideographs and emoji the terminal has not drawn before, which its font
+    /// finds in fallback faces and rasterizes into growing atlases.
+    Glyphs,
+    /// The flood, the shader, and the glass's fades at once.
+    Combined,
 }
 
 #[derive(Debug, Args)]

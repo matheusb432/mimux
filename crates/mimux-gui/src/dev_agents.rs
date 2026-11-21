@@ -5,6 +5,8 @@
 //! [glass scenes](glass) draw its column over a terminal, and [the session window
 //! scene](window_frame) in the session window's own frame. [The Branches scenes](branches) draw
 //! the Branches panel alone, and in the session window's frame beside the open column.
+//! `mimux-gui dev-frame-budget` measures the panel scenes' window under loads, through
+//! [`run_frame_budget`].
 
 mod arrival;
 mod branches;
@@ -51,7 +53,7 @@ use crate::{
     dev_glass_light::{self, GlassLightPreset},
     dev_scene::{self, SceneExit},
     glass_look,
-    invocation::{DevAgentsArguments, DevAgentsScene},
+    invocation::{DevAgentsArguments, DevAgentsScene, DevFrameBudgetArguments},
     motion,
     overlay_layer::OverlayLayer,
     side_panel_view::SlotPanel,
@@ -188,6 +190,13 @@ pub(crate) fn run(arguments: &DevAgentsArguments) -> anyhow::Result<ExitCode> {
         open_window(application, &picture, exit);
         Ok(())
     })
+}
+
+/// Measures the main thread's frames in the session window's chrome over the triage agents, as
+/// [the frame budget scene](glass::frame_budget) describes.
+pub(crate) fn run_frame_budget(arguments: &DevFrameBudgetArguments) -> anyhow::Result<ExitCode> {
+    let view = scene_view(DevAgentsScene::PanelChrome).context("inventing the sidebar's agents")?;
+    glass::frame_budget::run(view, arguments)
 }
 
 /// The quake's inbox scene `scene` draws; `None` for the sidebar's scenes.

@@ -12,6 +12,7 @@
 
 mod cards;
 mod drag;
+pub(super) mod frame_budget;
 mod panels;
 mod shaders;
 

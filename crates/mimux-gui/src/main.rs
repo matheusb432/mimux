@@ -67,6 +67,8 @@ mod file_preview_view;
 #[cfg(target_os = "linux")]
 mod file_viewer_card;
 #[cfg(target_os = "linux")]
+mod frame_probe;
+#[cfg(target_os = "linux")]
 mod gdk_environment;
 #[cfg(target_os = "linux")]
 mod git_window;
@@ -256,6 +258,11 @@ fn run_development(
         DevelopmentCommand::TaskPicker(arguments) => {
             run_serverless(serverless, "dev-task-picker", || {
                 dev_task_picker::run(&arguments)
+            })
+        }
+        DevelopmentCommand::FrameBudget(arguments) => {
+            run_serverless(serverless, "dev-frame-budget", || {
+                dev_agents::run_frame_budget(&arguments)
             })
         }
     }

@@ -343,6 +343,70 @@ shader-pacing seconds='5':
     done
     exit "$status"
 
+# Measure how long the GTK main thread spends drawing the terminal in each frame, and whether the window's frame clock misses refreshes while a spinner turns beside the terminal, under each load of `mimux-gui dev-frame-budget`, with a release build, in a private headless GNOME Shell on the box's GPU, on each monitor `WxH@R:scale` given after `output` and `seconds`, by default 2560x1440 at 60 Hz and 144 Hz at scales 1 and 2; each run's frame log, draw log, and report go into `output/<monitor>/<load>`, the host's busiest processes before and after into `output/host.txt`, and a table of the runs into `output/summary.tsv`.
+[linux]
+[script('bash')]
+frame-budget output='.artifacts/frame-budget' seconds='10' *monitors:
+    set -Eeuo pipefail
+    cargo build --quiet --release -p mimux-gui
+    gui=$(realpath "$(cargo build --release -p mimux-gui --message-format=json 2>/dev/null | jq -r 'select(.executable != null and .target.name == "mimux-gui") | .executable' | tail -1)")
+    output=$(realpath -m "{{ output }}")
+    mkdir -p "$output"
+    monitors=("${@:3}")
+    ((${#monitors[@]})) || monitors=(2560x1440@60:1 2560x1440@144:1 2560x1440@60:2 2560x1440@144:2)
+    loads=(idle flood shader glass glyphs combined)
+    host() {
+      echo "$1: $(date -Is) on $(hostname), load average $(cut -d' ' -f1-3 /proc/loadavg)"
+      ps -eo pcpu,comm --sort=-pcpu | head -n 8
+    }
+    host before >"$output/host.txt"
+    runs='status=0
+    for load in "${@:3}"; do
+      "$1" dev-frame-budget --load "$load" --seconds "$2" --output "$output/$load" || status=1
+    done
+    exit "$status"'
+    status=0
+    names=()
+    for monitor in "${monitors[@]}"; do
+      mode=${monitor%:*}
+      scale=${monitor##*:}
+      name="${mode//@/-}hz-scale$scale"
+      names+=("$name")
+      echo "$name:"
+      gnome-shell/harness/session.sh --monitor "$mode" --scale "$scale" --runtime-max 900 \
+        --logs "$output/$name/session" --env output="$output/$name" \
+        -- bash -c "$runs" bash "$gui" "{{ seconds }}" "${loads[@]}" || status=1
+    done
+    host after >>"$output/host.txt"
+    {
+      printf '%s\t' monitor load gpu pixels scale cells refresh_ms draws draws_per_s draw_p50_ms draw_p95_ms \
+        draw_p99_ms draw_max_ms draw_p99_share cpu_p99_ms runqueue_p99_ms blocked_p99_ms cells_mean_ms gl_mean_ms \
+        handoff_mean_ms gpu_p50_ms gpu_p99_ms \
+        cycle_p99_ms cycles_over_refresh over_by_terminal missed missed_by_terminal missed_by_frame_work \
+        missed_elsewhere window_fps terminal_fps main_busy_percent
+      echo load_average
+      for name in "${names[@]}"; do
+        for load in "${loads[@]}"; do
+          report="$output/$name/$load/report.json"
+          [[ -f $report ]] || continue
+          jq -r --arg monitor "$name" 'def ms: . / 10 | round / 100; .environment as $e | .report as $r |
+            [$monitor, $e.load, ($e.gl.renderer // ""), "\($e.width_px)x\($e.height_px)", $e.scale,
+             "\($e.columns)x\($e.rows)", ($r.refresh_us | ms), $r.draws, ($r.draws_per_second | round),
+             ($r.draw.p50 | ms), ($r.draw.p95 | ms), ($r.draw.p99 | ms), ($r.draw.max | ms),
+             ($r.draw_share_percent.p99 | round), ($r.draw_cpu.p99 | ms), ($r.draw_runqueue.p99 | ms),
+             ($r.draw_blocked.p99 | ms), ($r.parts.cells.mean | ms), ($r.parts.gl.mean | ms),
+             ($r.parts.handoff.mean | ms), (($r.gpu.total.p50 // null) | if . == null then "" else ms end),
+             (($r.gpu.total.p99 // null) | if . == null then "" else ms end), ($r.cycle_work.p99 | ms),
+             $r.cycles_over_refresh, $r.cycles_over_refresh_by_terminal, $r.missed_refreshes,
+             $r.missed_refreshes_by_terminal, $r.missed_refreshes_by_frame_work, $r.missed_refreshes_elsewhere,
+             ($r.window_fps | round), ($r.terminal_fps | round), ($r.main_thread_busy_percent | round),
+             ($e.load_average | join("->"))] | @tsv' "$report"
+        done
+      done
+    } >"$output/summary.tsv"
+    column -t -s $'\t' "$output/summary.tsv"
+    exit "$status"
+
 # Install Mimux Shell, the GNOME Shell extension that docks and toggles the quake, into the user's GNOME Shell extensions with its schema compiled, and say whether the running GNOME Shell needs a re-login to load it; enabling it is left to the user.
 [linux]
 [script('bash')]

@@ -66,6 +66,7 @@ use mimux_terminal_renderer::{
 use tokio::sync::{Notify, watch};
 
 use crate::{
+    frame_probe::{self, DrawRelay, FrameProbe, FrameStage},
     glass_look::{BandGlass, ColumnGlass, PanelGlass},
     shader_animation::{CursorHopFrames, ShaderAnimation, animation_allowed},
     shader_workshop::{ShaderWorkshop, WorkshopError},
@@ -179,9 +180,13 @@ impl<Id: Copy + Eq + Hash + 'static> TerminalSurface<Id> {
             let animation = ShaderAnimation::new(&canvas);
             move |canvas, pixels| {
                 let view = cursor.view();
-                let drawn = state
-                    .borrow_mut()
-                    .render(pixels, view, input.preedit().as_ref());
+                let probe = canvas.frame_probe();
+                let drawn = state.borrow_mut().render(
+                    pixels,
+                    view,
+                    input.preedit().as_ref(),
+                    probe.as_deref(),
+                );
                 cursor.set_blinking(drawn.cursor_blinks);
                 report_output_painted(canvas, drawn.output_of, &output_painted);
                 let animating = state.borrow().shader_animates(view.focused);
@@ -561,12 +566,13 @@ struct ShownFrame<Id> {
 
 impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
     /// Draws the shown tab with `preedit` at its cursor, or the configured background without a
-    /// tab.
+    /// tab, telling `probe` as its stages end.
     fn render(
         &mut self,
         pixels: SurfacePixels,
         view: CursorView,
         preedit: Option<&Preedit>,
+        probe: Option<&dyn FrameProbe>,
     ) -> Drawn<Id> {
         let Some(gpu) = self.gpu.as_mut() else {
             return Drawn::NOTHING;
@@ -582,6 +588,7 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
         }
         self.links.take_answers(gpu);
         gpu.advance_custom_shaders();
+        frame_probe::mark(probe, &gpu.gl, FrameStage::Prepared);
         let background = premultiplied_background(&self.config.ghostty);
         let (Some(shown), Some(font)) = (&self.shown, self.font.as_mut()) else {
             gpu.clear(background);
@@ -599,6 +606,7 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
                 output_of: shown.slot.output_published().map(|_| shown.id),
             })
         });
+        frame_probe::mark(probe, &gpu.gl, FrameStage::CellsRebuilt);
         let Some(drawn) = rebuilt else {
             gpu.clear(background);
             return Drawn::NOTHING;
@@ -612,7 +620,10 @@ impl<Id: Copy + Eq + Hash> SurfaceState<Id> {
         let layout = surface_layout_below(pixels, metrics, band_inset(self.top_band, pixels));
         let glass = self.glass.map(|glass| glass.strip(pixels));
         let panes = self.panes_glass.panes(self.top_band, pixels);
-        gpu.draw(&font.cell_frame(cells, surface_geometry(pixels, layout), glass, panes));
+        gpu.draw(
+            &font.cell_frame(cells, surface_geometry(pixels, layout), glass, panes),
+            probe,
+        );
         drawn
     }
 
@@ -960,9 +971,16 @@ impl Gpu {
         }
     }
 
-    /// Draws into the framebuffer the canvas bound for the frame.
-    fn draw(&mut self, frame: &CellFrame<'_>) {
-        if let Err(error) = self.renderer.draw(&self.gl, frame)
+    /// Draws into the framebuffer the canvas bound for the frame, telling `probe` as the
+    /// renderer's stages end.
+    fn draw(&mut self, frame: &CellFrame<'_>, probe: Option<&dyn FrameProbe>) {
+        let drawn = match probe {
+            Some(probe) => self
+                .renderer
+                .draw_probed(&self.gl, frame, &mut DrawRelay(probe)),
+            None => self.renderer.draw(&self.gl, frame),
+        };
+        if let Err(error) = drawn
             && !std::mem::replace(&mut self.draw_failed, true)
         {
             eprintln!("drawing the terminal failed, and later failures go unreported: {error}");

@@ -123,6 +123,25 @@ pub(super) struct PanelChrome {
     _shaders: Option<ShaderScene>,
 }
 
+/// The session window's chrome composed over the glass scenes' terminal, shown with the scene's
+/// panel still closed.
+pub(super) struct ChromeWindow {
+    pub(super) window: gtk4::ApplicationWindow,
+    pub(super) stage: gtk4::Overlay,
+    pub(super) surface: Rc<TerminalSurface<()>>,
+    pub(super) column: Rc<AgentsColumn>,
+    opener: PanelOpener,
+    chrome: PanelChrome,
+}
+
+impl ChromeWindow {
+    /// The card over the stage, in a card scene.
+    pub(super) const fn card(&self) -> Option<&SceneCard> {
+        self.opener.card.as_ref()
+    }
+}
+
+/// Opens `scene`'s window with `panel` in it, then writes its picture.
 pub(super) fn open_window(
     application: &libadwaita::Application,
     (config, terminal): (TerminalConfig, &Rc<TabTerminal>),
@@ -130,6 +149,32 @@ pub(super) fn open_window(
     runtime: tokio::runtime::Handle,
     exit: SceneExit,
 ) -> anyhow::Result<GlassWindow> {
+    let output = scene.output.clone();
+    let ChromeWindow {
+        window,
+        surface,
+        column,
+        opener,
+        chrome,
+        ..
+    } = compose(application, (config, terminal), (scene, panel), runtime)?;
+    take_picture(window, opener, output, exit);
+    Ok(GlassWindow {
+        _surface: surface,
+        _column: column,
+        _modal: None,
+        _chrome: Some(chrome),
+    })
+}
+
+/// Composes the session window's chrome over `terminal` with `scene`'s agents and look and
+/// `panel`'s card, and shows it.
+pub(super) fn compose(
+    application: &libadwaita::Application,
+    (config, terminal): (TerminalConfig, &Rc<TabTerminal>),
+    (scene, panel): (GlassScene, ScenePanel),
+    runtime: tokio::runtime::Handle,
+) -> anyhow::Result<ChromeWindow> {
     let colors = ChromeColors::from_config(&config.ghostty);
     let inherited = terminal_config::inherited_from(&config.ghostty);
     let surface = Rc::new(TerminalSurface::new(config));
@@ -213,12 +258,13 @@ pub(super) fn open_window(
         appearance: appearance.clone(),
         card,
     };
-    take_picture(window, opener, scene.output, exit);
-    Ok(GlassWindow {
-        _surface: surface,
-        _column: column,
-        _modal: None,
-        _chrome: Some(PanelChrome {
+    Ok(ChromeWindow {
+        window,
+        stage,
+        surface,
+        column,
+        opener,
+        chrome: PanelChrome {
             _layer: layer,
             _header: header,
             _tab_row: tab_row,
@@ -226,7 +272,7 @@ pub(super) fn open_window(
             _appearance: appearance,
             _slot: slot,
             _shaders: shader_scene,
-        }),
+        },
     })
 }
 

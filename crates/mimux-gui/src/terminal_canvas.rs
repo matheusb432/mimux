@@ -14,7 +14,8 @@
 //!
 //! A canvas renders in each snapshot GTK takes of it, so `queue_draw` asks for a frame. Its render
 //! and resize handlers run within the snapshot with its context current and its framebuffer
-//! bound: resize handlers first, when the canvas covers other pixels than in its last frame.
+//! bound: resize handlers first, when the canvas covers other pixels than in its last frame. A
+//! [frame probe](crate::frame_probe) set on the canvas hears each stage of its frames end.
 
 use std::{
     cell::RefCell,
@@ -27,7 +28,10 @@ use glow::HasContext as _;
 use gtk4::{gdk, glib, graphene, pango, prelude::*, subclass::prelude::*};
 use libloading::os::unix::Library;
 
-use crate::surface_layout::{FramebufferScale, SurfacePixels};
+use crate::{
+    frame_probe::FrameProbe,
+    surface_layout::{FramebufferScale, SurfacePixels},
+};
 
 /// The renderer's shaders need OpenGL 4.3, as Ghostty 1.4.0's do.
 const GL_VERSION_REQUIRED: (i32, i32) = (4, 3);
@@ -74,6 +78,16 @@ impl TerminalCanvas {
             .resize_handlers
             .borrow_mut()
             .push(Rc::new(resize));
+    }
+
+    /// Has `probe` hear the stages of each frame from the next one on, or no probe.
+    pub(crate) fn set_frame_probe(&self, probe: Option<Rc<dyn FrameProbe>>) {
+        self.imp().frame_probe.replace(probe);
+    }
+
+    /// The probe hearing the stages of each frame, when one does.
+    pub(crate) fn frame_probe(&self) -> Option<Rc<dyn FrameProbe>> {
+        self.imp().frame_probe.borrow().clone()
     }
 
     /// Makes the canvas's context current; false without one.
@@ -135,12 +149,18 @@ impl Default for TerminalCanvas {
 }
 
 mod imp {
-    use std::cell::{Cell, RefCell};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use gtk4::{gdk, glib, graphene, prelude::*, subclass::prelude::*};
 
     use super::{CanvasGl, CanvasHandler, draw_error, placement, run_handlers, watch_scale};
-    use crate::surface_layout::SurfacePixels;
+    use crate::{
+        frame_probe::{FrameProbe, FrameStage},
+        surface_layout::SurfacePixels,
+    };
 
     #[derive(Default)]
     pub(crate) struct TerminalCanvas {
@@ -152,6 +172,7 @@ mod imp {
         pub(super) drawn_pixels: Cell<Option<SurfacePixels>>,
         /// The surface whose scale changes [`watch_scale`] follows.
         pub(super) scale_watch: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
+        pub(super) frame_probe: RefCell<Option<Rc<dyn FrameProbe>>>,
     }
 
     #[glib::object_subclass]
@@ -230,12 +251,28 @@ mod imp {
             canvas: &super::TerminalCanvas,
             pixels: SurfacePixels,
         ) -> Option<gdk::Texture> {
+            let probe = self.frame_probe.borrow().clone();
+            let probe = probe.as_deref();
+            self.mark(probe, FrameStage::Started);
             let target = self.gl.borrow_mut().as_mut()?.bind_target(pixels)?;
+            self.mark(probe, FrameStage::TargetBound);
             if self.drawn_pixels.replace(Some(pixels)) != Some(pixels) {
                 run_handlers(&self.resize_handlers, canvas, pixels);
             }
+            self.mark(probe, FrameStage::Resized);
             run_handlers(&self.render_handlers, canvas, pixels);
-            self.gl.borrow_mut().as_mut()?.lend(target)
+            self.mark(probe, FrameStage::Rendered);
+            let texture = self.gl.borrow_mut().as_mut()?.lend(target);
+            self.mark(probe, FrameStage::Lent);
+            texture
+        }
+
+        fn mark(&self, probe: Option<&dyn FrameProbe>, stage: FrameStage) {
+            if let Some(probe) = probe
+                && let Some(gl) = self.gl.borrow().as_ref()
+            {
+                probe.stage_ended(&gl.gl, stage);
+            }
         }
     }
 }

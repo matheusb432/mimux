@@ -75,6 +75,18 @@ impl SceneCard {
             }
         }
     }
+
+    /// Closes the card, as the session window does.
+    pub(super) fn close(&self) {
+        match self {
+            Self::Palette(palette, _) => {
+                palette.show(None, true, &HostMonograms::default());
+            }
+            Self::TaskPicker(picker, _) => {
+                picker.show(None, true);
+            }
+        }
+    }
 }
 
 /// Blurs the terminal beneath the card while the terminal alone lies beneath it.
