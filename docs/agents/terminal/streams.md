@@ -86,7 +86,9 @@ A hidden session attaches at that grid, so switching tabs does not resize the pr
 A hidden session keeps its size until activation, which fits it and sends any change.
 [The xterm adapter](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_renderer/xterm_renderer.rs) opens xterm at its first fit with layout, because a hidden host measures glyphs as zero-width.
 While the software keyboard is shown, fits keep the row count and refit only columns as long as [the cursor block](../../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_cursor_block.rs) fits above the keyboard, so keyboard toggles do not resize agents or shells.
+A program on the alternate screen that hides its cursor outside a synchronized redraw, as pwf tui and gtl tui do while no text field has focus, has no cursor block, since its cursor rests wherever it last drew; [the xterm adapter](../../../crates/mimux-browser/src/views/terminal/terminal_runtime/terminal_renderer/xterm_renderer.rs) follows the cursor visibility programs set.
+herdr-core passes the program's switch to the alternate screen on to the browser, while tmux keeps its client on the alternate screen for every program, so under tmux a hidden cursor alone marks such a program.
 [The renderer host stylesheet](../../../crates/mimux-browser/src/views/terminal/terminal_session_renderer_host.scss) shifts a grid taller than its host so that block ends at the host's bottom edge; closing the keyboard reveals the covered rows.
-A session whose block outgrows the covered host fills it until the keyboard hides, so full-screen programs such as editors lay out for the visible rows.
+A session without a cursor block, or whose block outgrows the covered host, fills it until the keyboard hides, so full-screen programs such as task lists and editors lay out for the visible rows.
 The server receives renderer dimensions only after a resize burst settles.
 After a handshake or a sent resize, the renderer holds its repaint with synchronized output until output goes quiet, its deadline passes, or the user types.

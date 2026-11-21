@@ -1,4 +1,5 @@
-//! Rows a covered terminal grid keeps in view: the cursor row and the content directly below it.
+//! Rows a covered terminal grid keeps in view: the cursor row and the content directly below it,
+//! for programs that draw around a cursor they show.
 
 const BLOCK_GAP_BLANK_ROWS: u16 = 2;
 
@@ -36,8 +37,41 @@ impl TerminalCursorBlock {
         }
     }
 
-    pub fn fits(self, visible_rows: u16) -> bool {
-        self.end_row - self.cursor_row <= visible_rows
+    /// Whether a host covered down to `visible_rows` can keep the session's rows and show this
+    /// block, which only a program drawing around its cursor needs.
+    pub fn fits(self, layout: TerminalScreenLayout, visible_rows: u16) -> bool {
+        layout == TerminalScreenLayout::AroundCursor
+            && self.end_row - self.cursor_row <= visible_rows
+    }
+}
+
+/// How a program lays out its screen, which decides whether its cursor row marks what to keep in
+/// view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::views::terminal) enum TerminalScreenLayout {
+    /// Shells and coding agents, which show the cursor where input goes.
+    AroundCursor,
+    /// A program on the alternate screen with its cursor hidden, such as pwf tui's task list,
+    /// whose cursor rests wherever it last drew.
+    FullScreen,
+}
+
+/// The modes, as a program last set them, that tell its screen layout.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::views::terminal) struct TerminalScreenModes {
+    pub alternate_screen: bool,
+    pub cursor_shown: bool,
+    /// Programs such as Claude Code hide the cursor while they redraw inside synchronized output.
+    pub synchronized_output: bool,
+}
+
+impl TerminalScreenModes {
+    pub fn layout(self) -> TerminalScreenLayout {
+        if self.alternate_screen && !self.cursor_shown && !self.synchronized_output {
+            TerminalScreenLayout::FullScreen
+        } else {
+            TerminalScreenLayout::AroundCursor
+        }
     }
 }
 
@@ -94,12 +128,57 @@ mod tests {
         assert_eq!(block_for(1, &screen).end_row, 4);
     }
 
+    fn modes(alternate_screen: bool, cursor_shown: bool) -> TerminalScreenModes {
+        TerminalScreenModes {
+            alternate_screen,
+            cursor_shown,
+            synchronized_output: false,
+        }
+    }
+
     #[test]
     fn a_full_screen_layout_below_a_high_cursor_does_not_fit_a_covered_host() {
         let screen = ["~"; 40];
 
-        assert!(!block_for(3, &screen).fits(20));
-        assert!(block_for(25, &screen).fits(20));
+        assert!(!block_for(3, &screen).fits(TerminalScreenLayout::AroundCursor, 20));
+        assert!(block_for(25, &screen).fits(TerminalScreenLayout::AroundCursor, 20));
+    }
+
+    #[test]
+    fn a_full_screen_layout_never_fits_a_covered_host_wherever_its_cursor_rests() {
+        let screen = ["~"; 40];
+
+        assert!(!block_for(38, &screen).fits(TerminalScreenLayout::FullScreen, 20));
+    }
+
+    #[test]
+    fn only_a_hidden_cursor_on_the_alternate_screen_reads_as_a_full_screen_layout() {
+        assert_eq!(
+            modes(true, false).layout(),
+            TerminalScreenLayout::FullScreen
+        );
+        assert_eq!(
+            modes(true, true).layout(),
+            TerminalScreenLayout::AroundCursor
+        );
+        assert_eq!(
+            modes(false, false).layout(),
+            TerminalScreenLayout::AroundCursor
+        );
+        assert_eq!(
+            modes(false, true).layout(),
+            TerminalScreenLayout::AroundCursor
+        );
+    }
+
+    #[test]
+    fn a_cursor_hidden_during_a_synchronized_redraw_keeps_the_layout_around_it() {
+        let redrawing = TerminalScreenModes {
+            synchronized_output: true,
+            ..modes(true, false)
+        };
+
+        assert_eq!(redrawing.layout(), TerminalScreenLayout::AroundCursor);
     }
 
     #[test]

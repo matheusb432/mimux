@@ -18,7 +18,7 @@ use wasm_bindgen::prelude::*;
 
 use super::{
     super::super::terminal_model::{
-        terminal_cursor_block::TerminalCursorBlock,
+        terminal_cursor_block::{TerminalCursorBlock, TerminalScreenLayout, TerminalScreenModes},
         terminal_path::{TerminalScreenRow, row_cell_text},
         terminal_pointer_input::MouseTracking,
         terminal_selection::{
@@ -46,6 +46,8 @@ const ROWS_PROPERTY: &str = "--terminal-rows";
 const CURSOR_ROW_PROPERTY: &str = "--terminal-cursor-row";
 const CURSOR_BLOCK_END_ROW_PROPERTY: &str = "--terminal-cursor-block-end-row";
 const FULL_RESET: &[u8] = b"\x1bc";
+const CURSOR_VISIBILITY_MODE: f64 = 25.0;
+const ALTERNATE_BUFFER_KIND: &str = "alternate";
 const SYNCHRONIZED_OUTPUT_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNCHRONIZED_OUTPUT_END: &[u8] = b"\x1b[?2026l";
 // xterm ends synchronized output by itself after one second.
@@ -178,6 +180,9 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = cursorY)]
     fn cursor_y(this: &XtermBuffer) -> u16;
 
+    #[wasm_bindgen(method, getter, js_name = type)]
+    fn kind(this: &XtermBuffer) -> String;
+
     #[wasm_bindgen(method, js_name = getLine)]
     fn get_line(this: &XtermBuffer, y: u32) -> Option<XtermBufferLine>;
 
@@ -220,6 +225,26 @@ extern "C" {
 
     #[wasm_bindgen(method, getter)]
     fn modes(this: &Xterm) -> JsValue;
+
+    #[wasm_bindgen(method, getter)]
+    fn parser(this: &Xterm) -> XtermParser;
+
+    type XtermParser;
+
+    // The returned disposables are dropped: the handlers live as long as the terminal.
+    #[wasm_bindgen(method, js_name = registerCsiHandler)]
+    fn register_csi_handler(
+        this: &XtermParser,
+        id: &JsValue,
+        callback: &js_sys::Function,
+    ) -> JsValue;
+
+    #[wasm_bindgen(method, js_name = registerEscHandler)]
+    fn register_esc_handler(
+        this: &XtermParser,
+        id: &JsValue,
+        callback: &js_sys::Function,
+    ) -> JsValue;
 
     // The UMD bundle exposes the constructor as window.FitAddon.FitAddon. wasm-bindgen 0.2.130
     // fails to expand an imported type named like its `js_namespace`, so the Rust name differs.
@@ -280,6 +305,7 @@ struct XtermState {
     fit_rows_pending: Cell<Option<TerminalFitRows>>,
     rows_known: Cell<bool>,
     covered_fit: Cell<Option<CoveredFit>>,
+    cursor_shown: Rc<Cell<bool>>,
     cursor_block_shown: Cell<Option<(u16, TerminalCursorBlock)>>,
     fit_handler: RefCell<Option<TerminalFitHandler>>,
     repaint_hold: RefCell<Option<RepaintHold>>,
@@ -301,6 +327,8 @@ impl XtermState {
             terminal.on_write_parsed(&write_parsed);
             let scrolled = Self::scrolled_callback(state.clone());
             terminal.on_scroll(&scrolled);
+            let cursor_shown = Rc::new(Cell::new(true));
+            track_cursor_visibility(&terminal.parser(), &cursor_shown);
             Self {
                 terminal,
                 fit,
@@ -310,6 +338,7 @@ impl XtermState {
                 fit_rows_pending: Cell::new(None),
                 rows_known: Cell::new(rows_known),
                 covered_fit: Cell::new(None),
+                cursor_shown,
                 cursor_block_shown: Cell::new(None),
                 fit_handler: RefCell::new(None),
                 repaint_hold: RefCell::new(None),
@@ -406,7 +435,7 @@ impl XtermState {
         let Some(visible_rows) = self.visible_rows(host) else {
             return true;
         };
-        let keep = self.cursor_block().fits(visible_rows);
+        let keep = self.cursor_block().fits(self.screen_layout(), visible_rows);
         self.covered_fit.set(Some(CoveredFit {
             showing,
             rows: if keep {
@@ -444,7 +473,7 @@ impl XtermState {
         else {
             return false;
         };
-        if block.fits(visible_rows) {
+        if block.fits(self.screen_layout(), visible_rows) {
             return false;
         }
         self.covered_fit.set(Some(CoveredFit {
@@ -463,6 +492,22 @@ impl XtermState {
                 .get_line(base_row + u32::from(row))
                 .is_none_or(|line| line.translate_to_string(true).is_empty())
         })
+    }
+
+    fn screen_layout(&self) -> TerminalScreenLayout {
+        let synchronized_output = js_sys::Reflect::get(
+            &self.terminal.modes(),
+            &JsValue::from_str("synchronizedOutputMode"),
+        )
+        .ok()
+        .and_then(|mode| mode.as_bool())
+        .unwrap_or(false);
+        TerminalScreenModes {
+            alternate_screen: self.terminal.buffer().active().kind() == ALTERNATE_BUFFER_KIND,
+            cursor_shown: self.cursor_shown.get(),
+            synchronized_output,
+        }
+        .layout()
     }
 
     fn fit_columns(&self) {
@@ -650,6 +695,54 @@ impl XtermState {
         self.selection_layout_handler.borrow_mut().take();
         self.input.borrow_mut().take();
     }
+}
+
+/// Follows the cursor visibility programs set, which xterm's public API does not report; each
+/// handler declines the sequence so xterm still applies it.
+fn track_cursor_visibility(parser: &XtermParser, cursor_shown: &Rc<Cell<bool>>) {
+    for (final_byte, shown) in [("h", true), ("l", false)] {
+        let cursor_shown = Rc::clone(cursor_shown);
+        let callback =
+            Closure::<dyn FnMut(js_sys::Array) -> bool>::new(move |params: js_sys::Array| {
+                if params
+                    .iter()
+                    .any(|param| param.as_f64() == Some(CURSOR_VISIBILITY_MODE))
+                {
+                    cursor_shown.set(shown);
+                }
+                false
+            });
+        parser.register_csi_handler(
+            &sequence_id(&[("prefix", "?"), ("final", final_byte)]),
+            &callback.into_js_value().unchecked_into(),
+        );
+    }
+    let soft_reset_shown = Rc::clone(cursor_shown);
+    let soft_reset = Closure::<dyn FnMut(js_sys::Array) -> bool>::new(move |_| {
+        soft_reset_shown.set(true);
+        false
+    });
+    parser.register_csi_handler(
+        &sequence_id(&[("intermediates", "!"), ("final", "p")]),
+        &soft_reset.into_js_value().unchecked_into(),
+    );
+    let full_reset_shown = Rc::clone(cursor_shown);
+    let full_reset = Closure::<dyn FnMut() -> bool>::new(move || {
+        full_reset_shown.set(true);
+        false
+    });
+    parser.register_esc_handler(
+        &sequence_id(&[("final", "c")]),
+        &full_reset.into_js_value().unchecked_into(),
+    );
+}
+
+fn sequence_id(fields: &[(&str, &str)]) -> JsValue {
+    let id = js_sys::Object::new();
+    for (key, value) in fields {
+        set_js_property(&id, key, &JsValue::from_str(value));
+    }
+    id.into()
 }
 
 fn set_js_property(target: &JsValue, key: &str, value: &JsValue) {
