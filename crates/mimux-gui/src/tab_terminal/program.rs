@@ -4,7 +4,8 @@
 //! The program leads its own session on the terminal. Its output reaches the engine thread and
 //! the engine's replies reach the program as the stream task forwards them; closing the tab
 //! terminal hangs the session up and kills what outlives a grace period. Once the program exits,
-//! its last output still reaches the engine before the tab terminal ends with its exit status.
+//! its last output still reaches the engine before the tab terminal ends with its exit status. A
+//! leader that closes its terminal gets a grace period to exit before its session is hung up.
 
 use std::{
     ffi::OsString,
@@ -34,6 +35,9 @@ use super::{
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a hung-up session has to exit before it is killed.
 const HANGUP_GRACE: Duration = Duration::from_secs(1);
+/// How long a leader that closed its terminal has to exit before its session is hung up; programs
+/// such as coreutils close their standard streams on the way out.
+const CLOSED_TERMINAL_EXIT_GRACE: Duration = Duration::from_secs(1);
 /// Bounds how long an exited program's terminal drains, since processes it left behind may hold
 /// the terminal open.
 const EXIT_DRAIN_DURATION_MAX: Duration = Duration::from_millis(500);
@@ -180,6 +184,8 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
     // The reaped leader's end, and until when its terminal drains. Its group is no longer
     // signalled, since the leader's id may name another group by then.
     let mut exited: Option<(Finish, Instant)> = None;
+    // Until when the leader may exit on its own after no process holds its terminal open.
+    let mut terminal_closed_until: Option<Instant> = None;
     loop {
         let drain_until = exited.as_ref().map(|(_, until)| *until);
         let input = tokio::select! {
@@ -197,13 +203,22 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
                 return Finish::TerminalStopped;
             }
             status = child.wait(), if exited.is_none() => {
-                exited = Some((exit_finish(status), Instant::now() + EXIT_DRAIN_DURATION_MAX));
+                let finish = exit_finish(status);
+                if terminal_closed_until.is_some() {
+                    return finish;
+                }
+                exited = Some((finish, Instant::now() + EXIT_DRAIN_DURATION_MAX));
                 continue;
             }
             () = tokio::time::sleep_until(drain_until.unwrap_or_else(Instant::now)),
                 if drain_until.is_some() =>
             {
                 return exited.map_or(Finish::SessionEnded, |(finish, _)| finish);
+            }
+            () = tokio::time::sleep_until(terminal_closed_until.unwrap_or_else(Instant::now)),
+                if terminal_closed_until.is_some() =>
+            {
+                return hang_up_outliving_leader(group, &mut child).await;
             }
             permit = channels.output.reserve(), if pending.is_some() => {
                 let (Ok(permit), Some(input)) = (permit, pending.take()) else {
@@ -215,15 +230,19 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
                 permit.send(input);
                 continue;
             }
-            read = terminal.read(&mut buffer), if pending.is_none() => {
+            read = terminal.read(&mut buffer), if pending.is_none() && terminal_closed_until.is_none() => {
                 match read {
-                    Ok(Some(data)) => pending = Some(EngineInput::Output(data)),
-                    Ok(None) => return terminal_closed(exited, group, &mut child).await,
-                    Err(error) => {
-                        tracing::warn!(%error, "reading the program's terminal failed");
-                        return terminal_closed(exited, group, &mut child).await;
+                    Ok(Some(data)) => {
+                        pending = Some(EngineInput::Output(data));
+                        continue;
                     }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "reading the program's terminal failed"),
                 }
+                if let Some((finish, _)) = exited {
+                    return finish;
+                }
+                terminal_closed_until = Some(Instant::now() + CLOSED_TERMINAL_EXIT_GRACE);
                 continue;
             }
             Some(data) = channels.input.recv() => data,
@@ -237,6 +256,9 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
                 continue;
             }
         };
+        if terminal_closed_until.is_some() {
+            continue;
+        }
         let written = tokio::select! {
             biased;
             // The loop's close branch hangs the session up.
@@ -251,16 +273,9 @@ pub(super) async fn run(program: Program, channels: &mut StreamChannels) -> Fini
     }
 }
 
-/// The end once no process holds the program's terminal open: the leader's exit status, hanging
-/// its session up first unless it was already reaped.
-async fn terminal_closed(
-    exited: Option<(Finish, Instant)>,
-    group: Pid,
-    child: &mut Child,
-) -> Finish {
-    if let Some((finish, _)) = exited {
-        return finish;
-    }
+/// The end of a leader that outlived its closed terminal's grace period: its exit status once its
+/// session is hung up.
+async fn hang_up_outliving_leader(group: Pid, child: &mut Child) -> Finish {
     hang_up(group, child).await;
     match child.try_wait() {
         Ok(Some(status)) => exit_finish(Ok(status)),
@@ -375,6 +390,7 @@ mod tests {
     use std::{
         fs,
         num::{NonZeroU16, NonZeroU32},
+        os::unix::process::ExitStatusExt,
         path::Path,
         time::Instant,
     };
@@ -503,7 +519,8 @@ mod tests {
         );
         assert_eq!(started.wait_for_file("size"), "24 80\n");
         assert_eq!(started.wait_for_file("reply"), "\x1b[1;1R");
-        assert!(matches!(started.finish(), TabTerminalEnd::SessionEnded));
+        let end = started.finish();
+        assert!(matches!(end, TabTerminalEnd::SessionEnded), "{end:?}");
     }
 
     #[test]
@@ -537,7 +554,30 @@ mod tests {
             .unwrap();
 
         assert_eq!(started.wait_for_file("input").as_bytes(), expected);
-        assert!(matches!(started.finish(), TabTerminalEnd::SessionEnded));
+        let end = started.finish();
+        assert!(matches!(end, TabTerminalEnd::SessionEnded), "{end:?}");
+    }
+
+    #[test]
+    fn a_program_that_closes_its_terminal_before_exiting_ends_with_its_own_status() {
+        let started = start("exec 0<&- 1>&- 2>&-\nsleep 0.2\n");
+        let end = started.finish();
+        assert!(matches!(end, TabTerminalEnd::SessionEnded), "{end:?}");
+    }
+
+    #[test]
+    fn a_program_that_closes_its_terminal_and_keeps_running_is_hung_up() {
+        let started = start(
+            "echo $$ >\"$1/pid.partial\" && mv \"$1/pid.partial\" \"$1/pid\"\n\
+             exec 0<&- 1>&- 2>&-\nexec sleep 600\n",
+        );
+        let pid = started.wait_for_file("pid");
+        let end = started.finish();
+        assert!(
+            matches!(end, TabTerminalEnd::ProgramFailed(status) if status.signal() == Some(Signal::HUP.as_raw())),
+            "{end:?}"
+        );
+        assert!(!process_exists(&pid));
     }
 
     #[test]
